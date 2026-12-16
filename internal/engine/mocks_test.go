@@ -670,6 +670,19 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		})
 		queueEv = &qEv
 	}
+	if req.QueuedMessage == nil && req.Mode == domain.InputModeSend && req.Origin != domain.MessageOriginUpdateResume {
+		sess := s.sessions[req.SessionID]
+		if sess.QueuePaused && len(s.queue[req.SessionID]) == 0 {
+			sess.QueuePaused = false
+			s.sessions[req.SessionID] = sess
+			qEv := s.appendEventLocked(req.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+				Kind:        domain.StreamEventKindQueue,
+				Action:      domain.QueueActionResumed,
+				QueuePaused: false,
+			})
+			queueEv = &qEv
+		}
+	}
 	now := time.Now().UTC()
 	att := domain.DeliveryAttempt{
 		AttemptID:     req.AttemptID,

@@ -207,9 +207,9 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 	}
 
 	// Create sessions representing every eligibility boundary:
-	// 1. runningEligible: running + native_session_id + queued follow-up message
+	// 1. runningEligible: running + native_session_id + queued follow-up message -> resumes, then dispatches queue
 	// 2. waitingSession: waiting_input (open dialog) -> must NOT resume
-	// 3. pausedSession: running with queue_paused -> must NOT resume
+	// 3. pausedSession: running + queue_paused + paused queued message -> resumes active turn while keeping queue paused
 	// 4. noNativeSession: running with empty native_session_id -> must NOT resume
 	createSess := func(id, title string) string {
 		res, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
@@ -255,6 +255,7 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 	mu.Lock()
 	waitDS := driversBySess[waitingID]
 	runDS := driversBySess[runningID]
+	pausedDS := driversBySess[pausedID]
 	mu.Unlock()
 	if err := waitDS.sink.OnDialogOpen(ctx, domain.Dialog{
 		RequestID: "dlg-1",
@@ -263,12 +264,18 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 		t.Fatalf("OnDialogOpen: %v", err)
 	}
 
-	// Mark pausedID queue_paused = true in store and runtime.
+	// Mark pausedID queue_paused = true and enqueue a paused follow-up message.
 	if _, err := st.SetQueuePaused(ctx, pausedID, true); err != nil {
 		t.Fatalf("SetQueuePaused: %v", err)
 	}
-	// Trigger runtime queuePaused sync via Stop+Submit or direct store status — simulate paused via store:
-	// Note: PrepareUpdateRestart checks BOTH rt.queuePaused AND sess.QueuePaused in store!
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "queue-paused-follow-1",
+		SessionID: pausedID,
+		Mode:      domain.InputModeQueue,
+		Text:      "paused follow-up message",
+	}); err != nil {
+		t.Fatalf("SubmitInput(paused queue): %v", err)
+	}
 
 	// Call PrepareUpdateRestart -> writes update-resume.json and invokes StopTurn.
 	if err := eng1.PrepareUpdateRestart(ctx, testBuildCommitV2); err != nil {
@@ -276,6 +283,9 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 	}
 	if runDS.stopCalls.Load() < 1 {
 		t.Fatalf("expected StopTurn called on running driver session")
+	}
+	if pausedDS.stopCalls.Load() < 1 {
+		t.Fatalf("expected StopTurn called on running paused-queue driver session")
 	}
 	if waitDS.stopCalls.Load() < 1 {
 		t.Fatalf("expected StopTurn called on waiting driver session")
@@ -297,8 +307,8 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 	if plan.TargetCommit != testBuildCommitV2 {
 		t.Fatalf("plan.TargetCommit = %q, want %q", plan.TargetCommit, testBuildCommitV2)
 	}
-	if len(plan.SessionIDs) != 1 || plan.SessionIDs[0] != runningID {
-		t.Fatalf("plan.SessionIDs = %v, want [%s]", plan.SessionIDs, runningID)
+	if len(plan.SessionIDs) != 2 || plan.SessionIDs[0] != pausedID || plan.SessionIDs[1] != runningID {
+		t.Fatalf("plan.SessionIDs = %v, want [%s %s]", plan.SessionIDs, pausedID, runningID)
 	}
 
 	// Cleanly shut down Engine 1.
@@ -307,8 +317,12 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 	}
 
 	// Boot Engine 2 on the new BuildCommit!
-	resumeDelivered := make(chan domain.TurnInput, 2)
-	var eng2RunDS *mockDriverSession
+	type deliveredTurn struct {
+		sessionID string
+		input     domain.TurnInput
+	}
+	resumeDelivered := make(chan deliveredTurn, 4)
+	eng2DSBySid := make(map[string]*mockDriverSession)
 	drv2 := &mockDriver{
 		name: "codex",
 		caps: domain.Capabilities{Harness: "codex", SupportsNativeResume: true},
@@ -318,16 +332,14 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 				mu.Lock()
 				sentOrderBySid[spec.SessionID] = append(sentOrderBySid[spec.SessionID], input.Text)
 				mu.Unlock()
-				resumeDelivered <- input
+				resumeDelivered <- deliveredTurn{sessionID: spec.SessionID, input: input}
 				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 			}
 			if err := onSpawned(domain.RuntimeLease{SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID, PID: 200, PGID: 200}); err != nil {
 				return nil, err
 			}
 			mu.Lock()
-			if spec.SessionID == runningID {
-				eng2RunDS = ds
-			}
+			eng2DSBySid[spec.SessionID] = ds
 			mu.Unlock()
 			return ds, nil
 		},
@@ -352,15 +364,18 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 		t.Fatalf("expected update-resume.json deleted after Start, stat err = %v", err)
 	}
 
-	// First delivered turn on eng2 MUST be the update-resume prompt (NOT the queued message!).
-	var firstTurn domain.TurnInput
-	select {
-	case firstTurn = <-resumeDelivered:
-	case <-time.After(3 * time.Second):
-		t.Fatalf("timed out waiting for auto-resume delivery")
-	}
-	if !strings.Contains(firstTurn.Text, "ZAVOD server restarted to apply an update") {
-		t.Fatalf("first delivered input = %q, want update-resume prompt", firstTurn.Text)
+	// Both runningID and pausedID MUST receive the update-resume prompt first.
+	firstTurnBySid := make(map[string]domain.TurnInput, 2)
+	for len(firstTurnBySid) < 2 {
+		select {
+		case got := <-resumeDelivered:
+			if !strings.Contains(got.input.Text, "ZAVOD server restarted to apply an update") {
+				t.Fatalf("first delivered input for %s = %q, want update-resume prompt", got.sessionID, got.input.Text)
+			}
+			firstTurnBySid[got.sessionID] = got.input
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for auto-resume delivery, got=%v", firstTurnBySid)
+		}
 	}
 
 	// Verify persisted message event carries origin="update_resume".
@@ -383,36 +398,60 @@ func TestPrepareUpdateRestartAndAutoResumeBeforeQueue(t *testing.T) {
 		t.Fatalf("expected persisted message event with origin=update_resume")
 	}
 
-	// Complete the resumed turn -> queued follow-up message MUST now dispatch second!
+	// Complete the resumed turns on both sessions:
+	// - runningID's queued follow-up message MUST dispatch second;
+	// - pausedID's queue MUST stay paused so its follow-up does NOT auto-dispatch.
 	rawDone, _ := json.Marshal(domain.TurnEventPayload{
 		Kind:   domain.StreamEventKindTurn,
 		Status: domain.TurnStatusCompleted,
 	})
 	mu.Lock()
-	ds := eng2RunDS
+	runEng2DS := eng2DSBySid[runningID]
+	pausedEng2DS := eng2DSBySid[pausedID]
 	mu.Unlock()
-	if err := ds.sink.OnEvent(ctx, domain.NewStreamEvent{
-		TurnID:      firstTurn.TurnID,
+	if err := pausedEng2DS.sink.OnEvent(ctx, domain.NewStreamEvent{
+		TurnID:      firstTurnBySid[pausedID].TurnID,
 		Kind:        domain.StreamEventKindTurn,
 		PayloadJSON: rawDone,
 	}); err != nil {
-		t.Fatalf("complete resumed turn: %v", err)
+		t.Fatalf("complete pausedID resumed turn: %v", err)
+	}
+	if err := runEng2DS.sink.OnEvent(ctx, domain.NewStreamEvent{
+		TurnID:      firstTurnBySid[runningID].TurnID,
+		Kind:        domain.StreamEventKindTurn,
+		PayloadJSON: rawDone,
+	}); err != nil {
+		t.Fatalf("complete runningID resumed turn: %v", err)
 	}
 
-	var secondTurn domain.TurnInput
+	var secondTurn deliveredTurn
 	select {
 	case secondTurn = <-resumeDelivered:
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for queued message after resumed turn completed")
 	}
-	if secondTurn.Text != "queued follow-up message" {
-		t.Fatalf("second delivered input = %q, want queued follow-up message", secondTurn.Text)
+	if secondTurn.sessionID != runningID || secondTurn.input.Text != "queued follow-up message" {
+		t.Fatalf("second delivered turn = %+v, want (%s, queued follow-up message)", secondTurn, runningID)
+	}
+
+	// Verify pausedID stayed paused and did NOT auto-dispatch its queued follow-up.
+	select {
+	case unexpected := <-resumeDelivered:
+		t.Fatalf("unexpected delivery after resumed turns completed: %+v", unexpected)
+	case <-time.After(150 * time.Millisecond):
+	}
+	pausedSess, err := st.GetSession(ctx, pausedID)
+	if err != nil || !pausedSess.QueuePaused {
+		t.Fatalf("pausedID after update-resume = (%+v, %v), want QueuePaused=true", pausedSess, err)
 	}
 
 	// Verify ineligible sessions were never resumed.
 	mu.Lock()
-	if len(sentOrderBySid[waitingID]) != 0 || len(sentOrderBySid[pausedID]) != 0 || len(sentOrderBySid[noNativeID]) != 0 {
+	if len(sentOrderBySid[waitingID]) != 0 || len(sentOrderBySid[noNativeID]) != 0 {
 		t.Fatalf("ineligible sessions were unexpectedly resumed: %+v", sentOrderBySid)
+	}
+	if len(sentOrderBySid[pausedID]) != 1 {
+		t.Fatalf("pausedID delivered turns = %v, want only the update-resume turn", sentOrderBySid[pausedID])
 	}
 	mu.Unlock()
 }
@@ -539,19 +578,18 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 		}
 	})
 
-	t.Run("skips uncertain, queue_paused, empty native_session_id, and non-interrupted sessions", func(t *testing.T) {
+	t.Run("skips uncertain, empty native_session_id, and non-interrupted sessions", func(t *testing.T) {
 		dir := t.TempDir()
 		base := newMockStore("n1", "e1")
 		st := &sqliteRecoveryMockStore{mockStore: base}
 		seedInterrupted(base, "s-uncertain", "nat-u", domain.SessionStatusInterrupted, false, true)
-		seedInterrupted(base, "s-paused", "nat-p", domain.SessionStatusInterrupted, true, false)
 		seedInterrupted(base, "s-no-native", "", domain.SessionStatusInterrupted, false, false)
 		seedInterrupted(base, "s-idle", "nat-i", domain.SessionStatusIdle, false, false)
 		seedInterrupted(base, "s-waiting", "nat-w", domain.SessionStatusWaitingInput, false, false)
 		seedInterrupted(base, "s-stopping", "nat-s", domain.SessionStatusStopping, false, false)
 
 		writePlan(dir, testBuildCommitV2, time.Now().UTC().Add(5*time.Minute), []string{
-			"s-uncertain", "s-paused", "s-no-native", "s-idle", "s-waiting", "s-stopping",
+			"s-uncertain", "s-no-native", "s-idle", "s-waiting", "s-stopping",
 		})
 
 		var called atomic.Bool
@@ -577,6 +615,127 @@ func TestUpdateResumeSkipsExpiredMismatchedUncertainAndIneligibleSessions(t *tes
 			t.Fatalf("ineligible sessions must never be auto-resumed")
 		}
 	})
+}
+
+func TestDirectSendAfterStopOnEmptyQueueClearsPause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st := newMockStore("node-1", "ep-1")
+	delivered := make(chan domain.TurnInput, 4)
+	var (
+		mu       sync.Mutex
+		latestDS *mockDriverSession
+	)
+	drv := &mockDriver{
+		name: "codex",
+		caps: domain.Capabilities{Harness: "codex", SupportsNativeResume: true},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(100, "native-"+spec.SessionID, sink)
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				delivered <- input
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			if err := onSpawned(domain.RuntimeLease{SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID, PID: 100, PGID: 100}); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			latestDS = ds
+			mu.Unlock()
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:   st,
+		Drivers: map[string]domain.HarnessDriver{"codex": drv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	res, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "create-empty-stop",
+		SessionID: "sess-empty-stop",
+		Title:     "Stop then continue",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := res.Session.ID
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "send-1",
+		SessionID: sid,
+		Mode:      domain.InputModeSend,
+		Text:      "first turn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	<-delivered
+
+	// Stop with an empty queue sets queue_paused=true.
+	if err := eng.StopSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 2*time.Second, "session interrupted and queue_paused", func() bool {
+		sess, gErr := st.GetSession(ctx, sid)
+		return gErr == nil && sess.Status == domain.SessionStatusInterrupted && sess.QueuePaused
+	})
+
+	// Starting a new user direct send with an empty queue clears the stale pause.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "send-2",
+		SessionID: sid,
+		Mode:      domain.InputModeSend,
+		Text:      "second turn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secondTurn := <-delivered
+	sess, err := st.GetSession(ctx, sid)
+	if err != nil || sess.QueuePaused {
+		t.Fatalf("after user send on empty queue GetSession = (%+v, %v), want QueuePaused=false", sess, err)
+	}
+
+	// Enqueueing a follow-up during the second turn must enter as queued and auto-dispatch.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "queue-1",
+		SessionID: sid,
+		Mode:      domain.InputModeQueue,
+		Text:      "follow-up after unpause",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rawDone, _ := json.Marshal(domain.TurnEventPayload{
+		Kind:   domain.StreamEventKindTurn,
+		Status: domain.TurnStatusCompleted,
+	})
+	mu.Lock()
+	ds := latestDS
+	mu.Unlock()
+	if err := ds.sink.OnEvent(ctx, domain.NewStreamEvent{
+		TurnID:      secondTurn.TurnID,
+		Kind:        domain.StreamEventKindTurn,
+		PayloadJSON: rawDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case followUp := <-delivered:
+		if followUp.Text != "follow-up after unpause" {
+			t.Fatalf("follow-up text = %q, want %q", followUp.Text, "follow-up after unpause")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for queued follow-up message after stale empty pause was cleared")
+	}
 }
 
 // sqliteRecoveryMockStore mirrors SQLite MarkActiveSessionsInterrupted, which transitions
