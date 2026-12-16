@@ -76,6 +76,28 @@
   }: Props = $props();
 
   let headerTaskMenuOpen = $state(false);
+  const headerTaskScopeKey = $derived(`${openGeneration}:${session?.id ?? ""}`);
+
+  $effect(() => {
+    void headerTaskScopeKey;
+    headerTaskMenuOpen = false;
+  });
+
+  function attachTriggerRef(
+    nodeEl: HTMLButtonElement,
+    bind: (el: HTMLButtonElement | null) => void,
+  ) {
+    bind(nodeEl);
+    return {
+      update(next: (el: HTMLButtonElement | null) => void) {
+        bind = next;
+        bind(nodeEl);
+      },
+      destroy() {
+        bind(null);
+      },
+    };
+  }
 
   let editingDraftTitle = $state(false);
   let draftTitleInput = $state("");
@@ -445,10 +467,7 @@
           {#snippet triggerSnippet(triggerProps, setRef)}
             <button
               {...triggerProps}
-              bind:this={
-                () => null,
-                (el) => setRef(el as HTMLButtonElement | null)
-              }
+              use:attachTriggerRef={setRef}
               type="button"
               disabled={!writeEnabled}
               data-testid="header-task-badge"

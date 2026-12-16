@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { Snippet } from "svelte";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import type { AtlassianApi } from "../../lib/api.js";
   import { safeExternalHttpUrl } from "../../lib/crq.js";
@@ -63,15 +63,17 @@
 
   $effect(() => {
     if (!open) return;
-    manualMode = !canUseJira;
-    jiraUnavailable = false;
-    manualKey = task?.key ?? "";
-    manualUrl = task?.url ?? "";
-    manualError = "";
-    saveError = "";
-    if (!canUseJira) {
-      void tick().then(() => manualKeyInput?.focus());
-    }
+    untrack(() => {
+      manualMode = !canUseJira;
+      jiraUnavailable = false;
+      manualKey = task?.key ?? "";
+      manualUrl = task?.url ?? "";
+      manualError = "";
+      saveError = "";
+      if (!canUseJira) {
+        void tick().then(() => manualKeyInput?.focus());
+      }
+    });
   });
 
   async function commit(next: SessionTask | null): Promise<void> {
@@ -95,8 +97,8 @@
     event.preventDefault();
     manualError = "";
     const key = manualKey.trim();
-    if (!key || /\s/.test(key) || key.length > 128) {
-      manualError = "Укажите ключ задачи без пробелов (например, TEAM-123).";
+    if (!key || /[\s`]/.test(key) || key.length > 128) {
+      manualError = "Укажите ключ задачи без пробелов и обратных кавычек (например, TEAM-123).";
       return;
     }
     const url = manualUrl.trim();

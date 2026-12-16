@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -117,6 +118,8 @@ func (c *connection) containsCredential(text string) bool {
 }
 
 func (s *Service) verify(ctx context.Context, c *connection) error {
+	verifyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	route := "/rest/api/2/myself"
 	if c.Product == confluence {
 		route = "/rest/api/user/current"
@@ -125,7 +128,7 @@ func (s *Service) verify(ctx context.Context, c *connection) error {
 		AccountID, UserKey, Key, Name, Username, DisplayName, Type string
 		Active                                                     *bool
 	}
-	if err := s.doRequest(ctx, c, route, nil, nil, &user); err != nil {
+	if err := s.doRequest(verifyCtx, c, route, nil, nil, &user); err != nil {
 		return err
 	}
 	if user.Type == "anonymous" || (user.Active != nil && !*user.Active) {

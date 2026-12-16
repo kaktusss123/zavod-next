@@ -133,8 +133,16 @@
       if (site && unsupported) {
         error = "Поиск Jira недоступен. Обновите Завод на выбранном узле.";
       } else if (err instanceof ApiError && (err.isConflict || (!site && (err.isNotFound || unsupported)))) {
-        if (onNotConnected && !site) onNotConnected();
-        else onSettings?.();
+        if (onNotConnected && !site) {
+          onNotConnected();
+        } else if (isTaskMode) {
+          error = "Jira отклонила сохранённый токен или адрес изменился. Обновите настройки или укажите ключ вручную.";
+          errorCanOpenSettings = Boolean(onSettings);
+        } else if (onSettings) {
+          onSettings();
+        } else {
+          error = "Подключение Jira недоступно или токен истёк.";
+        }
       } else if (err instanceof ApiError && err.isNotFound) {
         error = "Задача не найдена или недоступна. Проверьте ключ и разрешённые проекты.";
         errorCanOpenSettings = true;

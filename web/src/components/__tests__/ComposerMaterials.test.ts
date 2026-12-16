@@ -378,6 +378,107 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(host.querySelector('[data-testid="work-task-card"]')?.textContent).toContain("EXPLICIT-9");
   });
 
+  it("preserves in-progress manual edits in SessionTaskPopover across WebSocket session updates", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockResolvedValue({ issues: [issue], truncated: false });
+    const stores = createTestStores({ atlassian });
+    activateSession(stores, [], {
+      task: { key: "TEAM-7", title: "Inspect logs", source: "jira" },
+    });
+    await mountApp(stores);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
+    await flushAll();
+    document.body.querySelector<HTMLButtonElement>('[data-testid="session-task-switch-manual"]')!.click();
+    await flushAll();
+
+    const keyInput = document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')!;
+    keyInput.value = "WIP-99";
+    keyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    // Simulate a WebSocket session snapshot/delta replacing stores.session.session while the popover is open.
+    stores.session.session = {
+      ...stores.session.session!,
+      title: "Updated over WebSocket",
+    };
+    await flushAll();
+
+    expect(document.body.querySelector('[data-testid="session-task-popover"]')).not.toBeNull();
+    expect(document.body.querySelector<HTMLInputElement>('[data-testid="session-task-manual-key"]')?.value).toBe("WIP-99");
+  });
+
+  it("keeps SessionTaskPopover open on expired Jira 409 so users can still unbind or switch to manual entry", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(409, "conflict", "expired"));
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockResolvedValue({
+      id: "sess-1",
+      seq: 2,
+      nodeEpoch: "epoch-local",
+    });
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], {
+      id: "sess-1",
+      task: { key: "TEAM-7", title: "Inspect logs", url: issue.url, source: "jira" },
+    });
+    await mountApp(stores);
+
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
+    await flushAll();
+
+    const popover = document.body.querySelector<HTMLElement>('[data-testid="session-task-popover"]');
+    expect(popover).not.toBeNull();
+    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
+    expect(popover!.querySelector('[role="alert"]')?.textContent).toContain("токен");
+    expect(popover!.querySelector('[data-testid="session-task-switch-manual"]')).not.toBeNull();
+
+    popover!.querySelector<HTMLButtonElement>('[data-testid="session-task-clear"]')!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", { taskPatch: {} });
+  });
+
+  it("surfaces Composer session task patch failures and hides task binding when read-only", async () => {
+    const atlassian = jiraApi();
+    atlassian.lookupJiraIssues
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Full details" }], truncated: false })
+      .mockResolvedValueOnce({ issues: [issue], truncated: false })
+      .mockResolvedValueOnce({ issues: [{ ...issue, description: "Full details" }], truncated: false });
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockRejectedValue(
+      new ApiError(500, "internal_error", "patch failed"),
+    );
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], { id: "sess-1" });
+    await mountApp(stores);
+
+    // Writable session: clicking "Сделать задачей сессии" calls patchSession and surfaces failure cleanly.
+    await openJira();
+    const pick = async (label: string) => {
+      const buttons = document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button');
+      Array.from(buttons).find((b) => b.textContent?.includes(label))!.click();
+      await flushAll();
+    };
+    await pick(issue.title);
+    await pick("Сделать задачей сессии");
+    expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", {
+      taskPatch: {
+        task: { key: issue.key, title: issue.title, url: issue.url, source: "jira" },
+      },
+    });
+    expect(host.querySelector('[data-testid="composer-footer"]')?.textContent).toContain("patch failed");
+
+    // Read-only session (offline node): "Сделать задачей сессии" is hidden.
+    stores.session.subscriptionError = "node_offline";
+    await flushAll();
+    await openJira();
+    await pick(issue.title);
+    const popupButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-testid="composer-suggestion-popup"] button'),
+    ).map((b) => b.textContent?.trim());
+    expect(popupButtons).toContain("Вставить ссылку");
+    expect(popupButtons).not.toContain("Сделать задачей сессии");
+  });
+
   it("does not suggest changing credentials when the node only supports Jira settings", async () => {
     const atlassian = jiraApi();
     atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(400, "bad_request", 'unknown peer method "jira_issue_lookup"'));

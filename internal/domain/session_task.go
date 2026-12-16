@@ -36,10 +36,10 @@ func NormalizeSessionTask(in *SessionTask) (*SessionTask, error) {
 		return nil, nil
 	}
 	key := strings.TrimSpace(in.Key)
-	if key == "" || len(key) > 128 || strings.IndexFunc(key, func(r rune) bool {
+	if key == "" || len(key) > 128 || strings.ContainsRune(key, '`') || strings.IndexFunc(key, func(r rune) bool {
 		return unicode.IsControl(r) || unicode.IsSpace(r)
 	}) >= 0 {
-		return nil, fmt.Errorf("%w: task.key must be 1..128 non-whitespace characters", ErrBadRequest)
+		return nil, fmt.Errorf("%w: task.key must be 1..128 non-whitespace characters without backticks", ErrBadRequest)
 	}
 	title := strings.TrimSpace(in.Title)
 	if utf8.RuneCountInString(title) > 300 || strings.IndexFunc(title, unicode.IsControl) >= 0 {

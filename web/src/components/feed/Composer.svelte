@@ -1427,15 +1427,28 @@
           popup.reset();
           if (catalogNodeId) onOpenJiraSettings?.(catalogNodeId, addButtonEl);
         }}
-        onSelectTask={(nextTask) => {
-          popup.reset();
-          subviewFileQuery = null;
-          if (mode === "draft") {
-            firstSend.setTask(nextTask);
-          } else if (canWriteSession) {
-            void sessionStore.patchSession({ taskPatch: { task: nextTask } });
-          }
-        }}
+        onSelectTask={(mode === "draft" ? !firstSend.isLaunchLocked : canWriteSession)
+          ? async (nextTask) => {
+              subviewFileQuery = null;
+              popup.close({ buttonEl: addButtonEl, textareaEl });
+              if (mode === "draft") {
+                firstSend.setTask(nextTask);
+                return;
+              }
+              commandNotice = null;
+              try {
+                const res = await sessionStore.patchSession({ taskPatch: { task: nextTask } });
+                if (!res) {
+                  commandNotice = "Не удалось прикрепить задачу к сессии.";
+                }
+              } catch (err) {
+                commandNotice =
+                  err instanceof Error && err.message.trim()
+                    ? err.message
+                    : "Не удалось прикрепить задачу к сессии.";
+              }
+            }
+          : undefined}
         onProjectFileQueryChange={(q) => {
           subviewFileQuery = q;
         }}

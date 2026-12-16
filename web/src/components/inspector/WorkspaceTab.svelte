@@ -104,9 +104,17 @@
     onOpenJiraSettings,
   }: Props = $props();
 
-  let taskPopoverOpen = $state(false);
+  let taskEditPopoverOpen = $state(false);
+  let taskAttachPopoverOpen = $state(false);
   const boundTask = $derived<Schemas["SessionTask"] | null>(session.session?.task ?? null);
   const boundTaskHref = $derived(safeExternalHttpUrl(boundTask?.url));
+
+  $effect(() => {
+    void session.activeNodeId;
+    void session.activeSessionId;
+    taskEditPopoverOpen = false;
+    taskAttachPopoverOpen = false;
+  });
 
   async function saveWorkspaceSessionTask(next: Schemas["SessionTask"] | null): Promise<void> {
     const res = await session.patchSession({
@@ -873,7 +881,7 @@
               </Tooltip>
             {/if}
             <SessionTaskPopover
-              bind:open={taskPopoverOpen}
+              bind:open={taskEditPopoverOpen}
               task={boundTask}
               nodeId={session.activeNodeId}
               {atlassian}
@@ -1281,7 +1289,7 @@
         {/if}
         {#if !boundTask}
           <SessionTaskPopover
-            bind:open={taskPopoverOpen}
+            bind:open={taskAttachPopoverOpen}
             task={null}
             nodeId={session.activeNodeId}
             {atlassian}

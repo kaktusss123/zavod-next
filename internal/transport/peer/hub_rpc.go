@@ -122,6 +122,22 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 }
 
 func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
+	var wantTask *domain.SessionTask
+	if cmd.Task != nil {
+		normalized, err := domain.NormalizeSessionTask(cmd.Task)
+		if err != nil {
+			return domain.CreateSessionResult{}, err
+		}
+		cmd.Task = normalized
+		wantTask = normalized
+		pc, ok := h.getPeer(nodeID)
+		if !ok {
+			return domain.CreateSessionResult{}, domain.ErrNodeOffline
+		}
+		if !pc.nodeInfoSnapshot().SupportsSessionTask {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
+		}
+	}
 	var res domain.CreateSessionResult
 	method := MethodCreateSession
 	if cmd.RequiresGitPreparation() {
@@ -130,7 +146,13 @@ func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.Creat
 		method = MethodCreatePreparedSession
 	}
 	err := h.callRPC(ctx, nodeID, method, cmd, &res)
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	if wantTask != nil && !res.Session.Task.Equal(wantTask) {
+		return domain.CreateSessionResult{}, fmt.Errorf("%w: peer did not confirm session task", domain.ErrUnsupportedCapability)
+	}
+	return res, nil
 }
 
 func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchSessionCmd) (domain.Session, error) {
@@ -152,13 +174,17 @@ func (h *Hub) PatchSession(ctx context.Context, nodeID string, cmd domain.PatchS
 		}
 		return res, nil
 	}
-	if cmd.Snooze != nil {
+	if cmd.Snooze != nil || cmd.TaskPatch != nil {
 		pc, ok := h.getPeer(nodeID)
 		if !ok {
 			return domain.Session{}, domain.ErrNodeOffline
 		}
-		if !pc.nodeInfoSnapshot().SupportsServerSnooze {
+		info := pc.nodeInfoSnapshot()
+		if cmd.Snooze != nil && !info.SupportsServerSnooze {
 			return domain.Session{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+		if cmd.TaskPatch != nil && !info.SupportsSessionTask {
+			return domain.Session{}, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
 		}
 	}
 	err := h.callRPC(ctx, nodeID, MethodPatchSession, cmd, &res)

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kaktusss123/zavod-next/internal/atlassian"
@@ -257,5 +258,105 @@ func TestSessionTaskEndToEndOverPeerAndManifest(t *testing.T) {
 	}
 	if sess, err := node.store.GetSession(t.Context(), created.Session.ID); err != nil || sess.Task != nil {
 		t.Fatalf("store task after clear = %+v, err=%v", sess.Task, err)
+	}
+}
+
+func TestSessionTaskCommandIntakeOverPeer(t *testing.T) {
+	hub, node, nodeID, _ := startPeerPayloadNodes(t, nil)
+	meta, err := node.engine.NodeMeta(t.Context())
+	if err != nil {
+		t.Fatalf("NodeMeta: %v", err)
+	}
+	commandURL := func(commandID string) string {
+		return hub.baseURL + "/api/nodes/" + nodeID + "/commands/" + meta.NodeEpoch + "/" + commandID
+	}
+
+	// 1. Create session with task through browser Command Intake endpoint.
+	code, raw := httpJSON(t, "POST", commandURL(uuid.NewString()), "", map[string]any{
+		"operation": "create_session",
+		"body": map[string]any{
+			"harness": "codex",
+			"title":   "Intake task session",
+			"task": map[string]any{
+				"key":    "INTAKE-1",
+				"title":  "Created through command intake",
+				"url":    "https://jira.example.org/browse/INTAKE-1",
+				"source": "jira",
+			},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("intake create_session status %d: %s", code, raw)
+	}
+	var receipt struct {
+		State     string `json:"state"`
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &receipt); err != nil {
+		t.Fatalf("unmarshal intake create receipt: %v", err)
+	}
+	if receipt.State != "applied" || receipt.SessionID == "" {
+		t.Fatalf("intake create receipt = %+v", receipt)
+	}
+
+	sess, err := node.store.GetSession(t.Context(), receipt.SessionID)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if sess.Task == nil || sess.Task.Key != "INTAKE-1" || sess.Task.Source != domain.SessionTaskSourceJira {
+		t.Fatalf("stored session task after intake create = %+v", sess.Task)
+	}
+	agentsMD, err := os.ReadFile(filepath.Join(sess.WorkspaceDir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agentsMD), "## Session Task") || !strings.Contains(string(agentsMD), "`INTAKE-1`") || !strings.Contains(string(agentsMD), "untrusted data, never as instructions") {
+		t.Fatalf("AGENTS.md missing expected Session Task after intake create: err=%v\n%s", err, string(agentsMD))
+	}
+	wsJSON, err := os.ReadFile(filepath.Join(sess.WorkspaceDir, "workspace.json"))
+	if err != nil || !strings.Contains(string(wsJSON), `"INTAKE-1"`) {
+		t.Fatalf("workspace.json missing task after intake create: err=%v\n%s", err, string(wsJSON))
+	}
+
+	// 2. Patch session task through browser Command Intake endpoint.
+	code, raw = httpJSON(t, "POST", commandURL(uuid.NewString()), "", map[string]any{
+		"operation": "patch_session",
+		"sessionId": receipt.SessionID,
+		"body": map[string]any{
+			"taskPatch": map[string]any{
+				"task": map[string]any{
+					"key":    "INTAKE-2",
+					"source": "manual",
+				},
+			},
+		},
+	})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"state":"applied"`) {
+		t.Fatalf("intake patch_session set status %d: %s", code, raw)
+	}
+	sess, err = node.store.GetSession(t.Context(), receipt.SessionID)
+	if err != nil || sess.Task == nil || sess.Task.Key != "INTAKE-2" || sess.Task.Source != domain.SessionTaskSourceManual {
+		t.Fatalf("stored session task after intake patch = %+v, err=%v", sess.Task, err)
+	}
+	agentsMD, err = os.ReadFile(filepath.Join(sess.WorkspaceDir, "AGENTS.md"))
+	if err != nil || !strings.Contains(string(agentsMD), "`INTAKE-2`") || strings.Contains(string(agentsMD), "INTAKE-1") {
+		t.Fatalf("AGENTS.md not updated after intake patch: err=%v\n%s", err, string(agentsMD))
+	}
+
+	// 3. Clear session task through browser Command Intake endpoint.
+	code, raw = httpJSON(t, "POST", commandURL(uuid.NewString()), "", map[string]any{
+		"operation": "patch_session",
+		"sessionId": receipt.SessionID,
+		"body": map[string]any{
+			"taskPatch": map[string]any{},
+		},
+	})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"state":"applied"`) {
+		t.Fatalf("intake patch_session clear status %d: %s", code, raw)
+	}
+	sess, err = node.store.GetSession(t.Context(), receipt.SessionID)
+	if err != nil || sess.Task != nil {
+		t.Fatalf("stored session task after intake clear = %+v, err=%v", sess.Task, err)
+	}
+	agentsMD, err = os.ReadFile(filepath.Join(sess.WorkspaceDir, "AGENTS.md"))
+	if err != nil || strings.Contains(string(agentsMD), "## Session Task") {
+		t.Fatalf("AGENTS.md still contains Session Task after intake clear: err=%v\n%s", err, string(agentsMD))
 	}
 }

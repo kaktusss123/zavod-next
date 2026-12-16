@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/localkey"
@@ -50,9 +49,10 @@ var (
 )
 
 func New(dir string, transport http.RoundTripper) *Service {
+	// Per-operation deadlines live on request contexts (15s verify, 25s query, 60s attachment download)
+	// so a client-level timeout does not cut off large attachment reads prematurely.
 	return &Service{dir: dir, client: &http.Client{
 		Transport:     transport,
-		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, active: make(map[string]*connection), generation: make(map[string]uint64)}
 }

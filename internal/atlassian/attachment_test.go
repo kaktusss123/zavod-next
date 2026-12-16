@@ -108,6 +108,9 @@ func TestDownloadJiraAttachmentCloudRedirectStripsCredentials(t *testing.T) {
 		}
 	})
 	baseURL = login.BaseURL
+	if s.client.Timeout != 0 {
+		t.Fatalf("s.client.Timeout = %v, want 0 so attachment downloads honor their 60s request context", s.client.Timeout)
+	}
 	login.Edition = cloud
 	login.Email = "user@example.org"
 	mustConnect(t, s, jira, login)
