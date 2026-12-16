@@ -9,7 +9,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -249,16 +248,73 @@ func autoApproveBase(modes []string) string {
 }
 
 func (c catalog) clone() catalog {
-	c.models = slices.Clone(c.models)
-	for i := range c.models {
-		c.models[i].ThinkingLevels = slices.Clone(c.models[i].ThinkingLevels)
-	}
+	c.models = cloneModels(c.models)
 	c.modes = slices.Clone(c.modes)
 	return c
 }
 
-func fallbackCatalog() catalog {
-	return catalog{modes: []string{"default", "accept-edits", "auto", "plan"}}
+func cloneModels(models []domain.ModelInfo) []domain.ModelInfo {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make([]domain.ModelInfo, len(models))
+	for i, m := range models {
+		out[i] = domain.ModelInfo{
+			ID:             m.ID,
+			DisplayName:    m.DisplayName,
+			ThinkingLevels: slices.Clone(m.ThinkingLevels),
+			IsDefault:      m.IsDefault,
+		}
+	}
+	return out
+}
+
+func modelsEqual(a, b []domain.ModelInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].ID != b[i].ID ||
+			a[i].DisplayName != b[i].DisplayName ||
+			a[i].IsDefault != b[i].IsDefault ||
+			!slices.Equal(a[i].ThinkingLevels, b[i].ThinkingLevels) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasModelID(models []domain.ModelInfo, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, m := range models {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func equalCatalog(a, b catalog) bool {
+	return a.availability == b.availability &&
+		a.defaultModelID == b.defaultModelID &&
+		a.defaultThinkingLevel == b.defaultThinkingLevel &&
+		a.defaultPermissionMode == b.defaultPermissionMode &&
+		slices.Equal(a.modes, b.modes) &&
+		modelsEqual(a.models, b.models)
+}
+
+func emptyCatalog(availability string) catalog {
+	return catalog{availability: availability}
+}
+
+func classifyCatalogError(err error) string {
+	var rpcErr *transport.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == -32000 {
+		return domain.HarnessAuthRequired
+	}
+	return transport.ProbeFailure(err)
 }
 
 var knownPermissionModeKinds = map[string]domain.PermissionModeKind{
@@ -285,148 +341,81 @@ func permissionModeKinds(modes []string) map[string]domain.PermissionModeKind {
 	return kinds
 }
 
-type catalogFetch struct {
-	done   chan struct{}
-	result catalog
-}
-
-type catalogCache struct {
-	mu         sync.Mutex
-	generation uint64
-	result     catalog
-	expires    time.Time
-	inflight   *catalogFetch
+func (d *Driver) newCatalogCache() *transport.CatalogCache[catalog] {
+	return transport.NewCatalogCache(transport.CatalogCacheConfig[catalog]{
+		TTL:             d.cfg.ModelListCacheTTL,
+		FailureCooldown: d.cfg.ModelListFailureCooldown,
+		ProbeTimeout:    d.cfg.ModelListTimeout,
+		Probe:           d.fetchCatalog,
+		Clone:           catalog.clone,
+		Equal:           equalCatalog,
+		Empty:           emptyCatalog,
+		ClassifyError:   classifyCatalogError,
+	})
 }
 
 func (d *Driver) catalogGeneration() uint64 {
-	cache := &d.catalogCache
-	cache.mu.Lock()
-	gen := cache.generation
-	cache.mu.Unlock()
-	return gen
+	return d.catalogCache.Generation()
 }
 
-// recordOpenedCatalog repairs a degraded or empty cached model catalog after a live session
-// opens cleanly (for instance after a temporary proxy outage caused an auth_required probe).
-// Healthy, unexpired caches are left untouched; session/load openings only clear a cached
-// failure cooldown so the next Capabilities probe runs a clean session/new discovery instead
-// of caching per-session defaults or a partial model list.
+// recordOpenedCatalog updates the cached catalog after a live session opens cleanly.
+// For session/new, it repairs degraded/expired caches and also updates a cached ready
+// entry whenever the observed models or modes changed. For session/load, degraded
+// caches clear their failure cooldown so the next probe runs session/new, while a
+// cached ready entry updates if session/load reported a different non-empty model or
+// mode set.
 func (d *Driver) recordOpenedCatalog(gen uint64, fromNewSession bool, opened catalog) {
 	if d.cfg.Models != nil {
 		return
 	}
-	cache := &d.catalogCache
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if cache.generation != gen {
-		return
-	}
-	if cache.result.availability == domain.HarnessReady && len(cache.result.models) > 0 && time.Now().Before(cache.expires) {
-		return
-	}
-	if fromNewSession && len(opened.models) > 0 {
-		next := opened.clone()
-		if len(next.modes) == 0 {
-			next.modes = fallbackCatalog().modes
-		}
-		next.availability = domain.HarnessReady
-		cache.generation++
-		cache.result = next
-		cache.expires = time.Now().Add(d.cfg.ModelListCacheTTL)
-		cache.inflight = nil
-		return
-	}
-	// Clear any cached failure cooldown (e.g. after session/load or empty metadata) so the
-	// next Capabilities probe immediately fetches the authoritative catalog via session/new.
-	if cache.result.availability != domain.HarnessReady || len(cache.result.models) == 0 {
-		cache.generation++
-		cache.expires = time.Time{}
-		cache.inflight = nil
-	}
-}
-
-func (d *Driver) invalidateCatalogCache() {
-	cache := &d.catalogCache
-	cache.mu.Lock()
-	cache.generation++
-	cache.result = catalog{}
-	cache.expires = time.Time{}
-	cache.inflight = nil
-	cache.mu.Unlock()
-}
-
-func (d *Driver) resolveCatalog(ctx context.Context) catalog {
-	if d.cfg.Models != nil {
-		catalog := fallbackCatalog()
-		catalog.models = d.cfg.Models
-		catalog.availability = domain.HarnessUnverified
-		return catalog.clone()
-	}
-
-	cache := &d.catalogCache
-	cache.mu.Lock()
-	if time.Now().Before(cache.expires) {
-		result := cache.result.clone()
-		cache.mu.Unlock()
-		return result
-	}
-	if ctx.Err() != nil {
-		if len(cache.result.models) > 0 {
-			result := cache.result.clone()
-			cache.mu.Unlock()
-			return result
-		}
-		cache.mu.Unlock()
-		return fallbackCatalog()
-	}
-	if fetch := cache.inflight; fetch != nil {
-		cache.mu.Unlock()
-		select {
-		case <-fetch.done:
-			return fetch.result.clone()
-		case <-ctx.Done():
-			cache.mu.Lock()
-			if len(cache.result.models) > 0 {
-				result := cache.result.clone()
-				cache.mu.Unlock()
-				return result
+	d.catalogCache.UpdateIfGeneration(gen, func(cur catalog, hasValue, expired bool) (catalog, transport.LiveUpdateAction) {
+		degraded := !hasValue || cur.availability != domain.HarnessReady || len(cur.models) == 0
+		if fromNewSession && len(opened.models) > 0 {
+			next := opened.clone()
+			next.availability = domain.HarnessReady
+			if degraded || expired || !modelsEqual(cur.models, next.models) || !slices.Equal(cur.modes, next.modes) {
+				return next, transport.LiveUpdateReplace
 			}
-			cache.mu.Unlock()
-			return fallbackCatalog()
+			return cur, transport.LiveUpdateNoop
 		}
-	}
-	fetch := &catalogFetch{done: make(chan struct{})}
-	fetchGen := cache.generation
-	cache.inflight = fetch
-	cache.mu.Unlock()
+		if degraded {
+			return catalog{}, transport.LiveUpdateClearCooldown
+		}
+		next := cur.clone()
+		changed := false
+		if len(opened.models) > 0 && !modelsEqual(cur.models, opened.models) {
+			next.models = cloneModels(opened.models)
+			if !hasModelID(next.models, next.defaultModelID) {
+				next.defaultModelID = opened.defaultModelID
+				next.defaultThinkingLevel = opened.defaultThinkingLevel
+			}
+			changed = true
+		}
+		if len(opened.modes) > 0 && !slices.Equal(cur.modes, opened.modes) {
+			next.modes = slices.Clone(opened.modes)
+			if next.defaultPermissionMode != "" && !slices.Contains(next.modes, next.defaultPermissionMode) {
+				next.defaultPermissionMode = opened.defaultPermissionMode
+			}
+			changed = true
+		}
+		if changed {
+			return next, transport.LiveUpdateReplace
+		}
+		return cur, transport.LiveUpdateNoop
+	})
+}
 
-	result, err := d.fetchCatalog(ctx)
-	ttl := d.cfg.ModelListCacheTTL
-	cache.mu.Lock()
-	if err != nil {
-		ttl = d.cfg.ModelListFailureCooldown
-		result = fallbackCatalog()
-		if cache.generation == fetchGen && len(cache.result.models) > 0 {
-			result = cache.result
+func (d *Driver) resolveCatalog(ctx context.Context, refresh bool) catalog {
+	if d.cfg.Models != nil {
+		return catalog{
+			models:       cloneModels(d.cfg.Models),
+			availability: domain.HarnessUnverified,
 		}
-		result.availability = transport.ProbeFailure(err)
-		var rpcErr *transport.RPCError
-		if errors.As(err, &rpcErr) && rpcErr.Code == -32000 {
-			result.availability = domain.HarnessAuthRequired
-		}
-	} else if len(result.modes) == 0 {
-		result.modes = fallbackCatalog().modes
 	}
-	if ctx.Err() == nil && cache.generation == fetchGen {
-		cache.result, cache.expires = result, time.Now().Add(ttl)
+	if refresh {
+		return d.catalogCache.Refresh(ctx)
 	}
-	if cache.inflight == fetch {
-		cache.inflight = nil
-	}
-	fetch.result = result
-	close(fetch.done)
-	cache.mu.Unlock()
-	return result.clone()
+	return d.catalogCache.Get(ctx)
 }
 
 func (d *Driver) fetchCatalog(ctx context.Context) (_ catalog, err error) {

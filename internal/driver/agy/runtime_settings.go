@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -88,9 +89,22 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	if s.nativeID == "" || sessionID != s.nativeID {
 		return
 	}
+	prevBase := s.autoApproveBase
 	switch update.Type {
 	case "config_option_update":
-		s.observed = observedFromOptions(parseConfigOptions(update.ConfigOptions), "", "")
+		opts := parseConfigOptions(update.ConfigOptions)
+		if modeOpts := flattenOptions(opts.mode.Options); len(modeOpts) > 0 {
+			modes := make([]string, 0, len(modeOpts))
+			for _, opt := range modeOpts {
+				if opt.Value != "" && opt.Value != domain.PermissionModeZavodAutoApprove && !slices.Contains(modes, opt.Value) {
+					modes = append(modes, opt.Value)
+				}
+			}
+			if len(modes) > 0 {
+				s.autoApproveBase = autoApproveBase(modes)
+			}
+		}
+		s.observed = observedFromOptions(opts, "", "")
 	case "current_mode_update":
 		var next domain.ExecutionSettings
 		if s.observed != nil {
@@ -103,7 +117,9 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	}
 	// A different native mode must not inherit the user's approval policy.
 	// An unrelated partial config snapshot need not mention mode at all.
-	if s.observed != nil && s.observed.PermissionMode != "" && s.observed.PermissionMode != s.autoApproveBase {
+	if s.autoApproveBase == "" ||
+		(s.observed != nil && s.observed.PermissionMode != "" &&
+			s.observed.PermissionMode != prevBase && s.observed.PermissionMode != s.autoApproveBase) {
 		s.autoApprove = false
 		s.modeRevision++
 	}

@@ -1009,7 +1009,7 @@ export interface components {
          * @description Semantic classification of a harness permission mode. Only known modes are classified; unknown modes are omitted from `Capabilities.permissionModeKinds`.
          * @enum {string}
          */
-        PermissionModeKind: "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "zavod_auto_approve" | "plan";
+        PermissionModeKind: "read_only" | "workspace_on_request" | "workspace_untrusted" | "unrestricted" | "manual" | "accept_edits" | "automatic" | "zavod_auto_approve" | "plan";
         Capabilities: {
             harness: string;
             /**
@@ -2368,7 +2368,7 @@ export interface components {
             type: "unsubscribe.session";
             subId: string;
         };
-        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
+        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["NodeCapabilitiesFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
         ShellSnapshotFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -2417,6 +2417,15 @@ export interface components {
             type: "node.update";
             nodeId: string;
             status: components["schemas"]["NodeUpdateStatus"];
+        };
+        NodeCapabilitiesFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "node.capabilities";
+            nodeId: string;
+            capabilities: components["schemas"]["Capabilities"][];
         };
         SessionSnapshotFrame: {
             /**
@@ -2895,7 +2904,10 @@ export type $defs = Record<string, never>;
 export interface operations {
     listNodes: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Force live capability re-probe on local and online peer nodes, bypassing cache TTL. */
+                refresh?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;

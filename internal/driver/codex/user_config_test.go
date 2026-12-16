@@ -55,9 +55,9 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 	t.Run("empty mode workspace only omits overrides", func(t *testing.T) {
 		spec := domain.LaunchSpec{WorkspaceDir: wsDir}
 		cwd := effectiveCodexCwd(spec)
-		ap, sb, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
-		if ap != "" || sb != "" || policy != nil {
-			t.Fatalf("got (%q, %q, %+v), want empty/nil", ap, sb, policy)
+		ap, sb, reviewer, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+		if ap != "" || sb != "" || reviewer != "" || policy != nil {
+			t.Fatalf("got (%q, %q, %q, %+v), want empty/nil", ap, sb, reviewer, policy)
 		}
 
 		params := newTurnStartParams(spec, nil, "thr-1", "msg-1", "gpt-5.4")
@@ -71,6 +71,9 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 		}
 		if _, hasAP := obj["approvalPolicy"]; hasAP {
 			t.Fatalf("turn/start unexpectedly included approvalPolicy: %s", raw)
+		}
+		if _, hasAR := obj["approvalsReviewer"]; hasAR {
+			t.Fatalf("turn/start unexpectedly included approvalsReviewer: %s", raw)
 		}
 		if _, hasSP := obj["sandboxPolicy"]; hasSP {
 			t.Fatalf("turn/start unexpectedly included sandboxPolicy: %s", raw)
@@ -86,9 +89,9 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 		if cwd != proj1 {
 			t.Fatalf("effectiveCodexCwd = %q, want %q", cwd, proj1)
 		}
-		ap, sb, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
-		if ap != "" || sb != "" || policy != nil {
-			t.Fatalf("got (%q, %q, %+v), want empty/nil", ap, sb, policy)
+		ap, sb, reviewer, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+		if ap != "" || sb != "" || reviewer != "" || policy != nil {
+			t.Fatalf("got (%q, %q, %q, %+v), want empty/nil", ap, sb, reviewer, policy)
 		}
 	})
 
@@ -101,9 +104,9 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 			},
 		}
 		cwd := effectiveCodexCwd(spec)
-		ap, sb, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
-		if ap != "" || sb != "" {
-			t.Fatalf("expected empty thread approval/sandbox, got (%q, %q)", ap, sb)
+		ap, sb, reviewer, policy := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+		if ap != "" || sb != "" || reviewer != "" {
+			t.Fatalf("expected empty thread approval/sandbox/reviewer, got (%q, %q, %q)", ap, sb, reviewer)
 		}
 		wantPolicy := &sandboxPolicy{
 			Type:          "workspaceWrite",
@@ -114,22 +117,24 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit modes keep exact existing behavior", func(t *testing.T) {
+	t.Run("explicit modes map approvalPolicy, sandbox, and approvalsReviewer", func(t *testing.T) {
 		cases := []struct {
-			mode       string
-			wantAP     string
-			wantSB     string
-			wantPolicy string
+			mode         string
+			wantAP       string
+			wantSB       string
+			wantReviewer string
+			wantPolicy   string
 		}{
-			{"on-request", "on-request", "workspace-write", "workspaceWrite"},
-			{"untrusted", "untrusted", "workspace-write", "workspaceWrite"},
-			{"never", "never", "danger-full-access", "dangerFullAccess"},
-			{"read-only", "untrusted", "read-only", "readOnly"},
+			{"read-only", "on-request", "read-only", "user", "readOnly"},
+			{"on-request", "on-request", "workspace-write", "user", "workspaceWrite"},
+			{"auto", "on-request", "workspace-write", "auto_review", "workspaceWrite"},
+			{"never", "never", "danger-full-access", "", "dangerFullAccess"},
+			{"untrusted", "untrusted", "workspace-write", "", "workspaceWrite"},
 		}
 		for _, tc := range cases {
-			ap, sb, policy := resolveApprovalAndSandbox(tc.mode, wsDir, wsDir, nil)
-			if ap != tc.wantAP || sb != tc.wantSB || policy == nil || policy.Type != tc.wantPolicy {
-				t.Fatalf("mode %q: got (%q, %q, %+v), want (%q, %q, %q)", tc.mode, ap, sb, policy, tc.wantAP, tc.wantSB, tc.wantPolicy)
+			ap, sb, reviewer, policy := resolveApprovalAndSandbox(tc.mode, wsDir, wsDir, nil)
+			if ap != tc.wantAP || sb != tc.wantSB || reviewer != tc.wantReviewer || policy == nil || policy.Type != tc.wantPolicy {
+				t.Fatalf("mode %q: got (%q, %q, %q, %+v), want (%q, %q, %q, %q)", tc.mode, ap, sb, reviewer, policy, tc.wantAP, tc.wantSB, tc.wantReviewer, tc.wantPolicy)
 			}
 		}
 	})
@@ -175,7 +180,7 @@ func TestResolveApprovalAndSandboxPreservesNativeConfigWhenEmpty(t *testing.T) {
 			Projects:     []domain.ProjectRef{{CanonicalPath: canonicalWT}},
 		}
 		cwd := effectiveCodexCwd(spec)
-		_, _, policy := resolveApprovalAndSandbox("", cwd, spec.WorkspaceDir, spec.Projects)
+		_, _, _, policy := resolveApprovalAndSandbox("", cwd, spec.WorkspaceDir, spec.Projects)
 		wantPolicy := &sandboxPolicy{
 			Type:          "workspaceWrite",
 			WritableRoots: []string{wsDir, canonicalWT, wantCommonGitDir},

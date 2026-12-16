@@ -19,6 +19,7 @@ import (
 var (
 	_ domain.HarnessDriver             = (*Driver)(nil)
 	_ domain.ConfigurableHarnessDriver = (*Driver)(nil)
+	_ domain.LiveCapabilitiesDriver    = (*Driver)(nil)
 )
 
 // Driver implements domain.HarnessDriver for the Codex CLI app-server protocol.
@@ -28,7 +29,7 @@ type Driver struct {
 	servers        map[serverKey]*appServer
 	launchSpec     domain.HarnessLaunchSpec
 	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
-	modelCache     modelCache
+	catalogCache   *transport.CatalogCache[modelCatalog]
 }
 
 func (d *Driver) closeTr(ctx context.Context, tr *transport.JsonRpcStdioTransport) error {
@@ -44,7 +45,9 @@ func New(cfg Config) *Driver {
 	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
 	cfg.BaseArgs = slices.Clone(cfg.BaseArgs)
 	cfg.ExtraArgs = slices.Clone(cfg.ExtraArgs)
-	return &Driver{cfg: cfg}
+	d := &Driver{cfg: cfg}
+	d.catalogCache = d.newCatalogCache()
+	return d
 }
 
 // Name returns the canonical harness identifier ("codex").
@@ -63,7 +66,17 @@ func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.launchSpec = spec.Clone()
 	clear(d.servers)
 	d.launchMu.Unlock()
-	d.invalidateModelCache()
+	d.catalogCache.Invalidate()
+}
+
+// SetCapabilitiesObserver registers a callback invoked whenever visible capabilities change.
+func (d *Driver) SetCapabilitiesObserver(fn func()) {
+	d.catalogCache.SetOnChange(fn)
+}
+
+// Close stops background capability recovery timers and probes cleanly.
+func (d *Driver) Close() {
+	d.catalogCache.Close()
 }
 
 func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
@@ -92,12 +105,15 @@ func (d *Driver) transportConfig(launch domain.HarnessLaunchSpec) transport.Conf
 
 // Capabilities reports the real capabilities of the Codex app-server driver.
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
-	cat := d.resolveCatalog(ctx)
-	modes := DefaultPermissionModes()
-	defaultModelID, defaultThinkingLevel, defaultPermissionMode := resolveCapabilityDefaults(cat, d.readUserConfig(), modes)
-	if ctx.Err() != nil {
-		cat.availability = domain.HarnessUnavailable
-	}
+	return d.buildCapabilities(d.resolveCatalog(ctx, false)), nil
+}
+
+// RefreshCapabilities bypasses cache TTL and probes codex app-server live.
+func (d *Driver) RefreshCapabilities(ctx context.Context) (domain.Capabilities, error) {
+	return d.buildCapabilities(d.resolveCatalog(ctx, true)), nil
+}
+
+func (d *Driver) buildCapabilities(cat modelCatalog) domain.Capabilities {
 	return domain.Capabilities{
 		Availability:          cat.availability,
 		Harness:               HarnessName,
@@ -107,54 +123,12 @@ func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) 
 		SupportsSubagents:     true,
 		DialogAnswerMode:      domain.DialogAckModeWrittenToStdin,
 		Models:                cat.models,
-		PermissionModes:       modes,
-		PermissionModeKinds:   DefaultPermissionModeKinds(),
-		DefaultModelID:        defaultModelID,
-		DefaultThinkingLevel:  defaultThinkingLevel,
-		DefaultPermissionMode: defaultPermissionMode,
-	}, nil
-}
-
-func resolveCapabilityDefaults(cat modelCatalog, userCfg codexUserConfig, modes []string) (modelID, thinkingLevel, permissionMode string) {
-	findModel := func(id string) *domain.ModelInfo {
-		if id == "" {
-			return nil
-		}
-		for i := range cat.models {
-			if cat.models[i].ID == id {
-				return &cat.models[i]
-			}
-		}
-		return nil
+		PermissionModes:       cat.modes,
+		PermissionModeKinds:   permissionModeKinds(cat.modes),
+		DefaultModelID:        cat.defaultModelID,
+		DefaultThinkingLevel:  cat.defaultThinkingLevel,
+		DefaultPermissionMode: cat.defaultPermissionMode,
 	}
-
-	selected := findModel(userCfg.model)
-	if selected == nil {
-		selected = findModel(cat.defaultModelID)
-	}
-	if selected != nil {
-		modelID = selected.ID
-	}
-
-	if effort := strings.TrimSpace(userCfg.modelReasoningEffort); effort != "" {
-		if selected != nil {
-			if slices.Contains(selected.ThinkingLevels, effort) {
-				thinkingLevel = effort
-			}
-		} else if len(cat.models) > 0 && slices.Contains(cat.models[0].ThinkingLevels, effort) {
-			thinkingLevel = effort
-		}
-	}
-	if thinkingLevel == "" && selected != nil {
-		if effort := cat.defaultEfforts[selected.ID]; effort != "" && slices.Contains(selected.ThinkingLevels, effort) {
-			thinkingLevel = effort
-		}
-	}
-
-	if policy := strings.ToLower(strings.TrimSpace(userCfg.approvalPolicy)); policy != "" && slices.Contains(modes, policy) {
-		permissionMode = policy
-	}
-	return modelID, thinkingLevel, permissionMode
 }
 
 // Codex thread, model and turn IDs read from the CLI are limited independently
@@ -316,17 +290,18 @@ func openThread(
 	}
 
 	cwd := effectiveCodexCwd(spec)
-	approvalPolicy, sandboxMode, _ := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
+	approvalPolicy, sandboxMode, approvalsReviewer, _ := resolveApprovalAndSandbox(spec.PermissionMode, cwd, spec.WorkspaceDir, spec.Projects)
 	var openRes transport.CallResult
 	if spec.NativeSessionID != "" {
 		openRes = sess.callOpen(ctx, tr, "thread/resume", threadResumeParams{
-			Config:         config,
-			ThreadID:       spec.NativeSessionID,
-			Model:          spec.ModelID,
-			Cwd:            cwd,
-			ApprovalPolicy: approvalPolicy,
-			Sandbox:        sandboxMode,
-			ExcludeTurns:   true,
+			Config:            config,
+			ThreadID:          spec.NativeSessionID,
+			Model:             spec.ModelID,
+			Cwd:               cwd,
+			ApprovalPolicy:    approvalPolicy,
+			ApprovalsReviewer: approvalsReviewer,
+			Sandbox:           sandboxMode,
+			ExcludeTurns:      true,
 		})
 		if openRes.Err != nil && !canStartMissingThread(spec, openRes.RPCError) {
 			return fmt.Errorf("codex thread/resume: %w", openRes.Err)
@@ -335,11 +310,12 @@ func openThread(
 	resuming := spec.NativeSessionID != "" && openRes.Err == nil
 	if !resuming {
 		openRes = sess.callOpen(ctx, tr, "thread/start", threadStartParams{
-			Config:         config,
-			Model:          spec.ModelID,
-			Cwd:            cwd,
-			ApprovalPolicy: approvalPolicy,
-			Sandbox:        sandboxMode,
+			Config:            config,
+			Model:             spec.ModelID,
+			Cwd:               cwd,
+			ApprovalPolicy:    approvalPolicy,
+			ApprovalsReviewer: approvalsReviewer,
+			Sandbox:           sandboxMode,
 		})
 		if openRes.Err != nil {
 			return fmt.Errorf("codex thread/start: %w", openRes.Err)

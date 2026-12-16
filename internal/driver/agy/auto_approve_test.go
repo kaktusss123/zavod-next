@@ -70,6 +70,62 @@ func TestZavodAutoApproveNativeModeAndRevocation(t *testing.T) {
 	}
 }
 
+func TestConfigOptionUpdateRefreshesAutoApproveBase(t *testing.T) {
+	s := newSession(Config{}, domain.LaunchSpec{}, nil, "")
+	s.mu.Lock()
+	s.nativeID = "native-1"
+	s.autoApproveBase = "default"
+	s.autoApprove = true
+	s.observed = &domain.ExecutionSettings{PermissionMode: "default"}
+	s.mu.Unlock()
+
+	// config_option_update announces "auto" in mode options while current mode remains "default".
+	s.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-1",
+		"update": {
+			"sessionUpdate": "config_option_update",
+			"configOptions": [{
+				"id": "mode",
+				"category": "mode",
+				"currentValue": "default",
+				"options": [{"value": "default"}, {"value": "auto"}, {"value": "plan"}]
+			}]
+		}
+	}`))
+
+	s.mu.Lock()
+	gotBase := s.autoApproveBase
+	gotAutoApprove := s.autoApprove
+	s.mu.Unlock()
+	if gotBase != "auto" {
+		t.Fatalf("autoApproveBase = %q, want %q", gotBase, "auto")
+	}
+	if !gotAutoApprove {
+		t.Fatal("active autoApprove must not be revoked when native mode stayed on previous base")
+	}
+
+	// Switching currentValue to "plan" revokes active autoApprove.
+	s.handleNotification("session/update", json.RawMessage(`{
+		"sessionId": "native-1",
+		"update": {
+			"sessionUpdate": "config_option_update",
+			"configOptions": [{
+				"id": "mode",
+				"category": "mode",
+				"currentValue": "plan",
+				"options": [{"value": "default"}, {"value": "auto"}, {"value": "plan"}]
+			}]
+		}
+	}`))
+
+	s.mu.Lock()
+	gotAutoApproveAfter := s.autoApprove
+	s.mu.Unlock()
+	if gotAutoApproveAfter {
+		t.Fatal("autoApprove must be revoked when currentValue drifts to plan")
+	}
+}
+
 func TestZavodAutoApproveRequiresCompatibleNativeReply(t *testing.T) {
 	for _, fixture := range []string{"config-conflict", "mode-conflict"} {
 		t.Run(fixture, func(t *testing.T) {

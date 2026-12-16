@@ -17,12 +17,11 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
-	"github.com/kaktusss123/zavod-next/internal/driver/codex"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 func TestCapabilitiesHonest(t *testing.T) {
-	d := codex.New(codex.Config{Models: codex.DefaultModels()})
+	d := dynamicFakeDriver("model_list_paginated", nil, nil)
 	if d.Name() != "codex" {
 		t.Fatalf("expected harness name codex, got %q", d.Name())
 	}
@@ -40,12 +39,13 @@ func TestCapabilitiesHonest(t *testing.T) {
 	if !caps.SupportsSteer || !caps.SupportsThinking || !caps.SupportsNativeResume || !caps.SupportsSubagents {
 		t.Fatalf("expected codex capability flags true, got %+v", caps)
 	}
-	if len(caps.Models) == 0 || len(caps.PermissionModes) == 0 {
-		t.Fatalf("expected non-empty models and permissionModes, got %+v", caps)
+	if len(caps.Models) == 0 || !slices.Equal(caps.PermissionModes, []string{"read-only", "on-request", "auto", "never"}) {
+		t.Fatalf("unexpected discovered models/permissionModes: %+v", caps)
 	}
 	wantKinds := map[string]domain.PermissionModeKind{
+		"read-only":  domain.PermissionModeKindReadOnly,
 		"on-request": domain.PermissionModeKindWorkspaceOnRequest,
-		"untrusted":  domain.PermissionModeKindWorkspaceUntrusted,
+		"auto":       domain.PermissionModeKindAutomatic,
 		"never":      domain.PermissionModeKindUnrestricted,
 	}
 	if len(caps.PermissionModeKinds) != len(wantKinds) {

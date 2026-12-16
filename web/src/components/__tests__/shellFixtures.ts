@@ -140,7 +140,17 @@ export function createTestStores(
   apiOverrides: Partial<ZavodApi> = {},
   options: { firstSendStorage?: FirstSendStorage | null } = {},
 ): AppStores {
-  const api = createMockApi(apiOverrides);
+  let currentStores: AppStores | null = null;
+  const defaultListNodes = vi.fn<ZavodApi["listNodes"]>(async () => ({
+    localNodeId: currentStores?.shell.localNodeId ?? "node-local",
+    nodes: currentStores
+      ? JSON.parse(JSON.stringify(Object.values(currentStores.shell.nodes)))
+      : [],
+  }));
+  const api = createMockApi({
+    listNodes: defaultListNodes,
+    ...apiOverrides,
+  });
   const stores = createAppStores({
     api,
     preferencesStorage: createMemoryStorage(),
@@ -149,6 +159,7 @@ export function createTestStores(
         ? options.firstSendStorage
         : createMemoryStorage(),
   });
+  currentStores = stores;
   stores.ws.status = "connected";
   stores.shell.localNodeId = "node-local";
   stores.shell.nodes = {

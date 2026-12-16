@@ -29,9 +29,17 @@ interface PermissionModeKindSpec {
 }
 
 const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeKindSpec>> = {
+  read_only: {
+    label: "Только чтение",
+    description: "Без записи; изменения и команды по запросу",
+    icon: "lock-keyhole",
+    defaultEligible: false,
+    elevated: false,
+    warmAccent: false,
+  },
   workspace_on_request: {
-    label: "По запросу",
-    description: "Запись в проекте, остальное с запросом",
+    label: "В проекте",
+    description: "Правки и команды в песочнице проекта; выход наружу с запросом",
     icon: "pencil-line",
     defaultEligible: true,
     elevated: false,
@@ -47,7 +55,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   unrestricted: {
     label: "Полный доступ",
-    description: "Команды и запись без подтверждения",
+    description: "Команды и запись без песочницы и подтверждений",
     icon: "shield-off",
     defaultEligible: false,
     elevated: true,
@@ -71,7 +79,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   automatic: {
     label: "Авто",
-    description: "Часть операций разрешается сама",
+    description: "Обычные операции разрешаются сами, рискованные — с подтверждением",
     icon: "sparkles",
     defaultEligible: false,
     elevated: true,

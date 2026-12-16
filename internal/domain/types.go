@@ -194,6 +194,7 @@ type PermissionModeKind string
 const PermissionModeZavodAutoApprove = "zavod-auto-approve"
 
 const (
+	PermissionModeKindReadOnly           PermissionModeKind = "read_only"
 	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
 	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
 	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"

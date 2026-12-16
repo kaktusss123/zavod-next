@@ -27,8 +27,8 @@
     thinkingState?: ParamFieldState;
     runtimeComparison?: SessionLaunchComparison | null;
     restartAvailability?: ProcessRestartAvailability;
-    refreshingModels?: boolean;
-    onRefreshModels?: () => void | Promise<void>;
+    refreshingCapabilities?: boolean;
+    onRefreshCapabilities?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
     isPhone?: boolean;
     onRequestApplyRestart?: (triggerEl?: HTMLElement | null) => void;
     onSelectHarness?: (harness: string) => void;
@@ -48,8 +48,8 @@
     thinkingState = EMPTY_PARAM_FIELD_STATE,
     runtimeComparison = null,
     restartAvailability,
-    refreshingModels = false,
-    onRefreshModels,
+    refreshingCapabilities = false,
+    onRefreshCapabilities,
     isPhone = false,
     onRequestApplyRestart,
     onSelectHarness,
@@ -198,7 +198,7 @@
       ),
   );
 
-  const AUTO_REFRESH_COOLDOWN_MS = 10_000;
+  const AUTO_REFRESH_COOLDOWN_MS = 20_000;
   let lastAutoRefreshMs = 0;
 
   $effect(() => {
@@ -211,17 +211,13 @@
   });
 
   $effect(() => {
-    if (!open || !onRefreshModels) return;
-    const needsRefresh =
-      activeCapability?.availability === "auth_required" ||
-      activeCapability?.availability === "unavailable";
-    if (!needsRefresh) return;
+    if (!open || !onRefreshCapabilities) return;
     untrack(() => {
-      if (refreshingModels) return;
+      if (refreshingCapabilities) return;
       const now = Date.now();
       if (now - lastAutoRefreshMs < AUTO_REFRESH_COOLDOWN_MS) return;
       lastAutoRefreshMs = now;
-      void onRefreshModels();
+      void onRefreshCapabilities();
     });
   });
 
@@ -488,16 +484,16 @@
                       {/if}
                       <span>Список моделей временно не загружен</span>
                     </div>
-                    {#if onRefreshModels || canClearModel}
+                    {#if onRefreshCapabilities || canClearModel}
                       <div class="flex flex-wrap items-center gap-1.5">
-                        {#if onRefreshModels}
+                        {#if onRefreshCapabilities}
                           <button
                             type="button"
                             data-testid="composer-model-refresh"
-                            disabled={refreshingModels}
+                            disabled={refreshingCapabilities}
                             onclick={() => {
                               lastAutoRefreshMs = Date.now();
-                              void onRefreshModels();
+                              void onRefreshCapabilities({ refresh: true });
                             }}
                             class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3 text-xs'
@@ -506,9 +502,9 @@
                             <Icon
                               name="refresh-cw"
                               size={12}
-                              class={refreshingModels ? "animate-spin" : ""}
+                              class={refreshingCapabilities ? "animate-spin" : ""}
                             />
-                            <span>{refreshingModels ? "Обновление…" : "Обновить список"}</span>
+                            <span>{refreshingCapabilities ? "Обновление…" : "Обновить список"}</span>
                           </button>
                         {/if}
                         {#if canClearModel}
@@ -557,6 +553,32 @@
                       bind:value={modelSearch}
                       class="h-[1.9375rem] min-w-0 flex-1 rounded-[0.4375rem] border-0 bg-[#1d1d1d] px-2 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
                     />
+                    {#if onRefreshCapabilities}
+                      <Tooltip
+                        text={refreshingCapabilities ? "Обновление…" : "Обновить модели и режимы"}
+                        placement="top"
+                      >
+                        <button
+                          type="button"
+                          data-testid="composer-model-refresh"
+                          disabled={refreshingCapabilities}
+                          aria-label={refreshingCapabilities ? "Обновление списка моделей…" : "Обновить список моделей"}
+                          onclick={() => {
+                            lastAutoRefreshMs = Date.now();
+                            void onRefreshCapabilities({ refresh: true });
+                          }}
+                          class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] bg-[#1d1d1d] text-[#aaaaaa] transition-colors hover:bg-[#2a2a2a] hover:text-white disabled:opacity-45 cursor-pointer {isPhone
+                            ? 'h-[44px] w-[44px]'
+                            : 'h-[1.9375rem] w-[1.9375rem]'}"
+                        >
+                          <Icon
+                            name="refresh-cw"
+                            size={13}
+                            class={refreshingCapabilities ? "animate-spin" : ""}
+                          />
+                        </button>
+                      </Tooltip>
+                    {/if}
                   </div>
                   {#if filteredModels.length === 0}
                     <div
@@ -605,11 +627,34 @@
                   {/if}
                 {/if}
               {:else if mode === "session" && !activeCapability}
-                <div class="rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
-                  Каталог моделей недоступен на этом узле.
+                <div class="flex flex-col gap-2 rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
+                  <div>Каталог моделей недоступен на этом узле.</div>
                   {#if modelId}
-                    <div class="mt-0.5 text-[#eeeeee]">
+                    <div class="text-[#eeeeee]">
                       Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}
+                    </div>
+                  {/if}
+                  {#if onRefreshCapabilities}
+                    <div>
+                      <button
+                        type="button"
+                        data-testid="composer-model-refresh"
+                        disabled={refreshingCapabilities}
+                        onclick={() => {
+                          lastAutoRefreshMs = Date.now();
+                          void onRefreshCapabilities({ refresh: true });
+                        }}
+                        class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                          ? 'min-h-[44px] px-3 text-xs'
+                          : ''}"
+                      >
+                        <Icon
+                          name="refresh-cw"
+                          size={12}
+                          class={refreshingCapabilities ? "animate-spin" : ""}
+                        />
+                        <span>{refreshingCapabilities ? "Обновление…" : "Обновить список"}</span>
+                      </button>
                     </div>
                   {/if}
                 </div>

@@ -1991,6 +1991,156 @@ describe("Pilot session recovery", () => {
     expect(shell.isNodeCatalogConfirmed("agent-dev")).toBe(false);
   });
 
+  it("applies node.capabilities in place, filters missing harnesses, preserves newer push over stale loadNodes, and forwards refresh", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    const pending: ((catalog: Catalog) => void)[] = [];
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const onNodesLoaded = vi.fn();
+    const shell = new ShellStore(
+      createFakeTransport(),
+      createMockApi({ listNodes }),
+      undefined,
+      onNodesLoaded,
+    );
+
+    const initial = shell.loadNodes();
+    pending.shift()!({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "Mac",
+          role: "local",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          capabilities: [
+            {
+              harness: "codex",
+              availability: "unavailable",
+              models: [],
+              permissionModes: [],
+              supportsSteer: true,
+              supportsThinking: true,
+              supportsNativeResume: true,
+              supportsSubagents: true,
+              dialogAnswerMode: "protocol_acked",
+            },
+          ],
+        },
+      ],
+    });
+    await initial;
+    expect(onNodesLoaded).toHaveBeenCalledTimes(1);
+
+    // Start a stale in-flight loadNodes, then receive a live node.capabilities push
+    const staleLoad = shell.loadNodes();
+    shell.handleFrame({
+      type: "node.capabilities",
+      nodeId: "mac",
+      capabilities: [
+        {
+          harness: "codex",
+          availability: "ready",
+          models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["high"] }],
+          permissionModes: ["read-only", "on-request", "auto", "never"],
+          permissionModeKinds: {
+            "read-only": "read_only",
+            "on-request": "workspace_on_request",
+            auto: "automatic",
+            never: "unrestricted",
+          },
+          supportsSteer: true,
+          supportsThinking: true,
+          supportsNativeResume: true,
+          supportsSubagents: true,
+          dialogAnswerMode: "protocol_acked",
+        },
+        {
+          harness: "pi",
+          availability: "missing",
+          models: [],
+          permissionModes: [],
+          supportsSteer: false,
+          supportsThinking: false,
+          supportsNativeResume: false,
+          supportsSubagents: false,
+          dialogAnswerMode: "protocol_acked",
+        },
+      ],
+    });
+
+    expect(shell.getNode("mac")?.capabilities).toHaveLength(1);
+    expect(shell.getNode("mac")?.capabilities[0]).toMatchObject({
+      harness: "codex",
+      availability: "ready",
+      permissionModes: ["read-only", "on-request", "auto", "never"],
+    });
+    expect(onNodesLoaded).toHaveBeenCalledTimes(2);
+
+    // Resolving the stale REST response must NOT clobber the fresher WS push
+    pending.shift()!({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "Mac",
+          role: "local",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          capabilities: [
+            {
+              harness: "codex",
+              availability: "unavailable",
+              models: [],
+              permissionModes: [],
+              supportsSteer: true,
+              supportsThinking: true,
+              supportsNativeResume: true,
+              supportsSubagents: true,
+              dialogAnswerMode: "protocol_acked",
+            },
+          ],
+        },
+      ],
+    });
+    await staleLoad;
+    expect(shell.getNode("mac")?.capabilities[0].availability).toBe("ready");
+    expect(shell.getNode("mac")?.capabilities[0].models).toHaveLength(1);
+
+    // Explicit refresh passes { refresh: true } to listNodes and updates capabilities
+    const forced = shell.loadNodes({ refresh: true });
+    expect(listNodes).toHaveBeenLastCalledWith({ refresh: true });
+    pending.shift()!({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "Mac",
+          role: "local",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          capabilities: [
+            {
+              harness: "codex",
+              availability: "ready",
+              models: [{ id: "gpt-5.5", displayName: "GPT-5.5", thinkingLevels: ["high"] }],
+              permissionModes: ["read-only", "on-request"],
+              supportsSteer: true,
+              supportsThinking: true,
+              supportsNativeResume: true,
+              supportsSubagents: true,
+              dialogAnswerMode: "protocol_acked",
+            },
+          ],
+        },
+      ],
+    });
+    await forced;
+    expect(shell.getNode("mac")?.capabilities[0].models[0].id).toBe("gpt-5.5");
+  });
+
   it("tracks workspaceRevision on terminal turns, terminal tool calls, and project mutations", () => {
     const transport = createFakeTransport();
     const session = new SessionStore(transport);

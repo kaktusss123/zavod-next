@@ -787,8 +787,9 @@ func TestCapabilitiesConcurrentCache(t *testing.T) {
 	if _, err := os.Stat(fresh.Cwd); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("probe directory not removed: %v", err)
 	}
-	driver.catalogCache.expires = time.Now().Add(-time.Second)
-	checkCatalog(t, driver)
+	if _, err := driver.RefreshCapabilities(t.Context()); err != nil {
+		t.Fatalf("RefreshCapabilities: %v", err)
+	}
 	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new", "session/close")
 }
 
@@ -822,37 +823,46 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 	t.Run("auth", func(t *testing.T) {
 		cfg, log := fakeConfig(t, "auth")
 		d := New(cfg)
+		defer d.Close()
 		for range 2 {
 			caps, err := d.Capabilities(t.Context())
-			if err != nil || caps.Availability != domain.HarnessAuthRequired || len(caps.Models) != 0 || !slices.Contains(caps.PermissionModes, "plan") {
+			if err != nil || caps.Availability != domain.HarnessAuthRequired ||
+				len(caps.Models) != 0 || len(caps.PermissionModes) != 0 || len(caps.PermissionModeKinds) != 0 {
 				t.Fatalf("unexpected fallback %+v (%v)", caps, err)
 			}
 		}
 		wantMethods(t, log, "initialize", "session/new")
-		d.catalogCache.expires = time.Now().Add(-time.Second)
-		_, _ = d.Capabilities(t.Context())
+		_, _ = d.RefreshCapabilities(t.Context())
 		wantMethods(t, log, "initialize", "session/new", "initialize", "session/new")
 		_, err := d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "Authentication required") {
 			t.Fatalf("launch must surface auth error: %v", err)
 		}
 	})
-	t.Run("live session open refreshes cached auth failure immediately", func(t *testing.T) {
-		cfg, _ := fakeConfig(t, "legacy")
+	t.Run("live session open refreshes cached auth failure and updates ready catalog when modes or models change", func(t *testing.T) {
+		controlFile := filepath.Join(t.TempDir(), "state")
+		if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _ := fakeConfig(t, "control-file")
+		cfg.ExtraEnv = map[string]string{"AGY_CONTROL_FILE": controlFile}
 		cfg.ModelListFailureCooldown = time.Hour
 		d := New(cfg)
-		// Seed a cached auth_required failure as if startup probed while proxy was down.
-		d.catalogCache.mu.Lock()
-		d.catalogCache.result = fallbackCatalog()
-		d.catalogCache.result.availability = domain.HarnessAuthRequired
-		d.catalogCache.expires = time.Now().Add(time.Hour)
-		d.catalogCache.mu.Unlock()
+		defer d.Close()
 
+		changes := 0
+		d.SetCapabilitiesObserver(func() { changes++ })
+
+		// Seed a cached auth_required failure via a real failed probe.
 		before, err := d.Capabilities(t.Context())
-		if err != nil || before.Availability != domain.HarnessAuthRequired || len(before.Models) != 0 {
-			t.Fatalf("before open = (%+v, %v), want auth_required + empty models", before, err)
+		if err != nil || before.Availability != domain.HarnessAuthRequired || len(before.Models) != 0 || len(before.PermissionModes) != 0 {
+			t.Fatalf("before open = (%+v, %v), want auth_required + empty models/modes", before, err)
 		}
 
+		// Flip fake CLI to healthy and open a live session.
+		if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		sess, err := d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
 		if err != nil {
 			t.Fatalf("Start: %v", err)
@@ -864,29 +874,56 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 			t.Fatalf("after open = (%+v, %v), want ready + populated models", after, err)
 		}
 
-		// Healthy unexpired cache must not be overwritten by subsequent session openings.
-		d.catalogCache.mu.Lock()
-		d.catalogCache.result.defaultModelID = "pinned-global-default"
-		d.catalogCache.mu.Unlock()
+		// Live session/new observing a different real mode/model set updates the cached ready entry and fires onChange.
+		changesBeforeUpdate := changes
 		gen := d.catalogGeneration()
 		d.recordOpenedCatalog(gen, true, catalog{
-			models:         []domain.ModelInfo{{ID: "other-model", DisplayName: "Other"}},
-			defaultModelID: "other-model",
+			models:                []domain.ModelInfo{{ID: "other-model", DisplayName: "Other"}},
+			modes:                 []string{"default", "auto", "plan"},
+			defaultModelID:        "other-model",
+			defaultPermissionMode: "auto",
 		})
-		healthy, err := d.Capabilities(t.Context())
-		if err != nil || healthy.DefaultModelID != "pinned-global-default" {
-			t.Fatalf("healthy cache overwritten: got default %q, want pinned-global-default (err=%v)", healthy.DefaultModelID, err)
+		updated, err := d.Capabilities(t.Context())
+		if err != nil || len(updated.Models) != 1 || updated.Models[0].ID != "other-model" ||
+			!slices.Equal(updated.PermissionModes, []string{"default", "auto", "plan", domain.PermissionModeZavodAutoApprove}) {
+			t.Fatalf("ready cache not updated on changed session/new catalog: %+v (err=%v)", updated, err)
+		}
+		if changes != changesBeforeUpdate+1 {
+			t.Fatalf("expected onChange to fire once on ready catalog update, got %d -> %d", changesBeforeUpdate, changes)
+		}
+
+		// Live session/load returning different non-empty modes updates cached ready catalog and fires onChange.
+		gen2 := d.catalogGeneration()
+		d.recordOpenedCatalog(gen2, false, catalog{
+			modes: []string{"default", "plan"},
+		})
+		updated2, err := d.Capabilities(t.Context())
+		if err != nil || !slices.Equal(updated2.PermissionModes, []string{"default", "plan", domain.PermissionModeZavodAutoApprove}) ||
+			len(updated2.Models) != 1 || updated2.Models[0].ID != "other-model" {
+			t.Fatalf("ready cache not updated on changed session/load modes: %+v (err=%v)", updated2, err)
+		}
+		if changes != changesBeforeUpdate+2 {
+			t.Fatalf("expected onChange to fire on session/load mode change, got %d", changes)
 		}
 	})
 	t.Run("session/load clears failed cooldown without caching partial metadata", func(t *testing.T) {
-		cfg, log := fakeConfig(t, "legacy")
+		controlFile := filepath.Join(t.TempDir(), "state")
+		if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, log := fakeConfig(t, "control-file")
+		cfg.ExtraEnv = map[string]string{"AGY_CONTROL_FILE": controlFile}
 		cfg.ModelListFailureCooldown = time.Hour
 		d := New(cfg)
-		d.catalogCache.mu.Lock()
-		d.catalogCache.result = fallbackCatalog()
-		d.catalogCache.result.availability = domain.HarnessAuthRequired
-		d.catalogCache.expires = time.Now().Add(time.Hour)
-		d.catalogCache.mu.Unlock()
+		defer d.Close()
+
+		before, err := d.Capabilities(t.Context())
+		if err != nil || before.Availability != domain.HarnessAuthRequired {
+			t.Fatalf("initial failed probe = (%+v, %v), want auth_required", before, err)
+		}
+		if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
 		// Simulate session/load returning only a partial single-model stub.
 		gen := d.catalogGeneration()
@@ -894,25 +931,19 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 			models:         []domain.ModelInfo{{ID: "session-only-stub", DisplayName: "session-only-stub"}},
 			defaultModelID: "session-only-stub",
 		})
-		d.catalogCache.mu.Lock()
-		expired := d.catalogCache.expires.IsZero()
-		cachedModels := len(d.catalogCache.result.models)
-		d.catalogCache.mu.Unlock()
-		if !expired || cachedModels != 0 {
-			t.Fatalf("session/load should clear cooldown without caching partial models: expired=%v cachedModels=%d", expired, cachedModels)
-		}
 
-		// Next Capabilities call immediately runs a fresh session/new discovery probe.
+		// Next Capabilities call immediately runs a fresh session/new discovery probe instead of serving the partial stub.
 		caps, err := d.Capabilities(t.Context())
-		if err != nil || caps.Availability != domain.HarnessReady || len(caps.Models) == 0 {
+		if err != nil || caps.Availability != domain.HarnessReady || len(caps.Models) == 0 || caps.Models[0].ID == "session-only-stub" {
 			t.Fatalf("post-load Capabilities = (%+v, %v), want ready + discovered models", caps, err)
 		}
-		wantMethods(t, log, "initialize", "session/new", "session/close")
+		wantMethods(t, log, "initialize", "session/new", "initialize", "session/new", "session/close")
 	})
 	t.Run("missing binary", func(t *testing.T) {
 		d := New(Config{BinaryPath: filepath.Join(t.TempDir(), "missing"), CloseGrace: 25 * time.Millisecond})
+		defer d.Close()
 		caps, err := d.Capabilities(t.Context())
-		if err != nil || caps.Availability != domain.HarnessMissing || len(caps.Models) != 0 || caps.Harness != HarnessName {
+		if err != nil || caps.Availability != domain.HarnessMissing || len(caps.Models) != 0 || len(caps.PermissionModes) != 0 || caps.Harness != HarnessName {
 			t.Fatalf("unexpected fallback %+v (%v)", caps, err)
 		}
 		_, err = d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir()}, nil, nil)
@@ -923,6 +954,7 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 	t.Run("cancelled probe", func(t *testing.T) {
 		cfg, log := fakeConfig(t, "slow")
 		d := New(cfg)
+		defer d.Close()
 		ctx, cancel := context.WithCancel(t.Context())
 		finished := make(chan struct{})
 		go func() {
@@ -942,22 +974,30 @@ func TestCapabilitiesFallbackAndCooldown(t *testing.T) {
 	t.Run("caller deadline", func(t *testing.T) {
 		cfg, _ := fakeConfig(t, "slow")
 		d := New(cfg)
+		defer d.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
 		defer cancel()
-		if caps, err := d.Capabilities(ctx); err != nil || len(caps.Models) != 0 {
+		if caps, err := d.Capabilities(ctx); err != nil || len(caps.Models) != 0 || len(caps.PermissionModes) != 0 {
 			t.Fatalf("unexpected deadline fallback %+v (%v)", caps, err)
 		}
 		checkCatalog(t, d)
 	})
 	t.Run("probe deadline", func(t *testing.T) {
-		cfg, _ := fakeConfig(t, "slow")
+		cfg, log := fakeConfig(t, "slow")
 		cfg.ModelListTimeout = 40 * time.Millisecond
+		cfg.ModelListFailureCooldown = time.Minute
 		d := New(cfg)
-		if caps, err := d.Capabilities(t.Context()); err != nil || len(caps.Models) != 0 {
+		defer d.Close()
+		if caps, err := d.Capabilities(t.Context()); err != nil || len(caps.Models) != 0 || len(caps.PermissionModes) != 0 {
 			t.Fatalf("unexpected deadline fallback %+v (%v)", caps, err)
 		}
-		if !time.Now().Before(d.catalogCache.expires) {
-			t.Fatal("probe timeout did not trigger cooldown")
+		before := len(readFrames(t, log))
+		// Second call during cooldown must not re-spawn.
+		if caps, err := d.Capabilities(t.Context()); err != nil || caps.Availability != domain.HarnessUnavailable || len(caps.Models) != 0 {
+			t.Fatalf("cooldown call = (%+v, %v)", caps, err)
+		}
+		if after := len(readFrames(t, log)); after != before {
+			t.Fatalf("probe timeout did not trigger cooldown (%d -> %d frames)", before, after)
 		}
 	})
 }
@@ -1035,7 +1075,7 @@ func TestSessionMetadataDefaultExtraction(t *testing.T) {
 	})
 }
 
-func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
+func TestCapabilitiesHonestFailureTransitionsAndRecovery(t *testing.T) {
 	controlFile := filepath.Join(t.TempDir(), "state")
 	if err := os.WriteFile(controlFile, []byte("ok"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1045,46 +1085,59 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	cfg.ModelListCacheTTL = time.Minute
 	cfg.ModelListFailureCooldown = 150 * time.Millisecond
 	d := New(cfg)
+	defer d.Close()
 
 	// 1. Populate cache.
 	checkCatalog(t, d)
 	wantMethods(t, log, "initialize", "session/new", "session/close")
 
-	// 2. Expire TTL and fail refresh -> previously cached models and defaults stay available during cooldown.
+	// 2. Deterministic auth_required failure ("fail" returns RPC -32000) clears models & modes immediately.
 	if err := os.WriteFile(controlFile, []byte("fail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d.catalogCache.mu.Lock()
-	d.catalogCache.expires = time.Now().Add(-time.Second)
-	d.catalogCache.mu.Unlock()
-
-	checkCatalog(t, d)
-	// Second call during cooldown must not re-spawn.
-	checkCatalog(t, d)
-	if got, _ := d.Capabilities(t.Context()); got.Availability != domain.HarnessAuthRequired {
-		t.Fatalf("stale catalog reported %q", got.Availability)
-	}
-	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new")
-
-	// 3. Empty model response also preserves stale cache.
-	if err := os.WriteFile(controlFile, []byte("empty"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(cfg.ModelListFailureCooldown + 25*time.Millisecond)
-	checkCatalog(t, d)
-
-	// 4. Subsequent refresh succeeds and updates cache.
-	if err := os.WriteFile(controlFile, []byte("updated"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(cfg.ModelListFailureCooldown + 25*time.Millisecond)
-	caps, err := d.Capabilities(t.Context())
+	authCaps, err := d.RefreshCapabilities(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(caps.Models) != 1 || caps.Models[0].ID != "pro" ||
+	if authCaps.Availability != domain.HarnessAuthRequired || len(authCaps.Models) != 0 || len(authCaps.PermissionModes) != 0 {
+		t.Fatalf("deterministic auth failure must clear catalog immediately, got %+v", authCaps)
+	}
+	// Second call during cooldown must not re-spawn.
+	if got, _ := d.Capabilities(t.Context()); got.Availability != domain.HarnessAuthRequired || len(got.Models) != 0 {
+		t.Fatalf("cooldown catalog reported %+v", got)
+	}
+	wantMethods(t, log, "initialize", "session/new", "session/close", "initialize", "session/new")
+
+	// 3. Recovery restores real models and modes.
+	if err := os.WriteFile(controlFile, []byte("updated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caps, err := d.RefreshCapabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps.Availability != domain.HarnessReady || len(caps.Models) != 1 || caps.Models[0].ID != "pro" ||
 		caps.DefaultModelID != "pro" || caps.DefaultThinkingLevel != "high" || caps.DefaultPermissionMode != "auto" {
 		t.Fatalf("expected updated catalog after recovery, got %+v", caps)
+	}
+
+	// 4. Transient empty-model failure obeys 2-failure flake filter: 1st preserves lastGood, 2nd clears honestly.
+	if err := os.WriteFile(controlFile, []byte("empty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstFlake, err := d.RefreshCapabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstFlake.Availability != domain.HarnessReady || len(firstFlake.Models) != 1 || firstFlake.Models[0].ID != "pro" {
+		t.Fatalf("1st transient failure must preserve lastGood, got %+v", firstFlake)
+	}
+	secondFlake, err := d.RefreshCapabilities(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secondFlake.Availability != domain.HarnessUnavailable || len(secondFlake.Models) != 0 || len(secondFlake.PermissionModes) != 0 {
+		t.Fatalf("2nd consecutive transient failure must clear models & modes, got %+v", secondFlake)
 	}
 
 	// 5. ApplyLaunchSpec invalidates cache so a failure does not keep old generation's models.
@@ -1098,8 +1151,8 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(capsAfterApply.Models) != 0 {
-		t.Fatalf("ApplyLaunchSpec must clear stale models across generations, got %+v", capsAfterApply.Models)
+	if len(capsAfterApply.Models) != 0 || len(capsAfterApply.PermissionModes) != 0 {
+		t.Fatalf("ApplyLaunchSpec must clear stale models/modes across generations, got %+v", capsAfterApply)
 	}
 }
 
@@ -1260,9 +1313,20 @@ func terminal(t *testing.T, sink *testSink, turnID string) (domain.TurnEventPayl
 }
 
 func TestPermissionModeKinds(t *testing.T) {
-	caps, err := New(Config{Models: []domain.ModelInfo{{ID: "flash", DisplayName: "Flash"}}}).Capabilities(t.Context())
+	staticCaps, err := New(Config{Models: []domain.ModelInfo{{ID: "flash", DisplayName: "Flash"}}}).Capabilities(t.Context())
 	if err != nil {
-		t.Fatalf("Capabilities failed: %v", err)
+		t.Fatalf("static Capabilities failed: %v", err)
+	}
+	if len(staticCaps.PermissionModes) != 0 || len(staticCaps.PermissionModeKinds) != 0 || staticCaps.DefaultPermissionMode != "" {
+		t.Fatalf("static override must not hardcode fallback modes: (%v, %v, %q)", staticCaps.PermissionModes, staticCaps.PermissionModeKinds, staticCaps.DefaultPermissionMode)
+	}
+
+	cfg, _ := fakeConfig(t, "ok")
+	d := New(cfg)
+	defer d.Close()
+	caps, err := d.Capabilities(t.Context())
+	if err != nil {
+		t.Fatalf("probed Capabilities failed: %v", err)
 	}
 	wantKinds := map[string]domain.PermissionModeKind{
 		"zavod-auto-approve": domain.PermissionModeKindZavodAutoApprove,
@@ -1271,9 +1335,9 @@ func TestPermissionModeKinds(t *testing.T) {
 		"auto":               domain.PermissionModeKindAutomatic,
 		"plan":               domain.PermissionModeKindPlan,
 	}
-	if !reflect.DeepEqual(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan", "zavod-auto-approve"}) || caps.DefaultPermissionMode != "" ||
+	if !reflect.DeepEqual(caps.PermissionModes, []string{"default", "accept-edits", "auto", "plan", "zavod-auto-approve"}) ||
 		!reflect.DeepEqual(caps.PermissionModeKinds, wantKinds) {
-		t.Fatalf("fallback capabilities = (%v, %v), want kinds %v", caps.PermissionModes, caps.PermissionModeKinds, wantKinds)
+		t.Fatalf("probed capabilities = (%v, %v), want kinds %v", caps.PermissionModes, caps.PermissionModeKinds, wantKinds)
 	}
 	wantDynamic := map[string]domain.PermissionModeKind{
 		"default": domain.PermissionModeKindManual,

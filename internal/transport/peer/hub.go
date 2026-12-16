@@ -153,6 +153,8 @@ func (h *Hub) broadcastPeerEvent(pc *peerConn, ev HubEvent) {
 				return
 			}
 			h.lastInfo[pc.peerID] = pc.updateEpoch(ev.NodeEpoch)
+		} else if ev.Type == HubEventNodeCapabilities && ev.Capabilities != nil {
+			h.lastInfo[pc.peerID] = pc.updateCapabilities(ev.Capabilities)
 		}
 	}
 	listeners := make([]HubEventListener, 0, len(h.listeners))

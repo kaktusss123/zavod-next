@@ -380,6 +380,31 @@ describe("firstSendTarget helpers", () => {
       permissionMode: "accept-edits",
       permissionModeKind: "accept_edits",
     });
+
+    // read_only is not auto-selected over workspace_on_request, unless explicitly advertised as defaultPermissionMode
+    const codex4Modes: Capabilities = {
+      ...CAP_CODEX,
+      permissionModes: ["read-only", "on-request", "auto", "never"],
+      permissionModeKinds: {
+        "read-only": "read_only",
+        "on-request": "workspace_on_request",
+        auto: "automatic",
+        never: "unrestricted",
+      },
+      defaultPermissionMode: undefined,
+    };
+    expect(reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [codex4Modes])).toMatchObject({
+      permissionMode: "on-request",
+      permissionModeKind: "workspace_on_request",
+    });
+    expect(
+      reconcileDraftWithCapabilities(createEmptyFirstSendDraft(), [
+        { ...codex4Modes, defaultPermissionMode: "read-only" },
+      ]),
+    ).toMatchObject({
+      permissionMode: "read-only",
+      permissionModeKind: "read_only",
+    });
   });
 
   it("resolves declarative executor visuals safely for known, unknown, and Object.prototype names", () => {

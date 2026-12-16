@@ -16,6 +16,7 @@ func TestExecutionSettingsFromTurnStart(t *testing.T) {
 	}{
 		{"default omits override", domain.LaunchSpec{WorkspaceDir: "/repo"}, "", nil},
 		{"on-request", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "on-request"}, "", &domain.ExecutionSettings{PermissionMode: "on-request"}},
+		{"auto", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "auto"}, "", &domain.ExecutionSettings{PermissionMode: "auto"}},
 		{"full-access", domain.LaunchSpec{WorkspaceDir: "/repo", ThinkingLevel: "high", PermissionMode: "full-access"}, "gpt-5.4", &domain.ExecutionSettings{ModelID: "gpt-5.4", ThinkingLevel: "high", PermissionMode: "never"}},
 		{"readonly", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "readonly"}, "", &domain.ExecutionSettings{PermissionMode: "read-only"}},
 		{"untrusted", domain.LaunchSpec{WorkspaceDir: "/repo", PermissionMode: "untrusted"}, "", &domain.ExecutionSettings{PermissionMode: "untrusted"}},
@@ -37,6 +38,11 @@ func TestParseThreadSettings(t *testing.T) {
 		want *domain.ExecutionSettings
 	}{
 		{"valid+unknown", `{"model":"gpt-5.4","effort":"high","approvalPolicy":"on-request","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false},"extra":{"nested":true}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4", ThinkingLevel: "high", PermissionMode: "on-request"}},
+		{"on-request+user", `{"model":"gpt-5.4","approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4", PermissionMode: "on-request"}},
+		{"auto-review", `{"model":"gpt-5.4","approvalPolicy":"on-request","approvalsReviewer":"auto_review","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4", PermissionMode: "auto"}},
+		{"guardian-subagent", `{"model":"gpt-5.4","approvalPolicy":"on-request","approvalsReviewer":"guardian_subagent","sandboxPolicy":{"type":"workspaceWrite","networkAccess":false}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4", PermissionMode: "auto"}},
+		{"read-only+on-request", `{"model":"gpt-5.4","approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{"type":"readOnly","networkAccess":false}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4", PermissionMode: "read-only"}},
+		{"read-only+untrusted", `{"model":"gpt-5.4","approvalPolicy":"untrusted","sandboxPolicy":{"type":"readOnly","networkAccess":false}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4", PermissionMode: "read-only"}},
 		{"approval-only", `{"model":"gpt-5.4","approvalPolicy":"never"}`, &domain.ExecutionSettings{ModelID: "gpt-5.4"}},
 		{"sandbox-only", `{"model":"gpt-5.4","sandboxPolicy":{"type":"dangerFullAccess"}}`, &domain.ExecutionSettings{ModelID: "gpt-5.4"}},
 		{"mismatched-policy", `{"approvalPolicy":"never","sandboxPolicy":{"type":"workspaceWrite"}}`, nil},

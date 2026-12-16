@@ -95,6 +95,22 @@ func encodeNodeUpdate(nodeID string, status domain.NodeUpdateStatus) ([]byte, er
 	return json.Marshal(frame)
 }
 
+func encodeNodeCapabilities(nodeID string, caps []domain.Capabilities) ([]byte, error) {
+	apiCaps := make([]api.Capabilities, 0, len(caps))
+	for _, c := range caps {
+		apiCaps = append(apiCaps, convert.CapabilitiesToAPI(c))
+	}
+	var frame api.WSServerFrame
+	if err := frame.FromNodeCapabilitiesFrame(api.NodeCapabilitiesFrame{
+		Type:         api.NodeCapabilitiesFrameTypeNodeCapabilities,
+		NodeId:       nodeID,
+		Capabilities: apiCaps,
+	}); err != nil {
+		return nil, err
+	}
+	return json.Marshal(frame)
+}
+
 func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([]byte, error) {
 	state, err := convert.SessionSnapshotStateToAPI(snap)
 	if err != nil {

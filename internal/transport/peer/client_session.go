@@ -201,6 +201,15 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return s.devices(ctx, request)
 	case MethodNodeInfo:
+		var req nodeInfoReq
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &req)
+		}
+		if req.Refresh {
+			if svc, ok := eng.(domain.NodeCapabilitiesService); ok {
+				return svc.RefreshNodeInfo(ctx)
+			}
+		}
 		return eng.NodeInfo(ctx)
 	case methodAcceptCommand, methodGetCommandReceipt, methodAcceptCommandUpload:
 		return s.dispatchCommandRPC(ctx, method, raw, uploadData)
@@ -792,6 +801,42 @@ func (s *localResponder) startShellSub(parentCtx context.Context, wg *sync.WaitG
 			defer wg.Done()
 			s.runUpdateSub(subCtx, updSvc)
 		}()
+	}
+	if capSvc, ok := s.engine.(domain.NodeCapabilitiesService); ok {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.runCapabilitiesSub(subCtx, capSvc)
+		}()
+	}
+}
+
+func (s *localResponder) runCapabilitiesSub(subCtx context.Context, svc domain.NodeCapabilitiesService) {
+	sub, err := svc.SubscribeCapabilities(subCtx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	for {
+		select {
+		case <-subCtx.Done():
+			return
+		case caps, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			raw, mErr := marshalPayload(caps)
+			if mErr != nil {
+				continue
+			}
+			if s.writeEnvelope(subCtx, Envelope{
+				Type:    FrameNodeCapabilities,
+				Payload: raw,
+			}) != nil {
+				return
+			}
+		}
 	}
 }
 

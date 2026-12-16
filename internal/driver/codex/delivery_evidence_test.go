@@ -424,7 +424,7 @@ func deliveryFakeDriver(scenario string, extraEnv map[string]string, maxFrameByt
 		CloseGrace:       100 * time.Millisecond,
 		InitTimeout:      5 * time.Second,
 		InterruptTimeout: 250 * time.Millisecond,
-		Models:           codex.DefaultModels(),
+		Models:           testCodexModels(),
 	})
 }
 

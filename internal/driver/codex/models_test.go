@@ -204,7 +204,16 @@ func TestCapabilitiesModelListCacheDefensiveCopyAndDeduplication(t *testing.T) {
 }
 
 func TestCapabilitiesModelListFallbacks(t *testing.T) {
-	wantDefault := codex.DefaultModels()
+	assertEmptyCatalog := func(t *testing.T, caps domain.Capabilities, wantAvail string) {
+		t.Helper()
+		if caps.Availability != wantAvail {
+			t.Fatalf("Availability = %q, want %q", caps.Availability, wantAvail)
+		}
+		if len(caps.Models) != 0 || len(caps.PermissionModes) != 0 || len(caps.PermissionModeKinds) != 0 ||
+			caps.DefaultModelID != "" || caps.DefaultThinkingLevel != "" || caps.DefaultPermissionMode != "" {
+			t.Fatalf("expected completely empty catalog on failure, got %+v", caps)
+		}
+	}
 
 	t.Run("rpc_error", func(t *testing.T) {
 		d := dynamicFakeDriver("model_list_error", nil, nil)
@@ -212,9 +221,7 @@ func TestCapabilitiesModelListFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Capabilities failed: %v", err)
 		}
-		if !reflect.DeepEqual(caps.Models, wantDefault) {
-			t.Fatalf("Models = %+v, want default %+v", caps.Models, wantDefault)
-		}
+		assertEmptyCatalog(t, caps, domain.HarnessUnavailable)
 	})
 
 	t.Run("all_hidden", func(t *testing.T) {
@@ -223,9 +230,7 @@ func TestCapabilitiesModelListFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Capabilities failed: %v", err)
 		}
-		if !reflect.DeepEqual(caps.Models, wantDefault) {
-			t.Fatalf("Models = %+v, want default %+v", caps.Models, wantDefault)
-		}
+		assertEmptyCatalog(t, caps, domain.HarnessUnavailable)
 	})
 
 	t.Run("timeout", func(t *testing.T) {
@@ -238,9 +243,7 @@ func TestCapabilitiesModelListFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Capabilities failed: %v", err)
 		}
-		if !reflect.DeepEqual(caps.Models, wantDefault) {
-			t.Fatalf("Models = %+v, want default %+v", caps.Models, wantDefault)
-		}
+		assertEmptyCatalog(t, caps, domain.HarnessUnavailable)
 		if elapsed > 2*time.Second {
 			t.Fatalf("Capabilities timeout fallback took too long: %v", elapsed)
 		}
@@ -255,9 +258,7 @@ func TestCapabilitiesModelListFallbacks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Capabilities failed: %v", err)
 		}
-		if !reflect.DeepEqual(caps.Models, wantDefault) {
-			t.Fatalf("Models = %+v, want default %+v", caps.Models, wantDefault)
-		}
+		assertEmptyCatalog(t, caps, domain.HarnessMissing)
 	})
 }
 
@@ -270,16 +271,17 @@ func TestCapabilitiesModelListFailureCooldownAndRecovery(t *testing.T) {
 		"ZAVOD_CODEX_LOG_FILE":     logPath,
 		"ZAVOD_CODEX_RELEASE_FILE": releasePath,
 	}, func(cfg *codex.Config) {
-		cfg.ModelListFailureCooldown = 150 * time.Millisecond
+		cfg.ModelListFailureCooldown = 120 * time.Millisecond
 	})
+	defer d.Close()
 
-	// First call fails and caches fallback for cooldown.
+	// First call fails and caches honest empty catalog for cooldown.
 	caps1, err := d.Capabilities(context.Background())
 	if err != nil {
 		t.Fatalf("first Capabilities failed: %v", err)
 	}
-	if !reflect.DeepEqual(caps1.Models, codex.DefaultModels()) {
-		t.Fatalf("first call Models = %+v, want default", caps1.Models)
+	if caps1.Availability != domain.HarnessUnavailable || len(caps1.Models) != 0 || len(caps1.PermissionModes) != 0 {
+		t.Fatalf("first call = %+v, want unavailable + empty models/modes", caps1)
 	}
 	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 1 {
 		t.Fatalf("initialize count after failure = %d, want 1", got)
@@ -290,20 +292,22 @@ func TestCapabilitiesModelListFailureCooldownAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second Capabilities failed: %v", err)
 	}
-	if !reflect.DeepEqual(caps2.Models, codex.DefaultModels()) {
-		t.Fatalf("cooldown call Models = %+v, want default", caps2.Models)
+	if caps2.Availability != domain.HarnessUnavailable || len(caps2.Models) != 0 {
+		t.Fatalf("cooldown call = %+v, want unavailable + empty", caps2)
 	}
 	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 1 {
 		t.Fatalf("cooldown call unexpectedly re-spawned CLI (initialize count = %d)", got)
 	}
 
-	// Enable recovery and wait for cooldown to expire.
+	// Enable recovery and wait for SWR cooldown expiry + background probe to recover.
 	if err := os.WriteFile(releasePath, []byte("ok"), 0o600); err != nil {
 		t.Fatalf("write release file: %v", err)
 	}
 	waitUntil(t, 2*time.Second, func() bool {
 		caps, err := d.Capabilities(context.Background())
-		return err == nil && len(caps.Models) == 1 && caps.Models[0].ID == "gpt-6.2-recovered"
+		return err == nil && caps.Availability == domain.HarnessReady &&
+			len(caps.Models) == 1 && caps.Models[0].ID == "gpt-6.2-recovered" &&
+			len(caps.PermissionModes) > 0
 	})
 }
 
@@ -334,7 +338,7 @@ func TestCapabilitiesStaticModelsOverrideSkipsSpawnAndDeepCopies(t *testing.T) {
 	}
 }
 
-func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
+func TestCapabilitiesTwoFailureFlakeFilterAndHonestClear(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "stale.log")
@@ -348,8 +352,9 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 		"ZAVOD_CODEX_RELEASE_FILE": controlPath,
 	}, func(cfg *codex.Config) {
 		cfg.ModelListCacheTTL = 120 * time.Millisecond
-		cfg.ModelListFailureCooldown = 200 * time.Millisecond
+		cfg.ModelListFailureCooldown = 150 * time.Millisecond
 	})
+	defer d.Close()
 
 	// 1. Populate cache.
 	caps1, err := d.Capabilities(context.Background())
@@ -357,67 +362,70 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 		t.Fatalf("initial Capabilities failed: %v", err)
 	}
 	if len(caps1.Models) != 1 || caps1.Models[0].ID != "gpt-6.2-sol" ||
-		caps1.DefaultModelID != "gpt-6.2-sol" || caps1.DefaultThinkingLevel != "low" {
+		caps1.DefaultModelID != "gpt-6.2-sol" || caps1.DefaultThinkingLevel != "low" ||
+		len(caps1.PermissionModes) == 0 {
 		t.Fatalf("unexpected initial capabilities: %+v", caps1)
 	}
 	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 1 {
 		t.Fatalf("initial initialize count = %d, want 1", got)
 	}
 
-	// 2. Expire TTL and fail refresh -> previously cached models and defaults survive during cooldown.
+	// 2. 1st transient failure preserves previously verified lastGood briefly.
 	if err := os.WriteFile(controlPath, []byte("fail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(150 * time.Millisecond)
-
-	caps2, err := d.Capabilities(context.Background())
+	caps2, err := d.RefreshCapabilities(context.Background())
 	if err != nil {
-		t.Fatalf("stale-while-error Capabilities failed: %v", err)
+		t.Fatalf("1st RefreshCapabilities failed: %v", err)
 	}
-	if caps2.Availability != domain.HarnessUnavailable || len(caps2.Models) != 1 || caps2.Models[0].ID != "gpt-6.2-sol" ||
-		caps2.DefaultModelID != "gpt-6.2-sol" || caps2.DefaultThinkingLevel != "low" {
-		t.Fatalf("expected stale cached capabilities on error, got %+v", caps2)
+	if caps2.Availability != domain.HarnessReady || len(caps2.Models) != 1 || caps2.Models[0].ID != "gpt-6.2-sol" ||
+		caps2.DefaultModelID != "gpt-6.2-sol" || caps2.DefaultThinkingLevel != "low" || len(caps2.PermissionModes) == 0 {
+		t.Fatalf("1st transient failure must preserve lastGood, got %+v", caps2)
 	}
 	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 2 {
-		t.Fatalf("initialize count after failed refresh = %d, want 2", got)
+		t.Fatalf("initialize count after 1st failure = %d, want 2", got)
 	}
 
-	// Call during cooldown must not re-spawn and must keep preserved models.
+	// Call during cooldown must not re-spawn and keeps preserved models.
 	caps3, err := d.Capabilities(context.Background())
 	if err != nil {
 		t.Fatalf("cooldown Capabilities failed: %v", err)
 	}
-	if caps3.Availability != domain.HarnessUnavailable || len(caps3.Models) != 1 || caps3.Models[0].ID != "gpt-6.2-sol" {
+	if len(caps3.Models) != 1 || caps3.Models[0].ID != "gpt-6.2-sol" {
 		t.Fatalf("expected preserved models during cooldown, got %+v", caps3.Models)
 	}
 	if got := countLogOccurrences(t, logPath, `"method":"initialize"`); got != 2 {
 		t.Fatalf("cooldown call unexpectedly re-spawned CLI (initialize count = %d)", got)
 	}
 
-	// 3. Empty model/list also preserves stale cache.
+	// 3. 2nd consecutive transient failure (empty model/list) clears models, modes, and defaults honestly.
 	if err := os.WriteFile(controlPath, []byte("empty"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(230 * time.Millisecond)
-	capsEmpty, err := d.Capabilities(context.Background())
+	capsCleared, err := d.RefreshCapabilities(context.Background())
 	if err != nil {
-		t.Fatalf("empty refresh Capabilities failed: %v", err)
+		t.Fatalf("2nd RefreshCapabilities failed: %v", err)
 	}
-	if len(capsEmpty.Models) != 1 || capsEmpty.Models[0].ID != "gpt-6.2-sol" {
-		t.Fatalf("expected preserved models on empty refresh, got %+v", capsEmpty.Models)
+	if capsCleared.Availability != domain.HarnessUnavailable || len(capsCleared.Models) != 0 ||
+		len(capsCleared.PermissionModes) != 0 || len(capsCleared.PermissionModeKinds) != 0 ||
+		capsCleared.DefaultModelID != "" || capsCleared.DefaultPermissionMode != "" {
+		t.Fatalf("2nd consecutive transient failure must clear catalog honestly, got %+v", capsCleared)
 	}
 
-	// 4. Subsequent refresh succeeds and updates cache.
+	// 4. Subsequent refresh succeeds and restores models/modes.
 	if err := os.WriteFile(controlPath, []byte("updated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitUntil(t, 2*time.Second, func() bool {
-		caps, err := d.Capabilities(context.Background())
-		return err == nil && len(caps.Models) == 1 && caps.Models[0].ID == "gpt-7.0-next" &&
-			caps.DefaultModelID == "gpt-7.0-next" && caps.DefaultThinkingLevel == "high"
-	})
+	capsRecovered, err := d.RefreshCapabilities(context.Background())
+	if err != nil {
+		t.Fatalf("recovery RefreshCapabilities failed: %v", err)
+	}
+	if capsRecovered.Availability != domain.HarnessReady || len(capsRecovered.Models) != 1 || capsRecovered.Models[0].ID != "gpt-7.0-next" ||
+		capsRecovered.DefaultModelID != "gpt-7.0-next" || capsRecovered.DefaultThinkingLevel != "high" || len(capsRecovered.PermissionModes) == 0 {
+		t.Fatalf("expected updated catalog after recovery, got %+v", capsRecovered)
+	}
 
-	// 5. ApplyLaunchSpec invalidates cache so a failure falls back to DefaultModels instead of old models.
+	// 5. ApplyLaunchSpec invalidates cache immediately so a subsequent failure returns an empty catalog.
 	if err := os.WriteFile(controlPath, []byte("fail"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -428,9 +436,82 @@ func TestCapabilitiesStaleWhileErrorPreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Capabilities after ApplyLaunchSpec failed: %v", err)
 	}
-	if !reflect.DeepEqual(capsAfterApply.Models, codex.DefaultModels()) {
-		t.Fatalf("ApplyLaunchSpec must clear stale models, got %+v", capsAfterApply.Models)
+	if capsAfterApply.Availability != domain.HarnessUnavailable || len(capsAfterApply.Models) != 0 || len(capsAfterApply.PermissionModes) != 0 {
+		t.Fatalf("ApplyLaunchSpec must clear stale models/modes, got %+v", capsAfterApply)
 	}
+}
+
+func TestCapabilitiesDynamicPermissionModesAndConfigRead(t *testing.T) {
+	t.Run("filters modes by permissionProfile/list and configRequirements/read", func(t *testing.T) {
+		t.Setenv("CODEX_HOME", t.TempDir())
+		d := dynamicFakeDriver("model_list_paginated", map[string]string{
+			"ZAVOD_CODEX_PERMISSION_PROFILES": `{"data":[{"id":":read-only","allowed":true},{"id":":workspace","allowed":true},{"id":":danger-full-access","allowed":false}],"nextCursor":null}`,
+			"ZAVOD_CODEX_CONFIG_REQUIREMENTS": `{"requirements":{"allowedApprovalPolicies":["on-request"],"allowedSandboxModes":["workspace-write"]}}`,
+			"ZAVOD_CODEX_CONFIG_READ":         `{"config":{"model":"gpt-6.2-astra","model_reasoning_effort":"high","approval_policy":"on-request","sandbox_mode":"workspace-write","approvals_reviewer":"auto_review"}}`,
+		}, nil)
+		caps, err := d.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities failed: %v", err)
+		}
+		wantModes := []string{"on-request", "auto"}
+		if !reflect.DeepEqual(caps.PermissionModes, wantModes) {
+			t.Fatalf("PermissionModes = %v, want %v", caps.PermissionModes, wantModes)
+		}
+		if caps.DefaultModelID != "gpt-6.2-astra" || caps.DefaultThinkingLevel != "high" || caps.DefaultPermissionMode != "auto" {
+			t.Fatalf("unexpected config/read defaults: model=%q effort=%q mode=%q", caps.DefaultModelID, caps.DefaultThinkingLevel, caps.DefaultPermissionMode)
+		}
+		if _, hasUntrusted := caps.PermissionModeKinds["untrusted"]; hasUntrusted {
+			t.Fatalf("untrusted must never be advertised in PermissionModeKinds: %+v", caps.PermissionModeKinds)
+		}
+	})
+
+	t.Run("omits auto when not OpenAI-authenticated and honors -32601 fallbacks", func(t *testing.T) {
+		t.Setenv("CODEX_HOME", t.TempDir())
+		d := dynamicFakeDriver("model_list_paginated", map[string]string{
+			"ZAVOD_CODEX_ACCOUNT":             `{"requiresOpenaiAuth":false,"account":null}`,
+			"ZAVOD_CODEX_PERMISSION_PROFILES": "unsupported",
+			"ZAVOD_CODEX_CONFIG_REQUIREMENTS": "unsupported",
+			"ZAVOD_CODEX_CONFIG_READ":         "unsupported",
+		}, nil)
+		caps, err := d.Capabilities(context.Background())
+		if err != nil {
+			t.Fatalf("Capabilities failed: %v", err)
+		}
+		if caps.Availability != domain.HarnessUnverified {
+			t.Fatalf("Availability = %q, want %q", caps.Availability, domain.HarnessUnverified)
+		}
+		wantModes := []string{"read-only", "on-request", "never"}
+		if !reflect.DeepEqual(caps.PermissionModes, wantModes) {
+			t.Fatalf("PermissionModes = %v, want %v (auto must be omitted when unverified)", caps.PermissionModes, wantModes)
+		}
+	})
+
+	t.Run("config/read default mode resolution matrix", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			config string
+			want   string
+		}{
+			{"never via approval_policy", `{"config":{"approval_policy":"never"}}`, "never"},
+			{"never via sandbox_mode", `{"config":{"sandbox_mode":"danger-full-access"}}`, "never"},
+			{"read-only via sandbox_mode", `{"config":{"sandbox_mode":"read-only","approval_policy":"on-request"}}`, "read-only"},
+			{"auto via guardian_subagent", `{"config":{"approval_policy":"on-request","approvals_reviewer":"guardian_subagent"}}`, "auto"},
+			{"on-request", `{"config":{"approval_policy":"on-request","approvals_reviewer":"user"}}`, "on-request"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d := dynamicFakeDriver("model_list_paginated", map[string]string{
+					"ZAVOD_CODEX_CONFIG_READ": tc.config,
+				}, nil)
+				caps, err := d.Capabilities(context.Background())
+				if err != nil {
+					t.Fatalf("Capabilities failed: %v", err)
+				}
+				if caps.DefaultPermissionMode != tc.want {
+					t.Fatalf("DefaultPermissionMode = %q, want %q", caps.DefaultPermissionMode, tc.want)
+				}
+			})
+		}
+	})
 }
 
 func TestCapabilitiesDefaultsFromUserConfigAndModelList(t *testing.T) {
@@ -440,7 +521,7 @@ func TestCapabilitiesDefaultsFromUserConfigAndModelList(t *testing.T) {
 			`# comment`,
 			`model = "gpt-6.2-astra" # inline comment`,
 			`model_reasoning_effort = 'high'`,
-			`approval_policy = "untrusted"`,
+			`approval_policy = "on-request"`,
 			`[profiles.other]`,
 			`model = "fallback-model-id"`,
 			`approval_policy = "never"`,
@@ -455,7 +536,7 @@ func TestCapabilitiesDefaultsFromUserConfigAndModelList(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Capabilities failed: %v", err)
 		}
-		if caps.DefaultModelID != "gpt-6.2-astra" || caps.DefaultThinkingLevel != "high" || caps.DefaultPermissionMode != "untrusted" {
+		if caps.DefaultModelID != "gpt-6.2-astra" || caps.DefaultThinkingLevel != "high" || caps.DefaultPermissionMode != "on-request" {
 			t.Fatalf("unexpected defaults: model=%q effort=%q mode=%q", caps.DefaultModelID, caps.DefaultThinkingLevel, caps.DefaultPermissionMode)
 		}
 	})

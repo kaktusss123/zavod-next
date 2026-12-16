@@ -448,6 +448,21 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			UpdateStatus: &status,
 		})
 
+	case FrameNodeCapabilities:
+		var caps []domain.Capabilities
+		if err := json.Unmarshal(env.Payload, &caps); err != nil {
+			return
+		}
+		if caps == nil {
+			caps = []domain.Capabilities{}
+		}
+		pc.hub.broadcastPeerEvent(pc, HubEvent{
+			Type:         HubEventNodeCapabilities,
+			NodeID:       pc.peerID,
+			NodeEpoch:    pc.nodeInfoSnapshot().NodeEpoch,
+			Capabilities: caps,
+		})
+
 	case FrameSessionHistory:
 		pc.mu.Lock()
 		sub := pc.sessionSubs[env.ID]
@@ -547,6 +562,19 @@ func (pc *peerConn) updateEpoch(epoch string) domain.NodeInfo {
 		pc.info.NodeEpoch = epoch
 		pc.info.LastSeenAt = &now
 	}
+	return pc.info
+}
+
+func (pc *peerConn) updateCapabilities(caps []domain.Capabilities) domain.NodeInfo {
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	now := time.Now().UTC()
+	if caps == nil {
+		caps = []domain.Capabilities{}
+	}
+	pc.info.Capabilities = caps
+	pc.info.State = domain.NodeStateOnline
+	pc.info.LastSeenAt = &now
 	return pc.info
 }
 

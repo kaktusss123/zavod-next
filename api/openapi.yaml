@@ -23,6 +23,13 @@ paths:
     get:
       operationId: listNodes
       summary: List local node and known peer nodes
+      parameters:
+        - name: refresh
+          in: query
+          required: false
+          description: Force live capability re-probe on local and online peer nodes, bypassing cache TTL.
+          schema:
+            type: boolean
       responses:
         '200':
           description: Node list with online/offline status, epoch, and harness capabilities
@@ -2195,6 +2202,7 @@ components:
         are classified; unknown modes are omitted from
         `Capabilities.permissionModeKinds`.
       enum:
+        - read_only
         - workspace_on_request
         - workspace_untrusted
         - unrestricted
@@ -4824,6 +4832,7 @@ components:
         - $ref: '#/components/schemas/ShellDeltaFrame'
         - $ref: '#/components/schemas/NodeStatusFrame'
         - $ref: '#/components/schemas/NodeUpdateFrame'
+        - $ref: '#/components/schemas/NodeCapabilitiesFrame'
         - $ref: '#/components/schemas/SessionSnapshotFrame'
         - $ref: '#/components/schemas/SessionHistoryFrame'
         - $ref: '#/components/schemas/SessionEventsFrame'
@@ -4836,6 +4845,7 @@ components:
           shell.delta: '#/components/schemas/ShellDeltaFrame'
           node.status: '#/components/schemas/NodeStatusFrame'
           node.update: '#/components/schemas/NodeUpdateFrame'
+          node.capabilities: '#/components/schemas/NodeCapabilitiesFrame'
           session.snapshot: '#/components/schemas/SessionSnapshotFrame'
           session.history: '#/components/schemas/SessionHistoryFrame'
           session.events: '#/components/schemas/SessionEventsFrame'
@@ -4913,6 +4923,20 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/NodeUpdateStatus'
+
+    NodeCapabilitiesFrame:
+      type: object
+      required: [type, nodeId, capabilities]
+      properties:
+        type:
+          type: string
+          enum: [node.capabilities]
+        nodeId:
+          type: string
+        capabilities:
+          type: array
+          items:
+            $ref: '#/components/schemas/Capabilities'
 
     SessionSnapshotFrame:
       type: object

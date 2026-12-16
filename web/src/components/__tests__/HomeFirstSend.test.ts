@@ -495,7 +495,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(accessTrigger.className).toContain("h-11");
     expect(accessTrigger.className).toContain("w-11");
     expect(accessTrigger.textContent?.trim()).toBe("");
-    expect(accessTrigger.getAttribute("aria-label")).toContain("По запросу");
+    expect(accessTrigger.getAttribute("aria-label")).toContain("В проекте");
 
     // One-click selection of "never" activates warm elevated accent
     accessTrigger.click();

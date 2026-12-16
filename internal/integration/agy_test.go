@@ -21,6 +21,12 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport"
 )
 
+func testCodexModels() []domain.ModelInfo {
+	return []domain.ModelInfo{
+		{ID: "gpt-5.4", DisplayName: "GPT-5.4", ThinkingLevels: []string{"low", "medium", "high", "xhigh"}},
+	}
+}
+
 func TestListNodesIncludesHarnessesWhenCLIsAreUnavailable(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.OpenSeeded(t.Context(), filepath.Join(dir, "test.sqlite"))
@@ -29,7 +35,7 @@ func TestListNodesIncludesHarnessesWhenCLIsAreUnavailable(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 
-	reg := driver.NewDefaultRegistry(codex.Config{Models: codex.DefaultModels()}, agy.Config{
+	reg := driver.NewDefaultRegistry(codex.Config{Models: testCodexModels()}, agy.Config{
 		BinaryPath: filepath.Join(dir, "missing-agy"),
 	}, pi.Config{BinaryPath: filepath.Join(dir, "missing-pi")})
 	drivers := make(map[string]domain.HarnessDriver)

@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Capabilities, Dialog } from "../../gen/client.js";
 import { inspectPermissionDialog } from "../../lib/permissionDialogs.js";
+import ComposerAccessMenu from "../feed/ComposerAccessMenu.svelte";
 import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
 import PermissionCard from "../feed/PermissionCard.svelte";
 import type { ComposerParamsView } from "../feed/composerViewModel.js";
@@ -330,7 +331,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     unmount(comp);
   });
 
-  it("auto-refreshes empty or degraded model catalogs on open with a 10s throttle and supports manual retry", () => {
+  it("runs throttled 20s SWR on open regardless of availability and always exposes manual refresh", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-15T10:00:00Z"));
     try {
@@ -338,7 +339,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
         harness: "agy",
         availability: "auth_required",
         models: [],
-        permissionModes: ["workspace-write"],
+        permissionModes: [],
         supportsSteer: true,
         supportsThinking: true,
         supportsNativeResume: true,
@@ -347,8 +348,9 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       };
       const healthyCap: Capabilities = {
         harness: "codex",
+        availability: "ready",
         models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["high"] }],
-        permissionModes: ["workspace-write"],
+        permissionModes: ["read-only", "on-request", "auto", "never"],
         supportsSteer: true,
         supportsThinking: true,
         supportsNativeResume: true,
@@ -356,7 +358,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
         dialogAnswerMode: "protocol_acked",
       };
 
-      // Healthy catalog with omitted availability (including legitimate empty models) does NOT auto-refresh on open
+      // Healthy ready catalog still performs non-blocking SWR on open and exposes compact manual refresh button
       const onRefreshHealthy = vi.fn();
       const healthyComp = mount(ComposerModelMenu, {
         target: host,
@@ -370,48 +372,27 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
             harness: "codex",
             modelId: "gpt-5.4",
             thinkingLevel: "high",
-            permissionMode: "workspace-write",
+            permissionMode: "on-request",
             permissionModeMetadataChanged: false,
           },
-          onRefreshModels: onRefreshHealthy,
+          onRefreshCapabilities: onRefreshHealthy,
           onChange: vi.fn(),
         },
       });
       flushSync();
-      expect(onRefreshHealthy).not.toHaveBeenCalled();
+      expect(onRefreshHealthy).toHaveBeenCalledTimes(1);
+      expect(onRefreshHealthy).toHaveBeenNthCalledWith(1);
+      const healthyRefreshBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-model-refresh"]',
+      )!;
+      expect(healthyRefreshBtn).not.toBeNull();
+      healthyRefreshBtn.click();
+      flushSync();
+      expect(onRefreshHealthy).toHaveBeenCalledTimes(2);
+      expect(onRefreshHealthy).toHaveBeenNthCalledWith(2, { refresh: true });
       unmount(healthyComp);
 
-      const emptyHealthyCap: Capabilities = { ...healthyCap, models: [] };
-      const onRefreshEmptyHealthy = vi.fn();
-      const emptyHealthyComp = mount(ComposerModelMenu, {
-        target: host,
-        props: {
-          open: true,
-          mode: "session",
-          params: {
-            capabilitiesList: [emptyHealthyCap],
-            activeCapability: emptyHealthyCap,
-            catalogKnown: true,
-            harness: "codex",
-            modelId: null,
-            thinkingLevel: null,
-            permissionMode: "workspace-write",
-            permissionModeMetadataChanged: false,
-          },
-          onRefreshModels: onRefreshEmptyHealthy,
-          onChange: vi.fn(),
-        },
-      });
-      flushSync();
-      expect(onRefreshEmptyHealthy).not.toHaveBeenCalled();
-      document.body
-        .querySelector<HTMLButtonElement>('[data-testid="composer-model-refresh"]')!
-        .click();
-      flushSync();
-      expect(onRefreshEmptyHealthy).toHaveBeenCalledTimes(1);
-      unmount(emptyHealthyComp);
-
-      // Empty/degraded catalog auto-refreshes on open and renders manual retry button
+      // Empty/degraded catalog auto-refreshes on open with 20s throttle and manual retry bypasses cooldown
       const onRefreshDegraded = vi.fn();
       const degradedParams: ComposerParamsView = {
         capabilitiesList: [degradedCap],
@@ -420,7 +401,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
         harness: "agy",
         modelId: "gemini-4-neon",
         thinkingLevel: "xhigh",
-        permissionMode: "workspace-write",
+        permissionMode: "default",
         permissionModeMetadataChanged: false,
       };
       const degradedComp = mount(ComposerModelMenu, {
@@ -429,8 +410,8 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
           open: false,
           mode: "session",
           params: degradedParams,
-          refreshingModels: false,
-          onRefreshModels: onRefreshDegraded,
+          refreshingCapabilities: false,
+          onRefreshCapabilities: onRefreshDegraded,
           onChange: vi.fn(),
         },
       });
@@ -441,16 +422,17 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       trigger.click();
       flushSync();
       expect(onRefreshDegraded).toHaveBeenCalledTimes(1);
+      expect(onRefreshDegraded).toHaveBeenNthCalledWith(1);
 
-      // Reopening within 10s cooldown does NOT spam refresh
+      // Reopening within 20s cooldown does NOT spam refresh
       trigger.click();
       flushSync();
-      vi.advanceTimersByTime(5_000);
+      vi.advanceTimersByTime(15_000);
       trigger.click();
       flushSync();
       expect(onRefreshDegraded).toHaveBeenCalledTimes(1);
 
-      // Manual retry button triggers refresh immediately even inside cooldown
+      // Manual retry button triggers explicit refresh immediately even inside cooldown
       const retryBtn = document.body.querySelector<HTMLButtonElement>(
         '[data-testid="composer-model-refresh"]',
       )!;
@@ -459,14 +441,16 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       retryBtn.click();
       flushSync();
       expect(onRefreshDegraded).toHaveBeenCalledTimes(2);
+      expect(onRefreshDegraded).toHaveBeenNthCalledWith(2, { refresh: true });
 
-      // Reopening after 10s cooldown auto-refreshes again
+      // Reopening after 20s cooldown auto-refreshes again
       trigger.click();
       flushSync();
-      vi.advanceTimersByTime(10_001);
+      vi.advanceTimersByTime(20_001);
       trigger.click();
       flushSync();
       expect(onRefreshDegraded).toHaveBeenCalledTimes(3);
+      expect(onRefreshDegraded).toHaveBeenNthCalledWith(3);
       unmount(degradedComp);
 
       // While refreshing, button is disabled and shows progress label without duplicate auto-refresh
@@ -477,8 +461,8 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
           open: true,
           mode: "session",
           params: degradedParams,
-          refreshingModels: true,
-          onRefreshModels: onRefreshBusy,
+          refreshingCapabilities: true,
+          onRefreshCapabilities: onRefreshBusy,
           onChange: vi.fn(),
         },
       });
@@ -491,6 +475,106 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       expect(busyBtn.textContent).toContain("Обновление…");
 
       unmount(busyComp);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("renders Codex 4 permission modes with honest labels, throttled SWR on open, and manual refresh in ComposerAccessMenu", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00Z"));
+    try {
+      const onRefresh = vi.fn();
+      const onChange = vi.fn();
+      const comp = mount(ComposerAccessMenu, {
+        target: host,
+        props: {
+          open: false,
+          modes: ["read-only", "on-request", "auto", "never"],
+          permissionModeKinds: {
+            "read-only": "read_only",
+            "on-request": "workspace_on_request",
+            auto: "automatic",
+            never: "unrestricted",
+          },
+          value: "on-request",
+          refreshingCapabilities: false,
+          onRefreshCapabilities: onRefresh,
+          onChange,
+        },
+      });
+      flushSync();
+      expect(onRefresh).not.toHaveBeenCalled();
+
+      const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')!;
+      expect(trigger.textContent).toContain("В проекте");
+
+      trigger.click();
+      flushSync();
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      expect(onRefresh).toHaveBeenNthCalledWith(1);
+
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-access-menu"]')!;
+      expect(menu.textContent).toContain("Только чтение");
+      expect(menu.textContent).toContain("Без записи; изменения и команды по запросу");
+      expect(menu.textContent).toContain("В проекте");
+      expect(menu.textContent).toContain("Авто");
+      expect(menu.textContent).toContain("Полный доступ");
+
+      // Reopening within 20s does not spam SWR
+      trigger.click();
+      flushSync();
+      vi.advanceTimersByTime(10_000);
+      trigger.click();
+      flushSync();
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+
+      // Manual refresh button triggers explicit refresh immediately
+      const refreshBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-access-refresh"]',
+      )!;
+      expect(refreshBtn).not.toBeNull();
+      refreshBtn.click();
+      flushSync();
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      expect(onRefresh).toHaveBeenNthCalledWith(2, { refresh: true });
+
+      // After 20s cooldown, opening triggers SWR again
+      trigger.click();
+      flushSync();
+      vi.advanceTimersByTime(20_001);
+      trigger.click();
+      flushSync();
+      expect(onRefresh).toHaveBeenCalledTimes(3);
+      expect(onRefresh).toHaveBeenNthCalledWith(3);
+
+      unmount(comp);
+
+      // When modes temporarily empty in draft mode with stale value, menu opens with clear and refresh controls
+      const onRefreshEmpty = vi.fn();
+      const emptyComp = mount(ComposerAccessMenu, {
+        target: host,
+        props: {
+          open: false,
+          modes: [],
+          value: "on-request",
+          canClear: true,
+          refreshingCapabilities: false,
+          onRefreshCapabilities: onRefreshEmpty,
+          onChange: vi.fn(),
+        },
+      });
+      flushSync();
+      const emptyTrigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-access"]')!;
+      expect(emptyTrigger.disabled).toBe(false);
+      emptyTrigger.click();
+      flushSync();
+      expect(onRefreshEmpty).toHaveBeenCalledTimes(1);
+      const emptyRefreshBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="composer-access-refresh"]',
+      )!;
+      expect(emptyRefreshBtn).not.toBeNull();
+      unmount(emptyComp);
     } finally {
       vi.useRealTimers();
     }

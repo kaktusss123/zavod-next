@@ -13,17 +13,18 @@ type threadSettingsUpdatedNotification struct {
 }
 
 type threadSettingsWire struct {
-	Model          string          `json:"model"`
-	Effort         string          `json:"effort"`
-	ApprovalPolicy json.RawMessage `json:"approvalPolicy"`
-	SandboxPolicy  *sandboxPolicy  `json:"sandboxPolicy"`
+	Model             string          `json:"model"`
+	Effort            string          `json:"effort"`
+	ApprovalPolicy    json.RawMessage `json:"approvalPolicy"`
+	ApprovalsReviewer string          `json:"approvalsReviewer"`
+	SandboxPolicy     *sandboxPolicy  `json:"sandboxPolicy"`
 }
 
 func executionSettingsFromTurnStart(params turnStartParams) *domain.ExecutionSettings {
 	sent := domain.ExecutionSettings{
 		ModelID:        params.Model,
 		ThinkingLevel:  params.Effort,
-		PermissionMode: mapCodexPermissionMode(params.ApprovalPolicy, params.SandboxPolicy),
+		PermissionMode: mapCodexPermissionMode(params.ApprovalPolicy, params.ApprovalsReviewer, params.SandboxPolicy),
 	}
 	if sent == (domain.ExecutionSettings{}) {
 		return nil
@@ -43,7 +44,7 @@ func parseThreadSettings(raw json.RawMessage) *domain.ExecutionSettings {
 	obs := domain.ExecutionSettings{
 		ModelID:        strings.TrimSpace(wire.Model),
 		ThinkingLevel:  strings.TrimSpace(wire.Effort),
-		PermissionMode: mapCodexPermissionMode(approvalPolicy, wire.SandboxPolicy),
+		PermissionMode: mapCodexPermissionMode(approvalPolicy, wire.ApprovalsReviewer, wire.SandboxPolicy),
 	}
 	if obs == (domain.ExecutionSettings{}) {
 		return nil
@@ -51,24 +52,29 @@ func parseThreadSettings(raw json.RawMessage) *domain.ExecutionSettings {
 	return &obs
 }
 
-// mapCodexPermissionMode maps only exact known (approvalPolicy, sandboxPolicy)
-// pairs to a canonical Codex permission mode. Partial or unrecognized pairs
+// mapCodexPermissionMode maps only exact known (approvalPolicy, approvalsReviewer, sandboxPolicy)
+// combinations to a canonical Codex permission mode. Partial or unrecognized combinations
 // remain empty rather than guessing from individual field names.
-func mapCodexPermissionMode(approvalPolicy string, policy *sandboxPolicy) string {
+func mapCodexPermissionMode(approvalPolicy, approvalsReviewer string, policy *sandboxPolicy) string {
 	if policy == nil {
 		return ""
 	}
 	approvalPolicy = strings.TrimSpace(approvalPolicy)
+	approvalsReviewer = strings.TrimSpace(approvalsReviewer)
 	sandboxType := strings.TrimSpace(policy.Type)
+	isAutoReviewer := approvalsReviewer == "auto_review" || approvalsReviewer == "guardian_subagent"
+	isUserReviewer := approvalsReviewer == "" || approvalsReviewer == "user"
 	switch {
 	case approvalPolicy == "never" && sandboxType == "dangerFullAccess":
 		return "never"
-	case approvalPolicy == "on-request" && sandboxType == "workspaceWrite" && !policy.NetworkAccess:
+	case approvalPolicy == "on-request" && sandboxType == "workspaceWrite" && !policy.NetworkAccess && isAutoReviewer:
+		return "auto"
+	case approvalPolicy == "on-request" && sandboxType == "workspaceWrite" && !policy.NetworkAccess && isUserReviewer:
 		return "on-request"
+	case (approvalPolicy == "on-request" || approvalPolicy == "untrusted") && sandboxType == "readOnly" && !policy.NetworkAccess && isUserReviewer:
+		return "read-only"
 	case approvalPolicy == "untrusted" && sandboxType == "workspaceWrite" && !policy.NetworkAccess:
 		return "untrusted"
-	case approvalPolicy == "untrusted" && sandboxType == "readOnly" && !policy.NetworkAccess:
-		return "read-only"
 	default:
 		return ""
 	}

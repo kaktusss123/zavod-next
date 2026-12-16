@@ -130,7 +130,7 @@
     atlassian?: AtlassianApi;
     onOpenJiraSettings?: (nodeId: string, trigger: HTMLElement | null) => void;
     onOpenWorkspace?: () => void;
-    onRetryNodes?: () => void;
+    onRetryNodes?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
     onDismissRestartRequired?: () => void;
   }
 
@@ -1249,7 +1249,7 @@
         onClearValidationError={() => (validationError = null)}
         onContinue={() => void actionRunner.runDraftContinue(getActionContext())}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
-        {onRetryNodes}
+        onRetryNodes={onRetryNodes ? () => void onRetryNodes({ refresh: true }) : undefined}
       />
       {#if firstSend.pendingAttachmentNames.length > 0 && !firstSend.showRecoveryPanel}
         <div
@@ -1606,6 +1606,8 @@
             disabledReason={modeView.paramsDisabledReason}
             fieldState={activeParamEntry.permissionMode}
             canClear={mode === "draft"}
+            refreshingCapabilities={nodesLoading}
+            onRefreshCapabilities={onRetryNodes}
             {isPhone}
             onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
           />
@@ -1675,8 +1677,8 @@
             thinkingState={activeParamEntry.thinkingLevel}
             runtimeComparison={runtimeComparison}
             restartAvailability={applyRestartAvailability}
-            refreshingModels={nodesLoading}
-            onRefreshModels={onRetryNodes}
+            refreshingCapabilities={nodesLoading}
+            onRefreshCapabilities={onRetryNodes}
             {isPhone}
             onRequestApplyRestart={openApplyRestartModal}
             onSelectHarness={(nextHarness) => {

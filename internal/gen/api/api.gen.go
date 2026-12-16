@@ -862,6 +862,21 @@ func (e MessagePhase) Valid() bool {
 	}
 }
 
+// Defines values for NodeCapabilitiesFrameType.
+const (
+	NodeCapabilitiesFrameTypeNodeCapabilities NodeCapabilitiesFrameType = "node.capabilities"
+)
+
+// Valid indicates whether the value is a known member of the NodeCapabilitiesFrameType enum.
+func (e NodeCapabilitiesFrameType) Valid() bool {
+	switch e {
+	case NodeCapabilitiesFrameTypeNodeCapabilities:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeRole.
 const (
 	NodeRoleHub   NodeRole = "hub"
@@ -1072,6 +1087,7 @@ const (
 	PermissionModeKindAutomatic          PermissionModeKind = "automatic"
 	PermissionModeKindManual             PermissionModeKind = "manual"
 	PermissionModeKindPlan               PermissionModeKind = "plan"
+	PermissionModeKindReadOnly           PermissionModeKind = "read_only"
 	PermissionModeKindUnrestricted       PermissionModeKind = "unrestricted"
 	PermissionModeKindWorkspaceOnRequest PermissionModeKind = "workspace_on_request"
 	PermissionModeKindWorkspaceUntrusted PermissionModeKind = "workspace_untrusted"
@@ -1088,6 +1104,8 @@ func (e PermissionModeKind) Valid() bool {
 	case PermissionModeKindManual:
 		return true
 	case PermissionModeKindPlan:
+		return true
+	case PermissionModeKindReadOnly:
 		return true
 	case PermissionModeKindUnrestricted:
 		return true
@@ -2938,6 +2956,16 @@ type ModelInfo struct {
 	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
 }
 
+// NodeCapabilitiesFrame defines model for NodeCapabilitiesFrame.
+type NodeCapabilitiesFrame struct {
+	Capabilities []Capabilities            `json:"capabilities"`
+	NodeId       string                    `json:"nodeId"`
+	Type         NodeCapabilitiesFrameType `json:"type"`
+}
+
+// NodeCapabilitiesFrameType defines model for NodeCapabilitiesFrame.Type.
+type NodeCapabilitiesFrameType string
+
 // NodeCursor defines model for NodeCursor.
 type NodeCursor struct {
 	NodeEpoch string `json:"nodeEpoch"`
@@ -4265,6 +4293,12 @@ type PeerOutcomeUncertain = ErrorResponse
 
 // Unauthorized defines model for Unauthorized.
 type Unauthorized = ErrorResponse
+
+// ListNodesParams defines parameters for ListNodes.
+type ListNodesParams struct {
+	// Refresh Force live capability re-probe on local and online peer nodes, bypassing cache TTL.
+	Refresh *bool `form:"refresh,omitempty" json:"refresh,omitempty"`
+}
 
 // ListHarnessCommandsParams defines parameters for ListHarnessCommands.
 type ListHarnessCommandsParams struct {
@@ -5968,6 +6002,40 @@ func (t *WSServerFrame) MergeNodeUpdateFrame(v NodeUpdateFrame) error {
 	return err
 }
 
+// AsNodeCapabilitiesFrame returns the union data inside the WSServerFrame as a NodeCapabilitiesFrame
+func (t WSServerFrame) AsNodeCapabilitiesFrame() (NodeCapabilitiesFrame, error) {
+	var body NodeCapabilitiesFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromNodeCapabilitiesFrame overwrites any union data inside the WSServerFrame as the provided NodeCapabilitiesFrame
+func (t *WSServerFrame) FromNodeCapabilitiesFrame(v NodeCapabilitiesFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"node.capabilities"}`))
+	t.union = b
+	return err
+}
+
+// MergeNodeCapabilitiesFrame performs a merge with any union data inside the WSServerFrame, using the provided NodeCapabilitiesFrame
+func (t *WSServerFrame) MergeNodeCapabilitiesFrame(v NodeCapabilitiesFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"node.capabilities"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsSessionSnapshotFrame returns the union data inside the WSServerFrame as a SessionSnapshotFrame
 func (t WSServerFrame) AsSessionSnapshotFrame() (SessionSnapshotFrame, error) {
 	var body SessionSnapshotFrame
@@ -6152,6 +6220,8 @@ func (t WSServerFrame) ValueByDiscriminator() (any, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "node.capabilities":
+		return t.AsNodeCapabilitiesFrame()
 	case "node.status":
 		return t.AsNodeStatusFrame()
 	case "node.update":
@@ -6189,7 +6259,7 @@ func (t *WSServerFrame) UnmarshalJSON(b []byte) error {
 type ServerInterface interface {
 	// ListNodes List local node and known peer nodes
 	// (GET /api/nodes)
-	ListNodes(w http.ResponseWriter, r *http.Request)
+	ListNodes(w http.ResponseWriter, r *http.Request, params ListNodesParams)
 	// GetAgySharedPermissions Read the Shared permission rules in the owning node’s agy profile
 	// (GET /api/nodes/{nodeId}/agy/shared-permissions)
 	GetAgySharedPermissions(w http.ResponseWriter, r *http.Request, nodeId NodeId)
@@ -6371,7 +6441,7 @@ type Unimplemented struct{}
 
 // ListNodes List local node and known peer nodes
 // (GET /api/nodes)
-func (_ Unimplemented) ListNodes(w http.ResponseWriter, r *http.Request) {
+func (_ Unimplemented) ListNodes(w http.ResponseWriter, r *http.Request, params ListNodesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6735,8 +6805,27 @@ type MiddlewareFunc func(http.Handler) http.Handler
 // ListNodes operation middleware
 func (siw *ServerInterfaceWrapper) ListNodes(w http.ResponseWriter, r *http.Request) {
 
+	var err error
+	_ = err
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListNodesParams
+
+	// ------------- Optional query parameter "refresh" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "refresh", r.URL.Query(), &params.Refresh, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "refresh"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "refresh", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.ListNodes(w, r)
+		siw.Handler.ListNodes(w, r, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9463,6 +9552,7 @@ type PeerOutcomeUncertainJSONResponse ErrorResponse
 type UnauthorizedJSONResponse ErrorResponse
 
 type ListNodesRequestObject struct {
+	Params ListNodesParams
 }
 
 type ListNodesResponseObject interface {
@@ -15613,8 +15703,10 @@ type strictHandler struct {
 }
 
 // ListNodes operation middleware
-func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request) {
+func (sh *strictHandler) ListNodes(w http.ResponseWriter, r *http.Request, params ListNodesParams) {
 	var request ListNodesRequestObject
+
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.ListNodes(ctx, request.(ListNodesRequestObject))
