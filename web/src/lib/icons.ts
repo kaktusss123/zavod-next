@@ -24,6 +24,7 @@ import CircleDot from "lucide-svelte/icons/circle-dot";
 import CircleHelp from "lucide-svelte/icons/circle-help";
 import CircleX from "lucide-svelte/icons/circle-x";
 import Clock from "lucide-svelte/icons/clock";
+import Code from "lucide-svelte/icons/code";
 import Copy from "lucide-svelte/icons/copy";
 import CopyCheck from "lucide-svelte/icons/copy-check";
 import CornerDownLeft from "lucide-svelte/icons/corner-down-left";
@@ -33,6 +34,7 @@ import Diff from "lucide-svelte/icons/diff";
 import Download from "lucide-svelte/icons/download";
 import Ellipsis from "lucide-svelte/icons/ellipsis";
 import ExternalLink from "lucide-svelte/icons/external-link";
+import Eye from "lucide-svelte/icons/eye";
 import File from "lucide-svelte/icons/file";
 import FileCode from "lucide-svelte/icons/file-code";
 import FileText from "lucide-svelte/icons/file-text";
@@ -115,6 +117,7 @@ export const ICON_REGISTRY = {
   "circle-help": CircleHelp,
   "circle-x": CircleX,
   clock: Clock,
+  code: Code,
   copy: Copy,
   "copy-check": CopyCheck,
   "corner-down-left": CornerDownLeft,
@@ -124,6 +127,7 @@ export const ICON_REGISTRY = {
   download: Download,
   ellipsis: Ellipsis,
   "external-link": ExternalLink,
+  eye: Eye,
   file: File,
   "file-code": FileCode,
   "file-text": FileText,

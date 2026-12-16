@@ -122,7 +122,7 @@ type Inspector struct {
 func New(dataDir string, opts ...Option) *Inspector {
 	ins := &Inspector{
 		dataDir:           strings.TrimSpace(dataDir),
-		maxUploadBytes:    DefaultMaxUploadBytes,
+		maxUploadBytes:    0,
 		maxFileReadBytes:  DefaultMaxFileReadBytes,
 		maxDiffBytes:      DefaultMaxDiffBytes,
 		maxFilePatchBytes: DefaultMaxFilePatchBytes,

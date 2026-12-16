@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"slices"
@@ -797,6 +798,168 @@ func (i *Inspector) ReadAuthorizedFileAtRef(
 		Binary:    false,
 		Truncated: truncated,
 		Content:   string(data),
+	}, nil
+}
+
+// OpenAuthorizedFileAtRef opens a regular file blob at a validated Git revision
+// for unlimited streaming reads strictly inside one of the attached Git projects.
+func (i *Inspector) OpenAuthorizedFileAtRef(
+	ctx context.Context,
+	projects []domain.ProjectRef,
+	reqPath string,
+	ref string,
+) (domain.FileStream, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.FileStream{}, err
+	}
+	if err := ValidateGitRef(ref); err != nil {
+		return domain.FileStream{}, err
+	}
+	if strings.TrimSpace(reqPath) == "" {
+		return domain.FileStream{}, fmt.Errorf("%w: path is required", domain.ErrBadRequest)
+	}
+	if strings.ContainsRune(reqPath, '\x00') {
+		return domain.FileStream{}, fmt.Errorf("%w: path contains NUL byte", domain.ErrForbidden)
+	}
+	if hasTraversalSegment(reqPath) {
+		return domain.FileStream{}, fmt.Errorf("%w: path traversal is not allowed", domain.ErrForbidden)
+	}
+
+	project, relSlash, displayPath, err := resolveAuthorizedProjectPath(projects, reqPath)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+
+	vp, err := verifyProjectDir(project)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+	closeVP := true
+	defer func() {
+		if closeVP {
+			vp.close()
+		}
+	}()
+
+	if vp.kind == domain.ProjectKindDir {
+		return domain.FileStream{}, fmt.Errorf("%w: project %q is not a git repository", domain.ErrBadRequest, project.Name)
+	}
+	if i.isProtectedRootRel(vp.canonicalPath, filepath.FromSlash(relSlash)) {
+		return domain.FileStream{}, fmt.Errorf("%w: path is inside protected secret storage", domain.ErrForbidden)
+	}
+
+	commitSHA, ok, err := i.resolveCommitSHA(ctx, vp, ref)
+	if err != nil {
+		return domain.FileStream{}, err
+	}
+	if !ok {
+		return domain.FileStream{}, fmt.Errorf("%w: git ref %q not found", domain.ErrNotFound, ref)
+	}
+
+	lsRes, lsErr := i.runGit(ctx, vp, maxGitFileBytes, "ls-tree", "-l", "-z", commitSHA, "--", ":(literal)"+relSlash)
+	if lsErr != nil {
+		return domain.FileStream{}, wrapGitError("git ls-tree", lsRes, lsErr)
+	}
+	entryBytes := bytes.TrimSuffix(lsRes.stdout, []byte{0})
+	if len(entryBytes) == 0 {
+		return domain.FileStream{}, fmt.Errorf("%w: %s not found at ref %s", domain.ErrNotFound, relSlash, ref)
+	}
+
+	var mode, objType, objSHA string
+	var sizeBytes int64 = -1
+	foundEntry := false
+	for _, rec := range bytes.Split(entryBytes, []byte{0}) {
+		metaPart, pathPart, hasTab := bytes.Cut(rec, []byte{'\t'})
+		if !hasTab || string(pathPart) != relSlash {
+			continue
+		}
+		fields := strings.Fields(string(metaPart))
+		if len(fields) < 4 {
+			continue
+		}
+		mode = fields[0]
+		objType = fields[1]
+		objSHA = fields[2]
+		if parsed, parseErr := strconv.ParseInt(fields[3], 10, 64); parseErr == nil && parsed >= 0 {
+			sizeBytes = parsed
+		}
+		foundEntry = true
+		break
+	}
+	if !foundEntry {
+		return domain.FileStream{}, fmt.Errorf("%w: %s not found at ref %s", domain.ErrNotFound, relSlash, ref)
+	}
+	if mode == "120000" {
+		return domain.FileStream{}, fmt.Errorf("%w: only regular files can be read", domain.ErrForbidden)
+	}
+	if objType != "blob" {
+		return domain.FileStream{}, fmt.Errorf("%w: path is not a regular file at ref %s", domain.ErrBadRequest, ref)
+	}
+
+	cmdCtx, cancelCmd := context.WithCancel(ctx)
+	cmd, err := i.prepareGitCommand(cmdCtx, vp, []string{"cat-file", "blob", objSHA})
+	if err != nil {
+		cancelCmd()
+		return domain.FileStream{}, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancelCmd()
+		return domain.FileStream{}, err
+	}
+	var stderrBuf limitedWriter
+	stderrBuf.limit = maxGitStderrBytes
+	cmd.Stderr = &stderrBuf
+	if err := cmd.Start(); err != nil {
+		cancelCmd()
+		return domain.FileStream{}, err
+	}
+
+	head := make([]byte, 512)
+	n, readErr := io.ReadFull(stdout, head)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		cancelCmd()
+		_ = stdout.Close()
+		_ = cmd.Wait()
+		return domain.FileStream{}, readErr
+	}
+	head = head[:n]
+	if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+		waitErr := cmd.Wait()
+		cancelCmd()
+		if waitErr != nil {
+			return domain.FileStream{}, wrapGitError("git cat-file", gitRunResult{stderr: stderrBuf.buf.String()}, waitErr)
+		}
+		name := path.Base(relSlash)
+		return domain.FileStream{
+			Name:      name,
+			Path:      displayPath,
+			MimeType:  detectStreamMimeType(name, head),
+			SizeBytes: int64(len(head)),
+			Reader:    io.NopCloser(bytes.NewReader(head)),
+		}, nil
+	}
+
+	closeVP = false
+	name := path.Base(relSlash)
+	return domain.FileStream{
+		Name:      name,
+		Path:      displayPath,
+		MimeType:  detectStreamMimeType(name, head),
+		SizeBytes: sizeBytes,
+		Reader: &multiCloserReader{
+			reader: io.MultiReader(bytes.NewReader(head), stdout),
+			closeFn: func() error {
+				cancelCmd()
+				_ = stdout.Close()
+				waitErr := cmd.Wait()
+				vp.close()
+				if cmdCtx.Err() != nil {
+					return nil
+				}
+				return waitErr
+			},
+		},
 	}, nil
 }
 

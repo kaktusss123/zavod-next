@@ -332,7 +332,9 @@ type Stream struct {
 	FinishedAt       *time.Time
 }
 
-// DefaultMaxUploadBytes bounds attachment files accepted by HTTP, peers and storage.
+// DefaultMaxUploadBytes bounds legacy single-frame peer upload RPCs when streaming
+// file transfers are not negotiated with an older peer. Streaming transfers have no
+// default byte cap unless explicitly configured.
 const DefaultMaxUploadBytes int64 = 25 << 20
 
 // MaxInlineImageBytes bounds one image sent over a 4 MiB NDJSON frame.
