@@ -1806,7 +1806,7 @@ const QUERY_SECRET_RE =
   /([?&](?:access_token|api_key|apikey|token|secret|password|passwd|auth|key|signature|sig|jwt)=)([^&\s'"]+)/gi;
 const AUTH_SCHEME_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 const ENV_SECRET_ASSIGN_RE =
-  /\b([A-Za-z_][A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL|AUTH|COOKIE|BEARER)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/gi;
+  /\b((?:[A-Za-z_][A-Za-z0-9_]*)?(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIAL|AUTH|COOKIE|BEARER)[A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|]+)/gi;
 const CLI_SECRET_FLAG_RE =
   /(--(?:token|api-key|apikey|password|passwd|secret|access-token|auth-token|bearer))(\s+|=)("[^"]*"|'[^']*'|[^\s;&|]+)/gi;
 const KNOWN_SECRET_TOKEN_RE =

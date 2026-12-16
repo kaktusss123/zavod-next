@@ -316,6 +316,7 @@
   const primaryUserMessageId = $derived(
     turn.userMessages.find((msg) => msg.inputMode !== "steer")?.id ?? null,
   );
+  const standaloneSettings = $derived(primaryUserMessageId === null && turn.runtimeSettings);
 
   const hasSinglePrimaryUserMessage = $derived(
     turn.turnId !== undefined &&
@@ -472,8 +473,21 @@
     return formatWorkDurationLabel(durationSec);
   });
 
-  function toggleWorkFold(): void {
+  // Both sticky buttons sit at the top of their own container in normal flow.
+  // Restore that position before removing content, including any header above it.
+  function anchorBeforeCollapse(button: HTMLElement): void {
+    const scroll = button.closest<HTMLElement>(".virtual-scroll-region");
+    if (!scroll || !button.parentElement) return;
+    // A group at its bottom edge may already be sliding behind the work header.
+    const inset = Number.parseFloat(getComputedStyle(button).top) || 0;
+    const top = Math.max(button.getBoundingClientRect().top, scroll.getBoundingClientRect().top + inset);
+    const delta = button.parentElement.getBoundingClientRect().top - top;
+    if (delta < 0) scroll.scrollTop = Math.max(0, scroll.scrollTop + delta);
+  }
+
+  function toggleWorkFold(button: HTMLElement): void {
     const next = !isFoldExpanded;
+    if (!next) anchorBeforeCollapse(button);
     foldUserOverride = next;
     onFoldToggle?.(next);
   }
@@ -665,18 +679,7 @@
 
   function toggleGroup(groupId: string, triggerEl?: HTMLElement | null): void {
     const next = !isGroupExpanded(groupId);
-    // When collapsing an expanded block whose top has scrolled above the feed viewport,
-    // keep the collapsed header at the top edge instead of stranding the user below.
-    if (!next && triggerEl) {
-      const groupEl = triggerEl.closest<HTMLElement>("[data-action-group-id]");
-      const scrollEl = triggerEl.closest<HTMLElement>(".virtual-scroll-region");
-      if (groupEl && scrollEl) {
-        const delta = groupEl.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
-        if (delta < 0) {
-          scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
-        }
-      }
-    }
+    if (!next && triggerEl) anchorBeforeCollapse(triggerEl);
     if (readingState && streamAddress) {
       readingState.setGroupExpanded(streamAddress, groupId, next);
       return;
@@ -695,15 +698,16 @@
 
 <article
   bind:this={articleEl}
+  class:expanded-work={foldPartition !== null && isFoldExpanded}
   class="{compact
     ? 'zavod-turn-compact space-y-2 ' + (isFirstTurn ? 'pb-2' : 'pt-3 pb-2')
     : 'space-y-[0.75rem] ' + (isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]')}"
   data-turn-id={turn.id}
 >
-  {#if primaryUserMessageId === null && turn.runtimeSettings}
+  {#if standaloneSettings}
     <div class="flex w-full flex-wrap items-center justify-end gap-y-1">
       <TurnSettingsPanel
-        runtimeSettings={turn.runtimeSettings}
+        runtimeSettings={standaloneSettings}
         showLabel={true}
       />
     </div>
@@ -712,15 +716,21 @@
   <!-- Recreate compaction rows on folding so keyed reordering never detaches an answer iframe. -->
   {#each foldPartition?.segments ?? turn.segments as segment, segIndex (segment.kind === "compaction" && foldPartition ? `work-${segment.id}` : segment.id)}
     {#if foldPartition && segIndex === foldPartition.workStartIndex}
-      <button
-        type="button"
-        data-testid="turn-summary-fold"
-        aria-expanded={isFoldExpanded}
-        onclick={toggleWorkFold}
-        class="fold-btn"
+      <!-- Span only the work rows without reparenting focused controls or answer frames. -->
+      <div
+        class="fold-track"
+        style:grid-row={`${segIndex + (standaloneSettings ? 2 : 1)} / span ${foldPartition.priorWorkSegments.length}`}
       >
-        {workDurationLabel}
-      </button>
+        <button
+          type="button"
+          data-testid="turn-summary-fold"
+          aria-expanded={isFoldExpanded}
+          onclick={(e) => toggleWorkFold(e.currentTarget)}
+          class="fold-btn"
+        >
+          {workDurationLabel}
+        </button>
+      </div>
     {/if}
     {#if showFoldDivider && foldPartition && segIndex === foldPartition.finalAssistantIndex}
       <div
@@ -789,9 +799,10 @@
           data-sticky-spoiler={expanded ? "true" : undefined}
           data-focus-id="group:{segment.id}"
           aria-expanded={expanded}
+          style:top={expanded && isPriorWorkSegment ? "var(--fold-height)" : undefined}
           onclick={(e) => toggleGroup(segment.id, e.currentTarget)}
           class="zavod-strip-head max-w-full items-center gap-2 border-0 text-left cursor-pointer {expanded
-            ? 'sticky top-0 z-10 flex w-full bg-[#0d0d0c]/95 py-1.5 backdrop-blur-[4px]'
+            ? 'sticky top-0 z-10 flex w-full py-1.5'
             : 'inline-flex bg-transparent px-0 py-0.5'}"
         >
           <span
@@ -1322,14 +1333,19 @@
     gap: 0.375rem;
   }
 
+  article {
+    --fold-height: 2.125rem;
+    --fold-gap: 0.5rem;
+  }
+
+  .zavod-turn-compact {
+    --fold-height: 1.625rem;
+    --fold-gap: 0.375rem;
+  }
+
   .zavod-turn-compact .fold-btn {
     font-size: 0.78125rem;
     line-height: 1.125rem;
-    padding: 0.25rem 0;
-  }
-
-  .zavod-turn-compact .fold-btn[aria-expanded="true"] {
-    margin-block-end: 0.375rem;
   }
 
   .zavod-turn-compact .fold-work-seg + .fold-work-seg {
@@ -1373,7 +1389,8 @@
     align-items: center;
     gap: 0.5625rem;
     width: 100%;
-    padding: 0.375rem 0;
+    height: var(--fold-height);
+    padding: 0;
     border: 0;
     border-radius: 0.4375rem;
     background: transparent;
@@ -1417,12 +1434,38 @@
     box-shadow: none;
   }
 
-  .fold-btn[aria-expanded="false"] {
+  .fold-track {
     margin-block-end: 0.25rem;
   }
 
+  .expanded-work {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .expanded-work > .fold-track {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    pointer-events: none;
+  }
+
+  .expanded-work > .fold-track + .fold-work-seg {
+    margin-block-start: calc(var(--fold-height) + var(--fold-gap));
+  }
+
   .fold-btn[aria-expanded="true"] {
-    margin-block-end: 0.5rem;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    pointer-events: auto;
+  }
+
+  .fold-btn[aria-expanded="true"],
+  .zavod-strip-head[aria-expanded="true"] {
+    background: var(--zavod-bg-canvas);
+    border-radius: 0;
   }
 
   .fold-btn:focus-visible {
@@ -1514,8 +1557,13 @@
   }
 
   @media (max-width: 650px) {
+    article.zavod-turn-compact,
+    article {
+      --fold-height: 44px;
+    }
+
     .fold-btn {
-      min-height: 44px;
+      line-height: 1.25rem;
     }
   }
 

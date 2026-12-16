@@ -247,6 +247,76 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     unmount(comp2);
   });
 
+  it("shows the agy schedule delay and reveals the redacted prompt before technical details", () => {
+    const events = [
+      makeEvent(1, {
+        kind: "tool_call", toolCallId: "timer", name: "schedule", category: "other",
+        status: "completed", summary: "Run schedule",
+        rawArguments: JSON.stringify({ DurationSeconds: 20, Prompt: "Check CI\nTOKEN=hidden" }),
+      }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const comp = mount(TurnCard, {
+      target,
+      props: { turn, streams: [makeStream({ harness: "agy" })], allEvents: events },
+    });
+    flushSync();
+    const group = target.querySelector<HTMLButtonElement>("[data-action-group-toggle]")!;
+    expect(group.textContent).toContain("1 шаг · wait");
+    group.click();
+    flushSync();
+    const row = target.querySelector<HTMLElement>('[data-tool-call-id="timer"]')!;
+    expect(row.textContent).toContain("WAIT");
+    expect(row.textContent).toContain("20 сек");
+    expect(row.textContent).not.toContain("Check CI");
+    row.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:timer"]')!.click();
+    flushSync();
+    expect(row.textContent).toContain("Check CI\nTOKEN=[REDACTED]");
+    expect(row.textContent).not.toContain("hidden");
+    row.querySelector<HTMLButtonElement>('[data-focus-id="tool-tech:timer"]')!.click();
+    flushSync();
+    expect(row.textContent).toContain('"DurationSeconds": 20');
+    expect(row.textContent).toContain('"category": "other"');
+    unmount(comp);
+  });
+
+  it("keeps each sticky control at its visible position when collapsing scrolled work", () => {
+    const events = [
+      makeEvent(1, { kind: "tool_call", toolCallId: "tc", name: "read", status: "completed" }),
+      makeEvent(2, { kind: "message", role: "assistant", text: "Done" }),
+      makeEvent(3, { kind: "turn", status: "completed" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    target.classList.add("virtual-scroll-region");
+    const comp = mount(TurnCard, {
+      target,
+      props: { turn, streams: [makeStream()], allEvents: events, defaultActionGroupExpanded: true },
+    });
+    flushSync();
+    const fold = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
+    const group = target.querySelector<HTMLButtonElement>("[data-action-group-toggle]")!;
+    const at = (el: HTMLElement, top: number) =>
+      vi.spyOn(el, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top, 400, 40));
+    at(target, 50);
+    at(fold, 50);
+    at(group, 90);
+    at(group.parentElement!, -110);
+    target.scrollTop = 600;
+    group.click();
+    flushSync();
+    expect(target.scrollTop).toBe(400);
+    expect(group.getAttribute("aria-expanded")).toBe("false");
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+
+    at(fold.parentElement!, -250);
+    fold.click();
+    flushSync();
+    expect(target.scrollTop).toBe(100);
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    expect(target.textContent).toContain("Done");
+    unmount(comp);
+  });
+
   it("collapses prior work segments on cleanly completed turns with accurate duration labels and manual toggle", () => {
     const events: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-08T10:00:00.000Z" }),

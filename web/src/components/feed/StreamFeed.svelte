@@ -974,7 +974,7 @@
     </div>
   {/if}
 {:else if nested}
-  <div class="space-y-1">
+  <div class="isolate space-y-1">
     {#each turns as turn, index (turn.id)}
       <TurnCard
         {turn}
@@ -1047,6 +1047,7 @@
           onWheelForward={handleMinimapWheel}
         />
       {/if}
+      <!-- Keep the initial gap on the content so sticky headers sit flush with the scrollport. -->
       <VirtualList
         bind:this={virtualList}
         items={feedRows}
@@ -1068,11 +1069,11 @@
           controller.onUserScroll();
         }}
         class="zavod-feed-scroll h-full {compact
-          ? 'pt-2.5 pb-4 px-[0.9375rem]'
-          : 'zavod-feed-column-track pt-[1.25rem] pb-[1.125rem]'} {reserveScrollbarGutter
+          ? 'pb-4 px-[0.9375rem]'
+          : 'zavod-feed-column-track pb-[1.125rem]'} {reserveScrollbarGutter
           ? '[scrollbar-gutter:stable]'
           : ''}"
-        contentClass={compact ? "w-full min-w-0" : "zavod-column-shell pr-[1px]"}
+        contentClass={compact ? "mt-2.5 w-full min-w-0" : "mt-[1.25rem] zavod-column-shell pr-[1px]"}
       >
         {#snippet row(entry)}
           {#if entry.kind === "turn"}

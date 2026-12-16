@@ -337,6 +337,10 @@
         </div>
       {/if}
 
+      {#if station.schedulePrompt}
+        <p class="whitespace-pre-wrap break-words text-[0.75rem] leading-relaxed text-text-secondary">{station.schedulePrompt}</p>
+      {/if}
+
       {#if defineSubagentSpec}
         <div
           data-testid="tool-define-subagent"

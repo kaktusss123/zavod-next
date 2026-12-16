@@ -46,6 +46,7 @@ export interface ParsedShellCommand {
 export interface ToolStationView {
   readonly verb: string;
   readonly subjectParts: readonly SubjectSegment[];
+  readonly schedulePrompt?: string;
   readonly fullTooltip: string;
   readonly chips: readonly StationChip[];
   readonly scriptLines: readonly ParsedScriptLine[];
@@ -1521,7 +1522,24 @@ function resolveToolRawInput(tool: XRayToolCall): string {
   return summary ?? tool.name;
 }
 
-export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory {
+function parseSchedule(tool: XRayToolCall) {
+  if (tool.category !== "other" || tool.name.toLowerCase() !== "schedule" || !tool.rawArguments) {
+    return null;
+  }
+  try {
+    const args: unknown = JSON.parse(tool.rawArguments);
+    if (!args || typeof args !== "object" || !("DurationSeconds" in args)) return null;
+    const seconds = args.DurationSeconds;
+    if (typeof seconds !== "number" || !Number.isSafeInteger(seconds) || seconds < 0) return null;
+    const prompt = "Prompt" in args && typeof args.Prompt === "string" ? args.Prompt.trim() : "";
+    return { delay: `${seconds} сек`, prompt };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory | "wait" {
+  if (parseSchedule(tool)) return "wait";
   if (tool.category !== "bash") return tool.category;
   // Collapsed groups need the program name, never test results from stdout.
   const parsed = parseShellCommand(resolveToolRawInput(tool));
@@ -1725,8 +1743,12 @@ export function formatToolStation(
   let scriptLines: readonly ParsedScriptLine[] = [];
   let moreScriptCount = 0;
   const collabAction = classifySubagentControlTool(tool);
+  const schedule = parseSchedule(tool);
 
-  if (tool.category === "bash") {
+  if (schedule) {
+    verb = "WAIT";
+    subjectParts = [{ text: schedule.delay, tone: "bright" }];
+  } else if (tool.category === "bash") {
     const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
     if (parsed.parsed) {
       if (SHELL_SEARCH_PROGS.has(parsed.firstProg)) {
@@ -1863,6 +1885,7 @@ export function formatToolStation(
   return {
     verb,
     subjectParts,
+    schedulePrompt: schedule?.prompt ? redactSecretsInSummary(schedule.prompt) : undefined,
     fullTooltip,
     chips,
     scriptLines,
@@ -1878,6 +1901,8 @@ export function extractToolDisplayPath(tool: XRayToolCall): string {
  * Formats a concise first-person Russian active action caption for the live series bar.
  */
 export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCaption {
+  const schedule = parseSchedule(tool);
+  if (schedule) return { verb: "Жду", detail: schedule.delay };
   const rawInput = resolveToolRawInput(tool);
   const safeSummary = tool.summary?.trim()
     ? formatToolSummary(tool)
