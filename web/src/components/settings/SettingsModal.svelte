@@ -542,7 +542,7 @@
       const target = scrollEl?.querySelector<HTMLElement>(
         `[data-setting-field="${field.id}"]`,
       );
-      target?.scrollIntoView({ block: "nearest" });
+      target?.scrollIntoView?.({ block: "nearest" });
     });
   }
 
@@ -757,7 +757,7 @@
                     aboutNodeOpen = true;
                     navigate({ kind: "node", nodeId: currentNode.nodeId, sub: "node" });
                     void tick().then(() => {
-                      document.getElementById("zvs-about-node")?.scrollIntoView({
+                      document.getElementById("zvs-about-node")?.scrollIntoView?.({
                         block: "nearest",
                       });
                     });
@@ -1010,12 +1010,20 @@
                     onReloadNodeSettings={currentNodeIsLocal
                       ? async () => {
                           await preferences.reloadNodeSettings();
-                          await onRefreshNodes?.();
+                          try {
+                            await onRefreshNodes?.();
+                          } catch {
+                            // Reload succeeded; ignore best-effort node list refresh errors.
+                          }
                         }
                       : onLoadNodeSettings
                         ? async () => {
                             await loadRemoteNodeSettings(currentNode.nodeId, true);
-                            await onRefreshNodes?.();
+                            try {
+                              await onRefreshNodes?.();
+                            } catch {
+                              // Reload succeeded; ignore best-effort node list refresh errors.
+                            }
                           }
                         : undefined}
                     onSaveNodeIdentity={handleSaveNodeIdentity}

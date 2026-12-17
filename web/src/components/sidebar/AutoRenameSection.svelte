@@ -259,17 +259,22 @@
       return;
     }
     remoteError = null;
-    remoteConflict = false;
     if (onReloadRemoteSettings) {
       await onReloadRemoteSettings();
+      if (!externalRemoteError) {
+        remoteConflict = false;
+      }
       return;
     }
+    remoteConflict = false;
     await loadRemoteSettings(nodeId);
   }
 
   $effect(() => {
     const ext = externalRemoteSettings;
-    if (ext && !externalRemoteError) {
+    const loading = externalRemoteLoading;
+    const err = externalRemoteError;
+    if (ext && !loading && !err) {
       untrack(() => {
         remoteError = null;
         remoteConflict = false;

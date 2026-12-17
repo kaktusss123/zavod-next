@@ -760,6 +760,10 @@ describe("Settings redesign contracts", () => {
       prefs.serverSyncLoaded = true;
       prefs.serverSyncConflict = true;
       document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-local"]')!
+        .click();
+      await flushMicrotasks();
+      document
         .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-local-harnesses"]')!
         .click();
       await flushMicrotasks();
