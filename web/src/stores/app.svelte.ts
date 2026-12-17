@@ -246,6 +246,7 @@ export function createAppStores(options?: {
 
   const offConnect = ws.onConnect(() => {
     shell.handleConnectionOpen();
+    session.handleConnectionOpen();
     void shell.loadNodes();
     shell.subscribe();
     intake.refresh();

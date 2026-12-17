@@ -1155,7 +1155,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     }
   });
 
-  it("SessionStore strips ephemeral titleGenerating from offline cache, preserves live title_state across paged history, and AppHeader gates pending title shimmer on live state", async () => {
+  it("SessionStore treats shell.snapshot + session.title_state as sole writers, ignores stale unordered deltas/snapshots/history, clears on reconnect, and AppHeader gates pending title shimmer", async () => {
     const stores = createTestStores();
     stores.ws.status = "connected";
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
@@ -1165,8 +1165,31 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       status: "running",
       titleGenerating: true,
     });
+    const baseSummary1: Schemas["SessionSummary"] = {
+      id: "sess-1",
+      nodeId: "node-local",
+      title: "Черновик",
+      harness: "codex",
+      status: "running",
+      queuePaused: false,
+      hasUncertain: false,
+      pendingDialogsCount: 0,
+      queuedCount: 0,
+      createdAt: sess1.createdAt,
+      updatedAt: sess1.updatedAt,
+    };
 
-    // 1. Live session.snapshot caches offline snapshot WITHOUT ephemeral titleGenerating.
+    // 1. Live shell.snapshot hydrates generating state; session.snapshot strips ephemeral
+    // titleGenerating from offline cache and never mutates live serverTitleGeneratingKeys.
+    stores.session.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 5,
+      items: [{ ...baseSummary1, titleGenerating: true }],
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
+
     stores.session.open("node-local", "sess-1");
     stores.session.handleFrame({
       type: "session.snapshot",
@@ -1185,10 +1208,77 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
         sandboxRestartRequired: false,
       },
     });
-    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
     expect(
       stores.session.getOfflineSnapshot("node-local", "sess-1")?.session.titleGenerating,
     ).toBeUndefined();
+
+    // Unordered late shell.delta(titleGenerating: true) arriving AFTER session.title_state(false)
+    // (e.g. failed generation) must NOT re-enable or strand shimmer ON.
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      generating: false,
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+    stores.session.handleFrame({
+      type: "shell.delta",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 6,
+      upserts: [{ ...baseSummary1, titleGenerating: true }],
+      removedIds: [],
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+
+    // Late session.snapshot with stale titleGenerating: true arriving after session.title_state(false)
+    // must NOT strand shimmer ON.
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 7,
+      state: {
+        session: { ...sess1, titleGenerating: true },
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+
+    // Conversely, live session.title_state(true) arriving ahead of a session.snapshot with
+    // titleGenerating: false (initial auto-rename racing session open) must NOT be wiped out.
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      generating: true,
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 8,
+      state: {
+        session: { ...sess1, titleGenerating: false },
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
 
     // node.status(offline) clears server titleGenerating state for that node.
     stores.session.handleFrame({
@@ -1199,8 +1289,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     });
     expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
 
-    // Re-set generating true, then verify shell.snapshot without titleGenerating clears it
-    // and cached incremental resume does NOT resurrect stale titleGenerating=true.
+    // Reconnect (handleConnectionOpen) clears pre-disconnect server shimmer until shell.snapshot arrives.
     stores.session.handleFrame({
       type: "session.title_state",
       nodeId: "node-local",
@@ -1208,27 +1297,18 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       generating: true,
     });
     expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
+    stores.session.handleConnectionOpen();
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+
+    // Reopen via cached incremental resume after server shell.snapshot reports titleGenerating=false:
+    // cached offline snapshot must NOT resurrect stale titleGenerating=true.
     stores.session.close();
     stores.session.handleFrame({
       type: "shell.snapshot",
       nodeId: "node-local",
       nodeEpoch: "epoch-1",
-      seq: 6,
-      items: [
-        {
-          id: "sess-1",
-          nodeId: "node-local",
-          title: "Черновик",
-          harness: "codex",
-          status: "running",
-          queuePaused: false,
-          hasUncertain: false,
-          pendingDialogsCount: 0,
-          queuedCount: 0,
-          createdAt: sess1.createdAt,
-          updatedAt: sess1.updatedAt,
-        },
-      ],
+      seq: 9,
+      items: [baseSummary1],
     });
     expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
 
@@ -1244,22 +1324,62 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     expect(stores.session.session?.id).toBe("sess-1");
     expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
 
-    // 2. Paged session.history: live session.title_state(false) between page 0 and done must win.
+    // 2. Paged session.history arriving after live session.title_state(true) OR session.title_state(false)
+    // must preserve the live state in both directions.
     stores.session.close();
-    stores.session.open("node-local", "sess-hist");
-    const histSubId = stores.session.activeSubId!;
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-hist-on",
+      generating: true,
+    });
+    stores.session.open("node-local", "sess-hist-on");
+    const histOnSubId = stores.session.activeSubId!;
     stores.session.handleFrame({
       type: "session.history",
-      subId: histSubId,
+      subId: histOnSubId,
       nodeId: "node-local",
-      sessionId: "sess-hist",
+      sessionId: "sess-hist-on",
       nodeEpoch: "epoch-1",
       baseSeq: 0,
       seq: 2,
       index: 0,
       done: false,
       session: makeSession({
-        id: "sess-hist",
+        id: "sess-hist-on",
+        title: "Новая задача",
+        titleGenerating: false,
+      }),
+    });
+    stores.session.handleFrame({
+      type: "session.history",
+      subId: histOnSubId,
+      nodeId: "node-local",
+      sessionId: "sess-hist-on",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 2,
+      index: 1,
+      done: true,
+    });
+    expect(stores.session.session?.id).toBe("sess-hist-on");
+    expect(stores.session.isTitleGenerating("node-local", "sess-hist-on")).toBe(true);
+
+    stores.session.close();
+    stores.session.open("node-local", "sess-hist-off");
+    const histOffSubId = stores.session.activeSubId!;
+    stores.session.handleFrame({
+      type: "session.history",
+      subId: histOffSubId,
+      nodeId: "node-local",
+      sessionId: "sess-hist-off",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 2,
+      index: 0,
+      done: false,
+      session: makeSession({
+        id: "sess-hist-off",
         title: "Длинная история",
         titleGenerating: true,
       }),
@@ -1267,22 +1387,22 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     stores.session.handleFrame({
       type: "session.title_state",
       nodeId: "node-local",
-      sessionId: "sess-hist",
+      sessionId: "sess-hist-off",
       generating: false,
     });
     stores.session.handleFrame({
       type: "session.history",
-      subId: histSubId,
+      subId: histOffSubId,
       nodeId: "node-local",
-      sessionId: "sess-hist",
+      sessionId: "sess-hist-off",
       nodeEpoch: "epoch-1",
       baseSeq: 0,
       seq: 2,
       index: 1,
       done: true,
     });
-    expect(stores.session.session?.id).toBe("sess-hist");
-    expect(stores.session.isTitleGenerating("node-local", "sess-hist")).toBe(false);
+    expect(stores.session.session?.id).toBe("sess-hist-off");
+    expect(stores.session.isTitleGenerating("node-local", "sess-hist-off")).toBe(false);
 
     // 3. AppHeader pending-session-title gates shimmer on wsConnected, online node, and SessionStore state.
     const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
