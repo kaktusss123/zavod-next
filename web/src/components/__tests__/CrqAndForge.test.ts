@@ -53,6 +53,7 @@ describe("CRQ badges & Forge integrations UI", () => {
   it("renders aggregate CRQ badge on SessionCard and opens pinned popover on click", async () => {
     const onSelect = vi.fn();
     const item = makeSessionSummary({
+      task: { source: "jira", key: "WEB-47", title: "Check builds", url: "https://jira.example/browse/WEB-47" },
       changeRequests: [
         {
           provider: "github",
@@ -126,6 +127,10 @@ describe("CRQ badges & Forge integrations UI", () => {
     expect(btn?.getAttribute("data-crq-state")).toBe("open");
     expect(btn?.getAttribute("data-crq-ci")).toBe("failed");
     expect(btn?.textContent).toContain("2");
+    const task = host.querySelector<HTMLAnchorElement>('[data-testid="session-task-badge"]');
+    expect(task?.href).toBe(item.task?.url);
+    expect(task?.getAttribute("aria-label")).toContain("WEB-47");
+    expect(task?.querySelector("svg")).not.toBeNull();
 
     btn?.click();
     await flushMicrotasks();
@@ -138,6 +143,7 @@ describe("CRQ badges & Forge integrations UI", () => {
     expect(popover?.textContent).toContain("#47");
     expect(popover?.textContent).toContain("!93");
     expect(popover?.textContent).toContain("CI");
+    expect(popover?.querySelector('a[href="https://jira.example/browse/WEB-47"]')?.textContent?.trim()).toBe("WEB-47");
   });
 
   it("shows passed CI badge on SessionCard when one PR passed and another repo has no CI (none), without rendering a CI chip on the none row", async () => {

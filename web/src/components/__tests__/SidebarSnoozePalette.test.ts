@@ -635,6 +635,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         makeSummary({
           id: "woken-card",
           title: "Snoozed for three hours",
+          task: { key: "WEB-31", source: "jira", url: "https://jira.example/browse/WEB-31" },
           status: "idle",
           result: { turnId: "t1", status: "completed", text: "Done" },
         }),
@@ -715,11 +716,9 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       const summaryTooltip = document.body.querySelector<HTMLElement>(
         '[data-testid="session-card-summary-tooltip"]',
       );
-      expect(
-        summaryTooltip
-          ?.querySelector('[data-testid="session-card-tooltip-woken"]')
-          ?.textContent?.trim(),
-      ).toBe("Напоминание сработало в 19:30");
+      const reminder = summaryTooltip?.querySelector('[data-testid="session-card-tooltip-woken"]');
+      expect(reminder?.textContent?.trim()).toBe("Напоминание сработало в 19:30");
+      expect(reminder?.previousElementSibling?.querySelector("a")?.textContent?.trim()).toBe("WEB-31");
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await flushFake();
 

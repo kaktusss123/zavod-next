@@ -361,12 +361,12 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(stores.firstSend.draft.task).toBeNull();
   });
 
-  it("routes disconnected Jira directly to auto-expanded settings from draft bar and right inspector, and prefers explicit session.task in header", async () => {
+  it("routes disconnected Jira directly to auto-expanded settings from the draft bar and session header, and prefers explicit session.task over the branch", async () => {
     const atlassian = jiraApi();
     atlassian.status.mockResolvedValue({ connections: [] });
     const stores = createTestStores({ atlassian });
     stores.firstSend.setNodeId("node-local");
-    await mountApp(stores);
+    const layout = await mountApp(stores);
 
     const draftTaskBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!;
     expect(draftTaskBtn.textContent).toContain("Подключить Jira");
@@ -378,12 +378,11 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     document.querySelector<HTMLButtonElement>('button[aria-label="Закрыть настройки"]')!.click();
     await flushAll();
 
-    // Right inspector "Прикрепить задачу" button also goes straight to settings when Jira is not connected.
+    // The header uses the same node-specific settings route as the draft.
     activateSession(stores, [], { task: undefined });
     await flushAll();
-    const workspaceAttachBtn = host.querySelector<HTMLButtonElement>('[data-testid="workspace-task-attach"]');
-    expect(workspaceAttachBtn).not.toBeNull();
-    workspaceAttachBtn!.click();
+    expect(host.querySelector('[data-testid="workspace-task-attach"]')).toBeNull();
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-attach"]')!.click();
     await flushAll();
     expect(document.body.querySelector('[data-testid="session-task-popover"]')).toBeNull();
     expect(document.querySelector('[data-setting-field="nodes.atlassian"] section[aria-label="Jira"] form')).not.toBeNull();
@@ -399,8 +398,18 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       { name: "repo", canonicalPath: "/work/repo", kind: "worktree", agentKitTaskRef: "BRANCH-1", addedAt: "2026-12-06T00:00:00Z" },
     ];
     await flushAll();
-    expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("EXPLICIT-9");
-    expect(host.querySelector('[data-testid="work-task-card"]')?.textContent).toContain("EXPLICIT-9");
+    expect(host.querySelector('[data-testid="work-task-card"]')).toBeNull();
+    const badge = host.querySelector('[data-testid="header-task-badge"]');
+    expect(badge?.textContent?.trim()).toBe("EXPLICIT-9");
+    expect(badge?.closest('[role="group"]')?.getAttribute("aria-label")).toContain("Jira");
+    expect(badge?.querySelector("svg")).not.toBeNull();
+    expect(badge?.hasAttribute("href")).toBe(false);
+    layout.closeRight();
+    await flushAll();
+    expect(host.querySelector('[data-testid="header-task-badge"]')).toBe(badge);
+    layout.openRight();
+    await flushAll();
+    expect(host.querySelector('[data-testid="header-task-badge"]')).toBe(badge);
   });
 
   it("closes the + popup on outside click and offers process restart in session header and after connecting Jira", async () => {
@@ -461,7 +470,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(restartSession).toHaveBeenCalledTimes(1);
 
     // Connecting Jira while an active session is open shows the one-shot restart banner.
-    host.querySelector<HTMLButtonElement>('[data-testid="workspace-task-attach"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-attach"]')!.click();
     await flushAll();
     const form = document.querySelector<HTMLFormElement>('[data-setting-field="nodes.atlassian"] section[aria-label="Jira"] form')!;
     const dcRadio = form.querySelector<HTMLInputElement>('input[type="radio"][value="datacenter"]')!;
@@ -485,33 +494,73 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(host.querySelector('[data-testid="integration-restart-banner"]')).toBeNull();
   });
 
-  it("keeps SessionTaskPopover open on expired Jira 409 so users can still unbind or open Jira settings", async () => {
+  it("opens a linked task directly and detaches it without a Jira lookup before picking another task", async () => {
     const atlassian = jiraApi();
-    atlassian.lookupJiraIssues.mockRejectedValue(new ApiError(409, "conflict", "expired"));
+    const task = { key: issue.key, title: issue.title, url: issue.url, source: "jira" } as const;
     const patchSession = vi.fn<ZavodApi["patchSession"]>().mockResolvedValue({
       id: "sess-1",
       seq: 2,
       nodeEpoch: "epoch-local",
     });
     const stores = createTestStores({ atlassian, patchSession });
-    activateSession(stores, [], {
-      id: "sess-1",
-      task: { key: "TEAM-7", title: "Inspect logs", url: issue.url, source: "jira" },
-    });
+    activateSession(stores, [], { task });
+    const layout = await mountApp(stores);
+    const badge = () => host.querySelector<HTMLAnchorElement>('[data-testid="header-task-badge"]');
+    const detach = () => host.querySelector<HTMLButtonElement>('[data-testid="header-task-remove"]');
+    expect(host.querySelector('[data-testid="work-task-card"]')).toBeNull();
+    expect(host.querySelector('[data-testid="workspace-task-attach"]')).toBeNull();
+    expect(badge()?.href).toBe(issue.url);
+    expect(badge()?.target).toBe("_blank");
+    expect(badge()?.rel).toContain("noopener");
+    expect(badge()?.contains(detach())).toBe(false);
+    expect(badge()?.getAttribute("aria-label")).toContain("Jira");
+    expect(detach()?.getAttribute("aria-label")).toContain("Отвязать");
+    layout.setViewportWidth(320);
+    await flushAll();
+    expect(badge()?.href).toBe(issue.url);
+    detach()!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledExactlyOnceWith("node-local", "sess-1", { taskPatch: {} });
+    expect(atlassian.lookupJiraIssues).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="session-task-popover"]')).toBeNull();
+
+    // A delayed sidebar summary must not restore a cleared binding in the header.
+    stores.shell.sessionsByNode["node-local"][0].task = task;
+    stores.session.session = { ...stores.session.session!, task: undefined };
+    await flushAll();
+    expect(badge()).toBeNull();
+    expect(detach()).toBeNull();
+    atlassian.lookupJiraIssues.mockResolvedValue({ issues: [issue], truncated: false });
+    host.querySelector<HTMLButtonElement>('[data-testid="header-task-attach"]')!.click();
+    await flushAll();
+    const picker = document.querySelector('[data-testid="session-task-popover"]')!;
+    const row = Array.from(picker.querySelectorAll("button")).find(b => b.textContent?.includes(issue.title));
+    row!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenLastCalledWith("node-local", "sess-1", { taskPatch: { task } });
+  });
+
+  it("keeps the link on detach failure, prevents duplicate submissions and respects read-only sessions", async () => {
+    const api = vi.fn<ZavodApi["patchSession"]>().mockRejectedValue(new Error("Detach failed"));
+    const stores = createTestStores({ atlassian: jiraApi(), patchSession: api });
+    activateSession(stores, [], { task: { key: issue.key, url: issue.url, source: "jira" } });
     await mountApp(stores);
-
-    host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
+    const remove = host.querySelector<HTMLButtonElement>('[data-testid="header-task-remove"]')!;
+    const header = host.querySelector('[data-testid="center-header"]')!;
+    remove.click();
+    remove.click();
     await flushAll();
-
-    const popover = document.body.querySelector<HTMLElement>('[data-testid="session-task-popover"]');
-    expect(popover).not.toBeNull();
-    expect(document.querySelector('[data-testid="settings-modal"]')).toBeNull();
-    expect(popover!.querySelector('[role="alert"]')?.textContent).toContain("токен");
-    expect(popover!.textContent).toContain("Настройки Jira");
-
-    popover!.querySelector<HTMLButtonElement>('[data-testid="session-task-clear"]')!.click();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(header.querySelector('[role="alert"]')?.textContent).toContain("Detach failed");
+    stores.session.subscriptionError = "node_offline";
     await flushAll();
-    expect(patchSession).toHaveBeenCalledWith("node-local", "sess-1", { taskPatch: {} });
+    expect(remove.disabled).toBe(true);
+    expect(header.querySelector("a")?.href).toBe(issue.url);
+    activateSession(stores, [], { id: "another", task: { key: "SAFE-1", url: "javascript:alert(1)" } });
+    await flushAll();
+    expect(header.querySelector('[role="alert"]')).toBeNull();
+    expect(header.querySelector("a")).toBeNull();
+    expect(header.querySelector('[data-testid="header-task-badge"]')?.textContent).toContain("SAFE-1");
   });
 
   it("surfaces Composer session task patch failures and hides task binding when read-only", async () => {

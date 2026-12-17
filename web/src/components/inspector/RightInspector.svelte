@@ -1,8 +1,6 @@
 <script lang="ts">
   import { Tabs } from "bits-ui";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
-  import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
-  import type { AtlassianApi } from "../../lib/api.js";
   import {
     formatCostUsd,
     projectSessionUsage,
@@ -36,15 +34,12 @@
     writeDisabledReason: string | null;
     activeTab: InspectorTab;
     asSheet?: boolean;
-    rightOpen?: boolean;
     hasActiveSession: boolean;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
-    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     onTabChange: (tab: InspectorTab) => void;
     onClose: () => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     onOpenForgeSettings?: (nodeId: string) => void;
-    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     closeButtonEl?: HTMLButtonElement | null;
   }
 
@@ -58,15 +53,12 @@
     writeDisabledReason,
     activeTab,
     asSheet = false,
-    rightOpen = true,
     hasActiveSession,
     sessionChangeRequests,
-    atlassian,
     onTabChange,
     onClose,
     onJumpToPlanEntry,
     onOpenForgeSettings,
-    onOpenJiraSettings,
     closeButtonEl = $bindable(null),
   }: Props = $props();
 
@@ -75,14 +67,6 @@
   let visibleTab = $derived<Exclude<InspectorTab, "changes">>(
     activeTab === "changes" ? "workspace" : activeTab,
   );
-  const workspaceTaskRef = $derived(
-    inspector.getWorkspaceState(session.activeNodeId, session.activeSessionId)
-      .primaryTaskRef ?? null,
-  );
-  const primaryTaskRef = $derived(
-    resolvePrimaryTaskRef(session.session?.task, session.projects, workspaceTaskRef),
-  );
-
   export function openSubagentSearch(): boolean {
     if (visibleTab !== "subagent" || !session.selectedSubagentStreamId || !subagentTabRef) {
       return false;
@@ -146,15 +130,6 @@
     </h2>
 
     <div class="flex shrink-0 items-center gap-1.5">
-      {#if !asSheet && rightOpen && hasActiveSession && primaryTaskRef}
-        <span
-          data-testid="inspector-task-badge"
-          class="inline-flex max-w-[9rem] items-center truncate rounded-[0.3125rem] border border-[rgba(240,236,224,0.12)] bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-[1rem] font-medium text-[#d8d7d1]"
-        >
-          {primaryTaskRef}
-        </span>
-      {/if}
-
       <Tooltip text="Скрыть детали сессии" placement="left">
         <button
           bind:this={closeButtonEl}
@@ -224,7 +199,6 @@
           {writeDisabledReason}
           active={visibleTab === "workspace"}
           {sessionChangeRequests}
-          {atlassian}
           onInspectSubagent={(id) => {
             session.selectSubagent(id);
             onTabChange("subagent");
@@ -233,7 +207,6 @@
           onPrefetchChanges={handlePrefetchChanges}
           {onJumpToPlanEntry}
           {onOpenForgeSettings}
-          {onOpenJiraSettings}
         />
       </Tabs.Content>
 

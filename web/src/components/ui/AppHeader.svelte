@@ -18,7 +18,9 @@
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
   import SessionHeader from "../feed/SessionHeader.svelte";
   import SessionTaskPopover from "../feed/SessionTaskPopover.svelte";
+  import AtlassianMark from "./AtlassianMark.svelte";
   import Button from "./Button.svelte";
+  import HeaderTaskChip from "./HeaderTaskChip.svelte";
   import Icon from "./Icon.svelte";
   import Tooltip from "./Tooltip.svelte";
 
@@ -82,8 +84,19 @@
     rightToggleEl = $bindable(null),
   }: Props = $props();
 
-  let headerTaskMenuOpen = $state(false);
-  const headerTaskScopeKey = $derived(`${openGeneration}:${session?.id ?? ""}`);
+  let taskControlWidth = $state(0);
+
+  function measureTaskControl(element: HTMLElement) {
+    const measure = () => {
+      taskControlWidth = element.offsetWidth;
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return { destroy: () => observer.disconnect() };
+  }
+
   const pendingTitleGenerating = $derived(
     wsConnected &&
       (node ? node.state === "online" : true) &&
@@ -92,11 +105,6 @@
         sessionStore.activeSessionId ?? summary?.id,
       ),
   );
-
-  $effect(() => {
-    void headerTaskScopeKey;
-    headerTaskMenuOpen = false;
-  });
 
   function attachTriggerRef(
     nodeEl: HTMLButtonElement,
@@ -220,12 +228,9 @@
       ? (nodeDisplayName?.trim() || node?.name || sessionStore.activeNodeId || null)
       : null,
   );
-  const explicitSessionTask = $derived<Schemas["SessionTask"] | null>(
-    hasActiveSession ? (session?.task ?? summary?.task ?? null) : null,
-  );
-  const primaryTaskRef = $derived(
-    hasActiveSession
-      ? resolvePrimaryTaskRef(explicitSessionTask, sessionStore.projects, fallbackTaskRef)
+  const branchTaskRef = $derived(
+    hasActiveSession && !session?.task
+      ? resolvePrimaryTaskRef(null, sessionStore.projects, fallbackTaskRef)
       : null,
   );
 
@@ -239,15 +244,6 @@
       throw new Error("Не удалось обновить задачу сессии.");
     }
   }
-  const showHeaderTaskBadge = $derived(
-    hasActiveSession && !layout.isPhone && Boolean(primaryTaskRef),
-  );
-
-  $effect(() => {
-    if (!showHeaderTaskBadge) {
-      headerTaskMenuOpen = false;
-    }
-  });
 
   // Align the header column with the feed and composer track. Only add edge
   // clearance when the positioned column would actually overlap a visible edge control.
@@ -277,7 +273,7 @@
   );
   let minRightClearance = $derived(
     (showRightToggle ? (layout.isPhone ? 56 : 42) : 0) +
-      (showHeaderTaskBadge ? 190 : 0),
+      (hasActiveSession && taskControlWidth ? taskControlWidth + 8 : 0),
   );
   let headerPadLeft = $derived(
     minLeftClearance > 0 && effectiveLeftEdge < minLeftClearance
@@ -294,7 +290,7 @@
 <!-- Unified 50px header for both existing and new conversations -->
 <header
   data-testid="center-header"
-  class="zavod-center-header relative z-[var(--zavod-z-pinned)] flex shrink-0 items-center"
+  class="zavod-center-header relative flex shrink-0 items-center"
 >
   {#if showLeftToggle}
     <div class="absolute top-1/2 left-[0.625rem] z-20 -translate-y-1/2">
@@ -480,37 +476,54 @@
     </div>
   </div>
 
-  {#if showRightToggle || showHeaderTaskBadge}
+  {#if showRightToggle || hasActiveSession}
     <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
-      {#if showHeaderTaskBadge && primaryTaskRef}
-        {#key headerTaskScopeKey}
-          <SessionTaskPopover
-            bind:open={headerTaskMenuOpen}
-            task={explicitSessionTask}
-            fallbackTaskRef={explicitSessionTask ? null : primaryTaskRef}
-            nodeId={sessionStore.activeNodeId}
-            {atlassian}
-            disabled={!writeEnabled}
-            disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
-            align="end"
-            isPhone={layout.isPhone}
-            onSaveTask={saveHeaderSessionTask}
-            {onOpenJiraSettings}
-          >
-            {#snippet triggerSnippet(triggerProps, setRef)}
-              <button
-                {...triggerProps}
-                use:attachTriggerRef={setRef}
-                type="button"
+      {#if hasActiveSession && session}
+        <div class="inline-flex" use:measureTaskControl>
+          {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
+            {#if session.task}
+              <HeaderTaskChip
+                task={session.task}
                 disabled={!writeEnabled}
-                data-testid="header-task-badge"
-                class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:text-[#ecebe6] disabled:cursor-default cursor-pointer"
+                isPhone={layout.isPhone}
+                onDetach={() => saveHeaderSessionTask(null)}
+              />
+            {:else}
+              <SessionTaskPopover
+                task={null}
+                fallbackTaskRef={branchTaskRef}
+                nodeId={sessionStore.activeNodeId}
+                {atlassian}
+                disabled={!writeEnabled}
+                disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
+                align="end"
+                isPhone={layout.isPhone}
+                onSaveTask={saveHeaderSessionTask}
+                {onOpenJiraSettings}
               >
-                {primaryTaskRef}
-              </button>
-            {/snippet}
-          </SessionTaskPopover>
-        {/key}
+                {#snippet triggerSnippet(triggerProps, setRef)}
+                  <button
+                    {...triggerProps}
+                    use:attachTriggerRef={setRef}
+                    type="button"
+                    disabled={!writeEnabled}
+                    data-testid="header-task-attach"
+                    aria-label="Прикрепить задачу из Jira"
+                    class="inline-flex max-w-[10rem] shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[#353632] px-2 text-[0.75rem] text-[#c4c4bd] hover:bg-white/5 hover:text-white disabled:cursor-default disabled:opacity-45 {layout.isPhone ? 'min-h-[44px]' : 'min-h-7'}"
+                  >
+                    {#if branchTaskRef && !layout.rightOpen && !layout.isPhone}
+                      <span data-testid="header-task-badge" class="truncate">{branchTaskRef}</span>
+                    {:else}
+                      <AtlassianMark product="jira" size={14} class="text-accent" />
+                      {#if !layout.isPhone}<span>Задача</span>{/if}
+                    {/if}
+                    <Icon name="plus" size={14} class="shrink-0" />
+                  </button>
+                {/snippet}
+              </SessionTaskPopover>
+            {/if}
+          {/key}
+        </div>
       {/if}
       {#if showRightToggle}
         <Tooltip
@@ -552,6 +565,8 @@
 
 <style>
   .zavod-center-header {
+    /* Task errors extend below the header and must stay above floating details. */
+    z-index: calc(var(--zavod-z-pinned) + 1);
     height: var(--zavod-header-height, 50px);
     min-height: 3.125rem;
     background: var(--bench, #111110);
