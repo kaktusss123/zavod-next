@@ -13,9 +13,8 @@
   }
 
   let { edit, disabledReason, onSave, onCancel }: Props = $props();
-  const unlink = $derived("unlink" in edit ? edit.unlink : null);
-  const urls = $derived("urls" in edit ? edit.urls : []);
-  let url = $state(untrack(() => unlink?.url ?? urls[0] ?? ""));
+  const unlink = $derived(edit.unlink ?? null);
+  let url = $state(untrack(() => unlink?.url ?? ""));
   let pending = $state(false);
   let error = $state("");
 
@@ -68,16 +67,6 @@
           <Dialog.Description class="text-sm text-text-secondary">
             Связь исчезнет только в этой сессии. Сам запрос останется без изменений.
           </Dialog.Description>
-        {:else if urls.length > 1}
-          <fieldset class="space-y-1" disabled={pending}>
-            <legend class="mb-1 text-xs text-text-secondary">Выберите ссылку из сообщения</legend>
-            {#each urls as href (href)}
-              <label class="flex cursor-pointer items-center gap-2 rounded-md p-2 text-xs [overflow-wrap:anywhere] hover:bg-bg-hover has-checked:bg-bg-active">
-                <input type="radio" name="link" value={href} bind:group={url} class="shrink-0 accent-status-online" />
-                {href}
-              </label>
-            {/each}
-          </fieldset>
         {:else}
           <label class="block space-y-1.5 text-xs text-text-secondary">
             <span>Ссылка на PR в GitHub или MR в GitLab</span>

@@ -7,10 +7,10 @@ export type ChangeRequestState = Schemas["ChangeRequestState"];
 export type ChangeRequestCIState = Schemas["ChangeRequestCIState"];
 
 export const changeRequestEditor = Symbol("changeRequestEditor");
-export type ChangeRequestEdit = { trigger: HTMLElement | null } & (
-  | { urls: readonly string[] }
-  | { unlink: ChangeRequest }
-);
+export type ChangeRequestEdit = {
+  trigger: HTMLElement | null;
+  unlink?: ChangeRequest;
+};
 export interface ChangeRequestEditor {
   readonly disabledReason: string | null;
   open(edit: ChangeRequestEdit): void;
