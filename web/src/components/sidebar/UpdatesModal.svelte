@@ -16,11 +16,13 @@
     isUpdateBusy,
     safeReleaseUrl,
   } from "../../lib/updates.js";
+  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
   import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import type { UpdatesStore } from "../../stores/updates.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import NodeIcon from "../ui/NodeIcon.svelte";
 
   interface Props {
     open: boolean;
@@ -357,6 +359,12 @@
                             ? 'bg-status-online'
                             : 'bg-text-faint'}"
                         ></span>
+                        <NodeIcon
+                          icon={resolveNodeIcon(node, effectiveLocalNodeId)}
+                          size={14}
+                          dim={!isOnline}
+                          class="text-text-secondary"
+                        />
                         <span class="truncate text-[0.8125rem] font-medium text-text-primary">
                           {getNodeName(node)}
                         </span>

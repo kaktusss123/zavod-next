@@ -10,7 +10,9 @@
     formatSyncAge,
     type SidebarSignalSummary,
   } from "../../lib/sessionList.js";
+  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
   import Icon from "../ui/Icon.svelte";
+  import NodeIcon from "../ui/NodeIcon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
@@ -317,7 +319,6 @@
           {#each nodes as node (node.nodeId)}
             {@const counts = signals.byNode[node.nodeId]}
             {@const isSelected = selectedNodeFilter === node.nodeId}
-            {@const isLocal = node.nodeId === localNodeId || node.role === "local"}
             {@const nodeDiag = formatNodeOptionDetail(
               node,
               shellCursor[node.nodeId],
@@ -347,8 +348,8 @@
                       <Icon name="check" size={12} class="text-text-primary" />
                     {/if}
                   </span>
-                  <Icon
-                    name={isLocal ? "laptop" : "server"}
+                  <NodeIcon
+                    icon={resolveNodeIcon(node, localNodeId)}
                     size={12}
                     class={node.state === "offline"
                       ? "text-status-warning"

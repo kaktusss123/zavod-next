@@ -249,6 +249,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 		}
 		if prev, ok := cached[p.PeerID]; ok {
 			info.NodeEpoch = prev.NodeEpoch
+			info.DisplayName = prev.DisplayName
+			info.Icon = prev.Icon
+			info.Platform = prev.Platform
 			info.SupportsCommandIntake = prev.SupportsCommandIntake
 			info.SupportsFirstSendRecovery = prev.SupportsFirstSendRecovery
 			info.SupportsGuardedDelivery = prev.SupportsGuardedDelivery
@@ -296,6 +299,11 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				if prev.Name != "" && (info.Name == "" || info.Name == info.NodeID) {
 					info.Name = prev.Name
+				}
+				info.DisplayName = prev.DisplayName
+				info.Icon = prev.Icon
+				if prev.Platform != "" && info.Platform == "" {
+					info.Platform = prev.Platform
 				}
 				if prev.Role != "" {
 					info.Role = prev.Role

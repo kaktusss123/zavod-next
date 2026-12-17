@@ -135,6 +135,9 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 	return api.NodeInfo{
 		NodeId:                       n.NodeID,
 		Name:                         n.Name,
+		DisplayName:                  strPtr(n.DisplayName),
+		Icon:                         strPtr(n.Icon),
+		Platform:                     strPtr(n.Platform),
 		Role:                         api.NodeRole(n.Role),
 		State:                        api.NodeState(n.State),
 		NodeEpoch:                    strPtr(n.NodeEpoch),

@@ -19,6 +19,7 @@
   import type { SessionLaunchComparison } from "../../lib/sessionRuntimeSettings.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import type { ComposerParamsView } from "./composerViewModel.js";
   import SessionRuntimeSettingsSection from "./SessionRuntimeSettingsSection.svelte";
@@ -353,28 +354,16 @@
     await onChange("serviceTier", tierId);
   }
 
-  function handleSpeedKeydown(event: KeyboardEvent, currentIdx: number): void {
-    const count = serviceTierOptions.length;
-    if (count === 0) return;
-    let nextIdx: number | null = null;
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      nextIdx = (currentIdx + 1) % count;
-    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      nextIdx = (currentIdx - 1 + count) % count;
-    } else if (event.key === "Home") {
-      nextIdx = 0;
-    } else if (event.key === "End") {
-      nextIdx = count - 1;
-    }
-    if (nextIdx === null) return;
-    event.preventDefault();
-    const target = serviceTierOptions[nextIdx];
-    if (!target) return;
-    void handleServiceTierClick(target.id);
-    const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
-    const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-    radios?.[nextIdx]?.focus();
-  }
+  const serviceTierSegmentedOptions = $derived<readonly SegmentedOption<string>[]>(
+    serviceTierOptions.map((tier) => ({
+      value: tier.id,
+      label: tier.name,
+      description: tier.description,
+      tone: tier.id !== STANDARD_SERVICE_TIER_ID ? "amber" : "default",
+      testId: "composer-speed-option",
+      dataAttrs: { "data-service-tier": tier.id },
+    })),
+  );
 
   function speedIconKind(tierId: string, idx: number): "standard" | "fast" | "ultrafast" {
     if (tierId === STANDARD_SERVICE_TIER_ID) return "standard";
@@ -939,78 +928,44 @@
                         {serviceTierSavedText}
                       </div>
                     {/if}
-                    <div
-                      role="radiogroup"
-                      aria-label="Скорость"
-                      class="grid gap-[2px] rounded-[0.5rem] border border-[rgba(240,236,224,0.13)] bg-[#101010] p-[2px]"
-                      style:grid-template-columns={`repeat(${Math.min(serviceTierOptions.length, 3)}, minmax(0, 1fr))`}
+                    <SegmentedControl
+                      options={serviceTierSegmentedOptions}
+                      value={serviceTier}
+                      ariaLabel="Скорость"
+                      layout="equal"
+                      maxColumns={3}
+                      disabled={disabled || serviceTierSaving}
+                      {isPhone}
+                      attemptedValue={serviceTierIssue?.attemptedValue ?? null}
+                      attemptedUncertain={serviceTierIssue?.uncertain ?? false}
+                      onChange={(tierId) => void handleServiceTierClick(tierId)}
                     >
-                      {#each serviceTierOptions as tier, idx (tier.id)}
-                        {@const active = tier.id === serviceTier}
-                        {@const elevated = tier.id !== STANDARD_SERVICE_TIER_ID}
-                        {@const iconKind = speedIconKind(tier.id, idx)}
-                        {@const attempted =
-                          serviceTierIssue?.attemptedValue === tier.id && !active}
-                        {@const attemptedUncertain = serviceTierIssue?.uncertain ?? false}
-                        {@const focusable =
-                          active || (!activeServiceTierOption && idx === 0)}
-                        <Tooltip
-                          text={tier.name}
-                          detail={tier.description}
-                          placement="top"
-                          class="block min-w-0"
-                        >
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={active}
-                            tabindex={focusable ? 0 : -1}
-                            data-testid="composer-speed-option"
-                            data-service-tier={tier.id}
-                            aria-label={tier.description
-                              ? `${tier.name} — ${tier.description}`
-                              : tier.name}
-                            disabled={disabled || serviceTierSaving}
-                            onclick={() => void handleServiceTierClick(tier.id)}
-                            onkeydown={(e) => handleSpeedKeydown(e, idx)}
-                            class="inline-flex w-full items-center justify-center rounded-[0.375rem] border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
-                              ? 'min-h-[40px]'
-                              : 'h-[1.875rem]'} {active
-                              ? elevated
-                                ? 'border-[rgba(227,163,59,0.42)] bg-[rgba(227,163,59,0.14)] text-[#f3c169]'
-                                : 'border-[rgba(240,236,224,0.18)] bg-[#22221f] text-white'
-                              : attempted
-                                ? attemptedUncertain
-                                  ? 'border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
-                                  : 'border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
-                                : 'border-transparent bg-transparent text-[#999992] hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6]'}"
+                      {#snippet optionContent(opt, idx)}
+                        {@const iconKind = speedIconKind(opt.value, idx)}
+                        {#if iconKind === "standard"}
+                          <Icon name="gauge" size={14} />
+                        {:else if iconKind === "fast"}
+                          <Icon name="zap" size={14} />
+                        {:else}
+                          <svg
+                            aria-hidden="true"
+                            focusable="false"
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            class="shrink-0"
                           >
-                            {#if iconKind === "standard"}
-                              <Icon name="gauge" size={14} />
-                            {:else if iconKind === "fast"}
-                              <Icon name="zap" size={14} />
-                            {:else}
-                              <svg
-                                aria-hidden="true"
-                                focusable="false"
-                                width="15"
-                                height="15"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="1.8"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                class="shrink-0"
-                              >
-                                <path d="M9.5 3 2.5 13h6l-.8 8 7-10h-6l.8-8z" />
-                                <path d="M17.5 3 12 11h4.5l-.6 6 5.6-8H17l.5-6z" />
-                              </svg>
-                            {/if}
-                          </button>
-                        </Tooltip>
-                      {/each}
-                    </div>
+                            <path d="M9.5 3 2.5 13h6l-.8 8 7-10h-6l.8-8z" />
+                            <path d="M17.5 3 12 11h4.5l-.6 6 5.6-8H17l.5-6z" />
+                          </svg>
+                        {/if}
+                      {/snippet}
+                    </SegmentedControl>
                   </section>
                 {/if}
               </div>

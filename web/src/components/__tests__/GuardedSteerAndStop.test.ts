@@ -229,17 +229,21 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       )!;
       expect(modal).not.toBeNull();
       expect(modal.querySelector("aside")).toBeNull();
-      expect(modal.textContent).toContain("Отправка во время работы");
-      expect(modal.textContent).toContain("⌘ Enter");
-      const modeSelect = modal.querySelector<HTMLSelectElement>(
-        '[data-testid="pref-busy-mode-select"]',
+      expect(modal.textContent).toContain("Когда агент уже отвечает");
+      expect(modal.textContent).toContain("⌘/Ctrl+Enter");
+      const steerRadio = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-busy-steer"]',
       )!;
-      expect(modeSelect).not.toBeNull();
-      expect(modeSelect.value).toBe("steer");
-      modeSelect.value = "queue";
-      modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      const queueRadio = modal.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-busy-queue"]',
+      )!;
+      expect(steerRadio).not.toBeNull();
+      expect(queueRadio).not.toBeNull();
+      expect(steerRadio.getAttribute("aria-checked")).toBe("true");
+      queueRadio.click();
       await flushAll();
       expect(stores.preferences.busySubmitMode).toBe("queue");
+      expect(queueRadio.getAttribute("aria-checked")).toBe("true");
 
       modal.dispatchEvent(
         new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),

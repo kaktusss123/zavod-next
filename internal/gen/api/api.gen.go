@@ -979,6 +979,33 @@ func (e NodeSettingsReadingFont) Valid() bool {
 	}
 }
 
+// Defines values for NodeSettingsReadingFontSize.
+const (
+	NodeSettingsReadingFontSizeN13 NodeSettingsReadingFontSize = 13
+	NodeSettingsReadingFontSizeN14 NodeSettingsReadingFontSize = 14
+	NodeSettingsReadingFontSizeN15 NodeSettingsReadingFontSize = 15
+	NodeSettingsReadingFontSizeN16 NodeSettingsReadingFontSize = 16
+	NodeSettingsReadingFontSizeN18 NodeSettingsReadingFontSize = 18
+)
+
+// Valid indicates whether the value is a known member of the NodeSettingsReadingFontSize enum.
+func (e NodeSettingsReadingFontSize) Valid() bool {
+	switch e {
+	case NodeSettingsReadingFontSizeN13:
+		return true
+	case NodeSettingsReadingFontSizeN14:
+		return true
+	case NodeSettingsReadingFontSizeN15:
+		return true
+	case NodeSettingsReadingFontSizeN16:
+		return true
+	case NodeSettingsReadingFontSizeN18:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeState.
 const (
 	NodeStateOffline NodeState = "offline"
@@ -3021,12 +3048,21 @@ type NodeInfo struct {
 	// AutoRenameEnabled Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
 	AutoRenameEnabled *bool          `json:"autoRenameEnabled,omitempty"`
 	Capabilities      []Capabilities `json:"capabilities"`
-	LastSeenAt        *time.Time     `json:"lastSeenAt,omitempty"`
-	Name              string         `json:"name"`
-	NodeEpoch         *string        `json:"nodeEpoch,omitempty"`
-	NodeId            string         `json:"nodeId"`
-	Role              NodeRole       `json:"role"`
-	State             NodeState      `json:"state"`
+
+	// DisplayName Optional node-level custom display name. Empty or omitted falls back to name.
+	DisplayName *string `json:"displayName,omitempty"`
+
+	// Icon Optional node-level curated icon identifier. Empty or omitted uses platform default.
+	Icon       *string    `json:"icon,omitempty"`
+	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
+	Name       string     `json:"name"`
+	NodeEpoch  *string    `json:"nodeEpoch,omitempty"`
+	NodeId     string     `json:"nodeId"`
+
+	// Platform Operating system and architecture (GOOS/GOARCH) reported by the node.
+	Platform *string   `json:"platform,omitempty"`
+	Role     NodeRole  `json:"role"`
+	State    NodeState `json:"state"`
 
 	// SupportsAgySharedPermissions The owning node can read and edit agy Shared permissions.
 	SupportsAgySharedPermissions *bool `json:"supportsAgySharedPermissions,omitempty"`
@@ -3078,10 +3114,13 @@ type NodeSettings struct {
 	BusySubmitMode       *NodeSettingsBusySubmitMode       `json:"busySubmitMode,omitempty"`
 	FeedColumnWidth      *NodeSettingsFeedColumnWidth      `json:"feedColumnWidth,omitempty"`
 	HarnessDefaultModes  map[string]string                 `json:"harnessDefaultModes,omitempty"`
+	NodeDisplayName      *string                           `json:"nodeDisplayName,omitempty"`
+	NodeIcon             *string                           `json:"nodeIcon,omitempty"`
 	NotificationsEnabled *bool                             `json:"notificationsEnabled,omitempty"`
 	NotificationsSound   *bool                             `json:"notificationsSound,omitempty"`
 	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
 	ReadingFont          *NodeSettingsReadingFont          `json:"readingFont,omitempty"`
+	ReadingFontSize      *NodeSettingsReadingFontSize      `json:"readingFontSize,omitempty"`
 }
 
 // NodeSettingsActionGroupDefault defines model for NodeSettings.ActionGroupDefault.
@@ -3095,6 +3134,9 @@ type NodeSettingsFeedColumnWidth string
 
 // NodeSettingsReadingFont defines model for NodeSettings.ReadingFont.
 type NodeSettingsReadingFont string
+
+// NodeSettingsReadingFontSize defines model for NodeSettings.ReadingFontSize.
+type NodeSettingsReadingFontSize int
 
 // NodeSettingsResponse defines model for NodeSettingsResponse.
 type NodeSettingsResponse struct {

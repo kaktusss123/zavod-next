@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 
@@ -495,10 +496,17 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 	if err != nil {
 		return domain.NodeInfo{}, err
 	}
+	e.nodeSettingsMu.RLock()
+	displayName := e.nodeSettings.NodeDisplayName
+	icon := e.nodeSettings.NodeIcon
+	e.nodeSettingsMu.RUnlock()
 	return domain.NodeInfo{
 		SupportsCommandIntake:        e.supportsIntake(),
 		NodeID:                       meta.NodeID,
 		Name:                         e.nodeName(meta),
+		DisplayName:                  displayName,
+		Icon:                         icon,
+		Platform:                     runtime.GOOS + "/" + runtime.GOARCH,
 		Role:                         e.cfg.NodeRole,
 		State:                        domain.NodeStateOnline,
 		NodeEpoch:                    meta.NodeEpoch,

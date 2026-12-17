@@ -57,6 +57,41 @@ func TestValidateAndNormalizeNodeSettingsAutoRename(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("validates readingFontSize, nodeDisplayName, and nodeIcon", func(t *testing.T) {
+		got, err := ValidateAndNormalizeNodeSettings(NodeSettings{
+			ReadingFontSize: 16,
+			NodeDisplayName: "  Work MacBook  ",
+			NodeIcon:        "  CPU ",
+		})
+		if err != nil {
+			t.Fatalf("ValidateAndNormalizeNodeSettings: %v", err)
+		}
+		if got.ReadingFontSize != 16 || got.NodeDisplayName != "Work MacBook" || got.NodeIcon != "cpu" {
+			t.Fatalf("got = (%d, %q, %q), want (16, %q, %q)", got.ReadingFontSize, got.NodeDisplayName, got.NodeIcon, "Work MacBook", "cpu")
+		}
+
+		def, err := ValidateAndNormalizeNodeSettings(NodeSettings{})
+		if err != nil {
+			t.Fatalf("ValidateAndNormalizeNodeSettings(empty): %v", err)
+		}
+		if def.ReadingFontSize != DefaultReadingFontSize || def.NodeDisplayName != "" || def.NodeIcon != "" {
+			t.Fatalf("defaults = (%d, %q, %q)", def.ReadingFontSize, def.NodeDisplayName, def.NodeIcon)
+		}
+
+		invalid := []NodeSettings{
+			{ReadingFontSize: 12},
+			{ReadingFontSize: 17},
+			{NodeDisplayName: "bad\nname"},
+			{NodeDisplayName: strings.Repeat("a", 81)},
+			{NodeIcon: "rocket"},
+		}
+		for _, tc := range invalid {
+			if _, err := ValidateAndNormalizeNodeSettings(tc); !errors.Is(err, ErrBadRequest) {
+				t.Fatalf("ValidateAndNormalizeNodeSettings(%+v) err = %v, want ErrBadRequest", tc, err)
+			}
+		}
+	})
 }
 
 func TestFormatDialogueForTitleAndPrompt(t *testing.T) {

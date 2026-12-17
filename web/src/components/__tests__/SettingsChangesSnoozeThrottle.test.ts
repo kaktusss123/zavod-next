@@ -146,12 +146,19 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
         .click();
       await flushFake();
 
-      const fontSelect = document.querySelector<HTMLSelectElement>(
-        '[data-testid="pref-reading-font-select"]',
-      )!;
-      fontSelect.value = "sans";
-      fontSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushFake();
+      const pickReadingFont = async (value: "system" | "sans" | "mono") => {
+        const trigger = document.querySelector<HTMLButtonElement>(
+          '[data-testid="pref-reading-font"]',
+        )!;
+        trigger.click();
+        await flushFake();
+        document
+          .querySelector<HTMLButtonElement>(`[data-testid="pref-reading-font-opt-${value}"]`)!
+          .click();
+        await flushFake();
+      };
+
+      await pickReadingFont("sans");
 
       const toast = document.querySelector<HTMLElement>('[data-testid="settings-undo-toast"]')!;
       expect(toast).not.toBeNull();
@@ -179,12 +186,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
         .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-display"]')!
         .click();
       await flushFake();
-      const reopenedSelect = document.querySelector<HTMLSelectElement>(
-        '[data-testid="pref-reading-font-select"]',
-      )!;
-      reopenedSelect.value = "mono";
-      reopenedSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushFake();
+      await pickReadingFont("mono");
 
       const freshToast = document.querySelector<HTMLElement>(
         '[data-testid="settings-undo-toast"]',
@@ -236,16 +238,30 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
     });
     try {
       await flushAll();
-      const modes = document.querySelector<HTMLSelectElement>('[data-testid="pref-access-mode-agy"]')!;
-      expect(modes.value).toBe("auto");
-      expect(modes.selectedOptions[0].textContent?.trim()).toBe("Авто");
+      const modesTrigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-access-mode-agy"]',
+      )!;
+      expect(modesTrigger).not.toBeNull();
+      expect(modesTrigger.textContent?.trim()).toBe("Авто");
       expect(prefs.harnessDefaultModes).toEqual({});
-      modes.value = "zavod-auto-approve";
-      modes.dispatchEvent(new Event("change", { bubbles: true }));
+
+      modesTrigger.click();
+      await flushAll();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pref-access-mode-agy-opt-zavod-auto-approve"]')!
+        .click();
+      await flushAll();
+      // Elevated mode requires explicit confirmation before saving.
+      expect(prefs.harnessDefaultModes).toEqual({});
+      const confirmBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-elevated-mode-confirm-btn"]',
+      )!;
+      expect(confirmBtn).not.toBeNull();
+      confirmBtn.click();
       await flushAll();
       expect(prefs.harnessDefaultModes).toEqual({ agy: "zavod-auto-approve" });
-      expect(modes.selectedOptions[0].textContent?.trim()).toBe("Автоподтверждение");
-      expect(modes.closest(".rowM")?.textContent).toContain("Ask");
+      expect(modesTrigger.textContent?.trim()).toBe("Автоподтверждение");
+      expect(document.body.textContent).toContain("Ask");
     } finally {
       await unmount(comp);
     }
@@ -352,12 +368,16 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
 
     try {
       await flushAll();
-      const codexSelect = document.querySelector<HTMLSelectElement>(
-        '[data-testid="pref-access-mode-codex"]',
-      )!;
-      codexSelect.value = "full-auto";
-      codexSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushAll();
+      const pickMenuOption = async (testId: string, value: string) => {
+        document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click();
+        await flushAll();
+        document
+          .querySelector<HTMLButtonElement>(`[data-testid="${testId}-opt-${value}"]`)!
+          .click();
+        await flushAll();
+      };
+
+      await pickMenuOption("pref-access-mode-codex", "full-auto");
       expect(prefs.harnessDefaultModes).toEqual({ codex: "full-auto", claude: "plan" });
 
       // Another tab updates claude concurrently while codex remains full-auto.
@@ -374,9 +394,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       expect(document.querySelector('[data-testid="settings-undo-conflict-alert"]')).toBeNull();
 
       // Now edit codex again, then simulate another tab overwriting codex itself.
-      codexSelect.value = "full-auto";
-      codexSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushAll();
+      await pickMenuOption("pref-access-mode-codex", "full-auto");
       storage.setItem(
         DEFAULT_ACCESS_MODES_STORAGE_KEY,
         JSON.stringify({ codex: "on-request", claude: "auto" }),
@@ -392,11 +410,9 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
         .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-delivery"]')!
         .click();
       await flushAll();
-      const busySelect = document.querySelector<HTMLSelectElement>(
-        '[data-testid="pref-busy-mode-select"]',
-      )!;
-      busySelect.value = "queue";
-      busySelect.dispatchEvent(new Event("change", { bubbles: true }));
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="pref-busy-queue"]')!
+        .click();
       await flushAll();
       storage.setItem(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY, "steer");
 
@@ -409,12 +425,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
         .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-display"]')!
         .click();
       await flushAll();
-      const fontSelect = document.querySelector<HTMLSelectElement>(
-        '[data-testid="pref-reading-font-select"]',
-      )!;
-      fontSelect.value = "mono";
-      fontSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushAll();
+      await pickMenuOption("pref-reading-font", "mono");
       storage.setItem(READING_FONT_STORAGE_KEY, "sans");
 
       document.querySelector<HTMLButtonElement>('[data-testid="settings-undo-btn"]')!.click();
@@ -444,14 +455,14 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       props: {
         open: true,
         preferences: prefs,
-        initialSectionId: "delivery",
+        initialSectionId: "display",
         onClose: vi.fn(),
       },
     });
 
     try {
       await flushAll();
-      // Only readingFont changed: Лента card on Общие must NOT show a reset button.
+      // Only readingFont changed: Лента section must NOT show its reset button.
       expect(document.querySelector('[data-testid="settings-reset-display-btn"]')).toBeNull();
 
       // Modify actionGroupDefault as well -> Лента reset previews & resets ONLY actionGroupDefault.
@@ -478,14 +489,11 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       expect(prefs.actionGroupDefault).toBe("collapsed");
       expect(prefs.readingFont).toBe("mono");
 
-      // On Оформление tab, Ответы reset resets ONLY readingFont.
+      // Typography reset resets ONLY readingFont/readingFontSize/feedColumnWidth, preserving actionGroupDefault.
       prefs.setActionGroupDefault("expanded");
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-display"]')!
-        .click();
       await flushAll();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-reset-section-btn"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-reset-reading-btn"]')!
         .click();
       await flushAll();
       const fontPreview = document.querySelector<HTMLElement>(

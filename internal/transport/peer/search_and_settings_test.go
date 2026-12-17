@@ -104,6 +104,9 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 			ExpectedVersion: 0,
 			Settings: domain.NodeSettings{
 				FeedColumnWidth:      "wide",
+				ReadingFontSize:      16,
+				NodeDisplayName:      "Build Box",
+				NodeIcon:             "cpu",
 				NotificationsEnabled: true,
 				PermissionRules: map[string]domain.HarnessPermissionRules{
 					"codex": {Allow: []string{"git status*"}, Deny: []string{"rm -rf*"}},
@@ -123,10 +126,11 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 			t.Fatalf("updated = %+v, want version=1 wide notifications=true autoRename configured", updated)
 		}
 
-		// UpdateNodeSettings must have refreshed peer NodeInfo so AutoRenameEnabled is now true.
+		// UpdateNodeSettings must have refreshed peer NodeInfo so AutoRenameEnabled and node identity propagate.
 		peers, err = nodeA.hub.ListPeerNodes(ctx)
-		if err != nil || len(peers) != 1 || !peers[0].AutoRenameEnabled {
-			t.Fatalf("ListPeerNodes after enable = %+v (%v), want AutoRenameEnabled=true", peers, err)
+		if err != nil || len(peers) != 1 || !peers[0].AutoRenameEnabled ||
+			peers[0].DisplayName != "Build Box" || peers[0].Icon != "cpu" || peers[0].Platform == "" {
+			t.Fatalf("ListPeerNodes after enable = %+v (%v), want AutoRenameEnabled=true DisplayName=Build Box Icon=cpu Platform!=empty", peers, err)
 		}
 
 		// Append a user message on nodeB and regenerate the title over peer RPC.
@@ -188,8 +192,8 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 			t.Fatalf("UpdateNodeSettings(disable): %v", err)
 		}
 		peers, err = nodeA.hub.ListPeerNodes(ctx)
-		if err != nil || len(peers) != 1 || peers[0].AutoRenameEnabled {
-			t.Fatalf("ListPeerNodes after disable = %+v (%v), want AutoRenameEnabled=false", peers, err)
+		if err != nil || len(peers) != 1 || peers[0].AutoRenameEnabled || peers[0].DisplayName != "" || peers[0].Icon != "" {
+			t.Fatalf("ListPeerNodes after disable = %+v (%v), want AutoRenameEnabled=false and cleared identity", peers, err)
 		}
 
 		if _, err := nodeA.hub.UpdateNodeSettings(ctx, "node-b", domain.UpdateNodeSettingsRequest{

@@ -603,6 +603,11 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	if fresh.Name != "" && pc.info.Name == "" {
 		pc.info.Name = fresh.Name
 	}
+	pc.info.DisplayName = fresh.DisplayName
+	pc.info.Icon = fresh.Icon
+	if fresh.Platform != "" {
+		pc.info.Platform = fresh.Platform
+	}
 	if fresh.SupportsUpdates {
 		pc.info.SupportsUpdates = true
 	}

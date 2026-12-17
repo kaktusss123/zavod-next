@@ -575,8 +575,8 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       )!;
       openBtn.click();
       await flushAll();
-      expect(onClose).toHaveBeenCalledTimes(1);
-      expect(onOpenUpdates).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('[data-testid="settings-section-updates"]')).not.toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
     } finally {
       unmount(component);
     }

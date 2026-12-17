@@ -109,7 +109,7 @@
     {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
       <div
         data-message-body="true"
-        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.9375rem] leading-[1.55] font-normal text-[#f0f5ef]"
+        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] [font-size:var(--zavod-reading-font-size,0.9375rem)] leading-[1.55] font-normal text-[#f0f5ef]"
       >
         {message.text}
       </div>

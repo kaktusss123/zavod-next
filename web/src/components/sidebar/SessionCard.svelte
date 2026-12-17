@@ -45,11 +45,13 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
+  import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
   import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import ForgeMark from "../ui/ForgeMark.svelte";
   import Icon from "../ui/Icon.svelte";
+  import NodeIcon from "../ui/NodeIcon.svelte";
   import SessionTaskMark from "../ui/SessionTaskMark.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ArchiveErrorAlert from "./ArchiveErrorAlert.svelte";
@@ -505,7 +507,11 @@
   </div>
   <div class="zavod-card-tooltip-node">
     <span class="inline-flex min-w-0 items-center gap-1.5">
-      <Icon name="monitor" size={14} class="shrink-0 text-[#a1a69f]" />
+      <NodeIcon
+        icon={node ? resolveNodeIcon(node) : defaultNodeIcon(undefined, isLocalNode)}
+        size={14}
+        class="shrink-0 text-[#a1a69f]"
+      />
       <span class="truncate">{node?.name ?? item.nodeId}</span>
     </span>
     {#if lastSyncAge}
@@ -692,8 +698,8 @@
                     ? 'zavod-card-offline'
                     : 'zavod-card-node-icon'}"
                 >
-                  <Icon
-                    name={isLocalNode ? "laptop" : "server"}
+                  <NodeIcon
+                    icon={node ? resolveNodeIcon(node) : defaultNodeIcon(undefined, isLocalNode)}
                     size={12}
                   />
                 </span>

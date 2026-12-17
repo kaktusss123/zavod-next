@@ -1106,13 +1106,27 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
     try {
       await flushMicrotasks();
 
-      const fontSelect = document.querySelector<HTMLSelectElement>('[data-testid="pref-reading-font-select"]')!;
-      expect(fontSelect).not.toBeNull();
-      expect(Array.from(fontSelect.options).map((o) => o.textContent)).toContain("Avenir Next");
+      const pickFont = async (value: "system" | "sans" | "mono") => {
+        const trigger = document.querySelector<HTMLButtonElement>('[data-testid="pref-reading-font"]')!;
+        expect(trigger).not.toBeNull();
+        trigger.click();
+        await flushMicrotasks();
+        const opt = document.querySelector<HTMLButtonElement>(`[data-testid="pref-reading-font-opt-${value}"]`)!;
+        expect(opt).not.toBeNull();
+        opt.click();
+        await flushMicrotasks();
+      };
 
+      const fontTrigger = document.querySelector<HTMLButtonElement>('[data-testid="pref-reading-font"]')!;
+      expect(fontTrigger).not.toBeNull();
+      fontTrigger.click();
+      await flushMicrotasks();
+      const optionLabels = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="pref-reading-font-menu"] [role="option"]'),
+      ).map((o) => o.textContent ?? "");
+      expect(optionLabels.some((t) => t.includes("Avenir Next"))).toBe(true);
       // Saving a single preference opens the 6.5s floating Undo toast ("Сохранено" + "Вернуть").
-      fontSelect.value = "sans";
-      fontSelect.dispatchEvent(new Event("change", { bubbles: true }));
+      document.querySelector<HTMLButtonElement>('[data-testid="pref-reading-font-opt-sans"]')!.click();
       await flushMicrotasks();
       expect(prefs.readingFont).toBe("sans");
 
@@ -1159,9 +1173,7 @@ describe("Inspector, plan jump, subagent search/throttle, mobile changes overlay
           dispatchEvent: vi.fn(() => false),
         })),
       });
-      fontSelect.value = "mono";
-      fontSelect.dispatchEvent(new Event("change", { bubbles: true }));
-      await flushMicrotasks();
+      await pickFont("mono");
       vi.advanceTimersByTime(100);
       await flushMicrotasks();
       const progressBar = document.querySelector<HTMLElement>(

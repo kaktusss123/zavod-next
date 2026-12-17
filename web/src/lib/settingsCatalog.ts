@@ -2,12 +2,19 @@ import type { IconName } from "./icons.js";
 
 export type SettingsScopeKind = "browser" | "session" | "node";
 
-export type SettingsSectionId = "delivery" | "display" | "session" | "nodes";
+export type SettingsSectionId =
+  | "delivery"
+  | "display"
+  | "session"
+  | "nodes"
+  | "updates"
+  | "peers";
 
 export type LocalPreferenceFieldId =
   | "busySubmitMode"
   | "actionGroupDefault"
   | "readingFont"
+  | "readingFontSize"
   | "feedColumnWidth"
   | "notificationsEnabled"
   | "notificationsSound"
@@ -40,13 +47,13 @@ export interface SettingCatalogSection {
 export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze([
   {
     id: "delivery",
-    title: "Общие",
+    title: "Отправка и уведомления",
     scope: "browser",
     scopeLabel: "Этот браузер",
     icon: "sliders-horizontal",
     resettable: true,
     description:
-      "Обычный способ отправки сообщений во время работы агента и раскрытие действий в ленте для этого браузера.",
+      "Поведение отправки сообщений во время работы агента и фоновые уведомления браузера.",
   },
   {
     id: "display",
@@ -56,17 +63,17 @@ export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze
     icon: "type",
     resettable: true,
     description:
-      "Параметры оформления, плотности интерфейса и отображения ленты в этом браузере.",
+      "Шрифт, размер текста, ширина колонки и раскрытие групп действий в ленте.",
   },
   {
     id: "session",
     title: "Доступ",
-    scope: "session",
-    scopeLabel: "Этот браузер",
+    scope: "node",
+    scopeLabel: "Узел",
     icon: "shield-check",
     resettable: true,
     description:
-      "Режим доступа и параметры активной задачи на её узле: модель, глубина рассуждения и права.",
+      "Режим по умолчанию для новых сессий и списки правил доступа сред на выбранном узле.",
   },
   {
     id: "nodes",
@@ -77,6 +84,24 @@ export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze
     resettable: false,
     description:
       "Подтверждённые узлы, их состояние, возможности и управление подключениями.",
+  },
+  {
+    id: "updates",
+    title: "Обновления",
+    scope: "node",
+    scopeLabel: "Сеть",
+    icon: "download",
+    resettable: false,
+    description: "Проверка версий, каналы stable/edge и обновление узлов Завода.",
+  },
+  {
+    id: "peers",
+    title: "Подключения",
+    scope: "node",
+    scopeLabel: "Сеть",
+    icon: "network",
+    resettable: false,
+    description: "Связи равноправных узлов, приглашения и отзыв доступа.",
   },
 ]);
 
@@ -94,7 +119,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
   },
   {
     id: "actionGroupDefault",
-    sectionId: "delivery",
+    sectionId: "display",
     scope: "node",
     scopeLabel: "Синхронизируется",
     icon: "settings",
@@ -164,6 +189,27 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "font",
     ],
     localField: "readingFont",
+  },
+  {
+    id: "readingFontSize",
+    sectionId: "display",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
+    icon: "type",
+    label: "Размер шрифта ответов",
+    description: "Размер текста сообщений и ответов в ленте: от 13 до 18 px.",
+    keywords: [
+      "размер",
+      "шрифт",
+      "шрифта",
+      "кегль",
+      "крупнее",
+      "мельче",
+      "px",
+      "font size",
+      "оформление",
+    ],
+    localField: "readingFontSize",
   },
   {
     id: "feedColumnWidth",
@@ -276,12 +322,12 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
   },
   {
     id: "nodes.connections",
-    sectionId: "nodes",
+    sectionId: "peers",
     scope: "node",
-    scopeLabel: "Узел",
-    icon: "server",
-    label: "Подключение узлов",
-    description: "Список известных узлов с ID, возможностями, актуальностью и переходом к подключениям.",
+    scopeLabel: "Сеть",
+    icon: "network",
+    label: "Подключения узлов",
+    description: "Связи равноправных узлов, приглашения и отзыв доступа.",
     keywords: ["nodes", "peers", "машины", "узлы", "подключение", "подключения", "capabilities"],
   },
   {
@@ -293,6 +339,16 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     label: "Устройства",
     description: "Вход с телефона по QR-коду и отзыв доступа браузеров.",
     keywords: ["телефон", "браузер", "вход", "устройства", "подключить", "qr"],
+  },
+  {
+    id: "nodes.identity",
+    sectionId: "nodes",
+    scope: "node",
+    scopeLabel: "Узел",
+    icon: "server",
+    label: "Имя и иконка узла",
+    description: "Отображаемое имя и иконка узла во всех подключённых браузерах.",
+    keywords: ["имя", "иконка", "значок", "псевдоним", "узла", "node", "icon", "name"],
   },
   {
     id: "nodes.autoRename",

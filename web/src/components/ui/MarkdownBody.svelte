@@ -50,7 +50,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   onclick={handleClick}
-  class="markdown-body break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] text-[1rem] leading-[1.64] {className || 'text-[#ecebe6]'}"
+  class="markdown-body break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] [font-size:var(--zavod-reading-font-size,1rem)] leading-[1.64] {className || 'text-[#ecebe6]'}"
 >
   {@html html}
 </div>

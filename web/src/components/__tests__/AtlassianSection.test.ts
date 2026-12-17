@@ -301,7 +301,7 @@ describe("Atlassian connections", () => {
     const component = mount(SettingsModal, {
       target: document.body,
       props: {
-        open: true, preferences: prefs, initialSectionId: "nodes", activeNode: home, nodes: [home, work],
+        open: true, preferences: prefs, initialSectionId: "nodes", initialFieldId: "nodes.atlassian", activeNode: home, nodes: [home, work],
         atlassian: { status, connect, disconnect: vi.fn(), lookupJiraIssues: vi.fn() }, onClose: vi.fn(),
       },
     });
