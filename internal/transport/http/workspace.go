@@ -11,6 +11,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -216,42 +217,57 @@ func (u *uploadedFileStream) Close() error {
 
 type uploadResponseControllerKey struct{}
 
+type uploadAbortState struct {
+	rc      *http.ResponseController
+	aborted atomic.Bool
+}
+
 func attachUploadResponseController(next api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
 	switch operationID {
 	case "UploadSessionFile", "PutSessionUpload", "AcceptCommandUpload":
 		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+			var state *uploadAbortState
 			if w != nil {
-				ctx = context.WithValue(ctx, uploadResponseControllerKey{}, http.NewResponseController(w))
+				state = &uploadAbortState{rc: http.NewResponseController(w)}
+				ctx = context.WithValue(ctx, uploadResponseControllerKey{}, state)
 			}
-			return next(ctx, w, r, request)
+			resp, err := next(ctx, w, r, request)
+			if state != nil && state.aborted.Load() {
+				// An expired read deadline leaves the underlying connection unreadable for
+				// subsequent keep-alive requests; clear it and close this connection cleanly.
+				w.Header().Set("Connection", "close")
+				_ = state.rc.SetReadDeadline(time.Time{})
+			}
+			return resp, err
 		}
 	default:
 		return next
 	}
 }
 
-func uploadResponseController(ctx context.Context) *http.ResponseController {
+func uploadAbortController(ctx context.Context) *uploadAbortState {
 	if ctx == nil {
 		return nil
 	}
-	rc, _ := ctx.Value(uploadResponseControllerKey{}).(*http.ResponseController)
-	return rc
+	state, _ := ctx.Value(uploadResponseControllerKey{}).(*uploadAbortState)
+	return state
 }
 
 type boundedUploadStreamReader struct {
 	r     io.Reader
 	limit int64
 	read  int64
-	rc    *http.ResponseController
+	abort *uploadAbortState
 }
 
 // AbortRead unblocks a stalled HTTP upload body read by expiring the
 // connection read deadline instead of closing multipart.Part concurrently.
 func (b *boundedUploadStreamReader) AbortRead(error) {
-	if b == nil || b.rc == nil {
+	if b == nil || b.abort == nil || b.abort.rc == nil {
 		return
 	}
-	_ = b.rc.SetReadDeadline(time.Now())
+	b.abort.aborted.Store(true)
+	_ = b.abort.rc.SetReadDeadline(time.Now())
 }
 
 func (b *boundedUploadStreamReader) Read(p []byte) (int, error) {
@@ -313,7 +329,7 @@ func (s *Server) openMultipartUpload(ctx context.Context, body *multipart.Reader
 			reader: &boundedUploadStreamReader{
 				r:     part,
 				limit: s.maxUploadBytes,
-				rc:    uploadResponseController(ctx),
+				abort: uploadAbortController(ctx),
 			},
 		}, nil
 	}
@@ -326,10 +342,9 @@ func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFil
 		return nil, err
 	}
 	defer func() {
-		if retErr != nil {
-			file.reader.AbortRead(retErr)
+		if retErr == nil {
+			_ = file.Close()
 		}
-		_ = file.Close()
 	}()
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
@@ -390,10 +405,9 @@ func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadR
 		return nil, err
 	}
 	defer func() {
-		if retErr != nil {
-			file.reader.AbortRead(retErr)
+		if retErr == nil {
+			_ = file.Close()
 		}
-		_ = file.Close()
 	}()
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)

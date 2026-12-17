@@ -91,10 +91,9 @@ func (s *Server) AcceptCommandUpload(ctx context.Context, req api.AcceptCommandU
 		return nil, err
 	}
 	defer func() {
-		if retErr != nil {
-			file.reader.AbortRead(retErr)
+		if retErr == nil {
+			_ = file.Close()
 		}
-		_ = file.Close()
 	}()
 	upload := domain.IntakeUploadRequest{
 		Address: address, SessionID: req.Id, AttachmentID: req.AttachmentId,
