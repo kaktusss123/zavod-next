@@ -324,9 +324,10 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	s.rt.mu.Unlock()
 
 	if auto := s.engine.beginAutoPermissionDialogLocked(ctx, dialog, target); auto != nil {
-		s.engine.publishSessionAndShell(ev)
 		if auto.lease.Event != nil {
-			s.engine.publishSessionAndShell(*auto.lease.Event)
+			s.engine.publishSessionAndShell(ev, *auto.lease.Event)
+		} else {
+			s.engine.publishSessionAndShell(ev)
 		}
 		s.engine.dispatchAutoPermissionDialog(auto)
 		return nil

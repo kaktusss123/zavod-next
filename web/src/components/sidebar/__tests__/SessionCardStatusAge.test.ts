@@ -286,7 +286,7 @@ describe("SessionCard completed status age", () => {
       expect(subPips).not.toBeNull();
       expect(subAge?.textContent?.trim()).toBe("14m");
       expect(subAge?.getAttribute("data-status-age-kind")).toBe("running");
-      // Option A invariant: subagent pips precede the right-anchored status age.
+      // Subagent pips precede the right-anchored status age.
       expect(
         Boolean(
           subPips &&

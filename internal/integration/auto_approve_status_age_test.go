@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +13,66 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/store"
 	"github.com/kaktusss123/zavod-next/internal/workspace"
 )
+
+func waitForDialogAnsweredSeq(
+	t *testing.T,
+	sub domain.SessionSubscription,
+	requestID string,
+) int64 {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case ev, ok := <-sub.Events():
+			if !ok {
+				t.Fatalf("session subscription closed while waiting for dialog %q answered", requestID)
+			}
+			if ev.Kind != domain.StreamEventKindDialog {
+				continue
+			}
+			var payload domain.DialogEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+				continue
+			}
+			if payload.Dialog.RequestID == requestID && payload.Dialog.State == domain.DialogStateAnswered {
+				return ev.Seq
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for dialog %q to reach answered state", requestID)
+		}
+	}
+}
+
+func collectShellUpsertsThroughSeq(
+	t *testing.T,
+	sub domain.ShellSubscription,
+	sessionID string,
+	minSeq int64,
+) []domain.SessionSummary {
+	t.Helper()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	var upserts []domain.SessionSummary
+	for {
+		select {
+		case delta, ok := <-sub.Events():
+			if !ok {
+				t.Fatalf("shell subscription closed before seq %d", minSeq)
+			}
+			for _, item := range delta.Upserts {
+				if item.ID == sessionID {
+					upserts = append(upserts, item)
+				}
+			}
+			if delta.Seq >= minSeq {
+				return upserts
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for shell delta seq >= %d (collected %d upserts)", minSeq, len(upserts))
+		}
+	}
+}
 
 func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 	ctx := context.Background()
@@ -39,7 +98,6 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	drv := newScriptedDriver("codex")
-	var answeredCount atomic.Int32
 	var lastAnsweredMu sync.Mutex
 	var lastAnsweredReq string
 	var lastAnsweredBody string
@@ -48,7 +106,6 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 		lastAnsweredReq = requestID
 		lastAnsweredBody = string(answer)
 		lastAnsweredMu.Unlock()
-		answeredCount.Add(1)
 		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 	}
 
@@ -86,39 +143,6 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 		t.Fatalf("NodeInfo: %v", err)
 	}
 	nodeID := nodeInfo.NodeID
-
-	shellSub, err := eng.SubscribeShell(ctx)
-	if err != nil {
-		t.Fatalf("SubscribeShell: %v", err)
-	}
-	defer shellSub.Close()
-
-	var observedMu sync.Mutex
-	var observedSummaries []domain.SessionSummary
-	stopWatch := make(chan struct{})
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		for {
-			select {
-			case <-stopWatch:
-				return
-			case ev, ok := <-shellSub.Events():
-				if !ok {
-					return
-				}
-				if len(ev.Upserts) > 0 {
-					observedMu.Lock()
-					observedSummaries = append(observedSummaries, ev.Upserts...)
-					observedMu.Unlock()
-				}
-			}
-		}
-	}()
-	t.Cleanup(func() {
-		close(stopWatch)
-		<-watchDone
-	})
 
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 		Title:   "Auto approve age test",
@@ -161,10 +185,18 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 		t.Fatalf("statusChangedAt after start = %v, want %v", sum.StatusChangedAt, runningAt)
 	}
 
-	// Clear recorded shell summaries prior to opening the auto-approved dialog.
-	observedMu.Lock()
-	observedSummaries = nil
-	observedMu.Unlock()
+	// Subscribe strictly after entering running so only post-start deltas are observed.
+	sessSub, err := eng.SubscribeSession(ctx, sessID, "", 0)
+	if err != nil {
+		t.Fatalf("SubscribeSession: %v", err)
+	}
+	defer sessSub.Close()
+
+	shellSub, err := eng.SubscribeShell(ctx)
+	if err != nil {
+		t.Fatalf("SubscribeShell: %v", err)
+	}
+	defer shellSub.Close()
 
 	// 2. Five minutes later, open an auto-approved permission dialog.
 	autoAt := runningAt.Add(5 * time.Minute)
@@ -180,15 +212,28 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 		t.Fatalf("OnDialogOpen auto: %v", err)
 	}
 
-	waitUntil(t, 3*time.Second, "auto-approved dialog delivered", func() bool {
-		return answeredCount.Load() == 1
-	})
+	// Wait for FinishDialogAnswer to commit and clear rt.openDialogs.
+	answeredSeq := waitForDialogAnsweredSeq(t, sessSub, "dlg-auto-1")
 
 	lastAnsweredMu.Lock()
 	gotReq, gotBody := lastAnsweredReq, lastAnsweredBody
 	lastAnsweredMu.Unlock()
 	if gotReq != "dlg-auto-1" || gotBody != `{"decision":"accept"}` {
 		t.Fatalf("auto answer = (%q, %q), want (dlg-auto-1, {\"decision\":\"accept\"})", gotReq, gotBody)
+	}
+
+	// Verify every ShellDelta emitted through FinishDialogAnswer stayed running with preserved statusChangedAt.
+	autoFrames := collectShellUpsertsThroughSeq(t, shellSub, sessID, answeredSeq)
+	if len(autoFrames) == 0 {
+		t.Fatalf("expected at least one shell delta through answered seq %d", answeredSeq)
+	}
+	for i, frame := range autoFrames {
+		if frame.Status == domain.SessionStatusWaitingInput || frame.PendingDialogsCount > 0 {
+			t.Fatalf("shell delta #%d flashed waiting state during auto-approve: status=%s pending=%d", i, frame.Status, frame.PendingDialogsCount)
+		}
+		if frame.StatusChangedAt == nil || !frame.StatusChangedAt.Equal(runningAt) {
+			t.Fatalf("shell delta #%d mutated statusChangedAt during auto-approve: got %v, want %v", i, frame.StatusChangedAt, runningAt)
+		}
 	}
 
 	sumAfterAuto, err := st.GetShellSession(ctx, nodeID, sessID)
@@ -203,22 +248,6 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 	}
 	if sumAfterAuto.StatusChangedAt == nil || !sumAfterAuto.StatusChangedAt.Equal(runningAt) {
 		t.Fatalf("statusChangedAt after auto-approve = %v, want preserved %v", sumAfterAuto.StatusChangedAt, runningAt)
-	}
-
-	// Verify no shell delta transiently flashed waiting_input or pendingDialogsCount > 0.
-	observedMu.Lock()
-	autoFrames := append([]domain.SessionSummary(nil), observedSummaries...)
-	observedMu.Unlock()
-	for i, frame := range autoFrames {
-		if frame.ID != sessID {
-			continue
-		}
-		if frame.Status == domain.SessionStatusWaitingInput || frame.PendingDialogsCount > 0 {
-			t.Fatalf("shell delta #%d flashed waiting state during auto-approve: status=%s pending=%d", i, frame.Status, frame.PendingDialogsCount)
-		}
-		if frame.StatusChangedAt == nil || !frame.StatusChangedAt.Equal(runningAt) {
-			t.Fatalf("shell delta #%d mutated statusChangedAt during auto-approve: got %v, want %v", i, frame.StatusChangedAt, runningAt)
-		}
 	}
 
 	// 3. Positive control: 10 minutes later, a manual (non-matching) dialog MUST enter waiting_input
@@ -260,9 +289,8 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("OnDialogOpen auto while waiting: %v", err)
 	}
-	waitUntil(t, 3*time.Second, "second auto-approved dialog delivered", func() bool {
-		return answeredCount.Load() == 2
-	})
+	// Wait for FinishDialogAnswer and rt.openDialogs cleanup before answering dlg-manual-1.
+	waitForDialogAnsweredSeq(t, sessSub, "dlg-auto-while-waiting")
 
 	sumStillWaiting, err := st.GetShellSession(ctx, nodeID, sessID)
 	if err != nil {
