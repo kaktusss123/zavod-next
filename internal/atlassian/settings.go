@@ -32,6 +32,10 @@ const (
 type connection struct {
 	domain.AtlassianConnection
 	Token string
+
+	fieldsMu    sync.Mutex   `json:"-"`
+	fieldsReady bool         `json:"-"`
+	fields      jiraFieldMap `json:"-"`
 }
 
 type Service struct {

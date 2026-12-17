@@ -18,7 +18,7 @@ func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (
 	if req.Site == "" || len(text) > 4096 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return out, domain.ErrBadRequest
 	}
-	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site, expectedCloudID: req.CloudID}
+	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site, expectedCloudID: req.CloudID, maxChunk: maxPreviewChunk, previewOnly: true}
 	switch {
 	case text == "":
 		q.Operation = JiraMyIssues

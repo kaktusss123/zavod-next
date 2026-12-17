@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,10 +27,13 @@ import (
 )
 
 const (
-	attachmentUploadsSubdir = "uploads"
-	attachmentJiraSubdir    = "jira-attachments"
-	maxAttachmentNameBytes  = 80
+	attachmentUploadsSubdir    = "uploads"
+	attachmentJiraSubdir       = "jira-attachments"
+	attachmentConfluenceSubdir = "confluence-attachments"
+	maxAttachmentNameBytes     = 80
 )
+
+var confluenceAttachmentIDPattern = regexp.MustCompile(`^(att)?[1-9][0-9]{0,19}$`)
 
 // DownloadJiraAttachment verifies that attachmentID belongs to an in-scope Jira
 // issue, downloads its content with bounded size and strict credential handling,
@@ -94,7 +98,7 @@ func (s *Service) DownloadJiraAttachment(ctx context.Context, rawKey, rawAttachm
 	}
 
 	safeName := safeAttachmentFilename(item.Key, att.ID, att.Filename)
-	outPath, err := writeSessionAttachment(sessionDir, safeName, data)
+	outPath, err := writeSessionAttachment(sessionDir, attachmentJiraSubdir, safeName, data)
 	if err != nil {
 		return AttachmentDownload{}, err
 	}
@@ -111,14 +115,22 @@ func (s *Service) DownloadJiraAttachment(ctx context.Context, rawKey, rawAttachm
 }
 
 func (s *Service) downloadAttachmentBytes(ctx context.Context, c *connection, att Attachment) ([]byte, error) {
+	if c.Edition == cloud {
+		return s.downloadRouteBytes(ctx, c, "/rest/api/2/attachment/content/"+att.ID)
+	}
+	return s.downloadRouteBytes(ctx, c, "/secure/attachment/"+att.ID+"/"+url.PathEscape(att.Filename))
+}
+
+func (s *Service) downloadConfluenceAttachmentBytes(ctx context.Context, c *connection, pageID string, att Attachment) ([]byte, error) {
+	if c.Edition == cloud {
+		return s.downloadRouteBytes(ctx, c, "/rest/api/content/"+pageID+"/child/attachment/"+att.ID+"/download")
+	}
+	return s.downloadRouteBytes(ctx, c, "/download/attachments/"+pageID+"/"+url.PathEscape(att.Filename))
+}
+
+func (s *Service) downloadRouteBytes(ctx context.Context, c *connection, route string) ([]byte, error) {
 	if !s.current(c) {
 		return nil, errRevoked
-	}
-	var route string
-	if c.Edition == cloud {
-		route = "/rest/api/2/attachment/content/" + att.ID
-	} else {
-		route = "/secure/attachment/" + att.ID + "/" + url.PathEscape(att.Filename)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint()+route, nil)
 	if err != nil {
@@ -146,7 +158,7 @@ func (s *Service) downloadAttachmentBytes(ctx context.Context, c *connection, at
 		if parseErr != nil || target.Scheme != "https" || target.User != nil || !isAllowedCloudMediaHost(c, target.Hostname()) {
 			return nil, errMalformed
 		}
-		// Never forward Jira credentials to a pre-signed media redirect target.
+		// Never forward Atlassian credentials to a pre-signed media redirect target.
 		mediaReq, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if reqErr != nil {
 			return nil, errMalformed
@@ -154,14 +166,14 @@ func (s *Service) downloadAttachmentBytes(ctx context.Context, c *connection, at
 		mediaReq.Header.Set("Accept", "*/*")
 		mediaResp, doErr := s.client.Do(mediaReq)
 		if doErr != nil {
-			return nil, errors.New("cannot download Jira attachment")
+			return nil, errors.New("cannot download Atlassian attachment")
 		}
 		defer func() { _ = mediaResp.Body.Close() }()
 		return readAttachmentResponse(mediaResp)
 	}
 
 	if c.Edition == datacenter && (resp.StatusCode == http.StatusFound || resp.StatusCode == http.StatusSeeOther) {
-		// Data Center redirects unauthenticated /secure/attachment requests to login.
+		// Data Center redirects unauthenticated attachment requests to login.
 		return nil, errCredentials
 	}
 	return readAttachmentResponse(resp)
@@ -263,7 +275,158 @@ func safeAttachmentFilename(issueKey, attachmentID, rawName string) string {
 	return fmt.Sprintf("%s-%s-%s%s", issueKey, attachmentID, stem, ext)
 }
 
-func writeSessionAttachment(sessionDir, fileName string, data []byte) (string, error) {
+// DownloadConfluenceAttachment verifies that attachmentID belongs to an in-scope
+// Confluence page, downloads its content with bounded size and strict credential
+// handling, and saves it atomically inside <sessionDir>/uploads/confluence-attachments/.
+func (s *Service) DownloadConfluenceAttachment(ctx context.Context, rawPageID, rawAttachmentID, sessionDir string) (AttachmentDownload, error) {
+	pageID := strings.TrimSpace(rawPageID)
+	attachmentID := strings.TrimSpace(rawAttachmentID)
+	if !idPattern.MatchString(pageID) || !confluenceAttachmentIDPattern.MatchString(attachmentID) {
+		return AttachmentDownload{}, errors.New("valid Confluence pageId and attachmentId are required")
+	}
+	if !filepath.IsAbs(sessionDir) {
+		return AttachmentDownload{}, errors.New("invalid session directory")
+	}
+
+	s.mu.Lock()
+	c, err := s.load(confluence)
+	s.mu.Unlock()
+	if err != nil {
+		return AttachmentDownload{}, errStorage
+	}
+	if c == nil {
+		return AttachmentDownload{}, errRevoked
+	}
+
+	dlCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+
+	if err := s.verifyConfluencePageScope(dlCtx, c, pageID); err != nil {
+		return AttachmentDownload{}, err
+	}
+	att, err := s.getConfluenceAttachmentMeta(dlCtx, c, pageID, attachmentID)
+	if err != nil {
+		return AttachmentDownload{}, err
+	}
+	if att.Size > maxAttachmentBytes {
+		return AttachmentDownload{}, fmt.Errorf("attachment exceeds %d MiB limit", maxAttachmentBytes>>20)
+	}
+
+	data, err := s.downloadConfluenceAttachmentBytes(dlCtx, c, pageID, att)
+	if err != nil {
+		return AttachmentDownload{}, err
+	}
+	if !s.current(c) {
+		return AttachmentDownload{}, errRevoked
+	}
+	if containsCredentialBytes(c, data) {
+		return AttachmentDownload{}, errMalformed
+	}
+
+	safeName := safeAttachmentFilename("page-"+pageID, att.ID, att.Filename)
+	outPath, err := writeSessionAttachment(sessionDir, attachmentConfluenceSubdir, safeName, data)
+	if err != nil {
+		return AttachmentDownload{}, err
+	}
+	sum := sha256.Sum256(data)
+	return AttachmentDownload{
+		Path:         outPath,
+		PageID:       pageID,
+		AttachmentID: att.ID,
+		Filename:     att.Filename,
+		MimeType:     att.MimeType,
+		Size:         int64(len(data)),
+		SHA256:       hex.EncodeToString(sum[:]),
+	}, nil
+}
+
+func (s *Service) verifyConfluencePageScope(ctx context.Context, c *connection, pageID string) error {
+	var p content
+	if c.Edition == cloud {
+		if err := s.request(ctx, c, "/api/v2/pages/"+pageID, nil, nil, &p); err != nil {
+			return err
+		}
+		if p.ID != pageID || !idPattern.MatchString(p.SpaceID) {
+			return errMalformed
+		}
+		if err := s.request(ctx, c, "/api/v2/spaces/"+p.SpaceID, nil, nil, &p.Space); err != nil {
+			return err
+		}
+		if !c.allows(p.Space.Key) {
+			return errUnavailable
+		}
+		return nil
+	}
+	if err := s.request(ctx, c, "/rest/api/content/"+pageID, url.Values{"expand": {"space"}}, nil, &p); err != nil {
+		return err
+	}
+	if p.ID != pageID || p.Type != "page" {
+		return errMalformed
+	}
+	if !c.allows(p.Space.Key) {
+		return errUnavailable
+	}
+	return nil
+}
+
+func (s *Service) getConfluenceAttachmentMeta(ctx context.Context, c *connection, pageID, attachmentID string) (Attachment, error) {
+	if c.Edition == cloud {
+		var raw struct {
+			ID        string `json:"id"`
+			PageID    string `json:"pageId"`
+			Title     string `json:"title"`
+			MediaType string `json:"mediaType"`
+			FileSize  int64  `json:"fileSize"`
+		}
+		if err := s.request(ctx, c, "/api/v2/attachments/"+attachmentID, nil, nil, &raw); err != nil {
+			return Attachment{}, err
+		}
+		name := strings.TrimSpace(raw.Title)
+		if raw.ID != attachmentID || raw.PageID != pageID || name == "" {
+			return Attachment{}, errUnavailable
+		}
+		return Attachment{
+			ID:       raw.ID,
+			Filename: name,
+			MimeType: strings.TrimSpace(raw.MediaType),
+			Size:     raw.FileSize,
+		}, nil
+	}
+
+	var raw struct {
+		ID        string               `json:"id"`
+		Type      string               `json:"type"`
+		Title     string               `json:"title"`
+		Space     struct{ Key string } `json:"space"`
+		Container struct{ ID string }  `json:"container"`
+		Metadata  struct {
+			MediaType string `json:"mediaType"`
+		} `json:"metadata"`
+		Extensions struct {
+			MediaType string `json:"mediaType"`
+			FileSize  int64  `json:"fileSize"`
+		} `json:"extensions"`
+	}
+	if err := s.request(ctx, c, "/rest/api/content/"+attachmentID, url.Values{"expand": {"container,space"}}, nil, &raw); err != nil {
+		return Attachment{}, err
+	}
+	name := strings.TrimSpace(raw.Title)
+	if raw.ID != attachmentID || raw.Type != "attachment" || raw.Container.ID != pageID || !c.allows(raw.Space.Key) || name == "" {
+		return Attachment{}, errUnavailable
+	}
+	mime := strings.TrimSpace(raw.Metadata.MediaType)
+	if mime == "" {
+		mime = strings.TrimSpace(raw.Extensions.MediaType)
+	}
+	return Attachment{
+		ID:       raw.ID,
+		Filename: name,
+		MimeType: mime,
+		Size:     raw.Extensions.FileSize,
+	}, nil
+}
+
+func writeSessionAttachment(sessionDir, subdir, fileName string, data []byte) (string, error) {
 	sessionRoot, err := os.OpenRoot(sessionDir)
 	if err != nil {
 		return "", errors.New("cannot open session directory")
@@ -279,17 +442,17 @@ func writeSessionAttachment(sessionDir, fileName string, data []byte) (string, e
 	}
 	defer func() { _ = uploadsRoot.Close() }()
 
-	if err := ensurePrivateSubdir(uploadsRoot, attachmentJiraSubdir); err != nil {
+	if err := ensurePrivateSubdir(uploadsRoot, subdir); err != nil {
 		return "", err
 	}
-	jiraRoot, err := uploadsRoot.OpenRoot(attachmentJiraSubdir)
+	attRoot, err := uploadsRoot.OpenRoot(subdir)
 	if err != nil {
-		return "", errors.New("cannot open Jira attachment directory")
+		return "", errors.New("cannot open attachment directory")
 	}
-	defer func() { _ = jiraRoot.Close() }()
+	defer func() { _ = attRoot.Close() }()
 
 	tmpName := fmt.Sprintf(".%s.%s.tmp", fileName, uuid.NewString())
-	f, err := jiraRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := attRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", errors.New("cannot create attachment file")
 	}
@@ -297,7 +460,7 @@ func writeSessionAttachment(sessionDir, fileName string, data []byte) (string, e
 	defer func() {
 		if !committed {
 			_ = f.Close()
-			_ = jiraRoot.Remove(tmpName)
+			_ = attRoot.Remove(tmpName)
 		}
 	}()
 	if _, err := f.Write(data); err != nil {
@@ -309,11 +472,11 @@ func writeSessionAttachment(sessionDir, fileName string, data []byte) (string, e
 	if err := f.Close(); err != nil {
 		return "", errors.New("cannot close attachment file")
 	}
-	if err := jiraRoot.Rename(tmpName, fileName); err != nil {
+	if err := attRoot.Rename(tmpName, fileName); err != nil {
 		return "", errors.New("cannot finalize attachment file")
 	}
 	committed = true
-	return filepath.Join(sessionDir, attachmentUploadsSubdir, attachmentJiraSubdir, fileName), nil
+	return filepath.Join(sessionDir, attachmentUploadsSubdir, subdir, fileName), nil
 }
 
 func ensurePrivateSubdir(root *os.Root, name string) error {

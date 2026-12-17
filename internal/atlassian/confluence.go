@@ -2,8 +2,12 @@ package atlassian
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
+	"unicode"
 )
 
 type content struct {
@@ -73,10 +77,114 @@ func (s *Service) searchPages(ctx context.Context, c *connection, cql string, po
 	return res, nil
 }
 
-func (s *Service) page(ctx context.Context, c *connection, id string, pos cursor) (Result, error) {
+func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, pageID string) ([]Attachment, error) {
+	params := url.Values{"limit": {strconv.Itoa(maxLinkedItems)}}
+	if c.Edition == cloud {
+		var page struct {
+			Results []struct {
+				ID        string `json:"id"`
+				Title     string `json:"title"`
+				MediaType string `json:"mediaType"`
+				FileSize  int64  `json:"fileSize"`
+				CreatedAt string `json:"createdAt"`
+			} `json:"results"`
+		}
+		if err := s.request(ctx, c, "/api/v2/pages/"+pageID+"/attachments", params, nil, &page); err != nil {
+			if errors.Is(err, errRevoked) {
+				return nil, err
+			}
+			return nil, nil
+		}
+		out := make([]Attachment, 0, min(len(page.Results), maxLinkedItems))
+		for _, att := range page.Results {
+			if len(out) >= maxLinkedItems {
+				break
+			}
+			name := strings.TrimSpace(att.Title)
+			if !confluenceAttachmentIDPattern.MatchString(att.ID) || name == "" {
+				continue
+			}
+			out = append(out, Attachment{
+				ID:       att.ID,
+				Filename: name,
+				MimeType: strings.TrimSpace(att.MediaType),
+				Size:     att.FileSize,
+				Created:  strings.TrimSpace(att.CreatedAt),
+			})
+		}
+		return out, nil
+	}
+
+	var page struct {
+		Results []struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			Metadata struct {
+				MediaType string `json:"mediaType"`
+			} `json:"metadata"`
+			Extensions struct {
+				MediaType string `json:"mediaType"`
+				FileSize  int64  `json:"fileSize"`
+			} `json:"extensions"`
+			Version struct {
+				When string `json:"when"`
+				By   struct {
+					DisplayName string `json:"displayName"`
+				} `json:"by"`
+			} `json:"version"`
+		} `json:"results"`
+	}
+	if err := s.request(ctx, c, "/rest/api/content/"+pageID+"/child/attachment", params, nil, &page); err != nil {
+		if errors.Is(err, errRevoked) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	out := make([]Attachment, 0, min(len(page.Results), maxLinkedItems))
+	for _, att := range page.Results {
+		if len(out) >= maxLinkedItems {
+			break
+		}
+		name := strings.TrimSpace(att.Title)
+		if !confluenceAttachmentIDPattern.MatchString(att.ID) || name == "" {
+			continue
+		}
+		mime := strings.TrimSpace(att.Metadata.MediaType)
+		if mime == "" {
+			mime = strings.TrimSpace(att.Extensions.MediaType)
+		}
+		out = append(out, Attachment{
+			ID:       att.ID,
+			Filename: name,
+			MimeType: mime,
+			Size:     att.Extensions.FileSize,
+			Created:  strings.TrimSpace(att.Version.When),
+			Author:   strings.TrimSpace(att.Version.By.DisplayName),
+		})
+	}
+	return out, nil
+}
+
+func (s *Service) page(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
+	id := q.PageID
 	if !idPattern.MatchString(id) {
 		return Result{}, errUnavailable
 	}
+	format := strings.ToLower(strings.TrimSpace(q.Format))
+	if format == "" {
+		format = "markdown"
+	}
+	if format != "markdown" && format != "storage" {
+		return Result{}, errors.New("invalid format: use markdown or storage")
+	}
+	section := strings.TrimSpace(q.Section)
+	if len(section) > 256 || strings.IndexFunc(section, unicode.IsControl) >= 0 {
+		return Result{}, errors.New("invalid section filter")
+	}
+	if section != "" && format != "markdown" {
+		return Result{}, errors.New("section filter requires markdown format")
+	}
+
 	var p content
 	if c.Edition == cloud {
 		if err := s.request(ctx, c, "/api/v2/pages/"+id, url.Values{"body-format": {"storage"}}, nil, &p); err != nil {
@@ -101,6 +209,47 @@ func (s *Service) page(ctx context.Context, c *connection, id string, pos cursor
 	if err != nil {
 		return Result{}, err
 	}
-	item.Body = *p.Body.Storage.Value
-	return c.document(item, pos)
+	storage := *p.Body.Storage.Value
+	if c.containsCredential(storage) {
+		return Result{}, errMalformed
+	}
+	attachments, err := s.listConfluenceAttachments(ctx, c, id)
+	if err != nil {
+		return Result{}, err
+	}
+	item.Attachments = attachments
+
+	md, headings, rendered := renderConfluenceMarkdown(storage)
+	if len(headings) > 0 {
+		item.Headings = headings
+	}
+	if format == "storage" {
+		item.Body = storage
+	} else if rendered {
+		item.Body = md
+	} else {
+		item.Body = storage
+	}
+	if section != "" {
+		secBody, found := extractMarkdownSection(item.Body, section)
+		if !found {
+			return Result{}, sectionNotFoundError(section, item.Headings)
+		}
+		item.Body = secBody
+	}
+	return c.document(item, pos, q.maxChunk)
+}
+
+func sectionNotFoundError(section string, headings []string) error {
+	if len(headings) == 0 {
+		return fmt.Errorf("section %q not found (page has no headings)", section)
+	}
+	const maxList = 15
+	shown := headings
+	suffix := ""
+	if len(shown) > maxList {
+		shown = shown[:maxList]
+		suffix = fmt.Sprintf(" (+%d more)", len(headings)-maxList)
+	}
+	return fmt.Errorf("section %q not found; available headings: %s%s", section, strings.Join(shown, ", "), suffix)
 }
