@@ -50,6 +50,7 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 		if index == 0 {
 			header = domain.SessionHistoryPage{NodeEpoch: page.NodeEpoch, BaseSeq: page.BaseSeq, Seq: page.Seq}
 			page.Session.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
+			page.Session.TitleGenerating = e.isTitleGenerating(sessionID)
 		}
 		page.NodeEpoch, page.BaseSeq, page.Seq = header.NodeEpoch, header.BaseSeq, header.Seq
 		page.Index = index

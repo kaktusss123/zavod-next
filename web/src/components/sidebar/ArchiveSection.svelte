@@ -40,6 +40,7 @@
     wsConnected: boolean;
     isPhone: boolean;
     archive: ArchiveStore;
+    isTitleGenerating?: (nodeId: string, sessionId: string) => boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
@@ -61,6 +62,7 @@
     wsConnected,
     isPhone,
     archive,
+    isTitleGenerating,
     onSelect,
     onArchive,
     onRestore,
@@ -427,6 +429,7 @@
                     {wsConnected}
                     {isPhone}
                     {archive}
+                    {isTitleGenerating}
                     {onSelect}
                     {onArchive}
                     {onRestore}

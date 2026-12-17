@@ -1242,6 +1242,8 @@ export interface components {
             queuePaused: boolean;
             hasUncertain: boolean;
             sandboxRestartRequired: boolean;
+            /** @description True while the owning node is currently generating or regenerating the session title. */
+            titleGenerating?: boolean;
             /** Format: date-time */
             archivedAt?: string;
             /**
@@ -1353,6 +1355,8 @@ export interface components {
             /** @description Known GitHub pull requests and GitLab merge requests linked to this session. */
             changeRequests?: components["schemas"]["ChangeRequest"][];
             task?: components["schemas"]["SessionTask"];
+            /** @description True while the owning node is currently generating or regenerating the session title. */
+            titleGenerating?: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: date-time */
@@ -2414,7 +2418,7 @@ export interface components {
             type: "unsubscribe.session";
             subId: string;
         };
-        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["NodeCapabilitiesFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
+        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["NodeCapabilitiesFrame"] | components["schemas"]["SessionTitleStateFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
         ShellSnapshotFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -2472,6 +2476,16 @@ export interface components {
             type: "node.capabilities";
             nodeId: string;
             capabilities: components["schemas"]["Capabilities"][];
+        };
+        SessionTitleStateFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "session.title_state";
+            nodeId: string;
+            sessionId: string;
+            generating: boolean;
         };
         SessionSnapshotFrame: {
             /**

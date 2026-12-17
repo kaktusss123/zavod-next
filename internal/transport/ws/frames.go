@@ -111,6 +111,19 @@ func encodeNodeCapabilities(nodeID string, caps []domain.Capabilities) ([]byte, 
 	return json.Marshal(frame)
 }
 
+func encodeSessionTitleState(nodeID string, state domain.SessionTitleState) ([]byte, error) {
+	var frame api.WSServerFrame
+	if err := frame.FromSessionTitleStateFrame(api.SessionTitleStateFrame{
+		Type:       api.SessionTitleStateFrameTypeSessionTitleState,
+		NodeId:     nodeID,
+		SessionId:  state.SessionID,
+		Generating: state.Generating,
+	}); err != nil {
+		return nil, err
+	}
+	return json.Marshal(frame)
+}
+
 func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([]byte, error) {
 	state, err := convert.SessionSnapshotStateToAPI(snap)
 	if err != nil {

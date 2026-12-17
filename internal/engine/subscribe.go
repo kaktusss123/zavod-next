@@ -27,6 +27,9 @@ func (e *Engine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, 
 			snap.NodeEpoch = meta.NodeEpoch
 		}
 	}
+	for i := range snap.Items {
+		snap.Items[i].TitleGenerating = e.isTitleGenerating(snap.Items[i].ID)
+	}
 	e.broker.activateShellSub(sub, snap)
 	return sub, nil
 }
@@ -69,6 +72,7 @@ func (e *Engine) SubscribeSession(ctx context.Context, sessionID, afterEpoch str
 		restartReq := e.isSandboxRestartRequired(sessionID)
 		snap.SandboxRestartRequired = restartReq
 		snap.Session.SandboxRestartRequired = restartReq
+		snap.Session.TitleGenerating = e.isTitleGenerating(sessionID)
 
 		e.broker.activateSessionSub(sub, snap.Seq, domain.SessionSyncInit{
 			NodeID:    snap.NodeID,

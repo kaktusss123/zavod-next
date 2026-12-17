@@ -386,7 +386,7 @@
         <div class="inline-flex min-w-0 max-w-full items-center px-[0.5625rem] py-[0.4375rem]">
           <h1
             data-testid="pending-session-title"
-            class="zavod-conv-title font-semibold truncate"
+            class="zavod-conv-title font-semibold truncate {summary?.titleGenerating ? 'zavod-title-generating' : ''}"
           >
             {summary?.title?.trim() || "Сессия"}
           </h1>

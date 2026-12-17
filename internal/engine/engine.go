@@ -61,9 +61,14 @@ type sessionRuntime struct {
 
 	titleManual          bool
 	autoRenameTriggered  bool
+	autoRenameInFlight   bool
 	autoRenameGen        uint64
 	autoRenameCancel     context.CancelFunc
 	manualRenameInFlight bool
+}
+
+func (rt *sessionRuntime) titleGeneratingLocked() bool {
+	return rt.autoRenameInFlight || rt.manualRenameInFlight
 }
 
 func (rt *sessionRuntime) lockWriteState() {
@@ -172,6 +177,11 @@ type Engine struct {
 	capsBroadcastPending bool
 	lastBroadcastCaps    []domain.Capabilities
 
+	titleStateMu        sync.Mutex
+	titleStateSubs      map[uint64]*titleStateSub
+	nextTitleStateSubID uint64
+	titleStateClosed    bool
+
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	wg         sync.WaitGroup
@@ -245,6 +255,7 @@ func New(cfg Config) (*Engine, error) {
 		inputIntakes:        make(map[inputIntakeKey]chan struct{}),
 		worktreeCache:       make(map[string]*sessionWorktreeScanCache),
 		capsSubs:            make(map[uint64]*capabilitiesSub),
+		titleStateSubs:      make(map[uint64]*titleStateSub),
 		baseCtx:             baseCtx,
 		baseCancel:          baseCancel,
 	}, nil
@@ -323,6 +334,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 
 	e.baseCancel()
 	e.closeCapabilities()
+	e.closeTitleStateSubs()
 
 	e.sessionsMu.Lock()
 	runtimes := make([]*sessionRuntime, 0, len(e.sessions))
@@ -580,6 +592,18 @@ func (e *Engine) isSandboxRestartRequired(sessionID string) bool {
 	return rt.sandboxRestartRequired
 }
 
+func (e *Engine) isTitleGenerating(sessionID string) bool {
+	e.sessionsMu.Lock()
+	rt, ok := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if !ok {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.titleGeneratingLocked()
+}
+
 func newFinalizationContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), finalizationTimeout)
 }
@@ -646,6 +670,7 @@ func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 		e.broker.InvalidateShell()
 		return
 	}
+	summary.TitleGenerating = e.isTitleGenerating(sessionID)
 	e.broker.PublishShell(domain.ShellDelta{
 		NodeID:    meta.NodeID,
 		NodeEpoch: meta.NodeEpoch,

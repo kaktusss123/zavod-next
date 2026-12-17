@@ -24,6 +24,7 @@
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
   import ArchiveErrorAlert from "../sidebar/ArchiveErrorAlert.svelte";
+  import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -71,16 +72,13 @@
   let customSnoozeDraft = $state("2ч");
   let titleDraft = $state("");
   let savingTitle = $state(false);
-  let regenerating = $state(false);
   let renameError = $state<string | null>(null);
-  let regenerateError = $state<string | null>(null);
   let titleFormEl = $state<HTMLFormElement | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
   let titleTriggerEl = $state<HTMLButtonElement | null>(null);
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
   let renameRequestId = 0;
-  let regenerateRequestId = 0;
   let lastSessionKey: string | null = null;
 
   const uid = $props.id();
@@ -93,7 +91,16 @@
 
   const activeNodeId = $derived(sessionStore.activeNodeId);
   const sessionKey = $derived(`${activeNodeId ?? ""}:${session.id}`);
-  const titleActionBusy = $derived(savingTitle || regenerating);
+  const titleGenerating = $derived(
+    wsConnected &&
+      (node ? node.state === "online" : true) &&
+      (Boolean(summary?.titleGenerating) ||
+        sessionStore.isTitleGenerating(activeNodeId, session.id)),
+  );
+  const manualRegenerating = $derived(
+    sessionStore.isManualTitleRegenerating(activeNodeId, session.id),
+  );
+  const titleActionBusy = $derived(savingTitle || manualRegenerating);
   const canRegenerateTitle = $derived(
     writeEnabled && node?.autoRenameEnabled === true,
   );
@@ -102,9 +109,6 @@
     const key = sessionKey;
     untrack(() => {
       if (lastSessionKey !== null && lastSessionKey !== key) {
-        regenerateRequestId += 1;
-        regenerating = false;
-        regenerateError = null;
         renameRequestId += 1;
         editingTitle = false;
         savingTitle = false;
@@ -315,7 +319,6 @@
     customSnoozeOpen = false;
     savingTitle = false;
     renameError = null;
-    regenerateError = null;
     titleDraft = session.title;
     editingTitle = true;
     menuOpen = true;
@@ -325,28 +328,16 @@
     titleInputEl?.select();
   }
 
-  async function regenerateTitle(): Promise<void> {
-    if (!canRegenerateTitle || titleActionBusy) return;
-    const requestId = ++regenerateRequestId;
-    regenerating = true;
-    regenerateError = null;
-    try {
-      const updated = await sessionStore.regenerateTitle();
-      if (requestId !== regenerateRequestId) return;
-      if (updated !== null && menuOpen && !editingTitle && !choosingSnooze) {
-        menuOpen = false;
-      }
-    } catch (err) {
-      if (requestId !== regenerateRequestId) return;
-      regenerateError =
-        err instanceof Error && err.message
-          ? err.message
-          : "Не удалось перегенерировать название";
-    } finally {
-      if (requestId === regenerateRequestId) {
-        regenerating = false;
-      }
-    }
+  function regenerateTitle(): void {
+    if (!canRegenerateTitle || savingTitle || titleGenerating) return;
+    suppressCloseAutoFocus = true;
+    menuOpen = false;
+    void tick().then(() => {
+      restoreFocusWithoutTooltip(titleTriggerEl);
+    });
+    void sessionStore.regenerateTitle().catch(() => {
+      // Title generation is non-critical; silent fallback clears the shimmer without surfacing an error.
+    });
   }
 
   let suppressCloseAutoFocus = false;
@@ -417,9 +408,6 @@
       choosingSnooze = false;
       customSnoozeOpen = false;
       renameError = null;
-      if (!regenerating) {
-        regenerateError = null;
-      }
     }
   }
 </script>
@@ -437,9 +425,14 @@
         >
           {#if stackNodeSubtitle}
             <span class="flex w-full min-w-0 items-center gap-1.5">
-              <span data-testid="session-title" class="min-w-0 truncate">
-                {session.title || session.id}
-              </span>
+              <AnimatedSessionTitle
+                testId="session-title"
+                text={session.title || session.id}
+                {sessionKey}
+                generating={titleGenerating}
+                inline={true}
+                class="min-w-0"
+              />
               <span class="zavod-session-title-chevron" aria-hidden="true">
                 <Icon name="chevron-down" size={14} />
               </span>
@@ -451,12 +444,20 @@
               {nodeBadgeLabel}
             </span>
           {:else}
-            <span data-testid="session-title" class="truncate">
-              {session.title || session.id}
-            </span>
+            <AnimatedSessionTitle
+              testId="session-title"
+              text={session.title || session.id}
+              {sessionKey}
+              generating={titleGenerating}
+              inline={true}
+              class="min-w-0"
+            />
             <span class="zavod-session-title-chevron" aria-hidden="true">
               <Icon name="chevron-down" size={14} />
             </span>
+          {/if}
+          {#if titleGenerating}
+            <span class="sr-only">Генерируется название</span>
           {/if}
         </button>
       {/snippet}
@@ -697,14 +698,6 @@
               >
                 {session.title || session.id}
               </div>
-              {#if regenerateError}
-                <div
-                  role="alert"
-                  class="px-2.5 py-1.5 text-[0.75rem] leading-snug text-status-danger"
-                >
-                  {regenerateError}
-                </div>
-              {/if}
               {#if onOpenLocalSearch}
                 <button
                   type="button"
@@ -735,18 +728,16 @@
                   <button
                     type="button"
                     data-testid="session-header-regenerate-title-btn"
-                    disabled={titleActionBusy}
-                    onclick={() => void regenerateTitle()}
+                    disabled={savingTitle || titleGenerating}
+                    onclick={() => regenerateTitle()}
                     class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
                   >
-                    {#if regenerating}
-                      <span class="inline-flex items-center gap-2">
+                    <span class="inline-flex items-center gap-2">
+                      {#if titleGenerating}
                         <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-[#aaa9a2]" />
-                        <span>Перегенерация…</span>
-                      </span>
-                    {:else}
+                      {/if}
                       <span>Перегенерировать название</span>
-                    {/if}
+                    </span>
                   </button>
                 {/if}
               {/if}

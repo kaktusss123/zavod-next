@@ -48,6 +48,7 @@ func (c *client) handleSubscribeShell() {
 	c.shellStop = cancel
 	updSvc, hasLocalUpdates := c.h.engine.(domain.NodeUpdateService)
 	capSvc, hasLocalCaps := c.h.engine.(domain.NodeCapabilitiesService)
+	titleSvc, hasLocalTitleState := c.h.engine.(domain.SessionTitleStateService)
 	if c.h.engine != nil {
 		c.wg.Add(1)
 	}
@@ -55,6 +56,9 @@ func (c *client) handleSubscribeShell() {
 		c.wg.Add(1)
 	}
 	if hasLocalCaps {
+		c.wg.Add(1)
+	}
+	if hasLocalTitleState {
 		c.wg.Add(1)
 	}
 	if c.h.peers != nil {
@@ -101,6 +105,13 @@ func (c *client) handleSubscribeShell() {
 		go func() {
 			defer c.wg.Done()
 			c.runLocalCapabilitiesSub(subCtx, capSvc)
+		}()
+	}
+
+	if hasLocalTitleState {
+		go func() {
+			defer c.wg.Done()
+			c.runLocalTitleStateSub(subCtx, titleSvc)
 		}()
 	}
 
@@ -171,6 +182,37 @@ func (c *client) runLocalCapabilitiesSub(ctx context.Context, svc domain.NodeCap
 				return
 			}
 			raw, encErr := encodeNodeCapabilities(nodeID, caps)
+			if encErr != nil {
+				continue
+			}
+			if !c.enqueueSubscription(ctx, raw, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (c *client) runLocalTitleStateSub(ctx context.Context, svc domain.SessionTitleStateService) {
+	sub, err := svc.SubscribeTitleState(ctx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	nodeID := c.h.localNodeID(ctx)
+	if nodeID == "" {
+		return
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case state, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			raw, encErr := encodeSessionTitleState(nodeID, state)
 			if encErr != nil {
 				continue
 			}
@@ -884,6 +926,22 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		raw, err := encodeNodeCapabilities(ev.NodeID, ev.Capabilities)
+		if err != nil {
+			return
+		}
+		c.enqueue(raw, nil)
+
+	case peer.HubEventSessionTitleState:
+		if ev.TitleState == nil || ev.TitleState.SessionID == "" {
+			return
+		}
+		c.peerShellMu.Lock()
+		subscribed := c.peerShellCtx != nil
+		c.peerShellMu.Unlock()
+		if !subscribed {
+			return
+		}
+		raw, err := encodeSessionTitleState(ev.NodeID, *ev.TitleState)
 		if err != nil {
 			return
 		}

@@ -24,6 +24,7 @@ const (
 	FrameShellDelta        FrameType = "shell.delta"
 	FrameNodeUpdate        FrameType = "node.update"
 	FrameNodeCapabilities  FrameType = "node.capabilities"
+	FrameSessionTitleState FrameType = "session.title_state"
 	FrameSubSessionStart   FrameType = "sub.session.start"
 	FrameSubSessionStop    FrameType = "sub.session.stop"
 	FrameSessionHistory    FrameType = "session.history"

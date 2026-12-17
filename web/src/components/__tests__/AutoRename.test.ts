@@ -18,6 +18,8 @@ import {
   type NodeSettingsSyncApi,
 } from "../../stores/preferences.svelte.js";
 import { SessionStore } from "../../stores/session.svelte.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
+import App from "../../App.svelte";
 import SessionHeader from "../feed/SessionHeader.svelte";
 import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
@@ -608,7 +610,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     expect(store.session?.title).toBe("Другая сессия");
   });
 
-  it("SessionHeader hides regenerate button when disabled/read-only, shows loading state, and surfaces errors without closing menu", async () => {
+  it("SessionHeader hides regenerate button when disabled/read-only, closes popover immediately on click, animates title, and recovers silently on error", async () => {
     let resolveRegen!: (s: Schemas["Session"]) => void;
     let rejectRegen!: (err: Error) => void;
     const regenerateSessionTitle = vi
@@ -656,7 +658,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       unmount(readOnlyHeader);
     }
 
-    // Active header: loading feedback -> success closes menu -> error keeps menu open and displays alert.
+    // Active header: click closes popover immediately -> shimmer runs -> silent recovery on failure.
     const header = mount(SessionHeader, {
       target: host,
       props: {
@@ -671,9 +673,13 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     });
     try {
       await flushAll();
-      host
-        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
-        .click();
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-title-menu-trigger"]',
+      )!;
+      const titleEl = host.querySelector<HTMLElement>('[data-testid="session-title"]')!;
+      expect(titleEl.getAttribute("data-title-generating")).toBe("false");
+
+      trigger.click();
       await flushAll();
 
       const btn = document.body.querySelector<HTMLButtonElement>(
@@ -685,42 +691,53 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       btn.click();
       await flushAll();
 
-      // While running: menu stays open, button disabled with loading copy.
-      expect(document.body.querySelector('[data-testid="session-title-menu"]')).not.toBeNull();
-      expect(btn.disabled).toBe(true);
-      expect(btn.textContent).toContain("Перегенерация…");
+      // Popover closes immediately on click and header title enters generating shimmer.
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      expect(titleEl.getAttribute("data-title-generating")).toBe("true");
+      expect(titleEl.getAttribute("aria-busy")).toBe("true");
+      expect(stores.shell.isTitleGenerating("node-local", "sess-1")).toBe(true);
 
       resolveRegen(makeSession({ title: "Обновлённый заголовок" }));
       await flushAll();
 
       expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
-      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      expect(titleEl.getAttribute("data-title-generating")).toBe("false");
+      expect(stores.shell.isTitleGenerating("node-local", "sess-1")).toBe(false);
 
-      // Reopen menu and verify error handling keeps menu open with alert.
-      host
-        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+      // Failure closes popover immediately, stops shimmer silently with NO error alert, and re-enables button.
+      trigger.click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="session-header-regenerate-title-btn"]',
+        )!
         .click();
       await flushAll();
-      const btn2 = document.body.querySelector<HTMLButtonElement>(
-        '[data-testid="session-header-regenerate-title-btn"]',
-      )!;
-      btn2.click();
-      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      expect(titleEl.getAttribute("data-title-generating")).toBe("true");
 
       rejectRegen(new ApiError(400, "bad_request", "Нет сообщений для генерации названия"));
       await flushAll();
 
-      const menu = document.body.querySelector<HTMLElement>('[data-testid="session-title-menu"]');
-      expect(menu).not.toBeNull();
-      const alert = menu!.querySelector<HTMLElement>('[role="alert"]');
-      expect(alert?.textContent).toContain("Нет сообщений для генерации названия");
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      expect(titleEl.getAttribute("data-title-generating")).toBe("false");
+      expect(document.body.querySelector('[role="alert"]')).toBeNull();
+
+      trigger.click();
+      await flushAll();
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="session-title-menu"]')!;
+      expect(menu.querySelector('[role="alert"]')).toBeNull();
+      const btn2 = menu.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-regenerate-title-btn"]',
+      )!;
       expect(btn2.disabled).toBe(false);
     } finally {
       unmount(header);
     }
   });
 
-  it("SessionHeader keeps regeneration in-flight state and errors across menu close and reopen without duplicate requests", async () => {
+  it("SessionHeader keeps regeneration in-flight state across menu reopen without duplicate requests and keeps manual rename enabled during initial auto-rename", async () => {
     let rejectFirst!: (err: Error) => void;
     let resolveSecond!: (s: Schemas["Session"]) => void;
     const regenerateSessionTitle = vi
@@ -761,7 +778,42 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
         '[data-testid="session-title-menu-trigger"]',
       )!;
 
-      // Open menu and start regeneration.
+      // Background initial auto-rename (via server session.title_state) activates shimmer,
+      // disables regenerate, but keeps manual "Переименовать…" available.
+      stores.session.handleFrame({
+        type: "session.title_state",
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        generating: true,
+      });
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="session-title"]')?.getAttribute("data-title-generating"),
+      ).toBe("true");
+      trigger.click();
+      await flushAll();
+      expect(
+        document.body.querySelector<HTMLButtonElement>('[data-testid="session-header-rename-btn"]')!
+          .disabled,
+      ).toBe(false);
+      expect(
+        document.body.querySelector<HTMLButtonElement>(
+          '[data-testid="session-header-regenerate-title-btn"]',
+        )!.disabled,
+      ).toBe(true);
+      trigger.click();
+      await flushAll();
+
+      // Clear background initial auto-rename.
+      stores.session.handleFrame({
+        type: "session.title_state",
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        generating: false,
+      });
+      await flushAll();
+
+      // Open menu and start manual regeneration -> popover closes immediately.
       trigger.click();
       await flushAll();
       document.body
@@ -771,60 +823,52 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
         .click();
       await flushAll();
       expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
-
-      // Close popover while regeneration is in flight.
-      trigger.click();
-      await flushAll();
       expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
 
-      // Reopen popover: button must remain disabled with loading label and ignore clicks.
+      // Reopen popover while manual regeneration is in flight: stable label, disabled, ignores clicks.
       trigger.click();
       await flushAll();
       const reopenedBtn = document.body.querySelector<HTMLButtonElement>(
         '[data-testid="session-header-regenerate-title-btn"]',
       )!;
       expect(reopenedBtn.disabled).toBe(true);
-      expect(reopenedBtn.textContent).toContain("Перегенерация…");
+      expect(reopenedBtn.textContent?.trim()).toBe("Перегенерировать название");
+      expect(
+        document.body.querySelector<HTMLButtonElement>('[data-testid="session-header-rename-btn"]')!
+          .disabled,
+      ).toBe(true);
       reopenedBtn.click();
       await flushAll();
       expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
 
-      // Close popover again, then fail the in-flight request while closed.
+      // Close popover and fail first request -> silent recovery, no alert, button re-enabled.
       trigger.click();
       await flushAll();
-      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
-
       rejectFirst(new ApiError(502, "internal_error", "Ошибка модели"));
       await flushAll();
-      // Menu stays closed while user works, preserving the error until reopened.
       expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
-
-      // Reopening surfaces the preserved error and re-enables the button.
-      trigger.click();
-      await flushAll();
-      const alert = document.body.querySelector<HTMLElement>(
-        '[data-testid="session-title-menu"] [role="alert"]',
-      );
-      expect(alert?.textContent).toContain("Ошибка модели");
-      const retryBtn = document.body.querySelector<HTMLButtonElement>(
-        '[data-testid="session-header-regenerate-title-btn"]',
-      )!;
-      expect(retryBtn.disabled).toBe(false);
-
-      // Second attempt succeeds while menu is closed; reopening shows clean idle state.
-      retryBtn.click();
-      await flushAll();
-      expect(regenerateSessionTitle).toHaveBeenCalledTimes(2);
-      trigger.click();
-      await flushAll();
-      resolveSecond(makeSession({ title: "Готовое название" }));
-      await flushAll();
 
       trigger.click();
       await flushAll();
       expect(
         document.body.querySelector('[data-testid="session-title-menu"] [role="alert"]'),
       ).toBeNull();
+      const retryBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="session-header-regenerate-title-btn"]',
+      )!;
+      expect(retryBtn.disabled).toBe(false);
+
+      // Second attempt closes popover and succeeds cleanly.
+      retryBtn.click();
+      await flushAll();
+      expect(regenerateSessionTitle).toHaveBeenCalledTimes(2);
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+
+      resolveSecond(makeSession({ title: "Готовое название" }));
+      await flushAll();
+
+      trigger.click();
+      await flushAll();
       const finalBtn = document.body.querySelector<HTMLButtonElement>(
         '[data-testid="session-header-regenerate-title-btn"]',
       )!;
@@ -832,6 +876,269 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(finalBtn.textContent?.trim()).toBe("Перегенерировать название");
     } finally {
       unmount(header);
+    }
+  });
+
+  it("synchronizes title-generation shimmer and blur-slide swap across SessionHeader and sidebar SessionCard, survives session switches, and respects reduced motion", async () => {
+    let resolveRegen!: (s: Schemas["Session"]) => void;
+    const regenerateSessionTitle = vi.fn(
+      () =>
+        new Promise<Schemas["Session"]>((resolve) => {
+          resolveRegen = resolve;
+        }),
+    );
+    const stores = createTestStores({ regenerateSessionTitle });
+    const emit = (frame: Parameters<typeof stores.shell.handleFrame>[0]) => {
+      stores.shell.handleFrame(frame);
+      stores.session.handleFrame(frame);
+    };
+
+    const sess1 = makeSession({
+      id: "sess-1",
+      title: "Разобраться почему падает анимация названия",
+      status: "running",
+    });
+    const sess2 = makeSession({
+      id: "sess-2",
+      title: "Другая активная задача",
+      status: "idle",
+    });
+    const summary1: Schemas["SessionSummary"] = {
+      id: "sess-1",
+      nodeId: "node-local",
+      title: sess1.title,
+      harness: "codex",
+      status: "running",
+      queuePaused: false,
+      hasUncertain: false,
+      pendingDialogsCount: 0,
+      queuedCount: 0,
+      createdAt: sess1.createdAt,
+      updatedAt: "2026-12-16T11:00:00Z",
+    };
+    const summary2: Schemas["SessionSummary"] = {
+      id: "sess-2",
+      nodeId: "node-local",
+      title: sess2.title,
+      harness: "codex",
+      status: "idle",
+      queuePaused: false,
+      hasUncertain: false,
+      pendingDialogsCount: 0,
+      queuedCount: 0,
+      createdAt: sess2.createdAt,
+      updatedAt: "2026-12-16T10:00:00Z",
+    };
+
+    stores.ws.status = "connected";
+    stores.shell.nodes = {
+      "node-local": makeNode({ nodeId: "node-local", autoRenameEnabled: true }),
+    };
+    emit({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      items: [summary1, summary2],
+    });
+    activateSession(stores, [], sess1);
+
+    // Mock WAAPI animate so we observe the real blur-slide swap animations deterministically.
+    const animateCalls: Array<{ el: HTMLElement; keyframes: Keyframe[]; options: KeyframeAnimationOptions }> = [];
+    const finishQueue: Array<() => void> = [];
+    const origAnimate = HTMLElement.prototype.animate;
+    HTMLElement.prototype.animate = function (
+      keyframes: Keyframe[] | PropertyIndexedKeyframes | null,
+      options?: number | KeyframeAnimationOptions,
+    ): Animation {
+      const anim = {
+        onfinish: null as ((this: Animation, ev: AnimationPlaybackEvent) => unknown) | null,
+        oncancel: null as ((this: Animation, ev: AnimationPlaybackEvent) => unknown) | null,
+        cancel: vi.fn(() => {
+          anim.oncancel?.call(anim as unknown as Animation, {} as AnimationPlaybackEvent);
+        }),
+      };
+      if (Array.isArray(keyframes) && options && typeof options === "object") {
+        animateCalls.push({ el: this, keyframes, options });
+      }
+      finishQueue.push(() => {
+        anim.onfinish?.call(anim as unknown as Animation, {} as AnimationPlaybackEvent);
+      });
+      return anim as unknown as Animation;
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const appMount = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const getHeaderTitle = () =>
+        host.querySelector<HTMLElement>('[data-testid="session-title"]')!;
+      const getCard1Title = () =>
+        host.querySelector<HTMLElement>(
+          '[data-testid="session-card-node-local-sess-1"] .zavod-card-title',
+        )!;
+
+      // 1. Initial auto-rename via session.title_state shimmers BOTH header and card,
+      // and concurrent same-title shell deltas (e.g. first-turn status updates) do not clear it prematurely.
+      emit({
+        type: "session.title_state",
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        generating: true,
+      });
+      await flushAll();
+      expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("true");
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("true");
+      expect(animateCalls.length).toBe(0);
+
+      emit({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 2,
+        upserts: [{ ...summary1, updatedAt: "2026-12-16T11:00:30Z" }],
+        removedIds: [],
+      });
+      await flushAll();
+      expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("true");
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("true");
+
+      // 2. Initial auto-rename commits new title -> clears shimmer and plays blur-slide swap in BOTH places.
+      const renamed1 = "Анимация генерации названия сессии";
+      emit({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 3,
+        upserts: [{ ...summary1, title: renamed1, updatedAt: "2026-12-16T11:01:00Z" }],
+        removedIds: [],
+      });
+      emit({
+        type: "session.events",
+        subId: stores.session.activeSubId!,
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        nodeEpoch: "epoch-1",
+        events: [
+          {
+            seq: 2,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            createdAt: "2026-12-16T11:01:00Z",
+            payload: {
+              kind: "session",
+              action: "updated",
+              session: { ...sess1, title: renamed1, updatedAt: "2026-12-16T11:01:00Z" },
+            },
+          },
+        ],
+      });
+      await flushAll();
+
+      expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("false");
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("false");
+      // Both header and card created outgoing + incoming WAAPI animations (4 calls total).
+      expect(animateCalls.length).toBe(4);
+      expect(animateCalls.some((c) => c.options.duration === 170 && c.keyframes[1]?.filter === "blur(2px)")).toBe(true);
+      expect(animateCalls.some((c) => c.options.duration === 340 && c.keyframes[0]?.transform === "translateY(6px)")).toBe(true);
+
+      // Finish swap animations and verify clean settled text.
+      while (finishQueue.length > 0) finishQueue.shift()!();
+      await flushAll();
+      expect(getHeaderTitle().textContent?.trim()).toBe(renamed1);
+      expect(getCard1Title().textContent?.trim()).toBe(renamed1);
+      expect(getHeaderTitle().getAttribute("data-title-swapping")).toBe("false");
+
+      // 3. Manual regeneration from popover closes popover immediately & shimmers BOTH header and card.
+      animateCalls.length = 0;
+      host
+        .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
+        .click();
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="session-header-regenerate-title-btn"]')!
+        .click();
+      await flushAll();
+
+      expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("true");
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("true");
+
+      // 4. Switching to sess-2 mid-flight keeps sess-1 card shimmering without firing a false swap on header.
+      activateSession(stores, [], sess2);
+      await flushAll();
+      expect(animateCalls.length).toBe(0);
+      expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("false");
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("true");
+
+      // sess-1 finishes regeneration while user is on sess-2 -> sess-1 card swaps smoothly!
+      const renamed2 = "Синхронный шиммер заголовка";
+      emit({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 4,
+        upserts: [{ ...summary1, title: renamed2, updatedAt: "2026-12-16T11:02:00Z" }],
+        removedIds: [],
+      });
+      resolveRegen({ ...sess1, title: renamed2 });
+      await flushAll();
+
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("false");
+      expect(animateCalls.length).toBe(2); // Card outgoing + incoming only.
+      while (finishQueue.length > 0) finishQueue.shift()!();
+      await flushAll();
+      expect(getCard1Title().textContent?.trim()).toBe(renamed2);
+
+      // 5. Stale/offline node suppresses live shimmer on cards.
+      emit({
+        type: "session.title_state",
+        nodeId: "node-local",
+        sessionId: "sess-1",
+        generating: true,
+      });
+      await flushAll();
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("true");
+      stores.ws.status = "disconnected";
+      await flushAll();
+      expect(getCard1Title().getAttribute("data-title-generating")).toBe("false");
+
+      // 6. Reduced motion skips WAAPI swap on live title updates.
+      stores.ws.status = "connected";
+      const origMatchMedia = window.matchMedia;
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes("prefers-reduced-motion: reduce"),
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+      try {
+        animateCalls.length = 0;
+        emit({
+          type: "shell.delta",
+          nodeId: "node-local",
+          nodeEpoch: "epoch-1",
+          seq: 5,
+          upserts: [{ ...summary1, title: "Мгновенная смена", updatedAt: "2026-12-16T11:03:00Z" }],
+          removedIds: [],
+        });
+        await flushAll();
+        expect(animateCalls.length).toBe(0);
+        expect(getCard1Title().textContent?.trim()).toBe("Мгновенная смена");
+      } finally {
+        window.matchMedia = origMatchMedia;
+      }
+    } finally {
+      HTMLElement.prototype.animate = origAnimate;
+      unmount(appMount);
     }
   });
 

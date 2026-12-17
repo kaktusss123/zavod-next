@@ -43,6 +43,7 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
+  import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import ForgeMark from "../ui/ForgeMark.svelte";
@@ -64,6 +65,7 @@
     nowMs: number;
     inFlight: boolean;
     reconciling: boolean;
+    titleGenerating?: boolean;
     error?: ScopedArchiveError;
     snooze?: SnoozeStore;
     statusGroupGap?: boolean;
@@ -87,6 +89,7 @@
     nowMs,
     inFlight,
     reconciling,
+    titleGenerating,
     error,
     snooze,
     statusGroupGap = false,
@@ -258,6 +261,9 @@
   );
   const isArchived = $derived(Boolean(item.archivedAt));
   const addressKey = $derived(sessionAddressKey(item.nodeId, item.id));
+  const showTitleGenerating = $derived(
+    (titleGenerating ?? Boolean(item.titleGenerating)) && !stale,
+  );
 
   const activityBars = $derived(
     computeActivityBars(item, openSessionStreams, stale || snoozeEntry !== null),
@@ -731,14 +737,20 @@
                 ? `padding-right: ${crqBottomPaddingPx}px;`
                 : undefined}
             >
-              <span
+              <AnimatedSessionTitle
+                text={item.title || item.id}
+                sessionKey={addressKey}
+                generating={showTitleGenerating}
+                multiline={!previewVisible}
                 class="zavod-card-title"
-                data-multiline={previewVisible ? "false" : "true"}
-              >
-                {item.title || item.id}
-              </span>
+              />
               <span class="sr-only">
-                {[stateLabel, statusAgeLabel, snoozeWokenLabel]
+                {[
+                  stateLabel,
+                  showTitleGenerating ? "Генерируется название" : null,
+                  statusAgeLabel,
+                  snoozeWokenLabel,
+                ]
                   .filter(Boolean)
                   .join(". ")}
               </span>
@@ -1296,13 +1308,8 @@
     min-width: 0;
   }
 
-  .zavod-card-title {
-    display: block;
-    min-width: 0;
+  .zavod-card-title-row :global(.zavod-card-title) {
     flex: 1;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
     font-family: var(--sans, system-ui, sans-serif);
     font-size: 0.875rem;
     font-weight: 460;
@@ -1310,17 +1317,7 @@
     color: var(--chalk, #ecebe6);
   }
 
-  .zavod-card-title[data-multiline="true"] {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .zavod-session-card[data-archived="true"] .zavod-card-title {
+  .zavod-session-card[data-archived="true"] .zavod-card-title-row :global(.zavod-card-title) {
     color: #abaead;
   }
 

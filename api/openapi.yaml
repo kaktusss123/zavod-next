@@ -2709,6 +2709,9 @@ components:
           type: boolean
         sandboxRestartRequired:
           type: boolean
+        titleGenerating:
+          type: boolean
+          description: True while the owning node is currently generating or regenerating the session title.
         archivedAt:
           type: string
           format: date-time
@@ -2885,6 +2888,9 @@ components:
           description: Known GitHub pull requests and GitLab merge requests linked to this session.
         task:
           $ref: '#/components/schemas/SessionTask'
+        titleGenerating:
+          type: boolean
+          description: True while the owning node is currently generating or regenerating the session title.
         createdAt:
           type: string
           format: date-time
@@ -4913,6 +4919,7 @@ components:
         - $ref: '#/components/schemas/NodeStatusFrame'
         - $ref: '#/components/schemas/NodeUpdateFrame'
         - $ref: '#/components/schemas/NodeCapabilitiesFrame'
+        - $ref: '#/components/schemas/SessionTitleStateFrame'
         - $ref: '#/components/schemas/SessionSnapshotFrame'
         - $ref: '#/components/schemas/SessionHistoryFrame'
         - $ref: '#/components/schemas/SessionEventsFrame'
@@ -4926,6 +4933,7 @@ components:
           node.status: '#/components/schemas/NodeStatusFrame'
           node.update: '#/components/schemas/NodeUpdateFrame'
           node.capabilities: '#/components/schemas/NodeCapabilitiesFrame'
+          session.title_state: '#/components/schemas/SessionTitleStateFrame'
           session.snapshot: '#/components/schemas/SessionSnapshotFrame'
           session.history: '#/components/schemas/SessionHistoryFrame'
           session.events: '#/components/schemas/SessionEventsFrame'
@@ -5017,6 +5025,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Capabilities'
+
+    SessionTitleStateFrame:
+      type: object
+      required: [type, nodeId, sessionId, generating]
+      properties:
+        type:
+          type: string
+          enum: [session.title_state]
+        nodeId:
+          type: string
+        sessionId:
+          type: string
+        generating:
+          type: boolean
 
     SessionSnapshotFrame:
       type: object
