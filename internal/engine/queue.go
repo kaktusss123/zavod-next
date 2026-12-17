@@ -37,6 +37,13 @@ func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID strin
 		if secretErr == nil {
 			checkText = formatDriverInputText(text, resolvedSecrets)
 		}
+		if sess.PendingHandoffPath != "" {
+			handoffBrief, briefErr := e.readPendingHandoffBrief(sess.WorkspaceDir, sess.PendingHandoffPath)
+			if briefErr != nil {
+				return domain.QueuedMessage{}, briefErr
+			}
+			checkText = combineHandoffBrief(handoffBrief, checkText)
+		}
 		if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, checkText, msg.Attachments); err != nil {
 			return domain.QueuedMessage{}, err
 		}

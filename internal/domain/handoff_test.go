@@ -133,6 +133,22 @@ func TestResolveHandoffPermissionModeNonEscalating(t *testing.T) {
 			dstCaps: piCaps,
 			want:    "",
 		},
+		{
+			name:    "target with only modes more permissive than source picks strictest ranked mode instead of default",
+			source:  "plan",
+			srcCaps: agyCaps,
+			dstCaps: Capabilities{
+				Harness:               "permissive-target",
+				PermissionModes:       []string{"auto", "on-request", "never"},
+				DefaultPermissionMode: "auto",
+				PermissionModeKinds: map[string]PermissionModeKind{
+					"auto":       PermissionModeKindAutomatic,
+					"on-request": PermissionModeKindWorkspaceOnRequest,
+					"never":      PermissionModeKindUnrestricted,
+				},
+			},
+			want: "on-request",
+		},
 	}
 
 	for _, tc := range cases {

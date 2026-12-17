@@ -80,7 +80,7 @@ func (e *Engine) HandoffSession(ctx context.Context, cmd domain.HandoffSessionCm
 	// Decide whether a live process or active session needs retirement, and reserve
 	// exclusive transition ownership via rt.restarting so no concurrent submit,
 	// queue dispatch, restart, archive, or second handoff can interleave.
-	rt, stopGen, retired, err := e.beginHandoffTransition(ctx, initialSess)
+	rt, stopGen, retired, err := e.beginHandoffTransition(ctx, cmd.SessionID)
 	if err != nil {
 		return domain.HandoffSessionResult{}, err
 	}
@@ -265,35 +265,43 @@ func checkHandoffCommitBarrierLocked(e *Engine, rt *sessionRuntime, stopGen uint
 
 func (e *Engine) beginHandoffTransition(
 	ctx context.Context,
-	sess domain.Session,
+	sessionID string,
 ) (rt *sessionRuntime, stopGen uint64, retired bool, err error) {
 	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
 	if e.isAdmissionClosed() {
-		e.commitPublishMu.Unlock()
 		return nil, 0, false, domain.ErrLaunchSuperseded
 	}
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	hasPendingDelivery, err := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if hasPendingDelivery {
+		return nil, 0, false, fmt.Errorf("%w: cannot hand off session with dispatching or uncertain delivery", domain.ErrConflict)
+	}
+
 	rt = e.getOrCreateRuntime(sess.ID)
 	rt.lockWriteState()
 	rt.syncFromStoreLocked(sess)
 	if rt.deleted {
 		rt.unlockWriteState()
-		e.commitPublishMu.Unlock()
 		return nil, 0, false, domain.ErrNotFound
 	}
 	if rt.stopping || sess.Status == domain.SessionStatusStopping {
 		rt.unlockWriteState()
-		e.commitPublishMu.Unlock()
 		return nil, 0, false, fmt.Errorf("%w: session is stopping", domain.ErrConflict)
 	}
 	if rt.restarting {
 		rt.unlockWriteState()
-		e.commitPublishMu.Unlock()
 		return nil, 0, false, fmt.Errorf("%w: session transition already in progress", domain.ErrConflict)
 	}
 	if rt.unconfirmedExit {
 		launchID := rt.unconfirmedLaunchID
 		rt.unlockWriteState()
-		e.commitPublishMu.Unlock()
 		return nil, 0, false, fmt.Errorf("%w: previous process exit unconfirmed (launch=%d)", domain.ErrConflict, launchID)
 	}
 
@@ -309,13 +317,11 @@ func (e *Engine) beginHandoffTransition(
 		rt.restarting = true
 		stopGen = rt.stopGen
 		rt.unlockWriteState()
-		e.commitPublishMu.Unlock()
 		return rt, stopGen, false, nil
 	}
 	rt.unlockWriteState()
-	e.commitPublishMu.Unlock()
 
-	rt, stopGen, _, err = e.retireSessionProcess(ctx, sess.ID, true, nil)
+	rt, stopGen, _, err = e.retireSessionProcessLocked(ctx, sess, true, nil)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -664,51 +670,78 @@ func compileHandoffDocument(in handoffCompileInput) compiledHandoff {
 		}
 	}
 
-	remaining := budget - len(baseText) - 128
-	if remaining < 512 {
-		remaining = 512
+	const (
+		toolsSectionHeader    = "\n\n## Recent File Edits & Tool Outcomes\n\n"
+		dialogueSectionHeader = "\n\n## Conversation Context\n\n"
+	)
+
+	remaining := budget - len(baseText)
+	if remaining <= 0 {
+		return compiledHandoff{
+			brief:            clipUTF8ToBytes(baseText, budget),
+			transcript:       transcript,
+			includedMessages: 0,
+			omittedMessages:  len(dialogue),
+			hasContent:       len(dialogue) > 0 || len(tools) > 0,
+		}
 	}
 
-	// Reserve bounded room for tool highlights (priority 4) so command/edit logs
-	// never crowd out recent dialogue.
-	toolBudget := min(remaining/4, 8*1024)
-	if len(tools) == 0 {
-		toolBudget = 0
-	}
-	dialogueBudget := remaining - toolBudget
-	if dialogueBudget < 256 {
-		dialogueBudget = 256
+	// Reserve bounded room for tool highlights so command/edit logs never crowd
+	// out recent dialogue, while accounting for exact section header sizes.
+	toolReserve := 0
+	if len(tools) > 0 {
+		avail := remaining - len(toolsSectionHeader)
+		if len(dialogue) > 0 {
+			avail -= len(dialogueSectionHeader)
+		}
+		if avail > 0 {
+			toolReserve = min(avail/4, 8*1024)
+		}
 	}
 
-	selectedDialogue, renderedDialogue, includedCount, omittedCount := selectBudgetedDialogue(
+	dialogueBudget := 0
+	if len(dialogue) > 0 {
+		dialogueBudget = remaining - len(dialogueSectionHeader)
+		if toolReserve > 0 {
+			dialogueBudget -= len(toolsSectionHeader) + toolReserve
+		}
+		if dialogueBudget < 0 {
+			dialogueBudget = 0
+		}
+	}
+
+	renderedDialogue, includedCount, omittedCount := selectBudgetedDialogue(
 		dialogue,
 		in.strategy,
 		in.transcriptRelPath,
 		dialogueBudget,
 	)
-	_ = selectedDialogue
 
-	// Any unused dialogue budget can be reclaimed by tool highlights (still capped).
-	unusedDialogue := dialogueBudget - len(renderedDialogue)
-	if unusedDialogue > 0 && len(tools) > 0 {
-		toolBudget = min(toolBudget+unusedDialogue, 12*1024)
+	// Any unused dialogue budget can be reclaimed by tool highlights (still capped
+	// to fit strictly within budget so dialogue is never tail-clipped).
+	usedBytes := len(baseText)
+	if renderedDialogue != "" {
+		usedBytes += len(dialogueSectionHeader) + len(renderedDialogue)
 	}
-	renderedTools := selectBudgetedTools(tools, toolBudget)
+	renderedTools := ""
+	if len(tools) > 0 {
+		toolBudget := min(budget-usedBytes-len(toolsSectionHeader), 12*1024)
+		if toolBudget > 0 {
+			renderedTools = selectBudgetedTools(tools, toolBudget)
+		}
+	}
 
 	var brief strings.Builder
 	brief.WriteString(baseText)
 	if renderedTools != "" {
-		brief.WriteString("\n\n## Recent File Edits & Tool Outcomes\n\n")
+		brief.WriteString(toolsSectionHeader)
 		brief.WriteString(renderedTools)
 	}
 	if renderedDialogue != "" {
-		brief.WriteString("\n\n## Conversation Context\n\n")
+		brief.WriteString(dialogueSectionHeader)
 		brief.WriteString(renderedDialogue)
 	}
 	finalBrief := brief.String()
-	if len(finalBrief) > budget {
-		finalBrief = clipUTF8ToBytes(finalBrief, budget)
-	}
 
 	return compiledHandoff{
 		brief:            finalBrief,
@@ -1047,8 +1080,8 @@ func formatHandoffDialogueItem(item handoffDialogueItem, maxBytes int) string {
 	prefix := fmt.Sprintf("### %s\n", label)
 	if maxBytes > 0 && len(prefix)+len(text) > maxBytes {
 		avail := maxBytes - len(prefix)
-		if avail < 64 {
-			avail = 64
+		if avail <= 0 {
+			return clipUTF8ToBytes(prefix, maxBytes)
 		}
 		text = clipUTF8ToBytes(text, avail)
 	}
@@ -1083,23 +1116,9 @@ func selectBudgetedDialogue(
 	strategy domain.HandoffStrategy,
 	transcriptPath string,
 	budgetBytes int,
-) (selected []int, rendered string, included int, omitted int) {
-	if len(items) == 0 {
-		return nil, "", 0, 0
-	}
-
-	// Build priority order of indices:
-	// 1. Latest user instruction
-	// 2. Latest assistant answer
-	// 3. First user instruction (in "full" mode)
-	// 4. Remaining dialogue turns from newest to oldest
-	order := make([]int, 0, len(items))
-	seen := make([]bool, len(items))
-	addIdx := func(idx int) {
-		if idx >= 0 && idx < len(items) && !seen[idx] {
-			seen[idx] = true
-			order = append(order, idx)
-		}
+) (rendered string, included int, omitted int) {
+	if len(items) == 0 || budgetBytes <= 0 {
+		return "", 0, len(items)
 	}
 
 	lastUser, lastAssistant, firstUser := -1, -1, -1
@@ -1123,76 +1142,133 @@ func selectBudgetedDialogue(
 		}
 	}
 
-	addIdx(lastUser)
-	addIdx(lastAssistant)
+	// Priority anchors: latest user instruction, latest assistant answer, and
+	// (in full mode) first user instruction.
+	anchors := make([]int, 0, 3)
+	addAnchor := func(idx int) {
+		if idx >= 0 && !slices.Contains(anchors, idx) {
+			anchors = append(anchors, idx)
+		}
+	}
+	addAnchor(lastUser)
+	addAnchor(lastAssistant)
 	if strategy == domain.HandoffStrategyFull {
-		addIdx(firstUser)
-	}
-	for i := len(items) - 1; i >= 0; i-- {
-		addIdx(i)
+		addAnchor(firstUser)
 	}
 
-	const sep = "\n\n"
-	// Reserve overhead for up to two omission markers so final rendered length stays within budget.
-	markerReserve := 2 * (len(fmt.Sprintf("[... %d earlier messages omitted; see %s ...]", len(items), transcriptPath)) + len(sep))
-	usableBudget := budgetBytes - markerReserve
-	if usableBudget < 256 {
-		usableBudget = max(budgetBytes, 256)
-	}
-
-	// Cap individual items so one huge paste does not crowd out the other top-priority anchors.
-	anchorCap := max(usableBudget/3, 1024)
 	picked := make(map[int]string, len(items))
-	usedBytes := 0
+	anchorsFitFull := true
 
-	for rank, idx := range order {
-		isAnchor := rank < 3 && (idx == lastUser || idx == lastAssistant || idx == firstUser)
-		maxForItem := usableBudget - usedBytes
-		if len(picked) > 0 {
-			maxForItem -= len(sep)
+	if len(anchors) > 0 {
+		fullAnchors := make(map[int]string, len(anchors))
+		emptyAnchors := make(map[int]string, len(anchors))
+		for _, idx := range anchors {
+			fullAnchors[idx] = formatHandoffDialogueItem(items[idx], 0)
+			emptyAnchors[idx] = ""
 		}
-		if maxForItem <= 0 {
-			break
-		}
-		if isAnchor && len(items) > 1 && maxForItem > anchorCap {
-			// Initially clip anchor only if it alone exceeds anchorCap and there are other items;
-			// we'll expand or keep full text when total fits comfortably.
-			candidateFull := formatHandoffDialogueItem(items[idx], 0)
-			if len(candidateFull) <= maxForItem && (len(items) <= 3 || len(candidateFull) <= anchorCap) {
-				picked[idx] = candidateFull
-				usedBytes += len(candidateFull)
-				if len(picked) > 1 {
-					usedBytes += len(sep)
+
+		if renderedDialogueBytes(len(items), fullAnchors, transcriptPath) <= budgetBytes {
+			for idx, text := range fullAnchors {
+				picked[idx] = text
+			}
+		} else {
+			anchorsFitFull = false
+			overhead := renderedDialogueBytes(len(items), emptyAnchors, transcriptPath)
+			anchorAvail := budgetBytes - overhead
+			if anchorAvail >= len(anchors)*32 {
+				// Water-fill smallest-first so concise anchors stay intact and only
+				// oversized anchors are clipped cleanly to stay within budgetBytes.
+				bySize := append([]int(nil), anchors...)
+				slices.SortFunc(bySize, func(a, b int) int {
+					return len(fullAnchors[a]) - len(fullAnchors[b])
+				})
+				remainingAvail := anchorAvail
+				for i, idx := range bySize {
+					share := remainingAvail / (len(bySize) - i)
+					text := fullAnchors[idx]
+					if len(text) > share {
+						text = formatHandoffDialogueItem(items[idx], share)
+					}
+					picked[idx] = text
+					remainingAvail -= len(text)
 				}
+			} else {
+				for _, idx := range anchors {
+					picked[idx] = fullAnchors[idx]
+					if renderedDialogueBytes(len(items), picked, transcriptPath) <= budgetBytes {
+						continue
+					}
+					picked[idx] = ""
+					avail := budgetBytes - renderedDialogueBytes(len(items), picked, transcriptPath)
+					if avail >= 16 {
+						picked[idx] = formatHandoffDialogueItem(items[idx], avail)
+					} else {
+						delete(picked, idx)
+					}
+				}
+			}
+		}
+	}
+
+	// Scan remaining turns from newest to oldest, stopping at the first message
+	// that exceeds budgetBytes so the brief carries a clean contiguous recent
+	// suffix rather than fragmented gaps and unbounded omission markers.
+	if anchorsFitFull {
+		for i := len(items) - 1; i >= 0; i-- {
+			if _, already := picked[i]; already {
 				continue
 			}
-			clipped := formatHandoffDialogueItem(items[idx], min(maxForItem, anchorCap))
-			if len(clipped) <= maxForItem {
-				picked[idx] = clipped
-				usedBytes += len(clipped)
-				if len(picked) > 1 {
-					usedBytes += len(sep)
-				}
+			picked[i] = formatHandoffDialogueItem(items[i], 0)
+			if renderedDialogueBytes(len(items), picked, transcriptPath) > budgetBytes {
+				delete(picked, i)
+				break
 			}
-			continue
-		}
-
-		formatted := formatHandoffDialogueItem(items[idx], 0)
-		cost := len(formatted)
-		if len(picked) > 0 {
-			cost += len(sep)
-		}
-		if usedBytes+cost <= usableBudget {
-			picked[idx] = formatted
-			usedBytes += cost
-		} else if len(picked) == 0 {
-			clipped := formatHandoffDialogueItem(items[idx], usableBudget)
-			picked[idx] = clipped
-			usedBytes += len(clipped)
 		}
 	}
 
-	selected = make([]int, 0, len(picked))
+	selected, rendered := renderPickedDialogue(len(items), picked, transcriptPath)
+	return rendered, len(selected), len(items) - len(selected)
+}
+
+func renderedDialogueBytes(totalItems int, picked map[int]string, transcriptPath string) int {
+	if len(picked) == 0 {
+		return 0
+	}
+	indices := make([]int, 0, len(picked))
+	for idx := range picked {
+		indices = append(indices, idx)
+	}
+	slices.Sort(indices)
+
+	const sepLen = len("\n\n")
+	total := 0
+	parts := 0
+	addPart := func(n int) {
+		if parts > 0 {
+			total += sepLen
+		}
+		total += n
+		parts++
+	}
+	prevIdx := -1
+	for _, idx := range indices {
+		if gap := idx - prevIdx - 1; gap > 0 {
+			addPart(len(formatOmissionMarker(gap, transcriptPath)))
+		}
+		addPart(len(picked[idx]))
+		prevIdx = idx
+	}
+	if tailGap := totalItems - 1 - prevIdx; tailGap > 0 {
+		addPart(len(formatOmissionMarker(tailGap, transcriptPath)))
+	}
+	return total
+}
+
+func renderPickedDialogue(totalItems int, picked map[int]string, transcriptPath string) ([]int, string) {
+	if len(picked) == 0 {
+		return nil, ""
+	}
+	selected := make([]int, 0, len(picked))
 	for idx := range picked {
 		selected = append(selected, idx)
 	}
@@ -1207,13 +1283,10 @@ func selectBudgetedDialogue(
 		parts = append(parts, picked[idx])
 		prevIdx = idx
 	}
-	if tailGap := len(items) - 1 - prevIdx; tailGap > 0 {
+	if tailGap := totalItems - 1 - prevIdx; tailGap > 0 {
 		parts = append(parts, formatOmissionMarker(tailGap, transcriptPath))
 	}
-
-	included = len(selected)
-	omitted = len(items) - included
-	return selected, strings.Join(parts, sep), included, omitted
+	return selected, strings.Join(parts, "\n\n")
 }
 
 func formatOmissionMarker(count int, transcriptPath string) string {

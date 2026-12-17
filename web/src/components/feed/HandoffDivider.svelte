@@ -16,31 +16,18 @@
 </script>
 
 <script lang="ts">
+  import { formatExecutorLabel } from "../../lib/executionSettings.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
-  const EXECUTOR_LABELS: Readonly<Record<string, string>> = {
-    codex: "Codex",
-    agy: "agy",
-    pi: "Pi",
-    claude: "Claude",
-  };
-
-  function formatExecutorLabel(harness: string): string {
-    const trimmed = harness.trim();
-    const key = trimmed.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(EXECUTOR_LABELS, key)
-      ? EXECUTOR_LABELS[key]
-      : trimmed;
-  }
-
   interface Props {
     handoff: HandoffDividerData;
+    isPhone?: boolean;
     onCancel?: () => void;
   }
 
-  let { handoff, onCancel }: Props = $props();
+  let { handoff, isPhone = false, onCancel }: Props = $props();
 
   const fromHarness = $derived(
     handoff.mode === "committed" ? handoff.payload.fromHarness : handoff.fromHarness,
@@ -136,7 +123,9 @@
           type="button"
           data-testid="handoff-preview-cancel"
           onclick={onCancel}
-          class="ml-0.5 rounded px-1.5 py-0.5 text-[0.75rem] font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary cursor-pointer"
+          class="ml-0.5 inline-flex items-center rounded text-[0.75rem] font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'min-h-[44px] px-3'
+            : 'px-1.5 py-0.5'}"
         >
           Отменить
         </button>

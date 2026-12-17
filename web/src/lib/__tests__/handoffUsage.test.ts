@@ -178,6 +178,8 @@ describe("session handoff usage metrics & event index", () => {
     expect(afterAgy.root?.outputTokens).toBe(750);
     expect(afterAgy.root?.totalTokens).toBe(4250);
     expect(afterAgy.root?.costUsd).toBeCloseTo(0.042, 6);
+    expect(afterAgy.root?.scope).toBe("partial");
+    expect(afterAgy.rootIncludesSessionScope).toBe(true);
     expect(afterAgy.context?.used).toBe(22000);
     expect(afterAgy.context?.limit).toBe(1000000);
 
@@ -243,8 +245,18 @@ describe("session handoff usage metrics & event index", () => {
     expect(finalProj.root?.inputTokens).toBe(5000);
     expect(finalProj.root?.outputTokens).toBe(1050);
     expect(finalProj.root?.totalTokens).toBe(6050);
+    expect(finalProj.rootIncludesSessionScope).toBe(true);
     expect(finalProj.context?.used).toBe(45000);
     expect(finalProj.context?.limit).toBe(200000);
+
+    // Pure turn-scoped epochs across handoff keep rootIncludesSessionScope === false.
+    const turnOnlyProj = projectSessionUsage(
+      [...epoch1Events, handoff2],
+      [root],
+      root.id,
+      { sessionId: "sess-1" },
+    );
+    expect(turnOnlyProj.rootIncludesSessionScope).toBe(false);
 
     // Verify indexed projection matches full-history projection identically.
     const index = new SessionEventIndex();
@@ -308,5 +320,25 @@ describe("session handoff usage metrics & event index", () => {
     expect(resolveHandoffPermissionMode("auto", agyCap, codexCap)).toBe("workspace-write");
     // zavod_auto_approve is never auto-opted into when switching from another mode.
     expect(resolveHandoffPermissionMode("workspace-write", codexCap, agyCap)).not.toBe("zavod-auto-approve");
+
+    // When target has no mode <= sourceRank, pick the strictest available ranked mode
+    // instead of falling back to a permissive target default (e.g. "auto").
+    const permissiveTargetCap: Capabilities = {
+      harness: "permissive",
+      models: [],
+      permissionModes: ["auto", "on-request", "never"],
+      permissionModeKinds: {
+        auto: "automatic",
+        "on-request": "workspace_on_request",
+        never: "unrestricted",
+      },
+      defaultPermissionMode: "auto",
+      supportsSteer: false,
+      supportsThinking: false,
+      supportsNativeResume: false,
+      supportsSubagents: false,
+      dialogAnswerMode: "protocol_acked",
+    };
+    expect(resolveHandoffPermissionMode("plan", agyCap, permissiveTargetCap)).toBe("on-request");
   });
 });

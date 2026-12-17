@@ -369,7 +369,10 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     mode: InputMode = "send",
-    options?: { readonly expectedTurnId?: string },
+    options?: {
+      readonly expectedTurnId?: string;
+      readonly isBusySession?: boolean;
+    },
   ): Promise<ValidatedSubmitInputResponse | null> {
     const initial = this.getDraft(nodeId, sessionId);
     if (hasIncompleteSessionUploads(initial.uploads)) return null;
@@ -379,11 +382,12 @@ export class ComposerStore {
       return null;
     }
 
-    let handoffCommitted = false;
-    if (mode !== "steer" && initial.pendingHandoff !== null) {
+    if (initial.pendingHandoff !== null) {
+      if (mode !== "send" || options?.isBusySession) {
+        return null;
+      }
       const ok = await this.commitPendingHandoff(nodeId, sessionId);
       if (!ok) return null;
-      handoffCommitted = true;
     }
 
     const current = this.getDraft(nodeId, sessionId);
@@ -393,8 +397,8 @@ export class ComposerStore {
     if (!current.text.trim() && attachments.length === 0 && secretFileIds.length === 0) return null;
 
     return this.submitOrReplay(nodeId, sessionId, {
-      mode: handoffCommitted ? "send" : mode,
-      expectedTurnId: handoffCommitted ? undefined : options?.expectedTurnId,
+      mode,
+      expectedTurnId: options?.expectedTurnId,
       text: current.text,
       attachments,
       secretFileIds,
@@ -477,6 +481,7 @@ export class ComposerStore {
         ...(handoff.thinkingLevel ? { thinkingLevel: handoff.thinkingLevel } : {}),
         ...(handoff.serviceTier ? { serviceTier: handoff.serviceTier } : {}),
         ...(handoff.permissionMode ? { permissionMode: handoff.permissionMode } : {}),
+        pauseQueue: true,
       });
     } catch (err) {
       if (this.getSessionGeneration(key) !== gen) return false;

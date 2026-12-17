@@ -114,8 +114,9 @@ func permissionModeStrictnessRank(kind PermissionModeKind) (int, bool) {
 // If requestedMode is explicitly supported by targetCaps, it is honored verbatim.
 // Otherwise, it prefers an exact PermissionModeKind match, then the highest-rank
 // target mode whose strictness rank is <= the source mode's rank (never auto-opting
-// into zavod_auto_approve unless source was zavod_auto_approve), falling back to
-// targetCaps.DefaultPermissionMode.
+// into zavod_auto_approve unless source was zavod_auto_approve), then the strictest
+// available ranked target mode when all target modes exceed sourceRank, falling back
+// to targetCaps.DefaultPermissionMode only when no ranked target mode is known.
 func ResolveHandoffPermissionMode(
 	requestedMode string,
 	sourceMode string,
@@ -148,6 +149,8 @@ func ResolveHandoffPermissionMode(
 			// 2. Least-restrictive mode on target that does not exceed sourceRank.
 			bestMode := ""
 			bestRank := -1
+			strictestMode := ""
+			strictestRank := -1
 			for _, mode := range targetCaps.PermissionModes {
 				kind, known := targetCaps.PermissionModeKinds[mode]
 				if !known {
@@ -157,7 +160,14 @@ func ResolveHandoffPermissionMode(
 					continue
 				}
 				rank, valid := permissionModeStrictnessRank(kind)
-				if !valid || rank > sourceRank {
+				if !valid {
+					continue
+				}
+				if strictestMode == "" || rank < strictestRank {
+					strictestRank = rank
+					strictestMode = mode
+				}
+				if rank > sourceRank {
 					continue
 				}
 				if rank > bestRank {
@@ -167,6 +177,11 @@ func ResolveHandoffPermissionMode(
 			}
 			if bestMode != "" {
 				return bestMode
+			}
+			// 3. All ranked target modes exceed sourceRank: pick the strictest available
+			//    ranked mode instead of falling back to a potentially permissive default.
+			if strictestMode != "" {
+				return strictestMode
 			}
 		}
 	}

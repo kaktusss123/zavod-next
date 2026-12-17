@@ -3,6 +3,7 @@ import {
   UNAVAILABLE_COMMANDS_NOTE,
   type BuildCommandItemsOptions,
 } from "../../lib/composerTriggers.js";
+import { formatExecutorLabel } from "../../lib/executionSettings.js";
 import { validateLaunchDraft } from "../../lib/firstSendState.js";
 import { findContinuationBlocker } from "../../lib/firstSendTransitions.js";
 import { launchProblem } from "../../lib/harnessAvailability.js";
@@ -210,6 +211,13 @@ export function buildSessionComposerView(
     placeholder = `${effectiveWriteDisabledReason}. Можно редактировать черновик.`;
   }
 
+  const pendingHandoff =
+    session &&
+    sessionDraft.pendingHandoff &&
+    sessionDraft.pendingHandoff.harness !== session.harness
+      ? sessionDraft.pendingHandoff
+      : null;
+
   let baseSubmitBlocker: string | undefined;
   if (effectiveWriteDisabledReason) {
     baseSubmitBlocker = effectiveWriteDisabledReason;
@@ -224,6 +232,8 @@ export function buildSessionComposerView(
     !sessionDraft.pendingSubmission.fromDraft
   ) {
     baseSubmitBlocker = "Сначала повторите или скройте прошлую отправку";
+  } else if (opts.isBusySession && pendingHandoff) {
+    baseSubmitBlocker = `Дождитесь завершения хода или нажмите Stop, чтобы передать контекст в ${formatExecutorLabel(pendingHandoff.harness)}`;
   } else {
     const uploadBlocker = getIncompleteUploadsBlocker(sessionDraft.uploads);
     if (uploadBlocker) {
@@ -253,13 +263,6 @@ export function buildSessionComposerView(
   } else {
     capabilitiesList = session && capabilities ? [capabilities] : [];
   }
-
-  const pendingHandoff =
-    session &&
-    sessionDraft.pendingHandoff &&
-    sessionDraft.pendingHandoff.harness !== session.harness
-      ? sessionDraft.pendingHandoff
-      : null;
 
   const activeCapability = session
     ? pendingHandoff

@@ -188,7 +188,7 @@ func TestCompileHandoffDocumentPriorityBudgetAndChronology(t *testing.T) {
 	idxFirst := strings.Index(compiled.brief, "FIRST_GOAL_MARKER")
 	idxLastUser := strings.Index(compiled.brief, "LATEST_USER_MARKER")
 	idxLastAssistant := strings.Index(compiled.brief, "LATEST_ASSISTANT_MARKER")
-	if !(idxFirst < idxLastUser && idxLastUser < idxLastAssistant) {
+	if idxFirst >= idxLastUser || idxLastUser >= idxLastAssistant {
 		t.Errorf("brief messages out of chronological order: first=%d lastUser=%d lastAssistant=%d", idxFirst, idxLastUser, idxLastAssistant)
 	}
 
@@ -214,5 +214,83 @@ func TestEscapeQuotedLeadingSlashes(t *testing.T) {
 	want := "normal line\n/\u2060compact now\n   /\u2060new\n\t/\u2060clear\npath/in/middle\n"
 	if got != want {
 		t.Fatalf("escapeQuotedLeadingSlashes() =\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestCompileHandoffDocumentAlternatingLongTurnsPreservesPriorityTailWithoutClipping(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now().UTC()
+	var events []domain.StreamEvent
+	seq := int64(1)
+	addMsg := func(turnID, role, text string) {
+		events = append(events, domain.StreamEvent{
+			SessionID: "sess-alt",
+			Seq:       seq,
+			StreamID:  "root",
+			TurnID:    turnID,
+			Kind:      domain.StreamEventKindMessage,
+			PayloadJSON: mustPayloadJSON(t, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: role,
+				Text: text,
+			}),
+			CreatedAt: now,
+		})
+		seq++
+	}
+
+	const totalTurns = 25
+	for i := 1; i <= totalTurns; i++ {
+		tid := fmt.Sprintf("t-%02d", i)
+		switch i {
+		case 1:
+			addMsg(tid, "user", "FIRST_USER_GOAL: migrate database layer cleanly")
+			addMsg(tid, "assistant", "TURN_01_ASSISTANT: "+strings.Repeat("a", 900))
+		case totalTurns:
+			addMsg(tid, "user", "LATEST_USER_START: verify all invariants and finish :: LATEST_USER_END")
+			addMsg(tid, "assistant", "LATEST_ASSISTANT_START: all checks are ready to run :: LATEST_ASSISTANT_END")
+		default:
+			addMsg(tid, "user", fmt.Sprintf("TURN_%02d_USER: short follow-up %d", i, i))
+			addMsg(tid, "assistant", fmt.Sprintf("TURN_%02d_ASSISTANT: %s", i, strings.Repeat("b", 900)))
+		}
+	}
+
+	const budget = 3200
+	compiled := compileHandoffDocument(handoffCompileInput{
+		session: domain.Session{
+			ID:           "sess-alt",
+			WorkspaceDir: "/tmp/sessions/sess-alt",
+		},
+		fromHarness:       "codex",
+		fromModelID:       "gpt-5.4",
+		toHarness:         "agy",
+		toModelID:         "gemini-2.5-pro",
+		strategy:          domain.HandoffStrategyFull,
+		transcriptRelPath: "handoffs/h-alt-transcript.md",
+		events:            events,
+		budgetBytes:       budget,
+	})
+
+	if len(compiled.brief) > budget {
+		t.Fatalf("brief size %d exceeded budget %d", len(compiled.brief), budget)
+	}
+	if compiled.omittedMessages == 0 {
+		t.Fatalf("expected earlier turns to be omitted under budget %d", budget)
+	}
+	if !strings.Contains(compiled.brief, "FIRST_USER_GOAL: migrate database layer cleanly") {
+		t.Fatalf("brief missing first user goal:\n%s", compiled.brief)
+	}
+	if !strings.Contains(compiled.brief, "LATEST_USER_START: verify all invariants and finish :: LATEST_USER_END") {
+		t.Fatalf("brief missing or clipped latest user message:\n%s", compiled.brief)
+	}
+	if !strings.Contains(compiled.brief, "LATEST_ASSISTANT_START: all checks are ready to run :: LATEST_ASSISTANT_END") {
+		t.Fatalf("brief missing or clipped latest assistant message:\n%s", compiled.brief)
+	}
+	if !strings.HasSuffix(compiled.brief, "LATEST_ASSISTANT_END") {
+		t.Fatalf("brief tail was clipped instead of preserving latest assistant verbatim:\n%s", compiled.brief)
+	}
+	if gaps := strings.Count(compiled.brief, "omitted; see"); gaps != 1 {
+		t.Fatalf("expected 1 contiguous omission gap, got %d:\n%s", gaps, compiled.brief)
 	}
 }

@@ -148,7 +148,7 @@ function aggregateStreamUsage(
   entries: readonly TurnUsageEntry[],
   totalTurnCount: number,
   turnsByEpoch?: ReadonlyMap<number, ReadonlySet<string>>,
-): StreamUsageTotals | null {
+): { readonly totals: StreamUsageTotals; readonly includesSessionScope: boolean } | null {
   if (entries.length === 0) return null;
 
   // Partition measurements by handoff epoch so a cumulative `session`-scoped
@@ -180,6 +180,9 @@ function aggregateStreamUsage(
       const epochHasSession = epochEntries.some(
         (e) => e.usage.usageScope === "session",
       );
+      if (epochHasSession) {
+        hasAnySessionScopeEpoch = true;
+      }
       const epochTurnCount = turnsByEpoch?.get(epoch)?.size ?? epochEntries.length;
       if (!epochHasSession && epochTurnCount > epochEntries.length) {
         missingTurnUsage = true;
@@ -264,22 +267,25 @@ function aggregateStreamUsage(
     (cacheWriteKnownCount > 0 && cacheWriteKnownCount < count);
 
   return {
-    streamId,
-    title,
-    role,
-    inputTokens: hasInput ? inputSum : null,
-    outputTokens: hasOutput ? outputSum : null,
-    cacheReadTokens: cacheReadKnownCount > 0 ? cacheReadSum : null,
-    cacheWriteTokens: cacheWriteKnownCount > 0 ? cacheWriteSum : null,
-    totalTokens: totalKnownCount === count ? totalSum : null,
-    costUsd: costKnownCount > 0 ? costSum : null,
-    costEstimated,
-    costPartial,
-    scope,
-    scopeLabel: formatScopeLabel(scope),
-    turnCountWithUsage: entries.length,
-    totalTurnCount: Math.max(totalTurnCount, entries.length),
-    isPartial,
+    totals: {
+      streamId,
+      title,
+      role,
+      inputTokens: hasInput ? inputSum : null,
+      outputTokens: hasOutput ? outputSum : null,
+      cacheReadTokens: cacheReadKnownCount > 0 ? cacheReadSum : null,
+      cacheWriteTokens: cacheWriteKnownCount > 0 ? cacheWriteSum : null,
+      totalTokens: totalKnownCount === count ? totalSum : null,
+      costUsd: costKnownCount > 0 ? costSum : null,
+      costEstimated,
+      costPartial,
+      scope,
+      scopeLabel: formatScopeLabel(scope),
+      turnCountWithUsage: entries.length,
+      totalTurnCount: Math.max(totalTurnCount, entries.length),
+      isPartial,
+    },
+    includesSessionScope: hasAnySessionScopeEpoch,
   };
 }
 
@@ -529,6 +535,7 @@ export function projectSessionUsage(
   }
 
   let rootTotals: StreamUsageTotals | null = null;
+  let rootIncludesSessionScope = false;
   const childTotals: StreamUsageTotals[] = [];
 
   for (const [streamId, entryMap] of usageByStream.entries()) {
@@ -551,13 +558,13 @@ export function projectSessionUsage(
     );
     if (!aggregated) continue;
     if (role === "root" && !rootTotals) {
-      rootTotals = aggregated;
+      rootTotals = aggregated.totals;
+      rootIncludesSessionScope = aggregated.includesSessionScope;
     } else {
-      childTotals.push(aggregated);
+      childTotals.push(aggregated.totals);
     }
   }
 
-  const rootIncludesSessionScope = rootTotals?.scope === "session";
   const hasAnyData =
     rootTotals !== null || childTotals.length > 0 || latestContext !== null;
 

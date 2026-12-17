@@ -389,34 +389,3 @@ func (q *Queries) UpdateSessionHandoff(ctx context.Context, arg UpdateSessionHan
 	}
 	return result.RowsAffected()
 }
-
-const upsertSessionHarnessThread = `-- name: UpsertSessionHarnessThread :exec
-INSERT INTO session_harness_threads (
-    session_id, harness, native_session_id, last_seen_seq, updated_at
-) VALUES (
-    ?, ?, ?, ?, ?
-)
-ON CONFLICT(session_id, harness) DO UPDATE SET
-    native_session_id = excluded.native_session_id,
-    last_seen_seq = excluded.last_seen_seq,
-    updated_at = excluded.updated_at
-`
-
-type UpsertSessionHarnessThreadParams struct {
-	SessionID       string
-	Harness         string
-	NativeSessionID string
-	LastSeenSeq     int64
-	UpdatedAt       string
-}
-
-func (q *Queries) UpsertSessionHarnessThread(ctx context.Context, arg UpsertSessionHarnessThreadParams) error {
-	_, err := q.db.ExecContext(ctx, upsertSessionHarnessThread,
-		arg.SessionID,
-		arg.Harness,
-		arg.NativeSessionID,
-		arg.LastSeenSeq,
-		arg.UpdatedAt,
-	)
-	return err
-}

@@ -1,26 +1,12 @@
 <script lang="ts">
   import {
     formatExecutionModel,
+    formatExecutorLabel,
     type TurnSettingsTransition,
   } from "../../lib/executionSettings.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
-
-  const EXECUTOR_LABELS: Readonly<Record<string, string>> = {
-    codex: "Codex",
-    agy: "agy",
-    pi: "Pi",
-    claude: "Claude",
-  };
-
-  function formatExecutorLabel(harness: string): string {
-    const trimmed = harness.trim();
-    const key = trimmed.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(EXECUTOR_LABELS, key)
-      ? EXECUTOR_LABELS[key]
-      : trimmed;
-  }
 
   interface Props {
     transition: TurnSettingsTransition;

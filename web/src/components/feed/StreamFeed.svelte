@@ -1170,7 +1170,7 @@
           {:else if entry.kind === "handoff"}
             <HandoffDivider handoff={entry.handoff} />
           {:else if entry.kind === "handoff_preview"}
-            <HandoffDivider handoff={entry.handoff} onCancel={onCancelHandoffPreview} />
+            <HandoffDivider handoff={entry.handoff} {isPhone} onCancel={onCancelHandoffPreview} />
           {:else if entry.kind === "startup_checklist"}
             <div class="pb-2">
               <StartupChecklist steps={entry.steps} />

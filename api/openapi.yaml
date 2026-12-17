@@ -4211,7 +4211,7 @@ components:
           type: string
         pauseQueue:
           type: boolean
-          description: When true and the session has queued messages, pause queue dispatch across the harness switch.
+          description: When true (default when omitted) and the session has queued messages, pause queue dispatch across the harness switch.
 
     HandoffSessionResponse:
       type: object

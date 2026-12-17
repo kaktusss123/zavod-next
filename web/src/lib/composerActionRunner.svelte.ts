@@ -177,11 +177,14 @@ export class ComposerActionRunner {
       if (!ctx.steerAvailability.ok) return;
       await ctx.composer.submitInput(ctx.nodeId, ctx.session.id, "steer", {
         expectedTurnId: ctx.steerAvailability.expectedTurnId,
+        isBusySession: ctx.isBusySession,
       });
       return;
     }
     if (targetMode === "send" && ctx.isBusySession) return;
-    await ctx.composer.submitInput(ctx.nodeId, ctx.session.id, targetMode);
+    await ctx.composer.submitInput(ctx.nodeId, ctx.session.id, targetMode, {
+      isBusySession: ctx.isBusySession,
+    });
   }
 
   private async continueAfterStop(ctx: ComposerActionContext): Promise<void> {

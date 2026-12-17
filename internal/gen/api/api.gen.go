@@ -2914,7 +2914,7 @@ type HandoffSessionRequest struct {
 	Harness string  `json:"harness"`
 	ModelId *string `json:"modelId,omitempty"`
 
-	// PauseQueue When true and the session has queued messages, pause queue dispatch across the harness switch.
+	// PauseQueue When true (default when omitted) and the session has queued messages, pause queue dispatch across the harness switch.
 	PauseQueue     *bool   `json:"pauseQueue,omitempty"`
 	PermissionMode *string `json:"permissionMode,omitempty"`
 	ServiceTier    *string `json:"serviceTier,omitempty"`

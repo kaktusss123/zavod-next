@@ -15,17 +15,6 @@ SELECT CAST(
     ) THEN 1 ELSE 0 END
 AS INTEGER) AS has_thread;
 
--- name: UpsertSessionHarnessThread :exec
-INSERT INTO session_harness_threads (
-    session_id, harness, native_session_id, last_seen_seq, updated_at
-) VALUES (
-    ?, ?, ?, ?, ?
-)
-ON CONFLICT(session_id, harness) DO UPDATE SET
-    native_session_id = excluded.native_session_id,
-    last_seen_seq = excluded.last_seen_seq,
-    updated_at = excluded.updated_at;
-
 -- name: SyncOpenedSessionHarnessThread :exec
 INSERT INTO session_harness_threads (
     session_id, harness, native_session_id, last_seen_seq, updated_at

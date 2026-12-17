@@ -226,9 +226,13 @@ export function resolveHandoffPermissionMode(
       }
     }
     // 2. Least-restrictive mode on target that does not exceed sourceRank
-    //    (never auto-opting into zavod_auto_approve unless source was zavod_auto_approve).
+    //    (never auto-opting into zavod_auto_approve unless source was zavod_auto_approve),
+    //    falling back to the strictest available ranked mode when all target modes
+    //    exceed sourceRank.
     let bestMode: string | null = null;
     let bestRank = -1;
+    let strictestMode: string | null = null;
+    let strictestRank = Infinity;
     for (const mode of targetCap.permissionModes) {
       const kind = getPermissionModeKind(targetCap.permissionModeKinds, mode);
       if (kind === null) continue;
@@ -236,6 +240,10 @@ export function resolveHandoffPermissionMode(
         continue;
       }
       const rank = PERMISSION_MODE_STRICTNESS_RANK[kind];
+      if (rank < strictestRank) {
+        strictestRank = rank;
+        strictestMode = mode;
+      }
       if (rank > sourceRank) continue;
       if (rank > bestRank) {
         bestRank = rank;
@@ -244,6 +252,9 @@ export function resolveHandoffPermissionMode(
     }
     if (bestMode !== null) {
       return bestMode;
+    }
+    if (strictestMode !== null) {
+      return strictestMode;
     }
   }
 

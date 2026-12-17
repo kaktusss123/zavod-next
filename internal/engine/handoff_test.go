@@ -1087,3 +1087,500 @@ func TestEngineHandoffStaleDeltaFallbackToFullBrief(t *testing.T) {
 		t.Fatalf("fallback brief must not duplicate current turn message inside history:\n%s", fallbackSent)
 	}
 }
+
+func TestEngineHandoffPauseQueueAllowsImmediateDirectSendWithBrief(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st := newHandoffMockStore("node-1", "epoch-1")
+	ws := newHandoffMockWorkspace()
+
+	var agyDS *mockDriverSession
+	agyDrv := &mockDriver{
+		name: "agy",
+		caps: agyTestCaps(),
+		onStart: func(_ context.Context, _ domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			agyDS = newMockDriverSession(801, "agy-pq", sink)
+			_ = onSpawned(domain.RuntimeLease{PID: 801, PGID: 801})
+			return agyDS, nil
+		},
+	}
+
+	var codexMu sync.Mutex
+	var codexSent []string
+	codexDrv := &mockDriver{
+		name: "codex",
+		caps: codexTestCaps(),
+		onStart: func(_ context.Context, _ domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(802, "codex-pq", sink)
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				codexMu.Lock()
+				codexSent = append(codexSent, input.Text)
+				codexMu.Unlock()
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			_ = onSpawned(domain.RuntimeLease{PID: 802, PGID: 802})
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:     st,
+		Workspace: ws,
+		Drivers:   map[string]domain.HarnessDriver{"agy": agyDrv, "codex": codexDrv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{CommandID: "c-pq", Harness: "agy"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := created.Session.ID
+
+	// Start turn 1 on agy, enqueue a message written for agy, then finish turn 1 while queue is paused
+	// via Stop/enqueue or directly enqueue during turn 1 and hand off with PauseQueue=true.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-pq-1", SessionID: sid, Mode: domain.InputModeSend, Text: "initial agy turn",
+	}); err != nil {
+		t.Fatalf("SubmitInput turn 1: %v", err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-pq-queued", SessionID: sid, Mode: domain.InputModeQueue, Text: "old queued message for agy",
+	}); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	res, err := eng.HandoffSession(ctx, domain.HandoffSessionCmd{
+		SessionID:  sid,
+		Harness:    "codex",
+		PauseQueue: true,
+	})
+	if err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+	if !res.Session.QueuePaused {
+		t.Fatalf("expected queuePaused=true when handoff pauses non-empty queue")
+	}
+
+	// Immediately send a fresh direct message on codex: old queued message must NOT
+	// race ahead, steal turnActive or pending_handoff_path, or trigger session_busy.
+	sendRes, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-pq-direct",
+		SessionID: sid,
+		Mode:      domain.InputModeSend,
+		Text:      "fresh message for codex",
+	})
+	if err != nil {
+		t.Fatalf("SubmitInput direct after handoff failed: %v", err)
+	}
+	if sendRes.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("deliveryState = %q, want delivered", sendRes.DeliveryState)
+	}
+
+	codexMu.Lock()
+	sent := append([]string(nil), codexSent...)
+	codexMu.Unlock()
+	if len(sent) != 1 {
+		t.Fatalf("expected exactly 1 delivery on codex, got %d: %+v", len(sent), sent)
+	}
+	if !strings.Contains(sent[0], "# ZAVOD Session Handoff") || !strings.HasSuffix(sent[0], "fresh message for codex") {
+		t.Fatalf("direct send did not receive handoff brief + fresh message:\n%s", sent[0])
+	}
+	if strings.Contains(sent[0], "old queued message for agy") {
+		t.Fatalf("old queued message raced ahead of direct send:\n%s", sent[0])
+	}
+
+	after, err := st.GetSession(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if after.PendingHandoffPath != "" {
+		t.Fatalf("pending_handoff_path not cleared after direct send: %q", after.PendingHandoffPath)
+	}
+	if !after.QueuePaused {
+		t.Fatalf("queue should remain paused while old queued message is still pending")
+	}
+}
+
+type handoffIntakeMockStore struct {
+	*handoffMockStore
+	pending  []domain.PendingIntake
+	accepted map[string]domain.AcceptedInput
+}
+
+func (s *handoffIntakeMockStore) GetIntakeReceipt(context.Context, domain.IntakeAddress) (domain.IntakeReceipt, string, error) {
+	return domain.IntakeReceipt{}, "", domain.ErrNotFound
+}
+
+func (s *handoffIntakeMockStore) AttachProjectCommand(ctx context.Context, sid string, p domain.ProjectRef, prep bool, _ *domain.IntakeIdentity) (domain.ProjectRef, domain.StreamEvent, error) {
+	return s.AttachProject(ctx, sid, p, prep)
+}
+
+func (s *handoffIntakeMockStore) DetachProjectCommand(ctx context.Context, sid, name string, prep bool, _ *domain.IntakeIdentity) (domain.StreamEvent, error) {
+	return s.DetachProject(ctx, sid, name, prep)
+}
+
+func (s *handoffIntakeMockStore) DeleteSessionCommand(ctx context.Context, sid string, _ *domain.IntakeIdentity) (domain.DeleteResult, error) {
+	return s.DeleteSession(ctx, sid)
+}
+
+func (s *handoffIntakeMockStore) UpdateQueuedMessageCommand(ctx context.Context, sid, id string, v int64, text string, _ *domain.IntakeIdentity) (domain.QueuedMessage, domain.StreamEvent, error) {
+	return s.UpdateQueuedMessageVersion(ctx, sid, id, v, text)
+}
+
+func (s *handoffIntakeMockStore) DeleteQueuedMessageCommand(ctx context.Context, sid, id string, v int64, _ *domain.IntakeIdentity) (domain.StreamEvent, error) {
+	return s.DeleteQueuedMessageVersion(ctx, sid, id, v)
+}
+
+func (s *handoffIntakeMockStore) RevokeLaunchCommand(ctx context.Context, sid string, dialogs []string, pause bool, _ *domain.IntakeIdentity) ([]domain.StreamEvent, error) {
+	return s.RevokeLaunch(ctx, sid, dialogs, pause)
+}
+
+func (s *handoffIntakeMockStore) BeginIntakeUpload(context.Context, domain.IntakeIdentity, string, string) error {
+	return nil
+}
+
+func (s *handoffIntakeMockStore) CompleteStandaloneIntake(context.Context, domain.IntakeAddress, domain.IntakeState, string) error {
+	return nil
+}
+
+func (s *handoffIntakeMockStore) MarkIntakeWritePossible(context.Context, domain.IntakeAddress) (bool, error) {
+	return true, nil
+}
+
+func (s *handoffIntakeMockStore) PendingIntakeWork(context.Context) ([]domain.PendingIntake, error) {
+	return append([]domain.PendingIntake(nil), s.pending...), nil
+}
+
+func (s *handoffIntakeMockStore) GetAcceptedInput(_ context.Context, _ string, attemptID string) (domain.AcceptedInput, error) {
+	in, ok := s.accepted[attemptID]
+	if !ok {
+		return domain.AcceptedInput{}, domain.ErrNotFound
+	}
+	return in, nil
+}
+
+func (s *handoffIntakeMockStore) GetUnwrittenQueuedLease(context.Context, string) (*domain.QueuedDispatchLease, error) {
+	return nil, nil
+}
+
+func (s *handoffIntakeMockStore) PauseRestoredIntakeQueues(context.Context) error {
+	return nil
+}
+
+func (s *handoffIntakeMockStore) ListRunnableIntakeQueues(context.Context) ([]string, error) {
+	return nil, nil
+}
+
+func TestEngineRecoverIntakeInputInjectsAndClearsPendingHandoff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st := &handoffIntakeMockStore{
+		handoffMockStore: newHandoffMockStore("node-1", "epoch-1"),
+		accepted:         make(map[string]domain.AcceptedInput),
+	}
+	ws := newHandoffMockWorkspace()
+
+	var agyDS *mockDriverSession
+	agyDrv := &mockDriver{
+		name: "agy",
+		caps: agyTestCaps(),
+		onStart: func(_ context.Context, _ domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			agyDS = newMockDriverSession(901, "agy-rec", sink)
+			_ = onSpawned(domain.RuntimeLease{PID: 901, PGID: 901})
+			return agyDS, nil
+		},
+	}
+
+	deliveredCh := make(chan string, 1)
+	codexDrv := &mockDriver{
+		name: "codex",
+		caps: codexTestCaps(),
+		onStart: func(_ context.Context, _ domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(902, "codex-rec", sink)
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				deliveredCh <- input.Text
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			_ = onSpawned(domain.RuntimeLease{PID: 902, PGID: 902})
+			return ds, nil
+		},
+	}
+
+	// Phase 1: run one turn on agy, commit handoff to codex (leaving pending_handoff_path set),
+	// then shut down before any user message is delivered on codex.
+	eng1, err := engine.New(engine.Config{
+		Store:     st,
+		Workspace: ws,
+		Drivers:   map[string]domain.HarnessDriver{"agy": agyDrv, "codex": codexDrv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New 1: %v", err)
+	}
+	if err := eng1.Start(ctx); err != nil {
+		t.Fatalf("eng1.Start: %v", err)
+	}
+
+	created, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{CommandID: "c-rec", Harness: "agy"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := created.Session.ID
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-rec-1", SessionID: sid, Mode: domain.InputModeSend, Text: "RECOVER_CONTEXT_ORIGIN",
+	}); err != nil {
+		t.Fatalf("SubmitInput turn 1: %v", err)
+	}
+	snap1, _ := st.ReadSessionSnapshot(ctx, sid)
+	completeMockTurn(t, agyDS.sink, snap1.Events[len(snap1.Events)-2].TurnID, "origin completed")
+
+	if _, err := eng1.HandoffSession(ctx, domain.HandoffSessionCmd{SessionID: sid, Harness: "codex"}); err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+	beforeCrash, _ := st.GetSession(ctx, sid)
+	if beforeCrash.PendingHandoffPath == "" {
+		t.Fatalf("expected non-empty PendingHandoffPath before simulated crash")
+	}
+	if err := eng1.Shutdown(ctx); err != nil {
+		t.Fatalf("eng1.Shutdown: %v", err)
+	}
+
+	// Simulate an accepted direct-send intake that crashed before writing to the codex driver.
+	attemptID := "att-recover-handoff"
+	turnID := "turn-recover-handoff"
+	st.mu.Lock()
+	st.attempts[attemptID] = domain.DeliveryAttempt{
+		AttemptID:  attemptID,
+		SessionID:  sid,
+		SourceKind: domain.DeliverySourceInput,
+		SourceID:   "cmd-recover-handoff",
+		State:      domain.DeliveryStateDispatching,
+		CreatedAt:  time.Now().UTC(),
+	}
+	st.mu.Unlock()
+	st.pending = []domain.PendingIntake{
+		{
+			Address: domain.IntakeAddress{
+				NodeID:    "node-1",
+				NodeEpoch: "epoch-1",
+				CommandID: "cmd-recover-handoff",
+			},
+			Operation:     domain.IntakeInput,
+			SessionID:     sid,
+			AttemptID:     attemptID,
+			TargetCurrent: true,
+			WritePossible: false,
+		},
+	}
+	st.accepted[attemptID] = domain.AcceptedInput{
+		TurnID: turnID,
+		Text:   "recovered prompt after crash",
+	}
+
+	// Phase 2: fresh engine starts and runs recoverIntakeInput.
+	eng2, err := engine.New(engine.Config{
+		Store:     st,
+		Workspace: ws,
+		Drivers:   map[string]domain.HarnessDriver{"agy": agyDrv, "codex": codexDrv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New 2: %v", err)
+	}
+	if err := eng2.Start(ctx); err != nil {
+		t.Fatalf("eng2.Start: %v", err)
+	}
+	defer func() { _ = eng2.Shutdown(ctx) }()
+
+	select {
+	case gotText := <-deliveredCh:
+		if !strings.Contains(gotText, "# ZAVOD Session Handoff") || !strings.Contains(gotText, "RECOVER_CONTEXT_ORIGIN") {
+			t.Fatalf("recovered intake did not inject handoff brief:\n%s", gotText)
+		}
+		if !strings.HasSuffix(gotText, "\n\n---\n\nUser message:\nrecovered prompt after crash") {
+			t.Fatalf("recovered intake missing user prompt suffix:\n%s", gotText)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for recovered intake delivery")
+	}
+
+	// Wait briefly for post-SendInput FinishDelivery + ClearPendingHandoff to commit.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		sessAfter, _ := st.GetSession(ctx, sid)
+		if sessAfter.PendingHandoffPath == "" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	sessAfter, _ := st.GetSession(ctx, sid)
+	t.Fatalf("pending_handoff_path was not cleared after recovered intake delivery: %q", sessAfter.PendingHandoffPath)
+}
+
+type hookCapsDriver struct {
+	*mockDriver
+	onCaps func(context.Context)
+}
+
+func (d *hookCapsDriver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
+	if d.onCaps != nil {
+		d.onCaps(ctx)
+	}
+	return d.mockDriver.Capabilities(ctx)
+}
+
+func TestEngineHandoffRechecksPendingDeliveryBeforeRetiringProcess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st := newHandoffMockStore("node-1", "epoch-1")
+	ws := newHandoffMockWorkspace()
+
+	var agyDS *mockDriverSession
+	agyDrv := &mockDriver{
+		name: "agy",
+		caps: agyTestCaps(),
+		onStart: func(_ context.Context, _ domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			agyDS = newMockDriverSession(951, "agy-toctou", sink)
+			_ = onSpawned(domain.RuntimeLease{PID: 951, PGID: 951})
+			return agyDS, nil
+		},
+	}
+
+	var sid string
+	codexDrv := &hookCapsDriver{
+		mockDriver: &mockDriver{name: "codex", caps: codexTestCaps()},
+		onCaps: func(context.Context) {
+			// Simulate a concurrent SubmitInput inserting a dispatching attempt
+			// while HandoffSession is awaiting targetDriver.Capabilities(ctx).
+			st.mu.Lock()
+			st.attempts["att-racing"] = domain.DeliveryAttempt{
+				AttemptID:  "att-racing",
+				SessionID:  sid,
+				SourceKind: domain.DeliverySourceInput,
+				SourceID:   "cmd-racing",
+				State:      domain.DeliveryStateDispatching,
+				CreatedAt:  time.Now().UTC(),
+			}
+			st.mu.Unlock()
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:     st,
+		Workspace: ws,
+		Drivers:   map[string]domain.HarnessDriver{"agy": agyDrv, "codex": codexDrv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{CommandID: "c-toctou", Harness: "agy"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid = created.Session.ID
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-toctou-1", SessionID: sid, Mode: domain.InputModeSend, Text: "keep alive",
+	}); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	snap, _ := st.ReadSessionSnapshot(ctx, sid)
+	completeMockTurn(t, agyDS.sink, snap.Events[len(snap.Events)-2].TurnID, "done")
+
+	_, err = eng.HandoffSession(ctx, domain.HandoffSessionCmd{SessionID: sid, Harness: "codex"})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("HandoffSession err = %v, want ErrConflict", err)
+	}
+	if agyDS.closeCalls.Load() != 0 {
+		t.Fatalf("live agy process was retired (%d close calls) despite racing pending delivery", agyDS.closeCalls.Load())
+	}
+	after, _ := st.GetSession(ctx, sid)
+	if after.Harness != "agy" {
+		t.Fatalf("harness mutated to %q despite ErrConflict", after.Harness)
+	}
+}
+
+func TestEngineUpdateQueuedMessageChecksPendingHandoffBriefSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	st := newHandoffMockStore("node-1", "epoch-1")
+	ws := newHandoffMockWorkspace()
+
+	var agyDS *mockDriverSession
+	agyDrv := &mockDriver{
+		name: "agy",
+		caps: agyTestCaps(),
+		onStart: func(_ context.Context, _ domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			agyDS = newMockDriverSession(961, "agy-qsize", sink)
+			_ = onSpawned(domain.RuntimeLease{PID: 961, PGID: 961})
+			return agyDS, nil
+		},
+	}
+	codexDrv := &sizedMockDriver{
+		mockDriver:   &mockDriver{name: "codex", caps: codexTestCaps()},
+		maxTextBytes: 1200,
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:     st,
+		Workspace: ws,
+		Drivers:   map[string]domain.HarnessDriver{"agy": agyDrv, "codex": codexDrv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{CommandID: "c-qs", Harness: "agy"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sid := created.Session.ID
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-qs-1", SessionID: sid, Mode: domain.InputModeSend, Text: "context for handoff brief",
+	}); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	qRes, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "i-qs-q", SessionID: sid, Mode: domain.InputModeQueue, Text: "short queued item",
+	})
+	if err != nil || qRes.QueuedMessage == nil {
+		t.Fatalf("enqueue = (%+v, %v)", qRes, err)
+	}
+	if _, err := eng.HandoffSession(ctx, domain.HandoffSessionCmd{
+		SessionID:  sid,
+		Harness:    "codex",
+		PauseQueue: true,
+	}); err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+
+	// 900 bytes alone fits under 1200, but combined with the pending handoff brief it exceeds 1200.
+	_, err = eng.UpdateQueuedMessage(ctx, sid, qRes.QueuedMessage.ID, strings.Repeat("z", 900))
+	if !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("UpdateQueuedMessage err = %v, want ErrPayloadTooLarge", err)
+	}
+	codexDrv.mu.Lock()
+	checked := append([]string(nil), codexDrv.checkedTexts...)
+	codexDrv.mu.Unlock()
+	if len(checked) == 0 || !strings.Contains(checked[0], "# ZAVOD Session Handoff") {
+		t.Fatalf("UpdateQueuedMessage did not include pending handoff brief in CheckInputSize: %+v", checked)
+	}
+}

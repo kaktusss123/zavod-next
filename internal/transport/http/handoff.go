@@ -38,6 +38,8 @@ func (s *Server) HandoffSession(
 	}
 	if req.Body.PauseQueue != nil {
 		cmd.PauseQueue = *req.Body.PauseQueue
+	} else {
+		cmd.PauseQueue = true
 	}
 	if err := cmd.Validate(); err != nil {
 		return nil, err

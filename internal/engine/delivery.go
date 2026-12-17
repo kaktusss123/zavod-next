@@ -437,10 +437,15 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		if cmd.Intake != nil {
 			preWriteAttemptID = work.attemptID
 		}
-		var err error
+		_, initialSecrets, err := e.resolveSecretFilesForUse(ctx, cmd.SessionID, cmd.SecretFileIDs)
+		if err != nil {
+			e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
+			return domain.SubmitInputResult{}, err
+		}
+		baseDriverText := formatDriverInputText(cmd.Text, initialSecrets)
 		ds, launchID, err = e.ensureDriverSessionWithHandoffFallback(
 			ctx, rt, &work.session, stopGen, preWriteAttemptID, turnID,
-			&work.handoffPath, &work.handoffBrief, cmd.Text, cmd.Attachments,
+			&work.handoffPath, &work.handoffBrief, baseDriverText, cmd.Attachments,
 		)
 		if err != nil {
 			code := "launch_unavailable"

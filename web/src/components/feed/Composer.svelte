@@ -26,7 +26,10 @@
     ParamEditField,
     SessionParamTarget,
   } from "../../lib/composerSessionParams.svelte.js";
-  import type { ExecutionSettings } from "../../lib/executionSettings.js";
+  import {
+    formatExecutorLabel,
+    type ExecutionSettings,
+  } from "../../lib/executionSettings.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
   import {
     captureSavedSessionSettings,
@@ -502,15 +505,22 @@
     mode === "session" &&
       isBusySession &&
       hasSessionInput &&
+      activePendingHandoff === null &&
       preferences.busySubmitMode === "steer" &&
       !steerAvailability.ok &&
       canSubmitSession,
+  );
+  const pendingHandoffBusyTarget = $derived(
+    mode === "session" && isBusySession && activePendingHandoff
+      ? formatExecutorLabel(activePendingHandoff.harness)
+      : null,
   );
 
   const actionsState = $derived(
     resolveComposerActions({
       mode,
       isBusySession,
+      hasPendingHandoff: activePendingHandoff !== null,
       hasRunningSubagents,
       hasInput: hasSessionInput,
       hasQueuedMessages: mode === "session" && sessionStore.queue.length > 0,
@@ -1407,7 +1417,10 @@
         restartingProcess={sessionStore.restarting}
         showSteerFallbackOffer={!questionOpen && showSteerFallbackOffer}
         steerUnavailableReason={steerAvailability.ok ? null : steerAvailability.reason}
+        pendingHandoffBusyTarget={!questionOpen ? pendingHandoffBusyTarget : null}
         {isPhone}
+        onCancelPendingHandoff={() =>
+          composer.clearPendingHandoff(nodeId, activeSessionId)}
         onDismissCommandNotice={() => (commandNotice = null)}
         onDismissStopError={() => sessionStore.dismissStopError()}
         onReconcileStop={() => sessionStore.reconcileStop()}

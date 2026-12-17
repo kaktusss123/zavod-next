@@ -1990,7 +1990,7 @@ export interface components {
             thinkingLevel?: string;
             serviceTier?: string;
             permissionMode?: string;
-            /** @description When true and the session has queued messages, pause queue dispatch across the harness switch. */
+            /** @description When true (default when omitted) and the session has queued messages, pause queue dispatch across the harness switch. */
             pauseQueue?: boolean;
         };
         HandoffSessionResponse: {
