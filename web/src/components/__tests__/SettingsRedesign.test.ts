@@ -500,14 +500,14 @@ describe("Settings redesign contracts", () => {
       )!;
       inviteToggle.click();
       await flushMicrotasks();
-      const inviteNameInput = document.querySelector<HTMLInputElement>("#zvs-peer-inv-name")!;
+      const inviteNameInput = document.querySelector<HTMLInputElement>("#zvs-inv-name")!;
       inviteNameInput.value = "laptop-2";
       inviteNameInput.dispatchEvent(new Event("input", { bubbles: true }));
       await flushMicrotasks();
       inviteNameInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await flushMicrotasks();
       const cliBtn = Array.from(document.querySelectorAll("button")).find(
-        (b) => b.textContent?.includes("CLI-команда"),
+        (b) => b.textContent?.includes("Команда для командной строки"),
       )!;
       cliBtn.click();
       await flushMicrotasks();
