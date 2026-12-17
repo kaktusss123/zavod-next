@@ -26,7 +26,7 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the task only with details closed on desktop and the node only with the sidebar closed", async () => {
+  it("shows the branch hint when desktop details close and the node when the sidebar closes", async () => {
     const stores = createTestStores();
     activateSession(stores);
     stores.session.projects = [
@@ -70,13 +70,15 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(desktopNodeBadges[0].getAttribute("title")).toBeNull();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
-      // A branch reference has no known tracker.
+      // A branch hint can start attachment, but is not itself a binding.
       layout.closeRight();
       await flushAll();
       const taskBadge = host.querySelector<HTMLElement>('[data-testid="header-task-badge"]');
       const detailsBtn = host.querySelector<HTMLElement>('[data-testid="details-toggle-btn"]');
       expect(taskBadge).not.toBeNull();
       expect(taskBadge?.textContent?.trim()).toBe("FEAT-42");
+      expect(taskBadge?.closest('[data-testid="header-task-attach"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="header-task-remove"]')).toBeNull();
       expect(taskBadge?.querySelector("svg")).toBeNull();
       expect(taskBadge?.getAttribute("title")).toBeNull();
       expect(detailsBtn).not.toBeNull();

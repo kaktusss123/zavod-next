@@ -13,8 +13,6 @@
   import X from "lucide-svelte/icons/x";
   import { getContext, onDestroy, tick, untrack } from "svelte";
   import type { Schemas, WorkspaceView } from "../../gen/client.js";
-  import type { AtlassianApi } from "../../lib/api.js";
-  import { safeExternalHttpUrl } from "../../lib/crq.js";
   import {
     SubagentSeriesThrottleMap,
     extractLatestRunningToolRef,
@@ -41,11 +39,8 @@
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
-  import SessionTaskPopover from "../feed/SessionTaskPopover.svelte";
-  import AtlassianMark from "../ui/AtlassianMark.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
-  import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
@@ -73,14 +68,12 @@
     writeDisabledReason: string | null;
     active?: boolean;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
-    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
     onInspectSubagent?: (streamId: string) => void;
     onOpenAllAgents?: (triggerEl?: HTMLElement | null) => void;
     onOpenChanges?: (projectName?: string, preferredMode?: DiffMode) => void;
     onPrefetchChanges?: (projectName?: string, preferredMode?: DiffMode) => void;
     onJumpToPlanEntry?: (entryId: string, stepTitle: string) => void;
     onOpenForgeSettings?: (nodeId: string) => void;
-    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -94,49 +87,13 @@
     writeDisabledReason,
     active = true,
     sessionChangeRequests,
-    atlassian,
     onInspectSubagent,
     onOpenAllAgents,
     onOpenChanges,
     onPrefetchChanges,
     onJumpToPlanEntry,
     onOpenForgeSettings,
-    onOpenJiraSettings,
   }: Props = $props();
-
-  let taskEditPopoverOpen = $state(false);
-  let taskAttachPopoverOpen = $state(false);
-  const boundTask = $derived<Schemas["SessionTask"] | null>(session.session?.task ?? null);
-  const hasBoundTask = $derived(boundTask !== null);
-  const boundTaskHref = $derived(safeExternalHttpUrl(boundTask?.url));
-  const workspaceTaskScopeKey = $derived(
-    `${session.openGeneration}:${session.activeNodeId ?? ""}:${session.activeSessionId ?? ""}`,
-  );
-
-  $effect(() => {
-    void workspaceTaskScopeKey;
-    taskEditPopoverOpen = false;
-    taskAttachPopoverOpen = false;
-  });
-
-  $effect(() => {
-    if (hasBoundTask) {
-      taskAttachPopoverOpen = false;
-    } else {
-      taskEditPopoverOpen = false;
-    }
-  });
-
-  async function saveWorkspaceSessionTask(next: Schemas["SessionTask"] | null): Promise<void> {
-    const reqGen = session.openGeneration;
-    const res = await session.patchSession({
-      taskPatch: next ? { task: next } : {},
-    });
-    if (session.openGeneration !== reqGen) return;
-    if (!res) {
-      throw new Error("Не удалось обновить задачу сессии.");
-    }
-  }
 
   const uid = $props.id();
   const planListId = `${uid}-work-plan-list`;
@@ -872,77 +829,6 @@
     onscroll={handleScroll}
     class="zavod-rl-upper flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
   >
-    {#if boundTask}
-      <section
-        data-testid="work-task-card"
-        class="zavod-rl-sec"
-      >
-        <div class="zavod-rl-sec-head">
-          <span class="zavod-rl-sec-title">Задача</span>
-          <div class="flex items-center gap-1">
-            {#if boundTaskHref}
-              <Tooltip text="Открыть задачу" placement="left">
-                <a
-                  href={boundTaskHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Открыть ${boundTask.key}`}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6]"
-                >
-                  <Icon name="external-link" size={13} />
-                </a>
-              </Tooltip>
-            {/if}
-            {#key workspaceTaskScopeKey}
-              <SessionTaskPopover
-                bind:open={taskEditPopoverOpen}
-                task={boundTask}
-                nodeId={session.activeNodeId}
-                {atlassian}
-                disabled={!canWrite}
-                disabledReason={writeDisabledReason ?? undefined}
-                align="end"
-                {isPhone}
-                onSaveTask={saveWorkspaceSessionTask}
-                {onOpenJiraSettings}
-              >
-                {#snippet triggerSnippet(triggerProps, bindTrigger)}
-                  <button
-                    {...triggerProps}
-                    use:attachTriggerRef={bindTrigger}
-                    type="button"
-                    disabled={!canWrite}
-                    data-testid="workspace-task-edit"
-                    aria-label="Изменить задачу сессии"
-                    class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-                  >
-                    <Icon name="pencil" size={13} />
-                  </button>
-                {/snippet}
-              </SessionTaskPopover>
-            {/key}
-          </div>
-        </div>
-        <div class="flex items-start gap-2 px-1 py-0.5">
-          {#if boundTask.source === "jira"}
-            <AtlassianMark product="jira" size={13} class="mt-0.5 shrink-0 text-accent" />
-          {:else}
-            <CircleDot class="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
-          {/if}
-          <div class="min-w-0 flex-1">
-            <div class="font-mono text-[0.75rem] font-medium text-[#ecebe6]">
-              {boundTask.key}
-            </div>
-            {#if boundTask.title}
-              <p class="m-0 mt-0.5 line-clamp-2 text-[0.75rem] leading-snug text-[#a5a49c]">
-                {boundTask.title}
-              </p>
-            {/if}
-          </div>
-        </div>
-      </section>
-    {/if}
-
     <!-- 1. Projects card (anchored first so it never shifts vertically when plans or agents change) -->
     {#if showWorkspaceCard}
       <section
@@ -1297,44 +1183,9 @@
       {/if}
     </section>
     {/if}
-    {#if showEmptyPicker || !boundTask}
-      <div class="mb-[0.625rem] flex flex-wrap items-center gap-1">
-        {#if showEmptyPicker}
-          {@render workspaceProjectPicker(true)}
-        {/if}
-        {#if !boundTask}
-          {#key workspaceTaskScopeKey}
-            <SessionTaskPopover
-              bind:open={taskAttachPopoverOpen}
-              task={null}
-              nodeId={session.activeNodeId}
-              {atlassian}
-              disabled={!canWrite}
-              disabledReason={writeDisabledReason ?? undefined}
-              align="end"
-              {isPhone}
-              onSaveTask={saveWorkspaceSessionTask}
-              {onOpenJiraSettings}
-            >
-              {#snippet triggerSnippet(triggerProps, bindTrigger)}
-                <button
-                  {...triggerProps}
-                  use:attachTriggerRef={bindTrigger}
-                  type="button"
-                  disabled={!canWrite}
-                  data-testid="workspace-task-attach"
-                  aria-label="Прикрепить задачу"
-                  class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {floating
-                    ? 'zavod-float-empty-attach'
-                    : ''}"
-                >
-                  <CircleDot class="h-3.5 w-3.5" />
-                  <span>Прикрепить задачу</span>
-                </button>
-              {/snippet}
-            </SessionTaskPopover>
-          {/key}
-        {/if}
+    {#if showEmptyPicker}
+      <div class="mb-[0.625rem] flex">
+        {@render workspaceProjectPicker(true)}
       </div>
     {/if}
 

@@ -1361,7 +1361,7 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     prefs.destroy();
   });
 
-  it("renders Russian inspector chrome, task badge in header, high-contrast blocked plan step without collapsing completed steps, and branch stats without diff mini-bar", async () => {
+  it("renders Russian inspector chrome without a duplicate task badge, high-contrast blocked plan step without collapsing completed steps, and branch stats without diff mini-bar", async () => {
     const project = {
       bindingId: "bind-1",
       name: "zavod-next",
@@ -1482,14 +1482,13 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
       expect(target.querySelector('[data-testid="work-workspace-card"]')?.textContent).toContain("feat/ux-polish");
     });
 
-    // Header chrome & task badge next to close button, zero native title attrs.
+    // The session header owns the task, including when the inspector is open.
     expect(target.querySelector("#zavod-details")?.getAttribute("aria-label")).toBe("Детали сессии");
     expect(target.querySelector(".zavod-details-heading")?.textContent?.trim()).toBe("Детали сессии");
     const closeBtn = target.querySelector<HTMLButtonElement>('[data-testid="details-close-btn"]')!;
     expect(closeBtn.getAttribute("aria-label")).toBe("Скрыть детали сессии");
-    const taskBadge = target.querySelector<HTMLElement>('[data-testid="inspector-task-badge"]')!;
-    expect(taskBadge).not.toBeNull();
-    expect(taskBadge.textContent?.trim()).toBe("ZVD-404");
+    expect(target.querySelector('[data-testid="inspector-task-badge"]')).toBeNull();
+    expect(target.querySelector('[data-testid="workspace-task-attach"]')).toBeNull();
     expect(target.querySelectorAll("[title]").length).toBe(0);
 
     // Russian tabs & section headings.
