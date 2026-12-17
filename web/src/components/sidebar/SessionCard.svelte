@@ -4,6 +4,7 @@
   import type {
     NodeInfo,
     ProjectRef,
+    Schemas,
     SessionSummary,
     Stream,
   } from "../../gen/client.js";
@@ -14,6 +15,7 @@
   } from "../../lib/archivePolicy.js";
   import {
     orderChangeRequestsForSummary,
+    safeExternalHttpUrl,
     summarizeChangeRequests,
     type ChangeRequest,
   } from "../../lib/crq.js";
@@ -48,6 +50,7 @@
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import ForgeMark from "../ui/ForgeMark.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SessionTaskMark from "../ui/SessionTaskMark.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import ArchiveErrorAlert from "./ArchiveErrorAlert.svelte";
 
@@ -345,9 +348,7 @@
           : [];
     return rawNames.filter((name) => name && !linkedNames[name]);
   });
-  const crqBottomPaddingPx = $derived(
-    crqSummary ? (crqSummary.count > 9 ? 52 : crqSummary.count > 1 ? 44 : 32) : 0,
-  );
+  const taskHref = $derived(safeExternalHttpUrl(item.task?.url));
 
   const sanitizedPreview = $derived(
     item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
@@ -415,6 +416,74 @@
   }
 </script>
 
+{#snippet taskReference(task: Schemas["SessionTask"])}
+  {#snippet key()}
+    <SessionTaskMark {task} />
+    <span>{task.key}</span>
+  {/snippet}
+  {#if taskHref}
+    <a
+      href={taskHref}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="inline-flex max-w-full items-center gap-1.5 rounded text-accent no-underline hover:bg-[#ffffff0d] hover:underline hover:underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-accent {isPhone ? 'min-h-[44px]' : ''}"
+    >
+      {@render key()}
+    </a>
+  {:else}
+    <span class="inline-flex max-w-full items-center gap-1.5">{@render key()}</span>
+  {/if}
+{/snippet}
+
+{#snippet taskBadge(task: Schemas["SessionTask"])}
+  {@const label = `${task.source === "jira" ? "Jira" : "Задача"} ${task.key}`}
+  <Tooltip text={label} detail={task.title} placement="right" disabled={isPhone}>
+    {#if taskHref && !isPhone}
+      <a
+        data-testid="session-task-badge"
+        href={taskHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`${label} · новая вкладка`}
+        class="zavod-card-link-btn"
+      >
+        <SessionTaskMark {task} size={13} />
+      </a>
+    {:else}
+      <Popover.Root>
+        <Popover.Trigger>
+          {#snippet child({ props })}
+            <button
+              {...props}
+              type="button"
+              data-testid="session-task-badge"
+              aria-label={label}
+              class="zavod-card-link-btn"
+            >
+              <SessionTaskMark {task} size={13} />
+            </button>
+          {/snippet}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content
+            side={isPhone ? "bottom" : "right"}
+            sideOffset={6}
+            collisionPadding={10}
+            role="dialog"
+            aria-label={label}
+            class="z-[var(--zavod-z-tooltip)] w-[min(18rem,calc(100vw-24px))] max-h-[calc(100dvh-24px)] overflow-y-auto rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-text-primary shadow-lg [overflow-wrap:anywhere]"
+          >
+            {@render taskReference(task)}
+            {#if task.title}
+              <p class="mt-1 text-xs text-text-secondary">{task.title}</p>
+            {/if}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    {/if}
+  </Tooltip>
+{/snippet}
+
 {#snippet summaryCardBody(pinned: boolean)}
   <div class="flex items-start justify-between gap-2">
     <div class="zavod-card-tooltip-title">
@@ -481,6 +550,11 @@
       </span>
     {/if}
   </div>
+  {#if item.task}
+    <div class="mt-2 flex">
+      {@render taskReference(item.task)}
+    </div>
+  {/if}
   {#if snoozeWokenLabel}
     <div
       data-testid={pinned ? undefined : "session-card-tooltip-woken"}
@@ -731,12 +805,7 @@
             </div>
 
             <!-- Line 2: full-width title (1 line with preview, up to 2 lines without preview; never clipped by top-right actions) -->
-            <div
-              class="zavod-card-title-row"
-              style={crqBottomPaddingPx > 0 && !previewVisible && !snoozeUntilLabel
-                ? `padding-right: ${crqBottomPaddingPx}px;`
-                : undefined}
-            >
+            <div class="zavod-card-title-row">
               <AnimatedSessionTitle
                 text={item.title || item.id}
                 sessionKey={addressKey}
@@ -758,12 +827,7 @@
 
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}
-              <p
-                class="zavod-card-preview"
-                style={crqBottomPaddingPx > 0 && !snoozeUntilLabel
-                  ? `padding-right: ${crqBottomPaddingPx}px;`
-                  : undefined}
-              >
+              <p class="zavod-card-preview">
                 {sanitizedPreview}
               </p>
             {/if}
@@ -772,7 +836,6 @@
             {#if snoozeUntilLabel}
               <div
                 data-testid="card-snooze-until"
-                style={crqBottomPaddingPx > 0 ? `padding-right: ${crqBottomPaddingPx}px;` : undefined}
                 class="mt-1.5 text-[0.75rem] leading-[1rem] text-[#b5b8b5]"
               >
                 {snoozeUntilLabel}
@@ -789,7 +852,7 @@
           sideOffset={6}
           collisionPadding={10}
           avoidCollisions={true}
-          role={changeRequests.length > 0 ? "group" : "tooltip"}
+          role={taskHref || changeRequests.length > 0 ? "group" : "tooltip"}
           style="z-index: var(--zavod-z-tooltip);"
         >
           {#snippet child({ wrapperProps, props })}
@@ -808,63 +871,67 @@
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
 
-  <!-- Compact CRQ (PR/MR + CI) badge button & pinned summary popover (matching 4Zh / 6.html) -->
-  {#if crqSummary}
-    <div class="zavod-card-forge-slot">
-      <Popover.Root bind:open={crqPopoverOpen}>
-        <Popover.Trigger>
-          {#snippet child({ props })}
-            <button
-              {...props}
-              type="button"
-              data-testid="session-crq-btn-{item.nodeId}-{item.id}"
-              data-crq-state={crqSummary.state}
-              data-crq-ci={crqSummary.ciState ?? "none"}
-              aria-label={crqSummary.ariaLabel}
-              onclick={(e) => {
-                e.stopPropagation();
-                crqPopoverOpen = !crqPopoverOpen;
-              }}
-              class="zavod-card-forge-btn {stale ? 'is-stale' : ''}"
-            >
-              <ForgeMark
-                providers={crqSummary.providers}
-                state={crqSummary.state}
-                ciState={crqSummary.ciState}
-                size={15}
-                showCIBadge={true}
-              />
-              {#if crqSummary.count > 1}
-                <span class="tabular-nums text-[0.75rem] leading-none text-[#c0c4c7]">
-                  {crqSummary.count}
-                </span>
-              {/if}
-            </button>
-          {/snippet}
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content
-            side={isPhone ? "bottom" : "right"}
-            align="start"
-            sideOffset={6}
-            collisionPadding={10}
-            avoidCollisions={true}
-            style="z-index: var(--zavod-z-tooltip);"
-          >
-            {#snippet child({ wrapperProps, props })}
-              <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
-                <div
-                  {...props}
-                  data-testid="session-crq-popover-{item.nodeId}-{item.id}"
-                  class="zavod-card-tooltip focus:outline-none"
-                >
-                  {@render summaryCardBody(true)}
-                </div>
-              </div>
+  {#if item.task || crqSummary}
+    <div class="zavod-card-links">
+      {#if item.task}
+        {@render taskBadge(item.task)}
+      {/if}
+      {#if crqSummary}
+        <Popover.Root bind:open={crqPopoverOpen}>
+          <Popover.Trigger>
+            {#snippet child({ props })}
+              <button
+                {...props}
+                type="button"
+                data-testid="session-crq-btn-{item.nodeId}-{item.id}"
+                data-crq-state={crqSummary.state}
+                data-crq-ci={crqSummary.ciState ?? "none"}
+                aria-label={crqSummary.ariaLabel}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  crqPopoverOpen = !crqPopoverOpen;
+                }}
+                class="zavod-card-link-btn {stale ? 'is-stale' : ''}"
+              >
+                <ForgeMark
+                  providers={crqSummary.providers}
+                  state={crqSummary.state}
+                  ciState={crqSummary.ciState}
+                  size={15}
+                  showCIBadge={true}
+                />
+                {#if crqSummary.count > 1}
+                  <span class="tabular-nums text-[0.75rem] leading-none text-[#c0c4c7]">
+                    {crqSummary.count}
+                  </span>
+                {/if}
+              </button>
             {/snippet}
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Content
+              side={isPhone ? "bottom" : "right"}
+              align="start"
+              sideOffset={6}
+              collisionPadding={10}
+              avoidCollisions={true}
+              style="z-index: var(--zavod-z-tooltip);"
+            >
+              {#snippet child({ wrapperProps, props })}
+                <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+                  <div
+                    {...props}
+                    data-testid="session-crq-popover-{item.nodeId}-{item.id}"
+                    class="zavod-card-tooltip focus:outline-none"
+                  >
+                    {@render summaryCardBody(true)}
+                  </div>
+                </div>
+              {/snippet}
+            </Popover.Content>
+          </Popover.Portal>
+        </Popover.Root>
+      {/if}
     </div>
   {/if}
 
@@ -1138,7 +1205,7 @@
       {reconciling}
       {isPhone}
       testId="session-archive-error-{item.nodeId}-{item.id}"
-      class="mx-2 mb-2"
+      class="col-span-full mx-2 mb-2"
       onDismiss={() => onDismissError(item.nodeId, item.id)}
     />
   {/if}
@@ -1408,16 +1475,32 @@
     transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
-  .zavod-card-forge-slot {
-    position: absolute;
-    right: 0.5625rem;
-    bottom: 0.375rem;
+  /* Only the last line shares space with the task and pull request controls. */
+  .zavod-session-card:has(.zavod-card-links) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .zavod-session-card:has(.zavod-card-links) .zavod-session-select-btn {
+    display: grid;
+    grid-area: 1 / 1 / 2 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .zavod-session-select-btn > :not(:last-child) {
+    grid-column: 1 / -1;
+  }
+
+  .zavod-card-links {
+    grid-area: 1 / 2;
+    place-self: end;
+    margin: 0 0.5625rem 0.375rem 0.375rem;
     z-index: 2;
     display: inline-flex;
     align-items: center;
   }
 
-  .zavod-card-forge-btn {
+  .zavod-card-link-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1433,11 +1516,20 @@
     --zavod-forge-badge-ring: #171817;
   }
 
-  .zavod-card-forge-btn:hover {
+  .zavod-card-link-btn:hover {
     background: rgba(255, 255, 255, 0.08);
   }
 
-  .zavod-card-forge-btn.is-stale {
+  .zavod-session-card[data-phone="true"] .zavod-card-link-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .zavod-session-card[data-phone="true"]:has(.zavod-card-links) .zavod-session-select-btn > :last-child {
+    min-height: 40px;
+  }
+
+  .zavod-card-link-btn.is-stale {
     filter: grayscale(1);
     opacity: 0.72;
   }

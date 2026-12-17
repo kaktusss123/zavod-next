@@ -146,8 +146,7 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       // Floating Plan card hides FeedPlanStrip above composer to avoid duplication
       expect(host.querySelector('[data-testid="work-plan-section"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
-      // Header task badge is permanently visible in floating mode
-      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-77");
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
       // 1440px: asymmetric shift balances gutters without shrinking 832px reading column
       layout.setViewportWidth(1440);
@@ -164,6 +163,7 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       await flushAll();
       expect(host.querySelector('[data-testid="floating-details"]')).toBeNull();
       expect(host.querySelector('[data-testid="floating-dock"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-77");
       expect(shell.style.getPropertyValue("--zavod-col-width")).toBe("832px");
       expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("0px");
       expect(host.querySelector('[data-testid="feed-plan-strip"]')).not.toBeNull();
@@ -175,6 +175,7 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       toggleBtn.click();
       await flushAll();
       expect(host.querySelector('[data-testid="floating-details"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
       expect(host.querySelector('[data-testid="feed-plan-strip"]')).toBeNull();
 
       // feedColumnWidth === "full" at 1440px: never floats over full-width feed; uses right overlay drawer

@@ -26,7 +26,7 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     vi.restoreAllMocks();
   });
 
-  it("keeps task badge permanently in the center header and transfers node subtitle when left sidebar closes", async () => {
+  it("shows the branch hint when desktop details close and the node when the sidebar closes", async () => {
     const stores = createTestStores();
     activateSession(stores);
     stores.session.projects = [
@@ -48,12 +48,11 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     try {
       await flushAll();
 
-      // Floating mode open: node badge stays hidden (left is open), task badge is always visible in center header.
+      // The open panels already show both pieces of context.
       expect(layout.leftOpen).toBe(true);
       expect(layout.rightOpen).toBe(true);
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
-      const openTaskBadge = host.querySelector<HTMLElement>('[data-testid="header-task-badge"]');
-      expect(openTaskBadge?.textContent?.trim()).toBe("FEAT-42");
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
       // Close left panel: muted node subtitle stacks directly under session title trigger so the title keeps full width.
       layout.closeLeft();
@@ -69,15 +68,18 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(desktopTitleTrigger.contains(desktopNodeBadges[0])).toBe(true);
       expect(desktopNodeBadges[0].textContent?.trim()).toBe("work-mac");
       expect(desktopNodeBadges[0].getAttribute("title")).toBeNull();
-      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-42");
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
-      // Enter Zen mode (hide floating details): task badge remains immediately to the left of details-toggle-btn.
+      // A branch hint can start attachment, but is not itself a binding.
       layout.closeRight();
       await flushAll();
       const taskBadge = host.querySelector<HTMLElement>('[data-testid="header-task-badge"]');
       const detailsBtn = host.querySelector<HTMLElement>('[data-testid="details-toggle-btn"]');
       expect(taskBadge).not.toBeNull();
       expect(taskBadge?.textContent?.trim()).toBe("FEAT-42");
+      expect(taskBadge?.closest('[data-testid="header-task-attach"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="header-task-remove"]')).toBeNull();
+      expect(taskBadge?.querySelector("svg")).toBeNull();
       expect(taskBadge?.getAttribute("title")).toBeNull();
       expect(detailsBtn).not.toBeNull();
       expect(
@@ -131,13 +133,13 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
       expect(phoneTitleTrigger.classList.contains("is-stacked")).toBe(false);
 
-      // Return to desktop and reopen both sides: node badge disappears while header task badge persists.
+      // Reopening both sides removes both header badges.
       layout.setViewportWidth(1440);
       layout.openLeft();
       layout.openRight();
       await flushAll();
       expect(host.querySelector('[data-testid="header-node-badge"]')).toBeNull();
-      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("FEAT-42");
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
       // details-toggle-btn only marks keyboard focus after Tab, never on pointer/resize transitions.
       const desktopDetailsBtn = host.querySelector<HTMLButtonElement>(
@@ -434,9 +436,8 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
     try {
       await flushAll();
       expect(host.querySelector('[data-testid="inspector-task-badge"]')).toBeNull();
-      expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("WEB-47");
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
 
-      // Toggling Zen mode keeps header-task-badge cleanly in place without duplication
       layout.closeRight();
       await flushAll();
       expect(host.querySelector('[data-testid="inspector-task-badge"]')).toBeNull();
