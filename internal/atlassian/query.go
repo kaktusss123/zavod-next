@@ -143,9 +143,10 @@ func (p cursor) encode() string {
 }
 
 var (
-	idPattern  = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	errCursor  = errors.New("invalid cursor, restart the request")
-	errChanged = errors.New("content changed, restart the request")
+	idPattern      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	errCursor      = errors.New("invalid cursor, restart the request")
+	errChanged     = errors.New("content changed, restart the request")
+	errAmbiguousOR = errors.New("ambiguous OR in search text: wrap OR alternatives in parentheses, e.g. 'service (timeout OR retry)'")
 )
 
 func (q Query) position() (cursor, error) {
@@ -288,7 +289,7 @@ func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor
 		return Result{}, errors.New("epicKey, issueType, status, and updatedAfter are only supported for jira_search")
 	}
 	if c.Product == jira && text != "" && hasAmbiguousUnparenthesizedOR(text) {
-		return Result{}, errors.New("ambiguous OR in search text: wrap OR alternatives in parentheses, e.g. 'service (timeout OR retry)'")
+		return Result{}, errAmbiguousOR
 	}
 	keys := c.Scope
 	if q.Scope != "" {

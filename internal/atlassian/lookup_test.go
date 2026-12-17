@@ -113,7 +113,7 @@ func TestJiraLookup(t *testing.T) {
 		}
 	}
 	before := calls.Load()
-	for _, query := range []string{"x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1"} {
+	for _, query := range []string{"x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1", "service pre-stop OR post-resume"} {
 		if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: query}); !errors.Is(err, domain.ErrBadRequest) {
 			t.Errorf("unexpected error for %q: %v", query, err)
 		}

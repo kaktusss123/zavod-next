@@ -196,7 +196,7 @@ func readAttachmentResponse(resp *http.Response) ([]byte, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachmentBytes+1))
 	if err != nil {
-		return nil, errors.New("cannot read Jira attachment")
+		return nil, errors.New("cannot read Atlassian attachment")
 	}
 	if len(data) > maxAttachmentBytes {
 		return nil, fmt.Errorf("attachment exceeds %d MiB limit", maxAttachmentBytes>>20)

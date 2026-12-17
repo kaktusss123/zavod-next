@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -24,19 +25,14 @@ func (n *storageNode) is(space, local string) bool {
 }
 
 func parseConfluenceStorage(storage string) (*storageNode, error) {
-	// Declare Atlassian storage namespaces on a synthetic root so encoding/xml
-	// keeps ac:/ri:/at: prefixes stable even with Strict=false.
-	wrapped := `<root xmlns:ac="ac" xmlns:ri="ri" xmlns:at="at">` + storage + `</root>`
-	dec := xml.NewDecoder(strings.NewReader(wrapped))
+	dec := xml.NewDecoder(strings.NewReader(storage))
 	dec.Strict = false
-	// Exclude "link" from HTMLAutoClose because Confluence uses paired <ac:link>...</ac:link>.
-	dec.AutoClose = []string{"area", "base", "br", "col", "embed", "hr", "img", "input", "meta", "param", "source", "track", "wbr"}
 	dec.Entity = xml.HTMLEntity
 
-	var stack []*storageNode
-	var root *storageNode
+	root := &storageNode{local: "root"}
+	stack := []*storageNode{root}
 	for {
-		tok, err := dec.Token()
+		tok, err := dec.RawToken()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -45,9 +41,10 @@ func parseConfluenceStorage(storage string) (*storageNode, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			local := strings.ToLower(t.Name.Local)
 			node := &storageNode{
 				space: t.Name.Space,
-				local: strings.ToLower(t.Name.Local),
+				local: local,
 			}
 			if len(t.Attr) > 0 {
 				node.attrs = make(map[string]string, len(t.Attr))
@@ -55,37 +52,40 @@ func parseConfluenceStorage(storage string) (*storageNode, error) {
 					node.attrs[strings.ToLower(a.Name.Local)] = a.Value
 				}
 			}
-			if len(stack) == 0 {
-				root = node
-			} else {
-				parent := stack[len(stack)-1]
-				parent.children = append(parent.children, node)
+			parent := stack[len(stack)-1]
+			parent.children = append(parent.children, node)
+			if !(node.space == "" && isVoidHTMLTag(local)) {
+				stack = append(stack, node)
 			}
-			stack = append(stack, node)
 		case xml.EndElement:
 			local := strings.ToLower(t.Name.Local)
-			for i := len(stack) - 1; i >= 0; i-- {
+			// Keep stack[0] (the synthetic root) pinned so a stray </root> or
+			// unmatched closing tag cannot pop the root and discard content.
+			for i := len(stack) - 1; i >= 1; i-- {
 				if stack[i].local == local && stack[i].space == t.Name.Space {
 					stack = stack[:i]
 					break
 				}
 			}
 		case xml.CharData:
-			if len(stack) > 0 {
-				parent := stack[len(stack)-1]
-				parent.children = append(parent.children, &storageNode{text: string(t)})
-			}
+			parent := stack[len(stack)-1]
+			parent.children = append(parent.children, &storageNode{text: string(t)})
 		}
-	}
-	if root == nil {
-		return nil, errors.New("empty storage document")
 	}
 	return root, nil
 }
 
+func isVoidHTMLTag(local string) bool {
+	switch local {
+	case "area", "base", "br", "col", "embed", "hr", "img", "input", "meta", "param", "source", "track", "wbr":
+		return true
+	default:
+		return false
+	}
+}
+
 type mdRenderer struct {
-	headings []string
-	list     []listFrame
+	list []listFrame
 }
 
 type listFrame struct {
@@ -99,16 +99,13 @@ func renderConfluenceMarkdown(storage string) (string, []string, bool) {
 		return "", nil, false
 	}
 	r := &mdRenderer{}
-	raw := r.renderChildren(root)
-	return normalizeMarkdown(raw), r.headings, true
-}
-
-func extractConfluenceHeadings(storage string) []string {
-	_, headings, ok := renderConfluenceMarkdown(storage)
-	if !ok {
-		return nil
+	md := normalizeMarkdown(r.renderChildren(root))
+	scanned := scanMarkdownHeadings(md)
+	headings := make([]string, 0, len(scanned))
+	for _, h := range scanned {
+		headings = append(headings, strings.Repeat("#", h.level)+" "+h.title)
 	}
-	return headings
+	return md, headings, true
 }
 
 func (r *mdRenderer) renderChildren(n *storageNode) string {
@@ -135,14 +132,10 @@ func (r *mdRenderer) renderNode(n *storageNode) string {
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		level := int(n.local[1] - '0')
 		content := collapseSpaces(r.renderChildren(n))
-		plain := collapseSpaces(extractPlainText(n))
 		if content == "" {
 			return ""
 		}
 		prefix := strings.Repeat("#", level)
-		if plain != "" {
-			r.headings = append(r.headings, prefix+" "+plain)
-		}
 		return "\n\n" + prefix + " " + content + "\n\n"
 	case "p":
 		content := strings.TrimSpace(r.renderChildren(n))
@@ -236,7 +229,7 @@ func (r *mdRenderer) renderListItem(n *storageNode) string {
 		top := &r.list[len(r.list)-1]
 		top.index++
 		if top.ordered {
-			marker = itoa(top.index) + ". "
+			marker = strconv.Itoa(top.index) + ". "
 		}
 	}
 	var inline strings.Builder
@@ -249,7 +242,7 @@ func (r *mdRenderer) renderListItem(n *storageNode) string {
 		}
 	}
 	text := normalizeMarkdown(inline.String())
-	text = strings.ReplaceAll(text, "\n\n", "\n"+indent+"  ")
+	text = strings.ReplaceAll(text, "\n\n", "\n")
 	text = strings.ReplaceAll(text, "\n", "\n"+indent+"  ")
 	var out strings.Builder
 	out.WriteString(indent)
@@ -457,9 +450,6 @@ func (r *mdRenderer) renderMacro(n *storageNode) string {
 	case "drawio":
 		diag := params["diagramname"]
 		if diag == "" {
-			diag = params["simple"]
-		}
-		if diag == "" {
 			diag = "unnamed"
 		}
 		if rev := params["revision"]; rev != "" {
@@ -560,17 +550,6 @@ func renderCodeFence(lang, code string) string {
 	return "\n\n" + fence + lang + "\n" + code + "\n" + fence + "\n\n"
 }
 
-func extractPlainText(n *storageNode) string {
-	if n.local == "" {
-		return cleanInlineText(n.text)
-	}
-	var b strings.Builder
-	for _, ch := range n.children {
-		b.WriteString(extractPlainText(ch))
-	}
-	return b.String()
-}
-
 func extractRawText(n *storageNode) string {
 	if n.local == "" {
 		return n.text
@@ -658,35 +637,15 @@ func normalizeMarkdown(s string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
+type markdownHeading struct {
+	line  int
+	level int
+	title string
 }
 
-// extractMarkdownSection returns the Markdown section whose heading matches
-// sectionQuery (exact case-insensitive match first, otherwise substring match)
-// through the next heading of equal or higher level, skipping fenced code.
-func extractMarkdownSection(markdown, sectionQuery string) (string, bool) {
-	needle := strings.ToLower(strings.TrimSpace(sectionQuery))
-	if needle == "" {
-		return markdown, true
-	}
+func scanMarkdownHeadings(markdown string) []markdownHeading {
 	lines := strings.Split(markdown, "\n")
-	type headingPos struct {
-		line  int
-		level int
-		title string
-	}
-	var headings []headingPos
+	var headings []markdownHeading
 	inFence := false
 	fenceMarker := ""
 	for i, line := range lines {
@@ -704,9 +663,22 @@ func extractMarkdownSection(markdown, sectionQuery string) (string, bool) {
 			continue
 		}
 		if level, title, ok := parseMarkdownHeading(line); ok {
-			headings = append(headings, headingPos{line: i, level: level, title: title})
+			headings = append(headings, markdownHeading{line: i, level: level, title: title})
 		}
 	}
+	return headings
+}
+
+// extractMarkdownSection returns the Markdown section whose heading matches
+// sectionQuery (exact case-insensitive match first, otherwise substring match)
+// through the next heading of equal or higher level, skipping fenced code.
+func extractMarkdownSection(markdown, sectionQuery string) (string, bool) {
+	needle := normalizeSectionQuery(sectionQuery)
+	if needle == "" {
+		return markdown, true
+	}
+	lines := strings.Split(markdown, "\n")
+	headings := scanMarkdownHeadings(markdown)
 	matchIdx := -1
 	for i, h := range headings {
 		if strings.EqualFold(h.title, needle) {
@@ -736,6 +708,15 @@ func extractMarkdownSection(markdown, sectionQuery string) (string, bool) {
 	return strings.TrimSpace(strings.Join(lines[start:end], "\n")), true
 }
 
+func normalizeSectionQuery(q string) string {
+	s := strings.TrimSpace(q)
+	// Accept headings copied verbatim from item.Headings (e.g. "## Section").
+	if _, title, ok := parseMarkdownHeading(s); ok {
+		return strings.ToLower(title)
+	}
+	return strings.ToLower(stripInlineMarkdown(s))
+}
+
 func leadingBackticks(s string) string {
 	n := 0
 	for n < len(s) && s[n] == '`' {
@@ -755,12 +736,52 @@ func parseMarkdownHeading(line string) (int, string, bool) {
 	if level == 0 || level >= len(line) || line[level] != ' ' {
 		return 0, "", false
 	}
-	title := strings.TrimSpace(line[level+1:])
-	if title == "" {
+	plain := stripInlineMarkdown(line[level+1:])
+	if plain == "" {
 		return 0, "", false
 	}
-	// Strip inline code/emphasis markers so section queries match plain titles
-	// like "GET List Runs".
-	plain := strings.NewReplacer("`", "", "**", "", "~~", "").Replace(title)
-	return level, collapseSpaces(plain), true
+	return level, plain, true
+}
+
+func stripInlineMarkdown(s string) string {
+	// Unwrap Markdown links/images [label](target) -> label (supporting nested
+	// brackets such as [[DP] API](...)) while keeping plain bracketed tokens
+	// such as [APP-11] intact.
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		start := i
+		if s[i] == '!' && i+1 < len(s) && s[i+1] == '[' {
+			start = i + 1
+		}
+		if s[start] == '[' {
+			if closeBracket, ok := findMatchingDelim(s, start, '[', ']'); ok && closeBracket+1 < len(s) && s[closeBracket+1] == '(' {
+				if closeParen, ok := findMatchingDelim(s, closeBracket+1, '(', ')'); ok {
+					b.WriteString(s[start+1 : closeBracket])
+					i = closeParen + 1
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	plain := strings.NewReplacer("`", "", "**", "", "*", "", "~~", "").Replace(b.String())
+	return collapseSpaces(plain)
+}
+
+func findMatchingDelim(s string, openIdx int, openChar, closeChar byte) (int, bool) {
+	depth := 0
+	for i := openIdx; i < len(s); i++ {
+		switch s[i] {
+		case openChar:
+			depth++
+		case closeChar:
+			depth--
+			if depth == 0 {
+				return i, true
+			}
+		}
+	}
+	return -1, false
 }

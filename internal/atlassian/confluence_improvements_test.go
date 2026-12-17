@@ -178,12 +178,18 @@ func TestDownloadConfluenceAttachmentCloudRedirectStripsCredentials(t *testing.T
 			_, _ = fmt.Fprint(w, `{"accountId":"acc-1","displayName":"Cloud User"}`)
 		case "/wiki/api/v2/pages/70":
 			_, _ = fmt.Fprint(w, `{"id":"70","spaceId":"45","title":"Arch"}`)
+		case "/wiki/api/v2/pages/71":
+			_, _ = fmt.Fprint(w, `{"id":"71","spaceId":"46","title":"Private"}`)
 		case "/wiki/api/v2/spaces/45":
 			_, _ = fmt.Fprint(w, `{"key":"APP"}`)
+		case "/wiki/api/v2/spaces/46":
+			_, _ = fmt.Fprint(w, `{"key":"OTHER"}`)
 		case "/wiki/api/v2/attachments/att101":
 			_, _ = fmt.Fprint(w, `{"id":"att101","pageId":"70","title":"arch.drawio","mediaType":"application/vnd.jgraph.mxfile","fileSize":47}`)
 		case "/wiki/api/v2/attachments/att102":
 			_, _ = fmt.Fprint(w, `{"id":"att102","pageId":"70","title":"evil.drawio","mediaType":"application/octet-stream","fileSize":10}`)
+		case "/wiki/api/v2/attachments/att103":
+			_, _ = fmt.Fprint(w, `{"id":"att103","pageId":"999","title":"wrong-page.drawio","mediaType":"application/octet-stream","fileSize":10}`)
 		case "/wiki/rest/api/content/70/child/attachment/att101/download":
 			if _, _, ok := r.BasicAuth(); !ok {
 				t.Error("expected basic auth on Cloud Confluence download endpoint")
@@ -219,9 +225,53 @@ func TestDownloadConfluenceAttachmentCloudRedirectStripsCredentials(t *testing.T
 	if err != nil || string(raw) != xmlDiagram {
 		t.Fatalf("cloud downloaded content = %q, err=%v", string(raw), err)
 	}
-	// Untrusted redirect host must be rejected.
-	if _, err := s.DownloadConfluenceAttachment(t.Context(), "70", "att102", sessionDir); err == nil {
-		t.Fatal("expected error for untrusted Cloud media redirect host")
+	// Untrusted redirect host, out-of-scope page, and mismatched pageId must be rejected.
+	for _, tc := range []struct {
+		pageID, attID, label string
+	}{
+		{"70", "att102", "untrusted Cloud media redirect host"},
+		{"71", "att101", "out-of-scope Cloud Confluence space"},
+		{"70", "att103", "mismatched Cloud attachment pageId"},
+	} {
+		if _, err := s.DownloadConfluenceAttachment(t.Context(), tc.pageID, tc.attID, sessionDir); err == nil {
+			t.Errorf("expected error for %s", tc.label)
+		}
+	}
+}
+
+func TestConfluenceHeadingsSectionConsistencyAndEdgeCases(t *testing.T) {
+	const storage = `<p>Before</p></root><p>After</p>` +
+		`<h1><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="id">sec-1</ac:parameter></ac:structured-macro><em>GET</em> <a href="https://example.test">Users</a></h1>` +
+		`<ul><li><p>First para</p><p>Second para</p></li></ul>` +
+		`<table><tbody><tr><td><h2>Table Heading</h2></td></tr></tbody></table>` +
+		`<ac:structured-macro ac:name="info"><ac:rich-text-body><h3>Callout Note</h3><p>Details</p></ac:rich-text-body></ac:structured-macro>` +
+		`<ac:structured-macro ac:name="drawio"><ac:parameter ac:name="simple">0</ac:parameter></ac:structured-macro>` +
+		`<h2><ac:link><ri:page ri:content-title="[DP] API" /><ac:plain-text-link-body><![CDATA[[DP] API]]></ac:plain-text-link-body></ac:link> Overview</h2>` +
+		`<p>Overview body</p>`
+
+	md, headings, ok := renderConfluenceMarkdown(storage)
+	if !ok {
+		t.Fatal("renderConfluenceMarkdown failed")
+	}
+	if !strings.Contains(md, "Before") || !strings.Contains(md, "After") {
+		t.Fatalf("stray </root> discarded content:\n%s", md)
+	}
+	if !strings.Contains(md, "- First para\n  Second para") || strings.Contains(md, "\n    Second para") {
+		t.Fatalf("multi-paragraph list item indentation broken:\n%s", md)
+	}
+	if !strings.Contains(md, "[drawio diagram: unnamed]") {
+		t.Fatalf("drawio simple flag misread as diagram name:\n%s", md)
+	}
+	if len(headings) != 2 || headings[0] != "# GET Users" || headings[1] != "## [DP] API Overview" {
+		t.Fatalf("headings = %#v, want [\"# GET Users\", \"## [DP] API Overview\"]", headings)
+	}
+	// Every heading reported in item.Headings must be selectable both verbatim
+	// (with leading #) and by plain heading text.
+	for _, query := range []string{"GET Users", "# GET Users", "[DP] API Overview", "## [DP] API Overview"} {
+		sec, found := extractMarkdownSection(md, query)
+		if !found || sec == "" {
+			t.Errorf("extractMarkdownSection(%q) failed on:\n%s", query, md)
+		}
 	}
 }
 
