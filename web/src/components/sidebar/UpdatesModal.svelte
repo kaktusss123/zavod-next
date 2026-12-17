@@ -17,7 +17,11 @@
     isUpdateBusy,
     safeReleaseUrl,
   } from "../../lib/updates.js";
-  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import {
+    isLocalNode as checkIsLocalNode,
+    resolveLocalNodeId,
+    resolveNodeIcon,
+  } from "../../lib/nodeIcons.js";
   import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import type { UpdatesStore } from "../../stores/updates.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -61,10 +65,7 @@
   }
 
   function isLocalNode(node: NodeInfo): boolean {
-    if (localNodeId !== null) {
-      return node.nodeId === localNodeId;
-    }
-    return node.role === "local";
+    return checkIsLocalNode(node, localNodeId);
   }
 
   function getNodeName(node: NodeInfo): string {
@@ -86,7 +87,7 @@
   });
 
   const effectiveLocalNodeId = $derived(
-    localNodeId ?? orderedNodes.find((n) => n.role === "local")?.nodeId ?? null,
+    resolveLocalNodeId(orderedNodes, localNodeId),
   );
 
   const hasOnlineUpdatableNodes = $derived(

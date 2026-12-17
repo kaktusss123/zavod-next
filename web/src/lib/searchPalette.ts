@@ -3,7 +3,12 @@ import type { SnoozeEntry } from "../stores/snooze.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
 import type { IconName } from "./icons.js";
-import { resolveNodeIcon, type NodeIconId } from "./nodeIcons.js";
+import {
+  isLocalNode as checkIsLocalNode,
+  resolveLocalNodeId,
+  resolveNodeIcon,
+  type NodeIconId,
+} from "./nodeIcons.js";
 import { searchSessionTurns, type SessionSearchArea } from "./sessionSearch.js";
 import {
   findSettingsMatches,
@@ -75,6 +80,7 @@ export interface SearchPaletteInput {
   readonly query: string;
   readonly nodeFilter: string;
   readonly nodes: readonly NodeInfo[];
+  readonly localNodeId?: string | null;
   readonly sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>;
   readonly wsConnected: boolean;
   readonly nodeSummarySynced: Readonly<Record<string, boolean>>;
@@ -225,6 +231,7 @@ export function buildSearchPaletteResults(
   for (const node of input.nodes) {
     nodeById.set(node.nodeId, node);
   }
+  const effectiveLocalNodeId = resolveLocalNodeId(input.nodes, input.localNodeId);
   const duplicateNodeNames = countDuplicateNodeNames(input.nodes);
 
   const offlineNodes = input.nodes.filter((n) => n.state === "offline");
@@ -333,7 +340,7 @@ export function buildSearchPaletteResults(
     const nodeLabel = duplicateNodeNames.has(rawNodeName.trim().toLowerCase())
       ? `${rawNodeName} · ${shortId(summary.nodeId)}`
       : rawNodeName;
-    const isLocalNode = node?.role === "local";
+    const isLocalNode = checkIsLocalNode(node, effectiveLocalNodeId);
     const title = summary.title?.trim() || summary.id;
     const projectName = projectDisplayName(summary.firstProjectName);
     const extraProjects = Math.max(0, (summary.projectCount ?? 0) - 1);
@@ -381,7 +388,11 @@ export function buildSearchPaletteResults(
           harness: summary.harness,
           tone,
           isLocalNode,
-          nodeIcon: node ? resolveNodeIcon(node) : isLocalNode ? "laptop" : "server",
+          nodeIcon: node
+            ? resolveNodeIcon(node, effectiveLocalNodeId)
+            : isLocalNode
+              ? "laptop"
+              : "server",
           nodeLabel,
           projectLabel,
           matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
@@ -489,7 +500,11 @@ export function buildSearchPaletteResults(
           harness: summary.harness,
           tone,
           isLocalNode,
-          nodeIcon: node ? resolveNodeIcon(node) : isLocalNode ? "laptop" : "server",
+          nodeIcon: node
+            ? resolveNodeIcon(node, effectiveLocalNodeId)
+            : isLocalNode
+              ? "laptop"
+              : "server",
           nodeLabel,
           projectLabel,
           matchReason,
@@ -513,7 +528,7 @@ export function buildSearchPaletteResults(
       const nodeLabel = duplicateNodeNames.has(rawNodeName.trim().toLowerCase())
         ? `${rawNodeName} · ${shortId(hit.nodeId)}`
         : rawNodeName;
-      const isLocalNode = node?.role === "local";
+      const isLocalNode = checkIsLocalNode(node, effectiveLocalNodeId);
       const title = hit.title?.trim() || hit.sessionId;
       const updatedAtMs = Date.parse(hit.updatedAt) || 0;
       const phraseJump: PalettePhraseJump | null =
@@ -541,7 +556,11 @@ export function buildSearchPaletteResults(
           harness: hit.harness,
           tone: "calm",
           isLocalNode,
-          nodeIcon: node ? resolveNodeIcon(node) : isLocalNode ? "laptop" : "server",
+          nodeIcon: node
+            ? resolveNodeIcon(node, effectiveLocalNodeId)
+            : isLocalNode
+              ? "laptop"
+              : "server",
           nodeLabel,
           projectLabel: null,
           matchReason:
@@ -720,8 +739,8 @@ export function buildSearchPaletteResults(
         kind: "setting",
         sectionId: "nodes",
         fieldId: `node:${node.nodeId}`,
-        icon: node.role === "local" ? "laptop" : "server",
-        nodeIcon: resolveNodeIcon(node),
+        icon: checkIsLocalNode(node, effectiveLocalNodeId) ? "laptop" : "server",
+        nodeIcon: resolveNodeIcon(node, effectiveLocalNodeId),
         label,
         description: node.state === "online" ? "Узел в сети" : "Узел недоступен",
         scopeLabel: "Узел",

@@ -1148,7 +1148,7 @@
             onclick={() => {
               launchExpanded = !launchExpanded;
             }}
-            class="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:!-outline-offset-2 sm:flex-row sm:items-center sm:justify-between cursor-pointer {isPhone
+            class="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:-outline-offset-2 sm:flex-row sm:items-center sm:justify-between cursor-pointer {isPhone
               ? 'min-h-[52px]'
               : ''}"
           >

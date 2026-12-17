@@ -67,10 +67,12 @@ body { font-size: 0.875rem; }
   height: 0;
 }
 
-/* Visible keyboard focus ring for interactive controls */
-:is(button, a, select, summary, [tabindex], [role="button"], [role="tab"], [role="separator"]):focus-visible {
-  outline: 2px solid var(--zavod-focus-ring);
-  outline-offset: 2px;
+/* Visible keyboard focus ring for interactive controls; placed in @layer base so Tailwind utilities override cleanly */
+@layer base {
+  :is(button, a, select, summary, [tabindex], [role="button"], [role="tab"], [role="separator"]):focus-visible {
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: 2px;
+  }
 }
 
 /* Shell panel transition helper */

@@ -351,4 +351,63 @@ describe("buildSearchPaletteResults", () => {
       { text: "No query", match: false },
     ]);
   });
+
+  it("distinguishes the actual localNodeId when multiple peers report role='local'", () => {
+    const peerNodes: NodeInfo[] = [
+      {
+        nodeId: "mac-local",
+        name: "sc-mac",
+        role: "local",
+        state: "online",
+        capabilities: [],
+      },
+      {
+        nodeId: "linux-peer",
+        name: "agent-dev",
+        role: "local",
+        state: "online",
+        capabilities: [],
+      },
+    ];
+    const res = buildSearchPaletteResults({
+      query: "",
+      nodeFilter: "all",
+      nodes: peerNodes,
+      localNodeId: "mac-local",
+      sessionsByNode: {
+        "mac-local": [makeSummary({ id: "s1", nodeId: "mac-local", title: "Local work" })],
+        "linux-peer": [makeSummary({ id: "s2", nodeId: "linux-peer", title: "Remote work" })],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "mac-local": true, "linux-peer": true },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+    const localSession = res.items.find((i) => i.kind === "session" && i.sessionId === "s1");
+    const remoteSession = res.items.find((i) => i.kind === "session" && i.sessionId === "s2");
+    expect(localSession?.kind === "session" && localSession.isLocalNode).toBe(true);
+    expect(localSession?.kind === "session" && localSession.nodeIcon).toBe("laptop");
+    expect(remoteSession?.kind === "session" && remoteSession.isLocalNode).toBe(false);
+    expect(remoteSession?.kind === "session" && remoteSession.nodeIcon).toBe("server");
+
+    const nodeQuery = buildSearchPaletteResults({
+      query: "Подключение",
+      nodeFilter: "all",
+      nodes: peerNodes,
+      localNodeId: "mac-local",
+      sessionsByNode: {},
+      wsConnected: true,
+      nodeSummarySynced: { "mac-local": true, "linux-peer": true },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+    const localSetting = nodeQuery.items.find(
+      (i) => i.kind === "setting" && i.fieldId === "node:mac-local",
+    );
+    const remoteSetting = nodeQuery.items.find(
+      (i) => i.kind === "setting" && i.fieldId === "node:linux-peer",
+    );
+    expect(localSetting?.kind === "setting" && localSetting.icon).toBe("laptop");
+    expect(remoteSetting?.kind === "setting" && remoteSetting.icon).toBe("server");
+  });
 });

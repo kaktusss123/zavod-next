@@ -5,6 +5,7 @@
     EMPTY_PARAM_FIELD_STATE,
     type ParamFieldState,
   } from "../../lib/composerSessionParams.svelte.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     getPermissionModeMeta,
@@ -65,12 +66,6 @@
   let menuContentEl = $state<HTMLDivElement | null>(null);
   const AUTO_REFRESH_COOLDOWN_MS = 20_000;
   let lastAutoRefreshMs = 0;
-
-  function mergeFloatingStyle(style: unknown, zIndex: string): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return `z-index: ${zIndex};`;
-    return base.endsWith(";") ? `${base} z-index: ${zIndex};` : `${base}; z-index: ${zIndex};`;
-  }
 
   $effect(() => {
     if (!open || !onRefreshCapabilities) return;
@@ -283,7 +278,7 @@
                 tabindex="-1"
                 data-testid={menuTestId}
                 style={mergeFloatingStyle(props.style, `var(${popoverZIndexVar})`)}
-                class="flex w-[min(362px,calc(100vw-16px))] max-h-[min(464px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:!outline-none"
+                class="flex w-[min(362px,calc(100vw-16px))] max-h-[min(464px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
               >
           <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {#if savedText}
@@ -345,7 +340,7 @@
                   data-permission-mode={mode}
                   data-elevated={meta.elevated ? "true" : "false"}
                   onclick={() => void handleSelect(mode)}
-                  class="flex w-full min-w-0 items-start gap-[0.625rem] rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left transition-colors hover:bg-[#303030] focus-visible:!outline-2 focus-visible:!-outline-offset-2 focus-visible:!outline-focus-ring disabled:opacity-45 cursor-pointer {isPhone
+                  class="flex w-full min-w-0 items-start gap-[0.625rem] rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''} {active
                     ? 'bg-[#252525]'

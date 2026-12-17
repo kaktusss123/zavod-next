@@ -19,6 +19,7 @@
     summarizeChangeRequests,
     type ChangeRequest,
   } from "../../lib/crq.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { isTooltipFocusSuppressed } from "../../lib/focus.js";
   import {
     classifySessionTone,
@@ -406,16 +407,6 @@
       : [],
   );
 
-  function mergeFloatingStyle(
-    style: unknown,
-    zIndex = "var(--zavod-z-tooltip)",
-  ): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return `z-index: ${zIndex};`;
-    return base.endsWith(";")
-      ? `${base} z-index: ${zIndex};`
-      : `${base}; z-index: ${zIndex};`;
-  }
 </script>
 
 {#snippet taskReference(task: Schemas["SessionTask"])}
@@ -862,7 +853,7 @@
           style="z-index: var(--zavod-z-tooltip);"
         >
           {#snippet child({ wrapperProps, props })}
-            <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+            <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style, "var(--zavod-z-tooltip)")}>
               <div
                 {...props}
                 data-testid="session-card-summary-tooltip"
@@ -924,7 +915,7 @@
               style="z-index: var(--zavod-z-tooltip);"
             >
               {#snippet child({ wrapperProps, props })}
-                <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+                <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style, "var(--zavod-z-tooltip)")}>
                   <div
                     {...props}
                     data-testid="session-crq-popover-{item.nodeId}-{item.id}"

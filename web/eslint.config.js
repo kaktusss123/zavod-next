@@ -42,4 +42,29 @@ export default tseslint.config(
       "svelte/no-at-html-tags": "off",
     },
   },
+  {
+    files: ["src/**/*.ts", "src/**/*.svelte"],
+    ignores: [
+      "src/lib/nodeIcons.ts",
+      "src/**/__tests__/**",
+      "src/**/*.test.ts",
+    ],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "BinaryExpression[operator=/^[!=]==?$/][right.type='Literal'][right.value='local']:matches([left.type='MemberExpression'][left.property.name='role'], [left.type='ChainExpression'][left.expression.type='MemberExpression'][left.expression.property.name='role'])",
+          message:
+            "Use isLocalNode() or resolveLocalNodeId() from src/lib/nodeIcons.ts instead of checking node.role === 'local' directly (every zavod serve peer reports role='local').",
+        },
+        {
+          selector:
+            "BinaryExpression[operator=/^[!=]==?$/][left.type='Literal'][left.value='local']:matches([right.type='MemberExpression'][right.property.name='role'], [right.type='ChainExpression'][right.expression.type='MemberExpression'][right.expression.property.name='role'])",
+          message:
+            "Use isLocalNode() or resolveLocalNodeId() from src/lib/nodeIcons.ts instead of checking node.role === 'local' directly (every zavod serve peer reports role='local').",
+        },
+      ],
+    },
+  },
 );

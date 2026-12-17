@@ -8,6 +8,7 @@ import type {
   WSServerFrame,
 } from "../gen/client.js";
 import { ApiError, type ZavodApi } from "../lib/api.js";
+import { isLocalNode } from "../lib/nodeIcons.js";
 import { findRemovedSessionIds } from "../lib/removedSessions.js";
 
 export interface ShellTransport {
@@ -279,7 +280,7 @@ export class ShellStore {
         const isRemoteNode =
           this.localNodeId !== null
             ? frame.nodeId !== this.localNodeId
-            : existing?.role !== "local";
+            : !isLocalNode(existing, null);
         if (frame.state !== "online" || epochChanged) {
           this.nodeSummarySynced[frame.nodeId] = false;
         }

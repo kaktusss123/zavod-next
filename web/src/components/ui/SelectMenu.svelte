@@ -13,6 +13,7 @@
 <script lang="ts" generics="T extends string">
   import { Popover } from "bits-ui";
   import { tick } from "svelte";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import Icon from "./Icon.svelte";
 
   interface Props {
@@ -54,12 +55,6 @@
 
   const selectedOption = $derived(options.find((o) => o.value === value) ?? null);
   const triggerIsAmber = $derived(selectedOption?.tone === "amber");
-
-  function mergeFloatingStyle(style: unknown, zIndex: string): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return `z-index: ${zIndex};`;
-    return base.endsWith(";") ? `${base} z-index: ${zIndex};` : `${base}; z-index: ${zIndex};`;
-  }
 
   async function focusOption(index: number): Promise<void> {
     await tick();
@@ -219,7 +214,7 @@
               handleListKeydown(e, props.onkeydown as ((ev: KeyboardEvent) => void) | undefined)}
             data-testid={testId ? `${testId}-menu` : undefined}
             style={mergeFloatingStyle(props.style, "var(--zavod-z-popover-top, 65)")}
-            class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:!outline-none {menuClass}"
+            class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none {menuClass}"
           >
             <div class="grid gap-[2px]">
             {#each options as opt (opt.value)}
@@ -232,7 +227,7 @@
                 data-value={opt.value}
                 data-testid={testId ? `${testId}-opt-${opt.value}` : undefined}
                 onclick={() => selectOption(opt)}
-                class="flex w-full flex-col gap-0.5 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left transition-colors cursor-pointer focus-visible:!outline-2 focus-visible:!-outline-offset-2 focus-visible:!outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+                class="flex w-full flex-col gap-0.5 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
                   ? 'min-h-[44px] justify-center'
                   : ''} {selected
                   ? 'bg-[#252525] text-[#f0f0f0]'

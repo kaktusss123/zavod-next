@@ -536,7 +536,7 @@
       aria-expanded={aboutOpen}
       data-testid="settings-about-node-toggle"
       onclick={() => (aboutOpen = !aboutOpen)}
-      class="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:!-outline-offset-2 cursor-pointer {isPhone
+      class="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:-outline-offset-2 cursor-pointer {isPhone
         ? 'min-h-[44px]'
         : ''}"
     >

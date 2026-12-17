@@ -8,7 +8,12 @@
     type AtlassianApi,
     type ZavodApi,
   } from "../../lib/api.js";
-  import { resolveNodeIcon, type NodeIconId } from "../../lib/nodeIcons.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
+  import {
+    resolveLocalNodeId,
+    resolveNodeIcon,
+    type NodeIconId,
+  } from "../../lib/nodeIcons.js";
   import {
     findSettingsMatches,
     type SettingCatalogField,
@@ -172,7 +177,7 @@
   let wasOpen = false;
 
   const effectiveLocalNodeId = $derived(
-    localNodeId ?? nodes.find((n) => n.role === "local")?.nodeId ?? null,
+    resolveLocalNodeId(nodes, localNodeId),
   );
 
   const defaultNodeId = $derived(
@@ -641,7 +646,7 @@
     <Dialog.Content
       data-testid="settings-modal"
       onkeydown={handleDialogKeydown}
-      class="fixed flex overflow-hidden bg-bg-canvas text-text-primary shadow-[0_24px_70px_rgba(0,0,0,0.65)] focus:!outline-none {isPhone
+      class="fixed flex overflow-hidden bg-bg-canvas text-text-primary shadow-[0_24px_70px_rgba(0,0,0,0.65)] focus:outline-none {isPhone
         ? 'inset-0 h-[100dvh] w-[100vw] rounded-none border-0'
         : 'top-1/2 left-1/2 h-[min(90dvh,52rem)] w-[min(96vw,68rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-default'}"
       style="z-index: var(--zavod-z-modal, 50);"
@@ -713,7 +718,7 @@
                       {#snippet child({ wrapperProps, props })}
                         <div
                           {...wrapperProps}
-                          style={`${typeof wrapperProps.style === "string" ? wrapperProps.style : ""}; z-index: var(--zavod-z-popover-top, 65);`}
+                          style={mergeFloatingStyle(wrapperProps.style)}
                         >
                           <div
                             {...props}

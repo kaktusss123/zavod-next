@@ -363,7 +363,7 @@
               aria-label="Уменьшить размер шрифта"
               disabled={preferences.readingFontSize <= MIN_READING_FONT_SIZE}
               onclick={() => stepFontSize(-1)}
-              class="inline-flex h-full items-center justify-center px-2.5 text-text-secondary transition-colors hover:bg-bg-surface hover:text-text-primary focus-visible:!-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex h-full items-center justify-center px-2.5 text-text-secondary transition-colors hover:bg-bg-surface hover:text-text-primary focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
                 ? 'min-w-[44px]'
                 : 'w-8'}"
             >
@@ -381,7 +381,7 @@
               aria-label="Увеличить размер шрифта"
               disabled={preferences.readingFontSize >= MAX_READING_FONT_SIZE}
               onclick={() => stepFontSize(1)}
-              class="inline-flex h-full items-center justify-center px-2.5 text-text-secondary transition-colors hover:bg-bg-surface hover:text-text-primary focus-visible:!-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex h-full items-center justify-center px-2.5 text-text-secondary transition-colors hover:bg-bg-surface hover:text-text-primary focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
                 ? 'min-w-[44px]'
                 : 'w-8'}"
             >
