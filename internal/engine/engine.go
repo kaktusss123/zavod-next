@@ -135,8 +135,9 @@ type Engine struct {
 	meta       domain.NodeMeta
 	metaLoaded bool
 
-	stateMu      sync.RWMutex
-	shuttingDown bool
+	stateMu             sync.RWMutex
+	shuttingDown        bool
+	updateRestartFrozen bool
 
 	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
 	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
@@ -524,14 +525,14 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 func (e *Engine) isShuttingDown() bool {
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()
-	return e.shuttingDown
+	return e.shuttingDown || e.updateRestartFrozen
 }
 
 // admitWorker serializes WaitGroup registration with admission shutdown.
 func (e *Engine) admitWorker() bool {
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()
-	if e.shuttingDown {
+	if e.shuttingDown || e.updateRestartFrozen {
 		return false
 	}
 	e.wg.Add(1)

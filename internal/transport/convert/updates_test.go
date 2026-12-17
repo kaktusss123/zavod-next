@@ -67,6 +67,56 @@ func TestNodeUpdateStatusAndMessageOriginConversion(t *testing.T) {
 	if got.Activity.RunningSessions != 2 || got.Activity.WaitingInputSessions != 1 || got.Activity.OtherBlockingSessions != 3 {
 		t.Fatalf("converted activity = %+v", got.Activity)
 	}
+	if got.Activity.ResumableSessions != nil || got.Activity.NonResumableReasons != nil {
+		t.Fatalf("nil resumable preview fields must stay omitted, got %+v", got.Activity)
+	}
+
+	// Explicit resumable preview fields (including 0) and non-resumable reasons map cleanly.
+	resumableOne := 1
+	withBreakdown := NodeUpdateStatusToAPI(domain.NodeUpdateStatus{
+		Channel: domain.UpdateChannelEdge,
+		State:   domain.UpdateStateAvailable,
+		Activity: domain.UpdateActivity{
+			RunningSessions:       2,
+			WaitingInputSessions:  1,
+			OtherBlockingSessions: 0,
+			ResumableSessions:     &resumableOne,
+			NonResumableReasons:   map[string]int{"empty_native_session_id": 1},
+		},
+	})
+	if withBreakdown.Activity.ResumableSessions == nil || *withBreakdown.Activity.ResumableSessions != 1 {
+		t.Fatalf("resumableSessions = %v, want 1", withBreakdown.Activity.ResumableSessions)
+	}
+	if withBreakdown.Activity.NonResumableReasons["empty_native_session_id"] != 1 {
+		t.Fatalf("nonResumableReasons = %+v, want empty_native_session_id=1", withBreakdown.Activity.NonResumableReasons)
+	}
+
+	resumableZero := 0
+	withZero := NodeUpdateStatusToAPI(domain.NodeUpdateStatus{
+		Channel: domain.UpdateChannelEdge,
+		State:   domain.UpdateStateAvailable,
+		Activity: domain.UpdateActivity{
+			RunningSessions:   0,
+			ResumableSessions: &resumableZero,
+		},
+	})
+	if withZero.Activity.ResumableSessions == nil || *withZero.Activity.ResumableSessions != 0 {
+		t.Fatalf("resumableSessions(0) = %v, want non-nil 0", withZero.Activity.ResumableSessions)
+	}
+	rawZero, err := json.Marshal(withZero.Activity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedZero map[string]any
+	if err := json.Unmarshal(rawZero, &decodedZero); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decodedZero["resumableSessions"]; !ok {
+		t.Fatalf("expected explicit 0 resumableSessions in JSON, got %s", rawZero)
+	}
+	if _, ok := decodedZero["nonResumableReasons"]; ok {
+		t.Fatalf("expected empty nonResumableReasons omitted in JSON, got %s", rawZero)
+	}
 
 	// NodeInfo supportsUpdates mapping
 	nodeAPI := NodeInfoToAPI(domain.NodeInfo{NodeID: "n1", SupportsUpdates: true})

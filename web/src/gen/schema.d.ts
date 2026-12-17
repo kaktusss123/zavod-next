@@ -1860,7 +1860,9 @@ export interface components {
         PatchSessionRequest: {
             title?: string;
             modelId?: string;
+            /** @description Omitting preserves the current value; passing an empty string `""` explicitly clears it. */
             thinkingLevel?: string;
+            /** @description Omitting preserves the current value; passing an empty string `""` explicitly clears it. */
             serviceTier?: string;
             permissionMode?: string;
             snooze?: components["schemas"]["SessionSnoozePatch"];
@@ -2782,6 +2784,15 @@ export interface components {
             waitingInputSessions: number;
             /** Format: int32 */
             otherBlockingSessions: number;
+            /**
+             * Format: int32
+             * @description Optional count of running sessions currently eligible to attempt automatic resume after restart. Omitted by legacy nodes.
+             */
+            resumableSessions?: number;
+            /** @description Optional breakdown of running sessions excluded from automatic resume, keyed by reason code. */
+            nonResumableReasons?: {
+                [key: string]: number;
+            };
         };
         NodeUpdateStatus: {
             channel: components["schemas"]["UpdateChannel"];
