@@ -128,11 +128,12 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 		return NodeSettings{}, fmt.Errorf("%w: invalid readingFont %q", ErrBadRequest, in.ReadingFont)
 	}
 
-	if in.ReadingFontSize == 0 {
+	switch {
+	case in.ReadingFontSize == 0:
 		out.ReadingFontSize = DefaultReadingFontSize
-	} else if in.ReadingFontSize >= MinReadingFontSize && in.ReadingFontSize <= MaxReadingFontSize {
+	case in.ReadingFontSize >= MinReadingFontSize && in.ReadingFontSize <= MaxReadingFontSize:
 		out.ReadingFontSize = in.ReadingFontSize
-	} else {
+	default:
 		return NodeSettings{}, fmt.Errorf("%w: invalid readingFontSize %d", ErrBadRequest, in.ReadingFontSize)
 	}
 
