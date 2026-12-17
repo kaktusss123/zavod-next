@@ -169,4 +169,195 @@ describe("In-memory session command reconciliation across races and late HTTP", 
       expect(op.attempt.commandId).toBe("cmd-new");
     }
   });
+
+  it("keeps draft across HTTP dispatching and settles identically across HTTP-before-WS and WS-before-HTTP terminal outcomes", async () => {
+    const makeUserEvent = (
+      seq: number,
+      commandId: string,
+      deliveryAttemptId: string,
+      deliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain",
+    ) => ({
+      seq,
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      turnId: `turn-${seq}`,
+      createdAt: "2026-12-07T00:00:10Z",
+      payload: {
+        kind: "message" as const,
+        role: "user" as const,
+        text: "payload",
+        commandId,
+        deliveryAttemptId,
+        deliveryState,
+      },
+    });
+
+    const makeTurnEvent = (
+      seq: number,
+      deliveryAttemptId: string,
+      deliveryState: "delivered" | "not_sent" | "uncertain",
+    ) => ({
+      seq,
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      turnId: `turn-${seq}`,
+      createdAt: "2026-12-07T00:00:11Z",
+      payload: {
+        kind: "turn" as const,
+        status: deliveryState === "delivered" ? ("started" as const) : ("failed" as const),
+        deliveryAttemptId,
+        deliveryState,
+      },
+    });
+
+    // 1. HTTP-before-WS: HTTP dispatching preserves draft, then WS delivered clears it.
+    for (const outcome of ["delivered", "not_sent", "uncertain"] as const) {
+      const req = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
+      const submitInput = vi.fn<ZavodApi["submitInput"]>().mockReturnValueOnce(req.promise);
+      const composer = new ComposerStore(createMockApi({ submitInput }), () => `cmd-h-${outcome}`);
+      composer.setDraftText("node-1", "sess-1", `Draft ${outcome}`);
+      const p = composer.submitInput("node-1", "sess-1", "send");
+
+      req.resolve({
+        commandId: `cmd-h-${outcome}`,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: `att-h-${outcome}`,
+        deliveryState: "dispatching",
+      });
+      await p;
+
+      // While Phase 2 is in flight, draft text and pendingSubmission remain intact.
+      expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+        text: `Draft ${outcome}`,
+        submitting: false,
+        outcomeUncertain: false,
+      });
+      expect(composer.getDraft("node-1", "sess-1").pendingSubmission?.commandId).toBe(
+        `cmd-h-${outcome}`,
+      );
+
+      // WS carries initial dispatching user message + terminal turn event (twice for idempotency).
+      const events = [
+        makeUserEvent(1, `cmd-h-${outcome}`, `att-h-${outcome}`, "dispatching"),
+        makeTurnEvent(2, `att-h-${outcome}`, outcome),
+      ];
+      composer.reconcileWithSession("node-1", "sess-1", [], events);
+      composer.reconcileWithSession("node-1", "sess-1", [], events);
+
+      if (outcome === "delivered") {
+        expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+          text: "",
+          pendingSubmission: null,
+          outcomeUncertain: false,
+          error: null,
+        });
+      } else if (outcome === "not_sent") {
+        expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+          text: `Draft ${outcome}`,
+          pendingSubmission: null,
+          outcomeUncertain: false,
+        });
+        expect(composer.getDraft("node-1", "sess-1").error).toBeTruthy();
+      } else {
+        expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+          text: `Draft ${outcome}`,
+          outcomeUncertain: true,
+        });
+        expect(composer.getDraft("node-1", "sess-1").pendingSubmission?.commandId).toBe(
+          `cmd-h-${outcome}`,
+        );
+      }
+    }
+
+    // 2. WS-before-HTTP: terminal WS outcome arrives BEFORE HTTP dispatching; late HTTP never regresses it.
+    for (const outcome of ["delivered", "not_sent", "uncertain"] as const) {
+      const req = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
+      const submitInput = vi.fn<ZavodApi["submitInput"]>().mockReturnValueOnce(req.promise);
+      const composer = new ComposerStore(createMockApi({ submitInput }), () => `cmd-w-${outcome}`);
+      composer.setDraftText("node-1", "sess-1", `WS first ${outcome}`);
+      const p = composer.submitInput("node-1", "sess-1", "send");
+
+      composer.reconcileWithSession("node-1", "sess-1", [], [
+        makeUserEvent(1, `cmd-w-${outcome}`, `att-w-${outcome}`, "dispatching"),
+        makeTurnEvent(2, `att-w-${outcome}`, outcome),
+      ]);
+
+      req.resolve({
+        commandId: `cmd-w-${outcome}`,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: `att-w-${outcome}`,
+        deliveryState: "dispatching",
+      });
+      await p;
+
+      if (outcome === "delivered") {
+        expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+          text: "",
+          pendingSubmission: null,
+          outcomeUncertain: false,
+        });
+      } else if (outcome === "not_sent") {
+        expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+          text: `WS first ${outcome}`,
+          pendingSubmission: null,
+          outcomeUncertain: false,
+        });
+        expect(composer.getDraft("node-1", "sess-1").error).toBeTruthy();
+      } else {
+        expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
+          text: `WS first ${outcome}`,
+          outcomeUncertain: true,
+        });
+        expect(composer.getDraft("node-1", "sess-1").pendingSubmission?.commandId).toBe(
+          `cmd-w-${outcome}`,
+        );
+      }
+    }
+
+    // 3. Concurrent user edit while dispatching is preserved when WS delivered settles the earlier command.
+    const reqEdit = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
+    const submitEdit = vi.fn<ZavodApi["submitInput"]>().mockReturnValueOnce(reqEdit.promise);
+    const composerEdit = new ComposerStore(createMockApi({ submitInput: submitEdit }), () => "cmd-edit");
+    composerEdit.setDraftText("node-1", "sess-1", "First message");
+    const pEdit = composerEdit.submitInput("node-1", "sess-1", "send");
+    reqEdit.resolve({
+      commandId: "cmd-edit",
+      mode: "send",
+      accepted: true,
+      replayed: false,
+      deliveryAttemptId: "att-edit",
+      deliveryState: "dispatching",
+    });
+    await pEdit;
+    composerEdit.setDraftText("node-1", "sess-1", "Second message typed while dispatching");
+    composerEdit.reconcileWithSession("node-1", "sess-1", [], [
+      makeUserEvent(3, "cmd-edit", "att-edit", "delivered"),
+    ]);
+    expect(composerEdit.getDraft("node-1", "sess-1")).toMatchObject({
+      text: "Second message typed while dispatching",
+      pendingSubmission: null,
+      outcomeUncertain: false,
+    });
+
+    // 4. Queue mode settles immediately on HTTP accepted without waiting for delivered.
+    const submitQueue = vi.fn<ZavodApi["submitInput"]>().mockResolvedValueOnce({
+      commandId: "cmd-queue",
+      mode: "queue",
+      accepted: true,
+      replayed: false,
+      deliveryState: "dispatching",
+    });
+    const composerQueue = new ComposerStore(createMockApi({ submitInput: submitQueue }), () => "cmd-queue");
+    composerQueue.setDraftText("node-1", "sess-1", "Queued item");
+    await composerQueue.submitInput("node-1", "sess-1", "queue");
+    expect(composerQueue.getDraft("node-1", "sess-1")).toMatchObject({
+      text: "",
+      pendingSubmission: null,
+      outcomeUncertain: false,
+    });
+  });
 });

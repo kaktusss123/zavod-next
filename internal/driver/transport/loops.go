@@ -2,11 +2,11 @@ package transport
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -50,36 +50,155 @@ func (t *Stdio) reportFrameError(err error) bool {
 	return t.closeOnFrameError
 }
 
+const stderrTruncatedSuffix = "... [truncated]"
+
+// stderrTail retains only the last maxStderrBytes of stderr in a fixed-capacity ring buffer.
+type stderrTail struct {
+	buf   []byte
+	start int
+	len   int
+}
+
+func (b *stderrTail) write(p []byte) {
+	if len(p) == 0 {
+		return
+	}
+	if b.buf == nil {
+		b.buf = make([]byte, maxStderrBytes)
+	}
+	if len(p) >= maxStderrBytes {
+		copy(b.buf, p[len(p)-maxStderrBytes:])
+		b.start = 0
+		b.len = maxStderrBytes
+		return
+	}
+	end := (b.start + b.len) % maxStderrBytes
+	first := copy(b.buf[end:], p)
+	if first < len(p) {
+		copy(b.buf, p[first:])
+	}
+	if b.len+len(p) <= maxStderrBytes {
+		b.len += len(p)
+	} else {
+		b.start = (b.start + b.len + len(p) - maxStderrBytes) % maxStderrBytes
+		b.len = maxStderrBytes
+	}
+}
+
+func (b *stderrTail) String() string {
+	if b.len == 0 {
+		return ""
+	}
+	out := make([]byte, b.len)
+	first := copy(out, b.buf[b.start:min(b.start+b.len, maxStderrBytes)])
+	if first < b.len {
+		copy(out[first:], b.buf[:b.len-first])
+	}
+	return string(out)
+}
+
+type stderrLineEmitter struct {
+	limit     int
+	emit      func(string)
+	buf       []byte
+	truncated bool
+}
+
+func (e *stderrLineEmitter) write(chunk []byte) {
+	for len(chunk) > 0 {
+		nl := bytes.IndexByte(chunk, '\n')
+		var seg []byte
+		if nl >= 0 {
+			seg = chunk[:nl]
+			chunk = chunk[nl+1:]
+		} else {
+			seg = chunk
+			chunk = nil
+		}
+
+		// Strip a trailing CR immediately before LF so a line of exact length
+		// e.limit terminated by CRLF is not marked truncated.
+		if nl >= 0 {
+			if len(seg) > 0 && seg[len(seg)-1] == '\r' {
+				seg = seg[:len(seg)-1]
+			} else if len(seg) == 0 && !e.truncated && len(e.buf) > 0 && e.buf[len(e.buf)-1] == '\r' {
+				e.buf = e.buf[:len(e.buf)-1]
+			}
+		}
+
+		if !e.truncated && len(seg) > 0 {
+			if e.buf == nil {
+				e.buf = make([]byte, 0, e.limit)
+			}
+			room := e.limit - len(e.buf)
+			if len(seg) <= room {
+				e.buf = append(e.buf, seg...)
+			} else {
+				if room > 0 {
+					e.buf = append(e.buf, seg[:room]...)
+				}
+				e.truncated = true
+			}
+		}
+
+		if nl >= 0 {
+			e.flush()
+		}
+	}
+}
+
+func (e *stderrLineEmitter) flushEOF() {
+	if len(e.buf) > 0 || e.truncated {
+		e.flush()
+	}
+}
+
+func (e *stderrLineEmitter) flush() {
+	line := bytes.TrimRight(e.buf, "\r")
+	if e.truncated {
+		maxPrefix := max(0, e.limit-len(stderrTruncatedSuffix))
+		if len(line) > maxPrefix {
+			line = line[:maxPrefix]
+		}
+		e.emit(string(line) + stderrTruncatedSuffix)
+	} else {
+		e.emit(string(line))
+	}
+	e.buf = e.buf[:0]
+	e.truncated = false
+}
+
 func (t *Stdio) stderrLoop() {
 	defer t.ioWG.Done()
-	reader := bufio.NewReaderSize(t.stderr, 8*1024)
 
+	var emitter *stderrLineEmitter
+	if t.onStderr != nil {
+		emitter = &stderrLineEmitter{limit: maxStderrBytes, emit: t.onStderr}
+	}
+
+	var buf [4096]byte
 	for {
-		line, err := reader.ReadString('\n')
-		if len(line) > 0 {
-			trimmed := strings.TrimRight(line, "\r\n")
-			t.appendStderr(trimmed)
-			if t.onStderr != nil {
-				t.onStderr(trimmed)
+		n, err := t.stderr.Read(buf[:])
+		if n > 0 {
+			chunk := buf[:n]
+			t.appendStderr(chunk)
+			if emitter != nil {
+				emitter.write(chunk)
 			}
 		}
 		if err != nil {
+			if emitter != nil {
+				emitter.flushEOF()
+			}
 			return
 		}
 	}
 }
 
-func (t *Stdio) appendStderr(line string) {
+func (t *Stdio) appendStderr(chunk []byte) {
 	t.stateMu.Lock()
-	defer t.stateMu.Unlock()
-	if t.stderrBuf.Len() > 0 {
-		t.stderrBuf.WriteByte('\n')
-	}
-	t.stderrBuf.WriteString(line)
-	if t.stderrBuf.Len() > maxStderrBytes {
-		excess := t.stderrBuf.Len() - maxStderrBytes
-		t.stderrBuf.Next(excess)
-	}
+	t.stderrTail.write(chunk)
+	t.stateMu.Unlock()
 }
 
 func (t *Stdio) waitLoop() {

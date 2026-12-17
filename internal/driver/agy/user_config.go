@@ -16,30 +16,16 @@ type agyUserConfig struct {
 	toolPermission string
 }
 
-func (d *Driver) agySettingsPath() string {
-	spec := d.currentLaunchSpec()
-	dir := strings.TrimSpace(spec.Env["ANTIGRAVITY_APP_DATA_DIR"])
+func (d *Driver) agySettingsPath(launchEnv map[string]string) string {
+	dir := resolveAppDataDir(d.cfg, launchEnv)
 	if dir == "" {
-		dir = strings.TrimSpace(d.cfg.ExtraEnv["ANTIGRAVITY_APP_DATA_DIR"])
-	}
-	if dir == "" {
-		dir = strings.TrimSpace(d.cfg.AppDataDir)
-	}
-	if dir == "" {
-		dir = strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR"))
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return ""
-		}
-		dir = filepath.Join(home, ".gemini", "antigravity-cli")
+		return ""
 	}
 	return filepath.Join(dir, "settings.json")
 }
 
-func (d *Driver) readUserConfig() agyUserConfig {
-	path := d.agySettingsPath()
+func (d *Driver) readUserConfig(launchEnv map[string]string) agyUserConfig {
+	path := d.agySettingsPath(launchEnv)
 	if path == "" {
 		return agyUserConfig{}
 	}

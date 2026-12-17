@@ -32,7 +32,7 @@ export type RecoveryStatus =
   | "applied";
 
 export interface CommandDescriptor {
-  readonly receiptTimeoutMs?: number;
+  readonly receiptTimeoutMs?: number | null;
   readonly operation: string;
   readonly sessionId?: string;
   readonly targetLabel: string;
@@ -86,11 +86,18 @@ export function addressOfKey(key: string): IntakeAddress | null {
 
 export type NodeIntakeRoute =
   | { readonly kind: "addressed"; readonly nodeEpoch: string }
+  | { readonly kind: "unsupported" }
   | { readonly kind: "unknown" };
 
 export class IntakeRouteError extends Error {
   constructor(
-    readonly kind: "unknown_node" | "unverified_receipt",
+    readonly kind:
+      | "unknown_node"
+      | "unsupported_node"
+      | "unverified_receipt"
+      | "stale_epoch"
+      | "command_conflict"
+      | "command_uncertain",
     message: string,
   ) {
     super(message);
@@ -162,6 +169,7 @@ export function describeIntakeUpload(
 ): CommandDescriptor {
   return {
     operation: "upload_attachment",
+    receiptTimeoutMs: null,
     sessionId: upload.sessionId,
     targetLabel: `${sessionLabel} · #${idTail(upload.attachmentId)}`,
     isDirectInput: false,

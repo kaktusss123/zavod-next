@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1751,5 +1752,197 @@ func TestAttachmentForgeryRejectedAndPrivateRegistryImmutable(t *testing.T) {
 	if !sawTurnStart || !sawExpectedImage {
 		t.Fatalf("expected turn/start with exact data URL %q, sawTurnStart=%v sawExpectedImage=%v\nlog:\n%s",
 			wantDataURL, sawTurnStart, sawExpectedImage, string(rawLog))
+	}
+}
+
+func TestLiveDialogValidationPreByteRetryConcurrencyAndTerminalGuards(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+
+	st, err := store.Open(ctx, filepath.Join(base, "zavod.sqlite"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	drv := newScriptedDriver("pi")
+	var mu sync.Mutex
+	var deliveredByReq = map[string][]string{}
+	var failReqOnce = map[string]bool{"dlg-live-notsent": true}
+	var uncertainReqs = map[string]bool{"dlg-uncertain": true}
+	var slowGate = make(chan struct{})
+	drv.onRespond = func(_ *scriptedSession, _ context.Context, requestID string, answer []byte, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+		if requestID == "dlg-concurrent" {
+			<-slowGate
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if failReqOnce[requestID] {
+			delete(failReqOnce, requestID)
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "write_failed"}
+		}
+		if uncertainReqs[requestID] {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "write_interrupted"}
+		}
+		deliveredByReq[requestID] = append(deliveredByReq[requestID], string(answer))
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:         st,
+		Workspace:     workspace.New(filepath.Join(base, "data")),
+		Drivers:       map[string]domain.HarnessDriver{"pi": drv},
+		ProcessKiller: &recordingKiller{},
+		NodeName:      "LiveDialogNode",
+		NodeRole:      domain.NodeRoleLocal,
+		DataDir:       filepath.Join(base, "data"),
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(ctx) })
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Live dialogs", Harness: "pi"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessID := created.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-start-live-dlg", SessionID: sessID, Mode: domain.InputModeSend, Text: "ask",
+	}); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "driver started", func() bool {
+		drv.mu.Lock()
+		defer drv.mu.Unlock()
+		return len(drv.sessions[sessID]) > 0
+	})
+	drv.mu.Lock()
+	ds := drv.sessions[sessID][0]
+	drv.mu.Unlock()
+
+	// 1. Editor dialog rejects value=42 before capture; string retry delivers once.
+	editorSchema := json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`)
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-editor", Kind: "editor", SchemaJSON: editorSchema, PayloadJSON: json.RawMessage(`{"title":"Edit"}`),
+	}); err != nil {
+		t.Fatalf("OnDialogOpen(editor): %v", err)
+	}
+	if _, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-ed-bad", SessionID: sessID, RequestID: "dlg-editor", AnswerJSON: json.RawMessage(`{"value":42}`),
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("editor value=42 err = %v, want ErrBadRequest", err)
+	}
+	edRes, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-ed-ok", SessionID: sessID, RequestID: "dlg-editor", AnswerJSON: json.RawMessage(`{"value":"hello"}`),
+	})
+	if err != nil || edRes.State != domain.DialogStateAnswered {
+		t.Fatalf("editor string retry = (%+v, %v), want answered", edRes, err)
+	}
+	// Already answered dialog blocks retry with a new commandId.
+	if _, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-ed-after-answered", SessionID: sessID, RequestID: "dlg-editor", AnswerJSON: json.RawMessage(`{"value":"again"}`),
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("retry after answered err = %v, want ErrConflict", err)
+	}
+
+	// 2. Live manual dialog failing pre-byte (not_sent) stays pending and accepts a new answer.
+	confirmSchema := json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`)
+	confirmPayload := json.RawMessage(`{"availableDecisions":["accept","decline"]}`)
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-live-notsent", Kind: "confirm", SchemaJSON: confirmSchema, PayloadJSON: confirmPayload,
+	}); err != nil {
+		t.Fatalf("OnDialogOpen(live-notsent): %v", err)
+	}
+	firstRes, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-ns-1", SessionID: sessID, RequestID: "dlg-live-notsent", AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	})
+	if err != nil || firstRes.State != domain.DialogStatePending || firstRes.DeliveryState != domain.DeliveryStateNotSent {
+		t.Fatalf("live not_sent result = (%+v, %v), want pending/not_sent", firstRes, err)
+	}
+	retryRes, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-ns-2", SessionID: sessID, RequestID: "dlg-live-notsent", AnswerJSON: json.RawMessage(`{"decision":"decline"}`),
+	})
+	if err != nil || retryRes.State != domain.DialogStateAnswered || retryRes.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("retry after live not_sent = (%+v, %v), want answered/delivered", retryRes, err)
+	}
+
+	// 3. Concurrent answers on the same pending dialog deliver exactly once.
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-concurrent", Kind: "confirm", SchemaJSON: confirmSchema, PayloadJSON: confirmPayload,
+	}); err != nil {
+		t.Fatalf("OnDialogOpen(concurrent): %v", err)
+	}
+	var wg sync.WaitGroup
+	var okCount, conflictCount atomic.Int32
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			res, rErr := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+				CommandID:  fmt.Sprintf("cmd-conc-%d", idx),
+				SessionID:  sessID,
+				RequestID:  "dlg-concurrent",
+				AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+			})
+			if rErr == nil && res.State == domain.DialogStateAnswered {
+				okCount.Add(1)
+			} else if errors.Is(rErr, domain.ErrConflict) {
+				conflictCount.Add(1)
+			}
+		}(i)
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(slowGate)
+	wg.Wait()
+	if okCount.Load() != 1 || conflictCount.Load() != 1 {
+		t.Fatalf("concurrent dialog answers: ok=%d conflict=%d, want 1 and 1", okCount.Load(), conflictCount.Load())
+	}
+
+	// 4. Uncertain and cancelled dialogs block retry.
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-uncertain", Kind: "confirm", SchemaJSON: confirmSchema, PayloadJSON: confirmPayload,
+	}); err != nil {
+		t.Fatalf("OnDialogOpen(uncertain): %v", err)
+	}
+	uncRes, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-unc-1", SessionID: sessID, RequestID: "dlg-uncertain", AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	})
+	if err != nil || uncRes.State != domain.DialogStateUncertain {
+		t.Fatalf("uncertain dialog result = (%+v, %v), want uncertain", uncRes, err)
+	}
+	if _, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-unc-2", SessionID: sessID, RequestID: "dlg-uncertain", AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("retry after uncertain err = %v, want ErrConflict", err)
+	}
+
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-cancelled", Kind: "confirm", SchemaJSON: confirmSchema, PayloadJSON: confirmPayload,
+	}); err != nil {
+		t.Fatalf("OnDialogOpen(cancelled): %v", err)
+	}
+	if err := ds.sink.OnDialogCancel(ctx, "dlg-cancelled"); err != nil {
+		t.Fatalf("OnDialogCancel: %v", err)
+	}
+	if _, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID: "cmd-canc-retry", SessionID: sessID, RequestID: "dlg-cancelled", AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("retry after cancelled err = %v, want ErrConflict", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(deliveredByReq["dlg-editor"]) != 1 || deliveredByReq["dlg-editor"][0] != `{"value":"hello"}` {
+		t.Fatalf("editor deliveries = %+v, want single string", deliveredByReq["dlg-editor"])
+	}
+	if len(deliveredByReq["dlg-live-notsent"]) != 1 || deliveredByReq["dlg-live-notsent"][0] != `{"decision":"decline"}` {
+		t.Fatalf("live-notsent deliveries = %+v, want single decline", deliveredByReq["dlg-live-notsent"])
+	}
+	if len(deliveredByReq["dlg-concurrent"]) != 1 {
+		t.Fatalf("concurrent deliveries = %+v, want 1", deliveredByReq["dlg-concurrent"])
 	}
 }

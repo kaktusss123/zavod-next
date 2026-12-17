@@ -662,3 +662,132 @@ func TestConnectRedirectDiagnosticsAndSanitization(t *testing.T) {
 		})
 	}
 }
+
+func TestJiraCommentsHeavyEscapingFitsResultLimit(t *testing.T) {
+	// 8 comments of 5,000 '&' characters each (30 KB JSON per comment): raw bytes
+	// for 6 comments are below maxChunk (32,000), but serialized JSON exceeds
+	// maxResultBytes (163,840). Batching must split/cap against serialized JSON
+	// bytes and reassemble every comment cleanly.
+	type commentFixture struct {
+		id, updated, body string
+	}
+	wantComments := make([]commentFixture, 8)
+	for i := range wantComments {
+		wantComments[i] = commentFixture{
+			id:      fmt.Sprintf("%d", 100+i),
+			updated: fmt.Sprintf("2026-12-01T10:0%d:00Z", i),
+			body:    fmt.Sprintf("c%d:", i) + strings.Repeat("&", 4990) + "🚀Я",
+		}
+	}
+
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/issue/APP-1", "/rest/api/2/issue/21":
+			_, _ = fmt.Fprint(w, fixtureIssue)
+		case "/rest/api/2/issue/21/comment":
+			start := 0
+			_, _ = fmt.Sscanf(r.URL.Query().Get("startAt"), "%d", &start)
+			if start > len(wantComments) {
+				start = len(wantComments)
+			}
+			type wireComment struct {
+				ID      string `json:"id"`
+				Body    string `json:"body"`
+				Updated string `json:"updated"`
+				Author  struct {
+					DisplayName string `json:"displayName"`
+				} `json:"author"`
+			}
+			batch := make([]wireComment, 0, len(wantComments)-start)
+			for _, c := range wantComments[start:] {
+				wc := wireComment{ID: c.id, Body: c.body, Updated: c.updated}
+				wc.Author.DisplayName = "Reviewer"
+				batch = append(batch, wc)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total":    len(wantComments),
+				"comments": batch,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mustConnect(t, s, jira, login)
+
+	q := Query{Operation: JiraComments, Key: "APP-1"}
+	gotBodies := map[string]string{}
+	var order []string
+	pages := 0
+	for range 20 {
+		res := mustQuery(t, s, q)
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		if len(raw) > maxResultBytes {
+			t.Fatalf("page %d JSON size = %d, exceeds %d", pages+1, len(raw), maxResultBytes)
+		}
+		for _, item := range res.Items {
+			if !utf8.ValidString(item.Body) {
+				t.Fatalf("comment %s part contains invalid UTF-8", item.ID)
+			}
+			if _, seen := gotBodies[item.ID]; !seen {
+				order = append(order, item.ID)
+			}
+			gotBodies[item.ID] += item.Body
+		}
+		pages++
+		if res.NextCursor == "" {
+			break
+		}
+		q.Cursor = res.NextCursor
+	}
+	if pages < 2 {
+		t.Fatalf("expected multiple comment pages for heavy escaping, got %d", pages)
+	}
+	if len(order) != len(wantComments) {
+		t.Fatalf("collected %d comments, want %d", len(order), len(wantComments))
+	}
+	for i, want := range wantComments {
+		if order[i] != want.id {
+			t.Errorf("comment %d order id = %s, want %s", i, order[i], want.id)
+		}
+		if gotBodies[want.id] != want.body {
+			t.Errorf("comment %s body mismatch: len=%d/%d", want.id, len(gotBodies[want.id]), len(want.body))
+		}
+	}
+
+	// Also verify batching stops cleanly before a comment when the previous
+	// comment already fills nearly the entire 160 KiB JSON budget (leaving no
+	// room for even 1 rune + wrapper of the next comment).
+	wantComments = []commentFixture{
+		{id: "200", updated: "2026-12-01T11:00:00Z", body: strings.Repeat("&", 27285)},
+		{id: "201", updated: "2026-12-01T11:01:00Z", body: "next comment after tight fit"},
+	}
+	q = Query{Operation: JiraComments, Key: "APP-1"}
+	tightBodies := map[string]string{}
+	tightPages := 0
+	for range 10 {
+		res := mustQuery(t, s, q)
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		if len(raw) > maxResultBytes {
+			t.Fatalf("tight page %d JSON size = %d, exceeds %d", tightPages+1, len(raw), maxResultBytes)
+		}
+		for _, item := range res.Items {
+			tightBodies[item.ID] += item.Body
+		}
+		tightPages++
+		if res.NextCursor == "" {
+			break
+		}
+		q.Cursor = res.NextCursor
+	}
+	if tightPages < 2 || tightBodies["200"] != wantComments[0].body || tightBodies["201"] != wantComments[1].body {
+		t.Fatalf("tight comment batching failed: pages=%d len200=%d got201=%q", tightPages, len(tightBodies["200"]), tightBodies["201"])
+	}
+}

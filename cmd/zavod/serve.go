@@ -64,6 +64,7 @@ type serveOptions struct {
 	shareCodex     bool
 	updateRepo     string
 	execPath       string
+	updaterConfig  func(*updater.Config)
 }
 
 type runtimeInfo struct {
@@ -353,14 +354,18 @@ func serve(
 	if execPath == "" {
 		execPath, _ = os.Executable()
 	}
-	upd := updater.New(updater.Config{
+	updCfg := updater.Config{
 		Repo:              opts.updateRepo,
 		DataDir:           opts.dataDir,
 		ExecPath:          execPath,
 		ActivityFunc:      st.CountUpdateActivity,
 		SchemaVersionFunc: st.CurrentSchemaVersion,
 		Logger:            logger,
-	})
+	}
+	if opts.updaterConfig != nil {
+		opts.updaterConfig(&updCfg)
+	}
+	upd := updater.New(updCfg)
 	defer func() {
 		_ = upd.Close()
 	}()
@@ -394,6 +399,7 @@ func serve(
 	if err != nil {
 		return fmt.Errorf("create engine: %w", err)
 	}
+	upd.SetActivityFunc(eng.CountUpdateActivity)
 	// Engine startup may resume a session and launch its MCP process.
 	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
 		MCPSocket:  socket,
@@ -463,7 +469,8 @@ func serve(
 	)
 	upd.SetOnRestartReady(func(rCtx context.Context, plan *updater.RestartPlan) error {
 		if prepErr := eng.PrepareUpdateRestart(rCtx, plan.TargetRelease.Commit); prepErr != nil {
-			logger.Warn("prepare update restart", "err", prepErr)
+			logger.Warn("prepare update restart failed", "err", prepErr)
+			return prepErr
 		}
 		restartPlanMu.Lock()
 		pendingRestartPlan = plan

@@ -101,8 +101,12 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 		rootTurn, isRootTurn = decodeRootLifecycleTurn(event.PayloadJSON)
 	}
 	if isRootTurn && isTerminalTurnStatus(rootTurn.Status) {
-		if err := s.pauseQueueBeforeTerminalLocked(ctx, event.TurnID); err != nil {
-			return err
+		s.rt.mu.Lock()
+		applicable := s.isApplicableRootTurnLocked(event.TurnID)
+		shouldPause := applicable && driverNeedsRestart(s.rt.driverSession) && !s.rt.queuePaused
+		s.rt.mu.Unlock()
+		if applicable {
+			return s.completeRootTurnLocked(event, rootTurn, shouldPause)
 		}
 	}
 
@@ -206,84 +210,75 @@ func (s *driverSink) isApplicableRootTurnLocked(turnID string) bool {
 		(turnID == "" || s.rt.turnID == turnID)
 }
 
-// pauseQueueBeforeTerminalLocked durably pauses the queue before appending or
-// publishing a terminal root turn event when the live process needs a restart.
-// Caller must hold commitPublishMu and must not hold rt.mu.
-func (s *driverSink) pauseQueueBeforeTerminalLocked(ctx context.Context, turnID string) error {
-	s.rt.mu.Lock()
-	shouldPause := s.isApplicableRootTurnLocked(turnID) &&
-		driverNeedsRestart(s.rt.driverSession) &&
-		!s.rt.queuePaused
-	s.rt.mu.Unlock()
-	if !shouldPause {
-		return nil
+func terminalSessionStatus(status domain.TurnStatus) domain.SessionStatus {
+	switch status {
+	case domain.TurnStatusCompleted:
+		return domain.SessionStatusIdle
+	case domain.TurnStatusInterrupted:
+		return domain.SessionStatusInterrupted
+	default:
+		return domain.SessionStatusError
 	}
+}
 
-	pauseEv, err := s.engine.store.SetQueuePaused(ctx, s.sessionID, true)
+// completeRootTurnLocked atomically persists any required queue pause, the
+// terminal root turn event (and its result projection), and the resulting
+// session status using a dedicated finalization timeout, mutating memory and
+// publishing/dispatching strictly after the transaction commits.
+// Caller must hold commitPublishMu and must not hold rt.mu.
+func (s *driverSink) completeRootTurnLocked(
+	event domain.NewStreamEvent,
+	payload domain.TurnEventPayload,
+	shouldPause bool,
+) error {
+	nextStatus := terminalSessionStatus(payload.Status)
+	finCtx, cancelFin := newFinalizationContext()
+	defer cancelFin()
+
+	updated, committed, err := s.engine.store.CompleteRootTurn(finCtx, s.sessionID, event, nextStatus, shouldPause)
 	if err != nil {
 		return err
 	}
-	s.rt.mu.Lock()
-	s.rt.queuePaused = true
-	s.rt.mu.Unlock()
-	s.engine.publishSessionAndShell(pauseEv)
+
+	s.rt.lockWriteState()
+	s.rt.turnActive = false
+	s.rt.idleSince = time.Now()
+	s.rt.turnID = ""
+	s.rt.status = nextStatus
+	if shouldPause {
+		s.rt.queuePaused = true
+	}
+	shouldDispatch := !s.rt.queuePaused && !driverNeedsRestart(s.rt.driverSession)
+	s.rt.unlockWriteState()
+
+	s.engine.publishSessionAndShell(committed...)
+	if s.engine.driverSupportsQuotas(updated.Harness) {
+		s.engine.invalidateQuotaCache()
+	}
+	if shouldDispatch {
+		s.engine.triggerQueueDispatch(s.sessionID)
+	}
 	return nil
 }
 
 func (s *driverSink) handleRootTurnEvent(ctx context.Context, turnID string, payload domain.TurnEventPayload) bool {
-	switch payload.Status {
-	case domain.TurnStatusStarted:
-		s.rt.mu.Lock()
-		updateToRunning := s.isApplicableRootTurnLocked(turnID)
-		if updateToRunning {
-			s.rt.turnActive = true
-			if s.rt.status == domain.SessionStatusRunning {
-				updateToRunning = false
-			} else {
-				s.rt.status = domain.SessionStatusRunning
-			}
+	if payload.Status != domain.TurnStatusStarted {
+		return false
+	}
+	s.rt.mu.Lock()
+	updateToRunning := s.isApplicableRootTurnLocked(turnID)
+	if updateToRunning {
+		s.rt.turnActive = true
+		if s.rt.status == domain.SessionStatusRunning {
+			updateToRunning = false
+		} else {
+			s.rt.status = domain.SessionStatusRunning
 		}
-		s.rt.mu.Unlock()
-		if updateToRunning {
-			_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusRunning)
-			return err == nil
-		}
-
-	case domain.TurnStatusCompleted, domain.TurnStatusInterrupted, domain.TurnStatusFailed, domain.TurnStatusUncertain:
-		var nextStatus domain.SessionStatus
-		switch payload.Status {
-		case domain.TurnStatusCompleted:
-			nextStatus = domain.SessionStatusIdle
-		case domain.TurnStatusInterrupted:
-			nextStatus = domain.SessionStatusInterrupted
-		default:
-			nextStatus = domain.SessionStatusError
-		}
-
-		s.rt.lockWriteState()
-		applicable := s.isApplicableRootTurnLocked(turnID)
-		var shouldDispatch bool
-		if applicable {
-			s.rt.turnActive = false
-			s.rt.idleSince = time.Now()
-			s.rt.turnID = ""
-			s.rt.status = nextStatus
-			shouldDispatch = !s.rt.queuePaused && !driverNeedsRestart(s.rt.driverSession)
-		}
-		s.rt.unlockWriteState()
-
-		published := false
-		if applicable {
-			updated, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, nextStatus)
-			published = err == nil
-			if err == nil && s.engine.driverSupportsQuotas(updated.Harness) {
-				s.engine.invalidateQuotaCache()
-			}
-		}
-		if shouldDispatch {
-			s.engine.triggerQueueDispatch(s.sessionID)
-		}
-		return published
+	}
+	s.rt.mu.Unlock()
+	if updateToRunning {
+		_, _, err := s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusRunning)
+		return err == nil
 	}
 	return false
 }
@@ -465,7 +460,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	rt.unlockWriteState()
 
 	s.engine.forgetDeletedRuntime(rt)
-	if shouldDispatch && !s.engine.isShuttingDown() {
+	if shouldDispatch && !s.engine.isAdmissionClosed() {
 		s.engine.triggerQueueDispatch(s.sessionID)
 	}
 }

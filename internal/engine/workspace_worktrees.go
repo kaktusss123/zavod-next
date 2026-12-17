@@ -628,8 +628,16 @@ func inspectBashCommandForWorktrees(cmd string, succeeded bool, sig *worktreeToo
 	if strings.TrimSpace(cmd) == "" || depth > 2 {
 		return false, false
 	}
+	type cdTarget struct {
+		path          string
+		firstNonSetup bool
+	}
 	segments := splitShellCommandSegments(cmd)
 	allReadOnly := len(segments) > 0
+	var (
+		cdTargets    []cdTarget
+		seenNonSetup bool
+	)
 	for _, segTokens := range segments {
 		tokens := skipLeadingShellEnvAndWrappers(segTokens)
 		if len(tokens) == 0 {
@@ -641,7 +649,13 @@ func inspectBashCommandForWorktrees(cmd string, succeeded bool, sig *worktreeToo
 			// Shell env/setup statements (e.g. `export PATH=...; <cmd>`) do not confer
 			// ownership and do not turn a following read-only command into a mutator.
 
+		case "false":
+			// Always exits non-zero without mutating anything; counts as a non-setup
+			// segment so a short-circuited trailing `cd` cannot claim ownership.
+			seenNonSetup = true
+
 		case "sh", "bash", "zsh", "dash":
+			seenNonSetup = true
 			if inner, ok := extractShellDashCCommand(tokens[1:]); ok {
 				innerEnsure, innerReadOnly := inspectBashCommandForWorktrees(inner, succeeded, sig, depth+1)
 				if innerEnsure {
@@ -655,12 +669,13 @@ func inspectBashCommandForWorktrees(cmd string, succeeded bool, sig *worktreeToo
 			}
 
 		case "cd", "pushd":
-			allReadOnly = false
 			if target := firstDirArg(tokens[1:]); target != "" {
-				sig.ownedPaths = append(sig.ownedPaths, target)
+				cdTargets = append(cdTargets, cdTarget{path: target, firstNonSetup: !seenNonSetup})
 			}
+			seenNonSetup = true
 
 		case "agent-kit":
+			seenNonSetup = true
 			if len(tokens) >= 3 && tokens[1] == "task" {
 				switch tokens[2] {
 				case "ensure":
@@ -681,6 +696,7 @@ func inspectBashCommandForWorktrees(cmd string, succeeded bool, sig *worktreeToo
 			}
 
 		case "git":
+			seenNonSetup = true
 			dir, subcmd, nextArgs := parseGitCommand(tokens[1:])
 			switch {
 			case subcmd == "worktree" && len(nextArgs) > 0 && nextArgs[0] == "add":
@@ -707,9 +723,18 @@ func inspectBashCommandForWorktrees(cmd string, succeeded bool, sig *worktreeToo
 			"find", "fd", "ls", "stat", "wc", "file", "which", "echo", "printf",
 			"sqlite3", "curl", "jq", "sed", "awk":
 			// Read-only / inspection utilities never grant worktree ownership via stdout.
+			seenNonSetup = true
 
 		default:
+			seenNonSetup = true
 			allReadOnly = false
+		}
+	}
+	if !allReadOnly {
+		for _, target := range cdTargets {
+			if succeeded || target.firstNonSetup {
+				sig.ownedPaths = append(sig.ownedPaths, target.path)
+			}
 		}
 	}
 	return isEnsure, allReadOnly

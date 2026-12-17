@@ -6,6 +6,7 @@ import type {
 } from "../gen/client.js";
 import { launchProblem } from "./harnessAvailability.js";
 import type { ApiErrorCode } from "./api.js";
+import type { NodeIntakeRoute } from "./commandIntakeModel.js";
 import {
   canCarryOverPermissionMode,
   hasPermissionModeMetadataConflict,
@@ -46,6 +47,7 @@ export interface FirstSendFile {
   readonly attachmentId: string;
   readonly file: File | null;
   readonly ref: AttachmentRef | null;
+  readonly restoredName?: string | null;
   readonly status: FirstSendFileStatus;
   readonly issue: FirstSendIssue | null;
 }
@@ -91,15 +93,33 @@ export type FirstSendInputState =
     }
   | { readonly kind: "rejected" };
 
+export interface PersistedFirstSendAttemptLink {
+  readonly nodeId: string;
+  readonly nodeEpoch: string;
+  readonly createCommandId: string;
+  readonly sessionId: string | null;
+  readonly attachmentIds: readonly string[];
+  readonly inputCommandId: string | null;
+}
+
+export type FirstSendReconciliationState =
+  | "pending"
+  | "checking"
+  | "ready"
+  | "needs_choice";
+
 export interface FirstSendAttempt {
   readonly nodeId: string;
+  readonly nodeEpoch?: string | null;
   readonly createCommandId: string;
-  readonly createRequest: Readonly<Schemas["CreateSessionRequest"]>;
+  readonly createRequest: Readonly<Schemas["CreateSessionRequest"]> | null;
   readonly sessionId: string | null;
   readonly createUncertain: boolean;
   readonly createConflict: FirstSendKeyConflict | null;
   readonly input: FirstSendInputState;
   readonly issue: FirstSendIssue | null;
+  readonly restored?: boolean;
+  readonly reconciliationState?: FirstSendReconciliationState;
 }
 
 export interface FirstSendHandoff {
@@ -775,6 +795,7 @@ export function validateLaunchDraft(
   node: NodeInfo | undefined,
   files: readonly FirstSendFile[],
   syncRepos = false,
+  intakeRoute?: NodeIntakeRoute,
 ):
   | { readonly ok: true; readonly request: Readonly<Schemas["CreateSessionRequest"]> }
   | { readonly ok: false; readonly reason: string } {
@@ -782,6 +803,12 @@ export function validateLaunchDraft(
   if (!node) return { ok: false, reason: "Выбранная машина недоступна." };
   if (node.state !== "online") {
     return { ok: false, reason: "Выбранная машина не в сети. Текст остался в этой вкладке." };
+  }
+  if (intakeRoute?.kind === "unsupported") {
+    return {
+      ok: false,
+      reason: "Выбранная машина не поддерживает защищённый приём команд — доступен только просмотр.",
+    };
   }
   if (!draft.harness) return { ok: false, reason: "Выберите среду запуска перед отправкой." };
   const cap = node.capabilities.find((entry) => entry.harness === draft.harness);

@@ -133,7 +133,7 @@ func (e *Engine) beginAutoPermissionDialogLocked(
 	e.nodeSettingsMu.RLock()
 	hasAnyRules := len(e.nodeSettings.PermissionRules) > 0
 	e.nodeSettingsMu.RUnlock()
-	if (!hasAnyRules && !dialog.AutoApproveOnce) || e.isShuttingDown() {
+	if (!hasAnyRules && !dialog.AutoApproveOnce) || e.isAdmissionClosed() {
 		return nil
 	}
 	baseCtx := e.baseCtx

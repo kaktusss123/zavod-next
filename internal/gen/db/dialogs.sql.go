@@ -231,6 +231,20 @@ func (q *Queries) MarkPendingDialogsExpired(ctx context.Context, resolvedAt sql.
 	return items, nil
 }
 
+const reopenDialogPending = `-- name: ReopenDialogPending :execrows
+UPDATE dialogs
+SET state = 'pending', answer_json = NULL, resolved_at = NULL
+WHERE request_id = ? AND state = 'answering'
+`
+
+func (q *Queries) ReopenDialogPending(ctx context.Context, requestID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reopenDialogPending, requestID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateDialogResolved = `-- name: UpdateDialogResolved :execrows
 UPDATE dialogs
 SET state = ?, resolved_at = ?

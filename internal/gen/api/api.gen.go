@@ -3215,16 +3215,20 @@ type PatchSessionRequest struct {
 	// Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
 	// `confirm: true` is valid only when `action` is `hide`.
 	// Clients must treat a `guardedArchive` request as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
-	GuardedArchive *GuardedArchive     `json:"guardedArchive,omitempty"`
-	ModelId        *string             `json:"modelId,omitempty"`
-	PermissionMode *string             `json:"permissionMode,omitempty"`
-	ServiceTier    *string             `json:"serviceTier,omitempty"`
-	Snooze         *SessionSnoozePatch `json:"snooze,omitempty"`
+	GuardedArchive *GuardedArchive `json:"guardedArchive,omitempty"`
+	ModelId        *string         `json:"modelId,omitempty"`
+	PermissionMode *string         `json:"permissionMode,omitempty"`
+
+	// ServiceTier Omitting preserves the current value; passing an empty string `""` explicitly clears it.
+	ServiceTier *string             `json:"serviceTier,omitempty"`
+	Snooze      *SessionSnoozePatch `json:"snooze,omitempty"`
 
 	// TaskPatch Replaces or clears the session's primary task. Omit `task` to clear the existing task binding.
-	TaskPatch     *SessionTaskPatch `json:"taskPatch,omitempty"`
-	ThinkingLevel *string           `json:"thinkingLevel,omitempty"`
-	Title         *string           `json:"title,omitempty"`
+	TaskPatch *SessionTaskPatch `json:"taskPatch,omitempty"`
+
+	// ThinkingLevel Omitting preserves the current value; passing an empty string `""` explicitly clears it.
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+	Title         *string `json:"title,omitempty"`
 }
 
 // PeerInviteIssue defines model for PeerInviteIssue.
@@ -4180,9 +4184,14 @@ type UnsubscribeSessionFrameType string
 
 // UpdateActivity defines model for UpdateActivity.
 type UpdateActivity struct {
-	OtherBlockingSessions int32 `json:"otherBlockingSessions"`
-	RunningSessions       int32 `json:"runningSessions"`
-	WaitingInputSessions  int32 `json:"waitingInputSessions"`
+	// NonResumableReasons Optional breakdown of running sessions excluded from automatic resume, keyed by reason code.
+	NonResumableReasons   map[string]int32 `json:"nonResumableReasons,omitempty"`
+	OtherBlockingSessions int32            `json:"otherBlockingSessions"`
+
+	// ResumableSessions Optional count of running sessions currently eligible to attempt automatic resume after restart. Omitted by legacy nodes.
+	ResumableSessions    *int32 `json:"resumableSessions,omitempty"`
+	RunningSessions      int32  `json:"runningSessions"`
+	WaitingInputSessions int32  `json:"waitingInputSessions"`
 }
 
 // UpdateAgySharedPermissionsRequest defines model for UpdateAgySharedPermissionsRequest.

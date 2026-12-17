@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -335,5 +336,358 @@ func TestQueryByNumberSingleflightClonesPerCaller(t *testing.T) {
 	}
 	if results[0].ProjectName == results[1].ProjectName {
 		t.Fatalf("caller mutation leaked across singleflight: %q vs %q", results[0].ProjectName, results[1].ProjectName)
+	}
+}
+
+func TestProbeStatusIsolatesInFlightProbeAcrossSetConfigAndDisable(t *testing.T) {
+	oldGHStarted := make(chan struct{})
+	releaseOldGH := make(chan struct{})
+	oldGLStarted := make(chan struct{})
+	releaseOldGL := make(chan struct{})
+	updatedGHStarted := make(chan struct{})
+	releaseUpdatedGH := make(chan struct{})
+	var freezeUpdatedGH atomic.Bool
+
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh":           "/bin/gh",
+			"glab":         "/bin/glab",
+			"gh-updated":   "/bin/gh-updated",
+			"glab-updated": "/bin/glab-updated",
+		},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			switch req.Binary {
+			case "/bin/gh":
+				if strings.Contains(args, "auth status") {
+					close(oldGHStarted)
+					<-releaseOldGH
+					return ExecResult{Stdout: []byte("Logged in to github.com account old-gh-user\n")}
+				}
+				return ExecResult{Stdout: []byte("gh version 1.0.0\n")}
+			case "/bin/glab":
+				if strings.Contains(args, "auth status") {
+					close(oldGLStarted)
+					<-releaseOldGL
+					return ExecResult{Stdout: []byte("Logged in to gitlab.com as old-gl-user\n")}
+				}
+				return ExecResult{Stdout: []byte("glab version 1.0.0\n")}
+			case "/bin/gh-updated":
+				if strings.Contains(args, "auth status") {
+					if freezeUpdatedGH.Swap(false) {
+						close(updatedGHStarted)
+						<-releaseUpdatedGH
+					}
+					return ExecResult{Stdout: []byte("Logged in to github.com account new-gh-user\n")}
+				}
+				return ExecResult{Stdout: []byte("gh version 2.0.0\n")}
+			case "/bin/glab-updated":
+				if strings.Contains(args, "auth status") {
+					return ExecResult{Stdout: []byte("Logged in to gitlab.com as new-gl-user\n")}
+				}
+				return ExecResult{Stdout: []byte("glab version 2.0.0\n")}
+			default:
+				return ExecResult{}
+			}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	extra := map[domain.ForgeProvider][]string{
+		domain.ForgeProviderGitHub: {"github.com"},
+		domain.ForgeProviderGitLab: {"gitlab.com"},
+	}
+
+	oldProbeDone := make(chan error, 1)
+	go func() {
+		_, pErr := client.ProbeStatus(context.Background(), extra, true)
+		oldProbeDone <- pErr
+	}()
+	<-oldGHStarted
+	<-oldGLStarted
+
+	// Update both gh and glab binaries while old probes are frozen on the same hosts.
+	updated, err := client.SetConfig(context.Background(), domain.NodeForgeConfig{
+		Providers: map[domain.ForgeProvider]domain.ForgeProviderConfig{
+			domain.ForgeProviderGitHub: {Binary: "gh-updated"},
+			domain.ForgeProviderGitLab: {Binary: "glab-updated"},
+		},
+	}, extra)
+	if err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+	if updated.Providers[0].Binary != "gh-updated" || updated.Providers[0].Hosts[0].Username != "new-gh-user" {
+		t.Fatalf("SetConfig returned stale gh status: %+v", updated.Providers[0])
+	}
+	if updated.Providers[1].Binary != "glab-updated" || updated.Providers[1].Hosts[0].Username != "new-gl-user" {
+		t.Fatalf("SetConfig returned stale glab status: %+v", updated.Providers[1])
+	}
+
+	// Release old probes last; they must not overwrite cached status for the new config.
+	close(releaseOldGH)
+	close(releaseOldGL)
+	if pErr := <-oldProbeDone; pErr != nil {
+		t.Fatalf("old probe error: %v", pErr)
+	}
+
+	cached, ok := client.CachedStatus()
+	if !ok {
+		t.Fatal("expected cached status after SetConfig")
+	}
+	if cached.Providers[0].Binary != "gh-updated" || cached.Providers[0].Hosts[0].Username != "new-gh-user" {
+		t.Fatalf("stale gh probe overwrote cache: %+v", cached.Providers[0])
+	}
+	if cached.Providers[1].Binary != "glab-updated" || cached.Providers[1].Hosts[0].Username != "new-gl-user" {
+		t.Fatalf("stale glab probe overwrote cache: %+v", cached.Providers[1])
+	}
+	reRead, err := client.ProbeStatus(context.Background(), extra, false)
+	if err != nil || reRead.Providers[0].Binary != "gh-updated" || reRead.Providers[1].Binary != "glab-updated" {
+		t.Fatalf("subsequent ProbeStatus = %+v, %v", reRead, err)
+	}
+
+	// Freeze updated gh probe, switch to an uninstalled binary (disabling integration),
+	// and verify releasing the frozen probe does not resurrect the installed status.
+	freezeUpdatedGH.Store(true)
+	midProbeDone := make(chan error, 1)
+	go func() {
+		_, pErr := client.ProbeStatus(context.Background(), extra, true)
+		midProbeDone <- pErr
+	}()
+	<-updatedGHStarted
+
+	disabled, err := client.SetConfig(context.Background(), domain.NodeForgeConfig{
+		Providers: map[domain.ForgeProvider]domain.ForgeProviderConfig{
+			domain.ForgeProviderGitHub: {Binary: "gh-missing"},
+			domain.ForgeProviderGitLab: {Binary: "glab-updated"},
+		},
+	}, extra)
+	if err != nil {
+		t.Fatalf("SetConfig disable gh: %v", err)
+	}
+	if disabled.Providers[0].Installed || disabled.Providers[0].Binary != "gh-missing" {
+		t.Fatalf("expected disabled gh status, got %+v", disabled.Providers[0])
+	}
+
+	close(releaseUpdatedGH)
+	if pErr := <-midProbeDone; pErr != nil {
+		t.Fatalf("mid probe error: %v", pErr)
+	}
+	afterDisable, ok := client.CachedStatus()
+	if !ok || afterDisable.Providers[0].Installed || afterDisable.Providers[0].Binary != "gh-missing" {
+		t.Fatalf("stale probe overwrote disabled gh status: ok=%v status=%+v", ok, afterDisable.Providers)
+	}
+}
+
+func TestLogoutHostBlocksStaleProbeFromReTrustingOrPollutingCache(t *testing.T) {
+	oldProbeStarted := make(chan struct{})
+	releaseOldProbe := make(chan struct{})
+	var loggedOut atomic.Bool
+
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh":   "/bin/gh",
+			"glab": "/bin/glab",
+		},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			switch {
+			case req.Binary == "/bin/glab" && strings.HasPrefix(args, "auth logout"):
+				loggedOut.Store(true)
+				return ExecResult{}
+			case req.Binary == "/bin/glab" && strings.Contains(args, "auth status --hostname gitlab.example.com"):
+				if !loggedOut.Load() {
+					close(oldProbeStarted)
+					<-releaseOldProbe
+					return ExecResult{Stdout: []byte("Logged in to gitlab.example.com as devuser\n")}
+				}
+				return ExecResult{
+					ExitCode: 1,
+					Err:      errors.New("exit status 1"),
+					Stderr:   []byte("gitlab.example.com\n  ! No token found\n"),
+				}
+			default:
+				return ExecResult{Stdout: []byte("version 1.0.0\n")}
+			}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.knownGitLab["gitlab.example.com"] = struct{}{}
+
+	extra := map[domain.ForgeProvider][]string{
+		domain.ForgeProviderGitLab: {"gitlab.example.com"},
+	}
+
+	oldProbeDone := make(chan error, 1)
+	go func() {
+		_, pErr := client.ProbeStatus(context.Background(), extra, true)
+		oldProbeDone <- pErr
+	}()
+	<-oldProbeStarted
+
+	afterLogout, err := client.LogoutHost(context.Background(), domain.ForgeAuthLogoutCmd{
+		Provider: domain.ForgeProviderGitLab,
+		Host:     "gitlab.example.com",
+	}, extra)
+	if err != nil {
+		t.Fatalf("LogoutHost: %v", err)
+	}
+	if afterLogout.Providers[1].Hosts[0].Status != domain.ForgeHostStatusUnauthenticated {
+		t.Fatalf("expected unauthenticated status after logout, got %+v", afterLogout.Providers[1].Hosts[0])
+	}
+	if client.IsTrustedHost(domain.ForgeProviderGitLab, "gitlab.example.com") {
+		t.Fatal("logged-out host remained trusted immediately after LogoutHost")
+	}
+
+	// Release pre-logout authenticated probe last; it must not re-trust the host or overwrite cache.
+	close(releaseOldProbe)
+	if pErr := <-oldProbeDone; pErr != nil {
+		t.Fatalf("old probe error: %v", pErr)
+	}
+	if client.IsTrustedHost(domain.ForgeProviderGitLab, "gitlab.example.com") {
+		t.Fatal("stale pre-logout probe re-trusted logged-out host")
+	}
+	cached, ok := client.CachedStatus()
+	if !ok || cached.Providers[1].Hosts[0].Status != domain.ForgeHostStatusUnauthenticated {
+		t.Fatalf("stale pre-logout probe overwrote cache: ok=%v hosts=%+v", ok, cached.Providers[1].Hosts)
+	}
+}
+
+func TestConcurrentProbesOnUnchangedConfigStillCoalesce(t *testing.T) {
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var ghStatusCalls atomic.Int32
+
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh":   "/bin/gh",
+			"glab": "/bin/glab",
+		},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			if req.Binary == "/bin/gh" && strings.Contains(args, "auth status") {
+				if ghStatusCalls.Add(1) == 1 {
+					close(probeStarted)
+				}
+				<-releaseProbe
+				return ExecResult{Stdout: []byte("Logged in to github.com account octocat\n")}
+			}
+			return ExecResult{Stdout: []byte("version 2.0.0\n")}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	results := make([]domain.NodeForgeStatus, 2)
+	errs := make([]error, 2)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		results[0], errs[0] = client.ProbeStatus(context.Background(), nil, true)
+	}()
+	<-probeStarted
+
+	// Launch second caller while first probe is in flight on unchanged config.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		results[1], errs[1] = client.ProbeStatus(context.Background(), nil, true)
+	}()
+
+	// Wait until the second caller is registered or blocked on the same singleflight key.
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		client.flightMu.Lock()
+		n := len(client.inflight)
+		client.flightMu.Unlock()
+		if n == 1 {
+			time.Sleep(15 * time.Millisecond)
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(releaseProbe)
+	wg.Wait()
+
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("coalesced probe errors: %v, %v", errs[0], errs[1])
+	}
+	if got := ghStatusCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced gh auth status CLI call, got %d", got)
+	}
+	if results[0].Providers[0].Hosts[0].Username != "octocat" || results[1].Providers[0].Hosts[0].Username != "octocat" {
+		t.Fatalf("unexpected coalesced results: %+v vs %+v", results[0], results[1])
+	}
+}
+
+func TestQueryByNumberIsolatedAcrossSetConfig(t *testing.T) {
+	oldQueryStarted := make(chan struct{})
+	releaseOldQuery := make(chan struct{})
+
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh":         "/bin/gh",
+			"gh-updated": "/bin/gh-updated",
+		},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			if strings.HasPrefix(args, "pr view 26") {
+				if req.Binary == "/bin/gh" {
+					close(oldQueryStarted)
+					<-releaseOldQuery
+					return ExecResult{Stdout: []byte(`{"number":26,"title":"Old PR","state":"OPEN","url":"https://github.com/org/repo/pull/26"}`)}
+				}
+				return ExecResult{Stdout: []byte(`{"number":26,"title":"New PR","state":"OPEN","url":"https://github.com/org/repo/pull/26"}`)}
+			}
+			return ExecResult{Stdout: []byte("gh version 2.0.0\n")}
+		},
+	}
+
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldDone := make(chan error, 1)
+	go func() {
+		_, qErr := client.QueryByNumber(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", 26, true)
+		oldDone <- qErr
+	}()
+	<-oldQueryStarted
+
+	if _, err := client.SetConfig(context.Background(), domain.NodeForgeConfig{
+		Providers: map[domain.ForgeProvider]domain.ForgeProviderConfig{
+			domain.ForgeProviderGitHub: {Binary: "gh-updated"},
+		},
+	}, nil); err != nil {
+		t.Fatalf("SetConfig: %v", err)
+	}
+
+	gotNew, err := client.QueryByNumber(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", 26, false)
+	if err != nil || gotNew == nil || gotNew.Title != "New PR" {
+		t.Fatalf("new config QueryByNumber = (%+v, %v), want New PR", gotNew, err)
+	}
+
+	// Release old query last; it must not overwrite the new generation's query cache.
+	close(releaseOldQuery)
+	if qErr := <-oldDone; qErr != nil {
+		t.Fatalf("old query error: %v", qErr)
+	}
+
+	gotCached, err := client.QueryByNumber(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", 26, false)
+	if err != nil || gotCached == nil || gotCached.Title != "New PR" {
+		t.Fatalf("cached QueryByNumber after stale completion = (%+v, %v), want New PR", gotCached, err)
 	}
 }

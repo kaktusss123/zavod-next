@@ -161,11 +161,13 @@ ORDER BY seq ASC`,
 }
 
 // UpdateSessionTitleIfMatch atomically updates a session's title and emits a standard
-// session updated event only when the session still exists and its current title matches
-// expectedTitle. If the title already changed, it returns (current, nil, false, nil).
+// session updated event only when the session still exists, its current title matches
+// expectedTitle, and (when allowManual is false) title_manual is 0. If the precondition
+// no longer holds, it returns (current, nil, false, nil).
 func (s *Store) UpdateSessionTitleIfMatch(
 	ctx context.Context,
 	sessionID, expectedTitle, newTitle string,
+	allowManual bool,
 ) (domain.Session, *domain.StreamEvent, bool, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return domain.Session{}, nil, false, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
@@ -185,16 +187,20 @@ func (s *Store) UpdateSessionTitleIfMatch(
 		if err != nil {
 			return err
 		}
-		if current.Title != expectedTitle {
+		if current.Title != expectedTitle || (!allowManual && current.TitleManual) {
 			sess = current
 			updated = false
 			return nil
 		}
 
-		res, err := tx.ExecContext(ctx, `
+		query := `
 UPDATE sessions
 SET title = ?, updated_at = ?
-WHERE id = ? AND deleted_at IS NULL AND title = ?`,
+WHERE id = ? AND deleted_at IS NULL AND title = ?`
+		if !allowManual {
+			query += ` AND title_manual = 0`
+		}
+		res, err := tx.ExecContext(ctx, query,
 			newTitle, formatTime(now), sessionID, expectedTitle,
 		)
 		if err != nil {

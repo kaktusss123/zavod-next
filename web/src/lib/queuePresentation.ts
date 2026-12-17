@@ -1,5 +1,5 @@
 import type { NodeCursor, QueuedMessage, Session } from "../gen/client.js";
-import { ApiError, type ApiErrorCode } from "./api.js";
+import { ApiError, isUncertainWriteError, type ApiErrorCode } from "./api.js";
 import type { XRayMessage, XRayTurn } from "./xray.js";
 
 export type QueueOperationKind = "edit" | "delete" | "promote" | "resume";
@@ -402,7 +402,7 @@ export function formatQueueError(
       isNodeOffline: true,
     });
   }
-  if (err.isUncertain) {
+  if (isUncertainWriteError(err)) {
     return makeQueueError(err.code, UNCERTAIN_BY_OP[op], { isUncertain: true });
   }
   if (err.isConflict) {

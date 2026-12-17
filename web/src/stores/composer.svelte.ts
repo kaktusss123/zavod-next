@@ -27,6 +27,7 @@ import {
   executeSessionUploadReconcile,
   getAcceptedAttachments,
   hasIncompleteSessionUploads,
+  UPLOAD_CANCELED_MESSAGE,
   type SessionUploadItem,
 } from "../lib/sessionUploads.js";
 import { uuidv7 } from "../lib/uuidv7.js";
@@ -47,7 +48,9 @@ export class ComposerStore {
 
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
+  private readonly canRepeatCommand?: (nodeId: string, commandId: string) => boolean;
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
+  private readonly uploadControllers: Record<string, AbortController> = Object.create(null);
   private readonly submissionHost: ComposerSubmissionHost;
   private requestSeq = 0;
 
@@ -56,6 +59,7 @@ export class ComposerStore {
     generateId: () => string = uuidv7,
     options?: {
       readonly getRestartEpoch?: (nodeId: string, sessionId: string) => number;
+      readonly canRepeatCommand?: (nodeId: string, commandId: string) => boolean;
       readonly onClarificationSettled?: (
         submission: PendingSubmission,
         result: ClarificationResult,
@@ -65,6 +69,7 @@ export class ComposerStore {
   ) {
     this.api = api;
     this.generateId = generateId;
+    this.canRepeatCommand = options?.canRepeatCommand;
     this.secretFiles = new SecretFilesStore(api, generateId);
     this.submissionHost = {
       api: this.api,
@@ -181,6 +186,7 @@ export class ComposerStore {
     for (const sessionId of removedIds) {
       this.secretFiles.clearSession(nodeId, sessionId);
       const key = sessionAddressKey(nodeId, sessionId);
+      this.abortSessionUploads(key);
       this.bumpSessionGeneration(key);
       if (key in nextDrafts) {
         delete nextDrafts[key];
@@ -242,6 +248,27 @@ export class ComposerStore {
       if (this.getSessionGeneration(key) !== gen) return;
       await this.runSingleUpload(key, gen, nodeId, sessionId, item.localId, "uploading");
     }
+  }
+
+  cancelUpload(
+    nodeId: string,
+    sessionId: string,
+    localId: string,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const item = this.findUpload(key, localId);
+    if (!item || item.status !== "uploading") return;
+    const uploadKey = `${key}\u0000${localId}`;
+    const controller = this.uploadControllers[uploadKey];
+    if (controller) {
+      controller.abort();
+      return;
+    }
+    this.patchUpload(key, localId, (u) => ({
+      ...u,
+      status: "uncertain",
+      error: UPLOAD_CANCELED_MESSAGE,
+    }));
   }
 
   async reconcileUpload(
@@ -389,6 +416,20 @@ export class ComposerStore {
     });
   }
 
+  canRepeatPending(nodeId: string, sessionId: string): boolean {
+    const current = this.getDraft(nodeId, sessionId);
+    const pending = current.pendingSubmission;
+    if (!pending || current.ownerUncertain) return false;
+    if (
+      current.deliveryAttemptId !== null &&
+      !current.outcomeUncertain &&
+      current.errorCode !== "node_offline"
+    ) {
+      return false;
+    }
+    return this.canRepeatCommand?.(pending.nodeId, pending.commandId) ?? true;
+  }
+
   async retryInput(
     nodeId: string,
     sessionId: string,
@@ -397,7 +438,8 @@ export class ComposerStore {
     if (
       !current.pendingSubmission ||
       current.submitting ||
-      current.ownerUncertain
+      current.ownerUncertain ||
+      !this.canRepeatPending(nodeId, sessionId)
     ) {
       return null;
     }
@@ -507,6 +549,17 @@ export class ComposerStore {
     };
   }
 
+  private abortSessionUploads(key: string): void {
+    const prefix = `${key}\u0000`;
+    for (const uploadKey of Object.keys(this.uploadControllers)) {
+      if (uploadKey.startsWith(prefix)) {
+        const controller = this.uploadControllers[uploadKey];
+        delete this.uploadControllers[uploadKey];
+        controller?.abort();
+      }
+    }
+  }
+
   private async runSingleUpload(
     key: string,
     gen: number,
@@ -516,21 +569,32 @@ export class ComposerStore {
     prevStatus: SessionUploadItem["status"],
   ): Promise<void> {
     const item = this.findUpload(key, localId);
-    if (!item?.file) return;
-    const outcome = await executeSessionFileUpload(
-      this.api,
-      nodeId,
-      sessionId,
-      localId,
-      item.file,
-      prevStatus,
-    );
-    if (this.getSessionGeneration(key) !== gen) return;
-    this.patchUpload(key, localId, (u) =>
-      outcome.ok
-        ? { ...u, status: "accepted", ref: outcome.ref, error: null }
-        : { ...u, status: outcome.status, error: outcome.error },
-    );
+    if (!item?.file || item.status !== "uploading") return;
+    const uploadKey = `${key}\u0000${localId}`;
+    this.uploadControllers[uploadKey]?.abort();
+    const controller = new AbortController();
+    this.uploadControllers[uploadKey] = controller;
+    try {
+      const outcome = await executeSessionFileUpload(
+        this.api,
+        nodeId,
+        sessionId,
+        localId,
+        item.file,
+        prevStatus,
+        controller.signal,
+      );
+      if (this.getSessionGeneration(key) !== gen) return;
+      this.patchUpload(key, localId, (u) =>
+        outcome.ok
+          ? { ...u, status: "accepted", ref: outcome.ref, error: null }
+          : { ...u, status: outcome.status, error: outcome.error },
+      );
+    } finally {
+      if (this.uploadControllers[uploadKey] === controller) {
+        delete this.uploadControllers[uploadKey];
+      }
+    }
   }
 
   hasFileSearchCapability(): boolean {

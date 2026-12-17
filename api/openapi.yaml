@@ -3874,8 +3874,10 @@ components:
           type: string
         thinkingLevel:
           type: string
+          description: Omitting preserves the current value; passing an empty string `""` explicitly clears it.
         serviceTier:
           type: string
+          description: Omitting preserves the current value; passing an empty string `""` explicitly clears it.
         permissionMode:
           type: string
         snooze:
@@ -5630,6 +5632,16 @@ components:
         otherBlockingSessions:
           type: integer
           format: int32
+        resumableSessions:
+          type: integer
+          format: int32
+          description: Optional count of running sessions currently eligible to attempt automatic resume after restart. Omitted by legacy nodes.
+        nonResumableReasons:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int32
+          description: Optional breakdown of running sessions excluded from automatic resume, keyed by reason code.
 
     NodeUpdateStatus:
       type: object

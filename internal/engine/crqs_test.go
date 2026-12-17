@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -12,12 +13,15 @@ import (
 )
 
 type stubForgeClient struct {
-	status     domain.NodeForgeStatus
-	byBranch   map[string][]domain.ChangeRequest
-	byNumber   map[int]*domain.ChangeRequest
-	knownGH    map[string]struct{}
-	knownGL    map[string]struct{}
-	loginCalls []domain.ForgeAuthLoginCmd
+	status      domain.NodeForgeStatus
+	byBranch    map[string][]domain.ChangeRequest
+	byBranchErr error
+	byNumber    map[int]*domain.ChangeRequest
+	byNumberErr map[int]error
+	numberCalls []int
+	knownGH     map[string]struct{}
+	knownGL     map[string]struct{}
+	loginCalls  []domain.ForgeAuthLoginCmd
 }
 
 func (s *stubForgeClient) ProbeStatus(_ context.Context, _ map[domain.ForgeProvider][]string, _ bool) (domain.NodeForgeStatus, error) {
@@ -49,10 +53,17 @@ func (s *stubForgeClient) SetConfig(_ context.Context, _ domain.NodeForgeConfig,
 }
 
 func (s *stubForgeClient) QueryByBranch(_ context.Context, _ domain.ForgeProvider, _, _, branch string, _ bool) ([]domain.ChangeRequest, error) {
+	if s.byBranchErr != nil {
+		return nil, s.byBranchErr
+	}
 	return s.byBranch[branch], nil
 }
 
 func (s *stubForgeClient) QueryByNumber(_ context.Context, _ domain.ForgeProvider, _, _ string, number int, _ bool) (*domain.ChangeRequest, error) {
+	s.numberCalls = append(s.numberCalls, number)
+	if err := s.byNumberErr[number]; err != nil {
+		return nil, err
+	}
 	return s.byNumber[number], nil
 }
 
@@ -139,16 +150,22 @@ func TestComputeWorkspaceForgeIssuesFlagsUnauthenticatedRepoHost(t *testing.T) {
 type stubRemoteWorkspace struct {
 	domain.WorkspaceInspector
 	remotes []domain.GitRemoteRef
+	view    domain.WorkspaceView
 }
 
 func (s stubRemoteWorkspace) ListGitRemotes(_ context.Context, _ domain.ProjectRef) ([]domain.GitRemoteRef, error) {
 	return s.remotes, nil
 }
 
+func (s stubRemoteWorkspace) InspectWorkspace(_ context.Context, _ []domain.ProjectRef) (domain.WorkspaceView, error) {
+	return s.view, nil
+}
+
 type stubSinkCRQStore struct {
 	domain.Store
 	mu       sync.Mutex
 	seq      int64
+	projects []domain.ProjectRef
 	upserted []domain.ChangeRequest
 }
 
@@ -161,7 +178,11 @@ func (s *stubSinkCRQStore) GetSession(_ context.Context, id string) (domain.Sess
 }
 
 func (s *stubSinkCRQStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) {
-	return nil, nil
+	return append([]domain.ProjectRef(nil), s.projects...), nil
+}
+
+func (s *stubSinkCRQStore) ReadEventsAfter(context.Context, string, int64, int) ([]domain.StreamEvent, bool, error) {
+	return nil, false, nil
 }
 
 func (s *stubSinkCRQStore) AppendEvents(_ context.Context, sessionID string, events []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
@@ -185,7 +206,20 @@ func (s *stubSinkCRQStore) AppendEvents(_ context.Context, sessionID string, eve
 func (s *stubSinkCRQStore) UpsertSessionChangeRequests(_ context.Context, _ string, items []domain.ChangeRequest) (int64, bool, error) {
 	s.mu.Lock()
 	s.seq++
-	s.upserted = append(s.upserted, items...)
+	for _, item := range items {
+		k := domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number)
+		replaced := false
+		for i := range s.upserted {
+			if domain.ChangeRequestKey(s.upserted[i].Provider, s.upserted[i].Host, s.upserted[i].RepoPath, s.upserted[i].Number) == k {
+				s.upserted[i] = item
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			s.upserted = append(s.upserted, item)
+		}
+	}
 	seq := s.seq
 	s.mu.Unlock()
 	return seq, true, nil
@@ -511,4 +545,148 @@ func extractCRQRefsFromEvents(events []domain.StreamEvent, github, gitlab map[st
 		out = append(out, r.ChangeRequestRef)
 	}
 	return out
+}
+
+func TestRefreshSessionChangeRequestsPartialItemFallsThroughAndSurfacesError(t *testing.T) {
+	ctx := t.Context()
+	proj := domain.ProjectRef{Name: "demo-kit", CanonicalPath: "/repos/demo-kit", Kind: domain.ProjectKindRepo}
+	st := &stubSinkCRQStore{projects: []domain.ProjectRef{proj}}
+	ws := stubRemoteWorkspace{
+		remotes: []domain.GitRemoteRef{
+			{RemoteName: "origin", Host: "gitlab.example.com", RepoPath: "org/demo-kit"},
+		},
+		view: domain.WorkspaceView{
+			Projects: []domain.WorkspaceProjectStatus{
+				{Project: proj, Branch: "feat/ci"},
+			},
+		},
+	}
+	fc := &stubForgeClient{
+		knownGL: map[string]struct{}{"gitlab.example.com": {}},
+		byBranch: map[string][]domain.ChangeRequest{
+			"feat/ci": {
+				{
+					Provider:      domain.ForgeProviderGitLab,
+					Host:          "gitlab.example.com",
+					RepoPath:      "org/demo-kit",
+					Number:        93,
+					Branch:        "feat/ci",
+					Title:         "Updated MR title",
+					State:         domain.ChangeRequestStateOpen,
+					CIState:       domain.ChangeRequestCIStateUnknown,
+					Authoritative: false,
+				},
+				{
+					Provider:      domain.ForgeProviderGitLab,
+					Host:          "gitlab.example.com",
+					RepoPath:      "org/demo-kit",
+					Number:        94,
+					Branch:        "feat/ci",
+					Title:         "Authoritative MR",
+					State:         domain.ChangeRequestStateOpen,
+					CIState:       domain.ChangeRequestCIStatePassed,
+					Authoritative: true,
+				},
+			},
+		},
+		byNumberErr: map[int]error{
+			93: errors.New("glab api mr view: 500 Internal Server Error"),
+		},
+	}
+
+	eng, err := New(Config{
+		DataDir:   t.TempDir(),
+		Store:     st,
+		Workspace: ws,
+		Forge:     fc,
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	// Manual refresh must commit partial title update, retry #93 via QueryByNumber (not #94),
+	// and return an error instead of reporting silent success.
+	_, err = eng.RefreshSessionChangeRequests(ctx, "sess-refresh-partial")
+	if err == nil || !strings.Contains(err.Error(), "500 Internal Server Error") {
+		t.Fatalf("RefreshSessionChangeRequests err = %v, want detail failure error", err)
+	}
+	if len(fc.numberCalls) != 1 || fc.numberCalls[0] != 93 {
+		t.Fatalf("QueryByNumber calls = %v, want [93] only (authoritative #94 skipped)", fc.numberCalls)
+	}
+	stored, _ := st.ListSessionChangeRequests(ctx, "sess-refresh-partial")
+	foundPartial := false
+	for _, item := range stored {
+		if item.Number == 93 && item.Title == "Updated MR title" {
+			foundPartial = true
+		}
+	}
+	if !foundPartial {
+		t.Fatalf("partial MR title update was not persisted before returning error: %+v", stored)
+	}
+
+	// Once QueryByNumber recovers, manual refresh succeeds cleanly.
+	fc.numberCalls = nil
+	fc.byNumberErr = nil
+	fc.byNumber = map[int]*domain.ChangeRequest{
+		93: {
+			Provider:      domain.ForgeProviderGitLab,
+			Host:          "gitlab.example.com",
+			RepoPath:      "org/demo-kit",
+			Number:        93,
+			Branch:        "feat/ci",
+			Title:         "Updated MR title",
+			State:         domain.ChangeRequestStateOpen,
+			CIState:       domain.ChangeRequestCIStatePassed,
+			Authoritative: true,
+		},
+	}
+	items, err := eng.RefreshSessionChangeRequests(ctx, "sess-refresh-partial")
+	if err != nil {
+		t.Fatalf("recovered RefreshSessionChangeRequests err = %v", err)
+	}
+	if len(items) == 0 || len(fc.numberCalls) != 1 || fc.numberCalls[0] != 93 {
+		t.Fatalf("recovered refresh items=%d calls=%v", len(items), fc.numberCalls)
+	}
+}
+
+func TestRefreshSessionChangeRequestsSurfacesBranchErrorOnlyWhenForced(t *testing.T) {
+	ctx := t.Context()
+	proj := domain.ProjectRef{Name: "zavod-next", CanonicalPath: "/repos/zavod-next", Kind: domain.ProjectKindRepo}
+	st := &stubSinkCRQStore{projects: []domain.ProjectRef{proj}}
+	ws := stubRemoteWorkspace{
+		remotes: []domain.GitRemoteRef{
+			{RemoteName: "origin", Host: "github.com", RepoPath: "org/zavod-next"},
+		},
+		view: domain.WorkspaceView{
+			Projects: []domain.WorkspaceProjectStatus{
+				{Project: proj, Branch: "feat/branch-err"},
+			},
+		},
+	}
+	fc := &stubForgeClient{
+		knownGH:     map[string]struct{}{"github.com": {}},
+		byBranchErr: errors.New("gh pr list: network timeout"),
+	}
+
+	eng, err := New(Config{
+		DataDir:   t.TempDir(),
+		Store:     st,
+		Workspace: ws,
+		Forge:     fc,
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	// Background refresh (force=false) tolerates transient forge query failures silently.
+	if err := eng.syncSessionChangeRequests(ctx, "sess-branch-err", false); err != nil {
+		t.Fatalf("background syncSessionChangeRequests err = %v, want nil", err)
+	}
+
+	// Manual refresh (force=true) surfaces the query failure to the caller.
+	if _, err := eng.RefreshSessionChangeRequests(ctx, "sess-branch-err"); err == nil || !strings.Contains(err.Error(), "network timeout") {
+		t.Fatalf("manual RefreshSessionChangeRequests err = %v, want network timeout error", err)
+	}
 }

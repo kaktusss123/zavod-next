@@ -234,6 +234,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
           runningSessions: 2,
           waitingInputSessions: 1,
           otherBlockingSessions: 0,
+          resumableSessions: 2,
         },
       }),
     });
@@ -308,12 +309,12 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
         modal.querySelector('[data-testid="update-release-link-node-peer"]'),
       ).toBeNull();
 
-      // Active sessions notice displayed
+      // Active sessions notice displayed honestly ("попытаются продолжить работу")
       const activityNotice = modal.querySelector(
         '[data-testid="update-activity-notice-node-hub"]',
       )!;
       expect(activityNotice.textContent).toContain(
-        "Активных ходов: 2 — продолжат работу после перезапуска",
+        "Активных ходов: 2 — попытаются продолжить работу после перезапуска",
       );
       expect(activityNotice.textContent).toContain(
         "Ждут ответа: 1 — диалоги сбросятся при перезапуске",
@@ -1110,6 +1111,155 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       expect(note.textContent).toContain("Не удалось запустить исполнителя.");
     } finally {
       unmount(card);
+    }
+  });
+
+  it("displays honest auto-resume eligibility breakdown with Russian reasons and neutral fallback for legacy nodes", async () => {
+    const api = createMockApi();
+    const updates = new UpdatesStore(api, {
+      getLocalNodeId: () => "node-modern",
+      fetchHealth: vi.fn(),
+      reload: vi.fn(),
+    });
+    const nodes: NodeInfo[] = [
+      {
+        nodeId: "node-modern",
+        name: "modern-node",
+        role: "local",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        nodeId: "node-zero",
+        name: "zero-resumable-node",
+        role: "node",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        nodeId: "node-legacy",
+        name: "legacy-node",
+        role: "node",
+        state: "online",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+    ];
+    const available = {
+      tag: "edge",
+      version: "edge",
+      commit: "def5678999999999999999999999999999999999",
+    };
+
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-modern",
+      status: makeUpdateStatus({
+        state: "available",
+        available,
+        activity: {
+          runningSessions: 2,
+          waitingInputSessions: 0,
+          otherBlockingSessions: 0,
+          resumableSessions: 1,
+          nonResumableReasons: {
+            empty_native_session_id: 1,
+          },
+        },
+      }),
+    });
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-zero",
+      status: makeUpdateStatus({
+        state: "available",
+        available,
+        activity: {
+          runningSessions: 2,
+          waitingInputSessions: 0,
+          otherBlockingSessions: 0,
+          resumableSessions: 0,
+          nonResumableReasons: {
+            pending_or_uncertain_delivery: 1,
+            no_active_runtime: 1,
+          },
+        },
+      }),
+    });
+    updates.handleFrame({
+      type: "node.update",
+      nodeId: "node-legacy",
+      status: makeUpdateStatus({
+        state: "available",
+        available,
+        activity: {
+          runningSessions: 2,
+          waitingInputSessions: 0,
+          otherBlockingSessions: 0,
+          // resumableSessions intentionally omitted to simulate legacy node
+        },
+      }),
+    });
+
+    const component = mount(UpdatesModal, {
+      target: host,
+      props: {
+        open: true,
+        updates,
+        nodes,
+        localNodeId: "node-modern",
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+
+      const modernNotice = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-activity-notice-node-modern"]',
+      )!;
+      expect(modernNotice.textContent).toContain(
+        "Активных ходов: 2 — попытаются продолжить работу: 1, без автопродолжения: 1",
+      );
+      const modernReasons = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-activity-reasons-node-modern"]',
+      )!;
+      expect(modernReasons.textContent).toContain(
+        "нет идентификатора сессии исполнителя: 1",
+      );
+
+      const zeroNotice = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-activity-notice-node-zero"]',
+      )!;
+      expect(zeroNotice.textContent).toContain(
+        "Активных ходов: 2 — без автопродолжения: 2",
+      );
+      expect(zeroNotice.textContent).not.toContain("попытаются продолжить работу");
+      const zeroReasons = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-activity-reasons-node-zero"]',
+      )!;
+      expect(zeroReasons.textContent).toContain(
+        "незавершённая или неподтверждённая доставка: 1",
+      );
+      expect(zeroReasons.textContent).toContain(
+        "нет активного процесса исполнителя: 1",
+      );
+
+      const legacyNotice = document.body.querySelector<HTMLElement>(
+        '[data-testid="update-activity-notice-node-legacy"]',
+      )!;
+      expect(legacyNotice.textContent).toContain("Активных ходов: 2");
+      expect(legacyNotice.textContent).toContain(
+        "узел не передаёт состав автопродолжения",
+      );
+      expect(legacyNotice.textContent).not.toContain(
+        "продолжат работу после перезапуска",
+      );
+    } finally {
+      updates.destroy();
+      unmount(component);
     }
   });
 });

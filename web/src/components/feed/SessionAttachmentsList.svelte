@@ -21,6 +21,7 @@
     isPhone?: boolean;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreview: (item: SessionUploadItem, triggerEl: HTMLElement | null) => void;
+    onCancel?: (localId: string) => void;
     onReconcile: (localId: string) => void;
     onRetry: (localId: string) => void;
     onReuploadAsNew: (localId: string) => void;
@@ -33,6 +34,7 @@
     isPhone = false,
     resolveAttachmentUrl,
     onPreview,
+    onCancel,
     onReconcile,
     onRetry,
     onReuploadAsNew,
@@ -201,7 +203,17 @@
             </button>
           </Tooltip>
 
-          {#if item.status === "uncertain"}
+          {#if item.status === "uploading" && onCancel}
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="session-attachment-cancel-btn"
+              class={isPhone ? "min-h-[44px] px-3" : ""}
+              onclick={() => onCancel(item.localId)}
+            >
+              Отменить
+            </Button>
+          {:else if item.status === "uncertain"}
             <Button
               variant="secondary"
               size="xs"

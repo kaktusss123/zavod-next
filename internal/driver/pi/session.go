@@ -72,7 +72,7 @@ type Session struct {
 	turn                *activeTurn
 	compactionTurnID    *string
 	dialogs             map[string]*pendingDialog
-	askV2Cont           *askV2Continuation
+	askV2Wait           *askV2Waiter
 	askV2SeenInvocation string
 	askV2AnsweredAny    bool
 	closed              bool

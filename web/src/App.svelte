@@ -821,6 +821,31 @@
     hasConfirmedNodeCatalog(app.shell.nodeList, app.shell.localNodeId),
   );
 
+  // Reconcile a restored first-send attempt link after catalog confirmation
+  // without auto-recreating or auto-sending on reload.
+  let lastAutoReconcileKey: string | null = null;
+  $effect(() => {
+    const attempt = app.firstSend.attempt;
+    if (!app.firstSend.needsRestoredReconciliation || !attempt) {
+      lastAutoReconcileKey = null;
+      return;
+    }
+    if (!nodesLoaded || app.ws.status !== "connected" || app.firstSend.busy) return;
+    const node = app.shell.getNode(attempt.nodeId);
+    const route = app.intake.routeFor(attempt.nodeId);
+    if (node && node.state === "online" && route.kind === "unknown") return;
+    const key = `${attempt.createCommandId}\u0000${attempt.nodeId}\u0000${node?.state ?? "missing"}\u0000${route.kind}`;
+    if (lastAutoReconcileKey === key) return;
+    lastAutoReconcileKey = key;
+    untrack(() => {
+      void app.firstSend.reconcileRestoredAttempt().then((res) => {
+        if (res.kind === "completed" && res.shouldNavigate) {
+          handleSelectSession(res.target.nodeId, res.target.sessionId);
+        }
+      });
+    });
+  });
+
   // Populate initial draft node only after the REST catalog confirms localNodeId,
   // and keep capabilities synced without ever overwriting user selections or
   // auto-switching an offline/missing node.
@@ -948,12 +973,16 @@
       },
     );
   });
+  let activeIntakeRoute = $derived(
+    app.session.activeNodeId ? app.intake.routeFor(app.session.activeNodeId) : null,
+  );
   let writeDisabledReason = $derived(
     getSessionWriteDisabledReason({
       nodeState: activeNode?.state,
       wsStatus: app.ws.status,
       resyncing: app.session.resyncing,
       subscriptionError,
+      intakeRoute: activeIntakeRoute,
     }),
   );
   const activeFirstSendLocked = $derived(
@@ -1459,7 +1488,7 @@
 
   const isOptimisticFirstSend = $derived(
     !isSessionRoute &&
-      app.firstSend.busy &&
+      app.firstSend.activity === "submitting" &&
       (app.firstSend.draft.text.trim().length > 0 ||
         app.firstSend.files.length > 0),
   );

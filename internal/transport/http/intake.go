@@ -80,17 +80,21 @@ func (s *Server) GetCommandReceipt(ctx context.Context, req api.GetCommandReceip
 	return api.GetCommandReceipt200JSONResponse{IntakeReceiptJSONResponse: intakeReceiptToAPI(receipt)}, nil
 }
 
-func (s *Server) AcceptCommandUpload(ctx context.Context, req api.AcceptCommandUploadRequestObject) (api.AcceptCommandUploadResponseObject, error) {
+func (s *Server) AcceptCommandUpload(ctx context.Context, req api.AcceptCommandUploadRequestObject) (_ api.AcceptCommandUploadResponseObject, retErr error) {
 	address := domain.IntakeAddress{NodeID: req.NodeId, NodeEpoch: req.NodeEpoch, CommandID: req.CommandId.String()}
 	local, peers, err := s.intakeRoute(ctx, address)
 	if err != nil {
 		return nil, err
 	}
-	file, err := s.openMultipartUpload(req.Body)
+	file, err := s.openMultipartUpload(ctx, req.Body)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		if retErr == nil {
+			_ = file.Close()
+		}
+	}()
 	upload := domain.IntakeUploadRequest{
 		Address: address, SessionID: req.Id, AttachmentID: req.AttachmentId,
 		Filename: file.filename, MIMEType: file.mimeType,

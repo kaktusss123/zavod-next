@@ -100,7 +100,15 @@ function createTestIntake(
   return new CommandIntake(
     (id) =>
       id === nodeId
-        ? { nodeId, name: nodeId, role: "hub", state: "online", nodeEpoch, capabilities: [] }
+        ? {
+            nodeId,
+            name: nodeId,
+            role: "hub",
+            state: "online",
+            nodeEpoch,
+            supportsCommandIntake: true,
+            capabilities: [],
+          }
         : undefined,
     undefined,
     (id) => id === nodeId,
@@ -1103,6 +1111,147 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
     expect(session.events.map((e) => e.seq)).toEqual([25]);
     expect(session.getCursor(nodeId, "sess-target")).toEqual({ nodeEpoch: "epoch-1", seq: 25 });
+  });
+
+  it("purges offline snapshot and subagent selection on seq_gap without affecting neighbor sessions or normal offline viewing", () => {
+    let online = true;
+    const sent: WSClientFrame[] = [];
+    const transport = {
+      get status(): "connected" | "disconnected" {
+        return online ? "connected" : "disconnected";
+      },
+      send(frame: WSClientFrame) {
+        if (!online) return false;
+        sent.push(frame);
+        return true;
+      },
+    };
+    let nextSub = 0;
+    const session = new SessionStore(transport, undefined, () => `sub-${++nextSub}`);
+    const composer = new ComposerStore(createZavodApi());
+    const nodeId = "work-mac";
+    const createdAt = "2026-01-01T00:00:00Z";
+    const makeEv = (sessionId: string, seq: number, text: string): StreamEvent => ({
+      seq,
+      sessionId,
+      streamId: `stream-${sessionId}`,
+      createdAt,
+      payload: { kind: "message", role: "assistant", text },
+    });
+
+    // Open two sessions so both have cached read-only offline snapshots.
+    const sub2 = session.open(nodeId, "sess-2");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub2,
+      nodeId,
+      sessionId: "sess-2",
+      nodeEpoch: "epoch-1",
+      seq: 5,
+      state: makeSnapshotState("sess-2", [makeEv("sess-2", 5, "neighbor-visible")]),
+    });
+
+    const sub1 = session.open(nodeId, "sess-1");
+    composer.setDraftText(nodeId, "sess-1", "unsent local draft");
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      state: {
+        ...makeSnapshotState("sess-1", [makeEv("sess-1", 10, "pre-gap-stale-secret")]),
+        streams: [
+          makeRootStream("sess-1"),
+          { ...makeRootStream("sess-1"), id: "subagent-1", role: "subagent", title: "child" },
+        ],
+      },
+    });
+    session.selectSubagent("subagent-1");
+    expect(session.hasOfflineSnapshot(nodeId, "sess-1")).toBe(true);
+    expect(session.hasOfflineSnapshot(nodeId, "sess-2")).toBe(true);
+    expect(session.selectedSubagentStreamId).toBe("subagent-1");
+
+    // Receive seq_gap on sess-1: cached snapshot, visible feed, subagent selection, and cursor clear immediately.
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-1",
+      reason: "seq_gap",
+    });
+    const subAfterGap = session.activeSubId!;
+    expect(subAfterGap).not.toBe(sub1);
+    expect(session.hasOfflineSnapshot(nodeId, "sess-1")).toBe(false);
+    expect(session.offlineSnapshot).toBeNull();
+    expect(session.selectedSubagentStreamId).toBeNull();
+    expect(session.events).toEqual([]);
+    expect(session.streams).toEqual([]);
+    expect(session.getCursor(nodeId, "sess-1")).toBeUndefined();
+    expect(session.hasOfflineSnapshot(nodeId, "sess-2")).toBe(true);
+    expect(composer.getDraft(nodeId, "sess-1").text).toBe("unsent local draft");
+
+    // Node drops offline before replacement snapshot arrives: pre-gap snapshot MUST NOT reappear.
+    session.handleFrame({
+      type: "node.status",
+      nodeId,
+      state: "offline",
+      nodeEpoch: "epoch-1",
+    });
+    expect(session.subscriptionError).toBe("node_offline");
+    expect(session.offlineSnapshot).toBeNull();
+    expect(session.events).toEqual([]);
+
+    // Switch to sess-2 while disconnected: normal offline snapshot without seq_gap remains viewable.
+    online = false;
+    session.open(nodeId, "sess-2");
+    expect(session.subscriptionError).toBe("connection_unavailable");
+    expect(session.offlineSnapshot?.sessionId).toBe("sess-2");
+    expect(session.offlineSnapshot?.events.map((e) => (e.payload.kind === "message" ? e.payload.text : ""))).toEqual([
+      "neighbor-visible",
+    ]);
+
+    // Switch back to sess-1 while still disconnected: zero stale history ever appears.
+    const subReturnOffline = session.open(nodeId, "sess-1");
+    expect(session.subscriptionError).toBe("connection_unavailable");
+    expect(session.offlineSnapshot).toBeNull();
+    expect(session.events).toEqual([]);
+    expect(session.hasOfflineSnapshot(nodeId, "sess-1")).toBe(false);
+    expect(composer.getDraft(nodeId, "sess-1").text).toBe("unsent local draft");
+
+    // Late frame from the superseded pre-gap subscription must be rejected.
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: sub1,
+      nodeId,
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      state: makeSnapshotState("sess-1", [makeEv("sess-1", 10, "pre-gap-stale-secret")]),
+    });
+    expect(session.events).toEqual([]);
+    expect(session.offlineSnapshot).toBeNull();
+    expect(session.hasOfflineSnapshot(nodeId, "sess-1")).toBe(false);
+
+    // Reconnect and deliver fresh snapshot on the current subscription.
+    online = true;
+    const subFresh = session.resubscribe(false)!;
+    expect(subFresh).not.toBe(subReturnOffline);
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: subFresh,
+      nodeId,
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 12,
+      state: makeSnapshotState("sess-1", [makeEv("sess-1", 12, "corrected-history")]),
+    });
+    expect(session.events.map((e) => (e.payload.kind === "message" ? e.payload.text : ""))).toEqual([
+      "corrected-history",
+    ]);
+    expect(session.hasOfflineSnapshot(nodeId, "sess-1")).toBe(true);
+    expect(composer.getDraft(nodeId, "sess-1").text).toBe("unsent local draft");
   });
 });
 

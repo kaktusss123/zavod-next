@@ -91,7 +91,7 @@
   });
 
   function fileDisplayName(item: FirstSendFile, index: number): string {
-    return item.ref?.name ?? item.file?.name ?? `Вложение ${index + 1}`;
+    return item.ref?.name ?? item.file?.name ?? item.restoredName ?? `Вложение ${index + 1}`;
   }
 
   function fileStatusLabel(item: FirstSendFile): string {
@@ -251,7 +251,28 @@
         {/if}
 
         {#if !firstSend.isInputFrozen}
-          {#if item.status === "failed"}
+          {#if item.status === "uploading"}
+            <Button
+              variant="ghost"
+              size="xs"
+              data-testid="draft-file-cancel-btn"
+              class={isPhone ? "min-h-[44px] px-3" : ""}
+              onclick={() => firstSend.cancelUpload(item.attachmentId)}
+            >
+              Отменить
+            </Button>
+          {:else if item.status === "uncertain" && firstSend.attempt?.sessionId}
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="draft-file-reconcile-btn"
+              class={isPhone ? "min-h-[44px] px-3" : ""}
+              disabled={firstSend.busy}
+              onclick={() => void firstSend.reconcileFile(item.attachmentId)}
+            >
+              Сверить
+            </Button>
+          {:else if item.status === "failed"}
             <Button
               variant="secondary"
               size="xs"

@@ -34,7 +34,7 @@ type DialogueMessage struct {
 // and conditional compare-and-set title updates.
 type SessionAutoRenameStore interface {
 	ReadSessionDialogue(ctx context.Context, sessionID string) ([]DialogueMessage, error)
-	UpdateSessionTitleIfMatch(ctx context.Context, sessionID, expectedTitle, newTitle string) (Session, *StreamEvent, bool, error)
+	UpdateSessionTitleIfMatch(ctx context.Context, sessionID, expectedTitle, newTitle string, allowManual bool) (Session, *StreamEvent, bool, error)
 }
 
 // SessionTitleService is an optional EngineService capability for on-demand LLM title regeneration.

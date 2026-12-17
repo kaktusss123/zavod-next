@@ -3,7 +3,6 @@ package atlassian
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -77,7 +76,7 @@ func (s *Service) searchPages(ctx context.Context, c *connection, cql string, po
 	return res, nil
 }
 
-func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, pageID string) ([]Attachment, error) {
+func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, pageID string) ([]Attachment, bool, error) {
 	params := url.Values{"limit": {strconv.Itoa(maxLinkedItems)}}
 	if c.Edition == cloud {
 		var page struct {
@@ -91,9 +90,9 @@ func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, 
 		}
 		if err := s.request(ctx, c, "/api/v2/pages/"+pageID+"/attachments", params, nil, &page); err != nil {
 			if errors.Is(err, errRevoked) {
-				return nil, err
+				return nil, false, err
 			}
-			return nil, nil
+			return nil, true, nil
 		}
 		out := make([]Attachment, 0, min(len(page.Results), maxLinkedItems))
 		for _, att := range page.Results {
@@ -112,7 +111,7 @@ func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, 
 				Created:  strings.TrimSpace(att.CreatedAt),
 			})
 		}
-		return out, nil
+		return out, false, nil
 	}
 
 	var page struct {
@@ -136,9 +135,9 @@ func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, 
 	}
 	if err := s.request(ctx, c, "/rest/api/content/"+pageID+"/child/attachment", params, nil, &page); err != nil {
 		if errors.Is(err, errRevoked) {
-			return nil, err
+			return nil, false, err
 		}
-		return nil, nil
+		return nil, true, nil
 	}
 	out := make([]Attachment, 0, min(len(page.Results), maxLinkedItems))
 	for _, att := range page.Results {
@@ -162,7 +161,7 @@ func (s *Service) listConfluenceAttachments(ctx context.Context, c *connection, 
 			Author:   strings.TrimSpace(att.Version.By.DisplayName),
 		})
 	}
-	return out, nil
+	return out, false, nil
 }
 
 func (s *Service) page(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
@@ -213,40 +212,47 @@ func (s *Service) page(ctx context.Context, c *connection, q Query, pos cursor) 
 	if c.containsCredential(storage) {
 		return Result{}, errMalformed
 	}
-	attachments, err := s.listConfluenceAttachments(ctx, c, id)
-	if err != nil {
-		return Result{}, err
-	}
-	item.Attachments = attachments
-
-	md, headings, rendered := renderConfluenceMarkdown(storage)
-	if len(headings) > 0 {
-		item.Headings = headings
-	}
-	item.Body = storage
-	if format != "storage" && rendered {
-		item.Body = md
-	}
-	if section != "" {
-		secBody, found := extractMarkdownSection(item.Body, section)
-		if !found {
-			return Result{}, sectionNotFoundError(section, item.Headings)
+	if pos.Offset == 0 {
+		attachments, unavailable, err := s.listConfluenceAttachments(ctx, c, id)
+		if err != nil {
+			return Result{}, err
 		}
-		item.Body = secBody
+		item.Attachments = attachments
+		item.AttachmentsUnavailable = unavailable
 	}
-	return c.document(item, pos, q.maxChunk)
-}
 
-func sectionNotFoundError(section string, headings []string) error {
-	if len(headings) == 0 {
-		return fmt.Errorf("section %q not found (page has no headings)", section)
+	sectionKey := ""
+	if format == "storage" {
+		if pos.Offset == 0 {
+			doc := renderConfluenceMarkdown(storage)
+			item.Headings, item.HeadingsTotal, item.HeadingsTruncated = capHeadings(doc.headings)
+		}
+		item.Body = storage
+	} else {
+		doc := renderConfluenceMarkdown(storage)
+		if pos.Offset == 0 {
+			item.Headings, item.HeadingsTotal, item.HeadingsTruncated = capHeadings(doc.headings)
+		}
+		switch {
+		case section != "":
+			if !doc.ok {
+				return Result{}, errors.New("cannot filter section: Confluence page storage could not be rendered as Markdown")
+			}
+			secBody, key, err := doc.extractSection(section)
+			if err != nil {
+				return Result{}, err
+			}
+			item.Body = secBody
+			sectionKey = key
+		case doc.ok:
+			item.Body = doc.markdown
+		default:
+			item.Body = storage
+		}
 	}
-	const maxList = 15
-	shown := headings
-	suffix := ""
-	if len(shown) > maxList {
-		shown = shown[:maxList]
-		suffix = fmt.Sprintf(" (+%d more)", len(headings)-maxList)
-	}
-	return fmt.Errorf("section %q not found; available headings: %s%s", section, strings.Join(shown, ", "), suffix)
+	return c.document(item, pos, q.maxChunk, chunkScope{
+		operation:  ConfluencePage,
+		format:     format,
+		sectionKey: sectionKey,
+	})
 }

@@ -166,7 +166,6 @@ type Session struct {
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string
-	ServiceTier            string
 	PermissionMode         string
 	Status                 string
 	QueuePaused            int64
@@ -177,7 +176,9 @@ type Session struct {
 	CreatedAt              string
 	UpdatedAt              string
 	IntakeFence            int64
+	ServiceTier            string
 	StatusChangedAt        string
+	TitleManual            int64
 }
 
 type SessionCrq struct {
@@ -196,6 +197,14 @@ type SessionCrq struct {
 	CiRunID     string
 	Source      string
 	UpdatedAt   string
+}
+
+type SessionCrqExclusion struct {
+	SessionID string
+	Provider  string
+	Host      string
+	RepoPath  string
+	Number    int64
 }
 
 type SessionProject struct {
@@ -236,6 +245,15 @@ type SessionSnooze struct {
 	SnoozedUntil     sql.NullString
 	SnoozeIndefinite int64
 	UpdatedAt        string
+}
+
+type SessionTask struct {
+	SessionID  string
+	TaskKey    string
+	TaskTitle  string
+	TaskUrl    string
+	TaskSource string
+	UpdatedAt  string
 }
 
 type ShellSessionSummary struct {

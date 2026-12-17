@@ -149,3 +149,75 @@ func TestCapabilitiesUsesGlobalSettingsDefaultMode(t *testing.T) {
 		t.Fatalf("DefaultPermissionMode after env override = %q, want auto", caps2.DefaultPermissionMode)
 	}
 }
+
+func TestResolveAppDataDirPrecedenceAndDefault(t *testing.T) {
+	dirLaunch := filepath.Join(t.TempDir(), "launch")
+	dirExtra := filepath.Join(t.TempDir(), "extra")
+	dirCfg := filepath.Join(t.TempDir(), "cfg")
+	dirEnv := filepath.Join(t.TempDir(), "env")
+
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", dirEnv)
+
+	// 1. launchEnv wins over ExtraEnv, AppDataDir, and process env.
+	got := resolveAppDataDir(
+		Config{AppDataDir: dirCfg, ExtraEnv: map[string]string{"ANTIGRAVITY_APP_DATA_DIR": dirExtra}},
+		map[string]string{"ANTIGRAVITY_APP_DATA_DIR": dirLaunch},
+	)
+	if got != dirLaunch {
+		t.Fatalf("launchEnv precedence = %q, want %q", got, dirLaunch)
+	}
+
+	// 2. ExtraEnv wins over AppDataDir and process env.
+	got = resolveAppDataDir(
+		Config{AppDataDir: dirCfg, ExtraEnv: map[string]string{"ANTIGRAVITY_APP_DATA_DIR": dirExtra}},
+		nil,
+	)
+	if got != dirExtra {
+		t.Fatalf("ExtraEnv precedence = %q, want %q", got, dirExtra)
+	}
+
+	// 3. cfg.AppDataDir wins over process env.
+	got = resolveAppDataDir(Config{AppDataDir: dirCfg}, nil)
+	if got != dirCfg {
+		t.Fatalf("AppDataDir precedence = %q, want %q", got, dirCfg)
+	}
+
+	// 4. Process env ANTIGRAVITY_APP_DATA_DIR wins over default home path.
+	got = resolveAppDataDir(Config{}, nil)
+	if got != dirEnv {
+		t.Fatalf("process env precedence = %q, want %q", got, dirEnv)
+	}
+
+	// 5. Default path falls back to ~/.gemini/antigravity-cli when unset.
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		t.Skip("UserHomeDir unavailable")
+	}
+	wantDefault := filepath.Join(home, ".gemini", "antigravity-cli")
+	if got := resolveAppDataDir(Config{}, nil); got != wantDefault {
+		t.Fatalf("default app data dir = %q, want %q", got, wantDefault)
+	}
+}
+
+func TestBuildCapabilitiesRespectsLaunchAndExtraEnvWithStaticModels(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"agentMode":"plan"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := New(Config{
+		Models: []domain.ModelInfo{{ID: "m1", DisplayName: "M1"}},
+	})
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+		Env: map[string]string{"ANTIGRAVITY_APP_DATA_DIR": dir},
+	})
+	caps := d.buildCapabilities(catalog{
+		availability:          domain.HarnessReady,
+		models:                []domain.ModelInfo{{ID: "m1", DisplayName: "M1"}},
+		modes:                 []string{"default", "auto", "plan"},
+		defaultPermissionMode: "default",
+	})
+	if caps.DefaultPermissionMode != "plan" {
+		t.Fatalf("DefaultPermissionMode = %q, want plan", caps.DefaultPermissionMode)
+	}
+}

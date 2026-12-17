@@ -400,6 +400,15 @@ func fakePi() int {
 						`{"v":1,"kind":"other","label":"Type a response…"}`,
 					},
 				})
+			case "ask-v2-other-no-followup":
+				dialog("ask-o-hang", "select", map[string]any{
+					"title": "Enter ticket",
+					"options": []string{
+						`{"v":1,"kind":"meta","label":"ask-v2","qid":"ticket","invocationId":"inv-h","i":0,"n":1}`,
+						`{"v":1,"kind":"option","label":"None"}`,
+						`{"v":1,"kind":"other","label":"Type a response…"}`,
+					},
+				})
 			case "park", "hold":
 			case "hold-with-primary":
 				primaryMsg := map[string]any{

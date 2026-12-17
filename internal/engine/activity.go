@@ -9,7 +9,7 @@ import (
 
 // NodeActivity reports local work that a restart would interrupt.
 func (e *Engine) NodeActivity(ctx context.Context) (domain.NodeActivity, error) {
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		return domain.NodeActivity{}, fmt.Errorf("engine is shutting down")
 	}
 	meta, err := e.nodeMeta(ctx)

@@ -36,6 +36,11 @@ UPDATE dialogs
 SET state = ?, resolved_at = ?
 WHERE request_id = ?;
 
+-- name: ReopenDialogPending :execrows
+UPDATE dialogs
+SET state = 'pending', answer_json = NULL, resolved_at = NULL
+WHERE request_id = ? AND state = 'answering';
+
 -- name: MarkAnsweringDialogsUncertain :execrows
 UPDATE dialogs
 SET state = CASE WHEN EXISTS (

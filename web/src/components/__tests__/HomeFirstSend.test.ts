@@ -1905,4 +1905,173 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(host.querySelector('[data-testid="draft-open-created"]')).toBeNull();
     expect(host.textContent).not.toContain("Сессия создана, первое сообщение доставлено.");
   });
+
+  it("treats confirmed nodes without supportsCommandIntake as read-only across first-send, open sessions, and Stop hotkeys, and unlocks reactively on catalog update", async () => {
+    let supported = false;
+    const stopSession = vi.fn<ZavodApi["stopSession"]>().mockResolvedValue({ ok: true });
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+
+    const stores = createTestStores({
+      stopSession,
+      createSession,
+      submitInput,
+      listNodes: vi.fn<ZavodApi["listNodes"]>(async () => ({
+        localNodeId: "node-local",
+        nodes: [
+          {
+            ...stores.shell.nodes["node-local"],
+            supportsCommandIntake: supported,
+          },
+        ],
+      })),
+    });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await stores.shell.loadNodes();
+    await mountApp(stores);
+
+    // 1. On Home draft: unsupported node blocks first-send launch.
+    stores.firstSend.setText("Should stay blocked");
+    await flushAll();
+    expect(stores.intake.routeFor("node-local")).toEqual({ kind: "unsupported" });
+    expect(sendButton(host).disabled).toBe(true);
+    sendButton(host).click();
+    await flushAll();
+    expect(createSession).not.toHaveBeenCalled();
+
+    // 2. Open running session: composer write and Stop (button + Cmd+.) are blocked.
+    await deliverSessionSnapshot(stores, makeSession({ id: "sess-ro", status: "running" }));
+    expect(sendButton(host)?.disabled ?? true).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true }));
+    await flushAll();
+    expect(stopSession).not.toHaveBeenCalled();
+
+    // 3. Catalog updates with supportsCommandIntake: true -> writes and Stop unlock immediately.
+    supported = true;
+    await stores.shell.loadNodes({ refresh: true });
+    await flushAll();
+    expect(stores.intake.routeFor("node-local")).toEqual({ kind: "addressed", nodeEpoch: "epoch-1" });
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: ".", metaKey: true, bubbles: true }));
+    await flushAll();
+    expect(stopSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-reconciles a restored first-send attempt after catalog confirmation without auto-creating or auto-sending", async () => {
+    const storage = window.sessionStorage;
+    storage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Restored message", nodeId: "node-local", harness: "codex" },
+        pendingAttachmentNames: [],
+        attempt: {
+          nodeId: "node-local",
+          nodeEpoch: "epoch-1",
+          createCommandId: "cmd-create-reload",
+          sessionId: null,
+          attachmentIds: [],
+          inputCommandId: null,
+        },
+      }),
+    );
+
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const stores = createTestStores(
+      { createSession, submitInput },
+      { firstSendStorage: storage },
+    );
+    const lookupSpy = vi.fn(async (addr: { nodeId: string; nodeEpoch: string; commandId: string }) => ({
+      ...addr,
+      operation: "create_session" as const,
+      sessionId: "sess-auto-reconciled",
+      state: "applied" as const,
+      replayed: false,
+    }));
+    stores.intake.configure({
+      submit: vi.fn(),
+      lookup: lookupSpy,
+      errorStatus: () => 0,
+    });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    await mountApp(stores);
+    await stores.shell.loadNodes();
+    await flushAll();
+
+    expect(lookupSpy).toHaveBeenCalledTimes(1);
+    expect(stores.firstSend.attempt?.sessionId).toBe("sess-auto-reconciled");
+    expect(stores.firstSend.attempt?.reconciliationState).toBe("ready");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(submitInput).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="draft-continue"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="draft-open-created"]')).not.toBeNull();
+  });
+
+  it("waits for WebSocket connection before auto-reconciling and opens already-delivered restored session unlocked", async () => {
+    const storage = window.sessionStorage;
+    storage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Already delivered before reload", nodeId: "node-local", harness: "codex" },
+        pendingAttachmentNames: [],
+        attempt: {
+          nodeId: "node-local",
+          nodeEpoch: "epoch-1",
+          createCommandId: "cmd-create-ws-race",
+          sessionId: "sess-delivered-reload",
+          attachmentIds: [],
+          inputCommandId: "cmd-input-ws-race",
+        },
+      }),
+    );
+
+    const stores = createTestStores({}, { firstSendStorage: storage });
+    // Simulate real startup order: REST loadNodes finishes while WS is still connecting.
+    stores.ws.status = "connecting";
+    const lookupSpy = vi.fn(async (addr: { nodeId: string; nodeEpoch: string; commandId: string }) =>
+      addr.commandId === "cmd-create-ws-race"
+        ? {
+            ...addr,
+            operation: "create_session" as const,
+            sessionId: "sess-delivered-reload",
+            state: "applied" as const,
+            replayed: false,
+          }
+        : {
+            ...addr,
+            operation: "submit_input" as const,
+            sessionId: "sess-delivered-reload",
+            state: "applied" as const,
+            replayed: false,
+            deliveryAttemptId: "att-delivered",
+            deliveryState: "delivered" as const,
+          },
+    );
+    stores.intake.configure({
+      submit: vi.fn(),
+      lookup: lookupSpy,
+      errorStatus: () => 0,
+    });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    await mountApp(stores);
+    await stores.shell.loadNodes();
+    await flushAll();
+
+    // Must not fail prematurely while WS is still connecting.
+    expect(lookupSpy).not.toHaveBeenCalled();
+    expect(stores.firstSend.attempt?.reconciliationState).toBe("pending");
+
+    // Once WS connects, auto-reconcile runs, clears the restored attempt, and opens the session unlocked.
+    stores.ws.status = "connected";
+    await flushAll();
+
+    expect(lookupSpy).toHaveBeenCalledTimes(2);
+    expect(stores.firstSend.attempt).toBeNull();
+    expect(storage.getItem(FIRST_SEND_DRAFT_STORAGE_KEY)).toBeNull();
+    expect(stores.session.activeSessionId).toBe("sess-delivered-reload");
+
+    await deliverSessionSnapshot(stores, makeSession({ id: "sess-delivered-reload", status: "idle" }));
+    expect(host.textContent).not.toContain("Для этой сессии не завершена первая отправка");
+  });
 });

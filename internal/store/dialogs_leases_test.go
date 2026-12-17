@@ -936,3 +936,165 @@ func TestDialogPermissionsSubsetSecretAndLegacyReviewDecision(t *testing.T) {
 		t.Fatalf("valid legacy denied via schema enum failed: lease=%+v err=%v", lease, err)
 	}
 }
+
+func TestCompleteRootTurnAtomicCommitRollbackAndCrashRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("commits pause, terminal turn, result projection, and status atomically without post-crash interruption", func(t *testing.T) {
+		t.Parallel()
+		s := openTestStore(t)
+		meta, err := s.NodeMeta(ctx)
+		if err != nil {
+			t.Fatalf("NodeMeta: %v", err)
+		}
+		if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+			SessionID: "sess-atomic-ok",
+			Title:     "Atomic Complete",
+			Harness:   "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, _, err := s.UpdateSessionRuntime(ctx, "sess-atomic-ok", domain.SessionStatusRunning, nil); err != nil {
+			t.Fatalf("UpdateSessionRuntime(running): %v", err)
+		}
+		startedRaw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusStarted})
+		msgRaw, _ := json.Marshal(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "All checks green",
+		})
+		if _, err := s.AppendEvents(ctx, "sess-atomic-ok", []domain.NewStreamEvent{
+			{StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: startedRaw},
+			{StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindMessage, PayloadJSON: msgRaw},
+		}); err != nil {
+			t.Fatalf("AppendEvents: %v", err)
+		}
+
+		doneRaw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted})
+		updated, events, err := s.CompleteRootTurn(ctx, "sess-atomic-ok", domain.NewStreamEvent{
+			StreamID: "root", TurnID: "turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: doneRaw,
+		}, domain.SessionStatusIdle, true)
+		if err != nil {
+			t.Fatalf("CompleteRootTurn: %v", err)
+		}
+		if updated.Status != domain.SessionStatusIdle || !updated.QueuePaused {
+			t.Fatalf("updated session = (%s, paused=%v), want (idle, true)", updated.Status, updated.QueuePaused)
+		}
+		if len(events) != 3 {
+			t.Fatalf("expected 3 atomic events [queue, turn, session], got %d", len(events))
+		}
+		if events[0].Kind != domain.StreamEventKindQueue ||
+			events[1].Kind != domain.StreamEventKindTurn ||
+			events[2].Kind != domain.StreamEventKindSession ||
+			events[0].Seq >= events[1].Seq || events[1].Seq >= events[2].Seq {
+			t.Fatalf("unexpected event kinds/order: %+v", events)
+		}
+
+		sum, err := s.GetShellSession(ctx, meta.NodeID, "sess-atomic-ok")
+		if err != nil {
+			t.Fatalf("GetShellSession: %v", err)
+		}
+		if sum.Status != domain.SessionStatusIdle || !sum.QueuePaused || sum.Result == nil ||
+			sum.Result.Status != domain.SessionResultStatusCompleted || sum.Result.Text != "All checks green" {
+			t.Fatalf("unexpected shell summary after atomic commit: %+v", sum)
+		}
+
+		// Post-commit crash recovery must not flip the completed session back to interrupted.
+		affected, err := s.MarkInflightUncertain(ctx)
+		if err != nil {
+			t.Fatalf("MarkInflightUncertain: %v", err)
+		}
+		if affected != 0 {
+			t.Fatalf("expected 0 affected rows after completed turn, got %d", affected)
+		}
+		snap, err := s.ReadSessionSnapshot(ctx, "sess-atomic-ok")
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot: %v", err)
+		}
+		if snap.Session.Status != domain.SessionStatusIdle {
+			t.Fatalf("session status after crash recovery = %s, want idle", snap.Session.Status)
+		}
+	})
+
+	t.Run("rolls back pause, terminal turn, and result projection when status update fails", func(t *testing.T) {
+		t.Parallel()
+		s := openTestStore(t)
+		meta, err := s.NodeMeta(ctx)
+		if err != nil {
+			t.Fatalf("NodeMeta: %v", err)
+		}
+		if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+			SessionID: "sess-atomic-rb",
+			Title:     "Atomic Rollback",
+			Harness:   "codex",
+		}); err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, _, err := s.UpdateSessionRuntime(ctx, "sess-atomic-rb", domain.SessionStatusRunning, nil); err != nil {
+			t.Fatalf("UpdateSessionRuntime(running): %v", err)
+		}
+		startedRaw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusStarted})
+		msgRaw, _ := json.Marshal(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Pending result",
+		})
+		if _, err := s.AppendEvents(ctx, "sess-atomic-rb", []domain.NewStreamEvent{
+			{StreamID: "root", TurnID: "turn-rb", Kind: domain.StreamEventKindTurn, PayloadJSON: startedRaw},
+			{StreamID: "root", TurnID: "turn-rb", Kind: domain.StreamEventKindMessage, PayloadJSON: msgRaw},
+		}); err != nil {
+			t.Fatalf("AppendEvents: %v", err)
+		}
+
+		beforeSnap, err := s.ReadSessionSnapshot(ctx, "sess-atomic-rb")
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot before: %v", err)
+		}
+
+		// Fail the second write (status transition on sessions) inside the transaction.
+		if _, err := s.writer.ExecContext(ctx, `
+			CREATE TRIGGER fail_status_update_test
+			BEFORE UPDATE OF status ON sessions
+			WHEN NEW.id = 'sess-atomic-rb' AND NEW.status = 'idle'
+			BEGIN
+				SELECT RAISE(ABORT, 'injected status update failure');
+			END;
+		`); err != nil {
+			t.Fatalf("create trigger: %v", err)
+		}
+
+		doneRaw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted})
+		if _, _, err := s.CompleteRootTurn(ctx, "sess-atomic-rb", domain.NewStreamEvent{
+			StreamID: "root", TurnID: "turn-rb", Kind: domain.StreamEventKindTurn, PayloadJSON: doneRaw,
+		}, domain.SessionStatusIdle, true); err == nil {
+			t.Fatal("expected CompleteRootTurn to fail under injected trigger")
+		}
+
+		if _, err := s.writer.ExecContext(ctx, `DROP TRIGGER fail_status_update_test`); err != nil {
+			t.Fatalf("drop trigger: %v", err)
+		}
+
+		afterFailSnap, err := s.ReadSessionSnapshot(ctx, "sess-atomic-rb")
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot after failed tx: %v", err)
+		}
+		if afterFailSnap.Session.Status != domain.SessionStatusRunning || afterFailSnap.Session.QueuePaused {
+			t.Fatalf("rolled-back session mutated: status=%s paused=%v", afterFailSnap.Session.Status, afterFailSnap.Session.QueuePaused)
+		}
+		if len(afterFailSnap.Events) != len(beforeSnap.Events) {
+			t.Fatalf("rolled-back tx persisted events: before=%d after=%d", len(beforeSnap.Events), len(afterFailSnap.Events))
+		}
+		sumAfterFail, err := s.GetShellSession(ctx, meta.NodeID, "sess-atomic-rb")
+		if err != nil {
+			t.Fatalf("GetShellSession after rollback: %v", err)
+		}
+		if sumAfterFail.Result != nil && sumAfterFail.Result.Status == domain.SessionResultStatusCompleted {
+			t.Fatalf("rolled-back tx leaked completed result projection: %+v", sumAfterFail.Result)
+		}
+
+		// Positive control: once the failure clears, the same completion commits cleanly.
+		updated, events, err := s.CompleteRootTurn(ctx, "sess-atomic-rb", domain.NewStreamEvent{
+			StreamID: "root", TurnID: "turn-rb", Kind: domain.StreamEventKindTurn, PayloadJSON: doneRaw,
+		}, domain.SessionStatusIdle, true)
+		if err != nil || updated.Status != domain.SessionStatusIdle || !updated.QueuePaused || len(events) != 3 {
+			t.Fatalf("positive control CompleteRootTurn failed: sess=%+v events=%d err=%v", updated, len(events), err)
+		}
+	})
+}

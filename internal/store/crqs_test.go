@@ -519,3 +519,162 @@ func TestStoreSessionChangeRequestConcurrentUnlink(t *testing.T) {
 		t.Fatalf("concurrent discovery restored an unlinked request: %+v, err=%v", got, err)
 	}
 }
+
+func TestStoreSessionChangeRequestPersistsNewerObservationTimestampWithoutSeqBump(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "crq-timestamps.sqlite")
+	open := func() *Store {
+		t.Helper()
+		st, err := OpenSeeded(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	st := open()
+	sid := createCRQSession(t, st)
+	t1000 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	t1001 := t1000.Add(time.Minute)
+	t1002 := t1000.Add(2 * time.Minute)
+	t1003 := t1000.Add(3 * time.Minute)
+
+	base := domain.ChangeRequest{
+		Provider:      domain.ForgeProviderGitHub,
+		Host:          "github.com",
+		RepoPath:      "org/project",
+		Number:        42,
+		Title:         "Fix reliability",
+		URL:           "https://github.com/org/project/pull/42",
+		State:         domain.ChangeRequestStateOpen,
+		CIState:       domain.ChangeRequestCIStateFailed,
+		CIURL:         "https://github.com/org/project/actions/runs/100",
+		CIRunID:       "100",
+		Source:        domain.ChangeRequestSourceBranch,
+		UpdatedAt:     t1000,
+		Authoritative: true,
+	}
+
+	// 10:00 failed -> persisted and advances last_seq.
+	seq1, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{base})
+	if err != nil || !changed || seq1 == 0 {
+		t.Fatalf("10:00 failed upsert = (%d, %v, %v), want changed=true", seq1, changed, err)
+	}
+
+	// 10:02 failed (identical visible fields) -> must persist UpdatedAt=10:02 without advancing last_seq.
+	reconfirmed := base
+	reconfirmed.UpdatedAt = t1002
+	seq2, changed2, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{reconfirmed})
+	if err != nil || changed2 || seq2 != 0 {
+		t.Fatalf("10:02 failed upsert = (%d, %v, %v), want (0, false, nil)", seq2, changed2, err)
+	}
+
+	// Close and reopen SQLite to verify UpdatedAt=10:02 survived restart.
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st = open()
+	defer func() { _ = st.Close() }()
+
+	snap, err := st.ListShellSnapshot(ctx)
+	if err != nil || snap.Seq != seq1 {
+		t.Fatalf("reopened shell snapshot seq = %d (want %d), err=%v", snap.Seq, seq1, err)
+	}
+	got, err := st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 || got[0].CIState != domain.ChangeRequestCIStateFailed || !got[0].UpdatedAt.Equal(t1002) {
+		t.Fatalf("after reopen got %+v, want failed at %v, err=%v", got, t1002, err)
+	}
+
+	// 10:01 stale passed observation must be rejected because 10:02 was persisted.
+	stalePassed := base
+	stalePassed.CIState = domain.ChangeRequestCIStatePassed
+	stalePassed.CIRunID = "99"
+	stalePassed.UpdatedAt = t1001
+	seqStale, changedStale, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{stalePassed})
+	if err != nil || changedStale || seqStale != 0 {
+		t.Fatalf("10:01 stale passed upsert = (%d, %v, %v), want (0, false, nil)", seqStale, changedStale, err)
+	}
+	got, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 || got[0].CIState != domain.ChangeRequestCIStateFailed || !got[0].UpdatedAt.Equal(t1002) {
+		t.Fatalf("stale 10:01 observation overwrote 10:02 failure: %+v, err=%v", got, err)
+	}
+
+	// 10:03 newer passed observation must be accepted and advance last_seq.
+	freshPassed := base
+	freshPassed.CIState = domain.ChangeRequestCIStatePassed
+	freshPassed.CIRunID = "101"
+	freshPassed.UpdatedAt = t1003
+	seq3, changed3, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{freshPassed})
+	if err != nil || !changed3 || seq3 != seq1+1 {
+		t.Fatalf("10:03 fresh passed upsert = (%d, %v, %v), want (%d, true, nil)", seq3, changed3, err, seq1+1)
+	}
+	got, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 || got[0].CIState != domain.ChangeRequestCIStatePassed || !got[0].UpdatedAt.Equal(t1003) {
+		t.Fatalf("after 10:03 passed got %+v, want passed at %v, err=%v", got, t1003, err)
+	}
+}
+
+func TestStoreSessionChangeRequestPartialUpdatePreservesCITimestamp(t *testing.T) {
+	ctx := t.Context()
+	st := openTestStore(t)
+	sid := createCRQSession(t, st)
+	t1000 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	t1100 := t1000.Add(time.Hour)
+	t1105 := t1100.Add(5 * time.Minute)
+
+	initial := domain.ChangeRequest{
+		Provider:      domain.ForgeProviderGitLab,
+		Host:          "gitlab.example.com",
+		RepoPath:      "org/repo",
+		Number:        93,
+		Title:         "Old MR title",
+		URL:           "https://gitlab.example.com/org/repo/-/merge_requests/93",
+		State:         domain.ChangeRequestStateOpen,
+		CIState:       domain.ChangeRequestCIStatePassed,
+		CIURL:         "https://gitlab.example.com/org/repo/-/pipelines/700",
+		CIRunID:       "700",
+		Source:        domain.ChangeRequestSourceBranch,
+		UpdatedAt:     t1000,
+		Authoritative: true,
+	}
+	if _, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{initial}); err != nil || !changed {
+		t.Fatalf("initial upsert: changed=%v err=%v", changed, err)
+	}
+
+	// Non-authoritative partial list item updates title at 11:00 without CI details.
+	partial := domain.ChangeRequest{
+		Provider:      domain.ForgeProviderGitLab,
+		Host:          "gitlab.example.com",
+		RepoPath:      "org/repo",
+		Number:        93,
+		Title:         "New MR title",
+		URL:           initial.URL,
+		State:         domain.ChangeRequestStateOpen,
+		CIState:       domain.ChangeRequestCIStateUnknown,
+		Source:        domain.ChangeRequestSourceBranch,
+		UpdatedAt:     t1100,
+		Authoritative: false,
+	}
+	if _, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{partial}); err != nil || !changed {
+		t.Fatalf("partial title upsert: changed=%v err=%v", changed, err)
+	}
+	got, err := st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("list after partial upsert: %+v, err=%v", got, err)
+	}
+	if got[0].Title != "New MR title" || got[0].CIState != domain.ChangeRequestCIStatePassed || got[0].CIRunID != "700" || !got[0].UpdatedAt.Equal(t1000) {
+		t.Fatalf("partial update must keep CI state and 10:00 timestamp, got %+v", got[0])
+	}
+
+	// Subsequent authoritative CI check at 11:05 with same passed color advances timestamp without bumping seq.
+	reconfirmed := initial
+	reconfirmed.Title = "New MR title"
+	reconfirmed.UpdatedAt = t1105
+	if seq, changed, err := st.UpsertSessionChangeRequests(ctx, sid, []domain.ChangeRequest{reconfirmed}); err != nil || changed || seq != 0 {
+		t.Fatalf("authoritative reconfirm = (%d, %v, %v), want (0, false, nil)", seq, changed, err)
+	}
+	got, err = st.ListSessionChangeRequests(ctx, sid)
+	if err != nil || len(got) != 1 || !got[0].UpdatedAt.Equal(t1105) {
+		t.Fatalf("reconfirmed timestamp not persisted: %+v, err=%v", got, err)
+	}
+}

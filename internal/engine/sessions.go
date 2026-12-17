@@ -261,10 +261,6 @@ func (e *Engine) LookupCreateReceipt(ctx context.Context, commandID string) (str
 }
 
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {
-	return e.patchSession(ctx, cmd, false)
-}
-
-func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, clearManualRename bool) (domain.Session, error) {
 	if err := cmd.Validate(); err != nil {
 		return domain.Session{}, err
 	}
@@ -287,9 +283,10 @@ func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, c
 	}
 
 	var (
-		liveRT           *sessionRuntime
-		liveDS           domain.DriverSession
-		autoRenameCancel context.CancelFunc
+		liveRT             *sessionRuntime
+		liveDS             domain.DriverSession
+		autoRenameCancel   context.CancelFunc
+		manualRenameCancel context.CancelFunc
 	)
 	if cmd.Title != nil {
 		rt := e.getOrCreateRuntime(cmd.SessionID)
@@ -298,12 +295,12 @@ func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, c
 		rt.titleManual = true
 		rt.autoRenameTriggered = true
 		rt.autoRenameInFlight = false
-		if clearManualRename {
-			rt.manualRenameInFlight = false
-			rt.manualRenameGen++
-		}
+		rt.manualRenameInFlight = false
+		rt.manualRenameGen++
 		autoRenameCancel = rt.autoRenameCancel
 		rt.autoRenameCancel = nil
+		manualRenameCancel = rt.manualRenameCancel
+		rt.manualRenameCancel = nil
 		rt.autoRenameGen++
 		if wasGenerating && !rt.titleGeneratingLocked() {
 			e.publishTitleState(cmd.SessionID, false)
@@ -334,6 +331,9 @@ func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, c
 
 	if autoRenameCancel != nil {
 		autoRenameCancel()
+	}
+	if manualRenameCancel != nil {
+		manualRenameCancel()
 	}
 	if cmd.TaskPatch != nil {
 		e.syncAgentManifest(cmd.SessionID)
@@ -418,7 +418,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	}
 
 	e.commitPublishMu.Lock()
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()
 		return domain.ErrLaunchSuperseded
 	}
@@ -465,6 +465,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	var oldLaunchID int64
 	var stopDone chan struct{}
 	var autoRenameCancel context.CancelFunc
+	var manualRenameCancel context.CancelFunc
 	e.sessionsMu.Lock()
 	rt := e.sessions[sessionID]
 	if rt != nil {
@@ -482,6 +483,8 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 		rt.manualRenameInFlight = false
 		autoRenameCancel = rt.autoRenameCancel
 		rt.autoRenameCancel = nil
+		manualRenameCancel = rt.manualRenameCancel
+		rt.manualRenameCancel = nil
 		rt.autoRenameGen++
 		rt.manualRenameGen++
 		if wasTitleGenerating {
@@ -523,6 +526,9 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	e.commitPublishMu.Unlock()
 	if autoRenameCancel != nil {
 		autoRenameCancel()
+	}
+	if manualRenameCancel != nil {
+		manualRenameCancel()
 	}
 	e.forgetWorktreeScanCache(sessionID)
 	e.unlinkSessionSecretFiles(res.SecretStorageNames)

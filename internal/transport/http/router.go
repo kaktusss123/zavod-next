@@ -17,7 +17,7 @@ func MountOpenAPI(router chi.Router, srv api.StrictServerInterface) {
 }
 
 func mountOpenAPI(router chi.Router, srv api.StrictServerInterface, inputBodyLimit int64) {
-	strict := api.NewStrictHandlerWithOptions(srv, []api.StrictMiddlewareFunc{finishInputBody}, api.StrictHTTPServerOptions{
+	strict := api.NewStrictHandlerWithOptions(srv, []api.StrictMiddlewareFunc{finishInputBody, attachUploadResponseController}, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			convert.WriteError(w, inputBodyError(err))
 		},

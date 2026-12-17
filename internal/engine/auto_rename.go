@@ -249,7 +249,7 @@ func (e *Engine) runInitialAutoRename(
 	}
 
 	e.commitPublishMu.Lock()
-	if ctx.Err() != nil || e.isShuttingDown() {
+	if ctx.Err() != nil || e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()
 		return
 	}
@@ -261,7 +261,7 @@ func (e *Engine) runInitialAutoRename(
 		return
 	}
 
-	_, ev, updated, err := e.autoRenameStore.UpdateSessionTitleIfMatch(ctx, sessionID, expectedTitle, newTitle)
+	_, ev, updated, err := e.autoRenameStore.UpdateSessionTitleIfMatch(ctx, sessionID, expectedTitle, newTitle, false)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, domain.ErrNotFound) {
@@ -295,10 +295,18 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return domain.Session{}, fmt.Errorf("%w: session auto-rename is not enabled or configured", domain.ErrBadRequest)
 	}
 
-	// Verify session exists before reserving in-memory runtime state so unknown IDs do not leak runtimes.
-	if _, err := e.store.GetSession(ctx, sessionID); err != nil {
+	// Verify session exists and capture its starting title before reserving runtime state
+	// so unknown IDs do not leak runtimes and concurrent manual edits win via CAS.
+	initialSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
 		return domain.Session{}, err
 	}
+	expectedTitle := initialSess.Title
+
+	runCtx, cancel := context.WithTimeout(ctx, autoRenameTimeout)
+	defer cancel()
+	stopShutdown := context.AfterFunc(e.baseCtx, cancel)
+	defer stopShutdown()
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
@@ -314,6 +322,7 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 	rt.manualRenameInFlight = true
 	rt.manualRenameGen++
 	manualGen := rt.manualRenameGen
+	rt.manualRenameCancel = cancel
 	rt.autoRenameInFlight = false
 	autoCancel := rt.autoRenameCancel
 	rt.autoRenameCancel = nil
@@ -331,6 +340,7 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		if rt.manualRenameGen == manualGen {
 			was := rt.titleGeneratingLocked()
 			rt.manualRenameInFlight = false
+			rt.manualRenameCancel = nil
 			if was && !rt.titleGeneratingLocked() {
 				e.publishTitleState(sessionID, false)
 			}
@@ -351,11 +361,6 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return domain.Session{}, fmt.Errorf("%w: session has no messages to summarize", domain.ErrBadRequest)
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, autoRenameTimeout)
-	defer cancel()
-	stopShutdown := context.AfterFunc(e.baseCtx, cancel)
-	defer stopShutdown()
-
 	rawTitle, err := completer.CompleteOnce(runCtx, domain.OneShotRequest{
 		ModelID:       cfg.ModelID,
 		ThinkingLevel: cfg.ThinkingLevel,
@@ -363,6 +368,22 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		Prompt:        userPrompt,
 	})
 	if err != nil {
+		rt.mu.Lock()
+		deleted := rt.deleted
+		superseded := rt.manualRenameGen != manualGen
+		rt.mu.Unlock()
+		if deleted {
+			return domain.Session{}, domain.ErrNotFound
+		}
+		if superseded && ctx.Err() == nil && e.baseCtx.Err() == nil {
+			current, getErr := e.store.GetSession(ctx, sessionID)
+			if getErr != nil {
+				return domain.Session{}, getErr
+			}
+			current.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
+			current.TitleGenerating = e.isTitleGenerating(sessionID)
+			return current, nil
+		}
 		return domain.Session{}, fmt.Errorf("generate session title: %w", err)
 	}
 
@@ -371,8 +392,53 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return domain.Session{}, errors.New("generated session title was empty")
 	}
 
-	return e.patchSession(ctx, domain.PatchSessionCmd{
-		SessionID: sessionID,
-		Title:     &newTitle,
-	}, true)
+	e.commitPublishMu.Lock()
+	if ctx.Err() != nil || e.isAdmissionClosed() {
+		e.commitPublishMu.Unlock()
+		if ctx.Err() != nil {
+			return domain.Session{}, ctx.Err()
+		}
+		return domain.Session{}, domain.ErrLaunchSuperseded
+	}
+	rt.mu.Lock()
+	deleted := rt.deleted
+	superseded := rt.manualRenameGen != manualGen
+	rt.mu.Unlock()
+	if deleted {
+		e.commitPublishMu.Unlock()
+		return domain.Session{}, domain.ErrNotFound
+	}
+	if superseded {
+		e.commitPublishMu.Unlock()
+		current, getErr := e.store.GetSession(ctx, sessionID)
+		if getErr != nil {
+			return domain.Session{}, getErr
+		}
+		current.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
+		current.TitleGenerating = e.isTitleGenerating(sessionID)
+		return current, nil
+	}
+
+	sess, ev, updated, err := e.autoRenameStore.UpdateSessionTitleIfMatch(ctx, sessionID, expectedTitle, newTitle, true)
+	if err != nil {
+		e.commitPublishMu.Unlock()
+		return domain.Session{}, err
+	}
+	rt.mu.Lock()
+	if rt.manualRenameGen == manualGen {
+		was := rt.titleGeneratingLocked()
+		rt.manualRenameInFlight = false
+		rt.manualRenameCancel = nil
+		if was && !rt.titleGeneratingLocked() {
+			e.publishTitleState(sessionID, false)
+		}
+	}
+	rt.mu.Unlock()
+	sess.SandboxRestartRequired = e.isSandboxRestartRequired(sessionID)
+	sess.TitleGenerating = e.isTitleGenerating(sessionID)
+	if updated && ev != nil {
+		e.publishSessionAndShell(*ev)
+	}
+	e.commitPublishMu.Unlock()
+	return sess, nil
 }

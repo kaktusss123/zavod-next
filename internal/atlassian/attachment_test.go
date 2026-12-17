@@ -1,11 +1,15 @@
 package atlassian
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -67,6 +71,9 @@ func TestJiraIssueMetadataLinksAndScopeFiltering(t *testing.T) {
 	}
 	if len(got.Attachments) != 1 || got.Attachments[0].ID != "501" || got.Attachments[0].Filename != "stack trace.log" {
 		t.Fatalf("attachments = %+v", got.Attachments)
+	}
+	if got.AttachmentsTotal != 1 || got.AttachmentsTruncated {
+		t.Fatalf("attachmentsTotal=%d truncated=%v, want 1/false", got.AttachmentsTotal, got.AttachmentsTruncated)
 	}
 
 	// Wildcard scope ["*"] exposes the full cross-project dependency chain.
@@ -184,5 +191,205 @@ func TestDownloadJiraAttachmentDataCenterAndGuards(t *testing.T) {
 	// Ensure NormalizeSessionTask rejects invalid keys/URLs.
 	if _, err := domain.NormalizeSessionTask(&domain.SessionTask{Key: "BAD KEY"}); err == nil {
 		t.Fatal("expected whitespace task key to fail")
+	}
+}
+
+func TestDownloadJiraAttachmentBeyondFirstFiftyAndGuards(t *testing.T) {
+	type attJSON struct {
+		ID       string `json:"id"`
+		Filename string `json:"filename"`
+		MimeType string `json:"mimeType"`
+		Size     int64  `json:"size"`
+	}
+	attachments := make([]attJSON, 0, 52)
+	for i := 1; i <= 51; i++ {
+		attachments = append(attachments, attJSON{
+			ID:       fmt.Sprintf("%d", 50000+i),
+			Filename: fmt.Sprintf("file-%02d.txt", i),
+			MimeType: "text/plain",
+			Size:     13,
+		})
+	}
+	// Include one invalid entry with an empty filename to verify it is neither
+	// counted in AttachmentsTotal nor accepted for download.
+	attachments = append(attachments, attJSON{ID: "59999", Filename: "   ", MimeType: "text/plain", Size: 5})
+	rawAtts, err := json.Marshal(attachments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue50 := fmt.Sprintf(`{"id":"500","key":"APP-50","fields":{"project":{"key":"APP"},"summary":"Many attachments","attachment":%s}}`, rawAtts)
+	issue51 := fmt.Sprintf(`{"id":"501","key":"APP-51","fields":{"project":{"key":"APP"},"summary":"Other issue","attachment":[{"id":"90001","filename":"foreign.txt","mimeType":"text/plain","size":7},{"id":"90002","filename":"huge.bin","mimeType":"application/octet-stream","size":%d}]}}`, maxAttachmentBytes+1)
+	movedIssue := `{"id":"502","key":"APP-99","fields":{"project":{"key":"OTHER"},"summary":"Moved out of scope","attachment":[{"id":"50051","filename":"file-51.txt","mimeType":"text/plain","size":13}]}}`
+
+	var blockDownload atomic.Bool
+	downloadStarted := make(chan struct{})
+	downloadRelease := make(chan struct{})
+	var forbiddenDownloads atomic.Int32
+
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
+		case "/rest/api/2/issue/APP-50":
+			_, _ = fmt.Fprint(w, issue50)
+		case "/rest/api/2/issue/APP-51":
+			_, _ = fmt.Fprint(w, issue51)
+		case "/rest/api/2/issue/APP-99":
+			_, _ = fmt.Fprint(w, movedIssue)
+		case "/secure/attachment/50050/file-50.txt":
+			_, _ = fmt.Fprint(w, "payload-50050")
+		case "/secure/attachment/50051/file-51.txt":
+			if blockDownload.Load() {
+				close(downloadStarted)
+				select {
+				case <-downloadRelease:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_, _ = fmt.Fprint(w, "payload-50051")
+		default:
+			if strings.HasPrefix(r.URL.Path, "/secure/attachment/") {
+				forbiddenDownloads.Add(1)
+			}
+			http.NotFound(w, r)
+		}
+	})
+	mustConnect(t, s, jira, login)
+
+	// jira_get_issue keeps the rendered attachment list bounded to 50 while
+	// explicitly reporting the true valid count and truncation state.
+	got := mustQuery(t, s, Query{Operation: JiraIssue, Key: "APP-50"}).Items[0]
+	if len(got.Attachments) != maxLinkedItems {
+		t.Fatalf("len(attachments) = %d, want %d", len(got.Attachments), maxLinkedItems)
+	}
+	if got.AttachmentsTotal != 51 || !got.AttachmentsTruncated {
+		t.Fatalf("attachmentsTotal=%d truncated=%v, want 51/true", got.AttachmentsTotal, got.AttachmentsTruncated)
+	}
+
+	sessionDir := t.TempDir()
+	// Both attachment 50 and attachment 51 (beyond the 50-item summary cap) must download.
+	for _, tc := range []struct {
+		id, want string
+	}{
+		{"50050", "payload-50050"},
+		{"50051", "payload-50051"},
+	} {
+		dl, err := s.DownloadJiraAttachment(t.Context(), "APP-50", tc.id, sessionDir)
+		if err != nil {
+			t.Fatalf("DownloadJiraAttachment(%s): %v", tc.id, err)
+		}
+		raw, err := os.ReadFile(dl.Path)
+		if err != nil || string(raw) != tc.want {
+			t.Fatalf("downloaded %s = %q, err=%v, want %q", tc.id, string(raw), err, tc.want)
+		}
+	}
+
+	// Non-existent ID (52nd), foreign attachment ID, invalid empty-filename
+	// entry, >20 MiB attachment, and disallowed project (by key or moved project)
+	// must all be rejected before downloading bytes.
+	for _, tc := range []struct {
+		key, attID string
+		wantErr    error
+		wantSubstr string
+	}{
+		{"APP-50", "50052", errUnavailable, ""},
+		{"APP-50", "90001", errUnavailable, ""},
+		{"APP-50", "59999", errUnavailable, ""},
+		{"APP-51", "90002", nil, "20 MiB"},
+		{"OTHER-1", "50051", errUnavailable, ""},
+		{"APP-99", "50051", errUnavailable, ""},
+	} {
+		_, err := s.DownloadJiraAttachment(t.Context(), tc.key, tc.attID, sessionDir)
+		if err == nil {
+			t.Errorf("expected error for (%s, %s)", tc.key, tc.attID)
+			continue
+		}
+		if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+			t.Errorf("DownloadJiraAttachment(%s, %s) err = %v, want %v", tc.key, tc.attID, err, tc.wantErr)
+		}
+		if tc.wantSubstr != "" && !strings.Contains(err.Error(), tc.wantSubstr) {
+			t.Errorf("DownloadJiraAttachment(%s, %s) err = %q, want substring %q", tc.key, tc.attID, err.Error(), tc.wantSubstr)
+		}
+	}
+	if forbiddenDownloads.Load() != 0 {
+		t.Fatalf("rejected requests triggered %d attachment downloads", forbiddenDownloads.Load())
+	}
+
+	// Revoking the connection mid-download must reject the result and leave no file.
+	revokedDir := t.TempDir()
+	blockDownload.Store(true)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.DownloadJiraAttachment(ctx, "APP-50", "50051", revokedDir)
+		done <- err
+	}()
+	select {
+	case <-downloadStarted:
+	case err := <-done:
+		t.Fatalf("download did not reach server: %v", err)
+	}
+	if err := s.Disconnect(jira); err != nil {
+		t.Fatal(err)
+	}
+	close(downloadRelease)
+	if err := <-done; !errors.Is(err, errRevoked) {
+		t.Fatalf("mid-download revocation err = %v, want %v", err, errRevoked)
+	}
+	if entries, err := os.ReadDir(revokedDir); err != nil || len(entries) != 0 {
+		t.Fatalf("revoked download created files in session dir: %v %v", entries, err)
+	}
+}
+
+func TestJiraIssueContinuationOmitsListMetadata(t *testing.T) {
+	longDesc := strings.Repeat("d", 36000)
+	richLong := fmt.Sprintf(`{
+		"id":"201",
+		"key":"APP-201",
+		"fields":{
+			"project":{"key":"APP"},
+			"summary":"Long description issue",
+			"description":%q,
+			"status":{"name":"Open"},
+			"fixVersions":[{"name":"v1"}],
+			"subtasks":[{"key":"APP-202","fields":{"summary":"Sub"}}],
+			"issuelinks":[{"type":{"name":"Blocks","outward":"blocks"},"outwardIssue":{"key":"APP-203","fields":{"summary":"Link"}}}],
+			"attachment":[{"id":"701","filename":"a.txt","mimeType":"text/plain","size":10}]
+		}
+	}`, longDesc)
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
+		case "/rest/api/2/issue/APP-201":
+			_, _ = fmt.Fprint(w, richLong)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mustConnect(t, s, jira, login)
+
+	first := mustQuery(t, s, Query{Operation: JiraIssue, Key: "APP-201"})
+	if first.NextCursor == "" {
+		t.Fatal("expected Jira issue description to paginate")
+	}
+	if len(first.Items[0].FixVersions) != 1 || len(first.Items[0].Subtasks) != 1 || len(first.Items[0].Links) != 1 || len(first.Items[0].Attachments) != 1 {
+		t.Fatalf("chunk 1 missing list metadata: %+v", first.Items[0])
+	}
+	second := mustQuery(t, s, Query{Operation: JiraIssue, Key: "APP-201", Cursor: first.NextCursor})
+	if second.NextCursor != "" {
+		t.Fatalf("expected final chunk, got cursor %q", second.NextCursor)
+	}
+	if first.Items[0].Body+second.Items[0].Body != longDesc {
+		t.Fatalf("reassembled description len=%d, want %d", len(first.Items[0].Body+second.Items[0].Body), len(longDesc))
+	}
+	if len(second.Items[0].FixVersions) != 0 || len(second.Items[0].Subtasks) != 0 || len(second.Items[0].Links) != 0 || len(second.Items[0].Attachments) != 0 || second.Items[0].AttachmentsTotal != 0 {
+		t.Fatalf("continuation must omit list metadata: %+v", second.Items[0])
 	}
 }

@@ -288,7 +288,9 @@ func (s *Store) upsertSessionCRQsTx(ctx context.Context, tx *sql.Tx, sessionID s
 			}
 		}
 		merged := mergeChangeRequest(prev, norm, exists)
-		if exists && changeRequestEqual(prev, merged) {
+		visibleChanged := !exists || !changeRequestEqual(prev, merged)
+		timestampAdvanced := exists && merged.UpdatedAt.After(prev.UpdatedAt)
+		if !visibleChanged && !timestampAdvanced {
 			continue
 		}
 
@@ -328,7 +330,9 @@ func (s *Store) upsertSessionCRQsTx(ctx context.Context, tx *sql.Tx, sessionID s
 			return false, mapSQLiteErr(err, "upsert session crq")
 		}
 		existingByKey[key] = merged
-		changed = true
+		if visibleChanged {
+			changed = true
+		}
 	}
 
 	return changed, nil
@@ -425,6 +429,8 @@ func mergeChangeRequest(prev, incoming domain.ChangeRequest, exists bool) domain
 			merged.CIState = prev.CIState
 			merged.CIURL = prev.CIURL
 			merged.CIRunID = prev.CIRunID
+			// Partial list items without CI details must not advance the CI observation timestamp.
+			merged.UpdatedAt = prev.UpdatedAt
 		}
 	}
 	return merged

@@ -116,26 +116,47 @@ func (e *Engine) runDialogDelivery(ctx context.Context, cmd domain.RespondDialog
 	defer cancelFin()
 
 	e.commitPublishMu.Lock()
+	reopenPending := false
+	if deliveryState == domain.DeliveryStateNotSent && !isDialogGoneErrorCode(outcome.ErrorCode) {
+		rt.mu.Lock()
+		reopenPending = !rt.deleted && !rt.stopping &&
+			rt.activeLaunchID == launchID && rt.stopGen == stopGen &&
+			rt.openDialogs[cmd.RequestID] == launchID
+		rt.mu.Unlock()
+		if reopenPending {
+			dialogState = domain.DialogStatePending
+		}
+	}
+
 	finEv, err := e.store.FinishDialogAnswer(finCtx, lease, dialogState, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()
 		return domain.RespondDialogResult{}, err
 	}
 
+	var nextStatus domain.SessionStatus
 	rt.mu.Lock()
-	delete(rt.openDialogs, cmd.RequestID)
-	resumeRunning := dialogState == domain.DialogStateAnswered &&
-		len(rt.openDialogs) == 0 &&
-		rt.status == domain.SessionStatusWaitingInput &&
-		!rt.stopping && !rt.deleted && rt.activeLaunchID == launchID
-	if resumeRunning {
-		rt.status = domain.SessionStatusRunning
+	if reopenPending {
+		if !rt.deleted && !rt.stopping && rt.activeLaunchID == launchID && rt.stopGen == stopGen &&
+			rt.openDialogs[cmd.RequestID] == launchID && rt.status != domain.SessionStatusWaitingInput {
+			rt.status = domain.SessionStatusWaitingInput
+			nextStatus = domain.SessionStatusWaitingInput
+		}
+	} else {
+		delete(rt.openDialogs, cmd.RequestID)
+		if dialogState == domain.DialogStateAnswered &&
+			len(rt.openDialogs) == 0 &&
+			rt.status == domain.SessionStatusWaitingInput &&
+			!rt.stopping && !rt.deleted && rt.activeLaunchID == launchID {
+			rt.status = domain.SessionStatusRunning
+			nextStatus = domain.SessionStatusRunning
+		}
 	}
 	rt.mu.Unlock()
 
 	e.publishSessionAndShell(finEv)
-	if resumeRunning {
-		_, _, _ = e.updateSessionRuntimeLocked(finCtx, cmd.SessionID, domain.SessionStatusRunning)
+	if nextStatus != "" {
+		_, _, _ = e.updateSessionRuntimeLocked(finCtx, cmd.SessionID, nextStatus)
 	}
 	e.commitPublishMu.Unlock()
 
@@ -182,6 +203,15 @@ func decodeDialogReplay(commandID, requestID string, lease domain.DialogAnswerLe
 		}
 	}
 	return res
+}
+
+func isDialogGoneErrorCode(code string) bool {
+	switch code {
+	case "dialog_not_found", "dialog_not_pending", "no_active_process", "transport_closed", "frame_discarded":
+		return true
+	default:
+		return false
+	}
 }
 
 func mapDeliveryToDialogState(state domain.DeliveryState) domain.DialogState {

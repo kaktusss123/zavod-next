@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -236,6 +238,10 @@ func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing
 
 	reqArrived := make(chan struct{}, 1)
 	releaseSrv := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(releaseSrv) })
+	}
 	stalledSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case reqArrived <- struct{}{}:
@@ -244,16 +250,25 @@ func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing
 		<-releaseSrv
 		http.NotFound(w, r)
 	}))
-	t.Cleanup(func() {
-		close(releaseSrv)
-		stalledSrv.Close()
-	})
 
 	ins := New(dataDir, WithHomeDir(home))
 	cloneCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	firstErrCh := make(chan error, 1)
+	drained := false
+	t.Cleanup(func() {
+		cancel()
+		release()
+		stalledSrv.Close()
+		if !drained {
+			select {
+			case cleanupErr := <-firstErrCh:
+				_ = cleanupErr
+			case <-time.After(5 * time.Second):
+			}
+		}
+	})
+
 	go func() {
 		_, err := ins.CloneProject(cloneCtx, domain.CloneProjectRequest{
 			URL:       stalledSrv.URL + "/slow.git",
@@ -262,7 +277,15 @@ func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing
 		firstErrCh <- err
 	}()
 
-	<-reqArrived
+	const waitTimeout = 10 * time.Second
+	select {
+	case <-reqArrived:
+	case err := <-firstErrCh:
+		drained = true
+		t.Fatalf("clone exited before reaching server: %v", err)
+	case <-time.After(waitTimeout):
+		t.Fatalf("timed out waiting for clone request to reach test server")
+	}
 
 	// Destination must NOT exist while clone is in progress, and concurrent clone must return "in progress" 409.
 	destPath := filepath.Join(home, "repos", "slow")
@@ -278,7 +301,13 @@ func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing
 
 	// Cancelling context must terminate git + remote-http child tree promptly without waiting on stalledSrv.
 	cancel()
-	err := <-firstErrCh
+	var err error
+	select {
+	case err = <-firstErrCh:
+		drained = true
+	case <-time.After(waitTimeout):
+		t.Fatalf("timed out waiting for canceled clone to exit")
+	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled after abort, got %v", err)
 	}
@@ -288,5 +317,51 @@ func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected staging dir cleaned up after cancel, found %v", entries)
+	}
+}
+
+func TestCloneProject_EarlyGitFailureReportsErrorPromptly(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	dataDir := filepath.Join(base, "data")
+	mustMkdir(t, filepath.Join(home, "repos"))
+	mustMkdir(t, dataDir)
+
+	fakeGit := filepath.Join(base, "fake-git")
+	script := "#!/bin/sh\necho 'fatal: simulated early git exit' >&2\nexit 128\n"
+	if err := os.WriteFile(fakeGit, []byte(script), 0o700); err != nil {
+		t.Fatalf("write fake git: %v", err)
+	}
+
+	reqArrived := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reqArrived <- struct{}{}:
+		default:
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	ins := New(dataDir, WithHomeDir(home), WithGitBin(fakeGit))
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := ins.CloneProject(context.Background(), domain.CloneProjectRequest{
+			URL:       srv.URL + "/slow.git",
+			TargetDir: "~/repos",
+		})
+		errCh <- err
+	}()
+
+	select {
+	case <-reqArrived:
+		t.Fatalf("expected fake git to fail before contacting server")
+	case err := <-errCh:
+		if err == nil || !strings.Contains(err.Error(), "simulated early git exit") {
+			t.Fatalf("expected simulated early git error, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for early git failure")
 	}
 }

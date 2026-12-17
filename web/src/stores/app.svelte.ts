@@ -98,6 +98,7 @@ export function createAppStores(options?: {
   });
   const composer = new ComposerStore(api, undefined, {
     getRestartEpoch,
+    canRepeatCommand: (nodeId, commandId) => intake.canRepeatCommand(nodeId, commandId),
     onClarificationSettled: (submission, result) => {
       dialogs.recordClarificationResult(submission, result);
     },
@@ -144,6 +145,8 @@ export function createAppStores(options?: {
       ? { storage: options.firstSendStorage }
       : {}),
     knownProjects: projectCatalog,
+    lookupReceipt: (address) => intake.lookup(address),
+    getRoute: (nodeId) => intake.routeFor(nodeId),
   });
   const snooze = new SnoozeStore({
     supportsServerSnooze: (nodeId) => {

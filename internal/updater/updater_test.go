@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -100,6 +101,7 @@ func TestInferChannelAndStableVersion(t *testing.T) {
 		{"v01.2.3", domain.UpdateChannelDev},
 		{"v1.2.3-rc.1", domain.UpdateChannelDev},
 		{"v1.2.3+build.1", domain.UpdateChannelDev},
+		{"vNext", domain.UpdateChannelDev},
 	}
 	for _, tc := range cases {
 		if got := InferChannel(tc.version); got != tc.want {
@@ -1054,13 +1056,16 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 		err = finalizeSwapAndExecWith(plan, []string{"zavod", "serve"}, []string{"FOO=bar"}, func(argv0 string, argv []string, _ []string) error {
 			gotArgv0 = argv0
 			gotArgs = argv
-			// Verify lock has already been released before exec!
+			// Lock must stay held through the exec boundary so no competing updater can race
+			// before the kernel atomically closes the O_CLOEXEC descriptor on real exec.
 			probe, lErr := acquireUpdateLock(execPath)
-			if lErr != nil {
-				return fmt.Errorf("lock still held during exec: %w", lErr)
+			if !errors.Is(lErr, domain.ErrConflict) {
+				if probe != nil {
+					_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
+					_ = probe.Close()
+				}
+				return fmt.Errorf("expected lock held during exec (ErrConflict), got err=%w", lErr)
 			}
-			_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
-			_ = probe.Close()
 			return nil
 		})
 		if err != nil {
@@ -1069,6 +1074,13 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 		if gotArgv0 != execPath || len(gotArgs) != 2 || gotArgs[1] != "serve" {
 			t.Fatalf("exec args = (%q, %v)", gotArgv0, gotArgs)
 		}
+		// Deferred cleanup releases the lock when execFn returns.
+		probeAfter, lErr := acquireUpdateLock(execPath)
+		if lErr != nil {
+			t.Fatalf("expected lock released after finalizeSwapAndExecWith returned: %v", lErr)
+		}
+		_ = syscall.Flock(int(probeAfter.Fd()), syscall.LOCK_UN)
+		_ = probeAfter.Close()
 		cur, _ := os.ReadFile(execPath)
 		prev, _ := os.ReadFile(execPath + ".prev")
 		if string(cur) != "NEW-BIN" || string(prev) != "OLD-BIN" {
@@ -1079,7 +1091,7 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 		}
 	})
 
-	t.Run("restores backup binary and retries exec once on first exec failure", func(t *testing.T) {
+	t.Run("restores backup binary and holds lock across rollback and retry exec", func(t *testing.T) {
 		dir := t.TempDir()
 		execPath := filepath.Join(dir, "zavod-next")
 		if err := os.WriteFile(execPath, []byte("OLD-BIN"), 0o755); err != nil {
@@ -1093,17 +1105,30 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 		if err := os.WriteFile(stagedPath, []byte("BAD-NEW-BIN"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		lockFile, err := acquireUpdateLock(execPath)
+		if err != nil {
+			t.Fatal(err)
+		}
 		plan := &RestartPlan{
 			ExecPath:   execPath,
 			StagedPath: stagedPath,
 			StageDir:   stageDir,
 			BackupPath: execPath + ".prev",
+			lockFile:   lockFile,
 		}
 
 		calls := 0
 		var seenContents []string
 		err = finalizeSwapAndExecWith(plan, []string{"zavod", "serve"}, nil, func(argv0 string, _ []string, _ []string) error {
 			calls++
+			// Lock must remain held on both initial exec and post-rollback retry exec.
+			if probe, lErr := acquireUpdateLock(execPath); !errors.Is(lErr, domain.ErrConflict) {
+				if probe != nil {
+					_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
+					_ = probe.Close()
+				}
+				return fmt.Errorf("call %d: expected lock held across exec/rollback, got err=%w", calls, lErr)
+			}
 			b, rErr := os.ReadFile(argv0)
 			if rErr != nil {
 				return rErr
@@ -1123,12 +1148,147 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 		if seenContents[0] != "BAD-NEW-BIN" || seenContents[1] != "OLD-BIN" {
 			t.Fatalf("seen exec binaries = %v, want [BAD-NEW-BIN OLD-BIN]", seenContents)
 		}
+		probeAfter, lErr := acquireUpdateLock(execPath)
+		if lErr != nil {
+			t.Fatalf("expected lock released after rollback retry returned: %v", lErr)
+		}
+		_ = syscall.Flock(int(probeAfter.Fd()), syscall.LOCK_UN)
+		_ = probeAfter.Close()
 		cur, _ := os.ReadFile(execPath)
 		prev, _ := os.ReadFile(execPath + ".prev")
 		if string(cur) != "OLD-BIN" || string(prev) != "OLD-BIN" {
 			t.Fatalf("after rollback cur=%q prev=%q, want OLD-BIN / OLD-BIN", cur, prev)
 		}
 	})
+
+	t.Run("releases lock when both exec and rollback retry fail", func(t *testing.T) {
+		dir := t.TempDir()
+		execPath := filepath.Join(dir, "zavod-next")
+		if err := os.WriteFile(execPath, []byte("OLD-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stageDir, err := os.MkdirTemp(dir, ".zavod-update.*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stagedPath := filepath.Join(stageDir, "zavod-linux-amd64")
+		if err := os.WriteFile(stagedPath, []byte("BAD-NEW-BIN"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lockFile, err := acquireUpdateLock(execPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := &RestartPlan{
+			ExecPath:   execPath,
+			StagedPath: stagedPath,
+			StageDir:   stageDir,
+			BackupPath: execPath + ".prev",
+			lockFile:   lockFile,
+		}
+
+		err = finalizeSwapAndExecWith(plan, []string{"zavod", "serve"}, nil, func(string, []string, []string) error {
+			return errors.New("ENOEXEC")
+		})
+		if err == nil || !strings.Contains(err.Error(), "rollback exec failed") {
+			t.Fatalf("expected rollback exec failure, got %v", err)
+		}
+		probeAfter, lErr := acquireUpdateLock(execPath)
+		if lErr != nil {
+			t.Fatalf("expected lock released after failed rollback: %v", lErr)
+		}
+		_ = syscall.Flock(int(probeAfter.Fd()), syscall.LOCK_UN)
+		_ = probeAfter.Close()
+		cur, _ := os.ReadFile(execPath)
+		if string(cur) != "OLD-BIN" {
+			t.Fatalf("after failed rollback cur=%q, want OLD-BIN", cur)
+		}
+	})
+}
+
+func TestFinalizeSwapAndExecRealExecReleasesLockViaCloseOnExec(t *testing.T) {
+	mode := os.Getenv("ZAVOD_TEST_REAL_EXEC_MODE")
+	switch mode {
+	case "run":
+		execPath := os.Getenv("ZAVOD_TEST_REAL_EXEC_PATH")
+		stagedPath := os.Getenv("ZAVOD_TEST_REAL_EXEC_STAGED")
+		stageDir := os.Getenv("ZAVOD_TEST_REAL_EXEC_STAGE_DIR")
+		lockFile, err := acquireUpdateLock(execPath)
+		if err != nil {
+			t.Fatalf("helper acquireUpdateLock: %v", err)
+		}
+		if probe, lErr := acquireUpdateLock(execPath); !errors.Is(lErr, domain.ErrConflict) {
+			if probe != nil {
+				_ = probe.Close()
+			}
+			t.Fatalf("expected conflict while lock held before real exec, got %v", lErr)
+		}
+		plan := &RestartPlan{
+			ExecPath:   execPath,
+			StagedPath: stagedPath,
+			StageDir:   stageDir,
+			BackupPath: execPath + ".prev",
+			lockFile:   lockFile,
+		}
+		env := append(os.Environ(), "ZAVOD_TEST_REAL_EXEC_MODE=after")
+		if err := FinalizeSwapAndExec(plan, []string{execPath}, env); err != nil {
+			t.Fatalf("FinalizeSwapAndExec real exec failed: %v", err)
+		}
+		t.Fatalf("FinalizeSwapAndExec returned nil unexpectedly")
+		return
+
+	case "after":
+		execPath := os.Getenv("ZAVOD_TEST_REAL_EXEC_PATH")
+		lockFile, err := acquireUpdateLock(execPath)
+		if err != nil {
+			t.Fatalf("expected O_CLOEXEC to release flock on real syscall.Exec, got: %v", err)
+		}
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+		fmt.Println("REAL_EXEC_LOCK_FREE")
+		return
+	}
+
+	t.Parallel()
+	dir := t.TempDir()
+	execPath := filepath.Join(dir, "zavod-next")
+	if err := os.WriteFile(execPath, []byte("OLD-BIN"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stageDir, err := os.MkdirTemp(dir, ".zavod-update.*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedPath := filepath.Join(stageDir, "zavod-new")
+	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestFinalizeSwapAndExecRealExecReleasesLockViaCloseOnExec$\n", os.Args[0])
+	if err := os.WriteFile(stagedPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFinalizeSwapAndExecRealExecReleasesLockViaCloseOnExec$")
+	cmd.Env = append(os.Environ(),
+		"ZAVOD_TEST_REAL_EXEC_MODE=run",
+		"ZAVOD_TEST_REAL_EXEC_PATH="+execPath,
+		"ZAVOD_TEST_REAL_EXEC_STAGED="+stagedPath,
+		"ZAVOD_TEST_REAL_EXEC_STAGE_DIR="+stageDir,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("real exec subprocess failed: %v\noutput:\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "REAL_EXEC_LOCK_FREE") {
+		t.Fatalf("expected REAL_EXEC_LOCK_FREE in output, got:\n%s", out)
+	}
+	prev, err := os.ReadFile(execPath + ".prev")
+	if err != nil || string(prev) != "OLD-BIN" {
+		t.Fatalf("backup = (%q, %v), want OLD-BIN", prev, err)
+	}
+	lockAfter, err := acquireUpdateLock(execPath)
+	if err != nil {
+		t.Fatalf("expected lock free after real exec process exited: %v", err)
+	}
+	_ = syscall.Flock(int(lockAfter.Fd()), syscall.LOCK_UN)
+	_ = lockAfter.Close()
 }
 
 func TestDefaultVerifyBinarySubprocess(t *testing.T) {
@@ -1164,12 +1324,17 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 		"#!/bin/sh\nif [ \"$#\" -eq 2 ] && [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\"}\\n'\n  exit 0\nfi\nexit 2\n",
 		commitNew,
 	))
+	stagedZeroSchemaBin := []byte(fmt.Sprintf(
+		"#!/bin/sh\nif [ \"$1\" = \"version\" ] && [ \"$2\" = \"--json\" ] && [ \"$3\" = \"--schema\" ]; then\n  printf '{\"version\":\"v1.0.0\",\"commit\":\"%s\",\"builtAt\":\"2026-05-01T00:00:00Z\",\"schemaVersion\":0}\\n'\n  exit 0\nfi\nexit 1\n",
+		commitNew,
+	))
 
 	var (
 		mu             sync.Mutex
 		hasStable      = false
 		stableBuiltAt  = "2026-05-01T00:00:00Z"
 		stableBinBytes = stagedOlderSchemaBin
+		curSchemaVer   = int64(21)
 		schemaReadErr  error
 		srvURL         string
 	)
@@ -1247,11 +1412,12 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 			SchemaVersionFunc: func(context.Context) (int64, error) {
 				mu.Lock()
 				err := schemaReadErr
+				ver := curSchemaVer
 				mu.Unlock()
 				if err != nil {
 					return 0, err
 				}
-				return 21, nil
+				return ver, nil
 			},
 			OnRestartReady: func(_ context.Context, plan *RestartPlan) error {
 				planCh <- plan
@@ -1337,9 +1503,77 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 	default:
 	}
 
+	// 4b. Legacy binary without --schema support fails closed before OnRestartReady with binary untouched.
+	mu.Lock()
+	schemaReadErr = nil
+	curSchemaVer = 21
+	stableBinBytes = stagedLegacyNoSchemaFlagBin
+	mu.Unlock()
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
+		t.Fatalf("ApplyUpdate(AllowDowngrade, legacy no-schema): %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		stErr := mustStatus(t, svc)
+		return stErr.State == domain.UpdateStateError && strings.Contains(stErr.LastError, "did not report a supported DB schema version")
+	})
+	select {
+	case unexpected := <-planCh:
+		unexpected.Cleanup()
+		t.Fatalf("OnRestartReady must not fire for legacy binary without --schema support")
+	default:
+	}
+	if curBin, err := os.ReadFile(execPath); err != nil || string(curBin) != "edge-bin" {
+		t.Fatalf("execPath after legacy rejection = (%q, %v), want untouched edge-bin", curBin, err)
+	}
+
+	// 4c. Binary reporting schemaVersion: 0 fails closed before OnRestartReady with binary untouched.
+	mu.Lock()
+	stableBinBytes = stagedZeroSchemaBin
+	mu.Unlock()
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
+		t.Fatalf("ApplyUpdate(AllowDowngrade, zero schema): %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		stErr := mustStatus(t, svc)
+		return stErr.State == domain.UpdateStateError && strings.Contains(stErr.LastError, "did not report a supported DB schema version")
+	})
+	select {
+	case unexpected := <-planCh:
+		unexpected.Cleanup()
+		t.Fatalf("OnRestartReady must not fire when staged binary reports schemaVersion 0")
+	default:
+	}
+	if curBin, err := os.ReadFile(execPath); err != nil || string(curBin) != "edge-bin" {
+		t.Fatalf("execPath after zero-schema rejection = (%q, %v), want untouched edge-bin", curBin, err)
+	}
+
+	// 4d. Current DB schema version == 0 fails closed before OnRestartReady with binary untouched.
+	mu.Lock()
+	stableBinBytes = stagedMatchingSchemaBin
+	curSchemaVer = 0
+	mu.Unlock()
+	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
+		t.Fatalf("ApplyUpdate(AllowDowngrade, curSchema==0): %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		stErr := mustStatus(t, svc)
+		return stErr.State == domain.UpdateStateError && strings.Contains(stErr.LastError, "current DB schema version is unknown")
+	})
+	select {
+	case unexpected := <-planCh:
+		unexpected.Cleanup()
+		t.Fatalf("OnRestartReady must not fire when current DB schema version is 0")
+	default:
+	}
+	if curBin, err := os.ReadFile(execPath); err != nil || string(curBin) != "edge-bin" {
+		t.Fatalf("execPath after curSchema==0 rejection = (%q, %v), want untouched edge-bin", curBin, err)
+	}
+
 	// 5. Explicit downgrade with matching DB schema v21 succeeds and hands off RestartPlan.
 	mu.Lock()
 	schemaReadErr = nil
+	curSchemaVer = 21
+	stableBinBytes = stagedMatchingSchemaBin
 	mu.Unlock()
 	if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{AllowDowngrade: true}); err != nil {
 		t.Fatalf("ApplyUpdate(AllowDowngrade, matching schema): %v", err)
@@ -1364,9 +1598,12 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 		t.Fatalf("legacyInfo = %+v, want commit=%s schemaVersion=0", legacyInfo, commitNew)
 	}
 
-	// 6. Newer stable v1.0.0 (built after edge) is a normal forward upgrade (IsDowngrade=false, State=available).
+	// 6. Newer stable v1.0.0 (built after edge) is a normal forward upgrade (IsDowngrade=false, State=available),
+	// yet still fails closed if its DB schema (v19) is older than current DB schema (v21).
 	mu.Lock()
 	stableBuiltAt = "2026-06-02T12:00:00Z"
+	stableBinBytes = stagedOlderSchemaBin
+	curSchemaVer = 21
 	mu.Unlock()
 	svcForward := newSvc()
 	defer func() { _ = svcForward.Close() }()
@@ -1376,6 +1613,22 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 	}
 	if stForward.State != domain.UpdateStateAvailable || stForward.Available == nil || stForward.Available.IsDowngrade {
 		t.Fatalf("newer stable status = %+v, want available + isDowngrade=false", stForward)
+	}
+	if _, err := svcForward.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
+		t.Fatalf("ApplyUpdate(cross-channel older schema): %v", err)
+	}
+	waitUntil(t, 5*time.Second, func() bool {
+		stErr := mustStatus(t, svcForward)
+		return stErr.State == domain.UpdateStateError && strings.Contains(stErr.LastError, "DB schema v19")
+	})
+	select {
+	case unexpected := <-planCh:
+		unexpected.Cleanup()
+		t.Fatalf("OnRestartReady must not fire on cross-channel older DB schema")
+	default:
+	}
+	if curBin, err := os.ReadFile(execPath); err != nil || string(curBin) != "edge-bin" {
+		t.Fatalf("execPath after cross-channel older schema rejection = (%q, %v), want untouched edge-bin", curBin, err)
 	}
 }
 

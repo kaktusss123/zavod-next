@@ -330,6 +330,13 @@ func (s *Service) SetOnRestartReady(fn func(ctx context.Context, plan *RestartPl
 	s.mu.Unlock()
 }
 
+// SetActivityFunc registers or updates the callback used to read live local session activity.
+func (s *Service) SetActivityFunc(fn func(context.Context) (domain.UpdateActivity, error)) {
+	s.mu.Lock()
+	s.activityFunc = fn
+	s.mu.Unlock()
+}
+
 // Start launches the wall-clock :00/:30 scheduler and optional initial check.
 // It is idempotent and stops when ctx is cancelled or Close is called.
 func (s *Service) Start(ctx context.Context) {
@@ -1041,7 +1048,7 @@ func (s *Service) runApply(
 		return
 	}
 
-	if s.schemaVersionFunc != nil && stagedInfo.SchemaVersion > 0 {
+	if s.schemaVersionFunc != nil {
 		schemaCtx, cancelSchema := context.WithTimeout(applyCtx, schemaReadTimeout)
 		curSchema, sErr := s.schemaVersionFunc(schemaCtx)
 		cancelSchema()
@@ -1049,7 +1056,18 @@ func (s *Service) runApply(
 			fail(fmt.Errorf("read current DB schema version: %w", sErr))
 			return
 		}
-		if curSchema > 0 && stagedInfo.SchemaVersion < curSchema {
+		if curSchema <= 0 {
+			fail(fmt.Errorf("current DB schema version is unknown (%d); refusing to apply release %s", curSchema, currentTarget.Tag))
+			return
+		}
+		if stagedInfo.SchemaVersion <= 0 {
+			fail(fmt.Errorf(
+				"release %s did not report a supported DB schema version; cannot verify compatibility with current DB schema v%d",
+				currentTarget.Tag, curSchema,
+			))
+			return
+		}
+		if stagedInfo.SchemaVersion < curSchema {
 			fail(fmt.Errorf(
 				"release %s uses DB schema v%d, older than current DB schema v%d; wait for a newer release",
 				currentTarget.Tag, stagedInfo.SchemaVersion, curSchema,
@@ -1160,7 +1178,10 @@ func (s *Service) broadcastCurrent(ctx context.Context) {
 }
 
 func (s *Service) readActivity(ctx context.Context) domain.UpdateActivity {
-	if s.activityFunc == nil {
+	s.mu.Lock()
+	fn := s.activityFunc
+	s.mu.Unlock()
+	if fn == nil {
 		return domain.UpdateActivity{}
 	}
 	if ctx == nil || ctx.Err() != nil {
@@ -1168,7 +1189,7 @@ func (s *Service) readActivity(ctx context.Context) domain.UpdateActivity {
 	}
 	aCtx, cancel := context.WithTimeout(ctx, activityReadTimeout)
 	defer cancel()
-	act, err := s.activityFunc(aCtx)
+	act, err := fn(aCtx)
 	if err != nil {
 		return domain.UpdateActivity{}
 	}

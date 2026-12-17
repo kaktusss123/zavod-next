@@ -33,7 +33,12 @@ jobs:
       - name: Check generated web API types
         run: |
           npm --prefix web run gen:api
-          git diff --exit-code -- web/src/gen
+          dirty="$(git status --porcelain --untracked-files=all -- web/src/gen)"
+          if [[ -n "$dirty" ]]; then
+            printf '%s\n' "$dirty" >&2
+            git diff -- web/src/gen >&2
+            exit 1
+          fi
       - run: npm --prefix web run build
 
   web-test:
@@ -89,10 +94,15 @@ jobs:
             golangci-lint-${{ runner.os }}-${{ hashFiles('Makefile', '.golangci.yml') }}-
       - run: go vet ./...
       - run: make lint
-      - name: Check generated Go API code
+      - name: Check generated Go DB and API code
         run: |
-          make gen-go
-          git diff --exit-code -- internal/gen/api
+          make gen-db gen-go
+          dirty="$(git status --porcelain --untracked-files=all -- internal/gen/db internal/gen/api)"
+          if [[ -n "$dirty" ]]; then
+            printf '%s\n' "$dirty" >&2
+            git diff -- internal/gen/db internal/gen/api >&2
+            exit 1
+          fi
       - run: bash scripts/test-zavod-update.sh
       - run: bash scripts/test-install.sh
 
@@ -198,8 +208,8 @@ jobs:
               tag=edge
             elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
               tag="$GITHUB_REF_NAME"
-              if [[ ! "$tag" =~ ^v[0-9A-Za-z._+-]+$ ]]; then
-                echo "Invalid release tag"
+              if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+                echo "Invalid release tag: $tag (expected strict semver such as v1.2.3)" >&2
                 exit 1
               fi
             fi
@@ -281,6 +291,10 @@ jobs:
         run: |
           set -euo pipefail
           tag="$(jq -er .tag bin/release-meta.json)"
+          if [[ "$tag" != edge && ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Refusing to publish unrecognized release tag: $tag (expected edge or vMAJOR.MINOR.PATCH such as v1.2.3)" >&2
+            exit 1
+          fi
           repo="repos/$GITHUB_REPOSITORY"
           assets=(bin/zavod-linux-amd64 bin/zavod-darwin-arm64 bin/SHA256SUMS bin/release-meta.json)
 

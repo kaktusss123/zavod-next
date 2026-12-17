@@ -156,7 +156,7 @@ func (e *Engine) checkCurrentSteerTurn(rt *sessionRuntime, launchID int64, stopG
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	if e.isShuttingDown() || rt.deleted || rt.stopping || rt.activeLaunchID != launchID || rt.stopGen != stopGen {
+	if e.isAdmissionClosed() || rt.deleted || rt.stopping || rt.activeLaunchID != launchID || rt.stopGen != stopGen {
 		return domain.ErrLaunchSuperseded
 	}
 	if !rt.turnActive || rt.turnID != turnID {

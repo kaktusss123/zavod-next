@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -110,9 +109,7 @@ func buildInput(limit int, command, cwd string, input domain.TurnInput) (map[str
 }
 
 func attachmentPath(cwd, rel string) (string, error) {
-	if !strings.HasPrefix(rel, "uploads/") || len(rel) <= len("uploads/") ||
-		path.Clean(rel) != rel || strings.Contains(rel, "..") || strings.ContainsAny(rel, "\\\x00") ||
-		strings.HasSuffix(rel, ".meta.json") {
+	if !domain.IsSafeUploadRelativePath(rel) {
 		return "", fmt.Errorf("%w: invalid upload path", domain.ErrForbidden)
 	}
 	return filepath.Join(cwd, filepath.FromSlash(rel)), nil

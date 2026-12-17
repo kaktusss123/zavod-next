@@ -88,7 +88,7 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) error {
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		return nil
 	}
 	if _, busy := e.liveArchiveBlockReasonLocked(rt.sessionID); busy {

@@ -286,9 +286,9 @@ export class QueuePromoteStore {
       // Ignore late HTTP ACK if history already confirmed the attempt.
       if (!live || live.attemptSeq !== attemptSeq) return;
 
-      const outcome = classifySubmissionResponse(res);
+      const outcome = classifySubmissionResponse(res, "steer");
       live.deliveryAttemptId = res.deliveryAttemptId ?? live.deliveryAttemptId;
-      if (outcome.kind === "accepted") {
+      if (outcome.kind === "accepted" || outcome.kind === "dispatching") {
         live.status = "awaiting_sync";
         live.error = null;
         this.onPromoteAccepted?.(nodeId, sessionId);

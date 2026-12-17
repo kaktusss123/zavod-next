@@ -56,6 +56,7 @@ func acquireUpdateLock(execPath string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open update lock %s: %w", lockPath, err)
 	}
+	syscall.CloseOnExec(int(f.Fd()))
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
@@ -68,8 +69,9 @@ func acquireUpdateLock(execPath string) (*os.File, error) {
 
 // FinalizeSwapAndExec backs up the current executable to <execPath>.prev,
 // atomically swaps the verified staged binary into <execPath>, removes the staging
-// directory, releases the update lock, and execs the new binary in place.
-// If syscall.Exec returns an error, it restores <execPath>.prev and retries once.
+// directory, and execs the new binary in place. The O_CLOEXEC flock remains held
+// across swap, exec, and any rollback so the kernel releases it atomically on
+// successful exec and deferred cleanup releases it if exec and rollback return.
 func FinalizeSwapAndExec(plan *RestartPlan, origArgs, origEnv []string) error {
 	return finalizeSwapAndExecWith(plan, origArgs, origEnv, syscall.Exec)
 }
@@ -82,6 +84,7 @@ func finalizeSwapAndExecWith(
 	if plan == nil || plan.ExecPath == "" || plan.StagedPath == "" {
 		return fmt.Errorf("invalid restart plan")
 	}
+	defer plan.releaseLock()
 	if execFn == nil {
 		execFn = syscall.Exec
 	}
@@ -118,7 +121,6 @@ func finalizeSwapAndExecWith(
 	if plan.StageDir != "" {
 		_ = os.RemoveAll(plan.StageDir)
 	}
-	plan.releaseLock()
 
 	args := origArgs
 	if len(args) == 0 {

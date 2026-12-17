@@ -7,6 +7,7 @@
     formatBuildLabel,
     formatChannelLabel,
     formatDisabledReason,
+    formatNonResumableReasons,
     formatProgressPercent,
     formatUpdateCheckTime,
     hasActiveSessionsNotice,
@@ -625,14 +626,58 @@
 
                   <!-- Active session notice when update or rollback is ready -->
                   {#if status && (available || downgradeAvailable) && hasActiveSessionsNotice(status.activity)}
+                    {@const runningCount = status.activity.runningSessions}
+                    {@const hasResumablePreview =
+                      typeof status.activity.resumableSessions === "number"}
+                    {@const resumableCount = hasResumablePreview
+                      ? Math.max(
+                          0,
+                          Math.min(
+                            runningCount,
+                            status.activity.resumableSessions ?? 0,
+                          ),
+                        )
+                      : 0}
+                    {@const excludedCount = hasResumablePreview
+                      ? runningCount - resumableCount
+                      : 0}
+                    {@const nonResumableItems = hasResumablePreview
+                      ? formatNonResumableReasons(
+                          status.activity.nonResumableReasons,
+                        )
+                      : []}
                     <div
                       data-testid="update-activity-notice-{node.nodeId}"
                       class="mt-2.5 space-y-0.5 rounded-md border border-status-warning/25 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
                     >
-                      {#if status.activity.runningSessions > 0}
-                        <p>
-                          Активных ходов: {status.activity.runningSessions} — продолжат работу после перезапуска
-                        </p>
+                      {#if runningCount > 0}
+                        {#if hasResumablePreview}
+                          {#if resumableCount === runningCount}
+                            <p>
+                              Активных ходов: {runningCount} — попытаются продолжить работу после перезапуска
+                            </p>
+                          {:else if resumableCount > 0}
+                            <p>
+                              Активных ходов: {runningCount} — попытаются продолжить работу: {resumableCount}, без автопродолжения: {excludedCount}
+                            </p>
+                          {:else}
+                            <p>
+                              Активных ходов: {runningCount} — без автопродолжения: {excludedCount}
+                            </p>
+                          {/if}
+                          {#if excludedCount > 0 && nonResumableItems.length > 0}
+                            <p
+                              data-testid="update-activity-reasons-{node.nodeId}"
+                              class="text-[0.6875rem] opacity-90"
+                            >
+                              Причины исключения: {nonResumableItems.join("; ")}
+                            </p>
+                          {/if}
+                        {:else}
+                          <p>
+                            Активных ходов: {runningCount} — узел не передаёт состав автопродолжения; часть ходов может не продолжиться автоматически
+                          </p>
+                        {/if}
                       {/if}
                       {#if status.activity.waitingInputSessions > 0}
                         <p>

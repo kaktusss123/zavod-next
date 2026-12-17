@@ -542,6 +542,29 @@ export function reconcileDialogWithServer(
     }
   }
 
+  if (dialog.state === "pending" && op && "attempt" in op) {
+    const matchesOtherCommand =
+      evInfo?.latestCommandId !== undefined &&
+      evInfo.latestCommandId !== op.attempt.commandId;
+    const matchesOurReopen =
+      evInfo?.latestState === "pending" &&
+      evInfo.latestCommandId === op.attempt.commandId;
+    const reopenedInFreshSnapshot =
+      isFreshSnapshot &&
+      (op.kind === "accepted" || op.kind === "dispatching") &&
+      !matchesOtherCommand;
+
+    if (matchesOurReopen || reopenedInFreshSnapshot) {
+      return {
+        operation: {
+          kind: "failed",
+          message: DELIVERY_FAILED_MESSAGE,
+          code: null,
+        },
+      };
+    }
+  }
+
   return NO_CHANGE;
 }
 

@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"path"
 	"strings"
 	"time"
 
@@ -184,7 +183,7 @@ func (e *Engine) prepareInput(ctx context.Context, sess domain.Session, mode dom
 			return nil, fmt.Errorf("%w: invalid attachment id", domain.ErrForbidden)
 		}
 		ref, data, err := e.workspace.ResolveUpload(ctx, sess.WorkspaceDir, att.ID, func(ref domain.AttachmentRef) (bool, error) {
-			if ref.ID != att.ID || !isSafeUploadRelativePath(ref.RelativePath) {
+			if ref.ID != att.ID || !domain.IsSafeUploadRelativePath(ref.RelativePath) {
 				return false, fmt.Errorf("%w: attachment metadata mismatch", domain.ErrForbidden)
 			}
 			if checkAttachmentSize != nil {
@@ -231,19 +230,6 @@ func isSafeAttachmentID(id string) bool {
 		}
 	}
 	return true
-}
-
-func isSafeUploadRelativePath(rel string) bool {
-	if !strings.HasPrefix(rel, "uploads/") || len(rel) <= len("uploads/") {
-		return false
-	}
-	if strings.Contains(rel, "..") || strings.ContainsAny(rel, "\\\x00") {
-		return false
-	}
-	if strings.HasSuffix(rel, "/") || strings.HasSuffix(rel, ".meta.json") {
-		return false
-	}
-	return path.Clean(rel) == rel
 }
 
 func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCmd, secretRefs []domain.SecretFileRef, bodyHash string, finishIntake func()) (domain.SubmitInputResult, error) {
@@ -333,7 +319,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	attemptID := newID()
 	e.commitPublishMu.Lock()
 	rt.mu.Lock()
-	current := !e.isShuttingDown() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
+	current := !e.isAdmissionClosed() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
 		rt.turnActive && rt.turnID == turnID && (cmd.Intake != nil || rt.activeLaunchID == launchID)
 	rt.mu.Unlock()
 	if !current {
@@ -383,7 +369,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
-	if cmd.Origin != domain.MessageOriginUpdateResume {
+	if cmd.Origin != domain.MessageOriginUpdateResume && !sess.TitleManual {
 		e.maybeScheduleInitialAutoRename(cmd.SessionID, sess.Title)
 	}
 	if cmd.Intake != nil {
@@ -448,7 +434,10 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	}
 
 	if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
 		e.finishUnsentIntake(work.attemptID, "write_not_authorized")
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
 		return domain.SubmitInputResult{}, err
 	}
 
@@ -581,7 +570,7 @@ func (e *Engine) deliveryGuard(rt *sessionRuntime, launchID int64, attemptID str
 	validate := func() error {
 		rt.mu.Lock()
 		defer rt.mu.Unlock()
-		if e.isShuttingDown() {
+		if e.isAdmissionClosed() {
 			return domain.ErrLaunchSuperseded
 		}
 		return validateLocked()
@@ -623,7 +612,7 @@ func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRun
 	defer e.commitPublishMu.Unlock()
 
 	rt.mu.Lock()
-	canRun := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
+	canRun := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isAdmissionClosed()
 	if canRun {
 		rt.status = domain.SessionStatusRunning
 	}

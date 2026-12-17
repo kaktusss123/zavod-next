@@ -67,6 +67,7 @@ type sessionRuntime struct {
 	autoRenameCancel     context.CancelFunc
 	manualRenameInFlight bool
 	manualRenameGen      uint64
+	manualRenameCancel   context.CancelFunc
 }
 
 func (rt *sessionRuntime) titleGeneratingLocked() bool {
@@ -136,8 +137,9 @@ type Engine struct {
 	meta       domain.NodeMeta
 	metaLoaded bool
 
-	stateMu      sync.RWMutex
-	shuttingDown bool
+	stateMu             sync.RWMutex
+	shuttingDown        bool
+	updateRestartFrozen bool
 
 	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
 	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
@@ -535,11 +537,19 @@ func (e *Engine) isShuttingDown() bool {
 	return e.shuttingDown
 }
 
+// isAdmissionClosed reports whether new work admission is closed due to either
+// permanent engine shutdown or a temporary update-restart preparation freeze.
+func (e *Engine) isAdmissionClosed() bool {
+	e.stateMu.RLock()
+	defer e.stateMu.RUnlock()
+	return e.shuttingDown || e.updateRestartFrozen
+}
+
 // admitWorker serializes WaitGroup registration with admission shutdown.
 func (e *Engine) admitWorker() bool {
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()
-	if e.shuttingDown {
+	if e.shuttingDown || e.updateRestartFrozen {
 		return false
 	}
 	e.wg.Add(1)

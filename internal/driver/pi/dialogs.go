@@ -3,12 +3,14 @@ package pi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 const questionID = "value"
@@ -22,17 +24,31 @@ type dialogWire struct {
 }
 
 type pendingDialog struct {
-	wireID  string
-	dialog  domain.Dialog
-	method  string
-	options []string
-	askV2   *askV2Select
+	wireID            string
+	dialog            domain.Dialog
+	method            string
+	options           []string
+	askV2             *askV2Select
+	askV2Review       bool
+	askV2InvocationID string
 	// Delivery and publication state below is protected by Session.mu.
 	answerCancel context.CancelFunc
 	answerDone   chan struct{}
 	answered     bool
 	published    bool
 	retired      bool
+}
+
+type askV2FollowUp struct {
+	wireID     string
+	unexpected bool
+	aborted    bool
+}
+
+type askV2Waiter struct {
+	requestID string
+	cont      *askV2Continuation
+	ch        chan askV2FollowUp
 }
 
 func (s *Session) dialogID(wireID string) string {
@@ -53,7 +69,7 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 	id := s.dialogID(header.ID)
 	if kind == "extension_ui_dismiss" {
 		s.mu.Lock()
-		dialog := s.dialogs[id]
+		dialog := s.findDialogByWireIDLocked(id, header.ID)
 		if dialog != nil {
 			s.retireDialogLocked(dialog)
 		}
@@ -83,41 +99,38 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 		}
 	}
 
-	if header.Method == "select" || header.Method == "input" {
-		s.mu.Lock()
-		stopping := s.closed || (s.turn != nil && (s.turn.stopping || s.turn.settling))
-		if stopping || s.sink == nil {
-			s.askV2Cont = nil
+	s.mu.Lock()
+	stopping := s.closed || (s.turn != nil && (s.turn.stopping || s.turn.settling))
+	if stopping || s.sink == nil {
+		s.abortAskV2WaitLocked()
+		s.mu.Unlock()
+		s.cancelNativeAsync(&pendingDialog{wireID: header.ID})
+		return nil
+	}
+	if waiter := s.askV2Wait; waiter != nil {
+		if (header.Method == "select" || header.Method == "input") &&
+			waiter.cont.matches(header.Method, frame.Title, parsedAskV2) &&
+			(header.Method != "select" || slices.Contains(frame.Options, waiter.cont.steps[0].value)) {
+			s.askV2Wait = nil
+			waiter.ch <- askV2FollowUp{wireID: header.ID}
 			s.mu.Unlock()
-			s.cancelNativeAsync(&pendingDialog{wireID: header.ID})
 			return nil
 		}
-		if s.askV2Cont != nil {
-			if s.askV2Cont.matches(header.Method, frame.Title, parsedAskV2) &&
-				(header.Method != "select" || slices.Contains(frame.Options, s.askV2Cont.steps[0].value)) {
-				autoValue := s.askV2Cont.steps[0].value
-				if len(s.askV2Cont.steps) == 1 {
-					s.askV2Cont = nil
-				} else {
-					s.askV2Cont.steps = s.askV2Cont.steps[1:]
-				}
-				s.mu.Unlock()
-				s.respondNativeAsync(header.ID, map[string]any{"value": autoValue})
-				return nil
-			}
-			s.askV2Cont = nil
-		}
-		if parsedAskV2 != nil && parsedAskV2.isReview && parsedAskV2.submitWire != "" {
-			seen := (parsedAskV2.invocationID != "" && s.askV2SeenInvocation == parsedAskV2.invocationID) ||
-				(parsedAskV2.invocationID == "" && s.askV2AnsweredAny)
-			if seen {
-				s.mu.Unlock()
-				s.respondNativeAsync(header.ID, map[string]any{"value": parsedAskV2.submitWire})
-				return nil
-			}
-		}
-		s.mu.Unlock()
+		// Unexpected dialog arrived instead of the awaited continuation step:
+		// fail the waiting RespondDialog as uncertain and open this dialog normally.
+		s.askV2Wait = nil
+		waiter.ch <- askV2FollowUp{unexpected: true}
 	}
+	if parsedAskV2 != nil && parsedAskV2.isReview && parsedAskV2.submitWire != "" {
+		seen := (parsedAskV2.invocationID != "" && s.askV2SeenInvocation == parsedAskV2.invocationID) ||
+			(parsedAskV2.invocationID == "" && s.askV2AnsweredAny)
+		if seen {
+			s.mu.Unlock()
+			s.respondNativeAsync(header.ID, map[string]any{"value": parsedAskV2.submitWire})
+			return nil
+		}
+	}
+	s.mu.Unlock()
 
 	var dialogKind string
 	payload := map[string]any{"title": frame.Title}
@@ -166,7 +179,7 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 		},
 	}
 	s.mu.Lock()
-	stopping := s.closed || (s.turn != nil && (s.turn.stopping || s.turn.settling))
+	stopping = s.closed || (s.turn != nil && (s.turn.stopping || s.turn.settling))
 	if s.dialogs[id] != nil {
 		s.mu.Unlock()
 		return nil
@@ -206,68 +219,213 @@ func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	s.mu.Lock()
 	dialog := s.dialogs[requestID]
-	s.mu.Unlock()
 	if dialog == nil {
+		s.mu.Unlock()
 		return conflict("dialog_not_pending")
 	}
+	wireID := dialog.wireID
+	askV2 := dialog.askV2
+	markReview := dialog.askV2Review
+	reviewInvocation := dialog.askV2InvocationID
 	params, nextCont, err := dialog.parseAnswer(answer)
+	s.mu.Unlock()
 	if err != nil {
 		return deliveryOutcome(false, err)
 	}
-	frame, err := encodeFrame(dialog.wireID, "extension_ui_response", params)
+	frame, err := encodeFrame(wireID, "extension_ui_response", params)
 	if err != nil {
 		return deliveryOutcome(false, err)
 	}
 	writeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.mu.Lock()
-	if s.closed || s.dialogs[requestID] != dialog || dialog.answerDone != nil {
+	if s.closed || s.dialogs[requestID] != dialog || dialog.answerDone != nil || dialog.wireID != wireID {
 		s.mu.Unlock()
 		return conflict("dialog_not_pending")
 	}
+	answerDone := make(chan struct{})
 	dialog.answerCancel = cancel
-	dialog.answerDone = make(chan struct{})
+	dialog.answerDone = answerDone
 	s.mu.Unlock()
 
-	onWriteComplete := guard.OnWriteComplete
-	if dialog.askV2 != nil && params["cancelled"] == nil {
-		// OnWriteComplete runs synchronously inside WithWriteAttempt (holding s.mu)
-		// right after the full frame including the trailing newline is written.
-		guard.OnWriteComplete = func() {
-			s.askV2Cont = nextCont
-			if !dialog.askV2.isReview {
-				s.askV2AnsweredAny = true
-				if dialog.askV2.invocationID != "" {
-					s.askV2SeenInvocation = dialog.askV2.invocationID
-				}
-			}
-			if onWriteComplete != nil {
-				onWriteComplete()
-			}
+	finishDialogLocked := func(deleteDialog, answered bool) {
+		if s.askV2Wait != nil && s.askV2Wait.requestID == requestID {
+			s.askV2Wait = nil
 		}
-	}
-	withAttempt := guard.WithWriteAttempt
-	guard.WithWriteAttempt = func(write func()) error {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.closed || s.dialogs[requestID] != dialog {
-			return domain.ErrLaunchSuperseded
+		if answered {
+			dialog.answered = true
 		}
-		return withWriteAttempt(withAttempt, write)
-	}
-	written, err := s.rpc.stdio.WriteFrameGuarded(writeCtx, frame, guard)
-	s.mu.Lock()
-	if written {
-		dialog.answered = err == nil
-		if s.dialogs[requestID] == dialog {
+		if deleteDialog && s.dialogs[requestID] == dialog {
 			delete(s.dialogs, requestID)
 		}
+		close(answerDone)
+		dialog.answerDone = nil
+		dialog.answerCancel = nil
 	}
-	close(dialog.answerDone)
-	dialog.answerDone = nil
-	dialog.answerCancel = nil
-	s.mu.Unlock()
-	return deliveryOutcome(written, err)
+	finishDialog := func(deleteDialog, answered bool) {
+		s.mu.Lock()
+		finishDialogLocked(deleteDialog, answered)
+		s.mu.Unlock()
+	}
+
+	if askV2 != nil && params["cancelled"] == nil && !askV2.isReview {
+		markReview = true
+		reviewInvocation = askV2.invocationID
+	}
+	if params["cancelled"] != nil {
+		markReview = false
+	}
+
+	stepGuard := func(nextWait *askV2Waiter, markAskV2Answered bool) domain.DeliveryGuard {
+		g := guard
+		onWriteComplete := g.OnWriteComplete
+		if nextWait != nil || markAskV2Answered {
+			// OnWriteComplete runs synchronously inside WithWriteAttempt (holding s.mu)
+			// right after the full frame including the trailing newline is written.
+			g.OnWriteComplete = func() {
+				if nextWait != nil {
+					s.askV2Wait = nextWait
+				}
+				if markAskV2Answered {
+					s.askV2AnsweredAny = true
+					if reviewInvocation != "" {
+						s.askV2SeenInvocation = reviewInvocation
+					}
+				}
+				if onWriteComplete != nil {
+					onWriteComplete()
+				}
+			}
+		}
+		withAttempt := g.WithWriteAttempt
+		g.WithWriteAttempt = func(write func()) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.closed || s.dialogs[requestID] != dialog {
+				return domain.ErrLaunchSuperseded
+			}
+			return withWriteAttempt(withAttempt, write)
+		}
+		return g
+	}
+
+	var nextWait *askV2Waiter
+	if nextCont != nil {
+		nextWait = &askV2Waiter{
+			requestID: requestID,
+			cont:      nextCont,
+			ch:        make(chan askV2FollowUp, 1),
+		}
+	}
+
+	written, err := s.rpc.stdio.WriteFrameGuarded(writeCtx, frame, stepGuard(nextWait, markReview && nextCont == nil))
+	if err != nil || nextCont == nil {
+		finishDialog(written, written && err == nil)
+		return deliveryOutcome(written, err)
+	}
+
+	// Step 0 already wrote to Pi; settle synchronously only after the final step
+	// writes cleanly so partial composite answers never report delivered.
+	isSingleOther := askV2 != nil && !askV2.multi && len(nextCont.steps) == 1 && nextCont.steps[0].method == "input"
+	remaining := nextCont.steps
+	waiter := nextWait
+
+	for i, step := range remaining {
+		waitTimer := time.NewTimer(eventTimeout)
+		var followUp askV2FollowUp
+		var waitErr error
+		select {
+		case followUp = <-waiter.ch:
+			waitTimer.Stop()
+		case <-writeCtx.Done():
+			waitTimer.Stop()
+			waitErr = writeCtx.Err()
+		case <-s.closeCtx.Done():
+			waitTimer.Stop()
+			waitErr = transport.ErrTransportClosed
+		case <-waitTimer.C:
+			waitErr = context.DeadlineExceeded
+		}
+		if waitErr != nil || followUp.unexpected || followUp.aborted {
+			finishDialog(true, false)
+			switch {
+			case waitErr != nil:
+				return deliveryOutcome(true, waitErr)
+			case followUp.unexpected:
+				return domain.DeliveryOutcome{
+					State:     domain.DeliveryStateUncertain,
+					ErrorCode: "unexpected_followup_dialog",
+					Err:       errors.New("unexpected Pi follow-up dialog"),
+				}
+			default:
+				return deliveryOutcome(true, domain.ErrLaunchSuperseded)
+			}
+		}
+
+		s.mu.Lock()
+		if s.closed || dialog.retired || s.dialogs[requestID] != dialog {
+			finishDialogLocked(true, false)
+			s.mu.Unlock()
+			return deliveryOutcome(true, domain.ErrLaunchSuperseded)
+		}
+		dialog.wireID = followUp.wireID
+		s.mu.Unlock()
+
+		stepFrame, encErr := encodeFrame(followUp.wireID, "extension_ui_response", map[string]any{"value": step.value})
+		if encErr != nil {
+			finishDialog(true, false)
+			return domain.DeliveryOutcome{
+				State:     domain.DeliveryStateUncertain,
+				ErrorCode: "encode_failed",
+				Err:       encErr,
+			}
+		}
+
+		isLast := i == len(remaining)-1
+		var stepNextWait *askV2Waiter
+		if !isLast {
+			stepNextWait = &askV2Waiter{
+				requestID: requestID,
+				cont: &askV2Continuation{
+					invocationID: nextCont.invocationID,
+					qid:          nextCont.qid,
+					title:        nextCont.title,
+					steps:        remaining[i+1:],
+				},
+				ch: make(chan askV2FollowUp, 1),
+			}
+		}
+
+		stepWritten, stepErr := s.rpc.stdio.WriteFrameGuarded(writeCtx, stepFrame, stepGuard(stepNextWait, markReview && isLast))
+		if stepErr != nil {
+			if isSingleOther && !stepWritten {
+				s.mu.Lock()
+				live := !s.closed && !dialog.retired && s.dialogs[requestID] == dialog
+				if live {
+					// Pi is now awaiting only the follow-up input prompt and zero bytes
+					// of the text were written; convert in-place so a retry sends only
+					// the text to followUp.wireID.
+					dialog.wireID = followUp.wireID
+					dialog.method = "input"
+					dialog.askV2 = nil
+					dialog.askV2Review = markReview
+					dialog.askV2InvocationID = reviewInvocation
+					finishDialogLocked(false, false)
+					s.mu.Unlock()
+					return deliveryOutcome(false, stepErr)
+				}
+				finishDialogLocked(true, false)
+				s.mu.Unlock()
+				return deliveryOutcome(true, stepErr)
+			}
+			finishDialog(true, false)
+			return deliveryOutcome(true, stepErr)
+		}
+		waiter = stepNextWait
+	}
+
+	finishDialog(true, true)
+	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
 func (d *pendingDialog) parseAnswer(raw []byte) (map[string]any, *askV2Continuation, error) {
@@ -335,8 +493,32 @@ func (d *pendingDialog) parseAnswer(raw []byte) (map[string]any, *askV2Continuat
 	return map[string]any{"value": values[0]}, nil, nil
 }
 
+func (s *Session) findDialogByWireIDLocked(requestID, wireID string) *pendingDialog {
+	if dialog := s.dialogs[requestID]; dialog != nil {
+		return dialog
+	}
+	for _, dialog := range s.dialogs {
+		if dialog.wireID == wireID {
+			return dialog
+		}
+	}
+	return nil
+}
+
+func (s *Session) abortAskV2WaitLocked() {
+	if s.askV2Wait == nil {
+		return
+	}
+	w := s.askV2Wait
+	s.askV2Wait = nil
+	select {
+	case w.ch <- askV2FollowUp{aborted: true}:
+	default:
+	}
+}
+
 func (s *Session) takeDialogsLocked() []*pendingDialog {
-	s.askV2Cont = nil
+	s.abortAskV2WaitLocked()
 	s.askV2SeenInvocation = ""
 	s.askV2AnsweredAny = false
 	dialogs := make([]*pendingDialog, 0, len(s.dialogs))
@@ -349,6 +531,9 @@ func (s *Session) takeDialogsLocked() []*pendingDialog {
 
 func (s *Session) retireDialogLocked(dialog *pendingDialog) {
 	delete(s.dialogs, dialog.dialog.RequestID)
+	if s.askV2Wait != nil && s.askV2Wait.requestID == dialog.dialog.RequestID {
+		s.abortAskV2WaitLocked()
+	}
 	dialog.retired = true
 	if dialog.answerCancel != nil {
 		dialog.answerCancel()
@@ -394,7 +579,10 @@ func (s *Session) cancelNativeDialog(ctx context.Context, dialog *pendingDialog)
 			return
 		}
 	}
-	frame, err := encodeFrame(dialog.wireID, "extension_ui_response", map[string]any{"cancelled": true})
+	s.mu.Lock()
+	wireID := dialog.wireID
+	s.mu.Unlock()
+	frame, err := encodeFrame(wireID, "extension_ui_response", map[string]any{"cancelled": true})
 	if err != nil {
 		return
 	}
