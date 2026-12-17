@@ -20,9 +20,11 @@ func (s *Server) ListSessions(
 	req api.ListSessionsRequestObject,
 ) (api.ListSessionsResponseObject, error) {
 	filter := domain.SessionListFilter{
-		Status:          derefStr(req.Params.Status),
-		IncludeArchived: req.Params.IncludeArchived != nil && *req.Params.IncludeArchived,
-		Query:           derefStr(req.Params.Query),
+		Status:           derefStr(req.Params.Status),
+		IncludeArchived:  req.Params.IncludeArchived != nil && *req.Params.IncludeArchived,
+		IncludeSubagents: req.Params.IncludeSubagents != nil && *req.Params.IncludeSubagents,
+		ParentSessionID:  derefStr(req.Params.ParentSessionId),
+		Query:            derefStr(req.Params.Query),
 	}
 	if req.Params.Limit != nil {
 		filter.Limit = *req.Params.Limit

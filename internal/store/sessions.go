@@ -95,6 +95,10 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			sessionID = uuid.NewString()
 		}
 
+		kind := cmd.Kind
+		if kind == "" {
+			kind = domain.SessionKindUser
+		}
 		if err := q.InsertSession(ctx, db.InsertSessionParams{
 			ID:                     sessionID,
 			Title:                  cmd.Title,
@@ -107,6 +111,10 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			ServiceTier:            cmd.ServiceTier,
 			PermissionMode:         cmd.PermissionMode,
 			Status:                 string(domain.SessionStatusIdle),
+			Kind:                   string(kind),
+			ParentNodeID:           cmd.ParentNodeID,
+			ParentSessionID:        cmd.ParentSessionID,
+			SubagentDepth:          int64(cmd.SubagentDepth),
 			QueuePaused:            0,
 			ActiveLaunchID:         0,
 			SandboxRestartRequired: 0,
@@ -401,6 +409,9 @@ func applyArchivePatchTx(
 	if !cmd.MutatesArchive() {
 		return nil
 	}
+	if current.Kind == domain.SessionKindSubagent {
+		return fmt.Errorf("%w: subagent sessions cannot be archived", domain.ErrBadRequest)
+	}
 	var (
 		hide             bool
 		confirm          bool
@@ -581,6 +592,10 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 	var res domain.DeleteResult
 
 	err := s.withIntakeTx(ctx, intake, domain.IntakeDelete, func(q *db.Queries) error {
+		sessRow, err := q.GetSessionByID(ctx, sessionID)
+		if err != nil {
+			return mapSQLiteErr(err, "delete session lookup")
+		}
 		if err := q.PreserveDeletedCreateCommands(ctx, sessionID); err != nil {
 			return fmt.Errorf("preserve deleted create commands: %w", err)
 		}
@@ -609,6 +624,7 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 
 		res = domain.DeleteResult{
 			SessionID:          sessionID,
+			Kind:               domain.SessionKind(sessRow.Kind),
 			Deleted:            true,
 			Seq:                seq,
 			SecretStorageNames: secretStorageNames,
@@ -733,6 +749,10 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 		ID:                     r.ID,
 		Title:                  r.Title,
 		TitleManual:            r.TitleManual != 0,
+		Kind:                   domain.SessionKind(r.Kind),
+		ParentNodeID:           r.ParentNodeID,
+		ParentSessionID:        r.ParentSessionID,
+		SubagentDepth:          int(r.SubagentDepth),
 		Harness:                r.Harness,
 		NativeSessionID:        r.NativeSessionID,
 		PendingHandoffPath:     r.PendingHandoffPath,

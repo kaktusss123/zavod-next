@@ -14,6 +14,9 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 	if cmd.CommandID == "" {
 		cmd.CommandID = newID()
 	}
+	if cmd.Kind != "" && cmd.Kind != domain.SessionKindUser && cmd.Kind != domain.SessionKindSubagent {
+		return domain.CreateSessionResult{}, fmt.Errorf("%w: unsupported session kind %q", domain.ErrBadRequest, cmd.Kind)
+	}
 	if cmd.Task != nil {
 		normalized, err := domain.NormalizeSessionTask(cmd.Task)
 		if err != nil {
@@ -22,17 +25,25 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		cmd.Task = normalized
 	}
 	if cmd.BodyHash == "" {
+		var hashKind domain.SessionKind
+		if cmd.Kind != "" && cmd.Kind != domain.SessionKindUser {
+			hashKind = cmd.Kind
+		}
 		cmd.BodyHash = computeBodyHash(struct {
-			Title          string
-			TitleManual    bool `json:",omitempty"`
-			Harness        string
-			ModelID        string
-			ThinkingLevel  string
-			ServiceTier    string `json:",omitempty"`
-			PermissionMode string
-			ProjectPaths   []string
-			WorktreeBranch string              `json:",omitempty"`
-			Task           *domain.SessionTask `json:",omitempty"`
+			Title           string
+			TitleManual     bool `json:",omitempty"`
+			Harness         string
+			ModelID         string
+			ThinkingLevel   string
+			ServiceTier     string `json:",omitempty"`
+			PermissionMode  string
+			ProjectPaths    []string
+			WorktreeBranch  string              `json:",omitempty"`
+			Task            *domain.SessionTask `json:",omitempty"`
+			Kind            domain.SessionKind  `json:",omitempty"`
+			ParentNodeID    string              `json:",omitempty"`
+			ParentSessionID string              `json:",omitempty"`
+			SubagentDepth   int                 `json:",omitempty"`
 			domain.SessionGitOptions
 		}{
 			Title:             cmd.Title,
@@ -45,6 +56,10 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 			ProjectPaths:      cmd.ProjectPaths,
 			WorktreeBranch:    strings.TrimSpace(cmd.WorktreeBranch),
 			Task:              cmd.Task,
+			Kind:              hashKind,
+			ParentNodeID:      cmd.ParentNodeID,
+			ParentSessionID:   cmd.ParentSessionID,
+			SubagentDepth:     cmd.SubagentDepth,
 			SessionGitOptions: cmd.SessionGitOptions,
 		})
 	}
@@ -139,6 +154,7 @@ func (e *Engine) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd)
 		rt := e.getOrCreateRuntime(res.Session.ID)
 		rt.mu.Lock()
 		rt.initialized = true
+		rt.kind = res.Session.Kind
 		rt.status = res.Session.Status
 		rt.queuePaused = res.Session.QueuePaused
 		rt.deleted = false
@@ -265,6 +281,13 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 		return domain.Session{}, err
 	}
 	e.commitPublishMu.Lock()
+
+	if cmd.MutatesArchive() {
+		if existing, gErr := e.store.GetSession(ctx, cmd.SessionID); gErr == nil && existing.Kind == domain.SessionKindSubagent {
+			e.commitPublishMu.Unlock()
+			return domain.Session{}, fmt.Errorf("%w: subagent sessions cannot be archived", domain.ErrBadRequest)
+		}
+	}
 
 	if cmd.IsArchiveHide() {
 		if reason, blocked := e.liveArchiveBlockReasonLocked(cmd.SessionID); blocked {
@@ -513,7 +536,9 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
-		e.publishShellRemoval(sessionID, res.Seq)
+		if res.Kind != domain.SessionKindSubagent {
+			e.publishShellRemoval(sessionID, res.Seq)
+		}
 	}
 	if ds != nil {
 		e.wg.Add(1)
@@ -524,6 +549,9 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	}
 
 	e.commitPublishMu.Unlock()
+	if res.Deleted {
+		e.invokeOnSessionStop(sessionID)
+	}
 	if autoRenameCancel != nil {
 		autoRenameCancel()
 	}

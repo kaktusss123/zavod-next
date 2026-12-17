@@ -22,6 +22,7 @@ type sessionRuntime struct {
 	modeSyncMu sync.Mutex
 
 	sessionID   string
+	kind        domain.SessionKind
 	initialized bool
 
 	activeLaunchID  int64
@@ -93,9 +94,13 @@ func newSessionRuntime(sessionID string) *sessionRuntime {
 
 func (rt *sessionRuntime) syncFromStoreLocked(sess domain.Session) {
 	if rt.initialized {
+		if rt.kind == "" && sess.Kind != "" {
+			rt.kind = sess.Kind
+		}
 		return
 	}
 	rt.initialized = true
+	rt.kind = sess.Kind
 	rt.status = sess.Status
 	rt.queuePaused = sess.QueuePaused
 	rt.deleted = sess.DeletedAt != nil
@@ -117,6 +122,7 @@ type Engine struct {
 	snoozeWake          snoozeWakeStore
 	searchStore         domain.SessionSearchStore
 	sessionReadStore    domain.SessionReadStore
+	subagentWakeStore   domain.SubagentWakeStore
 	nodeSettingsStore   domain.NodeSettingsStore
 	autoRenameStore     domain.SessionAutoRenameStore
 	handoffStore        domain.SessionHandoffStore
@@ -143,6 +149,7 @@ type Engine struct {
 	stateMu             sync.RWMutex
 	shuttingDown        bool
 	updateRestartFrozen bool
+	onSessionStop       func(sessionID string)
 
 	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
 	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
@@ -223,6 +230,7 @@ func New(cfg Config) (*Engine, error) {
 	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
 	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
 	sessionReadStore, _ := cfg.Store.(domain.SessionReadStore)
+	subagentWakeStore, _ := cfg.Store.(domain.SubagentWakeStore)
 	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
 	autoRenameStore, _ := cfg.Store.(domain.SessionAutoRenameStore)
 	handoffStore, _ := cfg.Store.(domain.SessionHandoffStore)
@@ -244,6 +252,7 @@ func New(cfg Config) (*Engine, error) {
 		snoozeWake:          snoozeWake,
 		searchStore:         searchStore,
 		sessionReadStore:    sessionReadStore,
+		subagentWakeStore:   subagentWakeStore,
 		nodeSettingsStore:   nodeSettingsStore,
 		autoRenameStore:     autoRenameStore,
 		handoffStore:        handoffStore,
@@ -534,6 +543,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsSessionTask:          true,
 		SupportsSessionReadAPI:       e.sessionReadStore != nil,
 		SupportsSessionHandoff:       e.supportsSessionHandoff(),
+		SupportsSubagentSessions:     true,
 		AutoRenameEnabled:            e.isAutoRenameReady(),
 	}, nil
 }
@@ -698,6 +708,9 @@ func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 	if err != nil {
 		e.cfg.Logger.Warn("load shell summary after commit; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
 		e.broker.InvalidateShell()
+		return
+	}
+	if summary.Kind == domain.SessionKindSubagent {
 		return
 	}
 	summary.TitleGenerating = e.isTitleGenerating(sessionID)

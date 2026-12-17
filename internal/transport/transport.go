@@ -47,6 +47,7 @@ type Server struct {
 	Auth         *auth.Service
 	PeerHub      *peer.Hub
 	NodeRouter   *NodeRouter
+	Subagents    *SubagentCoordinator
 	WS           *ws.Handler
 	peerHandlers *peerHandlers
 }
@@ -190,12 +191,20 @@ func NewServer(cfg Config) (*Server, error) {
 	spa := httpapi.NewSPAHandler(cfg.StaticFS)
 	r.NotFound(spa.ServeHTTP)
 
+	nodeRouter := NewNodeRouter(cfg.Engine, peerHub)
+	var subagents *SubagentCoordinator
+	if subHost, ok := cfg.Engine.(domain.SubagentHostService); ok {
+		subagents = NewSubagentCoordinator(subHost, nodeRouter, peerHub, logger)
+		subHost.SetOnSessionStop(subagents.OnParentStopped)
+	}
+
 	return &Server{
 		Router:       r,
 		PeerOnly:     peerOnly,
 		Auth:         authSvc,
 		PeerHub:      peerHub,
-		NodeRouter:   NewNodeRouter(cfg.Engine, peerHub),
+		NodeRouter:   nodeRouter,
+		Subagents:    subagents,
 		WS:           wsHandler,
 		peerHandlers: pHandlers,
 	}, nil
@@ -232,9 +241,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Router.ServeHTTP(w, r)
 }
 
-// Close shuts down active browser WebSocket connections and peer tunnels.
+// StartSubagents subscribes to peer online events and recovers watchers for any
+// running external subagent streams persisted before restart.
+func (s *Server) StartSubagents(ctx context.Context) error {
+	if s == nil || s.Subagents == nil {
+		return nil
+	}
+	return s.Subagents.Start(ctx)
+}
+
+// Close shuts down active browser WebSocket connections, subagent watchers, and peer tunnels.
 func (s *Server) Close() error {
 	var firstErr error
+	if s.Subagents != nil {
+		if err := s.Subagents.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	if s.WS != nil {
 		if err := s.WS.Close(); err != nil && firstErr == nil {
 			firstErr = err

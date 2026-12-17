@@ -133,6 +133,7 @@ type QueuedMessage struct {
 	CreatedAt       string
 	UpdatedAt       string
 	SecretFilesJson string
+	Origin          string
 }
 
 type RuntimeLease struct {
@@ -180,6 +181,10 @@ type Session struct {
 	StatusChangedAt        string
 	TitleManual            int64
 	PendingHandoffPath     string
+	Kind                   string
+	ParentNodeID           string
+	ParentSessionID        string
+	SubagentDepth          int64
 }
 
 type SessionCrq struct {
@@ -270,6 +275,8 @@ type ShellSessionSummary struct {
 	Title               string
 	Harness             string
 	Status              string
+	Kind                string
+	ParentSessionID     string
 	QueuePaused         int64
 	ArchivedAt          sql.NullString
 	SnoozedUntil        sql.NullString
@@ -294,17 +301,21 @@ type ShellSessionSummary struct {
 }
 
 type Stream struct {
-	ID               string
-	SessionID        string
-	ParentStreamID   string
-	ParentToolCallID string
-	Role             string
-	Title            string
-	Harness          string
-	ModelID          string
-	Status           string
-	StartedAt        string
-	FinishedAt       sql.NullString
+	ID                  string
+	SessionID           string
+	ParentStreamID      string
+	ParentToolCallID    string
+	Role                string
+	Title               string
+	Harness             string
+	ModelID             string
+	Status              string
+	StartedAt           string
+	FinishedAt          sql.NullString
+	TargetNodeID        string
+	TargetSessionID     string
+	HasPendingDialog    int64
+	WakeDeliveredTurnID string
 }
 
 type StreamEvent struct {

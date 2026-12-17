@@ -2411,6 +2411,8 @@
             {integrationRestartRequired}
             restarting={app.session.restarting}
             restartError={null}
+            pendingSubagentDialogs={app.session.pendingSubagentDialogStreams}
+            onOpenSubagentDialog={handleInspectSubagent}
             onRestart={sessionWritable && app.session.restartPhase !== "uncertain"
               ? () => {
                   integrationRestartSessionKey = null;
@@ -2754,6 +2756,11 @@
         <RightInspector
           bind:this={rightInspectorRef}
           session={app.session}
+          subagentSession={app.subagentSession}
+          dialogStore={app.dialogs}
+          composer={app.composer}
+          api={app.api}
+          getNode={(id) => app.shell.getNode(id)}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
           nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
@@ -2967,6 +2974,12 @@
                 <SubagentTab
                   bind:this={subagentDrawerTabRef}
                   session={app.session}
+                  subagentSession={app.subagentSession}
+                  dialogStore={app.dialogs}
+                  composer={app.composer}
+                  api={app.api}
+                  getNode={(id) => app.shell.getNode(id)}
+                  isPhone={layout.isPhone}
                   readingState={app.readingState}
                   active={effectiveSubagentDrawerOpen}
                 />

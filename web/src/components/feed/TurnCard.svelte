@@ -45,6 +45,7 @@
   import CompactionDivider from "./CompactionDivider.svelte";
   import DialogHistoryCard from "./DialogHistoryCard.svelte";
   import StreamFeed from "./StreamFeed.svelte";
+  import SubagentWakeDivider from "./SubagentWakeDivider.svelte";
   import ToolCallRow from "./ToolCallRow.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
   import UpdateResumeDivider from "./UpdateResumeDivider.svelte";
@@ -774,6 +775,13 @@
           turnStatus={turn.status}
           turnHasAgentActivity={primaryExecutionObserved}
         />
+      {:else if segment.message.origin === "subagent_wake"}
+        <SubagentWakeDivider
+          segmentId={segment.id}
+          message={segment.message}
+          turnStatus={turn.status}
+          turnHasAgentActivity={primaryExecutionObserved}
+        />
       {:else}
         <UserMessageBubble
           segmentId={segment.id}
@@ -939,6 +947,7 @@
               {@const subRunning =
                 !isOffline &&
                 (childRunning || (subTool.status === "running" && isActiveTurn))}
+              {@const subPendingDialog = Boolean(child?.hasPendingDialog && subRunning)}
               {@const subFailed =
                 subTool.status === "failed" || child?.status === "failed"}
               {@const subInterrupted = child?.status === "interrupted"}
@@ -950,6 +959,7 @@
                 type="button"
                 data-testid="feed-subagent-card"
                 data-tool-call-id={subTool.id}
+                data-pending-dialog={subPendingDialog ? "true" : undefined}
                 onclick={() => {
                   if (subTool.childStreamId && onInspectSubagent) {
                     onInspectSubagent(subTool.childStreamId);
@@ -960,7 +970,9 @@
                 class="flex w-full items-start gap-2.5 rounded-[0.5rem] border border-[rgba(240,236,224,0.1)] bg-[#141413] px-3 py-2 text-left transition-colors hover:border-[rgba(240,236,224,0.2)] hover:bg-[#191917] cursor-pointer"
               >
                 <span class="mt-[0.3125rem] flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
-                  {#if subRunning}
+                  {#if subPendingDialog}
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ffc658] animate-pulse"></span>
+                  {:else if subRunning}
                     <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#4fd69c] animate-pulse"></span>
                   {:else if subFailed}
                     <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ef6b60]"></span>
@@ -982,22 +994,26 @@
                         {shortId}
                       </span>
                     {/if}
-                    <span class="ml-auto shrink-0 font-mono text-[0.6875rem] {subRunning
-                      ? 'text-[#4fd69c]'
-                      : subFailed
-                        ? 'text-[#ef6b60]'
-                        : subInterrupted || subUnfinished
-                          ? 'text-[#e6b36b]'
-                          : 'text-[#8e8e88]'}">
-                      {subRunning
-                        ? "в работе"
+                    <span class="ml-auto shrink-0 font-mono text-[0.6875rem] {subPendingDialog
+                      ? 'text-[#ffc658]'
+                      : subRunning
+                        ? 'text-[#4fd69c]'
                         : subFailed
-                          ? "ошибка"
-                          : subInterrupted
-                            ? "прервано"
-                            : subUnfinished
-                              ? "не завершено"
-                              : "готово"}
+                          ? 'text-[#ef6b60]'
+                          : subInterrupted || subUnfinished
+                            ? 'text-[#e6b36b]'
+                            : 'text-[#8e8e88]'}">
+                      {subPendingDialog
+                        ? "ждёт подтверждения"
+                        : subRunning
+                          ? "в работе"
+                          : subFailed
+                            ? "ошибка"
+                            : subInterrupted
+                              ? "прервано"
+                              : subUnfinished
+                                ? "не завершено"
+                                : "готово"}
                     </span>
                   </span>
                   {#if desc.task}
@@ -1088,21 +1104,65 @@
                   {onInspectSubagent}
                 >
                   {#snippet renderSubagent(childId)}
-                    <StreamFeed
-                      nodeId={streamAddress?.nodeId}
-                      sessionId={streamAddress?.sessionId}
-                      streamId={childId}
-                      {serverTimeOffsetMs}
-                      {isOffline}
-                      ancestorStreamIds={nextAncestorStreamIds}
-                      {readingState}
-                      events={getStreamEvents ? getStreamEvents(childId) : allEvents}
-                      {getStreamEvents}
-                      {streams}
-                      nested={true}
-                      {onInspectSubagent}
-                      {onPreviewAttachment}
-                    />
+                    {@const extChild = findStream(childId)}
+                    {#if extChild?.targetSessionId}
+                      <div
+                        data-testid="external-subagent-link-card"
+                        data-stream-id={childId}
+                        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[rgba(240,236,224,0.1)] bg-[#141413] px-3 py-2 text-xs text-[#ecebe6]"
+                      >
+                        <div class="min-w-0 space-y-0.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="truncate font-medium">
+                              {extChild.title || extChild.targetSessionId}
+                            </span>
+                            {#if extChild.harness}
+                              <span class="rounded bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.65625rem] text-[#9a9992]">
+                                {extChild.harness}
+                              </span>
+                            {/if}
+                            {#if extChild.targetNodeId}
+                              <span class="font-mono text-[0.65625rem] text-[#8e8e88]">
+                                {extChild.targetNodeId}
+                              </span>
+                            {/if}
+                          </div>
+                          <div class="flex items-center gap-1.5 text-[0.6875rem]">
+                            {#if extChild.hasPendingDialog && extChild.status === "running"}
+                              <span class="font-medium text-[#ffc658]">ждёт подтверждения</span>
+                            {:else}
+                              <span class="text-[#8e8e88]">{extChild.status}</span>
+                            {/if}
+                          </div>
+                        </div>
+                        {#if onInspectSubagent}
+                          <button
+                            type="button"
+                            data-testid="external-subagent-open-btn"
+                            onclick={() => onInspectSubagent(childId)}
+                            class="shrink-0 cursor-pointer rounded-md border border-[rgba(240,236,224,0.14)] bg-[#1c1c1a] px-2.5 py-1 text-[0.75rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#252522]"
+                          >
+                            Открыть в инспекторе →
+                          </button>
+                        {/if}
+                      </div>
+                    {:else}
+                      <StreamFeed
+                        nodeId={streamAddress?.nodeId}
+                        sessionId={streamAddress?.sessionId}
+                        streamId={childId}
+                        {serverTimeOffsetMs}
+                        {isOffline}
+                        ancestorStreamIds={nextAncestorStreamIds}
+                        {readingState}
+                        events={getStreamEvents ? getStreamEvents(childId) : allEvents}
+                        {getStreamEvents}
+                        {streams}
+                        nested={true}
+                        {onInspectSubagent}
+                        {onPreviewAttachment}
+                      />
+                    {/if}
                   {/snippet}
                 </ToolCallRow>
               {/if}

@@ -1,0 +1,808 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/peer"
+)
+
+const (
+	subagentWatchInitialBackoff = 200 * time.Millisecond
+	subagentWatchMaxBackoff     = 5 * time.Second
+	subagentCascadeStopTimeout  = 15 * time.Second
+	subagentWakeOpTimeout       = 15 * time.Second
+	subagentSummaryTailLimit    = 4
+	maxSubagentWakeSummaryRunes = 4000
+)
+
+type subagentWatcherKey struct {
+	parentSessionID string
+	streamID        string
+}
+
+type subagentWatcher struct {
+	cancel          context.CancelFunc
+	targetNodeID    string
+	targetSessionID string
+}
+
+// SubagentCoordinator tracks external subagent child sessions (local or on paired peers),
+// mirrors pending-dialog state onto the parent's stream row, delivers idempotent wake
+// messages when a subagent completes, and cascades parent stops to active children.
+type SubagentCoordinator struct {
+	host   domain.SubagentHostService
+	router *NodeRouter
+	peers  *peer.Hub
+	logger *slog.Logger
+
+	mu         sync.Mutex
+	ctx        context.Context
+	cancel     context.CancelFunc
+	unsubHub   func()
+	watchers   map[subagentWatcherKey]*subagentWatcher
+	peerOnline map[string]chan struct{}
+	closed     bool
+	wg         sync.WaitGroup
+}
+
+// NewSubagentCoordinator creates a SubagentCoordinator bound to the local host engine,
+// NodeRouter, and optional PeerHub.
+func NewSubagentCoordinator(
+	host domain.SubagentHostService,
+	router *NodeRouter,
+	peers *peer.Hub,
+	logger *slog.Logger,
+) *SubagentCoordinator {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &SubagentCoordinator{
+		host:       host,
+		router:     router,
+		peers:      peers,
+		logger:     logger,
+		watchers:   make(map[subagentWatcherKey]*subagentWatcher),
+		peerOnline: make(map[string]chan struct{}),
+	}
+}
+
+// Start subscribes to peer online events and recovers watchers for any running external
+// subagent streams persisted before restart.
+func (c *SubagentCoordinator) Start(ctx context.Context) error {
+	if c == nil || c.host == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.ensureLifecycleLocked(ctx)
+	c.mu.Unlock()
+
+	streams, err := c.host.ListRunningExternalSubagentStreams(ctx)
+	if err != nil {
+		return err
+	}
+	for _, st := range streams {
+		c.startWatcher(st)
+	}
+	return nil
+}
+
+// Close stops all active subagent watchers and waits for background goroutines to exit.
+func (c *SubagentCoordinator) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	cancel := c.cancel
+	unsub := c.unsubHub
+	c.unsubHub = nil
+	for key, w := range c.watchers {
+		w.cancel()
+		delete(c.watchers, key)
+	}
+	c.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if unsub != nil {
+		unsub()
+	}
+	c.wg.Wait()
+	return nil
+}
+
+func (c *SubagentCoordinator) ensureLifecycleLocked(base context.Context) {
+	if c.ctx == nil {
+		if base == nil {
+			base = context.Background()
+		}
+		c.ctx, c.cancel = context.WithCancel(base)
+	}
+	if c.peers != nil && c.unsubHub == nil {
+		c.unsubHub = c.peers.SubscribeHubEvents(c.onHubEvent)
+	}
+}
+
+func (c *SubagentCoordinator) onHubEvent(ev peer.HubEvent) {
+	if ev.Type != peer.HubEventPeerOnline || strings.TrimSpace(ev.NodeID) == "" {
+		return
+	}
+	c.mu.Lock()
+	ch, ok := c.peerOnline[ev.NodeID]
+	if ok {
+		close(ch)
+		delete(c.peerOnline, ev.NodeID)
+	}
+	c.mu.Unlock()
+}
+
+func (c *SubagentCoordinator) peerOnlineSignal(nodeID string) <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch, ok := c.peerOnline[nodeID]
+	if !ok {
+		ch = make(chan struct{})
+		c.peerOnline[nodeID] = ch
+	}
+	return ch
+}
+
+// RegisterExternalSubagent records an external subagent stream in the parent session and
+// starts watching the child session when hasInitialPrompt is true.
+func (c *SubagentCoordinator) RegisterExternalSubagent(
+	ctx context.Context,
+	parentSessionID, targetNodeID, targetSessionID, title, harness, parentToolCallID string,
+	hasInitialPrompt bool,
+) (string, error) {
+	if c == nil || c.host == nil {
+		return "", fmt.Errorf("%w: subagent coordinator is not configured", domain.ErrUnsupportedCapability)
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	targetNodeID = strings.TrimSpace(targetNodeID)
+	targetSessionID = strings.TrimSpace(targetSessionID)
+	if parentSessionID == "" || targetSessionID == "" {
+		return "", fmt.Errorf("%w: parentSessionId and targetSessionId are required", domain.ErrBadRequest)
+	}
+	streamID := "ext:" + targetSessionID
+	parentToolCallID = strings.TrimSpace(parentToolCallID)
+	if parentToolCallID == "" {
+		parentToolCallID = streamID
+	}
+
+	now := time.Now().UTC()
+	status := domain.StreamStatusRunning
+	var finishedAt *time.Time
+	if !hasInitialPrompt {
+		status = domain.StreamStatusCompleted
+		finishedAt = &now
+	}
+
+	st := domain.Stream{
+		ID:               streamID,
+		SessionID:        parentSessionID,
+		ParentStreamID:   parentSessionID + ":root",
+		ParentToolCallID: parentToolCallID,
+		Role:             domain.StreamRoleSubagent,
+		Title:            strings.TrimSpace(title),
+		Harness:          strings.TrimSpace(harness),
+		Status:           status,
+		StartedAt:        now,
+		FinishedAt:       finishedAt,
+		TargetNodeID:     targetNodeID,
+		TargetSessionID:  targetSessionID,
+	}
+	if err := c.host.UpsertExternalStream(ctx, st); err != nil {
+		return "", err
+	}
+	if hasInitialPrompt {
+		c.startWatcher(st)
+	}
+	return streamID, nil
+}
+
+// MarkSubagentLaunchFailed cancels any active watcher for streamID and marks the parent
+// stream failed when sending the initial prompt to a newly created subagent fails.
+func (c *SubagentCoordinator) MarkSubagentLaunchFailed(ctx context.Context, parentSessionID, streamID string) error {
+	if c == nil || c.host == nil {
+		return nil
+	}
+	c.cancelWatcher(parentSessionID, streamID)
+	st, err := c.host.GetSessionStream(ctx, parentSessionID, streamID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	now := time.Now().UTC()
+	st.Status = domain.StreamStatusFailed
+	st.HasPendingDialog = false
+	st.FinishedAt = &now
+	return c.host.UpsertExternalStream(ctx, st)
+}
+
+// RewatchSubagent re-arms an existing parent external stream linking parentSessionID to
+// (targetNodeID, targetSessionID) after a follow-up message is delivered to the child.
+// Existing WakeDeliveredTurnID is preserved so a slow follow-up does not wake on the
+// previous turn while a fast follow-up turn with a new ID is still caught on snapshot.
+func (c *SubagentCoordinator) RewatchSubagent(
+	ctx context.Context,
+	parentSessionID, targetNodeID, targetSessionID string,
+) (bool, error) {
+	if c == nil || c.host == nil {
+		return false, nil
+	}
+	streams, err := c.host.ListExternalStreamsByParentTarget(ctx, parentSessionID, targetNodeID, targetSessionID)
+	if err != nil {
+		return false, err
+	}
+	if len(streams) == 0 {
+		return false, nil
+	}
+	st := streams[0]
+	key := subagentWatcherKey{parentSessionID: st.SessionID, streamID: st.ID}
+
+	c.mu.Lock()
+	_, active := c.watchers[key]
+	c.mu.Unlock()
+	if st.Status == domain.StreamStatusRunning && active {
+		return true, nil
+	}
+
+	st.Status = domain.StreamStatusRunning
+	st.FinishedAt = nil
+	st.HasPendingDialog = false
+	if err := c.host.UpsertExternalStream(ctx, st); err != nil {
+		return false, err
+	}
+	c.startWatcher(st)
+	return true, nil
+}
+
+// OnParentStopped cancels all active watchers for parentSessionID and asynchronously
+// stops every running child subagent session, marking its parent stream interrupted.
+func (c *SubagentCoordinator) OnParentStopped(parentSessionID string) {
+	if c == nil || c.host == nil {
+		return
+	}
+	parentSessionID = strings.TrimSpace(parentSessionID)
+	if parentSessionID == "" {
+		return
+	}
+
+	type stopTarget struct {
+		streamID        string
+		targetNodeID    string
+		targetSessionID string
+	}
+	targets := make(map[string]stopTarget)
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.ensureLifecycleLocked(context.Background())
+	rootCtx := c.ctx
+	for key, w := range c.watchers {
+		if key.parentSessionID != parentSessionID {
+			continue
+		}
+		w.cancel()
+		delete(c.watchers, key)
+		targets[key.streamID] = stopTarget{
+			streamID:        key.streamID,
+			targetNodeID:    w.targetNodeID,
+			targetSessionID: w.targetSessionID,
+		}
+	}
+	c.mu.Unlock()
+
+	listCtx, cancelList := context.WithTimeout(rootCtx, 5*time.Second)
+	running, err := c.host.ListRunningExternalSubagentStreams(listCtx)
+	cancelList()
+	if err == nil {
+		for _, st := range running {
+			if st.SessionID != parentSessionID {
+				continue
+			}
+			targets[st.ID] = stopTarget{
+				streamID:        st.ID,
+				targetNodeID:    st.TargetNodeID,
+				targetSessionID: st.TargetSessionID,
+			}
+		}
+	}
+
+	for _, t := range targets {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		c.wg.Add(1)
+		c.mu.Unlock()
+
+		target := t
+		go func() {
+			defer c.wg.Done()
+			stopCtx, cancel := context.WithTimeout(rootCtx, subagentCascadeStopTimeout)
+			defer cancel()
+			if stopErr := c.router.StopSession(stopCtx, target.targetNodeID, target.targetSessionID); stopErr != nil &&
+				!errors.Is(stopErr, domain.ErrNotFound) {
+				c.logger.Warn("cascade stop external subagent failed",
+					"parentSessionId", parentSessionID,
+					"targetNodeId", target.targetNodeID,
+					"targetSessionId", target.targetSessionID,
+					"err", stopErr,
+				)
+			}
+			cur, getErr := c.host.GetSessionStream(stopCtx, parentSessionID, target.streamID)
+			if getErr != nil {
+				return
+			}
+			if cur.Status == domain.StreamStatusRunning || cur.HasPendingDialog {
+				now := time.Now().UTC()
+				cur.Status = domain.StreamStatusInterrupted
+				cur.HasPendingDialog = false
+				if cur.FinishedAt == nil {
+					cur.FinishedAt = &now
+				}
+				_ = c.host.UpsertExternalStream(stopCtx, cur)
+			}
+		}()
+	}
+}
+
+func (c *SubagentCoordinator) cancelWatcher(parentSessionID, streamID string) {
+	key := subagentWatcherKey{parentSessionID: parentSessionID, streamID: streamID}
+	c.mu.Lock()
+	w, ok := c.watchers[key]
+	if ok {
+		delete(c.watchers, key)
+	}
+	c.mu.Unlock()
+	if ok {
+		w.cancel()
+	}
+}
+
+func (c *SubagentCoordinator) startWatcher(st domain.Stream) {
+	if c == nil || c.host == nil || c.router == nil {
+		return
+	}
+	if strings.TrimSpace(st.SessionID) == "" || strings.TrimSpace(st.ID) == "" || strings.TrimSpace(st.TargetSessionID) == "" {
+		return
+	}
+
+	key := subagentWatcherKey{parentSessionID: st.SessionID, streamID: st.ID}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.ensureLifecycleLocked(context.Background())
+	if existing, ok := c.watchers[key]; ok {
+		existing.cancel()
+	}
+	watchCtx, cancel := context.WithCancel(c.ctx)
+	entry := &subagentWatcher{
+		cancel:          cancel,
+		targetNodeID:    st.TargetNodeID,
+		targetSessionID: st.TargetSessionID,
+	}
+	c.watchers[key] = entry
+	c.wg.Add(1)
+	c.mu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		defer func() {
+			cancel()
+			c.mu.Lock()
+			if c.watchers[key] == entry {
+				delete(c.watchers, key)
+			}
+			c.mu.Unlock()
+		}()
+		c.watchStream(watchCtx, st)
+	}()
+}
+
+type subagentTerminalEvent struct {
+	turnStatus domain.TurnStatus
+	wakeToken  string
+	errDetail  string
+	deleted    bool
+}
+
+func (c *SubagentCoordinator) watchStream(watchCtx context.Context, st domain.Stream) {
+	curStream := st
+	backoff := subagentWatchInitialBackoff
+	rootStreamID := curStream.TargetSessionID + ":root"
+
+	for watchCtx.Err() == nil {
+		onlineCh := c.peerOnlineSignal(curStream.TargetNodeID)
+		sub, err := c.router.SubscribeSession(watchCtx, curStream.TargetNodeID, curStream.TargetSessionID, "", 0)
+		if err != nil {
+			if watchCtx.Err() != nil {
+				return
+			}
+			if errors.Is(err, domain.ErrNotFound) {
+				c.completeAndWake(watchCtx, &curStream, subagentTerminalEvent{
+					turnStatus: domain.TurnStatusInterrupted,
+					wakeToken:  "deleted:" + curStream.TargetSessionID,
+					deleted:    true,
+				})
+				return
+			}
+			backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
+			continue
+		}
+
+		backoff = subagentWatchInitialBackoff
+		init := sub.Initial()
+		if init.Snapshot == nil {
+			sub.Close()
+			backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
+			continue
+		}
+
+		openDialogs, term := inspectSubagentSnapshot(init.Snapshot, rootStreamID, curStream.WakeDeliveredTurnID)
+		c.syncPendingDialog(watchCtx, &curStream, len(openDialogs) > 0)
+		if term != nil {
+			sub.Close()
+			c.completeAndWake(watchCtx, &curStream, *term)
+			return
+		}
+
+		term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, &curStream, openDialogs)
+		sub.Close()
+		if watchCtx.Err() != nil {
+			return
+		}
+		if term != nil {
+			c.completeAndWake(watchCtx, &curStream, *term)
+			return
+		}
+		if errors.Is(subErr, domain.ErrNotFound) {
+			c.completeAndWake(watchCtx, &curStream, subagentTerminalEvent{
+				turnStatus: domain.TurnStatusInterrupted,
+				wakeToken:  "deleted:" + curStream.TargetSessionID,
+				deleted:    true,
+			})
+			return
+		}
+		if errors.Is(subErr, domain.ErrNodeOffline) {
+			backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
+		}
+	}
+}
+
+func waitReconnectBackoff(ctx context.Context, onlineCh <-chan struct{}, backoff time.Duration) time.Duration {
+	timer := time.NewTimer(backoff)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return backoff
+	case <-onlineCh:
+		return subagentWatchInitialBackoff
+	case <-timer.C:
+		next := backoff * 2
+		if next > subagentWatchMaxBackoff {
+			next = subagentWatchMaxBackoff
+		}
+		return next
+	}
+}
+
+func inspectSubagentSnapshot(
+	snap *domain.SessionSnapshot,
+	rootStreamID string,
+	wakeDeliveredTurnID string,
+) (map[string]struct{}, *subagentTerminalEvent) {
+	openDialogs := make(map[string]struct{})
+	for _, d := range snap.Dialogs {
+		if isOpenDialogState(d.State) {
+			openDialogs[d.RequestID] = struct{}{}
+		}
+	}
+
+	var (
+		lastTurnToken  string
+		lastTurnStatus domain.TurnStatus
+		lastTurnErr    string
+	)
+	for _, ev := range snap.Events {
+		if ev.Kind != domain.StreamEventKindTurn || !isSubagentRootStream(ev.StreamID, rootStreamID) {
+			continue
+		}
+		var p domain.TurnEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &p) != nil {
+			continue
+		}
+		token := ev.TurnID
+		if token == "" {
+			token = fmt.Sprintf("seq:%d", ev.Seq)
+		}
+		lastTurnToken = token
+		lastTurnStatus = p.Status
+		lastTurnErr = firstNonEmpty(p.ErrorMessage, p.ErrorCode)
+	}
+
+	if isTerminalTurnStatus(lastTurnStatus) &&
+		lastTurnToken != "" &&
+		lastTurnToken != wakeDeliveredTurnID &&
+		isTerminalChildSessionStatus(snap.Session.Status) {
+		return openDialogs, &subagentTerminalEvent{
+			turnStatus: lastTurnStatus,
+			wakeToken:  lastTurnToken,
+			errDetail:  lastTurnErr,
+		}
+	}
+	return openDialogs, nil
+}
+
+func (c *SubagentCoordinator) consumeLiveEvents(
+	watchCtx context.Context,
+	sub domain.SessionSubscription,
+	rootStreamID string,
+	curStream *domain.Stream,
+	openDialogs map[string]struct{},
+) (*subagentTerminalEvent, error) {
+	for {
+		select {
+		case <-watchCtx.Done():
+			return nil, watchCtx.Err()
+		case <-sub.Resync():
+			return nil, sub.Err()
+		case ev, ok := <-sub.Events():
+			if !ok {
+				return nil, sub.Err()
+			}
+			switch ev.Kind {
+			case domain.StreamEventKindDialog:
+				var p domain.DialogEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Dialog.RequestID != "" {
+					if isOpenDialogState(p.Dialog.State) {
+						openDialogs[p.Dialog.RequestID] = struct{}{}
+					} else {
+						delete(openDialogs, p.Dialog.RequestID)
+					}
+					c.syncPendingDialog(watchCtx, curStream, len(openDialogs) > 0)
+				}
+			case domain.StreamEventKindTurn:
+				if !isSubagentRootStream(ev.StreamID, rootStreamID) {
+					continue
+				}
+				var p domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) != nil {
+					continue
+				}
+				if !isTerminalTurnStatus(p.Status) {
+					continue
+				}
+				token := ev.TurnID
+				if token == "" {
+					token = fmt.Sprintf("seq:%d", ev.Seq)
+				}
+				if token == curStream.WakeDeliveredTurnID {
+					continue
+				}
+				return &subagentTerminalEvent{
+					turnStatus: p.Status,
+					wakeToken:  token,
+					errDetail:  firstNonEmpty(p.ErrorMessage, p.ErrorCode),
+				}, nil
+			}
+		}
+	}
+}
+
+func (c *SubagentCoordinator) syncPendingDialog(ctx context.Context, curStream *domain.Stream, hasPending bool) {
+	if curStream.HasPendingDialog == hasPending {
+		return
+	}
+	curStream.HasPendingDialog = hasPending
+	opCtx, cancel := context.WithTimeout(ctx, subagentWakeOpTimeout)
+	defer cancel()
+	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		c.logger.Warn("sync external subagent pending dialog state failed",
+			"parentSessionId", curStream.SessionID,
+			"streamId", curStream.ID,
+			"hasPendingDialog", hasPending,
+			"err", err,
+		)
+	}
+}
+
+func (c *SubagentCoordinator) completeAndWake(
+	watchCtx context.Context,
+	curStream *domain.Stream,
+	term subagentTerminalEvent,
+) {
+	if watchCtx.Err() != nil {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(watchCtx, subagentWakeOpTimeout)
+	defer cancel()
+
+	streamStatus := term.turnStatus.SubagentStreamStatus()
+	if term.deleted {
+		streamStatus = domain.StreamStatusInterrupted
+	}
+	if streamStatus == "" {
+		streamStatus = domain.StreamStatusCompleted
+	}
+
+	var finalAssistant string
+	if !term.deleted {
+		finalAssistant = c.fetchFinalAssistantSummary(opCtx, curStream.TargetNodeID, curStream.TargetSessionID)
+	}
+	wakeText := formatSubagentWakeText(*curStream, streamStatus, finalAssistant, term.errDetail, term.deleted)
+
+	now := time.Now().UTC()
+	curStream.Status = streamStatus
+	curStream.HasPendingDialog = false
+	curStream.FinishedAt = &now
+	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil {
+		if !errors.Is(err, domain.ErrNotFound) {
+			c.logger.Warn("mark external subagent stream terminal failed",
+				"parentSessionId", curStream.SessionID,
+				"streamId", curStream.ID,
+				"err", err,
+			)
+		}
+		return
+	}
+
+	if watchCtx.Err() != nil {
+		return
+	}
+	if _, err := c.host.DeliverSubagentWake(opCtx, domain.SubagentWakeRequest{
+		ParentSessionID: curStream.SessionID,
+		StreamID:        curStream.ID,
+		WakeToken:       term.wakeToken,
+		Text:            wakeText,
+	}); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		c.logger.Warn("deliver subagent wake failed",
+			"parentSessionId", curStream.SessionID,
+			"streamId", curStream.ID,
+			"wakeToken", term.wakeToken,
+			"err", err,
+		)
+	}
+}
+
+func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, nodeID, sessionID string) string {
+	page, err := c.router.ReadSessionMessages(ctx, nodeID, sessionID, domain.ReadSessionMessagesOpts{
+		Tail: subagentSummaryTailLimit,
+	})
+	if err != nil {
+		return ""
+	}
+	for i := len(page.Messages) - 1; i >= 0; i-- {
+		msg := page.Messages[i]
+		if msg.Role != "assistant" {
+			continue
+		}
+		if text := strings.TrimSpace(msg.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+func formatSubagentWakeText(
+	st domain.Stream,
+	status domain.StreamStatus,
+	finalAssistant string,
+	errDetail string,
+	deleted bool,
+) string {
+	title := strings.TrimSpace(st.Title)
+	if title == "" {
+		title = st.TargetSessionID
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Subagent %s] %q", status, title)
+	var meta []string
+	if st.Harness != "" {
+		meta = append(meta, "harness="+st.Harness)
+	}
+	if st.TargetNodeID != "" {
+		meta = append(meta, "node="+st.TargetNodeID)
+	}
+	if st.TargetSessionID != "" {
+		meta = append(meta, "session="+st.TargetSessionID)
+	}
+	if len(meta) > 0 {
+		fmt.Fprintf(&b, " (%s)", strings.Join(meta, ", "))
+	}
+
+	inspectHint := fmt.Sprintf(
+		"zavod_get_session(nodeId=%q, sessionId=%q)",
+		st.TargetNodeID,
+		st.TargetSessionID,
+	)
+
+	switch {
+	case deleted:
+		b.WriteString("\n\nSubagent session was deleted before completing its turn.")
+	case finalAssistant != "":
+		truncated, wasTruncated := truncateSubagentRunes(finalAssistant, maxSubagentWakeSummaryRunes)
+		b.WriteString("\n\n")
+		b.WriteString(truncated)
+		if wasTruncated {
+			fmt.Fprintf(&b, "\n\n[Truncated — call %s for full output.]", inspectHint)
+		}
+		if errDetail != "" && status != domain.StreamStatusCompleted {
+			fmt.Fprintf(&b, "\n\nError: %s", errDetail)
+		}
+	case errDetail != "":
+		fmt.Fprintf(&b, "\n\nError: %s\n\nCall %s for details.", errDetail, inspectHint)
+	default:
+		fmt.Fprintf(&b, "\n\nNo final assistant text was recorded. Call %s for details.", inspectHint)
+	}
+	return b.String()
+}
+
+func truncateSubagentRunes(s string, maxRunes int) (string, bool) {
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + "…", true
+		}
+		count++
+	}
+	return s, false
+}
+
+func isOpenDialogState(state domain.DialogState) bool {
+	return state == domain.DialogStatePending || state == domain.DialogStateAnswering
+}
+
+func isSubagentRootStream(streamID, rootStreamID string) bool {
+	return streamID == "" || streamID == "root" || streamID == rootStreamID
+}
+
+func isTerminalTurnStatus(status domain.TurnStatus) bool {
+	return status == domain.TurnStatusCompleted ||
+		status == domain.TurnStatusFailed ||
+		status == domain.TurnStatusInterrupted
+}
+
+func isTerminalChildSessionStatus(status domain.SessionStatus) bool {
+	return status == domain.SessionStatusIdle ||
+		status == domain.SessionStatusError ||
+		status == domain.SessionStatusInterrupted
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}

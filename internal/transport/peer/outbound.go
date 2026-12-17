@@ -515,6 +515,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				info.SupportsSessionHandoff = ri.SupportsSessionHandoff
 				info.SupportsSessionTask = ri.SupportsSessionTask
 				info.SupportsSessionReadAPI = ri.SupportsSessionReadAPI
+				info.SupportsSubagentSessions = ri.SupportsSubagentSessions
 				info.AutoRenameEnabled = ri.AutoRenameEnabled
 				if len(ri.Capabilities) > 0 {
 					info.Capabilities = append([]domain.Capabilities(nil), ri.Capabilities...)

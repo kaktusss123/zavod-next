@@ -10,20 +10,24 @@ import (
 )
 
 type CreateSessionCmd struct {
-	Intake         *IntakeIdentity `json:"-"`
-	CommandID      string
-	BodyHash       string
-	SessionID      string
-	Title          string
-	TitleManual    bool `json:",omitempty"`
-	Harness        string
-	WorkspaceDir   string
-	ModelID        string
-	ThinkingLevel  string
-	ServiceTier    string `json:",omitempty"`
-	PermissionMode string
-	ProjectPaths   []string
-	WorktreeBranch string
+	Intake          *IntakeIdentity `json:"-"`
+	CommandID       string
+	BodyHash        string
+	SessionID       string
+	Title           string
+	TitleManual     bool        `json:",omitempty"`
+	Kind            SessionKind `json:",omitempty"`
+	ParentNodeID    string      `json:",omitempty"`
+	ParentSessionID string      `json:",omitempty"`
+	SubagentDepth   int         `json:",omitempty"`
+	Harness         string
+	WorkspaceDir    string
+	ModelID         string
+	ThinkingLevel   string
+	ServiceTier     string `json:",omitempty"`
+	PermissionMode  string
+	ProjectPaths    []string
+	WorktreeBranch  string
 	SessionGitOptions
 	Task     *SessionTask `json:"Task,omitempty"`
 	Projects []ProjectRef
@@ -145,6 +149,7 @@ func (cmd PatchSessionCmd) MutatesArchive() bool {
 
 type DeleteResult struct {
 	SessionID          string
+	Kind               SessionKind `json:"-"`
 	Deleted            bool
 	Seq                int64
 	SecretStorageNames []string `json:"-"`
@@ -161,17 +166,20 @@ type BeginDirectInputReq struct {
 	Mode          InputMode
 	Text          string
 	Origin        MessageOrigin
+	WakeStreamID  string `json:"-"`
+	WakeToken     string `json:"-"`
 	Attachments   []AttachmentRef
 	SecretFiles   []SecretFileRef
 	QueuedMessage *SteerQueuedMessageRef
 }
 
 type DirectInputLease struct {
-	Replayed   bool
-	Receipt    CommandReceipt
-	Attempt    DeliveryAttempt
-	Event      *StreamEvent
-	QueueEvent *StreamEvent
+	Replayed             bool
+	WakeAlreadyDelivered bool
+	Receipt              CommandReceipt
+	Attempt              DeliveryAttempt
+	Event                *StreamEvent
+	QueueEvent           *StreamEvent
 }
 
 type EnqueueCmd struct {

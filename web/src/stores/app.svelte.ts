@@ -24,6 +24,7 @@ export interface AppStores {
   ws: WSStore;
   shell: ShellStore;
   session: SessionStore;
+  subagentSession: SessionStore;
   queue: QueueStore;
   dialogs: DialogStore;
   composer: ComposerStore;
@@ -81,6 +82,14 @@ export function createAppStores(options?: {
     (nodeId, sessionId) => {
       queue.clearRestartRequired(nodeId, sessionId);
       composer.clearRestartRequired(nodeId, sessionId);
+    },
+  );
+  const subagentSession: SessionStore = new SessionStore(
+    ws,
+    api,
+    undefined,
+    (nodeId, sessionId) => {
+      dialogs.clearSessions(nodeId, [sessionId]);
     },
   );
   const getRestartEpoch = (nodeId: string, sessionId: string) =>
@@ -228,6 +237,7 @@ export function createAppStores(options?: {
       }
     }
     session.handleFrame(frame);
+    subagentSession.handleFrame(frame);
     if (frame.type === "session.events") {
       const hasTerminalTurn = frame.events.some(
         (ev) =>
@@ -241,7 +251,9 @@ export function createAppStores(options?: {
         const harness =
           session.session?.id === frame.sessionId
             ? session.session.harness
-            : shell.getSessionSummary(frame.nodeId, frame.sessionId)?.harness;
+            : subagentSession.session?.id === frame.sessionId
+              ? subagentSession.session.harness
+              : shell.getSessionSummary(frame.nodeId, frame.sessionId)?.harness;
         quotas.notifyTurnSettled(frame.nodeId, harness, shell.getNode(frame.nodeId));
       }
     }
@@ -250,11 +262,15 @@ export function createAppStores(options?: {
   const offConnect = ws.onConnect(() => {
     shell.handleConnectionOpen();
     session.handleConnectionOpen();
+    subagentSession.handleConnectionOpen();
     void shell.loadNodes();
     shell.subscribe();
     intake.refresh();
     if (session.activeNodeId && session.activeSessionId) {
       session.resubscribe(false);
+    }
+    if (subagentSession.activeNodeId && subagentSession.activeSessionId) {
+      subagentSession.resubscribe(false);
     }
   });
 
@@ -263,6 +279,7 @@ export function createAppStores(options?: {
     ws,
     shell,
     session,
+    subagentSession,
     queue,
     dialogs,
     composer,
@@ -286,6 +303,7 @@ export function createAppStores(options?: {
       intake.destroy();
       offFrame();
       offConnect();
+      subagentSession.close();
       inspector.destroy();
       archive.destroy();
       snooze.destroy();

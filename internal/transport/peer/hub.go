@@ -266,6 +266,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 			info.SupportsSessionHandoff = prev.SupportsSessionHandoff
 			info.SupportsSessionTask = prev.SupportsSessionTask
 			info.SupportsSessionReadAPI = prev.SupportsSessionReadAPI
+			info.SupportsSubagentSessions = prev.SupportsSubagentSessions
 			info.AutoRenameEnabled = prev.AutoRenameEnabled
 			if len(prev.Capabilities) > 0 {
 				info.Capabilities = prev.Capabilities
@@ -352,6 +353,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				if prev.SupportsSessionReadAPI {
 					info.SupportsSessionReadAPI = true
+				}
+				if prev.SupportsSubagentSessions {
+					info.SupportsSubagentSessions = true
 				}
 				if prev.SupportsQuotas {
 					info.SupportsQuotas = true

@@ -102,6 +102,8 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 		ID:                   r.ID,
 		NodeID:               nodeID,
 		Title:                r.Title,
+		Kind:                 domain.SessionKind(r.Kind),
+		ParentSessionID:      r.ParentSessionID,
 		Harness:              r.Harness,
 		Status:               status,
 		QueuePaused:          r.QueuePaused != 0,

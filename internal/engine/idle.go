@@ -1,6 +1,17 @@
 package engine
 
-import "time"
+import (
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func (e *Engine) idleTimeoutFor(kind domain.SessionKind) time.Duration {
+	if kind == domain.SessionKindSubagent {
+		return e.cfg.SubagentIdleTimeout
+	}
+	return e.cfg.HarnessIdleTimeout
+}
 
 // One sweep also retries archives deferred by background work, even when
 // automatic expiry is disabled.
@@ -11,8 +22,10 @@ func (e *Engine) startIdleCleanup() {
 	go func() {
 		defer e.wg.Done()
 		interval := 30 * time.Second
-		if timeout := e.cfg.HarnessIdleTimeout; timeout > 0 {
-			interval = min(interval, max(10*time.Millisecond, timeout/4))
+		for _, timeout := range []time.Duration{e.cfg.HarnessIdleTimeout, e.cfg.SubagentIdleTimeout} {
+			if timeout > 0 {
+				interval = min(interval, max(10*time.Millisecond, timeout/4))
+			}
 		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -25,7 +38,7 @@ func (e *Engine) startIdleCleanup() {
 				var candidates []*sessionRuntime
 				for _, rt := range e.sessions {
 					rt.mu.Lock()
-					if rt.releaseDue(now, e.cfg.HarnessIdleTimeout) {
+					if rt.releaseDue(now, e.idleTimeoutFor(rt.kind)) {
 						candidates = append(candidates, rt)
 					}
 					rt.mu.Unlock()
@@ -110,7 +123,7 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) error {
 	rt.lockWriteState()
 	defer rt.unlockWriteState()
 	if rt.activeLaunchID != launchID || rt.idleSince != since ||
-		!rt.releaseDue(time.Now(), e.cfg.HarnessIdleTimeout) || !e.admitWorker() {
+		!rt.releaseDue(time.Now(), e.idleTimeoutFor(rt.kind)) || !e.admitWorker() {
 		return nil
 	}
 	// No stopGen bump: a concurrent send waits for the close barrier and

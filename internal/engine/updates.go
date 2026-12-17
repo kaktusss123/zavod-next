@@ -596,6 +596,8 @@ func updateResumeSessionSkipReason(sess domain.Session, allowedStatuses ...domai
 	switch {
 	case sess.DeletedAt != nil:
 		return "deleted"
+	case sess.Kind == domain.SessionKindSubagent:
+		return "subagent"
 	case sess.ArchivedAt != nil:
 		return "archived"
 	case !slices.Contains(allowedStatuses, sess.Status):

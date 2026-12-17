@@ -2,11 +2,13 @@
 INSERT INTO sessions (
     id, title, title_manual, harness, native_session_id, workspace_dir,
     model_id, thinking_level, service_tier, permission_mode, status,
+    kind, parent_node_id, parent_session_id, subagent_depth,
     queue_paused, active_launch_id, sandbox_restart_required,
     archived_at, deleted_at, created_at, updated_at, status_changed_at
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?, ?
 );
@@ -25,6 +27,10 @@ SELECT
     s.service_tier,
     s.permission_mode,
     s.status,
+    s.kind,
+    s.parent_node_id,
+    s.parent_session_id,
+    s.subagent_depth,
     s.queue_paused,
     s.active_launch_id,
     s.sandbox_restart_required,
@@ -45,6 +51,11 @@ FROM sessions s
 WHERE s.id = ? AND s.deleted_at IS NULL;
 
 -- name: ListShellSessions :many
+SELECT * FROM shell_session_summaries
+WHERE kind <> 'subagent'
+ORDER BY updated_at DESC, id ASC;
+
+-- name: ListAllShellSessions :many
 SELECT * FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC;
 

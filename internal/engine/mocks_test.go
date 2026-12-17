@@ -161,20 +161,28 @@ func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd
 	}
 
 	now := time.Now().UTC()
+	kind := cmd.Kind
+	if kind == "" {
+		kind = domain.SessionKindUser
+	}
 	sess := domain.Session{
-		ID:             cmd.SessionID,
-		Title:          cmd.Title,
-		TitleManual:    cmd.TitleManual,
-		Harness:        cmd.Harness,
-		WorkspaceDir:   cmd.WorkspaceDir,
-		ModelID:        cmd.ModelID,
-		ThinkingLevel:  cmd.ThinkingLevel,
-		ServiceTier:    cmd.ServiceTier,
-		PermissionMode: cmd.PermissionMode,
-		Status:         domain.SessionStatusIdle,
-		Task:           cmd.Task,
-		CreatedAt:      now,
-		UpdatedAt:      now,
+		ID:              cmd.SessionID,
+		Title:           cmd.Title,
+		TitleManual:     cmd.TitleManual,
+		Kind:            kind,
+		ParentNodeID:    cmd.ParentNodeID,
+		ParentSessionID: cmd.ParentSessionID,
+		SubagentDepth:   cmd.SubagentDepth,
+		Harness:         cmd.Harness,
+		WorkspaceDir:    cmd.WorkspaceDir,
+		ModelID:         cmd.ModelID,
+		ThinkingLevel:   cmd.ThinkingLevel,
+		ServiceTier:     cmd.ServiceTier,
+		PermissionMode:  cmd.PermissionMode,
+		Status:          domain.SessionStatusIdle,
+		Task:            cmd.Task,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
 	s.sessions[sess.ID] = sess
 	s.projects[sess.ID] = append([]domain.ProjectRef(nil), cmd.Projects...)
@@ -254,7 +262,7 @@ func (s *mockStore) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot
 	hook := s.onListShellSnapshot
 	items := make([]domain.SessionSummary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
-		if sess.DeletedAt == nil {
+		if sess.DeletedAt == nil && sess.Kind != domain.SessionKindSubagent {
 			items = append(items, s.shellSessionLocked(s.meta.NodeID, sess))
 		}
 	}
@@ -344,6 +352,8 @@ func (s *mockStore) shellSessionLocked(nodeID string, sess domain.Session) domai
 		ID:                  sess.ID,
 		NodeID:              nodeID,
 		Title:               sess.Title,
+		Kind:                sess.Kind,
+		ParentSessionID:     sess.ParentSessionID,
 		Harness:             sess.Harness,
 		Status:              sess.Status,
 		QueuePaused:         sess.QueuePaused,
@@ -444,7 +454,8 @@ func (s *mockStore) UpdateSessionRuntime(ctx context.Context, sessionID string, 
 func (s *mockStore) DeleteSession(_ context.Context, sessionID string) (domain.DeleteResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.sessions[sessionID]; !ok {
+	sess, ok := s.sessions[sessionID]
+	if !ok {
 		return domain.DeleteResult{}, domain.ErrNotFound
 	}
 	delete(s.sessions, sessionID)
@@ -461,7 +472,7 @@ func (s *mockStore) DeleteSession(_ context.Context, sessionID string) (domain.D
 			delete(s.attempts, id)
 		}
 	}
-	return domain.DeleteResult{SessionID: sessionID, Deleted: true, Seq: s.nextSeqLocked()}, nil
+	return domain.DeleteResult{SessionID: sessionID, Kind: sess.Kind, Deleted: true, Seq: s.nextSeqLocked()}, nil
 }
 
 func (s *mockStore) ReserveLaunch(_ context.Context, sessionID string) (domain.LaunchReservation, error) {
@@ -680,6 +691,11 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 	if _, ok := s.sessions[req.SessionID]; !ok {
 		return domain.DirectInputLease{}, domain.ErrNotFound
 	}
+	if req.WakeStreamID != "" && req.WakeToken != "" {
+		if st, ok := s.streams[req.WakeStreamID]; ok && st.SessionID == req.SessionID && st.WakeDeliveredTurnID == req.WakeToken {
+			return domain.DirectInputLease{WakeAlreadyDelivered: true}, nil
+		}
+	}
 	if r, ok := s.receipts[req.CommandID]; ok {
 		if r.BodyHash != req.BodyHash {
 			return domain.DirectInputLease{}, &domain.ConflictError{
@@ -739,7 +755,7 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		})
 		queueEv = &qEv
 	}
-	if req.QueuedMessage == nil && req.Mode == domain.InputModeSend && req.Origin != domain.MessageOriginUpdateResume {
+	if req.QueuedMessage == nil && req.Mode == domain.InputModeSend && req.Origin == "" {
 		sess := s.sessions[req.SessionID]
 		if sess.QueuePaused && len(s.queue[req.SessionID]) == 0 {
 			sess.QueuePaused = false
@@ -774,6 +790,12 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		TargetID: req.SessionID, BodyHash: req.BodyHash, ResultJSON: raw, CreatedAt: now,
 	}
 	s.receipts[req.CommandID] = rec
+	if req.WakeStreamID != "" && req.WakeToken != "" {
+		if st, ok := s.streams[req.WakeStreamID]; ok && st.SessionID == req.SessionID {
+			st.WakeDeliveredTurnID = req.WakeToken
+			s.streams[req.WakeStreamID] = st
+		}
+	}
 	return domain.DirectInputLease{Replayed: false, Receipt: rec, Attempt: att, Event: &ev, QueueEvent: queueEv}, nil
 }
 
@@ -1278,6 +1300,111 @@ func (s *mockStore) UpsertStream(_ context.Context, st domain.Stream) (*domain.S
 		return &event, nil
 	}
 	return nil, nil
+}
+
+func (s *mockStore) GetSessionStream(_ context.Context, sessionID, streamID string) (domain.Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, ok := s.streams[streamID]
+	if !ok || st.SessionID != sessionID {
+		return domain.Stream{}, domain.ErrNotFound
+	}
+	return st, nil
+}
+
+func (s *mockStore) ListRunningExternalSubagentStreams(_ context.Context) ([]domain.Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []domain.Stream
+	for _, st := range s.streams {
+		if st.Role == domain.StreamRoleSubagent && st.Status == domain.StreamStatusRunning && st.TargetSessionID != "" {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
+func (s *mockStore) ListExternalStreamsByParentTarget(_ context.Context, parentSessionID, targetNodeID, targetSessionID string) ([]domain.Stream, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []domain.Stream
+	for _, st := range s.streams {
+		if st.SessionID == parentSessionID && st.Role == domain.StreamRoleSubagent &&
+			st.TargetNodeID == targetNodeID && st.TargetSessionID == targetSessionID {
+			out = append(out, st)
+		}
+	}
+	return out, nil
+}
+
+func (s *mockStore) CountQueuedMessages(_ context.Context, sessionID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.queue[sessionID]), nil
+}
+
+func (s *mockStore) CoalesceSubagentWake(_ context.Context, cmd domain.CoalesceSubagentWakeCmd) (domain.CoalesceSubagentWakeResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[cmd.ParentSessionID]
+	if !ok {
+		return domain.CoalesceSubagentWakeResult{}, domain.ErrNotFound
+	}
+	if cmd.StreamID != "" && cmd.WakeToken != "" {
+		if st, ok := s.streams[cmd.StreamID]; ok && st.SessionID == cmd.ParentSessionID && st.WakeDeliveredTurnID == cmd.WakeToken {
+			return domain.CoalesceSubagentWakeResult{AlreadyDelivered: true, QueuePaused: sess.QueuePaused}, nil
+		}
+	}
+	now := time.Now().UTC()
+	items := s.queue[cmd.ParentSessionID]
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Origin == domain.MessageOriginSubagentWake &&
+			(items[i].State == domain.QueuedMessageStateQueued || items[i].State == domain.QueuedMessageStatePaused) {
+			items[i].Text += "\n\n---\n\n" + cmd.Text
+			items[i].Version++
+			items[i].UpdatedAt = now
+			s.queue[cmd.ParentSessionID] = items
+			msg := items[i]
+			ev := s.appendEventLocked(cmd.ParentSessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+				Kind: domain.StreamEventKindQueue, Action: domain.QueueActionUpdated,
+				QueuePaused: sess.QueuePaused, Message: &msg, MessageID: msg.ID,
+			})
+			if cmd.StreamID != "" && cmd.WakeToken != "" {
+				if st, ok := s.streams[cmd.StreamID]; ok && st.SessionID == cmd.ParentSessionID {
+					st.WakeDeliveredTurnID = cmd.WakeToken
+					s.streams[cmd.StreamID] = st
+				}
+			}
+			return domain.CoalesceSubagentWakeResult{Coalesced: true, QueuePaused: sess.QueuePaused, Message: msg, Event: &ev}, nil
+		}
+	}
+	state := domain.QueuedMessageStateQueued
+	if sess.QueuePaused {
+		state = domain.QueuedMessageStatePaused
+	}
+	msg := domain.QueuedMessage{
+		ID:        cmd.MessageID,
+		SessionID: cmd.ParentSessionID,
+		Position:  int64(len(items) + 1),
+		Version:   1,
+		Text:      cmd.Text,
+		Origin:    domain.MessageOriginSubagentWake,
+		State:     state,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	s.queue[cmd.ParentSessionID] = append(items, msg)
+	ev := s.appendEventLocked(cmd.ParentSessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind: domain.StreamEventKindQueue, Action: domain.QueueActionEnqueued,
+		QueuePaused: sess.QueuePaused, Message: &msg, MessageID: msg.ID,
+	})
+	if cmd.StreamID != "" && cmd.WakeToken != "" {
+		if st, ok := s.streams[cmd.StreamID]; ok && st.SessionID == cmd.ParentSessionID {
+			st.WakeDeliveredTurnID = cmd.WakeToken
+			s.streams[cmd.StreamID] = st
+		}
+	}
+	return domain.CoalesceSubagentWakeResult{Coalesced: false, QueuePaused: sess.QueuePaused, Message: msg, Event: &ev}, nil
 }
 
 func (s *mockStore) InterruptSessionRunningSubagents(_ context.Context, sessionID string) ([]domain.StreamEvent, error) {

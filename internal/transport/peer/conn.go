@@ -623,6 +623,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	if fresh.SupportsSessionReadAPI {
 		pc.info.SupportsSessionReadAPI = true
 	}
+	if fresh.SupportsSubagentSessions {
+		pc.info.SupportsSubagentSessions = true
+	}
 	pc.info.AutoRenameEnabled = fresh.AutoRenameEnabled
 	pc.info.State = domain.NodeStateOnline
 	pc.info.LastSeenAt = &now

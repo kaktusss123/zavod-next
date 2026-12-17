@@ -118,12 +118,16 @@
       ? "min-h-[44px] min-w-[44px] px-3 py-2 text-[0.8125rem]"
       : "min-h-[1.875rem] px-2.5 py-1 text-[0.8125rem]",
   );
+  const isSubagentWake = $derived(message.origin === "subagent_wake");
   const bubbleBorderClass = $derived.by(() => {
     if (message.state === "uncertain") {
       return "border border-status-uncertain/50 bg-[#293f37]";
     }
     if (message.state === "blocked" || message.state === "oversized") {
       return "border border-status-warning/50 bg-[#293f37]";
+    }
+    if (isSubagentWake) {
+      return "border border-dashed border-[rgba(240,236,224,0.22)] bg-[#191a19]";
     }
     if (presentation.dashed) {
       return "border border-dashed border-[rgba(240,236,224,0.46)] bg-[#293f37]";
@@ -240,6 +244,7 @@
   data-queue-version={message.version}
   data-queue-state={message.state}
   data-queue-position={message.position}
+  data-queue-origin={message.origin}
   class="zavod-queue-row ml-auto flex w-full max-w-[78%] min-w-0 flex-col items-end gap-1 py-1.5"
 >
   {#if editDraft}
@@ -364,16 +369,23 @@
       data-queue-bubble="true"
       class="w-fit max-w-full min-w-0 rounded-[1.375rem] pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-[#f0f5ef] transition-colors {bubbleBorderClass}"
     >
-      {#if message.state !== "queued" && message.state !== "paused"}
+      {#if isSubagentWake || (message.state !== "queued" && message.state !== "paused")}
         <div class="mb-1 flex flex-wrap items-center gap-1.5">
-          <Badge tone={presentation.tone}>
-            {#if message.state === "dispatching"}
-              <Icon name="loader-circle" size={11} class="motion-safe:animate-spin" />
-            {:else}
-              <Icon name="triangle-alert" size={11} />
-            {/if}
-            {presentation.label}
-          </Badge>
+          {#if isSubagentWake}
+            <Badge tone="neutral">
+              <span data-testid="queue-subagent-wake-badge">Ответ субагента</span>
+            </Badge>
+          {/if}
+          {#if message.state !== "queued" && message.state !== "paused"}
+            <Badge tone={presentation.tone}>
+              {#if message.state === "dispatching"}
+                <Icon name="loader-circle" size={11} class="motion-safe:animate-spin" />
+              {:else}
+                <Icon name="triangle-alert" size={11} />
+              {/if}
+              {presentation.label}
+            </Badge>
+          {/if}
         </div>
       {/if}
 

@@ -259,7 +259,7 @@ func (s *Store) ReadToolCallEventsAfter(ctx context.Context, sessionID string, a
 }
 
 func estimateStreamBytes(st domain.Stream) int {
-	return len(st.ID) + len(st.SessionID) + len(st.Title) + len(st.Harness) + len(st.ModelID) + 192
+	return len(st.ID) + len(st.SessionID) + len(st.Title) + len(st.Harness) + len(st.ModelID) + len(st.TargetNodeID) + len(st.TargetSessionID) + 192
 }
 
 func estimateQueuedMessageBytes(qm domain.QueuedMessage) int {
@@ -313,10 +313,11 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 // order. The stream event seq is global, so a session's entries may have gaps.
 const (
 	historyStreamsSQL = `SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
-		title, harness, model_id, status, started_at, finished_at FROM streams
+		title, harness, model_id, status, started_at, finished_at,
+		target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id FROM streams
 		WHERE session_id = ? ORDER BY started_at, id`
 	historyQueueSQL = `SELECT id, session_id, position, intake_command_id, version,
-		text, attachments_json, secret_files_json, state, created_at, updated_at FROM queued_messages
+		text, attachments_json, secret_files_json, origin, state, created_at, updated_at FROM queued_messages
 		WHERE session_id = ? ORDER BY position, created_at, id`
 	historyDialogsSQL = `SELECT request_id, session_id, stream_id, kind, schema_json, payload_json,
 		state, answer_json, created_at, resolved_at FROM dialogs
@@ -335,7 +336,8 @@ const (
 func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.Stream, error) {
 	var r db.Stream
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.ParentStreamID, &r.ParentToolCallID, &r.Role,
-		&r.Title, &r.Harness, &r.ModelID, &r.Status, &r.StartedAt, &r.FinishedAt); err != nil {
+		&r.Title, &r.Harness, &r.ModelID, &r.Status, &r.StartedAt, &r.FinishedAt,
+		&r.TargetNodeID, &r.TargetSessionID, &r.HasPendingDialog, &r.WakeDeliveredTurnID); err != nil {
 		return domain.Stream{}, err
 	}
 	st, err := streamFromRow(r)
@@ -348,7 +350,7 @@ func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.St
 func scanHistoryQueue(rows *sql.Rows) (domain.QueuedMessage, error) {
 	var r db.QueuedMessage
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.Position, &r.IntakeCommandID, &r.Version,
-		&r.Text, &r.AttachmentsJson, &r.SecretFilesJson, &r.State, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.Text, &r.AttachmentsJson, &r.SecretFilesJson, &r.Origin, &r.State, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		return domain.QueuedMessage{}, err
 	}
 	return queuedMessageFromRow(r)

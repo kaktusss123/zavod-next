@@ -351,6 +351,17 @@ func (e *Engine) StopSession(ctx context.Context, sessionID string) error {
 }
 
 func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, bool, error) {
+	rt, stopGen, resumeCandidate, err := e.retireSessionProcessByID(ctx, sessionID, restart, intake)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if !restart {
+		e.invokeOnSessionStop(sessionID)
+	}
+	return rt, stopGen, resumeCandidate, nil
+}
+
+func (e *Engine) retireSessionProcessByID(ctx context.Context, sessionID string, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, bool, error) {
 	if sessionID == "" {
 		return nil, 0, false, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}

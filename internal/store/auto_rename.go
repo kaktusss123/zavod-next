@@ -63,7 +63,7 @@ ORDER BY seq ASC`,
 			if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
 				continue
 			}
-			if payload.Origin == domain.MessageOriginUpdateResume {
+			if payload.Origin == domain.MessageOriginUpdateResume || payload.Origin == domain.MessageOriginSubagentWake {
 				continue
 			}
 			role := strings.ToLower(strings.TrimSpace(payload.Role))

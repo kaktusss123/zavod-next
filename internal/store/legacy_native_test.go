@@ -148,10 +148,13 @@ func seedLegacyCreate(t *testing.T, ctx context.Context, st *Store, id string) d
 		); err != nil {
 			return err
 		}
-		if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
-			ID: rootStreamID(id), SessionID: id, Role: string(domain.StreamRoleRoot), Harness: "codex",
-			Status: string(domain.StreamStatusRunning), StartedAt: stamp,
-		}); err != nil {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO streams (
+				id, session_id, parent_stream_id, parent_tool_call_id, role,
+				title, harness, model_id, status, started_at, finished_at
+			) VALUES (?, ?, '', '', ?, '', 'codex', '', ?, ?, NULL)`,
+			rootStreamID(id), id, string(domain.StreamRoleRoot), string(domain.StreamStatusRunning), stamp,
+		); err != nil {
 			return err
 		}
 		sess, err := getLegacySessionV2Tx(ctx, tx, id)

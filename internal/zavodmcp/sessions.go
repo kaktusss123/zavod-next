@@ -21,6 +21,7 @@ import (
 const (
 	maxNodeKnownProjects    = 50
 	maxDialogSummaryRunes   = 300
+	maxSubagentDepth        = 3
 	sessionBridgeNodesPath  = "/sessions/nodes"
 	sessionBridgeListPath   = "/sessions/list"
 	sessionBridgeGetPath    = "/sessions/get"
@@ -40,11 +41,13 @@ type listNodesInput struct {
 }
 
 type listSessionsInput struct {
-	NodeID          string `json:"nodeId,omitempty" jsonschema:"Target node ID or 'local'. Omit to list across the local node and all online peers."`
-	Status          string `json:"status,omitempty" jsonschema:"Filter by status: idle, running, stopping, waiting_input, interrupted, or error."`
-	IncludeArchived bool   `json:"includeArchived,omitempty" jsonschema:"Include archived sessions when true (default false)."`
-	Query           string `json:"query,omitempty" jsonschema:"Search text matching session title, projects, task key, or messages."`
-	Limit           int    `json:"limit,omitempty" jsonschema:"Maximum sessions to return (default 50, max 200)."`
+	NodeID           string `json:"nodeId,omitempty" jsonschema:"Target node ID or 'local'. Omit to list across the local node and all online peers."`
+	Status           string `json:"status,omitempty" jsonschema:"Filter by status: idle, running, stopping, waiting_input, interrupted, or error."`
+	IncludeArchived  bool   `json:"includeArchived,omitempty" jsonschema:"Include archived sessions when true (default false)."`
+	IncludeSubagents bool   `json:"includeSubagents,omitempty" jsonschema:"Include hidden subagent sessions when true (default false)."`
+	ParentSessionID  string `json:"parentSessionId,omitempty" jsonschema:"Filter to subagent sessions spawned by this parent session ID (implies includeSubagents)."`
+	Query            string `json:"query,omitempty" jsonschema:"Search text matching session title, projects, task key, or messages."`
+	Limit            int    `json:"limit,omitempty" jsonschema:"Maximum sessions to return (default 50, max 200)."`
 }
 
 type getSessionInput struct {
@@ -57,16 +60,19 @@ type getSessionInput struct {
 }
 
 type createSessionInput struct {
-	NodeID         string   `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
-	Harness        string   `json:"harness" jsonschema:"Harness name (e.g. codex, agy, pi). Call zavod_list_nodes to see available harnesses."`
-	Title          string   `json:"title,omitempty" jsonschema:"Optional session title."`
-	ModelID        string   `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness."`
-	ThinkingLevel  string   `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking level supported by the model."`
-	ServiceTier    string   `json:"serviceTier,omitempty" jsonschema:"Optional service tier supported by the model."`
-	PermissionMode string   `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness."`
-	ProjectPaths   []string `json:"projectPaths,omitempty" jsonschema:"Optional absolute directory paths on the target node to attach."`
-	WorktreeBranch string   `json:"worktreeBranch,omitempty" jsonschema:"Optional git branch name for creating session worktrees."`
-	Prompt         string   `json:"prompt,omitempty" jsonschema:"Optional initial user prompt sent immediately after session creation."`
+	NodeID           string   `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
+	Kind             string   `json:"kind,omitempty" jsonschema:"Session kind: 'standard' (default, visible in sidebar) or 'subagent' (hidden child session that automatically wakes this parent session on completion)."`
+	Harness          string   `json:"harness" jsonschema:"Harness name (e.g. codex, agy, pi). Call zavod_list_nodes to see available harnesses."`
+	Title            string   `json:"title,omitempty" jsonschema:"Optional session title."`
+	ModelID          string   `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness."`
+	ThinkingLevel    string   `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking level supported by the model."`
+	ServiceTier      string   `json:"serviceTier,omitempty" jsonschema:"Optional service tier supported by the model."`
+	PermissionMode   string   `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness."`
+	ProjectPaths     []string `json:"projectPaths,omitempty" jsonschema:"Optional absolute directory paths on the target node to attach."`
+	InheritProjects  *bool    `json:"inheritProjects,omitempty" jsonschema:"For kind='subagent', inherit the caller session's projects when projectPaths is empty (default true on local node, false on remote nodes)."`
+	ParentToolCallID string   `json:"parentToolCallId,omitempty" jsonschema:"Optional parent tool call ID linking a subagent stream card in the parent feed."`
+	WorktreeBranch   string   `json:"worktreeBranch,omitempty" jsonschema:"Optional git branch name for creating session worktrees."`
+	Prompt           string   `json:"prompt,omitempty" jsonschema:"Optional initial user prompt sent immediately after session creation."`
 }
 
 type sendMessageInput struct {
@@ -111,16 +117,17 @@ type mcpHarnessSummary struct {
 }
 
 type mcpNodeSummary struct {
-	NodeID                 string              `json:"nodeId"`
-	Name                   string              `json:"name"`
-	DisplayName            string              `json:"displayName,omitempty"`
-	Platform               string              `json:"platform,omitempty"`
-	Role                   domain.NodeRole     `json:"role"`
-	State                  domain.NodeState    `json:"state"`
-	IsLocal                bool                `json:"isLocal,omitempty"`
-	SupportsSessionReadAPI bool                `json:"supportsSessionReadApi,omitempty"`
-	Harnesses              []mcpHarnessSummary `json:"harnesses"`
-	KnownProjects          []string            `json:"knownProjects,omitempty"`
+	NodeID                   string              `json:"nodeId"`
+	Name                     string              `json:"name"`
+	DisplayName              string              `json:"displayName,omitempty"`
+	Platform                 string              `json:"platform,omitempty"`
+	Role                     domain.NodeRole     `json:"role"`
+	State                    domain.NodeState    `json:"state"`
+	IsLocal                  bool                `json:"isLocal,omitempty"`
+	SupportsSessionReadAPI   bool                `json:"supportsSessionReadApi,omitempty"`
+	SupportsSubagentSessions bool                `json:"supportsSubagentSessions,omitempty"`
+	Harnesses                []mcpHarnessSummary `json:"harnesses"`
+	KnownProjects            []string            `json:"knownProjects,omitempty"`
 }
 
 type mcpListNodesResponse struct {
@@ -133,6 +140,8 @@ type mcpSessionSummary struct {
 	ID                  string                       `json:"id"`
 	Title               string                       `json:"title"`
 	Harness             string                       `json:"harness"`
+	Kind                domain.SessionKind           `json:"kind,omitempty"`
+	ParentSessionID     string                       `json:"parentSessionId,omitempty"`
 	Status              domain.SessionStatus         `json:"status"`
 	Archived            bool                         `json:"archived,omitempty"`
 	Projects            []string                     `json:"projects"`
@@ -156,6 +165,10 @@ type mcpSessionMeta struct {
 	ID                     string               `json:"id"`
 	Title                  string               `json:"title"`
 	Harness                string               `json:"harness"`
+	Kind                   domain.SessionKind   `json:"kind,omitempty"`
+	ParentNodeID           string               `json:"parentNodeId,omitempty"`
+	ParentSessionID        string               `json:"parentSessionId,omitempty"`
+	SubagentDepth          int                  `json:"subagentDepth,omitempty"`
 	Status                 domain.SessionStatus `json:"status"`
 	ModelID                string               `json:"modelId,omitempty"`
 	ThinkingLevel          string               `json:"thinkingLevel,omitempty"`
@@ -207,9 +220,12 @@ type mcpDeliveryResult struct {
 }
 
 type mcpCreateSessionResponse struct {
-	NodeID      string             `json:"nodeId"`
-	Session     mcpSessionMeta     `json:"session"`
-	InitialTurn *mcpDeliveryResult `json:"initialTurn,omitempty"`
+	NodeID          string             `json:"nodeId"`
+	Session         mcpSessionMeta     `json:"session"`
+	Kind            domain.SessionKind `json:"kind,omitempty"`
+	StreamID        string             `json:"streamId,omitempty"`
+	ParentSessionID string             `json:"parentSessionId,omitempty"`
+	InitialTurn     *mcpDeliveryResult `json:"initialTurn,omitempty"`
 }
 
 type mcpSendMessageResponse struct {
@@ -262,12 +278,18 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
-	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses, models (with thinking levels and service tiers), permission modes, and known project paths.", sessionBridgeNodesPath, readOnly)
-	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, query, and limit filters.", sessionBridgeListPath, readOnly)
+	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses, models (with thinking levels and service tiers), permission modes, subagent support, and known project paths.", sessionBridgeNodesPath, readOnly)
+	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, and limit filters.", sessionBridgeListPath, readOnly)
 	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (use tail or afterSeq for pagination).", sessionBridgeGetPath, readOnly)
-	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node with a chosen harness, optional model/permission settings, project paths, worktree branch, and optional initial prompt.", sessionBridgeCreatePath, mutating)
-	addSessionTool[sendMessageInput](server, client, "zavod_send_message", "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node.", sessionBridgeSendPath, mutating)
-	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier, permissionMode).", sessionBridgeCtrlPath, mutating)
+	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node. Use kind='subagent' (with an initial prompt) for delegated work hidden from the main sidebar: ZAVOD automatically wakes your session with the subagent's summary when its turn finishes, so do not poll zavod_get_session in a loop.", sessionBridgeCreatePath, mutating)
+	addSessionTool[sendMessageInput](server, client, "zavod_send_message", "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node. Follow-up messages sent to your own subagent automatically re-arm completion wake delivery.", sessionBridgeSendPath, mutating)
+	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier, permissionMode). Archiving/unarchiving is not allowed for subagent sessions.", sessionBridgeCtrlPath, mutating)
+}
+
+type sessionDeps struct {
+	router    SessionRouter
+	subagents SubagentCoordinator
+	caller    domain.Session
 }
 
 func serveSessionEndpoint[Req, Resp any](
@@ -275,10 +297,11 @@ func serveSessionEndpoint[Req, Resp any](
 	w http.ResponseWriter,
 	r *http.Request,
 	router SessionRouter,
+	subagents SubagentCoordinator,
 	action sessionAction,
 	revalidateCaller bool,
 	target func(Req) sessionTarget,
-	fn func(context.Context, SessionRouter, Req) (Resp, error),
+	fn func(context.Context, sessionDeps, Req) (Resp, error),
 ) {
 	var req sessionEnvelope[Req]
 	if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
@@ -299,7 +322,11 @@ func serveSessionEndpoint[Req, Resp any](
 		writeBridgeError(w, err)
 		return
 	}
-	resp, err := fn(ctx, router, req.Args)
+	resp, err := fn(ctx, sessionDeps{
+		router:    router,
+		subagents: subagents,
+		caller:    caller,
+	}, req.Args)
 	if err != nil {
 		writeBridgeError(w, err)
 		return
@@ -319,28 +346,29 @@ func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session tools unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	subagents := b.getSubagentCoordinator()
 
 	switch r.URL.Path {
 	case sessionBridgeNodesPath:
-		serveSessionEndpoint(b, w, r, router, actionListNodes, true, nil, handleListNodes)
+		serveSessionEndpoint(b, w, r, router, subagents, actionListNodes, true, nil, handleListNodes)
 	case sessionBridgeListPath:
-		serveSessionEndpoint(b, w, r, router, actionListSessions, true, func(a listSessionsInput) sessionTarget {
+		serveSessionEndpoint(b, w, r, router, subagents, actionListSessions, true, func(a listSessionsInput) sessionTarget {
 			return sessionTarget{NodeID: a.NodeID}
 		}, handleListSessions)
 	case sessionBridgeGetPath:
-		serveSessionEndpoint(b, w, r, router, actionGetSession, true, func(a getSessionInput) sessionTarget {
+		serveSessionEndpoint(b, w, r, router, subagents, actionGetSession, true, func(a getSessionInput) sessionTarget {
 			return sessionTarget{NodeID: a.NodeID, SessionID: a.SessionID}
 		}, handleGetSession)
 	case sessionBridgeCreatePath:
-		serveSessionEndpoint(b, w, r, router, actionCreateSession, false, func(a createSessionInput) sessionTarget {
+		serveSessionEndpoint(b, w, r, router, subagents, actionCreateSession, false, func(a createSessionInput) sessionTarget {
 			return sessionTarget{NodeID: a.NodeID}
 		}, handleCreateSession)
 	case sessionBridgeSendPath:
-		serveSessionEndpoint(b, w, r, router, actionSendMessage, false, func(a sendMessageInput) sessionTarget {
+		serveSessionEndpoint(b, w, r, router, subagents, actionSendMessage, false, func(a sendMessageInput) sessionTarget {
 			return sessionTarget{NodeID: a.NodeID, SessionID: a.SessionID}
 		}, handleSendMessage)
 	case sessionBridgeCtrlPath:
-		serveSessionEndpoint(b, w, r, router, actionControlSession, false, func(a controlSessionInput) sessionTarget {
+		serveSessionEndpoint(b, w, r, router, subagents, actionControlSession, false, func(a controlSessionInput) sessionTarget {
 			return sessionTarget{NodeID: a.NodeID, SessionID: a.SessionID, ControlAction: a.Action}
 		}, handleControlSession)
 	default:
@@ -348,7 +376,8 @@ func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func handleListNodes(ctx context.Context, router SessionRouter, args listNodesInput) (mcpListNodesResponse, error) {
+func handleListNodes(ctx context.Context, deps sessionDeps, args listNodesInput) (mcpListNodesResponse, error) {
+	router := deps.router
 	localID, nodes, err := router.ListNodes(ctx, args.Refresh)
 	if err != nil {
 		return mcpListNodesResponse{}, err
@@ -359,15 +388,16 @@ func handleListNodes(ctx context.Context, router SessionRouter, args listNodesIn
 	var wg sync.WaitGroup
 	for i, n := range nodes {
 		out[i] = mcpNodeSummary{
-			NodeID:                 n.NodeID,
-			Name:                   n.Name,
-			DisplayName:            n.DisplayName,
-			Platform:               n.Platform,
-			Role:                   n.Role,
-			State:                  n.State,
-			IsLocal:                n.NodeID == localID,
-			SupportsSessionReadAPI: n.SupportsSessionReadAPI,
-			Harnesses:              compactHarnesses(n.Capabilities),
+			NodeID:                   n.NodeID,
+			Name:                     n.Name,
+			DisplayName:              n.DisplayName,
+			Platform:                 n.Platform,
+			Role:                     n.Role,
+			State:                    n.State,
+			IsLocal:                  n.NodeID == localID,
+			SupportsSessionReadAPI:   n.SupportsSessionReadAPI,
+			SupportsSubagentSessions: n.SupportsSubagentSessions,
+			Harnesses:                compactHarnesses(n.Capabilities),
 		}
 		if includeProjects && n.State == domain.NodeStateOnline {
 			wg.Add(1)
@@ -422,12 +452,15 @@ func compactHarnesses(caps []domain.Capabilities) []mcpHarnessSummary {
 	return out
 }
 
-func handleListSessions(ctx context.Context, router SessionRouter, args listSessionsInput) (mcpListSessionsResponse, error) {
+func handleListSessions(ctx context.Context, deps sessionDeps, args listSessionsInput) (mcpListSessionsResponse, error) {
+	router := deps.router
 	filter, err := domain.SessionListFilter{
-		Status:          args.Status,
-		IncludeArchived: args.IncludeArchived,
-		Query:           args.Query,
-		Limit:           args.Limit,
+		Status:           args.Status,
+		IncludeArchived:  args.IncludeArchived,
+		IncludeSubagents: args.IncludeSubagents,
+		ParentSessionID:  args.ParentSessionID,
+		Query:            args.Query,
+		Limit:            args.Limit,
 	}.NormalizeAndValidate()
 	if err != nil {
 		return mcpListSessionsResponse{}, err
@@ -530,6 +563,8 @@ func compactSessionSummaries(items []domain.SessionSummary) []mcpSessionSummary 
 			ID:                  s.ID,
 			Title:               s.Title,
 			Harness:             s.Harness,
+			Kind:                s.Kind,
+			ParentSessionID:     s.ParentSessionID,
 			Status:              s.Status,
 			Archived:            s.ArchivedAt != nil,
 			Projects:            projects,
@@ -542,7 +577,8 @@ func compactSessionSummaries(items []domain.SessionSummary) []mcpSessionSummary 
 	return out
 }
 
-func handleGetSession(ctx context.Context, router SessionRouter, args getSessionInput) (mcpGetSessionResponse, error) {
+func handleGetSession(ctx context.Context, deps sessionDeps, args getSessionInput) (mcpGetSessionResponse, error) {
+	router := deps.router
 	sessionID := strings.TrimSpace(args.SessionID)
 	opts, err := domain.ReadSessionMessagesOpts{
 		AfterSeq:     args.AfterSeq,
@@ -640,16 +676,29 @@ func truncateRunes(s string, maxRunes int) string {
 	return s
 }
 
-func handleCreateSession(ctx context.Context, router SessionRouter, args createSessionInput) (mcpCreateSessionResponse, error) {
+func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessionInput) (mcpCreateSessionResponse, error) {
+	router := deps.router
 	harness := strings.TrimSpace(args.Harness)
 	if harness == "" {
 		return mcpCreateSessionResponse{}, fmt.Errorf("%w: harness is required", domain.ErrBadRequest)
 	}
-	targetNodeID, _, err := router.ResolveNodeID(ctx, args.NodeID)
+	rawKind := strings.TrimSpace(strings.ToLower(args.Kind))
+	isSubagent := false
+	switch rawKind {
+	case "", "standard":
+	case "subagent":
+		isSubagent = true
+	default:
+		return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported session kind %q", domain.ErrBadRequest, args.Kind)
+	}
+
+	targetNodeID, isLocal, err := router.ResolveNodeID(ctx, args.NodeID)
 	if err != nil {
 		return mcpCreateSessionResponse{}, err
 	}
+
 	title := strings.TrimSpace(args.Title)
+	projectPaths := slices.Clone(args.ProjectPaths)
 	cmd := domain.CreateSessionCmd{
 		CommandID:      uuid.NewString(),
 		Title:          title,
@@ -659,9 +708,60 @@ func handleCreateSession(ctx context.Context, router SessionRouter, args createS
 		ThinkingLevel:  strings.TrimSpace(args.ThinkingLevel),
 		ServiceTier:    strings.TrimSpace(args.ServiceTier),
 		PermissionMode: strings.TrimSpace(args.PermissionMode),
-		ProjectPaths:   args.ProjectPaths,
+		ProjectPaths:   projectPaths,
 		WorktreeBranch: strings.TrimSpace(args.WorktreeBranch),
 	}
+
+	if isSubagent {
+		if deps.subagents == nil {
+			return mcpCreateSessionResponse{}, fmt.Errorf("%w: subagent sessions are not available", domain.ErrUnsupportedCapability)
+		}
+		if deps.caller.SubagentDepth >= maxSubagentDepth {
+			return mcpCreateSessionResponse{}, fmt.Errorf("%w: maximum subagent nesting depth (%d) exceeded", domain.ErrBadRequest, maxSubagentDepth)
+		}
+		localID, nodes, listErr := router.ListKnownNodes(ctx)
+		if listErr != nil {
+			return mcpCreateSessionResponse{}, listErr
+		}
+		if !isLocal {
+			supported := false
+			found := false
+			for _, n := range nodes {
+				if n.NodeID == targetNodeID {
+					found = true
+					supported = n.SupportsSubagentSessions
+					break
+				}
+			}
+			if found && !supported {
+				return mcpCreateSessionResponse{}, fmt.Errorf("%w: target node %q does not support subagent sessions", domain.ErrUnsupportedCapability, targetNodeID)
+			}
+			if args.InheritProjects != nil && *args.InheritProjects && len(projectPaths) == 0 {
+				return mcpCreateSessionResponse{}, fmt.Errorf("%w: inheritProjects cannot be true for a remote node without explicit projectPaths", domain.ErrBadRequest)
+			}
+		} else if len(projectPaths) == 0 && (args.InheritProjects == nil || *args.InheritProjects) {
+			detail, detailErr := router.GetSessionDetail(ctx, localID, deps.caller.ID)
+			if detailErr != nil {
+				return mcpCreateSessionResponse{}, detailErr
+			}
+			for _, p := range detail.Projects {
+				if trimmed := strings.TrimSpace(p.CanonicalPath); trimmed != "" {
+					projectPaths = append(projectPaths, trimmed)
+				}
+			}
+		}
+		if title == "" {
+			title = harness + " subagent"
+		}
+		cmd.Title = title
+		cmd.TitleManual = true
+		cmd.Kind = domain.SessionKindSubagent
+		cmd.ParentNodeID = localID
+		cmd.ParentSessionID = deps.caller.ID
+		cmd.SubagentDepth = deps.caller.SubagentDepth + 1
+		cmd.ProjectPaths = projectPaths
+	}
+
 	created, err := router.CreateSession(ctx, targetNodeID, cmd)
 	if err != nil {
 		return mcpCreateSessionResponse{}, err
@@ -670,8 +770,31 @@ func handleCreateSession(ctx context.Context, router SessionRouter, args createS
 	resp := mcpCreateSessionResponse{
 		NodeID:  targetNodeID,
 		Session: toMCPSessionMeta(created.Session),
+		Kind:    created.Session.Kind,
 	}
-	if strings.TrimSpace(args.Prompt) != "" {
+
+	hasPrompt := strings.TrimSpace(args.Prompt) != ""
+	var streamID string
+	if isSubagent {
+		streamID, err = deps.subagents.RegisterExternalSubagent(
+			ctx,
+			deps.caller.ID,
+			targetNodeID,
+			created.Session.ID,
+			created.Session.Title,
+			created.Session.Harness,
+			args.ParentToolCallID,
+			hasPrompt,
+		)
+		if err != nil {
+			return mcpCreateSessionResponse{}, fmt.Errorf("created session %s, failed to register parent subagent stream: %w", created.Session.ID, err)
+		}
+		resp.StreamID = streamID
+		resp.Kind = domain.SessionKindSubagent
+		resp.ParentSessionID = deps.caller.ID
+	}
+
+	if hasPrompt {
 		turnRes, sendErr := router.SubmitInput(ctx, targetNodeID, domain.SubmitInputCmd{
 			CommandID: uuid.NewString(),
 			SessionID: created.Session.ID,
@@ -679,6 +802,9 @@ func handleCreateSession(ctx context.Context, router SessionRouter, args createS
 			Text:      args.Prompt,
 		})
 		if sendErr != nil {
+			if isSubagent && streamID != "" {
+				_ = deps.subagents.MarkSubagentLaunchFailed(ctx, deps.caller.ID, streamID)
+			}
 			return mcpCreateSessionResponse{}, fmt.Errorf("created session %s, failed to send initial prompt: %w", created.Session.ID, sendErr)
 		}
 		dr := toMCPDeliveryResult(turnRes)
@@ -687,7 +813,8 @@ func handleCreateSession(ctx context.Context, router SessionRouter, args createS
 	return resp, nil
 }
 
-func handleSendMessage(ctx context.Context, router SessionRouter, args sendMessageInput) (mcpSendMessageResponse, error) {
+func handleSendMessage(ctx context.Context, deps sessionDeps, args sendMessageInput) (mcpSendMessageResponse, error) {
+	router := deps.router
 	sessionID := strings.TrimSpace(args.SessionID)
 	if sessionID == "" {
 		return mcpSendMessageResponse{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
@@ -735,6 +862,10 @@ func handleSendMessage(ctx context.Context, router SessionRouter, args sendMessa
 		return mcpSendMessageResponse{}, err
 	}
 
+	if deps.subagents != nil {
+		_, _ = deps.subagents.RewatchSubagent(ctx, deps.caller.ID, targetNodeID, sessionID)
+	}
+
 	return mcpSendMessageResponse{
 		NodeID:            targetNodeID,
 		SessionID:         sessionID,
@@ -742,7 +873,8 @@ func handleSendMessage(ctx context.Context, router SessionRouter, args sendMessa
 	}, nil
 }
 
-func handleControlSession(ctx context.Context, router SessionRouter, args controlSessionInput) (mcpControlSessionResponse, error) {
+func handleControlSession(ctx context.Context, deps sessionDeps, args controlSessionInput) (mcpControlSessionResponse, error) {
+	router := deps.router
 	sessionID := strings.TrimSpace(args.SessionID)
 	action := strings.TrimSpace(strings.ToLower(args.Action))
 	hasPatchFields := args.Title != nil ||
@@ -869,6 +1001,10 @@ func toMCPSessionMeta(s domain.Session) mcpSessionMeta {
 		ID:                     s.ID,
 		Title:                  s.Title,
 		Harness:                s.Harness,
+		Kind:                   s.Kind,
+		ParentNodeID:           s.ParentNodeID,
+		ParentSessionID:        s.ParentSessionID,
+		SubagentDepth:          s.SubagentDepth,
 		Status:                 s.Status,
 		ModelID:                s.ModelID,
 		ThinkingLevel:          s.ThinkingLevel,

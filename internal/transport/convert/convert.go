@@ -155,6 +155,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsQuotas:               boolPtr(n.SupportsQuotas),
 		SupportsSessionReadApi:       boolPtr(n.SupportsSessionReadAPI),
 		SupportsSessionHandoff:       boolPtr(n.SupportsSessionHandoff),
+		SupportsSubagentSessions:     boolPtr(n.SupportsSubagentSessions),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
 		Capabilities:                 caps,
 	}
@@ -204,9 +205,22 @@ func SessionToAPI(s domain.Session) api.Session {
 		v := *s.ArchiveRevision
 		archiveRev = &v
 	}
+	var kind *api.SessionKind
+	if k := api.SessionKind(s.Kind); k.Valid() {
+		kind = &k
+	}
+	var subagentDepth *int32
+	if s.SubagentDepth > 0 || s.Kind == domain.SessionKindSubagent {
+		d := int32(s.SubagentDepth)
+		subagentDepth = &d
+	}
 	return api.Session{
 		Id:                     s.ID,
 		Title:                  s.Title,
+		Kind:                   kind,
+		ParentNodeId:           strPtr(s.ParentNodeID),
+		ParentSessionId:        strPtr(s.ParentSessionID),
+		SubagentDepth:          subagentDepth,
 		Harness:                s.Harness,
 		NativeSessionId:        strPtr(s.NativeSessionID),
 		WorkspaceDir:           s.WorkspaceDir,
@@ -257,10 +271,16 @@ func SessionResultPreviewToAPI(r *domain.SessionResultPreview) *api.SessionResul
 }
 
 func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
+	var kind *api.SessionKind
+	if k := api.SessionKind(s.Kind); k.Valid() {
+		kind = &k
+	}
 	return api.SessionSummary{
 		Id:                   s.ID,
 		NodeId:               s.NodeID,
 		Title:                s.Title,
+		Kind:                 kind,
+		ParentSessionId:      strPtr(s.ParentSessionID),
 		Harness:              s.Harness,
 		Status:               api.SessionStatus(s.Status),
 		QueuePaused:          s.QueuePaused,
@@ -298,6 +318,9 @@ func StreamToAPI(s domain.Stream) api.Stream {
 		Status:           api.StreamStatus(s.Status),
 		StartedAt:        s.StartedAt,
 		FinishedAt:       s.FinishedAt,
+		TargetNodeId:     strPtr(s.TargetNodeID),
+		TargetSessionId:  strPtr(s.TargetSessionID),
+		HasPendingDialog: boolPtr(s.HasPendingDialog),
 	}
 }
 
@@ -389,6 +412,10 @@ func SecretFileRefsToAPI(items []domain.SecretFileRef) []api.SecretFileRef {
 }
 
 func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
+	var origin *api.MessageOrigin
+	if o := api.MessageOrigin(m.Origin); o.Valid() {
+		origin = &o
+	}
 	return api.QueuedMessage{
 		Id:              m.ID,
 		SessionId:       m.SessionID,
@@ -396,6 +423,7 @@ func QueuedMessageToAPI(m domain.QueuedMessage) api.QueuedMessage {
 		IntakeCommandId: m.IntakeCommandID,
 		Version:         m.Version,
 		Text:            m.Text,
+		Origin:          origin,
 		Attachments:     AttachmentRefsToAPI(m.Attachments),
 		SecretFiles:     SecretFileRefsToAPI(m.SecretFiles),
 		State:           api.QueuedMessageState(m.State),

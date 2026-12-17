@@ -23,6 +23,13 @@ const (
 	NodeStateOffline NodeState = "offline"
 )
 
+type SessionKind string
+
+const (
+	SessionKindUser     SessionKind = "user"
+	SessionKindSubagent SessionKind = "subagent"
+)
+
 type SessionStatus string
 
 const (
@@ -271,6 +278,7 @@ type NodeInfo struct {
 	SupportsSessionTask          bool `json:",omitempty"`
 	SupportsSessionReadAPI       bool `json:",omitempty"`
 	SupportsSessionHandoff       bool `json:",omitempty"`
+	SupportsSubagentSessions     bool `json:",omitempty"`
 	AutoRenameEnabled            bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
@@ -278,7 +286,11 @@ type NodeInfo struct {
 type Session struct {
 	ID                     string
 	Title                  string
-	TitleManual            bool `json:"-"`
+	TitleManual            bool        `json:"-"`
+	Kind                   SessionKind `json:",omitempty"`
+	ParentNodeID           string      `json:",omitempty"`
+	ParentSessionID        string      `json:",omitempty"`
+	SubagentDepth          int         `json:",omitempty"`
 	Harness                string
 	NativeSessionID        string
 	PendingHandoffPath     string `json:"-"`
@@ -307,6 +319,8 @@ type SessionSummary struct {
 	ID                   string
 	NodeID               string
 	Title                string
+	Kind                 SessionKind `json:",omitempty"`
+	ParentSessionID      string      `json:",omitempty"`
 	Harness              string
 	Status               SessionStatus
 	QueuePaused          bool
@@ -345,17 +359,21 @@ type RuntimeLease struct {
 }
 
 type Stream struct {
-	ID               string
-	SessionID        string
-	ParentStreamID   string
-	ParentToolCallID string
-	Role             StreamRole
-	Title            string
-	Harness          string
-	ModelID          string
-	Status           StreamStatus
-	StartedAt        time.Time
-	FinishedAt       *time.Time
+	ID                  string
+	SessionID           string
+	ParentStreamID      string
+	ParentToolCallID    string
+	Role                StreamRole
+	Title               string
+	Harness             string
+	ModelID             string
+	Status              StreamStatus
+	StartedAt           time.Time
+	FinishedAt          *time.Time
+	TargetNodeID        string `json:",omitempty"`
+	TargetSessionID     string `json:",omitempty"`
+	HasPendingDialog    bool   `json:",omitempty"`
+	WakeDeliveredTurnID string `json:"-"`
 }
 
 // DefaultMaxUploadBytes bounds legacy single-frame peer upload RPCs when streaming
@@ -427,6 +445,7 @@ type QueuedMessage struct {
 	IntakeCommandID string
 	Version         int64
 	Text            string
+	Origin          MessageOrigin `json:",omitempty"`
 	Attachments     []AttachmentRef
 	SecretFiles     []SecretFileRef
 	State           QueuedMessageState

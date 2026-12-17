@@ -414,6 +414,7 @@ func serve(
 		logger.Warn("Zavod MCP bridge unavailable", "err", err)
 	} else {
 		bridge.SetRouter(srv.NodeRouter)
+		bridge.SetSubagentCoordinator(srv.Subagents)
 		defer bridge.Close()
 		socket = bridge.Path
 	}
@@ -504,6 +505,13 @@ func serve(
 		_ = srv.Close()
 		_ = eng.Shutdown(context.Background())
 		return fmt.Errorf("recover peer commands: %w", err)
+	}
+
+	if err := srv.StartSubagents(runCtx); err != nil {
+		_ = outboundMgr.Close()
+		_ = srv.Close()
+		_ = eng.Shutdown(context.Background())
+		return fmt.Errorf("start subagent coordinator: %w", err)
 	}
 
 	upd.Start(runCtx)

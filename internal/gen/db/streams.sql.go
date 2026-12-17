@@ -169,6 +169,42 @@ func (q *Queries) GetRegisteredDeliveryEvidenceSeq(ctx context.Context, arg GetR
 	return seq, err
 }
 
+const getSessionStream = `-- name: GetSessionStream :one
+SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+FROM streams
+WHERE session_id = ? AND id = ?
+`
+
+type GetSessionStreamParams struct {
+	SessionID string
+	ID        string
+}
+
+func (q *Queries) GetSessionStream(ctx context.Context, arg GetSessionStreamParams) (Stream, error) {
+	row := q.db.QueryRowContext(ctx, getSessionStream, arg.SessionID, arg.ID)
+	var i Stream
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.ParentStreamID,
+		&i.ParentToolCallID,
+		&i.Role,
+		&i.Title,
+		&i.Harness,
+		&i.ModelID,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.TargetNodeID,
+		&i.TargetSessionID,
+		&i.HasPendingDialog,
+		&i.WakeDeliveredTurnID,
+	)
+	return i, err
+}
+
 const getSubagentStreamStatus = `-- name: GetSubagentStreamStatus :one
 SELECT status
 FROM streams
@@ -329,9 +365,11 @@ func (q *Queries) InsertStreamEvent(ctx context.Context, arg InsertStreamEventPa
 
 const interruptRunningSubagents = `-- name: InterruptRunningSubagents :many
 UPDATE streams
-SET status = 'interrupted', finished_at = ?
-WHERE role = 'subagent' AND status = 'running'
-RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
+WHERE role = 'subagent'
+  AND status = 'running'
+  AND (target_node_id = '' OR target_node_id = (SELECT node_id FROM node_meta LIMIT 1))
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at, target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 `
 
 func (q *Queries) InterruptRunningSubagents(ctx context.Context, finishedAt sql.NullString) ([]Stream, error) {
@@ -355,6 +393,10 @@ func (q *Queries) InterruptRunningSubagents(ctx context.Context, finishedAt sql.
 			&i.Status,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.TargetNodeID,
+			&i.TargetSessionID,
+			&i.HasPendingDialog,
+			&i.WakeDeliveredTurnID,
 		); err != nil {
 			return nil, err
 		}
@@ -371,9 +413,9 @@ func (q *Queries) InterruptRunningSubagents(ctx context.Context, finishedAt sql.
 
 const interruptSubagentStream = `-- name: InterruptSubagentStream :one
 UPDATE streams
-SET status = 'interrupted', finished_at = ?
+SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
 WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
-RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at, target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 `
 
 type InterruptSubagentStreamParams struct {
@@ -397,6 +439,10 @@ func (q *Queries) InterruptSubagentStream(ctx context.Context, arg InterruptSuba
 		&i.Status,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.TargetNodeID,
+		&i.TargetSessionID,
+		&i.HasPendingDialog,
+		&i.WakeDeliveredTurnID,
 	)
 	return i, err
 }
@@ -439,6 +485,108 @@ func (q *Queries) ListChildStreamsByToolCallAddress(ctx context.Context, arg Lis
 			return nil, err
 		}
 		items = append(items, child_stream_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listExternalStreamsByParentTarget = `-- name: ListExternalStreamsByParentTarget :many
+SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+FROM streams
+WHERE session_id = ? AND role = 'subagent' AND target_node_id = ? AND target_session_id = ?
+ORDER BY started_at ASC, id ASC
+`
+
+type ListExternalStreamsByParentTargetParams struct {
+	SessionID       string
+	TargetNodeID    string
+	TargetSessionID string
+}
+
+func (q *Queries) ListExternalStreamsByParentTarget(ctx context.Context, arg ListExternalStreamsByParentTargetParams) ([]Stream, error) {
+	rows, err := q.db.QueryContext(ctx, listExternalStreamsByParentTarget, arg.SessionID, arg.TargetNodeID, arg.TargetSessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Stream{}
+	for rows.Next() {
+		var i Stream
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ParentStreamID,
+			&i.ParentToolCallID,
+			&i.Role,
+			&i.Title,
+			&i.Harness,
+			&i.ModelID,
+			&i.Status,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.TargetNodeID,
+			&i.TargetSessionID,
+			&i.HasPendingDialog,
+			&i.WakeDeliveredTurnID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunningExternalSubagentStreams = `-- name: ListRunningExternalSubagentStreams :many
+SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+FROM streams
+WHERE role = 'subagent' AND status = 'running' AND target_session_id <> ''
+ORDER BY started_at ASC, id ASC
+`
+
+func (q *Queries) ListRunningExternalSubagentStreams(ctx context.Context) ([]Stream, error) {
+	rows, err := q.db.QueryContext(ctx, listRunningExternalSubagentStreams)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Stream{}
+	for rows.Next() {
+		var i Stream
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ParentStreamID,
+			&i.ParentToolCallID,
+			&i.Role,
+			&i.Title,
+			&i.Harness,
+			&i.ModelID,
+			&i.Status,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.TargetNodeID,
+			&i.TargetSessionID,
+			&i.HasPendingDialog,
+			&i.WakeDeliveredTurnID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -632,7 +780,8 @@ func (q *Queries) ListStreamEventsBySession(ctx context.Context, sessionID strin
 
 const listStreamsBySession = `-- name: ListStreamsBySession :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
-       title, harness, model_id, status, started_at, finished_at
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 FROM streams
 WHERE session_id = ?
 ORDER BY started_at ASC, id ASC
@@ -659,6 +808,10 @@ func (q *Queries) ListStreamsBySession(ctx context.Context, sessionID string) ([
 			&i.Status,
 			&i.StartedAt,
 			&i.FinishedAt,
+			&i.TargetNodeID,
+			&i.TargetSessionID,
+			&i.HasPendingDialog,
+			&i.WakeDeliveredTurnID,
 		); err != nil {
 			return nil, err
 		}
@@ -748,11 +901,31 @@ func (q *Queries) ListSubagentTurnsAheadOfLifecycle(ctx context.Context) ([]List
 	return items, nil
 }
 
+const updateStreamWakeDelivered = `-- name: UpdateStreamWakeDelivered :execrows
+UPDATE streams
+SET wake_delivered_turn_id = ?
+WHERE session_id = ? AND id = ?
+`
+
+type UpdateStreamWakeDeliveredParams struct {
+	WakeDeliveredTurnID string
+	SessionID           string
+	ID                  string
+}
+
+func (q *Queries) UpdateStreamWakeDelivered(ctx context.Context, arg UpdateStreamWakeDeliveredParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateStreamWakeDelivered, arg.WakeDeliveredTurnID, arg.SessionID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const updateSubagentStreamStatus = `-- name: UpdateSubagentStreamStatus :one
 UPDATE streams
 SET status = ?, finished_at = ?
 WHERE session_id = ? AND id = ? AND role = 'subagent'
-RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at, target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 `
 
 type UpdateSubagentStreamStatusParams struct {
@@ -782,6 +955,10 @@ func (q *Queries) UpdateSubagentStreamStatus(ctx context.Context, arg UpdateSuba
 		&i.Status,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.TargetNodeID,
+		&i.TargetSessionID,
+		&i.HasPendingDialog,
+		&i.WakeDeliveredTurnID,
 	)
 	return i, err
 }
@@ -789,10 +966,12 @@ func (q *Queries) UpdateSubagentStreamStatus(ctx context.Context, arg UpdateSuba
 const upsertStream = `-- name: UpsertStream :one
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
-    title, harness, model_id, status, started_at, finished_at
+    title, harness, model_id, status, started_at, finished_at,
+    target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?
 )
 ON CONFLICT(id) DO UPDATE SET
     parent_stream_id = excluded.parent_stream_id,
@@ -802,7 +981,11 @@ ON CONFLICT(id) DO UPDATE SET
     harness = excluded.harness,
     model_id = excluded.model_id,
     status = excluded.status,
-    finished_at = excluded.finished_at
+    finished_at = excluded.finished_at,
+    target_node_id = excluded.target_node_id,
+    target_session_id = excluded.target_session_id,
+    has_pending_dialog = excluded.has_pending_dialog,
+    wake_delivered_turn_id = excluded.wake_delivered_turn_id
 WHERE streams.session_id = excluded.session_id
   AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
     OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
@@ -811,22 +994,30 @@ WHERE streams.session_id = excluded.session_id
     OR streams.harness IS NOT excluded.harness
     OR streams.model_id IS NOT excluded.model_id
     OR streams.status IS NOT excluded.status
-    OR streams.finished_at IS NOT excluded.finished_at)
-RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at
+    OR streams.finished_at IS NOT excluded.finished_at
+    OR streams.target_node_id IS NOT excluded.target_node_id
+    OR streams.target_session_id IS NOT excluded.target_session_id
+    OR streams.has_pending_dialog IS NOT excluded.has_pending_dialog
+    OR streams.wake_delivered_turn_id IS NOT excluded.wake_delivered_turn_id)
+RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at, target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 `
 
 type UpsertStreamParams struct {
-	ID               string
-	SessionID        string
-	ParentStreamID   string
-	ParentToolCallID string
-	Role             string
-	Title            string
-	Harness          string
-	ModelID          string
-	Status           string
-	StartedAt        string
-	FinishedAt       sql.NullString
+	ID                  string
+	SessionID           string
+	ParentStreamID      string
+	ParentToolCallID    string
+	Role                string
+	Title               string
+	Harness             string
+	ModelID             string
+	Status              string
+	StartedAt           string
+	FinishedAt          sql.NullString
+	TargetNodeID        string
+	TargetSessionID     string
+	HasPendingDialog    int64
+	WakeDeliveredTurnID string
 }
 
 func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) (Stream, error) {
@@ -842,6 +1033,10 @@ func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) (Str
 		arg.Status,
 		arg.StartedAt,
 		arg.FinishedAt,
+		arg.TargetNodeID,
+		arg.TargetSessionID,
+		arg.HasPendingDialog,
+		arg.WakeDeliveredTurnID,
 	)
 	var i Stream
 	err := row.Scan(
@@ -856,6 +1051,10 @@ func (q *Queries) UpsertStream(ctx context.Context, arg UpsertStreamParams) (Str
 		&i.Status,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.TargetNodeID,
+		&i.TargetSessionID,
+		&i.HasPendingDialog,
+		&i.WakeDeliveredTurnID,
 	)
 	return i, err
 }

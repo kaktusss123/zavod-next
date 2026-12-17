@@ -179,6 +179,22 @@ func (s *Store) BeginDirectInput(
 			return err
 		}
 
+		if req.WakeStreamID != "" && req.WakeToken != "" {
+			stRow, err := q.GetSessionStream(ctx, db.GetSessionStreamParams{
+				SessionID: req.SessionID,
+				ID:        req.WakeStreamID,
+			})
+			if err == nil && stRow.WakeDeliveredTurnID == req.WakeToken {
+				lease = domain.DirectInputLease{
+					WakeAlreadyDelivered: true,
+				}
+				return nil
+			}
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return mapSQLiteErr(err, "check stream wake delivered")
+			}
+		}
+
 		if req.CommandID != "" {
 			receipt, err := lookupInputReceiptTx(ctx, q, domain.SubmitInputCmd{
 				CommandID: req.CommandID, SessionID: req.SessionID, Mode: req.Mode,
@@ -269,7 +285,8 @@ func (s *Store) BeginDirectInput(
 		// to block concurrent enqueues and preserve stop history. Once the user
 		// explicitly starts a new direct turn with an empty queue, clear that
 		// stale pause so future queued messages and delivery guards behave normally.
-		if queuePaused && req.Mode == domain.InputModeSend && req.Origin != domain.MessageOriginUpdateResume {
+		// Synthetic system turns (update_resume, subagent_wake) never unpause a queue.
+		if queuePaused && req.Mode == domain.InputModeSend && req.Origin == "" {
 			queued, err := q.ListQueuedMessagesBySession(ctx, req.SessionID)
 			if err != nil {
 				return fmt.Errorf("check queued messages before clearing empty pause: %w", err)
@@ -339,6 +356,16 @@ func (s *Store) BeginDirectInput(
 				BodyHash:   req.BodyHash,
 				ResultJSON: json.RawMessage(rawAttempt),
 				CreatedAt:  now,
+			}
+		}
+
+		if req.WakeStreamID != "" && req.WakeToken != "" {
+			if _, err := q.UpdateStreamWakeDelivered(ctx, db.UpdateStreamWakeDeliveredParams{
+				WakeDeliveredTurnID: req.WakeToken,
+				SessionID:           req.SessionID,
+				ID:                  req.WakeStreamID,
+			}); err != nil {
+				return mapSQLiteErr(err, "mark stream wake delivered")
 			}
 		}
 
