@@ -449,7 +449,7 @@ func (e *Engine) prepareReservedSystemResumeLocked(
 	}
 
 	rt.mu.Lock()
-	current := !e.isShuttingDown() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
+	current := !e.isAdmissionClosed() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
 		rt.turnActive && rt.turnID == turnID
 	rt.mu.Unlock()
 	if !current {

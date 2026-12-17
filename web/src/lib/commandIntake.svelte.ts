@@ -119,7 +119,7 @@ export class CommandIntake {
   /** Bounded cache of commands whose repeat is permanently prohibited in this tab (survives notice dismissal). */
   private readonly blocked = new SvelteMap<
     string,
-    { readonly address: IntakeAddress; readonly reason: "stale_epoch" | "conflict" }
+    { readonly address: IntakeAddress; readonly reason: "stale_epoch" | "conflict" | "uncertain" }
   >();
   private interval: number | undefined;
 
@@ -403,6 +403,8 @@ export class CommandIntake {
     if (!entry) return;
     if (entry.status === "stale_epoch" || this.isStaleEpoch(address)) {
       this.rememberBlocked(address, "stale_epoch");
+    } else if (entry.status === "uncertain") {
+      this.rememberBlocked(address, "uncertain");
     }
     if (isFinalCloseStatus(entry.status)) {
       this.clearPersisted(address);
@@ -724,21 +726,28 @@ export class CommandIntake {
     return this.blocked.get(commandKey(nodeId, commandId));
   }
 
-  private blockedError(reason: "stale_epoch" | "conflict"): IntakeRouteError {
-    return reason === "conflict"
-      ? new IntakeRouteError(
-          "command_conflict",
-          "Этот ключ уже использован для другого действия.",
-        )
-      : new IntakeRouteError(
-          "stale_epoch",
-          "Машина перезапустилась в новом поколении — повтор по прежнему адресу запрещён.",
-        );
+  private blockedError(reason: "stale_epoch" | "conflict" | "uncertain"): IntakeRouteError {
+    if (reason === "conflict") {
+      return new IntakeRouteError(
+        "command_conflict",
+        "Этот ключ уже использован для другого действия.",
+      );
+    }
+    if (reason === "uncertain") {
+      return new IntakeRouteError(
+        "command_uncertain",
+        "Результат прежней команды неизвестен; повтор по этому ключу запрещён.",
+      );
+    }
+    return new IntakeRouteError(
+      "stale_epoch",
+      "Машина перезапустилась в новом поколении — повтор по прежнему адресу запрещён.",
+    );
   }
 
   private rememberBlocked(
     address: IntakeAddress,
-    reason: "stale_epoch" | "conflict",
+    reason: "stale_epoch" | "conflict" | "uncertain",
   ): void {
     this.blocked.set(commandKey(address.nodeId, address.commandId), { address, reason });
     if (this.blocked.size > 128) {

@@ -1528,6 +1528,8 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
       status: "failed",
       file: null,
     });
+    // Preserves saved attachment names so the missing slot still displays its original filename hint.
+    expect(restored.pendingAttachmentNames).toEqual(["confirmed.txt", "missing.txt"]);
     expect(putSessionUpload).not.toHaveBeenCalled();
     expect(submitInput).not.toHaveBeenCalled();
 
@@ -1585,9 +1587,12 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     });
     const afterInputRes = await restoredAfterInput.reconcileRestoredAttempt();
     expect(afterInputRes).toMatchObject({
-      kind: "accepted_not_delivered",
+      kind: "completed",
       target: { nodeId: "work-mac", sessionId: "sess-restored-2" },
+      deliveryState: "delivered",
     });
+    expect(restoredAfterInput.attempt).toBeNull();
+    expect(restoredAfterInput.draft.text).toBe("");
     expect(submitInput2).not.toHaveBeenCalled();
     expect(postInputStorage.dump()).toBeNull();
 

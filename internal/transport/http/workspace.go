@@ -11,7 +11,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -218,8 +218,10 @@ func (u *uploadedFileStream) Close() error {
 type uploadResponseControllerKey struct{}
 
 type uploadAbortState struct {
+	mu      sync.Mutex
 	rc      *http.ResponseController
-	aborted atomic.Bool
+	aborted bool
+	done    bool
 }
 
 func attachUploadResponseController(next api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
@@ -232,11 +234,16 @@ func attachUploadResponseController(next api.StrictHandlerFunc, operationID stri
 				ctx = context.WithValue(ctx, uploadResponseControllerKey{}, state)
 			}
 			resp, err := next(ctx, w, r, request)
-			if state != nil && state.aborted.Load() {
-				// An expired read deadline leaves the underlying connection unreadable for
-				// subsequent keep-alive requests; clear it and close this connection cleanly.
-				w.Header().Set("Connection", "close")
-				_ = state.rc.SetReadDeadline(time.Time{})
+			if state != nil {
+				state.mu.Lock()
+				state.done = true
+				if state.aborted {
+					// An expired read deadline leaves the underlying connection unreadable for
+					// subsequent keep-alive requests; clear it and close this connection cleanly.
+					w.Header().Set("Connection", "close")
+					_ = state.rc.SetReadDeadline(time.Time{})
+				}
+				state.mu.Unlock()
 			}
 			return resp, err
 		}
@@ -263,10 +270,15 @@ type boundedUploadStreamReader struct {
 // AbortRead unblocks a stalled HTTP upload body read by expiring the
 // connection read deadline instead of closing multipart.Part concurrently.
 func (b *boundedUploadStreamReader) AbortRead(error) {
-	if b == nil || b.abort == nil || b.abort.rc == nil {
+	if b == nil || b.abort == nil {
 		return
 	}
-	b.abort.aborted.Store(true)
+	b.abort.mu.Lock()
+	defer b.abort.mu.Unlock()
+	if b.abort.done || b.abort.rc == nil {
+		return
+	}
+	b.abort.aborted = true
 	_ = b.abort.rc.SetReadDeadline(time.Now())
 }
 

@@ -308,3 +308,94 @@ func TestMultipartUploadAbortReadWakesBlockedHTTPBody(t *testing.T) {
 		})
 	}
 }
+
+func TestLateAbortReadAfterHandlerReturnDoesNotPoisonKeepAliveConnection(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ins := workspace.New(dataDir)
+	eng, err := engine.New(engine.Config{Store: st, Workspace: ins})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	aborterCh := make(chan interface{ AbortRead(error) }, 1)
+	peers := &abortingUploadPeerRouter{
+		onUpload: func(_ context.Context, content io.Reader) error {
+			if aborter, ok := content.(interface{ AbortRead(error) }); ok {
+				aborterCh <- aborter
+			}
+			_, _ = io.Copy(io.Discard, content)
+			return domain.ErrConflict
+		},
+	}
+
+	srv, err := NewServer(ServerConfig{Engine: eng, Peers: peers})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	router := chi.NewRouter()
+	MountOpenAPI(router, srv)
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	// Send first upload that fails normally (409) and returns while keeping the connection alive.
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", "note.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write([]byte("hello"))
+	_ = mw.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, ts.URL+"/api/nodes/remote-node/sessions/sess-1/uploads/"+uuid.NewString(), &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	client := ts.Client()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("first upload Do: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("first upload status = %d, want 409", resp.StatusCode)
+	}
+
+	// Trigger a late AbortRead AFTER the handler has already returned.
+	select {
+	case aborter := <-aborterCh:
+		aborter.AbortRead(domain.ErrPeerUncertain)
+	default:
+		t.Fatal("expected captured AbortRead handle")
+	}
+
+	// Next request reusing the same keep-alive HTTP client must succeed without i/o timeout.
+	req2, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/api/nodes/local/known-projects", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatalf("follow-up keep-alive request failed after late AbortRead: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp2.Body)
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("follow-up keep-alive status = %d, want 200", resp2.StatusCode)
+	}
+}

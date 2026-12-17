@@ -466,6 +466,7 @@ function wrapNetworkError(err: unknown): ApiError {
       case "unsupported_node":
         return new ApiError(400, "node_intake_unsupported", err.message);
       case "stale_epoch":
+      case "command_uncertain":
         return new ApiError(409, "conflict", err.message);
       case "command_conflict":
         return new ApiError(409, "conflict", err.message, {

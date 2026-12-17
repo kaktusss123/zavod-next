@@ -91,7 +91,7 @@ func (e *Engine) continueRestart(ctx context.Context, sessionID string, rt *sess
 				// Atomically hand off from restarting to an active system resume turn under
 				// commitPublishMu + rt.mu so neither a concurrent StopSession nor a direct
 				// send / queued dispatch can race in between.
-				if !e.isShuttingDown() && !rt.deleted && !rt.stopping && !rt.turnActive &&
+				if !e.isAdmissionClosed() && !rt.deleted && !rt.stopping && !rt.turnActive &&
 					rt.status == domain.SessionStatusIdle && !driverNeedsRestart(rt.driverSession) {
 					turnID := newID()
 					wasPaused := rt.queuePaused
@@ -163,7 +163,7 @@ func (e *Engine) continueRestart(ctx context.Context, sessionID string, rt *sess
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	rt.mu.Lock()
-	current := !rt.deleted && rt.stopGen == stopGen && rt.activeLaunchID == launchID && !e.isShuttingDown()
+	current := !rt.deleted && rt.stopGen == stopGen && rt.activeLaunchID == launchID && !e.isAdmissionClosed()
 	status := rt.status
 	rt.mu.Unlock()
 	if !current {

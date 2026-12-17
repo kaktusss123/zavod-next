@@ -906,11 +906,18 @@ func (d renderedDoc) matchSections(query string) []int {
 		}
 		segs = append(segs, norm)
 	}
+	var pathFullExact []int
 	var pathExact []int
 	for i, sec := range d.sections {
 		if pathSuffixMatches(sec.path, segs, true) {
+			if len(sec.path) == len(segs) {
+				pathFullExact = append(pathFullExact, i)
+			}
 			pathExact = append(pathExact, i)
 		}
+	}
+	if len(pathFullExact) > 0 {
+		return pathFullExact
 	}
 	if len(pathExact) > 0 {
 		return pathExact
@@ -943,20 +950,26 @@ func pathSuffixMatches(path, segs []string, exact bool) bool {
 }
 
 func sectionLabels(sections []docSection) ([]string, []int) {
-	counts := make(map[string]int, len(sections))
+	pathCounts := make(map[string]int, len(sections))
+	titleCounts := make(map[string]int, len(sections))
 	keys := make([]string, len(sections))
 	for i, sec := range sections {
 		k := strings.ToLower(strings.Join(sec.path, "\x00"))
 		keys[i] = k
-		counts[k]++
+		pathCounts[k]++
+		titleCounts[strings.ToLower(sec.title)]++
 	}
-	seen := make(map[string]int, len(counts))
+	seen := make(map[string]int, len(pathCounts))
 	labels := make([]string, len(sections))
 	ordinals := make([]int, len(sections))
 	for i, sec := range sections {
 		base := strings.Join(sec.path, " > ")
 		k := keys[i]
-		if counts[k] > 1 {
+		// Assign an ordinal when multiple sections share the exact same full path, or when
+		// a top-level section shares its bare title with another nested section (otherwise
+		// re-querying its bare label would remain ambiguous).
+		needsOrdinal := pathCounts[k] > 1 || (len(sec.path) == 1 && titleCounts[strings.ToLower(sec.title)] > 1)
+		if needsOrdinal {
 			seen[k]++
 			ordinals[i] = seen[k]
 			labels[i] = fmt.Sprintf("%s [%d]", base, seen[k])

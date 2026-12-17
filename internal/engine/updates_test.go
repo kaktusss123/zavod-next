@@ -1244,3 +1244,144 @@ func TestCountUpdateActivityMatchesPrepareUpdateRestartEligibility(t *testing.T)
 			eligibleDS.stopCalls.Load(), noNativeDS.stopCalls.Load(), waitDS.stopCalls.Load())
 	}
 }
+
+func TestPrepareUpdateRestartFreezeAllowsPreWriteUnsentTurnCleanup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	st := &failingUpdatePrepStore{mockStore: newMockStore("node-1", "ep-1")}
+	inBeforeWrite := make(chan struct{})
+	releaseBeforeWrite := make(chan struct{})
+	var writes atomic.Int32
+
+	drv := &mockDriver{
+		name: "codex",
+		caps: domain.Capabilities{Harness: "codex", SupportsNativeResume: true},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(100, "native-"+spec.SessionID, sink)
+			if err := onSpawned(domain.RuntimeLease{SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID, PID: 100, PGID: 100}); err != nil {
+				return nil, err
+			}
+			ds.sendHook = func(_ context.Context, _ domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+				if writes.Add(1) == 1 {
+					close(inBeforeWrite)
+					<-releaseBeforeWrite
+				}
+				if guard.BeforeWrite != nil {
+					if err := guard.BeforeWrite(); err != nil {
+						return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "superseded"}
+					}
+				}
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		DataDir:     dataDir,
+		Store:       st,
+		Drivers:     map[string]domain.HarnessDriver{"codex": drv},
+		BuildCommit: testBuildCommitV1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "create-freeze-cleanup",
+		Title:     "Freeze Cleanup",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := created.Session.ID
+
+	// Start a direct send that pauses right before deliveryGuard.BeforeWrite (after status=running).
+	sendResCh := make(chan domain.SubmitInputResult, 1)
+	sendErrCh := make(chan error, 1)
+	go func() {
+		res, sErr := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "send-freeze-1",
+			SessionID: sid,
+			Mode:      domain.InputModeSend,
+			Text:      "blocked by update freeze",
+		})
+		if sErr != nil {
+			sendErrCh <- sErr
+			return
+		}
+		sendResCh <- res
+	}()
+
+	<-inBeforeWrite
+
+	// Freeze admission via PrepareUpdateRestart, injecting a store failure while frozen.
+	inGetSession := make(chan struct{})
+	releaseGetSession := make(chan struct{})
+	st.errMu.Lock()
+	st.getSessionHook = func(string) {
+		select {
+		case <-inGetSession:
+		default:
+			close(inGetSession)
+		}
+		<-releaseGetSession
+	}
+	st.getSessionErr = errors.New("transient inspect failure")
+	st.errMu.Unlock()
+
+	prepErrCh := make(chan error, 1)
+	go func() {
+		prepErrCh <- eng.PrepareUpdateRestart(ctx, testBuildCommitV2)
+	}()
+
+	<-inGetSession
+
+	// Release the in-flight send so deliveryGuard rejects it pre-write while updateRestartFrozen=true.
+	close(releaseBeforeWrite)
+	select {
+	case sErr := <-sendErrCh:
+		t.Fatalf("unexpected SubmitInput error: %v", sErr)
+	case res := <-sendResCh:
+		if res.DeliveryState != domain.DeliveryStateNotSent {
+			t.Fatalf("DeliveryState = %q, want not_sent", res.DeliveryState)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for pre-write rejected send")
+	}
+
+	// Let PrepareUpdateRestart fail and unfreeze.
+	close(releaseGetSession)
+	if err := <-prepErrCh; err == nil {
+		t.Fatal("expected PrepareUpdateRestart failure")
+	}
+	st.errMu.Lock()
+	st.getSessionErr = nil
+	st.getSessionHook = nil
+	st.errMu.Unlock()
+
+	// Session must have been cleaned back to idle (not wedged running) and must accept a fresh send.
+	sessAfter, err := st.GetSession(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if sessAfter.Status != domain.SessionStatusIdle {
+		t.Fatalf("status after freeze rejection + unfreeze = %q, want idle", sessAfter.Status)
+	}
+	nextRes, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "send-after-unfreeze",
+		SessionID: sid,
+		Mode:      domain.InputModeSend,
+		Text:      "must succeed after unfreeze",
+	})
+	if err != nil || nextRes.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("SubmitInput after unfreeze = (%+v, %v), want delivered", nextRes, err)
+	}
+}

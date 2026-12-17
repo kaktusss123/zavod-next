@@ -460,7 +460,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 	rt.unlockWriteState()
 
 	s.engine.forgetDeletedRuntime(rt)
-	if shouldDispatch && !s.engine.isShuttingDown() {
+	if shouldDispatch && !s.engine.isAdmissionClosed() {
 		s.engine.triggerQueueDispatch(s.sessionID)
 	}
 }

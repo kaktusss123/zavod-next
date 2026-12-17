@@ -17,7 +17,7 @@ const closeFallbackTimeout = 2 * time.Second
 // Never holds rt.mu during Store or HarnessDriver I/O.
 func (e *Engine) ensureDriverSession(ctx context.Context, rt *sessionRuntime, sess domain.Session, stopGen uint64, preWriteAttemptID string) (domain.DriverSession, int64, error) {
 	for {
-		if e.isShuttingDown() {
+		if e.isAdmissionClosed() {
 			return nil, 0, domain.ErrLaunchSuperseded
 		}
 
@@ -145,7 +145,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 
 	e.commitPublishMu.Lock()
 	rt.mu.Lock()
-	superseded := rt.deleted || rt.stopping || rt.stopGen != stopGen || e.isShuttingDown()
+	superseded := rt.deleted || rt.stopping || rt.stopGen != stopGen || e.isAdmissionClosed()
 	rt.mu.Unlock()
 	if superseded {
 		e.commitPublishMu.Unlock()
@@ -199,7 +199,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		lease.LaunchAttemptID = res.LaunchAttemptID
 
 		rt.mu.Lock()
-		supersededBefore := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isShuttingDown()
+		supersededBefore := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isAdmissionClosed()
 		rt.mu.Unlock()
 		if supersededBefore {
 			return domain.ErrLaunchSuperseded
@@ -214,7 +214,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		}
 
 		rt.mu.Lock()
-		supersededAfter := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isShuttingDown()
+		supersededAfter := rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isAdmissionClosed()
 		rt.mu.Unlock()
 		if supersededAfter {
 			return domain.ErrLaunchSuperseded
@@ -232,7 +232,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	nativeID := ds.NativeSessionID()
 	e.commitPublishMu.Lock()
 	rt.mu.Lock()
-	superseded = rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isShuttingDown()
+	superseded = rt.deleted || rt.stopping || rt.activeLaunchID != res.LaunchAttemptID || e.isAdmissionClosed()
 	status := rt.status
 	rt.mu.Unlock()
 	if superseded {
@@ -357,7 +357,7 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		return nil, 0, false, domain.ErrLaunchSuperseded
 	}
 	prevSess, err := e.store.GetSession(ctx, sessionID)

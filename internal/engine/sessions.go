@@ -418,7 +418,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	}
 
 	e.commitPublishMu.Lock()
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()
 		return domain.ErrLaunchSuperseded
 	}

@@ -817,7 +817,7 @@
       lastAutoReconcileKey = null;
       return;
     }
-    if (!nodesLoaded || app.firstSend.busy) return;
+    if (!nodesLoaded || app.ws.status !== "connected" || app.firstSend.busy) return;
     const node = app.shell.getNode(attempt.nodeId);
     const route = app.intake.routeFor(attempt.nodeId);
     if (node && node.state === "online" && route.kind === "unknown") return;
@@ -825,7 +825,11 @@
     if (lastAutoReconcileKey === key) return;
     lastAutoReconcileKey = key;
     untrack(() => {
-      void app.firstSend.reconcileRestoredAttempt();
+      void app.firstSend.reconcileRestoredAttempt().then((res) => {
+        if (res.kind === "completed" && res.shouldNavigate) {
+          handleSelectSession(res.target.nodeId, res.target.sessionId);
+        }
+      });
     });
   });
 

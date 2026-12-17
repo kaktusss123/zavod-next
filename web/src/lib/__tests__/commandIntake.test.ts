@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, type NodeInfo } from "../../gen/client.js";
 import { ApiError, createZavodApi, isUncertainWriteError } from "../api.js";
+import { classifyDialogSubmitError } from "../dialogAnswers.js";
+import { formatQueueError } from "../queuePresentation.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../commandIntake.svelte.js";
 import { classifyFirstSendError } from "../firstSendTransitions.js";
 import { normalizeSubmissionError } from "../sessionSubmission.js";
@@ -1874,5 +1876,59 @@ describe("CommandIntake write uncertainty, pre-reconcile, repeat prohibition, un
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("retains repeat prohibition after dismissing an uncertain notice and blocks cross-epoch substitution", async () => {
+    let currentNode: NodeInfo = { ...node, nodeEpoch: "epoch-a" };
+    const intake = new CommandIntake(() => currentNode);
+    const { submit } = attachTransport(intake);
+
+    const uncertainAddr: IntakeAddress = {
+      nodeId: currentNode.nodeId,
+      nodeEpoch: "epoch-a",
+      commandId: "cmd-uncertain-dismiss",
+    };
+    submit.mockResolvedValueOnce({
+      ...uncertainAddr,
+      operation: "submit_input",
+      sessionId: "session-1",
+      state: "uncertain",
+      replayed: false,
+      deliveryAttemptId: "att-unc-1",
+      deliveryState: "uncertain",
+    });
+
+    await intake.submit(
+      currentNode.nodeId,
+      { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "maybe ran" } },
+      uncertainAddr.commandId,
+    );
+    expect(intake.notices[0]?.status).toBe("uncertain");
+    expect(intake.canRepeatCommand(currentNode.nodeId, uncertainAddr.commandId)).toBe(false);
+
+    // Dismissing the uncertain notice must NOT unlock repeat or allow substituting a new epoch.
+    intake.dismiss(uncertainAddr);
+    expect(intake.notices).toEqual([]);
+    expect(intake.canRepeatCommand(currentNode.nodeId, uncertainAddr.commandId)).toBe(false);
+
+    currentNode = { ...node, nodeEpoch: "epoch-b" };
+    expect(intake.canRepeatCommand(currentNode.nodeId, uncertainAddr.commandId)).toBe(false);
+
+    await expect(
+      intake.submit(
+        currentNode.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "maybe ran" } },
+        uncertainAddr.commandId,
+      ),
+    ).rejects.toMatchObject({ kind: "command_uncertain" });
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // Dialog and queue write error classifiers also treat HTTP 500/408/429 as uncertain.
+    const err500 = new ApiError(500, "internal_error", "post-commit read failure");
+    expect(classifyDialogSubmitError(err500).isUncertain).toBe(true);
+    expect(formatQueueError(err500, "edit").isUncertain).toBe(true);
+    const offlineErr = new ApiError(503, "node_offline", "offline");
+    expect(classifyDialogSubmitError(offlineErr).isUncertain).toBe(false);
+    expect(formatQueueError(offlineErr, "edit").isUncertain).toBe(false);
   });
 });

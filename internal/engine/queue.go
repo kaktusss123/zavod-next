@@ -180,7 +180,7 @@ func (e *Engine) triggerQueueDispatch(sessionID string) {
 }
 
 func (e *Engine) startQueueDispatch(sessionID string, recovering bool) {
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		return
 	}
 	rt := e.getOrCreateRuntime(sessionID)
@@ -214,7 +214,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime, recovering bool) {
 		recovering = false
 
 		rt.mu.Lock()
-		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || driverNeedsRestart(rt.driverSession) || e.isShuttingDown() {
+		if !rt.queuePending || rt.deleted || rt.stopping || rt.restarting || rt.unconfirmedExit || rt.queuePaused || rt.turnActive || driverNeedsRestart(rt.driverSession) || e.isAdmissionClosed() {
 			rt.queuePending = false
 			rt.dispatching = false
 			rt.mu.Unlock()
@@ -227,7 +227,7 @@ func (e *Engine) runQueueDispatch(rt *sessionRuntime, recovering bool) {
 
 func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	ctx := e.baseCtx
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		return
 	}
 
@@ -362,7 +362,7 @@ func (e *Engine) claimQueuedForDispatch(
 		rt.status == domain.SessionStatusRunning ||
 		rt.status == domain.SessionStatusStopping ||
 		rt.status == domain.SessionStatusWaitingInput ||
-		e.isShuttingDown() {
+		e.isAdmissionClosed() {
 		rt.mu.Unlock()
 		return nil, 0, ""
 	}

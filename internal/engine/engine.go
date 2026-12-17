@@ -526,6 +526,14 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 func (e *Engine) isShuttingDown() bool {
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()
+	return e.shuttingDown
+}
+
+// isAdmissionClosed reports whether new work admission is closed due to either
+// permanent engine shutdown or a temporary update-restart preparation freeze.
+func (e *Engine) isAdmissionClosed() bool {
+	e.stateMu.RLock()
+	defer e.stateMu.RUnlock()
 	return e.shuttingDown || e.updateRestartFrozen
 }
 

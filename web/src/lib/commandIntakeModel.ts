@@ -96,7 +96,8 @@ export class IntakeRouteError extends Error {
       | "unsupported_node"
       | "unverified_receipt"
       | "stale_epoch"
-      | "command_conflict",
+      | "command_conflict"
+      | "command_uncertain",
     message: string,
   ) {
     super(message);

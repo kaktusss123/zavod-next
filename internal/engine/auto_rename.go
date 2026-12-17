@@ -249,7 +249,7 @@ func (e *Engine) runInitialAutoRename(
 	}
 
 	e.commitPublishMu.Lock()
-	if ctx.Err() != nil || e.isShuttingDown() {
+	if ctx.Err() != nil || e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()
 		return
 	}
@@ -393,7 +393,7 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 	}
 
 	e.commitPublishMu.Lock()
-	if ctx.Err() != nil || e.isShuttingDown() {
+	if ctx.Err() != nil || e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()
 		if ctx.Err() != nil {
 			return domain.Session{}, ctx.Err()

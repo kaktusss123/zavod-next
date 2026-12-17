@@ -1,5 +1,5 @@
 import type { Dialog, Schemas, StreamEvent } from "../gen/client.js";
-import { ApiError, type ApiErrorCode } from "./api.js";
+import { ApiError, isUncertainWriteError, type ApiErrorCode } from "./api.js";
 import {
   classifyDialog,
   extractUserInputQuestions,
@@ -364,7 +364,7 @@ export function classifyDialogSubmitError(err: unknown): NormalizedDialogError {
         isIdempotencyConflict: false,
       };
     }
-    if (err.isUncertain) {
+    if (isUncertainWriteError(err)) {
       return {
         kind: "network_uncertain",
         code: err.code,

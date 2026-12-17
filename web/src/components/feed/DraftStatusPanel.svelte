@@ -259,7 +259,13 @@
             size="xs"
             data-testid="draft-reconcile-restored"
             disabled={firstSend.busy || !attemptNodeOnline}
-            onclick={() => void firstSend.reconcileRestoredAttempt()}
+            onclick={() =>
+              void firstSend.reconcileRestoredAttempt().then((res) => {
+                if (res.kind === "completed" && res.shouldNavigate) {
+                  onOpenSession(res.target.nodeId, res.target.sessionId);
+                }
+              })
+            }
           >
             Проверить статус
           </Button>

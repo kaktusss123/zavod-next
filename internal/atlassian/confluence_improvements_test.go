@@ -743,3 +743,33 @@ func TestSmartChunkBoundaryPreservesTagsAndLines(t *testing.T) {
 		t.Fatal("smartCutOffset lost bytes")
 	}
 }
+
+func TestConfluenceAmbiguousRootAndSuffixSectionsRemainSelectable(t *testing.T) {
+	// 1. Root section sharing bare title with a nested section.
+	docRoot := renderConfluenceMarkdown(`<h1>Response</h1><p>Top-level body</p><h1>API</h1><h2>Response</h2><p>Nested API body</p>`)
+	if _, _, err := docRoot.extractSection("Response"); err == nil || !strings.Contains(err.Error(), `"Response [1]"`) || !strings.Contains(err.Error(), `"API > Response"`) {
+		t.Fatalf("expected ambiguity error with selectable labels, got %v", err)
+	}
+	bodyTop, keyTop, err := docRoot.extractSection("Response [1]")
+	if err != nil || !strings.Contains(bodyTop, "Top-level body") || strings.Contains(bodyTop, "Nested API body") || keyTop != "Response [1]" {
+		t.Fatalf("Response [1] = (%q, %q, %v)", bodyTop, keyTop, err)
+	}
+	bodyNested, keyNested, err := docRoot.extractSection("API > Response")
+	if err != nil || !strings.Contains(bodyNested, "Nested API body") || strings.Contains(bodyNested, "Top-level body") || keyNested != "API > Response" {
+		t.Fatalf("API > Response = (%q, %q, %v)", bodyNested, keyNested, err)
+	}
+
+	// 2. Shorter full path that is a suffix of a deeper path.
+	docSuffix := renderConfluenceMarkdown(`<h1>API</h1><h2>Setup</h2><p>Short path body</p><h1>Service</h1><h2>API</h2><h3>Setup</h3><p>Deep path body</p>`)
+	if _, _, err := docSuffix.extractSection("Setup"); err == nil || !strings.Contains(err.Error(), `"API > Setup"`) || !strings.Contains(err.Error(), `"Service > API > Setup"`) {
+		t.Fatalf("expected ambiguity error for suffix paths, got %v", err)
+	}
+	bodyShort, keyShort, err := docSuffix.extractSection("API > Setup")
+	if err != nil || !strings.Contains(bodyShort, "Short path body") || strings.Contains(bodyShort, "Deep path body") || keyShort != "API > Setup" {
+		t.Fatalf("API > Setup = (%q, %q, %v)", bodyShort, keyShort, err)
+	}
+	bodyDeep, keyDeep, err := docSuffix.extractSection("Service > API > Setup")
+	if err != nil || !strings.Contains(bodyDeep, "Deep path body") || strings.Contains(bodyDeep, "Short path body") || keyDeep != "Service > API > Setup" {
+		t.Fatalf("Service > API > Setup = (%q, %q, %v)", bodyDeep, keyDeep, err)
+	}
+}

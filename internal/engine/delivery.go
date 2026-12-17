@@ -319,7 +319,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	attemptID := newID()
 	e.commitPublishMu.Lock()
 	rt.mu.Lock()
-	current := !e.isShuttingDown() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
+	current := !e.isAdmissionClosed() && !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
 		rt.turnActive && rt.turnID == turnID && (cmd.Intake != nil || rt.activeLaunchID == launchID)
 	rt.mu.Unlock()
 	if !current {
@@ -570,7 +570,7 @@ func (e *Engine) deliveryGuard(rt *sessionRuntime, launchID int64, attemptID str
 	validate := func() error {
 		rt.mu.Lock()
 		defer rt.mu.Unlock()
-		if e.isShuttingDown() {
+		if e.isAdmissionClosed() {
 			return domain.ErrLaunchSuperseded
 		}
 		return validateLocked()
@@ -612,7 +612,7 @@ func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRun
 	defer e.commitPublishMu.Unlock()
 
 	rt.mu.Lock()
-	canRun := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isShuttingDown()
+	canRun := rt.isCurrentTurnLocked(launchID, stopGen, turnID) && !e.isAdmissionClosed()
 	if canRun {
 		rt.status = domain.SessionStatusRunning
 	}

@@ -53,7 +53,7 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 		}
 		e.commitPublishMu.Lock()
 		defer e.commitPublishMu.Unlock()
-		if e.isShuttingDown() {
+		if e.isAdmissionClosed() {
 			_ = work.DiscardIntakeUpload(session.WorkspaceDir, req.Address.CommandID)
 			return domain.ErrLaunchSuperseded
 		}
@@ -119,7 +119,7 @@ func (e *Engine) acceptCommandUploadStream(
 		}
 		e.commitPublishMu.Lock()
 		defer e.commitPublishMu.Unlock()
-		if e.isShuttingDown() {
+		if e.isAdmissionClosed() {
 			_ = work.DiscardIntakeUpload(currentSession.WorkspaceDir, req.Address.CommandID)
 			return domain.ErrLaunchSuperseded
 		}

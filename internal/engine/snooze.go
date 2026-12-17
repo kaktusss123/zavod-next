@@ -37,7 +37,7 @@ func (e *Engine) wakeExpiredSnoozesOnce(ctx context.Context) error {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
-	if e.isShuttingDown() {
+	if e.isAdmissionClosed() {
 		return nil
 	}
 	events, err := e.snoozeWake.WakeExpiredSnoozes(ctx)

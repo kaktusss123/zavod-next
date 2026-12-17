@@ -1053,6 +1053,16 @@ export class FirstSendStore {
           }
 
           const rawDelivery = inputReceipt.deliveryState;
+          if (inputReceipt.state === "applied" && rawDelivery === "delivered") {
+            return this.applyAcceptedInput(
+              link.nodeId,
+              verifiedSessionId,
+              link.inputCommandId,
+              inputReceipt.deliveryAttemptId ?? null,
+              "delivered",
+              this.draft.text,
+            );
+          }
           const mappedDelivery =
             inputReceipt.state === "failed" || rawDelivery === "not_sent"
               ? "not_sent"
@@ -1078,11 +1088,7 @@ export class FirstSendStore {
             reconciliationState: "ready",
             issue,
           };
-          if (inputReceipt.state === "applied" && rawDelivery === "delivered") {
-            this.clearPersistedDraft();
-          } else {
-            this.persistDraft();
-          }
+          this.persistDraft();
           return {
             kind: "accepted_not_delivered",
             target: { nodeId: link.nodeId, sessionId: verifiedSessionId },
@@ -1124,7 +1130,7 @@ export class FirstSendStore {
       }
 
       // Session confirmed and input has not been sent yet: ready for explicit user continuation.
-      if (this.files.length > 0) {
+      if (this.files.length > 0 && this.files.every((f) => f.ref !== null || f.file !== null)) {
         this.pendingAttachmentNames = [];
       }
       this.attempt = {
