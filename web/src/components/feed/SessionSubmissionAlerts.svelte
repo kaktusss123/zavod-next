@@ -17,6 +17,7 @@
     commandNotice?: string | null;
     sessionDraft: SessionDraft;
     pending: PendingSubmission | null;
+    canRepeatPending?: boolean;
     draftDiffersFromPending: boolean;
     canWriteSession: boolean;
     sessionWriteDisabledReason: string | null;
@@ -48,6 +49,7 @@
     commandNotice = null,
     sessionDraft,
     pending,
+    canRepeatPending = true,
     draftDiffersFromPending,
     canWriteSession,
     sessionWriteDisabledReason,
@@ -219,7 +221,9 @@
           </p>
         {:else if sessionDraft.outcomeUncertain && pending}
           <p class="pl-5 text-[0.6875rem] opacity-90">
-            {#if draftDiffersFromPending}
+            {#if !canRepeatPending}
+              Повтор с прежним ключом недоступен (сменилось поколение узла или возник конфликт). Сверьте историю или скройте предупреждение для нового действия.
+            {:else if draftDiffersFromPending}
               Сверьте историю, повторите прошлую отправку с тем же ключом или скройте её (риск дубля при новой отправке). Ваш новый черновик сохранится.
             {:else}
               Сверьте историю или повторите с тем же ключом, чтобы избежать дубля. Скрытие не отменяет прошлую команду.
@@ -261,7 +265,7 @@
             Сверить
           </Button>
         {/if}
-        {#if pending && !sessionDraft.ownerUncertain}
+        {#if pending && !sessionDraft.ownerUncertain && canRepeatPending}
           <Tooltip
             disabled={canWriteSession && !sessionDraft.submitting}
             text={sessionWriteDisabledReason ?? "Выполняется отправка…"}

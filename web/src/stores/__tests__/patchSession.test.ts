@@ -564,4 +564,124 @@ describe("SessionParamController capability-gated retry", () => {
       app.destroy();
     }
   });
+
+  it("recalculates thinkingLevel and serviceTier together on modelId switch and sends empty string instead of null to clear incompatible values", async () => {
+    const richCaps: Capabilities = {
+      harness: "codex",
+      defaultModelId: "gpt-5.4",
+      defaultThinkingLevel: "medium",
+      defaultServiceTier: "priority",
+      models: [
+        {
+          id: "gpt-5.4",
+          displayName: "GPT-5.4",
+          thinkingLevels: ["low", "medium", "high"],
+          defaultServiceTier: "default",
+          serviceTiers: [
+            { id: "priority", name: "Fast" },
+            { id: "ultrafast", name: "Ultrafast" },
+          ],
+        },
+        {
+          id: "gpt-narrow",
+          displayName: "GPT Narrow",
+          thinkingLevels: ["low", "medium"],
+          defaultServiceTier: "default",
+          serviceTiers: [{ id: "priority", name: "Fast" }],
+        },
+        {
+          id: "gpt-plain",
+          displayName: "GPT Plain",
+          thinkingLevels: [],
+        },
+      ],
+      permissionModes: ["on-request", "never"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "protocol_acked",
+    };
+
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockResolvedValueOnce(makeSession("sess-1", { modelId: "gpt-plain", thinkingLevel: "", serviceTier: "" }))
+      .mockResolvedValueOnce(makeSession("sess-1", { modelId: "gpt-narrow", thinkingLevel: "medium", serviceTier: "priority" }))
+      .mockResolvedValueOnce(makeSession("sess-1", { modelId: "gpt-5.4", thinkingLevel: "medium", serviceTier: "priority" }))
+      .mockRejectedValueOnce(new ApiError(409, "conflict", "rejected"));
+
+    const store = createStore(patchSession);
+    openWithSnapshot(
+      store,
+      "node-A",
+      makeSession("sess-1", {
+        modelId: "gpt-5.4",
+        thinkingLevel: "high",
+        serviceTier: "ultrafast",
+      }),
+    );
+    const ctrl = new SessionParamController();
+    const target = { nodeId: "node-A", sessionId: "sess-1" };
+
+    // 1. Switching to a model with no thinkingLevels and no serviceTiers clears BOTH with "" (never null).
+    expect(
+      await ctrl.patch(store, target, "modelId", "gpt-plain", {
+        canWrite: true,
+        capabilities: richCaps,
+        currentModelId: "gpt-5.4",
+        currentThinkingLevel: "high",
+        currentServiceTier: "ultrafast",
+      }),
+    ).toBe(true);
+    expect(patchSession).toHaveBeenNthCalledWith(1, "node-A", "sess-1", {
+      modelId: "gpt-plain",
+      thinkingLevel: "",
+      serviceTier: "",
+    });
+    expect(Object.values(patchSession.mock.calls[0][2])).not.toContain(null);
+
+    // 2. Switching to a model with narrower thinkingLevels and serviceTiers recalculates both in one PATCH.
+    expect(
+      await ctrl.patch(store, target, "modelId", "gpt-narrow", {
+        canWrite: true,
+        capabilities: richCaps,
+        currentModelId: "gpt-5.4",
+        currentThinkingLevel: "high",
+        currentServiceTier: "ultrafast",
+      }),
+    ).toBe(true);
+    expect(patchSession).toHaveBeenNthCalledWith(2, "node-A", "sess-1", {
+      modelId: "gpt-narrow",
+      thinkingLevel: "medium",
+      serviceTier: "priority",
+    });
+
+    // 3. Switching to a compatible model keeps existing thinkingLevel/serviceTier without redundant fields.
+    expect(
+      await ctrl.patch(store, target, "modelId", "gpt-5.4", {
+        canWrite: true,
+        capabilities: richCaps,
+        currentModelId: "gpt-narrow",
+        currentThinkingLevel: "medium",
+        currentServiceTier: "priority",
+      }),
+    ).toBe(true);
+    expect(patchSession).toHaveBeenNthCalledWith(3, "node-A", "sess-1", {
+      modelId: "gpt-5.4",
+    });
+
+    // 4. Rejected PATCH leaves previous session settings untouched.
+    expect(
+      await ctrl.patch(store, target, "modelId", "gpt-plain", {
+        canWrite: true,
+        capabilities: richCaps,
+        currentModelId: "gpt-5.4",
+        currentThinkingLevel: "low",
+        currentServiceTier: "priority",
+      }),
+    ).toBe(false);
+    expect(store.session?.modelId).toBe("gpt-5.4");
+    expect(store.session?.thinkingLevel).toBe("high");
+    expect(store.session?.serviceTier).toBe("ultrafast");
+  });
 });

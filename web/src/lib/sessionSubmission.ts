@@ -6,6 +6,7 @@ import type {
 } from "../gen/client.js";
 import {
   ApiError,
+  isUncertainWriteError,
   type ApiErrorCode,
   type ValidatedSubmitInputResponse,
   type ZavodApi,
@@ -49,10 +50,25 @@ export interface PendingSubmission {
   readonly stopEpoch?: number;
 }
 
+export const SUBMISSION_NOT_SENT_MESSAGE =
+  "Запись сообщения исполнителю не состоялась. Проверьте ленту перед повторной отправкой.";
+
+export const SUBMISSION_OWNER_UNCERTAIN_MESSAGE =
+  "Исход отправки по квитанции неизвестен. Сверьте ленту перед повторной отправкой.";
+
 export type SubmissionResponseOutcome =
-  | { readonly kind: "accepted" }
-  | { readonly kind: "not_sent"; readonly message: string }
-  | { readonly kind: "owner_uncertain"; readonly message: string };
+  | { readonly kind: "accepted"; readonly deliveryAttemptId?: string }
+  | { readonly kind: "dispatching"; readonly deliveryAttemptId?: string }
+  | {
+      readonly kind: "not_sent";
+      readonly message: string;
+      readonly deliveryAttemptId?: string;
+    }
+  | {
+      readonly kind: "owner_uncertain";
+      readonly message: string;
+      readonly deliveryAttemptId?: string;
+    };
 
 export interface NormalizedSubmitError {
   readonly message: string;
@@ -224,26 +240,38 @@ export async function dispatchSessionSubmission(
 
 /**
  * Interprets HTTP 200 acceptance responses honestly: `not_sent`, `accepted: false`,
- * and owner-returned `uncertain` are never treated as confirmed success.
+ * and owner-returned `uncertain` are never treated as confirmed success. Direct
+ * inputs still in Phase 1 (`dispatching`) stay pending until Phase 2 settles.
  */
 export function classifySubmissionResponse(
   res: ValidatedSubmitInputResponse,
+  mode: InputMode = res.mode,
 ): SubmissionResponseOutcome {
+  const deliveryAttemptId = res.deliveryAttemptId;
   if (!res.accepted || res.deliveryState === "not_sent") {
     return {
       kind: "not_sent",
-      message:
-        "Запись сообщения исполнителю не состоялась. Проверьте ленту перед повторной отправкой.",
+      message: SUBMISSION_NOT_SENT_MESSAGE,
+      ...(deliveryAttemptId ? { deliveryAttemptId } : {}),
     };
   }
   if (res.deliveryState === "uncertain") {
     return {
       kind: "owner_uncertain",
-      message:
-        "Исход отправки по квитанции неизвестен. Сверьте ленту перед повторной отправкой.",
+      message: SUBMISSION_OWNER_UNCERTAIN_MESSAGE,
+      ...(deliveryAttemptId ? { deliveryAttemptId } : {}),
     };
   }
-  return { kind: "accepted" };
+  if (mode !== "queue" && res.deliveryState === "dispatching") {
+    return {
+      kind: "dispatching",
+      ...(deliveryAttemptId ? { deliveryAttemptId } : {}),
+    };
+  }
+  return {
+    kind: "accepted",
+    ...(deliveryAttemptId ? { deliveryAttemptId } : {}),
+  };
 }
 
 export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
@@ -262,6 +290,15 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
         isUncertain: false,
       };
     }
+    if (err.code === "node_intake_unsupported") {
+      return {
+        message:
+          err.message ||
+          "Выбранная машина не поддерживает защищённый приём команд. Сообщение не отправлено.",
+        code: err.code,
+        isUncertain: false,
+      };
+    }
     if (err.isNodeOffline) {
       return {
         message: "Машина не в сети. Сообщение не отправлено.",
@@ -269,7 +306,7 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
         isUncertain: false,
       };
     }
-    if (err.isUncertain) {
+    if (isUncertainWriteError(err)) {
       return {
         message: "Ответ потерян до подтверждения. Повторите с тем же ключом.",
         code: err.code,
@@ -350,27 +387,40 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
   };
 }
 
+type TerminalDeliveryState = "delivered" | "not_sent" | "uncertain";
+type IndexedDirectMessageState = Schemas["DeliveryState"] | "legacy_confirmed";
+
+function isTerminalDeliveryState(
+  state: Schemas["DeliveryState"] | IndexedDirectMessageState | undefined,
+): state is TerminalDeliveryState {
+  return state === "delivered" || state === "not_sent" || state === "uncertain";
+}
+
 export interface HistoryCommandIndex {
-  readonly commandIds: ReadonlySet<string>;
-  readonly attemptIds: ReadonlySet<string>;
+  readonly queuedCommandIds: ReadonlySet<string>;
+  readonly attemptIdByCommandId: ReadonlyMap<string, string>;
+  readonly directMessageStateByCommandId: ReadonlyMap<string, IndexedDirectMessageState>;
+  readonly attemptStateByAttemptId: ReadonlyMap<string, Schemas["DeliveryState"]>;
 }
 
 /**
- * Indexes authoritative command and delivery attempt IDs for a single session
- * in one pass over queue and stream events.
+ * Indexes authoritative queue admissions and two-phase direct delivery states
+ * for a single session in one pass over queue and stream events.
  */
 export function indexSessionHistoryCommands(
   sessionId: string,
   queue: readonly QueuedMessage[],
   events: readonly StreamEvent[],
 ): HistoryCommandIndex {
-  const commandIds = new Set<string>();
-  const attemptIds = new Set<string>();
+  const queuedCommandIds = new Set<string>();
+  const attemptIdByCommandId = new Map<string, string>();
+  const directMessageStateByCommandId = new Map<string, IndexedDirectMessageState>();
+  const attemptStateByAttemptId = new Map<string, Schemas["DeliveryState"]>();
 
   for (const item of queue) {
     if (item.sessionId !== sessionId) continue;
     if (item.intakeCommandId) {
-      commandIds.add(item.intakeCommandId);
+      queuedCommandIds.add(item.intakeCommandId);
     }
   }
 
@@ -378,32 +428,104 @@ export function indexSessionHistoryCommands(
     if (ev.sessionId !== sessionId) continue;
     const payload = ev.payload;
     if (payload.kind === "message" && payload.role === "user") {
-      if (payload.commandId) {
-        commandIds.add(payload.commandId);
+      if (payload.commandId && payload.deliveryAttemptId) {
+        attemptIdByCommandId.set(payload.commandId, payload.deliveryAttemptId);
       }
-      if (payload.deliveryAttemptId) {
-        attemptIds.add(payload.deliveryAttemptId);
+      if (payload.deliveryAttemptId && payload.deliveryState) {
+        const prev = attemptStateByAttemptId.get(payload.deliveryAttemptId);
+        if (!prev || prev === "dispatching" || isTerminalDeliveryState(payload.deliveryState)) {
+          attemptStateByAttemptId.set(payload.deliveryAttemptId, payload.deliveryState);
+        }
+      }
+      if (payload.commandId) {
+        const nextState: IndexedDirectMessageState =
+          payload.deliveryState ?? (payload.deliveryAttemptId ? "dispatching" : "legacy_confirmed");
+        const prev = directMessageStateByCommandId.get(payload.commandId);
+        if (
+          !prev ||
+          prev === "dispatching" ||
+          nextState === "legacy_confirmed" ||
+          isTerminalDeliveryState(nextState)
+        ) {
+          directMessageStateByCommandId.set(payload.commandId, nextState);
+        }
       }
     } else if (payload.kind === "queue") {
       if (payload.message?.intakeCommandId) {
-        commandIds.add(payload.message.intakeCommandId);
+        queuedCommandIds.add(payload.message.intakeCommandId);
       }
     } else if (payload.kind === "turn") {
-      if (payload.deliveryAttemptId) {
-        attemptIds.add(payload.deliveryAttemptId);
+      if (payload.deliveryAttemptId && payload.deliveryState) {
+        const prev = attemptStateByAttemptId.get(payload.deliveryAttemptId);
+        if (!prev || prev === "dispatching" || isTerminalDeliveryState(payload.deliveryState)) {
+          attemptStateByAttemptId.set(payload.deliveryAttemptId, payload.deliveryState);
+        }
       }
     }
   }
 
-  return { commandIds, attemptIds };
+  return {
+    queuedCommandIds,
+    attemptIdByCommandId,
+    directMessageStateByCommandId,
+    attemptStateByAttemptId,
+  };
 }
 
-export function isCommandConfirmedInHistory(
+/**
+ * Resolves the authoritative delivery outcome for a pending submission from
+ * indexed session history using the exact same outcome shape as HTTP responses.
+ */
+export function resolveHistorySubmissionOutcome(
   index: HistoryCommandIndex,
-  commandId: string,
+  pending: Pick<PendingSubmission, "commandId" | "mode">,
   deliveryAttemptId: string | null | undefined,
-): boolean {
-  if (index.commandIds.has(commandId)) return true;
-  if (deliveryAttemptId && index.attemptIds.has(deliveryAttemptId)) return true;
-  return false;
+): SubmissionResponseOutcome | null {
+  if (pending.mode === "queue") {
+    return index.queuedCommandIds.has(pending.commandId) ? { kind: "accepted" } : null;
+  }
+
+  const resolvedAttemptId =
+    deliveryAttemptId ?? index.attemptIdByCommandId.get(pending.commandId) ?? undefined;
+  const attemptState = resolvedAttemptId
+    ? index.attemptStateByAttemptId.get(resolvedAttemptId)
+    : undefined;
+  const messageState = index.directMessageStateByCommandId.get(pending.commandId);
+
+  let effectiveState: Schemas["DeliveryState"] | null = null;
+  if (isTerminalDeliveryState(attemptState)) {
+    effectiveState = attemptState;
+  } else if (messageState === "legacy_confirmed") {
+    effectiveState = "delivered";
+  } else if (isTerminalDeliveryState(messageState)) {
+    effectiveState = messageState;
+  } else if (attemptState === "dispatching" || messageState === "dispatching") {
+    effectiveState = "dispatching";
+  }
+
+  if (effectiveState === null) return null;
+  if (effectiveState === "dispatching") {
+    return {
+      kind: "dispatching",
+      ...(resolvedAttemptId ? { deliveryAttemptId: resolvedAttemptId } : {}),
+    };
+  }
+  if (effectiveState === "delivered") {
+    return {
+      kind: "accepted",
+      ...(resolvedAttemptId ? { deliveryAttemptId: resolvedAttemptId } : {}),
+    };
+  }
+  if (effectiveState === "not_sent") {
+    return {
+      kind: "not_sent",
+      message: SUBMISSION_NOT_SENT_MESSAGE,
+      ...(resolvedAttemptId ? { deliveryAttemptId: resolvedAttemptId } : {}),
+    };
+  }
+  return {
+    kind: "owner_uncertain",
+    message: SUBMISSION_OWNER_UNCERTAIN_MESSAGE,
+    ...(resolvedAttemptId ? { deliveryAttemptId: resolvedAttemptId } : {}),
+  };
 }

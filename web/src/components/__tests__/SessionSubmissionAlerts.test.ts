@@ -152,4 +152,77 @@ describe("SessionSubmissionAlerts simultaneous Stop and restart actions", () => 
       unmount(component);
     }
   });
+
+  it("hides the composer same-key retry button when repeat is forbidden while preserving reconcile and discard actions", async () => {
+    const onRetryInput = vi.fn();
+    const onReconcileSession = vi.fn();
+    const onDiscardPending = vi.fn();
+    const pending = {
+      commandId: "cmd-stale-1",
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      mode: "send" as const,
+      text: "Blocked retry text",
+      attachments: [],
+      fromDraft: true,
+      requestSeq: 1,
+    };
+    const draft = {
+      ...defaultSessionDraft(),
+      text: "Blocked retry text",
+      outcomeUncertain: true,
+      pendingSubmission: pending,
+      error: "Outcome uncertain",
+    };
+
+    const blocked = mount(SessionSubmissionAlerts, {
+      target: host,
+      props: {
+        ...baseProps(),
+        sessionDraft: draft,
+        pending,
+        canRepeatPending: false,
+        onRetryInput,
+        onReconcileSession,
+        onDiscardPending,
+      },
+    });
+    try {
+      await flushAll();
+      expect(host.querySelector('[data-testid="retry-same-id-btn"]')).toBeNull();
+      const reconcileBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="pending-input-reconcile-btn"]',
+      );
+      expect(reconcileBtn).not.toBeNull();
+      reconcileBtn!.click();
+      expect(onReconcileSession).toHaveBeenCalledTimes(1);
+      expect(host.textContent).toContain("Повтор с прежним ключом недоступен");
+    } finally {
+      unmount(blocked);
+    }
+
+    const allowed = mount(SessionSubmissionAlerts, {
+      target: host,
+      props: {
+        ...baseProps(),
+        sessionDraft: draft,
+        pending,
+        canRepeatPending: true,
+        onRetryInput,
+        onReconcileSession,
+        onDiscardPending,
+      },
+    });
+    try {
+      await flushAll();
+      const retryBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="retry-same-id-btn"]',
+      );
+      expect(retryBtn).not.toBeNull();
+      retryBtn!.click();
+      expect(onRetryInput).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount(allowed);
+    }
+  });
 });

@@ -504,6 +504,11 @@
   );
 
   const pending = $derived(mode === "session" ? sessionDraft.pendingSubmission : null);
+  const canRepeatPending = $derived(
+    mode === "session" && nodeId && activeSessionId
+      ? composer.canRepeatPending(nodeId, activeSessionId)
+      : false,
+  );
   const draftDiffersFromPending = $derived(
     pending !== null &&
       (hasIncompleteUploads ||
@@ -519,7 +524,7 @@
   );
   const textareaValue = $derived(
     mode === "draft"
-      ? firstSend.busy
+      ? firstSend.activity === "submitting"
         ? ""
         : firstSend.draft.text
       : isOptimisticInFlight
@@ -991,6 +996,7 @@
         canWrite: canWriteSession,
         capabilities: modeView.params.activeCapability,
         currentModelId: modeView.params.modelId,
+        currentThinkingLevel: modeView.params.thinkingLevel,
         currentServiceTier: modeView.params.serviceTier,
       },
     );
@@ -1295,6 +1301,7 @@
         {commandNotice}
         {sessionDraft}
         {pending}
+        {canRepeatPending}
         {draftDiffersFromPending}
         {canWriteSession}
         {sessionWriteDisabledReason}
@@ -1341,6 +1348,7 @@
                 canWrite: canWriteSession,
                 capabilities: modeView.params.activeCapability,
                 currentModelId: modeView.params.modelId,
+                currentThinkingLevel: modeView.params.thinkingLevel,
                 currentServiceTier: modeView.params.serviceTier,
               },
             )}
@@ -1539,6 +1547,7 @@
           }}
           onReconcile={(localId) =>
             void composer.reconcileUpload(nodeId, activeSessionId, localId)}
+          onCancel={(localId) => composer.cancelUpload(nodeId, activeSessionId, localId)}
           onRetry={(localId) =>
             void composer.retryUpload(nodeId, activeSessionId, localId)}
           onReuploadAsNew={(localId) =>

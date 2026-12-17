@@ -9,6 +9,7 @@ import type {
   QueuedMessage,
   Session,
 } from "../../gen/client.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
 import type { FirstSendFile } from "../../lib/firstSendState.js";
 import { sessionAddressKey } from "../../lib/sessionList.js";
 import type { SessionUploadItem } from "../../lib/sessionUploads.js";
@@ -836,5 +837,55 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(lockedBadge.getAttribute("aria-label")).toContain("Среда закреплена за сессией");
     expect(lockedBadge.querySelector('[data-executor-variant="color"]')).not.toBeNull();
     expect(searchRow.querySelector('[data-testid="composer-model-search"]')).not.toBeNull();
+  });
+
+  it("renders a working cancel control for in-flight session uploads and aborts the active PUT without auto-reuploading", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      (_nodeId, _sessionId, _attId, _file, options) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = options?.signal;
+          options?.signal?.addEventListener("abort", () => {
+            reject(new ApiError(0, "network_error", "aborted"));
+          });
+        }),
+    );
+    const stores = createTestStores({ putSessionUpload });
+    const file = new File(["large payload"], "archive.tar.gz", { type: "application/gzip" });
+    const uploadPromise = stores.composer.uploadFiles("node-local", "sess-1", [file]);
+
+    const comp = mount(SessionAttachmentsList, {
+      target: host,
+      props: {
+        get uploads() {
+          return stores.composer.getDraft("node-local", "sess-1").uploads;
+        },
+        canWrite: true,
+        isPhone: false,
+        onPreview: vi.fn(),
+        onReconcile: (id: string) => void stores.composer.reconcileUpload("node-local", "sess-1", id),
+        onCancel: (id: string) => stores.composer.cancelUpload("node-local", "sess-1", id),
+        onRetry: (id: string) => void stores.composer.retryUpload("node-local", "sess-1", id),
+        onReuploadAsNew: (id: string) => void stores.composer.reuploadAsNew("node-local", "sess-1", id),
+        onRemove: (id: string) => stores.composer.removeUpload("node-local", "sess-1", id),
+      },
+    });
+    mounted.push(comp);
+    await flushAll();
+
+    const cancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="session-attachment-cancel-btn"]');
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn!.disabled).toBe(false);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    cancelBtn!.click();
+    await uploadPromise;
+    await flushAll();
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    const upload = stores.composer.getDraft("node-local", "sess-1").uploads[0];
+    expect(upload.status).toBe("uncertain");
+    expect(host.querySelector('[data-testid="session-attachment-cancel-btn"]')).toBeNull();
   });
 });

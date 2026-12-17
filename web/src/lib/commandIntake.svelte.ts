@@ -80,6 +80,30 @@ interface CommandEntry {
 const prefix = INTAKE_STORAGE_PREFIX;
 const keyOf = keyOfAddress;
 const addressOf = addressOfKey;
+const UNSUPPORTED_NODE_MESSAGE =
+  "Выбранная машина не поддерживает защищённый приём команд. Обновите узел.";
+
+function commandKey(nodeId: string, commandId: string): string {
+  return JSON.stringify([nodeId, commandId]);
+}
+
+function isIdempotencyKeyConflictError(error: unknown, status: number): boolean {
+  if (status !== 409 || typeof error !== "object" || error === null) return false;
+  const details = (error as { details?: Record<string, unknown> }).details;
+  return details?.reason === "idempotency_key_conflict";
+}
+
+function isEpochMismatchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /different node generation|node epoch mismatch/i.test(error.message);
+}
+
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason;
+  const err = new Error(typeof reason === "string" && reason ? reason : "Операция отменена.");
+  err.name = "AbortError";
+  return err;
+}
 
 export class CommandIntake {
   storageWarning = $state(false);
@@ -91,6 +115,11 @@ export class CommandIntake {
   private readonly completed = new SvelteMap<
     string,
     { readonly address: IntakeAddress; readonly receipt: IntakeReceipt }
+  >();
+  /** Bounded cache of commands whose repeat is permanently prohibited in this tab (survives notice dismissal). */
+  private readonly blocked = new SvelteMap<
+    string,
+    { readonly address: IntakeAddress; readonly reason: "stale_epoch" | "conflict" }
   >();
   private interval: number | undefined;
 
@@ -109,16 +138,15 @@ export class CommandIntake {
     for (const entry of this.entries.values()) {
       if (entry.status === "sending" || entry.hidden) continue;
       const staleEpoch = this.isStaleEpoch(entry.address);
+      const conflictBlocked =
+        this.blockedRecord(entry.address.nodeId, entry.address.commandId)?.reason === "conflict";
       const canCheck =
-        entry.status === "accepted" ||
-        entry.status === "missing" ||
-        entry.status === "unavailable" ||
-        this.canUncertainResolve(entry);
-      const canRepeat =
-        entry.command !== undefined &&
-        entry.receipt === undefined &&
-        !staleEpoch &&
-        (entry.status === "missing" || entry.status === "unavailable");
+        !conflictBlocked &&
+        (entry.status === "accepted" ||
+          entry.status === "missing" ||
+          entry.status === "unavailable" ||
+          this.canUncertainResolve(entry));
+      const canRepeat = this.canRepeatEntry(entry);
       result.push({
         address: entry.address,
         status: entry.status,
@@ -143,11 +171,28 @@ export class CommandIntake {
     if (!node || !this.isNodeCatalogConfirmed(nodeId) || !isNonEmptyString(node.nodeEpoch)) {
       return { kind: "unknown" };
     }
+    if (node.supportsCommandIntake !== true) {
+      return { kind: "unsupported" };
+    }
     return { kind: "addressed", nodeEpoch: node.nodeEpoch };
   }
 
   supported(nodeId: string): boolean {
     return this.routeFor(nodeId).kind === "addressed";
+  }
+
+  canRepeatCommand(nodeId: string, commandId: string): boolean {
+    if (this.blockedRecord(nodeId, commandId) !== undefined) return false;
+    if (this.completed.has(commandKey(nodeId, commandId))) return false;
+    for (const entry of this.entries.values()) {
+      if (entry.address.nodeId === nodeId && entry.address.commandId === commandId) {
+        return this.canRepeatEntry(entry);
+      }
+    }
+    const route = this.routeFor(nodeId);
+    if (route.kind === "unsupported") return false;
+    if (!this.transport) return true;
+    return route.kind === "addressed";
   }
 
   configure(transport: IntakeTransport): void {
@@ -206,17 +251,27 @@ export class CommandIntake {
     const descriptor = describeIntakeRequest(request, (sid) => this.sessionLabel(receiptAddress.nodeId, sid));
     const command: FrozenCommand = { operation: request.operation, json: JSON.stringify(request) };
     const route = this.routeFor(receiptAddress.nodeId);
+    if (route.kind === "unsupported") {
+      throw new IntakeRouteError("unsupported_node", UNSUPPORTED_NODE_MESSAGE);
+    }
     const targetEpoch = route.kind === "addressed" ? route.nodeEpoch : receiptAddress.nodeEpoch;
     return this.sendFrozen(
       { nodeId: receiptAddress.nodeId, nodeEpoch: targetEpoch, commandId: uuidv7() },
       command,
       descriptor,
+      undefined,
+      { allowPreCatalogRevoke: route.kind === "unknown" },
     );
   }
 
-  async upload(nodeId: string, upload: IntakeUpload, commandId: string): Promise<IntakeReceipt> {
+  async upload(
+    nodeId: string,
+    upload: IntakeUpload,
+    commandId: string,
+    signal?: AbortSignal,
+  ): Promise<IntakeReceipt> {
     const descriptor = describeIntakeUpload(upload, this.sessionLabel(nodeId, upload.sessionId));
-    return this.send(nodeId, commandId, { operation: "upload_attachment", upload }, descriptor);
+    return this.send(nodeId, commandId, { operation: "upload_attachment", upload }, descriptor, signal);
   }
 
   async lookup(address: IntakeAddress): Promise<IntakeReceipt | undefined> {
@@ -273,6 +328,10 @@ export class CommandIntake {
 
   reconcile(address: IntakeAddress): Promise<IntakeReceipt | undefined> {
     if (!this.transport) return Promise.resolve(undefined);
+    // Never fetch or bind a foreign receipt after a confirmed body conflict.
+    if (this.blockedRecord(address.nodeId, address.commandId)?.reason === "conflict") {
+      return Promise.resolve(undefined);
+    }
     const key = keyOf(address);
     const startEntry = this.entries.get(key);
     if (!startEntry) return Promise.resolve(this.settledReceipt(address));
@@ -288,6 +347,9 @@ export class CommandIntake {
           descriptor: startEntry.descriptor,
           fromLookup: true,
         });
+        if (this.blockedRecord(address.nodeId, address.commandId)?.reason === "conflict") {
+          return undefined;
+        }
         const current = this.entries.get(key);
         if (!current || current.check?.token !== token) return this.settledReceipt(address);
         // Only the original POST can deliver an invitation's one-time token.
@@ -301,14 +363,17 @@ export class CommandIntake {
         if (!current || current.check?.token !== token || current.inflight) return undefined;
         const status = transport.errorStatus(error);
         // A missing receipt on a superseded nodeEpoch returns 409 from the owner/hub.
-        const nextStatus: RecoveryStatus =
-          status === 409 || (status === 404 && this.isStaleEpoch(address))
-            ? "stale_epoch"
-            : status === 404 && current.receipt === undefined
-              ? "missing"
-              : current.status === "uncertain"
-                ? "uncertain"
-                : "unavailable";
+        const isStale = status === 409 || (status === 404 && this.isStaleEpoch(address));
+        if (isStale) {
+          this.rememberBlocked(address, "stale_epoch");
+        }
+        const nextStatus: RecoveryStatus = isStale
+          ? "stale_epoch"
+          : status === 404 && current.receipt === undefined
+            ? "missing"
+            : current.status === "uncertain"
+              ? "uncertain"
+              : "unavailable";
         this.entries.set(key, { ...current, status: nextStatus, check: undefined });
         return undefined;
       } finally {
@@ -322,17 +387,11 @@ export class CommandIntake {
 
   async repeat(address: IntakeAddress): Promise<void> {
     const entry = this.entries.get(keyOf(address));
-    if (
-      !entry?.command ||
-      entry.status === "sending" ||
-      entry.status === "stale_epoch" ||
-      entry.receipt !== undefined ||
-      this.isStaleEpoch(address)
-    ) {
+    if (!entry || !this.canRepeatEntry(entry)) {
       return;
     }
     try {
-      await this.sendFrozen(address, entry.command, entry.descriptor);
+      await this.sendFrozen(address, entry.command!, entry.descriptor);
     } catch {
       // Keep the addressed status available for the next reconciliation.
     }
@@ -342,6 +401,9 @@ export class CommandIntake {
     const key = keyOf(address);
     const entry = this.entries.get(key);
     if (!entry) return;
+    if (entry.status === "stale_epoch" || this.isStaleEpoch(address)) {
+      this.rememberBlocked(address, "stale_epoch");
+    }
     if (isFinalCloseStatus(entry.status)) {
       this.clearPersisted(address);
       this.entries.delete(key);
@@ -355,25 +417,49 @@ export class CommandIntake {
     commandId: string,
     command: FrozenCommand,
     descriptor: CommandDescriptor,
+    signal?: AbortSignal,
   ): Promise<IntakeReceipt> {
+    const blocked = this.blockedRecord(nodeId, commandId);
+    if (blocked) {
+      throw this.blockedError(blocked.reason);
+    }
     const previous = this.findAddress(nodeId, commandId);
-    if (previous) return this.sendFrozen(previous, command, descriptor);
+    if (previous) return this.sendFrozen(previous, command, descriptor, signal);
     const route = this.routeFor(nodeId);
     if (route.kind === "unknown") {
       throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
     }
-    return this.sendFrozen({ nodeId, nodeEpoch: route.nodeEpoch, commandId }, command, descriptor);
+    if (route.kind === "unsupported") {
+      throw new IntakeRouteError("unsupported_node", UNSUPPORTED_NODE_MESSAGE);
+    }
+    return this.sendFrozen(
+      { nodeId, nodeEpoch: route.nodeEpoch, commandId },
+      command,
+      descriptor,
+      signal,
+    );
   }
 
   private async sendFrozen(
     address: IntakeAddress,
     command: FrozenCommand,
     descriptor?: CommandDescriptor,
+    signal?: AbortSignal,
+    options?: { readonly allowPreCatalogRevoke?: boolean },
   ): Promise<IntakeReceipt> {
     const transport = this.transport;
     if (!transport) throw new Error("Command transport is unavailable");
+    const blocked = this.blockedRecord(address.nodeId, address.commandId);
+    if (blocked) {
+      throw this.blockedError(blocked.reason);
+    }
+    const settled = this.settledReceipt(address);
+    if (settled) {
+      return settled;
+    }
+
     const key = keyOf(address);
-    const original = this.entries.get(key);
+    let original = this.entries.get(key);
     if (original?.command && !sameFrozenCommand(original.command, command)) {
       throw new Error("Изменённое действие требует нового идентификатора.");
     }
@@ -382,6 +468,35 @@ export class CommandIntake {
       const receipt = (await this.lookup(address))!;
       this.observe(address, receipt);
       return this.settledReceipt(address) ?? receipt;
+    }
+
+    this.assertRouteEligible(address, original, command, options?.allowPreCatalogRevoke === true);
+    if (signal?.aborted) {
+      throw createAbortError(signal.reason);
+    }
+
+    // Reconcile once before issuing a second POST/PUT on an unavailable entry so a
+    // command already accepted by the owner settles via GET without a duplicate write.
+    if (original && !original.receipt && original.status === "unavailable") {
+      const reconciled = await this.reconcile(address);
+      const settledAfter = this.settledReceipt(address);
+      if (settledAfter) return settledAfter;
+      if (reconciled) return reconciled;
+      const blockedAfter = this.blockedRecord(address.nodeId, address.commandId);
+      if (blockedAfter) throw this.blockedError(blockedAfter.reason);
+      const afterReconcile = this.entries.get(key);
+      if (afterReconcile?.inflight) return afterReconcile.inflight.promise;
+      if (afterReconcile?.receipt) return afterReconcile.receipt;
+      if (!afterReconcile) {
+        const finalSettled = this.settledReceipt(address);
+        if (finalSettled) return finalSettled;
+        throw new Error("Command entry is no longer active");
+      }
+      this.assertRouteEligible(address, afterReconcile, command, false);
+      if (signal?.aborted) {
+        throw createAbortError(signal.reason);
+      }
+      original = afterReconcile;
     }
 
     const frozen = original?.command ?? command;
@@ -399,24 +514,44 @@ export class CommandIntake {
     });
     this.persist(address);
 
+    const onCallerAbort = () => {
+      abort.abort(signal?.reason);
+      waiter.reject(createAbortError(signal?.reason));
+    };
+    signal?.addEventListener("abort", onCallerAbort, { once: true });
+
     const firstLookup = setTimeout(() => void this.reconcile(address), 450);
-    const stopWaiting = setTimeout(
-      () => waiter.reject(new Error("Ответ на команду задерживается. Идёт проверка статуса на машине.")),
-      frozenDescriptor?.receiptTimeoutMs ?? 7500,
-    );
+    const receiptTimeoutMs = frozenDescriptor?.receiptTimeoutMs;
+    const stopWaiting =
+      receiptTimeoutMs === null
+        ? undefined
+        : setTimeout(
+            () => waiter.reject(new Error("Ответ на команду задерживается. Идёт проверка статуса на машине.")),
+            receiptTimeoutMs ?? 7500,
+          );
 
     void transport.submit(address, frozen, abort.signal).then(
       (result) => {
-        if (this.entries.get(key)?.inflight !== waiter) return;
+        const current = this.entries.get(key);
+        const isOwnerWaiter = current?.inflight === waiter;
+        const canObserveLate =
+          !isOwnerWaiter &&
+          current !== undefined &&
+          current.inflight === undefined &&
+          current.receipt === undefined &&
+          !isFinalCloseStatus(current.status) &&
+          this.settledReceipt(address) === undefined &&
+          this.blockedRecord(address.nodeId, address.commandId) === undefined;
+        if (!isOwnerWaiter && !canObserveLate) return;
         try {
           const receipt = validateIntakeReceipt(address, result, {
             operation: frozen.operation,
             descriptor: frozenDescriptor,
           });
           this.observe(address, receipt);
-          waiter.resolve(receipt);
+          if (isOwnerWaiter) waiter.resolve(receipt);
         } catch (error) {
-          waiter.reject(error);
+          if (isOwnerWaiter) waiter.reject(error);
         }
       },
       (error: unknown) => {
@@ -429,16 +564,29 @@ export class CommandIntake {
       abort.abort();
       return receipt;
     } catch (error) {
+      const status = transport.errorStatus(error);
+      const isBodyConflict = isIdempotencyKeyConflictError(error, status);
+      const isStaleConflict =
+        status === 409 && !isBodyConflict && (this.isStaleEpoch(address) || isEpochMismatchError(error));
+      if (isBodyConflict) {
+        this.rememberBlocked(address, "conflict");
+      } else if (isStaleConflict) {
+        this.rememberBlocked(address, "stale_epoch");
+      }
+
       const entry = this.entries.get(key);
       if (entry && !entry.receipt) {
-        const status = transport.errorStatus(error);
         const definiteClientRejection =
           status >= 400 && status < 500 && status !== 404 && status !== 408 && status !== 429;
         if (definiteClientRejection && original === undefined && !entry.recovering && entry.status === "sending") {
           this.entries.delete(key);
           this.clearPersisted(address);
         } else {
-          const nextStatus: RecoveryStatus = original?.status === "missing" ? "missing" : "unavailable";
+          const nextStatus: RecoveryStatus = isStaleConflict
+            ? "stale_epoch"
+            : original?.status === "missing"
+              ? "missing"
+              : "unavailable";
           this.entries.set(key, {
             ...entry,
             status: nextStatus,
@@ -454,8 +602,9 @@ export class CommandIntake {
       }
       throw error;
     } finally {
+      signal?.removeEventListener("abort", onCallerAbort);
       clearTimeout(firstLookup);
-      clearTimeout(stopWaiting);
+      if (stopWaiting !== undefined) clearTimeout(stopWaiting);
       const current = this.entries.get(key);
       if (current?.inflight === waiter) {
         this.entries.set(key, { ...current, inflight: undefined });
@@ -521,20 +670,98 @@ export class CommandIntake {
     return title && title.length > 0 ? title : `задача ${idTail(sessionId)}`;
   }
 
+  private canRepeatEntry(entry: CommandEntry, command?: FrozenCommand): boolean {
+    const { address } = entry;
+    if (entry.command === undefined) return false;
+    if (entry.receipt !== undefined) return false;
+    if (entry.status !== "missing" && entry.status !== "unavailable") return false;
+    if (this.blockedRecord(address.nodeId, address.commandId) !== undefined) return false;
+    const route = this.routeFor(address.nodeId);
+    if (route.kind !== "addressed" || route.nodeEpoch !== address.nodeEpoch) return false;
+    if (command !== undefined && !sameFrozenCommand(entry.command, command)) return false;
+    return true;
+  }
+
+  private assertRouteEligible(
+    address: IntakeAddress,
+    original: CommandEntry | undefined,
+    command: FrozenCommand,
+    allowPreCatalogRevoke: boolean,
+  ): void {
+    const route = this.routeFor(address.nodeId);
+    if (route.kind === "unsupported") {
+      throw new IntakeRouteError("unsupported_node", UNSUPPORTED_NODE_MESSAGE);
+    }
+    if (original !== undefined) {
+      if (original.status === "stale_epoch" || this.isStaleEpoch(address)) {
+        this.rememberBlocked(address, "stale_epoch");
+        throw this.blockedError("stale_epoch");
+      }
+      if (route.kind === "unknown") {
+        throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+      }
+      if (route.nodeEpoch !== address.nodeEpoch) {
+        this.rememberBlocked(address, "stale_epoch");
+        throw this.blockedError("stale_epoch");
+      }
+      if (original.command !== undefined && !this.canRepeatEntry(original, command)) {
+        throw this.blockedError("stale_epoch");
+      }
+      return;
+    }
+    if (!allowPreCatalogRevoke) {
+      if (route.kind === "unknown") {
+        throw new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+      }
+      if (route.nodeEpoch !== address.nodeEpoch) {
+        this.rememberBlocked(address, "stale_epoch");
+        throw this.blockedError("stale_epoch");
+      }
+    }
+  }
+
+  private blockedRecord(nodeId: string, commandId: string) {
+    return this.blocked.get(commandKey(nodeId, commandId));
+  }
+
+  private blockedError(reason: "stale_epoch" | "conflict"): IntakeRouteError {
+    return reason === "conflict"
+      ? new IntakeRouteError(
+          "command_conflict",
+          "Этот ключ уже использован для другого действия.",
+        )
+      : new IntakeRouteError(
+          "stale_epoch",
+          "Машина перезапустилась в новом поколении — повтор по прежнему адресу запрещён.",
+        );
+  }
+
+  private rememberBlocked(
+    address: IntakeAddress,
+    reason: "stale_epoch" | "conflict",
+  ): void {
+    this.blocked.set(commandKey(address.nodeId, address.commandId), { address, reason });
+    if (this.blocked.size > 128) {
+      const oldest = this.blocked.keys().next().value;
+      if (oldest !== undefined) this.blocked.delete(oldest);
+    }
+  }
+
   private findAddress(nodeId: string, commandId: string): IntakeAddress | undefined {
     for (const { address } of this.entries.values()) {
       if (address.commandId === commandId && address.nodeId === nodeId) return address;
     }
-    return this.completed.get(JSON.stringify([nodeId, commandId]))?.address;
+    const ck = commandKey(nodeId, commandId);
+    return this.completed.get(ck)?.address ?? this.blocked.get(ck)?.address;
   }
 
   private settledReceipt(address: IntakeAddress): IntakeReceipt | undefined {
-    const settled = this.completed.get(JSON.stringify([address.nodeId, address.commandId]));
+    const settled = this.completed.get(commandKey(address.nodeId, address.commandId));
     return settled && settled.address.nodeEpoch === address.nodeEpoch ? settled.receipt : undefined;
   }
 
   private remember(address: IntakeAddress, receipt: IntakeReceipt): void {
-    this.completed.set(JSON.stringify([address.nodeId, address.commandId]), { address, receipt });
+    this.completed.set(commandKey(address.nodeId, address.commandId), { address, receipt });
     if (this.completed.size > 128) {
       const oldest = this.completed.keys().next().value;
       if (oldest !== undefined) this.completed.delete(oldest);

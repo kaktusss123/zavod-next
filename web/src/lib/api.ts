@@ -36,7 +36,8 @@ export type ApiErrorCode =
   | ErrorCode
   | "network_error"
   | "invalid_response"
-  | "node_catalog_pending";
+  | "node_catalog_pending"
+  | "node_intake_unsupported";
 
 export interface PeerLocalNode {
   nodeId: string;
@@ -124,6 +125,29 @@ export class ApiError extends Error {
   get isForbidden(): boolean {
     return this.status === 403 || this.code === "forbidden";
   }
+}
+
+/**
+ * Classifies non-definite failures of mutating requests whose write may have
+ * been committed before the response was lost, keeping `node_offline`,
+ * `node_catalog_pending`, and `node_intake_unsupported` distinct.
+ */
+export function isUncertainWriteError(err: ApiError): boolean {
+  if (
+    err.code === "node_catalog_pending" ||
+    err.code === "node_intake_unsupported" ||
+    err.code === "node_offline"
+  ) {
+    return false;
+  }
+  return (
+    err.isUncertain ||
+    err.status === 0 ||
+    err.status === 408 ||
+    err.status === 429 ||
+    err.status >= 500 ||
+    err.code === "internal_error"
+  );
 }
 
 export type SessionMutationResult = Pick<Session, "id" | "archiveRevision" | "archivedAt"> & {
@@ -249,6 +273,7 @@ export interface ZavodApi extends AgySharedApi {
     sessionId: string,
     attachmentId: string,
     file: File,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<AttachmentRef>;
   listSecretFiles?(
     nodeId: string,
@@ -435,9 +460,20 @@ function wrapNetworkError(err: unknown): ApiError {
     return err;
   }
   if (err instanceof IntakeRouteError) {
-    return err.kind === "unknown_node"
-      ? new ApiError(0, "node_catalog_pending", err.message)
-      : new ApiError(400, "bad_request", err.message);
+    switch (err.kind) {
+      case "unknown_node":
+        return new ApiError(0, "node_catalog_pending", err.message);
+      case "unsupported_node":
+        return new ApiError(400, "node_intake_unsupported", err.message);
+      case "stale_epoch":
+        return new ApiError(409, "conflict", err.message);
+      case "command_conflict":
+        return new ApiError(409, "conflict", err.message, {
+          reason: "idempotency_key_conflict",
+        });
+      case "unverified_receipt":
+        return new ApiError(400, "bad_request", err.message);
+    }
   }
   const message =
     err instanceof Error ? err.message : "Network error while contacting server";
@@ -491,6 +527,13 @@ function validateSharedPermissions(raw: unknown): ValidationResult<Schemas["AgyS
 
 function unknownNodeError(): IntakeRouteError {
   return new IntakeRouteError("unknown_node", "Сведения о выбранной машине ещё не получены.");
+}
+
+function unsupportedNodeError(): IntakeRouteError {
+  return new IntakeRouteError(
+    "unsupported_node",
+    "Выбранная машина не поддерживает защищённый приём команд. Обновите узел.",
+  );
 }
 
 export function createZavodApi(
@@ -554,8 +597,15 @@ export function createZavodApi(
 
   function requireAddressedRoute(nodeId: string | undefined): CommandIntake {
     const activeIntake = requireIntake();
-    if (!nodeId || activeIntake.routeFor(nodeId).kind === "unknown") {
+    if (!nodeId) {
       throw unknownNodeError();
+    }
+    const route = activeIntake.routeFor(nodeId);
+    if (route.kind === "unknown") {
+      throw unknownNodeError();
+    }
+    if (route.kind === "unsupported") {
+      throw unsupportedNodeError();
     }
     return activeIntake;
   }
@@ -1182,12 +1232,13 @@ export function createZavodApi(
       });
     },
 
-    putSessionUpload(nodeId, sessionId, attachmentId, file) {
+    putSessionUpload(nodeId, sessionId, attachmentId, file, options) {
       return run(async () => {
         const receipt = await requireIntake().upload(
           nodeId,
           { sessionId, attachmentId, file },
           attachmentId,
+          options?.signal,
         );
         await intakeAdapter!.applied(receipt);
         return fetchSessionUpload(nodeId, sessionId, attachmentId);

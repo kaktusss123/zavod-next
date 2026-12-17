@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApiClient, type NodeInfo } from "../../gen/client.js";
-import { ApiError, createZavodApi } from "../api.js";
+import { ApiError, createZavodApi, isUncertainWriteError } from "../api.js";
 import { CommandIntake, type IntakeAddress, type IntakeReceipt } from "../commandIntake.svelte.js";
 import { classifyFirstSendError } from "../firstSendTransitions.js";
 import { normalizeSubmissionError } from "../sessionSubmission.js";
@@ -1095,7 +1095,7 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     await expect(api.removePeer("peer-1", "outbound", "bind-p1")).rejects.toMatchObject(catalogPendingErr);
     expect(requests.length).toBe(beforeBlocked);
 
-    // 3. Confirmed catalog on epoch-1 unlocks addressed CommandIntake routes even if supportsCommandIntake is omitted.
+    // 3. Confirmed catalog on epoch-1 with supportsCommandIntake omitted stays unsupported and blocks mutations.
     heldCatalogResolvers.shift()!(Response.json({
       localNodeId: "local-1",
       nodes: [{
@@ -1109,7 +1109,17 @@ describe("Neon F4 — narrow verified lost-invite revoke and catalog provenance 
     }));
     await pendingCatalog;
     expect(shell.isNodeCatalogConfirmed("local-1")).toBe(true);
-    expect(intake.routeFor("local-1")).toEqual({ kind: "addressed", nodeEpoch: "epoch-1" });
+    expect(intake.routeFor("local-1")).toEqual({ kind: "unsupported" });
+    const unsupportedErr = {
+      code: "node_intake_unsupported",
+      isUncertain: false,
+      isNodeOffline: false,
+    };
+    const beforeUnsupported = requests.length;
+    await expect(api.stopSession("local-1", "sess-1")).rejects.toMatchObject(unsupportedErr);
+    await expect(api.detachProject("local-1", "sess-1", "repo-a", "bind-1")).rejects.toMatchObject(unsupportedErr);
+    await expect(api.createPeerInvite({ name: "Laptop" })).rejects.toMatchObject(unsupportedErr);
+    expect(requests.length).toBe(beforeUnsupported);
 
     // 4. Epoch change via shell.snapshot invalidates prior catalog confirmation until refreshed catalog returns.
     shell.handleFrame({
@@ -1335,6 +1345,11 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
       ),
     ).rejects.toThrow("initial drop");
 
+    // Confirm missing (404) first so repeat() sends the next POST directly without pre-reconciling.
+    lookup.mockRejectedValueOnce(new StatusError(404, "missing"));
+    await intake.reconcile(address);
+    expect(intake.notices[0]?.status).toBe("missing");
+
     let resolveG1!: (r: IntakeReceipt) => void;
     let resolveG2!: (r: IntakeReceipt) => void;
     lookup
@@ -1343,7 +1358,7 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
 
     // G1 starts against the first entry generation.
     const g1Done = intake.reconcile(address);
-    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(2);
 
     // Entry is replaced by repeat() with a new in-flight POST that stays pending.
     let settlePost!: (r: IntakeReceipt) => void;
@@ -1355,7 +1370,7 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
 
     // G2 starts against the new entry generation.
     const g2Done = intake.reconcile(address);
-    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledTimes(3);
 
     // Stale G1 finishes first with an earlier "accepted" receipt: must NOT observe,
     // must NOT release repeat's POST, and must NOT clear G2's active token.
@@ -1392,6 +1407,10 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
       ),
     ).rejects.toThrow("initial drop");
 
+    // Confirm missing (404) first so repeat() sends the next POST directly without pre-reconciling.
+    lookup.mockRejectedValueOnce(new StatusError(404, "missing"));
+    await intake.reconcile(address);
+
     let rejectG1!: (err: unknown) => void;
     let resolveG2!: (r: IntakeReceipt) => void;
     lookup
@@ -1426,6 +1445,8 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
         address.commandId,
       ),
     ).rejects.toThrow("drop");
+    t2.lookup.mockRejectedValueOnce(new StatusError(404, "missing"));
+    await intake2.reconcile(address);
     t2.lookup
       .mockReturnValueOnce(new Promise((resolve) => { resolveG3 = resolve; }))
       .mockResolvedValueOnce(receipt("applied"));
@@ -1537,6 +1558,319 @@ describe("CommandIntake active reconcile token and waitForResult stale-close gua
       await expect(wait4).resolves.toMatchObject({ state: "applied" });
       expect(lookupCount).toBe(8);
       expect(intake4.notices).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("CommandIntake write uncertainty, pre-reconcile, repeat prohibition, unsupported nodes, and long uploads", () => {
+  it("classifies uncertain write errors distinctly from GET uncertainty and offline/catalog errors", () => {
+    for (const err of [
+      new ApiError(500, "internal_error", "boom"),
+      new ApiError(502, "peer_outcome_uncertain", "drop"),
+      new ApiError(504, "peer_outcome_uncertain", "timeout"),
+      new ApiError(408, "internal_error", "request timeout"),
+      new ApiError(429, "internal_error", "rate limited"),
+      new ApiError(0, "network_error", "disconnected"),
+      new ApiError(503, "internal_error", "db locked"),
+    ]) {
+      expect(isUncertainWriteError(err)).toBe(true);
+    }
+
+    // GET uncertainty semantics remain unchanged for 500/408/429.
+    expect(new ApiError(500, "internal_error", "boom").isUncertain).toBe(false);
+    expect(new ApiError(408, "internal_error", "timeout").isUncertain).toBe(false);
+    expect(new ApiError(429, "internal_error", "rate limit").isUncertain).toBe(false);
+
+    for (const err of [
+      new ApiError(503, "node_offline", "offline"),
+      new ApiError(0, "node_catalog_pending", "pending"),
+      new ApiError(400, "node_intake_unsupported", "unsupported"),
+      new ApiError(400, "bad_request", "invalid"),
+      new ApiError(403, "forbidden", "denied"),
+      new ApiError(404, "not_found", "missing"),
+      new ApiError(409, "conflict", "conflict"),
+      new ApiError(413, "payload_too_large", "too big"),
+    ]) {
+      expect(isUncertainWriteError(err)).toBe(false);
+    }
+
+    // Both session submission and first-send treat HTTP 500 writes as uncertain.
+    const err500 = new ApiError(500, "internal_error", "db write failed after dispatch");
+    expect(normalizeSubmissionError(err500).isUncertain).toBe(true);
+    expect(classifyFirstSendError(err500, "create", false).isUncertain).toBe(true);
+    expect(classifyFirstSendError(err500, "input", false).isUncertain).toBe(true);
+  });
+
+  it("reconciles before retrying an unavailable command and returns settled receipts with zero duplicate POST", async () => {
+    const intake = new CommandIntake(() => node);
+    const { submit, lookup } = attachTransport(intake);
+
+    submit.mockRejectedValueOnce(new ApiError(500, "internal_error", "server error"));
+    await expect(
+      intake.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "once" } },
+        address.commandId,
+      ),
+    ).rejects.toThrow("server error");
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // Retry while status is "unavailable" checks GET first; when GET returns applied receipt, zero second POST is sent.
+    lookup.mockResolvedValueOnce(receipt("applied"));
+    const settled = await intake.submit(
+      node.nodeId,
+      { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "once" } },
+      address.commandId,
+    );
+    expect(settled.state).toBe("applied");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // Subsequent call for the already-settled completed address returns immediately without POST or GET.
+    const cached = await intake.submit(
+      node.nodeId,
+      { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "once" } },
+      address.commandId,
+    );
+    expect(cached.state).toBe("applied");
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // A new deliberate command gets a fresh key and submits normally.
+    submit.mockResolvedValueOnce(receipt("applied", { commandId: secondAddress.commandId }));
+    const fresh = await intake.submit(
+      node.nodeId,
+      { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "twice" } },
+      secondAddress.commandId,
+    );
+    expect(fresh.commandId).toBe(secondAddress.commandId);
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps stale_epoch and body-conflict repeat prohibition across dismiss and blocks Composer retry without substituting a new epoch", async () => {
+    let currentEpoch = "epoch-1";
+    const dynamicNode = (): NodeInfo => ({
+      ...node,
+      nodeEpoch: currentEpoch,
+    });
+    const postUrls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+      if (method === "POST") {
+        postUrls.push(url);
+        if (postUrls.length === 1) {
+          return new Response(
+            JSON.stringify({ code: "conflict", message: "node_epoch mismatch" }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+      }
+      if (method === "GET") {
+        return new Response(
+          JSON.stringify({ code: "conflict", message: "node_epoch mismatch" }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch: ${method} ${url}`);
+    });
+
+    const intake = new CommandIntake(dynamicNode, undefined, () => true);
+    const api = createZavodApi(
+      createApiClient({ baseUrl: "https://hub.example", fetch: fetchMock }),
+      "https://hub.example",
+      fetchMock,
+      intake,
+    );
+    const composer = new ComposerStore(api, () => address.commandId, {
+      canRepeatCommand: (nId, cmdId) => intake.canRepeatCommand(nId, cmdId),
+    });
+
+    // Initial HTTP 500 creates an uncertain pending submission in Composer.
+    fetchMock.mockImplementationOnce(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = (init?.method ?? "POST").toUpperCase();
+      postUrls.push(`${method} ${url}`);
+      return new Response(
+        JSON.stringify({ code: "internal_error", message: "db error" }),
+        { status: 500, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    composer.setDraftText(node.nodeId, "session-1", "do not replay across epoch");
+    expect(await composer.submitInput(node.nodeId, "session-1", "send")).toBeNull();
+    expect(composer.getDraft(node.nodeId, "session-1").outcomeUncertain).toBe(true);
+    expect(intake.canRepeatCommand(node.nodeId, address.commandId)).toBe(true);
+    expect(composer.canRepeatPending(node.nodeId, "session-1")).toBe(true);
+
+    // Node restarts into epoch-2 and GET returns 409 stale epoch.
+    currentEpoch = "epoch-2";
+    await intake.reconcile(address);
+    expect(intake.notices[0]?.status).toBe("stale_epoch");
+    expect(intake.notices[0]?.canRepeat).toBe(false);
+    expect(intake.canRepeatCommand(node.nodeId, address.commandId)).toBe(false);
+    expect(composer.canRepeatPending(node.nodeId, "session-1")).toBe(false);
+
+    // Dismissing the stale_epoch notice MUST NOT unlock repeat or substitute epoch-2.
+    intake.dismiss(address);
+    expect(intake.notices).toEqual([]);
+    expect(intake.canRepeatCommand(node.nodeId, address.commandId)).toBe(false);
+    expect(composer.canRepeatPending(node.nodeId, "session-1")).toBe(false);
+
+    const postsBeforeBlockedRetry = postUrls.length;
+    expect(await composer.retryInput(node.nodeId, "session-1")).toBeNull();
+    await expect(
+      intake.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "do not replay across epoch" } },
+        address.commandId,
+      ),
+    ).rejects.toMatchObject({ kind: "stale_epoch" });
+    await intake.repeat(address);
+    expect(postUrls.length).toBe(postsBeforeBlockedRetry);
+
+    // Body conflict (409 idempotency_key_conflict) blocks repeat and refuses binding to a foreign receipt.
+    const intake2 = new CommandIntake(() => node);
+    const t2 = attachTransport(intake2);
+    t2.submit.mockRejectedValueOnce(
+      new ApiError(409, "conflict", "different body", { reason: "idempotency_key_conflict" }),
+    );
+    await expect(
+      intake2.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "conflict" } },
+        secondAddress.commandId,
+      ),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(intake2.canRepeatCommand(node.nodeId, secondAddress.commandId)).toBe(false);
+    t2.lookup.mockResolvedValueOnce(receipt("applied", { commandId: secondAddress.commandId }));
+    expect(await intake2.reconcile(secondAddress)).toBeUndefined();
+    expect(t2.lookup).not.toHaveBeenCalled();
+  });
+
+  it("gates unsupported nodes reactively and blocks revokeRecoveredInvite on unsupported nodes", async () => {
+    let supported: boolean | undefined = false;
+    const intake = new CommandIntake(
+      () => ({
+        ...node,
+        supportsCommandIntake: supported,
+      }),
+      undefined,
+      () => true,
+    );
+    const { submit, lookup } = attachTransport(intake);
+
+    expect(intake.routeFor(node.nodeId)).toEqual({ kind: "unsupported" });
+    await expect(
+      intake.submit(
+        node.nodeId,
+        { operation: "stop_session", sessionId: "session-1" },
+        address.commandId,
+      ),
+    ).rejects.toMatchObject({ kind: "unsupported_node" });
+    expect(submit).not.toHaveBeenCalled();
+
+    // Flip catalog to supported=true -> route immediately becomes addressed.
+    supported = true;
+    expect(intake.routeFor(node.nodeId)).toEqual({ kind: "addressed", nodeEpoch: node.nodeEpoch });
+
+    // Recover a lost invite receipt, then flip node back to unsupported -> revoke must be rejected.
+    submit.mockRejectedValueOnce(new Error("drop invite"));
+    await expect(
+      intake.submit(
+        node.nodeId,
+        { operation: "create_peer_invite", body: { name: "Mac" } },
+        secondAddress.commandId,
+      ),
+    ).rejects.toThrow("drop invite");
+    lookup.mockResolvedValueOnce({
+      ...secondAddress,
+      operation: "create_peer_invite",
+      state: "applied",
+      replayed: false,
+      resultId: "inv-lost-1",
+    });
+    await intake.reconcile(secondAddress);
+
+    supported = false;
+    await expect(intake.revokeRecoveredInvite("inv-lost-1", secondAddress)).rejects.toMatchObject({
+      kind: "unsupported_node",
+    });
+  });
+
+  it("allows uploads longer than 7.5s without timing out, supports cancellation with reconcile preservation, and observes late 200 OK receipts", async () => {
+    vi.useFakeTimers();
+    try {
+      const intake = new CommandIntake(() => node);
+      const submitCalls: Array<{ signal: AbortSignal; resolve: (r: IntakeReceipt) => void; reject: (e: unknown) => void }> = [];
+      const lookup = vi.fn<(_address: IntakeAddress) => Promise<IntakeReceipt>>();
+      intake.configure({
+        submit: (_addr, _cmd, signal) =>
+          new Promise<IntakeReceipt>((resolve, reject) => {
+            submitCalls.push({ signal, resolve, reject });
+          }),
+        lookup,
+        errorStatus: (err) => (err instanceof ApiError ? err.status : 0),
+      });
+
+      const file = new File(["big-data"], "large.bin", { type: "application/octet-stream" });
+      lookup.mockRejectedValue(new ApiError(404, "not_found", "uploading"));
+
+      // 1. Upload running for 9s does NOT hit the 7.5s command timeout.
+      const uploadPromise = intake.upload(
+        node.nodeId,
+        { sessionId: "session-1", attachmentId: "att-long", file },
+        "att-long",
+      );
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(submitCalls[0]?.signal.aborted).toBe(false);
+      const uploadReceipt: IntakeReceipt = {
+        nodeId: node.nodeId,
+        nodeEpoch: node.nodeEpoch!,
+        commandId: "att-long",
+        operation: "upload_attachment",
+        sessionId: "session-1",
+        state: "applied",
+        replayed: false,
+        resultId: "att-long",
+      };
+      submitCalls[0].resolve(uploadReceipt);
+      await expect(uploadPromise).resolves.toMatchObject({ state: "applied", resultId: "att-long" });
+
+      // 2. Normal command still hits the 7.5s waiter timeout, AND a late 200 OK receipt still settles the open entry.
+      const slowCmdPromise = intake.submit(
+        node.nodeId,
+        { operation: "submit_input", sessionId: "session-1", body: { mode: "send", text: "slow" } },
+        address.commandId,
+      );
+      // Attach rejection handler before advancing timers to avoid unhandled rejection warning.
+      const slowCmdRejection = slowCmdPromise.catch((err) => err);
+      await vi.advanceTimersByTimeAsync(7500);
+      const timeoutErr = await slowCmdRejection;
+      expect(timeoutErr).toBeInstanceOf(Error);
+      expect(intake.notices).toHaveLength(1);
+      // Late 200 OK arrives for the exact address while entry is open without terminal receipt.
+      submitCalls[1].resolve(receipt("applied"));
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(intake.notices[0]?.status).toBe("applied");
+
+      // 3. Canceling an in-flight upload aborts the PUT signal and keeps persisted entry for reconcile.
+      const cancelController = new AbortController();
+      const canceledPromise = intake.upload(
+        node.nodeId,
+        { sessionId: "session-1", attachmentId: "att-cancel", file },
+        "att-cancel",
+        cancelController.signal,
+      );
+      const cancelRejection = canceledPromise.catch((err) => err);
+      expect(submitCalls[2]?.signal.aborted).toBe(false);
+      cancelController.abort();
+      expect(submitCalls[2]?.signal.aborted).toBe(true);
+      await cancelRejection;
+      expect(window.localStorage.length).toBeGreaterThan(0);
+      expect(intake.notices.some((n) => n.address.commandId === "att-cancel")).toBe(true);
     } finally {
       vi.useRealTimers();
     }

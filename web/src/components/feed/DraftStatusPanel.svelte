@@ -44,6 +44,19 @@
     attempt ? nodes.find((n) => n.nodeId === attempt.nodeId) : undefined,
   );
   const attemptNodeOnline = $derived(attemptNode?.state === "online");
+  const attemptIntakeRoute = $derived(
+    attempt ? firstSend.getNodeIntakeRoute(attempt.nodeId) : undefined,
+  );
+  const attemptCanWrite = $derived(
+    attemptNodeOnline && attemptIntakeRoute?.kind !== "unsupported",
+  );
+  const canRecheckRestored = $derived(
+    Boolean(
+      attempt?.restored &&
+        (attempt.reconciliationState === "pending" ||
+          attempt.reconciliationState === "needs_choice"),
+    ),
+  );
   const openSessionIsPrimary = $derived(
     Boolean(
       attempt?.sessionId &&
@@ -60,6 +73,12 @@
 
   const attemptHeadline = $derived.by<string | null>(() => {
     if (!attempt) return null;
+    if (attempt.reconciliationState === "checking") {
+      return "Проверка прежней попытки…";
+    }
+    if (attempt.reconciliationState === "pending") {
+      return "Требуется проверка прежней попытки";
+    }
     if (attempt.input.kind === "accepted") {
       if (attempt.input.deliveryState === "not_sent") {
         return "Сообщение не принято";
@@ -234,12 +253,24 @@
       </div>
     {:else}
       <div class="flex flex-wrap items-center gap-1.5 pl-5">
+        {#if canRecheckRestored}
+          <Button
+            variant="secondary"
+            size="xs"
+            data-testid="draft-reconcile-restored"
+            disabled={firstSend.busy || !attemptNodeOnline}
+            onclick={() => void firstSend.reconcileRestoredAttempt()}
+          >
+            Проверить статус
+          </Button>
+        {/if}
+
         {#if !continuationBlocker}
           <Button
             variant="primary"
             size="xs"
             data-testid="draft-continue"
-            disabled={firstSend.busy || !attemptNodeOnline}
+            disabled={firstSend.busy || !attemptCanWrite}
             onclick={onContinue}
           >
             {attempt.sessionId ? "Продолжить в сессии" : "Продолжить отправку"}

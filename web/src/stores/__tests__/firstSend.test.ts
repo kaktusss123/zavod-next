@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import type { IntakeAddress, IntakeReceipt } from "../../lib/commandIntake.svelte.js";
 import { SessionParamController } from "../../lib/composerSessionParams.svelte.js";
 import { requiresExplicitRemoval } from "../../lib/firstSendState.js";
 import { readConflictReason } from "../../lib/firstSendTransitions.js";
+import { UPLOAD_CANCELED_MESSAGE } from "../../lib/sessionUploads.js";
 import { createAppStores, type AppStores } from "../app.svelte.js";
-import { FirstSendStore } from "../firstSend.svelte.js";
+import {
+  FIRST_SEND_DRAFT_STORAGE_KEY,
+  FirstSendStore,
+  type FirstSendStorage,
+} from "../firstSend.svelte.js";
 import type { SessionStore } from "../session.svelte.js";
 
 type SubmitInputResult = Awaited<ReturnType<ZavodApi["submitInput"]>>;
@@ -1327,5 +1333,376 @@ describe("FirstSendStore: write uncertainty, conflicts, delivery states, and cap
       modelId: "gpt-5.3-mini",
       serviceTier: "",
     });
+  });
+});
+
+describe("FirstSendStore reload attempt link and upload cancellation", () => {
+  function createMemorySessionStorage(): FirstSendStorage & { dump(): string | null } {
+    const map = new Map<string, string>();
+    return {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => {
+        map.set(k, v);
+      },
+      removeItem: (k) => {
+        map.delete(k);
+      },
+      dump: () => map.get(FIRST_SEND_DRAFT_STORAGE_KEY) ?? null,
+    };
+  }
+
+  it("persists metadata-only attempt link before createSession, after sessionId, and before submitInput, then clears on completion, reset, and abandon", async () => {
+    const storage = createMemorySessionStorage();
+    const createGate = deferred<{ commandId: string; created: boolean; session: Session }>();
+    const inputGate = deferred<SubmitInputResult>();
+    const observedSnapshots: Array<Record<string, unknown> | null> = [];
+    const readStored = () => {
+      const raw = storage.dump();
+      return raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+    };
+
+    const createSession = vi.fn<ZavodApi["createSession"]>(async () => {
+      observedSnapshots.push(readStored());
+      return createGate.promise;
+    });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async () => {
+      observedSnapshots.push(readStored());
+      return inputGate.promise;
+    });
+
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-7" });
+    let seq = 0;
+    const store = new FirstSendStore({
+      api: makeMockApi({ createSession, submitInput }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      generateId: () => `cmd-${++seq}`,
+      storage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-7" }),
+    });
+    store.setNodeId("work-mac");
+    store.setText("First prompt text");
+    const submitPromise = store.submit();
+
+    // 1. Persisted BEFORE createSession resolves: has createCommandId, no second copy of text inside attempt.
+    await vi.waitFor(() => expect(createSession).toHaveBeenCalledTimes(1));
+    expect(observedSnapshots[0]?.attempt).toEqual({
+      nodeId: "work-mac",
+      nodeEpoch: "epoch-7",
+      createCommandId: "cmd-1",
+      sessionId: null,
+      attachmentIds: [],
+      inputCommandId: null,
+    });
+    expect(Object.keys(observedSnapshots[0]?.attempt as Record<string, unknown>)).not.toContain("text");
+
+    // 2. After createSession resolves and BEFORE submitInput resolves: has both sessionId and inputCommandId.
+    createGate.resolve({
+      commandId: "cmd-1",
+      created: true,
+      session: {
+        id: "sess-link-1",
+        title: "First prompt",
+        harness: "codex",
+        workspaceDir: "/tmp/s1",
+        status: "idle",
+        hasUncertain: false,
+        queuePaused: false,
+        sandboxRestartRequired: false,
+        updatedAt: "2026-12-06T00:00:00Z",
+        createdAt: "2026-12-06T00:00:00Z",
+      },
+    });
+    await vi.waitFor(() => expect(submitInput).toHaveBeenCalledTimes(1));
+    expect(observedSnapshots[1]?.attempt).toEqual({
+      nodeId: "work-mac",
+      nodeEpoch: "epoch-7",
+      createCommandId: "cmd-1",
+      sessionId: "sess-link-1",
+      attachmentIds: [],
+      inputCommandId: "cmd-2",
+    });
+
+    // 3. On completion, persisted draft & attempt link are cleared.
+    inputGate.resolve(inputAck("cmd-2"));
+    expect((await submitPromise).kind).toBe("completed");
+    expect(storage.dump()).toBeNull();
+
+    // 4. Abandon clears attempt link while keeping draft; reset clears everything.
+    const failingCreate = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "drop"));
+    const store2 = new FirstSendStore({
+      api: makeMockApi({ createSession: failingCreate }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      generateId: () => `cmd-${++seq}`,
+      storage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-7" }),
+    });
+    store2.setNodeId("work-mac");
+    store2.setText("Keep after abandon");
+    expect((await store2.submit()).kind).toBe("needs_action");
+    expect(readStored()?.attempt).toBeTruthy();
+
+    expect(store2.abandonAttempt()).toBe(true);
+    expect(readStored()?.attempt).toBeUndefined();
+    expect((readStored()?.draft as Record<string, unknown>)?.text).toBe("Keep after abandon");
+
+    store2.reset();
+    expect(storage.dump()).toBeNull();
+  });
+
+  it("reconciles restored attempts across create, upload, and input reload points without auto-send or auto-recreate on 404", async () => {
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-9" });
+
+    // 1. Legacy JSON without attempt parses cleanly without locking form.
+    const legacyStorage = createMemorySessionStorage();
+    legacyStorage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({ draft: { text: "Legacy draft", nodeId: "work-mac" }, pendingAttachmentNames: [] }),
+    );
+    const legacyStore = new FirstSendStore({
+      api: makeMockApi(),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: legacyStorage,
+    });
+    expect(legacyStore.draft.text).toBe("Legacy draft");
+    expect(legacyStore.attempt).toBeNull();
+    expect(legacyStore.needsRestoredReconciliation).toBe(false);
+
+    // 2. Reload before create response + uploads: verifies create receipt, checks uploads via GET (zero PUT), and allows explicit continue without duplicate create.
+    const uploadStorage = createMemorySessionStorage();
+    uploadStorage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Resume after reload", nodeId: "work-mac", harness: "codex" },
+        pendingAttachmentNames: ["confirmed.txt", "missing.txt"],
+        attempt: {
+          nodeId: "work-mac",
+          nodeEpoch: "epoch-9",
+          createCommandId: "cmd-create-1",
+          sessionId: null,
+          attachmentIds: ["att-ok", "att-404"],
+          inputCommandId: null,
+        },
+      }),
+    );
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>();
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>(async (_n, _s, attId) => {
+      if (attId === "att-ok") {
+        return makeRef("att-ok", "confirmed.txt");
+      }
+      throw new ApiError(404, "not_found", "not uploaded");
+    });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>(async (_n, _s, cmdId) => inputAck(cmdId));
+    const lookupReceipt = vi.fn<(addr: IntakeAddress) => Promise<IntakeReceipt | undefined>>(async (addr) => ({
+      ...addr,
+      operation: "create_session",
+      sessionId: "sess-restored-1",
+      state: "applied",
+      replayed: false,
+    }));
+
+    const restored = new FirstSendStore({
+      api: makeMockApi({ createSession, putSessionUpload, getSessionUpload, submitInput }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: uploadStorage,
+      lookupReceipt,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+    });
+    expect(restored.attempt?.restored).toBe(true);
+    expect(restored.needsRestoredReconciliation).toBe(true);
+    // Blind submit is locked while restored attempt exists.
+    expect((await restored.submit()).kind).toBe("needs_action");
+    expect(createSession).not.toHaveBeenCalled();
+
+    const recon = await restored.reconcileRestoredAttempt();
+    expect(recon).toMatchObject({ kind: "needs_action", sessionId: "sess-restored-1" });
+    expect(restored.attempt?.sessionId).toBe("sess-restored-1");
+    expect(restored.files.find((f) => f.attachmentId === "att-ok")).toMatchObject({
+      status: "accepted",
+      file: null,
+      ref: { id: "att-ok", name: "confirmed.txt" },
+    });
+    expect(restored.files.find((f) => f.attachmentId === "att-404")).toMatchObject({
+      status: "failed",
+      file: null,
+    });
+    expect(putSessionUpload).not.toHaveBeenCalled();
+    expect(submitInput).not.toHaveBeenCalled();
+
+    // Remove the missing attachment and explicitly continue -> zero duplicate create or PUT for att-ok!
+    expect(restored.removeFile("att-404")).toBe(true);
+    const cont = await restored.continueAttempt();
+    expect(cont.kind).toBe("completed");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(putSessionUpload).not.toHaveBeenCalled();
+    expect(submitInput).toHaveBeenCalledTimes(1);
+    expect(submitInput.mock.calls[0][1]).toBe("sess-restored-1");
+    expect(submitInput.mock.calls[0][3].attachments?.map((a) => a.id)).toEqual(["att-ok"]);
+
+    // 3. Reload after input already delivered: shows confirmed session and blocks duplicate send.
+    const postInputStorage = createMemorySessionStorage();
+    postInputStorage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Already sent", nodeId: "work-mac" },
+        pendingAttachmentNames: [],
+        attempt: {
+          nodeId: "work-mac",
+          nodeEpoch: "epoch-9",
+          createCommandId: "cmd-create-2",
+          sessionId: "sess-restored-2",
+          attachmentIds: [],
+          inputCommandId: "cmd-input-2",
+        },
+      }),
+    );
+    const submitInput2 = vi.fn<ZavodApi["submitInput"]>();
+    const restoredAfterInput = new FirstSendStore({
+      api: makeMockApi({ submitInput: submitInput2 }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: postInputStorage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+      lookupReceipt: async (addr) =>
+        addr.commandId === "cmd-create-2"
+          ? {
+              ...addr,
+              operation: "create_session",
+              sessionId: "sess-restored-2",
+              state: "applied",
+              replayed: false,
+            }
+          : {
+              ...addr,
+              operation: "submit_input",
+              sessionId: "sess-restored-2",
+              state: "applied",
+              replayed: false,
+              deliveryAttemptId: "att-2",
+              deliveryState: "delivered",
+            },
+    });
+    const afterInputRes = await restoredAfterInput.reconcileRestoredAttempt();
+    expect(afterInputRes).toMatchObject({
+      kind: "accepted_not_delivered",
+      target: { nodeId: "work-mac", sessionId: "sess-restored-2" },
+    });
+    expect(submitInput2).not.toHaveBeenCalled();
+    expect(postInputStorage.dump()).toBeNull();
+
+    // 4. Negative controls: 404 on create lookup NEVER recreates; 409 epoch conflict and unknown node require explicit choice.
+    const makeRestoredCase = (
+      lookup: (addr: IntakeAddress) => Promise<IntakeReceipt | undefined>,
+      nodeLookup: (id: string) => NodeInfo | undefined = (id) => (id === "work-mac" ? node : undefined),
+    ) => {
+      const s = createMemorySessionStorage();
+      s.setItem(
+        FIRST_SEND_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          draft: { text: "Never auto-recreate", nodeId: "work-mac" },
+          pendingAttachmentNames: [],
+          attempt: {
+            nodeId: "work-mac",
+            nodeEpoch: "epoch-9",
+            createCommandId: "cmd-create-neg",
+            sessionId: null,
+            attachmentIds: [],
+            inputCommandId: null,
+          },
+        }),
+      );
+      const createSpy = vi.fn<ZavodApi["createSession"]>();
+      const store = new FirstSendStore({
+        api: makeMockApi({ createSession: createSpy }),
+        getNode: nodeLookup,
+        storage: s,
+        lookupReceipt: lookup,
+        getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+      });
+      return { store, createSpy };
+    };
+
+    const notFoundCase = makeRestoredCase(async () => {
+      throw new ApiError(404, "not_found", "missing");
+    });
+    await notFoundCase.store.reconcileRestoredAttempt();
+    expect(notFoundCase.store.attempt?.reconciliationState).toBe("needs_choice");
+    expect(notFoundCase.createSpy).not.toHaveBeenCalled();
+    expect((await notFoundCase.store.continueAttempt()).kind).toBe("needs_action");
+    expect(notFoundCase.createSpy).not.toHaveBeenCalled();
+
+    const conflictCase = makeRestoredCase(async () => {
+      throw new ApiError(409, "conflict", "stale epoch");
+    });
+    await conflictCase.store.reconcileRestoredAttempt();
+    expect(conflictCase.store.attempt?.reconciliationState).toBe("needs_choice");
+    expect(conflictCase.createSpy).not.toHaveBeenCalled();
+
+    const missingNodeCase = makeRestoredCase(
+      async () => undefined,
+      () => undefined,
+    );
+    await missingNodeCase.store.reconcileRestoredAttempt();
+    expect(missingNodeCase.store.attempt?.reconciliationState).toBe("needs_choice");
+    expect(missingNodeCase.createSpy).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight first-send upload via AbortSignal and reconciles via GET without blind re-upload", async () => {
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-1" });
+    let capturedSignal: AbortSignal | undefined;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      (_n, _s, _id, _file, options) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = options?.signal;
+          options?.signal?.addEventListener("abort", () => {
+            reject(new ApiError(0, "network_error", "aborted"));
+          });
+        }),
+    );
+    const getSessionUpload = vi.fn<ZavodApi["getSessionUpload"]>(async (_n, _s, id) =>
+      makeRef(id, "big.bin"),
+    );
+
+    const store = new FirstSendStore({
+      api: makeMockApi({
+        createSession: mockCreateSession("sess-up-cancel"),
+        putSessionUpload,
+        getSessionUpload,
+        submitInput: mockSubmitInput(),
+      }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: null,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-1" }),
+    });
+    store.setNodeId("work-mac");
+    store.setText("Upload then cancel");
+    store.addFiles([makeFile("binary", "big.bin")]);
+    const fileId = store.files[0].attachmentId;
+
+    const submitPromise = store.submit();
+    await vi.waitFor(() => expect(putSessionUpload).toHaveBeenCalledTimes(1));
+    expect(store.files[0].status).toBe("uploading");
+    expect(capturedSignal?.aborted).toBe(false);
+
+    expect(store.cancelUpload(fileId)).toBe(true);
+    expect(capturedSignal?.aborted).toBe(true);
+
+    const result = await submitPromise;
+    expect(result).toMatchObject({
+      kind: "needs_action",
+      reason: UPLOAD_CANCELED_MESSAGE,
+      sessionId: "sess-up-cancel",
+    });
+    expect(store.files[0]).toMatchObject({
+      status: "uncertain",
+      issue: { message: UPLOAD_CANCELED_MESSAGE },
+    });
+
+    // Explicit reconcile confirms via GET without issuing a second PUT.
+    expect(await store.reconcileFile(fileId)).toBe(true);
+    expect(getSessionUpload).toHaveBeenCalledTimes(1);
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    expect(store.files[0].status).toBe("accepted");
   });
 });

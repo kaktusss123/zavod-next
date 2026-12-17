@@ -128,9 +128,12 @@ export type SessionUploadOutcome =
       readonly error: string;
     };
 
+export const UPLOAD_CANCELED_MESSAGE =
+  "Загрузка отменена. Проверьте статус перед повтором или уберите вложение.";
+
 /**
  * Executes a single session attachment upload via idempotent PUT (CommandIntake).
- * Never retries automatically on lost responses.
+ * Never retries automatically on lost responses or cancellation.
  */
 export async function executeSessionFileUpload(
   api: ZavodApi,
@@ -139,14 +142,24 @@ export async function executeSessionFileUpload(
   attachmentId: string,
   file: File,
   prevStatus: SessionUploadStatus,
+  signal?: AbortSignal,
 ): Promise<SessionUploadOutcome> {
   try {
-    const ref = await api.putSessionUpload(nodeId, sessionId, attachmentId, file);
+    const ref = signal
+      ? await api.putSessionUpload(nodeId, sessionId, attachmentId, file, { signal })
+      : await api.putSessionUpload(nodeId, sessionId, attachmentId, file);
     if (!isNonEmptyString(ref?.id) || ref.id !== attachmentId) {
       throw new ApiError(200, "invalid_response", "Mismatched attachmentId");
     }
     return { ok: true, ref };
   } catch (err) {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        status: "uncertain",
+        error: UPLOAD_CANCELED_MESSAGE,
+      };
+    }
     const classified = classifyFirstSendError(err, "upload");
     const resolved = resolveUploadFailureStatus(prevStatus, classified);
     const status: Exclude<SessionUploadStatus, "uploading" | "accepted"> =
