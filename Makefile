@@ -2,6 +2,9 @@ GO ?= $(shell command -v go 2>/dev/null || echo /home/linuxbrew/.linuxbrew/bin/g
 GO_BIN_DIR := $(dir $(GO))
 NPM ?= npm
 OAPI_CODEGEN_VER := v2.9.0
+SQLC_VER := v1.29.0
+OAPI_CODEGEN ?= $(GO) run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VER)
+SQLC ?= $(GO) run github.com/sqlc-dev/sqlc/cmd/sqlc@$(SQLC_VER)
 GOLANGCI_LINT_VER := v2.15.0
 GOLANGCI_LINT ?= $(shell command -v golangci-lint 2>/dev/null || echo ./bin/golangci-lint)
 
@@ -11,7 +14,7 @@ BUILT_AT ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILDINFO := github.com/kaktusss123/zavod-next/internal/buildinfo
 BUILD_LDFLAGS := -X $(BUILDINFO).Version=$(VERSION) -X $(BUILDINFO).Commit=$(COMMIT) -X $(BUILDINFO).BuiltAt=$(BUILT_AT)
 
-.PHONY: gen gen-go gen-web check-gen build build-web build-cross test vet lint
+.PHONY: gen gen-db gen-go gen-web check-gen build build-web build-cross test vet lint
 
 build: build-web
 	mkdir -p bin
@@ -32,18 +35,28 @@ build-cross: build-web
 	wait $$pid_darwin || status=1; \
 	exit $$status
 
-gen: gen-go gen-web
+gen: gen-db gen-go gen-web
+
+gen-db:
+	mkdir -p internal/gen/db
+	$(SQLC) generate
 
 gen-go:
 	mkdir -p internal/gen/api
-	$(GO) run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@$(OAPI_CODEGEN_VER) \
+	$(OAPI_CODEGEN) \
 		-config api/oapi-codegen.yaml api/openapi.yaml
 
 gen-web:
 	$(NPM) --prefix web run gen:api
 
 check-gen: gen
-	git diff --exit-code -- internal/gen/api web/src/gen
+	@dirty="$$(git status --porcelain --untracked-files=all -- internal/gen/db internal/gen/api web/src/gen)"; \
+	if [ -n "$$dirty" ]; then \
+		echo "Generated files are out of date:" >&2; \
+		printf '%s\n' "$$dirty" >&2; \
+		git diff -- internal/gen/db internal/gen/api web/src/gen >&2; \
+		exit 1; \
+	fi
 
 test:
 	$(GO) test -race ./...

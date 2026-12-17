@@ -237,7 +237,7 @@ func TestSessionGitMixedProjects(t *testing.T) {
 	before := runGitCmd(t, p.CanonicalPath, "rev-parse", "HEAD")
 	for _, task := range []string{"feat/work", ""} {
 		_, _, err := prepare(task)
-		assertSessionError(t, err, second, "no_upstream")
+		assertSessionError(t, err, other.CanonicalPath, "no_upstream")
 		if got := runGitCmd(t, p.CanonicalPath, "rev-parse", "HEAD"); got != before {
 			t.Fatalf("partial update %s", got)
 		}
@@ -261,7 +261,7 @@ func TestSessionGitMixedProjects(t *testing.T) {
 	if !strings.Contains(runGitCmd(t, second, "branch", "--list", "feat/work"), "feat/work") {
 		t.Fatal("preexisting branch removed")
 	}
-	opts.BaseByProject = map[string]string{second: "skip"}
+	opts.BaseByProject = map[string]string{other.CanonicalPath: "skip"}
 	if _, _, err := prepare(""); err != nil {
 		t.Fatal(err)
 	}
@@ -351,10 +351,10 @@ func TestSessionGitPartialFastForward(t *testing.T) {
 	}
 	_, _, err = ins.PrepareSessionProjects(t.Context(), t.TempDir(), []domain.ProjectRef{first, second}, "", domain.SessionGitOptions{SyncRepos: true})
 	var fail *domain.ProjectPreparationError
-	if !errors.As(err, &fail) || fail.Path != secondPath || fail.Reason != "update_failed" || !slices.Equal(fail.Updated, []string{first.CanonicalPath}) {
+	if !errors.As(err, &fail) || fail.Path != second.CanonicalPath || fail.Reason != "update_failed" || !slices.Equal(fail.Updated, []string{first.CanonicalPath}) {
 		t.Fatalf("unexpected partial result %#v", err)
 	}
-	for path, want := range map[string]string{first.CanonicalPath: "server", secondPath: "private"} {
+	for path, want := range map[string]string{first.CanonicalPath: "server", second.CanonicalPath: "private"} {
 		data, err := os.ReadFile(filepath.Join(path, "settings"))
 		if err != nil || string(data) != want {
 			t.Fatalf("settings in %s = %q, %v", path, data, err)
@@ -385,7 +385,7 @@ exec git "$@"
 	}
 	_, _, err = ins.PrepareSessionProjects(t.Context(), "", []domain.ProjectRef{first, second}, "", domain.SessionGitOptions{SyncRepos: true})
 	var failure *domain.ProjectPreparationError
-	if !errors.As(err, &failure) || failure.Path != secondPath || failure.Reason != "changed" || !slices.Equal(failure.Updated, []string{first.CanonicalPath}) {
+	if !errors.As(err, &failure) || failure.Path != second.CanonicalPath || failure.Reason != "changed" || !slices.Equal(failure.Updated, []string{first.CanonicalPath}) {
 		t.Fatalf("missing partial update after move: %#v", err)
 	}
 	if runGitCmd(t, first.CanonicalPath, "rev-parse", "HEAD") != runGitCmd(t, remote, "rev-parse", "HEAD") {

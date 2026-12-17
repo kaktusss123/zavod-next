@@ -100,6 +100,7 @@ func TestInferChannelAndStableVersion(t *testing.T) {
 		{"v01.2.3", domain.UpdateChannelDev},
 		{"v1.2.3-rc.1", domain.UpdateChannelDev},
 		{"v1.2.3+build.1", domain.UpdateChannelDev},
+		{"vNext", domain.UpdateChannelDev},
 	}
 	for _, tc := range cases {
 		if got := InferChannel(tc.version); got != tc.want {
