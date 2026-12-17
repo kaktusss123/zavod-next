@@ -286,3 +286,54 @@ func TestGetUploadReadOnlyAbsenceScopeAndDangerousIDs(t *testing.T) {
 		t.Fatalf("PutUpload(outside sessionDir) err = %v, want ErrForbidden", err)
 	}
 }
+
+func TestUploadAcceptsMetaJSONFilenameAndRejectsTampering(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	ins := workspace.New(dataDir)
+	sessionDir, err := ins.EnsureSessionDir("sess-meta-upload")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir: %v", err)
+	}
+
+	payload := []byte(`{"status":"ok","items":[1,2,3]}`)
+	metaRef, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "report.meta.json", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("PutUpload(report.meta.json): %v", err)
+	}
+	plainRef, err := ins.PutUpload(ctx, sessionDir, testUUIDv7B, "report.json", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("PutUpload(report.json): %v", err)
+	}
+	if !strings.HasSuffix(metaRef.RelativePath, "-report.meta.json") {
+		t.Fatalf("unexpected relativePath for .meta.json upload: %q", metaRef.RelativePath)
+	}
+	if !domain.IsSafeUploadRelativePath(metaRef.RelativePath) || !domain.IsSafeUploadRelativePath(plainRef.RelativePath) {
+		t.Fatalf("expected both relative paths to be valid: %q %q", metaRef.RelativePath, plainRef.RelativePath)
+	}
+
+	resolved, _, err := ins.ResolveUpload(ctx, sessionDir, metaRef.ID, func(ref domain.AttachmentRef) (bool, error) {
+		return false, nil
+	})
+	if err != nil || resolved.RelativePath != metaRef.RelativePath {
+		t.Fatalf("ResolveUpload(report.meta.json) = (%+v, %v)", resolved, err)
+	}
+
+	// Tampering with the public copy must still fail verification.
+	publicPath := filepath.Join(sessionDir, filepath.FromSlash(metaRef.RelativePath))
+	if err := os.WriteFile(publicPath, []byte(`{"status":"tampered"}`), 0o600); err != nil {
+		t.Fatalf("tamper public copy: %v", err)
+	}
+	if _, _, err := ins.ResolveUpload(ctx, sessionDir, metaRef.ID, func(ref domain.AttachmentRef) (bool, error) {
+		return false, nil
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("tampered report.meta.json err = %v, want ErrForbidden", err)
+	}
+
+	// Unknown IDs and traversal attempts remain rejected.
+	for _, badID := range []string{testUUIDv7C, "../" + metaRef.ID, metaRef.ID + ".meta.json"} {
+		if _, _, err := ins.ResolveUpload(ctx, sessionDir, badID, nil); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("ResolveUpload(%q) err = %v, want ErrForbidden", badID, err)
+		}
+	}
+}

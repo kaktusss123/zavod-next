@@ -317,6 +317,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	if err := e.markIntakeWritePossible(ctx, lease.Intake); err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "write_not_authorized")
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
 		cancelFin()
 		return
 	}

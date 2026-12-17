@@ -200,20 +200,7 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 			events = append(events, ev)
 		}
 		if req.Status != "" {
-			current, err := getSessionAtTx(ctx, tx, q, req.SessionID, now)
-			if err != nil {
-				return err
-			}
-			nowStr := formatTime(now)
-			if _, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
-				Status:          string(req.Status),
-				NativeSessionID: current.NativeSessionID,
-				UpdatedAt:       nowStr,
-				ID:              req.SessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "finalize session runtime")
-			}
-			if _, err := maybeAutoWakeOnStatusTx(ctx, q, current, req.Status, nowStr); err != nil {
+			if err := s.updateSessionStatusTx(ctx, tx, q, req.SessionID, req.Status, now); err != nil {
 				return err
 			}
 		}
@@ -229,14 +216,102 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 	return events, err
 }
 
+func (s *Store) CompleteRootTurn(
+	ctx context.Context,
+	sessionID string,
+	event domain.NewStreamEvent,
+	nextStatus domain.SessionStatus,
+	pauseQueue bool,
+) (domain.Session, []domain.StreamEvent, error) {
+	var (
+		updated domain.Session
+		events  []domain.StreamEvent
+	)
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		events = events[:0]
+		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
+			return mapSQLiteErr(err, "complete root turn session lookup")
+		}
+		now := s.now()
+		if pauseQueue {
+			pauseEv, err := s.setQueuePausedTx(ctx, q, sessionID, true)
+			if err != nil {
+				return err
+			}
+			events = append(events, pauseEv)
+		}
+		createdAt := event.CreatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		turnEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), event.TurnID, event.Kind, event.PayloadJSON, createdAt)
+		if err != nil {
+			return err
+		}
+		events = append(events, turnEv)
+		if err := s.updateSessionStatusTx(ctx, tx, q, sessionID, nextStatus, now); err != nil {
+			return err
+		}
+		sess, sessEv, err := s.appendSessionUpdateWithSessionTx(ctx, tx, q, sessionID, now)
+		if err != nil {
+			return err
+		}
+		updated = sess
+		events = append(events, sessEv)
+		return nil
+	})
+	if err != nil {
+		return domain.Session{}, nil, err
+	}
+	return updated, events, nil
+}
+
+func (s *Store) updateSessionStatusTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	q *db.Queries,
+	sessionID string,
+	status domain.SessionStatus,
+	now time.Time,
+) error {
+	current, err := getSessionAtTx(ctx, tx, q, sessionID, now)
+	if err != nil {
+		return err
+	}
+	nowStr := formatTime(now)
+	affected, err := q.UpdateSessionRuntime(ctx, db.UpdateSessionRuntimeParams{
+		Status:          string(status),
+		NativeSessionID: current.NativeSessionID,
+		UpdatedAt:       nowStr,
+		ID:              sessionID,
+	})
+	if err != nil {
+		return mapSQLiteErr(err, "update session runtime")
+	}
+	if affected == 0 {
+		return fmt.Errorf("update session runtime %q: %w", sessionID, domain.ErrNotFound)
+	}
+	_, err = maybeAutoWakeOnStatusTx(ctx, q, current, status, nowStr)
+	return err
+}
+
 func (s *Store) appendSessionUpdateTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID string, now time.Time) (domain.StreamEvent, error) {
+	_, ev, err := s.appendSessionUpdateWithSessionTx(ctx, dbtx, q, sessionID, now)
+	return ev, err
+}
+
+func (s *Store) appendSessionUpdateWithSessionTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID string, now time.Time) (domain.Session, domain.StreamEvent, error) {
 	sess, err := getSessionAtTx(ctx, dbtx, q, sessionID, now)
 	if err != nil {
-		return domain.StreamEvent{}, err
+		return domain.Session{}, domain.StreamEvent{}, err
 	}
-	return s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+	ev, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
 		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &sess,
 	}, now)
+	if err != nil {
+		return domain.Session{}, domain.StreamEvent{}, err
+	}
+	return sess, ev, nil
 }
 
 func (s *Store) ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error {
