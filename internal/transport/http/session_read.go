@@ -91,10 +91,8 @@ func (s *Server) ReadSessionMessages(
 	req api.ReadSessionMessagesRequestObject,
 ) (api.ReadSessionMessagesResponseObject, error) {
 	opts := domain.ReadSessionMessagesOpts{
+		AfterSeq:     req.Params.AfterSeq,
 		IncludeTools: req.Params.IncludeTools != nil && *req.Params.IncludeTools,
-	}
-	if req.Params.AfterSeq != nil {
-		opts.AfterSeq = *req.Params.AfterSeq
 	}
 	if req.Params.Tail != nil {
 		opts.Tail = *req.Params.Tail

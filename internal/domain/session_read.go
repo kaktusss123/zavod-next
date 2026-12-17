@@ -73,17 +73,17 @@ type SessionDetail struct {
 }
 
 // ReadSessionMessagesOpts configures projected root-stream dialogue reads.
-// AfterSeq (forward cursor) and Tail (recent suffix) are mutually exclusive.
+// AfterSeq (forward cursor, including 0 to read from the beginning) and Tail (recent suffix) are mutually exclusive.
 type ReadSessionMessagesOpts struct {
-	AfterSeq     int64 `json:"afterSeq,omitempty"`
-	Tail         int   `json:"tail,omitempty"`
-	IncludeTools bool  `json:"includeTools,omitempty"`
-	Limit        int   `json:"limit,omitempty"`
+	AfterSeq     *int64 `json:"afterSeq,omitempty"`
+	Tail         int    `json:"tail,omitempty"`
+	IncludeTools bool   `json:"includeTools,omitempty"`
+	Limit        int    `json:"limit,omitempty"`
 }
 
 // NormalizeAndValidate validates cursor/tail bounds and applies canonical defaults.
 func (o ReadSessionMessagesOpts) NormalizeAndValidate() (ReadSessionMessagesOpts, error) {
-	if o.AfterSeq < 0 {
+	if o.AfterSeq != nil && *o.AfterSeq < 0 {
 		return ReadSessionMessagesOpts{}, fmt.Errorf("%w: afterSeq must be non-negative", ErrBadRequest)
 	}
 	if o.Tail < 0 {
@@ -92,11 +92,13 @@ func (o ReadSessionMessagesOpts) NormalizeAndValidate() (ReadSessionMessagesOpts
 	if o.Limit < 0 {
 		return ReadSessionMessagesOpts{}, fmt.Errorf("%w: limit must be non-negative", ErrBadRequest)
 	}
-	if o.AfterSeq > 0 && o.Tail > 0 {
+	if o.AfterSeq != nil && o.Tail > 0 {
 		return ReadSessionMessagesOpts{}, fmt.Errorf("%w: afterSeq and tail are mutually exclusive", ErrBadRequest)
 	}
 	out := o
-	if out.AfterSeq > 0 {
+	if o.AfterSeq != nil {
+		seq := *o.AfterSeq
+		out.AfterSeq = &seq
 		if out.Limit == 0 {
 			out.Limit = DefaultSessionMessagesLimit
 		}

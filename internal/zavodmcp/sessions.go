@@ -51,7 +51,7 @@ type getSessionInput struct {
 	NodeID       string `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
 	SessionID    string `json:"sessionId" jsonschema:"Target session ID."`
 	Tail         int    `json:"tail,omitempty" jsonschema:"Return the last N dialogue entries (default 20, max 100). Mutually exclusive with afterSeq."`
-	AfterSeq     int64  `json:"afterSeq,omitempty" jsonschema:"Return dialogue entries strictly after this sequence number for polling. Mutually exclusive with tail."`
+	AfterSeq     *int64 `json:"afterSeq,omitempty" jsonschema:"Return dialogue entries strictly after this sequence number for polling (use 0 to read from the beginning). Mutually exclusive with tail."`
 	IncludeTools bool   `json:"includeTools,omitempty" jsonschema:"Include compact redacted tool-call summaries (default false)."`
 	Limit        int    `json:"limit,omitempty" jsonschema:"Maximum entries to return when using afterSeq (default 50, max 100)."`
 }
@@ -226,6 +226,28 @@ type mcpControlSessionResponse struct {
 	Session   *mcpSessionMeta `json:"session,omitempty"`
 }
 
+func addSessionTool[T any](
+	server *mcp.Server,
+	client bridgeClient,
+	name, description, path string,
+	annotations *mcp.ToolAnnotations,
+) {
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        name,
+		Description: description,
+		Annotations: annotations,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, args T) (*mcp.CallToolResult, any, error) {
+		raw, err := client.callSession(ctx, path, sessionEnvelope[T]{
+			SessionDir: client.sessionDir,
+			Args:       args,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return text(string(raw)), nil, nil
+	})
+}
+
 func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	readOnly := &mcp.ToolAnnotations{
 		ReadOnlyHint:    true,
@@ -240,95 +262,55 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "zavod_list_nodes",
-		Description: "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses, models (with thinking levels and service tiers), permission modes, and known project paths.",
-		Annotations: readOnly,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args listNodesInput) (*mcp.CallToolResult, any, error) {
-		raw, err := client.callSession(ctx, sessionBridgeNodesPath, sessionEnvelope[listNodesInput]{
-			SessionDir: client.sessionDir,
-			Args:       args,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return text(string(raw)), nil, nil
-	})
+	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses, models (with thinking levels and service tiers), permission modes, and known project paths.", sessionBridgeNodesPath, readOnly)
+	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, query, and limit filters.", sessionBridgeListPath, readOnly)
+	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (use tail or afterSeq for pagination).", sessionBridgeGetPath, readOnly)
+	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node with a chosen harness, optional model/permission settings, project paths, worktree branch, and optional initial prompt.", sessionBridgeCreatePath, mutating)
+	addSessionTool[sendMessageInput](server, client, "zavod_send_message", "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node.", sessionBridgeSendPath, mutating)
+	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier, permissionMode).", sessionBridgeCtrlPath, mutating)
+}
 
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "zavod_list_sessions",
-		Description: "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, query, and limit filters.",
-		Annotations: readOnly,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args listSessionsInput) (*mcp.CallToolResult, any, error) {
-		raw, err := client.callSession(ctx, sessionBridgeListPath, sessionEnvelope[listSessionsInput]{
-			SessionDir: client.sessionDir,
-			Args:       args,
-		})
-		if err != nil {
-			return nil, nil, err
+func serveSessionEndpoint[Req, Resp any](
+	b *Bridge,
+	w http.ResponseWriter,
+	r *http.Request,
+	router SessionRouter,
+	action sessionAction,
+	revalidateCaller bool,
+	target func(Req) sessionTarget,
+	fn func(context.Context, SessionRouter, Req) (Resp, error),
+) {
+	var req sessionEnvelope[Req]
+	if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
+		writeBridgeDecodeError(w, err)
+		return
+	}
+	ctx := r.Context()
+	caller, ok := b.validateCaller(ctx, req.SessionDir)
+	if !ok {
+		http.Error(w, "session unavailable", http.StatusForbidden)
+		return
+	}
+	var tgt sessionTarget
+	if target != nil {
+		tgt = target(req.Args)
+	}
+	if err := validateSessionAccess(caller, action, tgt); err != nil {
+		writeBridgeError(w, err)
+		return
+	}
+	resp, err := fn(ctx, router, req.Args)
+	if err != nil {
+		writeBridgeError(w, err)
+		return
+	}
+	if revalidateCaller {
+		if _, ok := b.validateCaller(ctx, req.SessionDir); !ok {
+			http.Error(w, "session unavailable", http.StatusForbidden)
+			return
 		}
-		return text(string(raw)), nil, nil
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "zavod_get_session",
-		Description: "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (use tail or afterSeq for pagination).",
-		Annotations: readOnly,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args getSessionInput) (*mcp.CallToolResult, any, error) {
-		raw, err := client.callSession(ctx, sessionBridgeGetPath, sessionEnvelope[getSessionInput]{
-			SessionDir: client.sessionDir,
-			Args:       args,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return text(string(raw)), nil, nil
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "zavod_create_session",
-		Description: "Create a new ZAVOD session on the local or a paired peer node with a chosen harness, optional model/permission settings, project paths, worktree branch, and optional initial prompt.",
-		Annotations: mutating,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args createSessionInput) (*mcp.CallToolResult, any, error) {
-		raw, err := client.callSession(ctx, sessionBridgeCreatePath, sessionEnvelope[createSessionInput]{
-			SessionDir: client.sessionDir,
-			Args:       args,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return text(string(raw)), nil, nil
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "zavod_send_message",
-		Description: "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node.",
-		Annotations: mutating,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args sendMessageInput) (*mcp.CallToolResult, any, error) {
-		raw, err := client.callSession(ctx, sessionBridgeSendPath, sessionEnvelope[sendMessageInput]{
-			SessionDir: client.sessionDir,
-			Args:       args,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return text(string(raw)), nil, nil
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name:        "zavod_control_session",
-		Description: "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier, permissionMode).",
-		Annotations: mutating,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, args controlSessionInput) (*mcp.CallToolResult, any, error) {
-		raw, err := client.callSession(ctx, sessionBridgeCtrlPath, sessionEnvelope[controlSessionInput]{
-			SessionDir: client.sessionDir,
-			Args:       args,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		return text(string(raw)), nil, nil
-	})
+	}
+	writeBridgeJSON(w, resp)
 }
 
 func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
@@ -337,163 +319,30 @@ func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session tools unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	ctx := r.Context()
 
 	switch r.URL.Path {
 	case sessionBridgeNodesPath:
-		var req sessionEnvelope[listNodesInput]
-		if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
-			writeBridgeDecodeError(w, err)
-			return
-		}
-		caller, ok := b.validateCaller(ctx, req.SessionDir)
-		if !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		if err := validateSessionAccess(caller, actionListNodes, sessionTarget{}); err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		resp, err := handleListNodes(ctx, router, req.Args)
-		if err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		if _, ok := b.validateCaller(ctx, req.SessionDir); !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		writeBridgeJSON(w, resp)
-
+		serveSessionEndpoint(b, w, r, router, actionListNodes, true, nil, handleListNodes)
 	case sessionBridgeListPath:
-		var req sessionEnvelope[listSessionsInput]
-		if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
-			writeBridgeDecodeError(w, err)
-			return
-		}
-		caller, ok := b.validateCaller(ctx, req.SessionDir)
-		if !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		if err := validateSessionAccess(caller, actionListSessions, sessionTarget{NodeID: req.Args.NodeID}); err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		resp, err := handleListSessions(ctx, router, req.Args)
-		if err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		if _, ok := b.validateCaller(ctx, req.SessionDir); !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		writeBridgeJSON(w, resp)
-
+		serveSessionEndpoint(b, w, r, router, actionListSessions, true, func(a listSessionsInput) sessionTarget {
+			return sessionTarget{NodeID: a.NodeID}
+		}, handleListSessions)
 	case sessionBridgeGetPath:
-		var req sessionEnvelope[getSessionInput]
-		if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
-			writeBridgeDecodeError(w, err)
-			return
-		}
-		caller, ok := b.validateCaller(ctx, req.SessionDir)
-		if !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		if err := validateSessionAccess(caller, actionGetSession, sessionTarget{
-			NodeID:    req.Args.NodeID,
-			SessionID: req.Args.SessionID,
-		}); err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		resp, err := handleGetSession(ctx, router, req.Args)
-		if err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		if _, ok := b.validateCaller(ctx, req.SessionDir); !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		writeBridgeJSON(w, resp)
-
+		serveSessionEndpoint(b, w, r, router, actionGetSession, true, func(a getSessionInput) sessionTarget {
+			return sessionTarget{NodeID: a.NodeID, SessionID: a.SessionID}
+		}, handleGetSession)
 	case sessionBridgeCreatePath:
-		var req sessionEnvelope[createSessionInput]
-		if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
-			writeBridgeDecodeError(w, err)
-			return
-		}
-		caller, ok := b.validateCaller(ctx, req.SessionDir)
-		if !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		if err := validateSessionAccess(caller, actionCreateSession, sessionTarget{NodeID: req.Args.NodeID}); err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		resp, err := handleCreateSession(ctx, router, req.Args)
-		if err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		writeBridgeJSON(w, resp)
-
+		serveSessionEndpoint(b, w, r, router, actionCreateSession, false, func(a createSessionInput) sessionTarget {
+			return sessionTarget{NodeID: a.NodeID}
+		}, handleCreateSession)
 	case sessionBridgeSendPath:
-		var req sessionEnvelope[sendMessageInput]
-		if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
-			writeBridgeDecodeError(w, err)
-			return
-		}
-		caller, ok := b.validateCaller(ctx, req.SessionDir)
-		if !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		if err := validateSessionAccess(caller, actionSendMessage, sessionTarget{
-			NodeID:    req.Args.NodeID,
-			SessionID: req.Args.SessionID,
-		}); err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		resp, err := handleSendMessage(ctx, router, req.Args)
-		if err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		writeBridgeJSON(w, resp)
-
+		serveSessionEndpoint(b, w, r, router, actionSendMessage, false, func(a sendMessageInput) sessionTarget {
+			return sessionTarget{NodeID: a.NodeID, SessionID: a.SessionID}
+		}, handleSendMessage)
 	case sessionBridgeCtrlPath:
-		var req sessionEnvelope[controlSessionInput]
-		if err := decodeBridgeBody(w, r, maxSessionRequestBytes, &req); err != nil {
-			writeBridgeDecodeError(w, err)
-			return
-		}
-		caller, ok := b.validateCaller(ctx, req.SessionDir)
-		if !ok {
-			http.Error(w, "session unavailable", http.StatusForbidden)
-			return
-		}
-		if err := validateSessionAccess(caller, actionControlSession, sessionTarget{
-			NodeID:        req.Args.NodeID,
-			SessionID:     req.Args.SessionID,
-			ControlAction: req.Args.Action,
-		}); err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		resp, err := handleControlSession(ctx, router, req.Args)
-		if err != nil {
-			writeBridgeError(w, err)
-			return
-		}
-		writeBridgeJSON(w, resp)
-
+		serveSessionEndpoint(b, w, r, router, actionControlSession, false, func(a controlSessionInput) sessionTarget {
+			return sessionTarget{NodeID: a.NodeID, SessionID: a.SessionID, ControlAction: a.Action}
+		}, handleControlSession)
 	default:
 		http.NotFound(w, r)
 	}
@@ -594,7 +443,7 @@ func handleListSessions(ctx context.Context, router SessionRouter, args listSess
 		}, nil
 	}
 
-	localID, nodes, err := router.ListNodes(ctx, false)
+	localID, nodes, err := router.ListKnownNodes(ctx)
 	if err != nil {
 		return mcpListSessionsResponse{}, err
 	}

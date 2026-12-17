@@ -640,9 +640,10 @@ func paginateDialogueEntries(
 	lastSeq int64,
 	opts domain.ReadSessionMessagesOpts,
 ) ([]domain.SessionDialogueEntry, bool, int64) {
-	if opts.AfterSeq > 0 {
+	if opts.AfterSeq != nil {
+		afterSeq := *opts.AfterSeq
 		start := 0
-		for start < len(entries) && entries[start].Seq <= opts.AfterSeq {
+		for start < len(entries) && entries[start].Seq <= afterSeq {
 			start++
 		}
 		remaining := entries[start:]
@@ -660,7 +661,7 @@ func paginateDialogueEntries(
 			usedBytes += sz
 		}
 		hasMore := len(page) < len(remaining)
-		nextAfterSeq := max(opts.AfterSeq, lastSeq)
+		nextAfterSeq := max(afterSeq, lastSeq)
 		if len(page) > 0 {
 			nextAfterSeq = page[len(page)-1].Seq
 		}

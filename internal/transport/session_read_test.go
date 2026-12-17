@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -169,7 +170,107 @@ func TestSessionReadHTTPEndpointsLocalRemoteAndLegacyPeer(t *testing.T) {
 		t.Fatalf("NodeRouter.ListSessions(remote) = %+v (%v)", list, err)
 	}
 
-	// 3. Invalid params -> 400; missing session -> 404.
+	// 3. Explicit afterSeq=0 vs omitted afterSeq over HTTP (both local and remote peer).
+	appendBatch := func(node *testNode, sessionID string, count int) {
+		t.Helper()
+		batch := make([]domain.NewStreamEvent, 0, count)
+		for i := 1; i <= count; i++ {
+			raw, _ := json.Marshal(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: fmt.Sprintf("msg-%03d", i),
+			})
+			batch = append(batch, domain.NewStreamEvent{
+				StreamID: "root", TurnID: fmt.Sprintf("t-%03d", i), Kind: domain.StreamEventKindMessage, PayloadJSON: raw,
+			})
+		}
+		if _, err := node.store.AppendEvents(ctx, sessionID, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, target := range []struct {
+		name     string
+		nodePath string
+		node     *testNode
+	}{
+		{"local", "local", hubNode},
+		{"remote", "remote-node", peerNode},
+	} {
+		t.Run("afterSeq=0 "+target.name, func(t *testing.T) {
+			emptySess, err := target.node.engine.CreateSession(ctx, domain.CreateSessionCmd{
+				Title:   "Empty Poll " + target.name,
+				Harness: "codex",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseURL := hubHTTP.URL + "/api/nodes/" + target.nodePath + "/sessions/" + emptySess.Session.ID + "/messages"
+
+			// Initial read on newly created session has no dialogue entries yet.
+			st, raw := httpJSON(t, http.MethodGet, baseURL, nil, nil)
+			if st != http.StatusOK {
+				t.Fatalf("empty GET status=%d body=%s", st, raw)
+			}
+			var initPage api.SessionMessagesResponse
+			if err := json.Unmarshal(raw, &initPage); err != nil {
+				t.Fatal(err)
+			}
+			if len(initPage.Messages) != 0 {
+				t.Fatalf("empty page = %+v, want 0 messages", initPage)
+			}
+
+			// Add 25 entries (> default tail of 20), then poll with afterSeq=0 -> returns all 25 from entry 1 (not tail 20).
+			appendBatch(target.node, emptySess.Session.ID, 25)
+			st, raw = httpJSON(t, http.MethodGet, baseURL+"?afterSeq=0", nil, nil)
+			if st != http.StatusOK {
+				t.Fatalf("afterSeq=0 GET status=%d body=%s", st, raw)
+			}
+			var pollPage api.SessionMessagesResponse
+			if err := json.Unmarshal(raw, &pollPage); err != nil {
+				t.Fatal(err)
+			}
+			if len(pollPage.Messages) != 25 || pollPage.HasMore || pollPage.Messages[0].Seq <= 0 ||
+				pollPage.Messages[0].Text == nil || *pollPage.Messages[0].Text != "msg-001" ||
+				pollPage.Messages[24].Text == nil || *pollPage.Messages[24].Text != "msg-025" {
+				t.Fatalf("afterSeq=0 poll = len %d hasMore=%v first=%+v", len(pollPage.Messages), pollPage.HasMore, pollPage.Messages[0])
+			}
+
+			// >100-entry session read from start with afterSeq=0&limit=50 returns entries 1..50.
+			longSess, err := target.node.engine.CreateSession(ctx, domain.CreateSessionCmd{
+				Title:   "Long " + target.name,
+				Harness: "codex",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			appendBatch(target.node, longSess.Session.ID, 105)
+			longURL := hubHTTP.URL + "/api/nodes/" + target.nodePath + "/sessions/" + longSess.Session.ID + "/messages"
+			st, raw = httpJSON(t, http.MethodGet, longURL+"?afterSeq=0&limit=50", nil, nil)
+			if st != http.StatusOK {
+				t.Fatalf("afterSeq=0&limit=50 GET status=%d body=%s", st, raw)
+			}
+			var firstPage api.SessionMessagesResponse
+			if err := json.Unmarshal(raw, &firstPage); err != nil {
+				t.Fatal(err)
+			}
+			if len(firstPage.Messages) != 50 || !firstPage.HasMore || firstPage.Messages[0].Seq <= 0 ||
+				firstPage.Messages[0].Text == nil || *firstPage.Messages[0].Text != "msg-001" ||
+				firstPage.Messages[49].Text == nil || *firstPage.Messages[49].Text != "msg-050" {
+				t.Fatalf("afterSeq=0&limit=50 = len %d hasMore=%v first=%+v", len(firstPage.Messages), firstPage.HasMore, firstPage.Messages[0])
+			}
+
+			// Reject afterSeq=0&tail=5 and afterSeq=-1 with 400 Bad Request.
+			st, _ = httpJSON(t, http.MethodGet, longURL+"?afterSeq=0&tail=5", nil, nil)
+			if st != http.StatusBadRequest {
+				t.Fatalf("afterSeq=0&tail=5 status = %d, want 400", st)
+			}
+			st, _ = httpJSON(t, http.MethodGet, longURL+"?afterSeq=-1", nil, nil)
+			if st != http.StatusBadRequest {
+				t.Fatalf("afterSeq=-1 status = %d, want 400", st)
+			}
+		})
+	}
+
+	// 4. Invalid params -> 400; missing session -> 404.
 	st, _ := httpJSON(t, http.MethodGet, hubHTTP.URL+"/api/nodes/local/sessions/"+localSessID+"/messages?afterSeq=1&tail=5", nil, nil)
 	if st != http.StatusBadRequest {
 		t.Fatalf("afterSeq+tail status = %d, want 400", st)
@@ -179,7 +280,7 @@ func TestSessionReadHTTPEndpointsLocalRemoteAndLegacyPeer(t *testing.T) {
 		t.Fatalf("missing detail status = %d, want 404", st)
 	}
 
-	// 4. Legacy peer without SupportsSessionReadAPI returns HTTP 400 (ErrUnsupportedCapability) on all 3 read endpoints.
+	// 5. Legacy peer without SupportsSessionReadAPI returns HTTP 400 (ErrUnsupportedCapability) on all 3 read endpoints.
 	legacyCred := pairNodeViaHTTP(t, hubHTTP.URL, "legacy-node", "Legacy")
 	wsURL := "ws" + strings.TrimPrefix(hubHTTP.URL, "http") + "/api/peer/connect"
 	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{

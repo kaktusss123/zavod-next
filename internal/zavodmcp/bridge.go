@@ -29,6 +29,7 @@ const (
 type SessionRouter interface {
 	ResolveNodeID(ctx context.Context, nodeID string) (string, bool, error)
 	ListNodes(ctx context.Context, refresh bool) (string, []domain.NodeInfo, error)
+	ListKnownNodes(ctx context.Context) (string, []domain.NodeInfo, error)
 	ListProjectPaths(ctx context.Context, nodeID string) ([]string, error)
 	ListSessions(ctx context.Context, nodeID string, filter domain.SessionListFilter) ([]domain.SessionSummary, error)
 	GetSessionDetail(ctx context.Context, nodeID, sessionID string) (domain.SessionDetail, error)

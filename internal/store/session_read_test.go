@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -498,14 +499,14 @@ func TestReadSessionMessagesProjectionPaginationAndSecretRedaction(t *testing.T)
 	}
 
 	firstSeq := page.Messages[0].Seq
-	fwd1, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: firstSeq, Limit: 2})
+	fwd1, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: new(firstSeq), Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !fwd1.HasMore || len(fwd1.Messages) != 2 || fwd1.Messages[0].Text != "Final answer" || fwd1.Messages[1].Text != "Check files" {
 		t.Fatalf("fwd1 = %+v", fwd1)
 	}
-	fwd2, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: fwd1.NextAfterSeq, Limit: 2})
+	fwd2, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: new(fwd1.NextAfterSeq), Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +514,7 @@ func TestReadSessionMessagesProjectionPaginationAndSecretRedaction(t *testing.T)
 		t.Fatalf("fwd2 = %+v", fwd2)
 	}
 	// Polling past tip returns empty slice without error.
-	fwd3, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: fwd2.NextAfterSeq, Limit: 10})
+	fwd3, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: new(fwd2.NextAfterSeq), Limit: 10})
 	if err != nil || len(fwd3.Messages) != 0 || fwd3.HasMore || fwd3.NextAfterSeq < fwd2.LastSeq {
 		t.Fatalf("fwd3 = %+v (%v)", fwd3, err)
 	}
@@ -533,7 +534,7 @@ func TestReadSessionMessagesProjectionPaginationAndSecretRedaction(t *testing.T)
 	}
 
 	// 5. Mutually exclusive afterSeq + tail returns ErrBadRequest; deleted session returns ErrNotFound.
-	if _, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: 1, Tail: 5}); !errors.Is(err, domain.ErrBadRequest) {
+	if _, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{AfterSeq: new(int64(1)), Tail: 5}); !errors.Is(err, domain.ErrBadRequest) {
 		t.Fatalf("afterSeq+tail err = %v, want ErrBadRequest", err)
 	}
 	if _, err := s.DeleteSession(ctx, sessionID); err != nil {
@@ -541,5 +542,142 @@ func TestReadSessionMessagesProjectionPaginationAndSecretRedaction(t *testing.T)
 	}
 	if _, err := s.ReadSessionMessages(ctx, sessionID, domain.ReadSessionMessagesOpts{}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("ReadSessionMessages(deleted) err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestReadSessionMessagesExplicitAfterSeqZero(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "afterseq-zero.sqlite"), WithNodeID("node-1"), WithNodeEpoch("ep-zero"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	appendEntries := func(sessionID string, count int) {
+		t.Helper()
+		batch := make([]domain.NewStreamEvent, 0, count)
+		for i := 1; i <= count; i++ {
+			raw, err := json.Marshal(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage,
+				Role: "user",
+				Text: fmt.Sprintf("entry-%03d", i),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch = append(batch, domain.NewStreamEvent{
+				StreamID:    "root",
+				TurnID:      fmt.Sprintf("t-%03d", i),
+				Kind:        domain.StreamEventKindMessage,
+				PayloadJSON: raw,
+				CreatedAt:   time.Now().UTC(),
+			})
+		}
+		if _, err := s.AppendEvents(ctx, sessionID, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Poll from a truly empty session (lastSeq == 0 -> nextAfterSeq == 0), add >20 entries starting at seq=1,
+	// then pass afterSeq=0 -> returns from entry 1 (including seq=1), NOT tail 20.
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-empty-poll",
+		Title:     "Empty Poll",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Reset stream_events and node_meta.last_seq so this session starts at seq=0 (no events yet)
+	// and its first appended dialogue entry gets seq=1.
+	if _, err := s.writer.ExecContext(ctx, `DELETE FROM stream_events WHERE session_id = ?`, "sess-empty-poll"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE node_meta SET last_seq = 0`); err != nil {
+		t.Fatal(err)
+	}
+
+	initial, err := s.ReadSessionMessages(ctx, "sess-empty-poll", domain.ReadSessionMessagesOpts{})
+	if err != nil {
+		t.Fatalf("initial empty read: %v", err)
+	}
+	if len(initial.Messages) != 0 || initial.LastSeq != 0 || initial.NextAfterSeq != 0 || initial.HasMore {
+		t.Fatalf("initial empty page = %+v, want empty with lastSeq=0 nextAfterSeq=0", initial)
+	}
+
+	appendEntries("sess-empty-poll", 25)
+	polled, err := s.ReadSessionMessages(ctx, "sess-empty-poll", domain.ReadSessionMessagesOpts{
+		AfterSeq: new(initial.NextAfterSeq),
+	})
+	if err != nil {
+		t.Fatalf("poll afterSeq=0: %v", err)
+	}
+	if len(polled.Messages) != 25 || polled.HasMore || polled.Messages[0].Seq != 1 || polled.Messages[0].Text != "entry-001" || polled.Messages[24].Text != "entry-025" {
+		t.Fatalf("afterSeq=0 returned %d entries (first=%+v), want all 25 starting from seq=1 entry-001", len(polled.Messages), polled.Messages[0])
+	}
+
+	// 2. Read the start of a >100-entry session (including an entry at seq=1) with afterSeq=0 and limit=50.
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-long",
+		Title:     "Long History",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `DELETE FROM stream_events WHERE session_id = ?`, "sess-long"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `DELETE FROM stream_events WHERE session_id = ?`, "sess-empty-poll"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE node_meta SET last_seq = 0`); err != nil {
+		t.Fatal(err)
+	}
+	appendEntries("sess-long", 115)
+
+	p1, err := s.ReadSessionMessages(ctx, "sess-long", domain.ReadSessionMessagesOpts{
+		AfterSeq: new(int64(0)),
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("page1 afterSeq=0: %v", err)
+	}
+	if len(p1.Messages) != 50 || !p1.HasMore || p1.Messages[0].Seq != 1 || p1.Messages[0].Text != "entry-001" || p1.Messages[49].Text != "entry-050" {
+		t.Fatalf("page1 = len %d hasMore=%v first=%+v last=%+v", len(p1.Messages), p1.HasMore, p1.Messages[0], p1.Messages[len(p1.Messages)-1])
+	}
+
+	p2, err := s.ReadSessionMessages(ctx, "sess-long", domain.ReadSessionMessagesOpts{
+		AfterSeq: new(p1.NextAfterSeq),
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("page2: %v", err)
+	}
+	if len(p2.Messages) != 50 || !p2.HasMore || p2.Messages[0].Text != "entry-051" || p2.Messages[49].Text != "entry-100" {
+		t.Fatalf("page2 = len %d hasMore=%v", len(p2.Messages), p2.HasMore)
+	}
+
+	p3, err := s.ReadSessionMessages(ctx, "sess-long", domain.ReadSessionMessagesOpts{
+		AfterSeq: new(p2.NextAfterSeq),
+		Limit:    50,
+	})
+	if err != nil {
+		t.Fatalf("page3: %v", err)
+	}
+	if len(p3.Messages) != 15 || p3.HasMore || p3.Messages[0].Text != "entry-101" || p3.Messages[14].Text != "entry-115" {
+		t.Fatalf("page3 = len %d hasMore=%v", len(p3.Messages), p3.HasMore)
+	}
+
+	// 3. Explicit afterSeq=0 combined with tail>0 and negative afterSeq both fail with ErrBadRequest.
+	if _, err := s.ReadSessionMessages(ctx, "sess-long", domain.ReadSessionMessagesOpts{
+		AfterSeq: new(int64(0)),
+		Tail:     5,
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("afterSeq=0&tail=5 err = %v, want ErrBadRequest", err)
+	}
+	if _, err := s.ReadSessionMessages(ctx, "sess-long", domain.ReadSessionMessagesOpts{
+		AfterSeq: new(int64(-1)),
+	}); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("afterSeq=-1 err = %v, want ErrBadRequest", err)
 	}
 }

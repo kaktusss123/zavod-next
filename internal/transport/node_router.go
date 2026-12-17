@@ -117,6 +117,41 @@ func (r *NodeRouter) ListNodes(ctx context.Context, refresh bool) (string, []dom
 		return "", nil, peerErr
 	}
 
+	return local.NodeID, mergeLocalAndPeerNodes(local, peerNodes), nil
+}
+
+// ListKnownNodes returns the local node ID and lightweight local + peer NodeInfo
+// snapshots from memory without invoking local driver probes or peer MethodNodeInfo RPCs.
+func (r *NodeRouter) ListKnownNodes(ctx context.Context) (string, []domain.NodeInfo, error) {
+	if r == nil || r.engine == nil {
+		return "", nil, fmt.Errorf("%w: engine is not configured", domain.ErrBadRequest)
+	}
+	var (
+		local domain.NodeInfo
+		err   error
+	)
+	if identityProvider, ok := r.engine.(interface {
+		NodeIdentity(context.Context) (domain.NodeInfo, error)
+	}); ok {
+		local, err = identityProvider.NodeIdentity(ctx)
+	} else {
+		local, err = r.engine.NodeInfo(ctx)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+
+	var peerNodes []domain.NodeInfo
+	if r.peers != nil {
+		peerNodes, err = r.peers.ListPeerNodes(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return local.NodeID, mergeLocalAndPeerNodes(local, peerNodes), nil
+}
+
+func mergeLocalAndPeerNodes(local domain.NodeInfo, peerNodes []domain.NodeInfo) []domain.NodeInfo {
 	nodes := make([]domain.NodeInfo, 0, 1+len(peerNodes))
 	nodes = append(nodes, local)
 	for _, pn := range peerNodes {
@@ -125,7 +160,7 @@ func (r *NodeRouter) ListNodes(ctx context.Context, refresh bool) (string, []dom
 		}
 		nodes = append(nodes, pn)
 	}
-	return local.NodeID, nodes, nil
+	return nodes
 }
 
 func (r *NodeRouter) ListProjectPaths(ctx context.Context, nodeID string) ([]string, error) {

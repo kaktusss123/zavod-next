@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +13,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -27,12 +31,20 @@ import (
 )
 
 type mcpFakeDriver struct {
-	name string
+	name     string
+	capCalls atomic.Int32
+
+	mu           sync.Mutex
+	holdTurn     bool
+	turnStarted  chan string
+	releaseTurn  chan struct{}
+	steeredTexts []string
 }
 
 func (d *mcpFakeDriver) Name() string { return d.name }
 
 func (d *mcpFakeDriver) Capabilities(context.Context) (domain.Capabilities, error) {
+	d.capCalls.Add(1)
 	return domain.Capabilities{
 		Harness:               d.name,
 		Availability:          domain.HarnessReady,
@@ -72,10 +84,11 @@ func (d *mcpFakeDriver) Start(
 			return nil, err
 		}
 	}
-	return &mcpFakeDriverSession{sessionID: spec.SessionID, sink: sink}, nil
+	return &mcpFakeDriverSession{driver: d, sessionID: spec.SessionID, sink: sink}, nil
 }
 
 type mcpFakeDriverSession struct {
+	driver    *mcpFakeDriver
 	sessionID string
 	sink      domain.DriverEventSink
 }
@@ -90,8 +103,26 @@ func (s *mcpFakeDriverSession) SendInput(_ context.Context, input domain.TurnInp
 			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "guard_rejected", Err: err}
 		}
 	}
+	s.driver.mu.Lock()
+	hold := s.driver.holdTurn
+	started := s.driver.turnStarted
+	release := s.driver.releaseTurn
+	s.driver.mu.Unlock()
+
 	go func() {
-		time.Sleep(10 * time.Millisecond)
+		if hold {
+			if started != nil {
+				select {
+				case started <- input.TurnID:
+				default:
+				}
+			}
+			if release != nil {
+				<-release
+			}
+		} else {
+			time.Sleep(10 * time.Millisecond)
+		}
 		msgRaw, _ := json.Marshal(domain.MessageEventPayload{
 			Kind: domain.StreamEventKindMessage,
 			Role: "assistant",
@@ -110,12 +141,15 @@ func (s *mcpFakeDriverSession) SendInput(_ context.Context, input domain.TurnInp
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
-func (s *mcpFakeDriverSession) Steer(_ context.Context, _ domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+func (s *mcpFakeDriverSession) Steer(_ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	if guard.BeforeWrite != nil {
 		if err := guard.BeforeWrite(); err != nil {
 			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
 		}
 	}
+	s.driver.mu.Lock()
+	s.driver.steeredTexts = append(s.driver.steeredTexts, input.Text)
+	s.driver.mu.Unlock()
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
@@ -128,6 +162,7 @@ func (s *mcpFakeDriverSession) Close(context.Context) error    { return nil }
 
 type mcpTestNode struct {
 	dataDir string
+	driver  *mcpFakeDriver
 	store   *store.Store
 	engine  *engine.Engine
 	server  *transport.Server
@@ -144,6 +179,7 @@ func newMCPTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *mc
 	}
 	t.Cleanup(func() { _ = st.Close() })
 
+	drv := &mcpFakeDriver{name: "codex"}
 	ws := workspace.New(dataDir)
 	eng, err := engine.New(engine.Config{
 		DataDir:   dataDir,
@@ -152,7 +188,7 @@ func newMCPTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *mc
 		Store:     st,
 		Workspace: ws,
 		Drivers: map[string]domain.HarnessDriver{
-			"codex": &mcpFakeDriver{name: "codex"},
+			"codex": drv,
 		},
 	})
 	if err != nil {
@@ -177,6 +213,7 @@ func newMCPTestNode(t *testing.T, nodeID, name string, role domain.NodeRole) *mc
 
 	return &mcpTestNode{
 		dataDir: dataDir,
+		driver:  drv,
 		store:   st,
 		engine:  eng,
 		server:  srv,
@@ -557,5 +594,370 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	deletedErr := callErr("zavod_list_sessions", map[string]any{})
 	if !strings.Contains(deletedErr, "session unavailable") {
 		t.Fatalf("expected deleted caller rejection, got: %s", deletedErr)
+	}
+}
+
+type failingSubmitRouter struct {
+	*transport.NodeRouter
+	submitErr error
+}
+
+func (r *failingSubmitRouter) SubmitInput(context.Context, string, domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
+	return domain.SubmitInputResult{}, r.submitErr
+}
+
+func TestSessionMCPAfterSeqZeroSteerPartialCreateAndLegacyWarnings(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	hubNode := newMCPTestNode(t, "local-hub", "Local Hub", domain.NodeRoleHub)
+	remoteNode := newMCPTestNode(t, "remote-worker", "Remote Worker", domain.NodeRoleNode)
+	connectPeerForMCPTest(t, ctx, hubNode, remoteNode, "remote-worker", "Remote Worker")
+
+	callerCreated, err := hubNode.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Caller",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerSess := callerCreated.Session
+
+	bridge, err := zavodmcp.Listen(nil, hubNode.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.SetRouter(hubNode.server.NodeRouter)
+	t.Cleanup(bridge.Close)
+
+	a, b := mcp.NewInMemoryTransports()
+	srvConn, err := zavodmcp.SessionServer(ctx, callerSess.WorkspaceDir, bridge.Path).Connect(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srvConn.Close() }()
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1"}, nil).Connect(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	callOK := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("CallTool(%s) failed: res=%+v err=%v", name, res, err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	callErr := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			return err.Error()
+		}
+		if !res.IsError || len(res.Content) == 0 {
+			t.Fatalf("CallTool(%s) unexpectedly succeeded: %+v", name, res)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+
+	// 1. Cross-node zavod_list_sessions must NOT trigger driver Capabilities probes or peer MethodNodeInfo RPCs.
+	localCapsBefore := hubNode.driver.capCalls.Load()
+	remoteCapsBefore := remoteNode.driver.capCalls.Load()
+	_ = callOK("zavod_list_sessions", map[string]any{})
+	if got := hubNode.driver.capCalls.Load(); got != localCapsBefore {
+		t.Fatalf("cross-node zavod_list_sessions invoked local Capabilities probe: before=%d after=%d", localCapsBefore, got)
+	}
+	if got := remoteNode.driver.capCalls.Load(); got != remoteCapsBefore {
+		t.Fatalf("cross-node zavod_list_sessions invoked remote Capabilities probe: before=%d after=%d", remoteCapsBefore, got)
+	}
+
+	// 2. zavod_get_session with explicit afterSeq=0 vs omitted afterSeq.
+	appendMessages := func(st *store.Store, sessionID string, count int) {
+		t.Helper()
+		batch := make([]domain.NewStreamEvent, 0, count)
+		for i := 1; i <= count; i++ {
+			raw, _ := json.Marshal(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: fmt.Sprintf("mcp-msg-%03d", i),
+			})
+			batch = append(batch, domain.NewStreamEvent{
+				StreamID: "root", TurnID: fmt.Sprintf("mt-%03d", i), Kind: domain.StreamEventKindMessage, PayloadJSON: raw,
+			})
+		}
+		if _, err := st.AppendEvents(ctx, sessionID, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	emptyCreated, err := hubNode.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "MCP Empty Poll",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyRaw := callOK("zavod_get_session", map[string]any{"sessionId": emptyCreated.Session.ID})
+	var pageResp struct {
+		HasMore      bool  `json:"hasMore"`
+		NextAfterSeq int64 `json:"nextAfterSeq"`
+		Messages     []struct {
+			Seq  int64  `json:"seq"`
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(emptyRaw), &pageResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(pageResp.Messages) != 0 {
+		t.Fatalf("empty zavod_get_session = %s, want empty messages", emptyRaw)
+	}
+
+	// Add 25 entries (> default tail of 20) and poll using afterSeq=0 -> returns all 25 from entry 1 (not tail 20).
+	appendMessages(hubNode.store, emptyCreated.Session.ID, 25)
+	polledRaw := callOK("zavod_get_session", map[string]any{
+		"sessionId": emptyCreated.Session.ID,
+		"afterSeq":  0,
+	})
+	pageResp.Messages = nil
+	if err := json.Unmarshal([]byte(polledRaw), &pageResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(pageResp.Messages) != 25 || pageResp.HasMore || pageResp.Messages[0].Seq <= 0 || pageResp.Messages[0].Text != "mcp-msg-001" || pageResp.Messages[24].Text != "mcp-msg-025" {
+		t.Fatalf("zavod_get_session(afterSeq=0) = len %d hasMore=%v first=%+v", len(pageResp.Messages), pageResp.HasMore, pageResp.Messages[0])
+	}
+
+	// Reading start of a >100-entry session with afterSeq=0 & limit=50 returns entries 1..50.
+	longCreated, err := remoteNode.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "MCP Long Remote",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendMessages(remoteNode.store, longCreated.Session.ID, 105)
+	firstPageRaw := callOK("zavod_get_session", map[string]any{
+		"nodeId":    "remote-worker",
+		"sessionId": longCreated.Session.ID,
+		"afterSeq":  0,
+		"limit":     50,
+	})
+	pageResp.Messages = nil
+	if err := json.Unmarshal([]byte(firstPageRaw), &pageResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(pageResp.Messages) != 50 || !pageResp.HasMore || pageResp.Messages[0].Seq <= 0 || pageResp.Messages[0].Text != "mcp-msg-001" || pageResp.Messages[49].Text != "mcp-msg-050" {
+		t.Fatalf("remote zavod_get_session(afterSeq=0,limit=50) = len %d hasMore=%v first=%+v", len(pageResp.Messages), pageResp.HasMore, pageResp.Messages[0])
+	}
+
+	// Explicit afterSeq=0 + tail=5 MUST be rejected.
+	badComboErr := callErr("zavod_get_session", map[string]any{
+		"sessionId": emptyCreated.Session.ID,
+		"afterSeq":  0,
+		"tail":      5,
+	})
+	if !strings.Contains(strings.ToLower(badComboErr), "mutually exclusive") {
+		t.Fatalf("expected mutually exclusive error for afterSeq=0&tail=5, got: %s", badComboErr)
+	}
+
+	// 3. zavod_send_message with mode="steer" and expectedTurnId.
+	turnStarted := make(chan string, 1)
+	releaseTurn := make(chan struct{})
+	hubNode.driver.mu.Lock()
+	hubNode.driver.holdTurn = true
+	hubNode.driver.turnStarted = turnStarted
+	hubNode.driver.releaseTurn = releaseTurn
+	hubNode.driver.mu.Unlock()
+	t.Cleanup(func() {
+		select {
+		case <-releaseTurn:
+		default:
+			close(releaseTurn)
+		}
+	})
+
+	steerTarget, err := hubNode.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Steer Target",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callOK("zavod_send_message", map[string]any{
+		"sessionId": steerTarget.Session.ID,
+		"text":      "Long running turn",
+		"mode":      "send",
+	})
+
+	var activeTurnID string
+	select {
+	case activeTurnID = <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for active turn to start")
+	}
+
+	// expectedTurnId is rejected when mode is not 'steer'.
+	badModeErr := callErr("zavod_send_message", map[string]any{
+		"sessionId":      steerTarget.Session.ID,
+		"text":           "Not a steer",
+		"mode":           "send",
+		"expectedTurnId": activeTurnID,
+	})
+	if !strings.Contains(strings.ToLower(badModeErr), "steer") {
+		t.Fatalf("expected steer-only error for expectedTurnId with mode=send, got: %s", badModeErr)
+	}
+
+	// Mismatched expectedTurnId is rejected with conflict.
+	mismatchErr := callErr("zavod_send_message", map[string]any{
+		"sessionId":      steerTarget.Session.ID,
+		"text":           "Wrong turn steer",
+		"mode":           "steer",
+		"expectedTurnId": "turn-does-not-match",
+	})
+	if !strings.Contains(strings.ToLower(mismatchErr), "conflict") && !strings.Contains(strings.ToLower(mismatchErr), "turn") {
+		t.Fatalf("expected turn mismatch conflict error, got: %s", mismatchErr)
+	}
+
+	// Matching expectedTurnId succeeds and delivers text to driver Steer.
+	steerRaw := callOK("zavod_send_message", map[string]any{
+		"sessionId":      steerTarget.Session.ID,
+		"text":           "Focus on tests",
+		"mode":           "steer",
+		"expectedTurnId": activeTurnID,
+	})
+	if !strings.Contains(steerRaw, `"accepted":true`) || !strings.Contains(steerRaw, `"mode":"steer"`) {
+		t.Fatalf("guarded steer failed: %s", steerRaw)
+	}
+	hubNode.driver.mu.Lock()
+	steered := slices.Clone(hubNode.driver.steeredTexts)
+	hubNode.driver.holdTurn = false
+	hubNode.driver.mu.Unlock()
+	if !slices.Contains(steered, "Focus on tests") {
+		t.Fatalf("driver Steer did not receive steered text; got %v", steered)
+	}
+	close(releaseTurn)
+
+	// 4. Cross-node zavod_list_sessions reports warnings for an online legacy peer lacking SupportsSessionReadAPI.
+	_, legacyToken, err := hubNode.server.Auth.CreatePeerInvite(ctx, "Legacy Worker", 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, legacyCred, err := hubNode.server.Auth.JoinPeer(ctx, legacyToken, "legacy-worker", "Legacy Worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsURL := "ws" + strings.TrimPrefix(hubNode.httpSrv.URL, "http") + "/api/peer/connect"
+	legacyConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + legacyCred}},
+	})
+	if err != nil {
+		t.Fatalf("dial legacy peer: %v", err)
+	}
+	t.Cleanup(func() { _ = legacyConn.CloseNow() })
+	helloPayload, _ := json.Marshal(map[string]any{
+		"nodeInfo": domain.NodeInfo{
+			NodeID:                 "legacy-worker",
+			Name:                   "Legacy Worker",
+			NodeEpoch:              "ep-legacy",
+			SupportsSessionReadAPI: false,
+		},
+	})
+	helloFrame, _ := json.Marshal(peer.Envelope{Type: peer.FrameHello, Payload: helloPayload})
+	if err := legacyConn.Write(ctx, websocket.MessageText, helloFrame); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := legacyConn.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	warnListRaw := callOK("zavod_list_sessions", map[string]any{})
+	var listResp struct {
+		Sessions []struct {
+			NodeID string `json:"nodeId"`
+			ID     string `json:"id"`
+		} `json:"sessions"`
+		Warnings []struct {
+			NodeID string `json:"nodeId"`
+			Error  string `json:"error"`
+		} `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(warnListRaw), &listResp); err != nil {
+		t.Fatal(err)
+	}
+	var sawLocal, sawRemote, sawLegacyWarn bool
+	for _, s := range listResp.Sessions {
+		if s.ID == emptyCreated.Session.ID {
+			sawLocal = true
+		}
+		if s.ID == longCreated.Session.ID {
+			sawRemote = true
+		}
+	}
+	for _, w := range listResp.Warnings {
+		if w.NodeID == "legacy-worker" && strings.Contains(w.Error, "does not support session read API") {
+			sawLegacyWarn = true
+		}
+	}
+	if !sawLocal || !sawRemote || !sawLegacyWarn {
+		t.Fatalf("cross-node list with legacy peer: sawLocal=%v sawRemote=%v sawLegacyWarn=%v raw=%s",
+			sawLocal, sawRemote, sawLegacyWarn, warnListRaw)
+	}
+
+	// 5. zavod_create_session partial failure when initial prompt fails: reports created session ID and preserves domain error mapping.
+	injectedErr := fmt.Errorf("%w: prompt queue rejected", domain.ErrConflict)
+	bridge.SetRouter(&failingSubmitRouter{
+		NodeRouter: hubNode.server.NodeRouter,
+		submitErr:  injectedErr,
+	})
+	t.Cleanup(func() { bridge.SetRouter(hubNode.server.NodeRouter) })
+
+	partialErrMsg := callErr("zavod_create_session", map[string]any{
+		"harness": "codex",
+		"title":   "Partial Failure Session",
+		"prompt":  "This prompt will fail",
+	})
+	if !strings.Contains(partialErrMsg, "created session ") || !strings.Contains(partialErrMsg, "prompt queue rejected") {
+		t.Fatalf("partial create error = %q, want created session ID and underlying error", partialErrMsg)
+	}
+
+	// Also call the Bridge directly to verify HTTP status preserves domain.ErrConflict -> 409 Conflict.
+	unixClient := &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(c context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(c, "unix", bridge.Path)
+			},
+		},
+	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"sessionDir": callerSess.WorkspaceDir,
+		"args": map[string]any{
+			"harness": "codex",
+			"title":   "Partial Status Session",
+			"prompt":  "Trigger conflict",
+		},
+	})
+	resp, err := unixClient.Post("http://zavod/sessions/create", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("partial create bridge status = %d (body=%q), want 409 Conflict", resp.StatusCode, string(respBody))
+	}
+	// Verify the reported session ID was actually persisted.
+	bodyText := strings.TrimSpace(string(respBody))
+	prefix := "created session "
+	idx := strings.Index(bodyText, prefix)
+	if idx < 0 {
+		t.Fatalf("bridge error body missing created session prefix: %q", bodyText)
+	}
+	rest := bodyText[idx+len(prefix):]
+	createdID, _, ok := strings.Cut(rest, ",")
+	if !ok || strings.TrimSpace(createdID) == "" {
+		t.Fatalf("cannot extract created session ID from %q", bodyText)
+	}
+	if _, err := hubNode.store.GetSession(ctx, createdID); err != nil {
+		t.Fatalf("reported created session %q not found in store: %v", createdID, err)
 	}
 }

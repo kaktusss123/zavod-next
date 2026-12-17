@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,57 @@ func TestPeerSessionReadAPIAndLegacyRejection(t *testing.T) {
 		if msgs.Messages[0].Text != "Hello remote" || msgs.Messages[1].Text != "Remote reply" ||
 			msgs.Messages[2].ToolCall == nil || !msgs.Messages[2].ToolCall.Redacted {
 			t.Fatalf("unexpected remote messages: %+v", msgs.Messages)
+		}
+
+		// Explicit afterSeq=0 preserves forward-cursor mode across Peer RPC JSON round-trip.
+		longSess, err := nodeA.hub.CreateSession(ctx, "node-b", domain.CreateSessionCmd{
+			Title:   "Remote Long Session",
+			Harness: "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession(long): %v", err)
+		}
+		batch := make([]domain.NewStreamEvent, 0, 105)
+		for i := 1; i <= 105; i++ {
+			raw, _ := json.Marshal(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: fmt.Sprintf("remote-msg-%03d", i),
+			})
+			batch = append(batch, domain.NewStreamEvent{
+				StreamID: "root", TurnID: fmt.Sprintf("rt-%03d", i), Kind: domain.StreamEventKindMessage, PayloadJSON: raw,
+			})
+		}
+		if _, err := nodeB.store.AppendEvents(ctx, longSess.Session.ID, batch); err != nil {
+			t.Fatal(err)
+		}
+		fromStart, err := nodeA.hub.ReadSessionMessages(ctx, "node-b", longSess.Session.ID, domain.ReadSessionMessagesOpts{
+			AfterSeq: new(int64(0)),
+			Limit:    50,
+		})
+		if err != nil {
+			t.Fatalf("ReadSessionMessages(afterSeq=0): %v", err)
+		}
+		if len(fromStart.Messages) != 50 || !fromStart.HasMore || fromStart.Messages[0].Seq <= 0 || fromStart.Messages[0].Text != "remote-msg-001" || fromStart.Messages[49].Text != "remote-msg-050" {
+			t.Fatalf("afterSeq=0 over peer = len %d hasMore=%v first=%+v", len(fromStart.Messages), fromStart.HasMore, fromStart.Messages[0])
+		}
+		if _, err := nodeA.hub.ReadSessionMessages(ctx, "node-b", longSess.Session.ID, domain.ReadSessionMessagesOpts{
+			AfterSeq: new(int64(0)),
+			Tail:     5,
+		}); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("afterSeq=0&tail=5 over peer err = %v, want ErrBadRequest", err)
+		}
+	})
+
+	t.Run("updateNodeInfo propagates SupportsSessionReadAPI", func(t *testing.T) {
+		pc := newPeerConn(nil, "peer-cap", "cred", nil, domain.NodeInfo{
+			NodeID:                 "peer-cap",
+			SupportsSessionReadAPI: false,
+		})
+		updated := pc.updateNodeInfo(domain.NodeInfo{
+			NodeID:                 "peer-cap",
+			SupportsSessionReadAPI: true,
+		})
+		if !updated.SupportsSessionReadAPI || !pc.nodeInfoSnapshot().SupportsSessionReadAPI {
+			t.Fatalf("updateNodeInfo did not propagate SupportsSessionReadAPI: %+v", updated)
 		}
 	})
 
