@@ -63,7 +63,7 @@ func TestJiraLookup(t *testing.T) {
 		case "/rest/api/2/issue/APP-1":
 			_, _ = fmt.Fprint(w, fixtureIssue)
 		case "/rest/api/2/issue/APP-2":
-			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Text", strings.Repeat("a", maxChunk+1), 1))
+			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Text", strings.Repeat("a", maxPreviewChunk+1), 1))
 		case "/rest/api/2/issue/APP-3":
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/rest/api/2/issue/APP-4":
@@ -104,7 +104,7 @@ func TestJiraLookup(t *testing.T) {
 			t.Fatalf("issue: %+v", got)
 		}
 	}
-	if result := lookup("APP-2"); !result.Truncated || len(*result.Issues[0].Description) != maxChunk {
+	if result := lookup("APP-2"); !result.Truncated || len(*result.Issues[0].Description) != maxPreviewChunk {
 		t.Fatal("large description lost its truncation flag")
 	}
 	for query, want := range map[string]error{"APP-3": domain.ErrConflict, "APP-4": domain.ErrNotFound} {
@@ -113,7 +113,7 @@ func TestJiraLookup(t *testing.T) {
 		}
 	}
 	before := calls.Load()
-	for _, query := range []string{"x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1"} {
+	for _, query := range []string{"x\ny", strings.Repeat("a", 513), "https://other.test/browse/APP-1", login.BaseURL + "/browse/APP-1/extra", login.BaseURL + "/other/browse/APP-1", "http://test/browse/APP-1", "service pre-stop OR post-resume"} {
 		if _, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: query}); !errors.Is(err, domain.ErrBadRequest) {
 			t.Errorf("unexpected error for %q: %v", query, err)
 		}

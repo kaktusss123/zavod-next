@@ -18,7 +18,7 @@ func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (
 	if req.Site == "" || len(text) > 4096 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return out, domain.ErrBadRequest
 	}
-	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site, expectedCloudID: req.CloudID}
+	q := Query{Operation: JiraSearch, Text: text, expectedSite: req.Site, expectedCloudID: req.CloudID, maxChunk: maxPreviewChunk, previewOnly: true}
 	switch {
 	case text == "":
 		q.Operation = JiraMyIssues
@@ -36,7 +36,7 @@ func (s *Service) LookupJiraIssues(ctx context.Context, req domain.JiraLookup) (
 
 	result, err := s.Query(ctx, q)
 	switch {
-	case errors.Is(err, errBadQuery):
+	case errors.Is(err, errBadQuery), errors.Is(err, errAmbiguousOR):
 		return out, domain.ErrBadRequest
 	case errors.Is(err, errCredentials), errors.Is(err, errRevoked), errors.Is(err, errStorage):
 		// A Jira login failure must not invalidate the browser's Zavod session.

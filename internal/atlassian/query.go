@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,18 +21,21 @@ import (
 )
 
 const (
-	JiraSearch       = "jira_search"
-	JiraMyIssues     = "jira_my_issues"
-	JiraIssue        = "jira_get_issue"
-	JiraComments     = "jira_list_comments"
-	JiraAttachment   = "jira_download_attachment"
-	ConfluenceSearch = "confluence_search"
-	ConfluencePage   = "confluence_get_page"
+	JiraSearch           = "jira_search"
+	JiraMyIssues         = "jira_my_issues"
+	JiraIssue            = "jira_get_issue"
+	JiraComments         = "jira_list_comments"
+	JiraAttachment       = "jira_download_attachment"
+	ConfluenceSearch     = "confluence_search"
+	ConfluencePage       = "confluence_get_page"
+	ConfluenceAttachment = "confluence_download_attachment"
 
 	pageSize           = 10
-	maxChunk           = 12000
+	maxChunk           = 32000
+	maxPreviewChunk    = 12000
 	maxLinkedItems     = 50
 	maxAttachmentBytes = 20 << 20
+	maxResultBytes     = 160 << 10
 )
 
 type Query struct {
@@ -42,17 +46,27 @@ type Query struct {
 	PageID       string `json:"pageId,omitempty"`
 	AttachmentID string `json:"attachmentId,omitempty"`
 	Cursor       string `json:"cursor,omitempty"`
+	EpicKey      string `json:"epicKey,omitempty"`
+	IssueType    string `json:"issueType,omitempty"`
+	Status       string `json:"status,omitempty"`
+	UpdatedAfter string `json:"updatedAfter,omitempty"`
+	Format       string `json:"format,omitempty"`
+	Section      string `json:"section,omitempty"`
 
 	// Only the composer pins the site and Cloud tenant chosen when the picker opened.
 	expectedSite    string
 	expectedCloudID string
+	maxChunk        int
+	previewOnly     bool
 }
 
 type IssueRef struct {
 	Key            string `json:"key"`
 	Title          string `json:"title,omitempty"`
+	IssueType      string `json:"issueType,omitempty"`
 	Status         string `json:"status,omitempty"`
 	StatusCategory string `json:"statusCategory,omitempty"`
+	Assignee       string `json:"assignee,omitempty"`
 	URL            string `json:"url,omitempty"`
 }
 
@@ -72,7 +86,8 @@ type Attachment struct {
 
 type AttachmentDownload struct {
 	Path         string `json:"path"`
-	IssueKey     string `json:"issueKey"`
+	IssueKey     string `json:"issueKey,omitempty"`
+	PageID       string `json:"pageId,omitempty"`
 	AttachmentID string `json:"attachmentId"`
 	Filename     string `json:"filename"`
 	MimeType     string `json:"mimeType,omitempty"`
@@ -81,22 +96,33 @@ type AttachmentDownload struct {
 }
 
 type Item struct {
-	ID             string       `json:"id"`
-	Key            string       `json:"key,omitempty"`
-	Title          string       `json:"title,omitempty"`
-	URL            string       `json:"url,omitempty"`
-	Status         string       `json:"status,omitempty"`
-	StatusCategory string       `json:"statusCategory,omitempty"`
-	Assignee       string       `json:"assignee,omitempty"`
-	Updated        string       `json:"updated,omitempty"`
-	Author         string       `json:"author,omitempty"`
-	Space          string       `json:"space,omitempty"`
-	Version        int          `json:"version,omitempty"`
-	Body           string       `json:"body,omitempty"`
-	Parent         *IssueRef    `json:"parent,omitempty"`
-	Subtasks       []IssueRef   `json:"subtasks,omitempty"`
-	Links          []IssueLink  `json:"links,omitempty"`
-	Attachments    []Attachment `json:"attachments,omitempty"`
+	ID                  string       `json:"id"`
+	Key                 string       `json:"key,omitempty"`
+	Title               string       `json:"title,omitempty"`
+	URL                 string       `json:"url,omitempty"`
+	IssueType           string       `json:"issueType,omitempty"`
+	Status              string       `json:"status,omitempty"`
+	StatusCategory      string       `json:"statusCategory,omitempty"`
+	Priority            string       `json:"priority,omitempty"`
+	Assignee            string       `json:"assignee,omitempty"`
+	Reporter            string       `json:"reporter,omitempty"`
+	Created             string       `json:"created,omitempty"`
+	Updated             string       `json:"updated,omitempty"`
+	FixVersions         []string     `json:"fixVersions,omitempty"`
+	StoryPoints         *float64     `json:"storyPoints,omitempty"`
+	Author              string       `json:"author,omitempty"`
+	Space               string       `json:"space,omitempty"`
+	Version             int          `json:"version,omitempty"`
+	Headings            []string     `json:"headings,omitempty"`
+	Body                string       `json:"body,omitempty"`
+	Epic                *IssueRef    `json:"epic,omitempty"`
+	EpicIssues          []IssueRef   `json:"epicIssues,omitempty"`
+	EpicIssuesTotal     int          `json:"epicIssuesTotal,omitempty"`
+	EpicIssuesTruncated bool         `json:"epicIssuesTruncated,omitempty"`
+	Parent              *IssueRef    `json:"parent,omitempty"`
+	Subtasks            []IssueRef   `json:"subtasks,omitempty"`
+	Links               []IssueLink  `json:"links,omitempty"`
+	Attachments         []Attachment `json:"attachments,omitempty"`
 }
 
 type Result struct {
@@ -117,9 +143,10 @@ func (p cursor) encode() string {
 }
 
 var (
-	idPattern  = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	errCursor  = errors.New("invalid cursor, restart the request")
-	errChanged = errors.New("content changed, restart the request")
+	idPattern      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	errCursor      = errors.New("invalid cursor, restart the request")
+	errChanged     = errors.New("content changed, restart the request")
+	errAmbiguousOR = errors.New("ambiguous OR in search text: wrap OR alternatives in parentheses, e.g. 'service (timeout OR retry)'")
 )
 
 func (q Query) position() (cursor, error) {
@@ -168,13 +195,13 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	case JiraIssue, JiraComments:
 		result, err = s.issue(ctx, c, q, pos)
 	case ConfluencePage:
-		result, err = s.page(ctx, c, q.PageID, pos)
+		result, err = s.page(ctx, c, q, pos)
 	}
 	if err != nil {
 		return Result{}, err
 	}
 	encoded, err := json.Marshal(result)
-	if err != nil || len(encoded) > 96<<10 {
+	if err != nil || len(encoded) > maxResultBytes {
 		return Result{}, errors.New("result exceeds the Atlassian response limit")
 	}
 	// Match JSON's escaping of credentials in metadata, including '&' and '<'.
@@ -204,10 +231,7 @@ func (c *connection) chunk(item Item, pos cursor, budget int) (Item, string, err
 		pos.Revision = hash
 		item.Body = item.Body[pos.Offset:]
 		if len(item.Body) > budget {
-			n := budget
-			for !utf8.RuneStart(item.Body[n]) {
-				n--
-			}
+			n := smartCutOffset(item.Body, budget)
 			item.Body = item.Body[:n]
 			pos.Offset += n
 			return item, pos.encode(), nil
@@ -216,18 +240,56 @@ func (c *connection) chunk(item Item, pos cursor, budget int) (Item, string, err
 	return item, "", nil
 }
 
-func (c *connection) document(item Item, pos cursor) (Result, error) {
-	part, next, err := c.chunk(item, pos, maxChunk)
+func smartCutOffset(body string, budget int) int {
+	n := budget
+	for n > 0 && !utf8.RuneStart(body[n]) {
+		n--
+	}
+	if n <= 0 {
+		return budget
+	}
+	minCut := n * 3 / 4
+	if idx := strings.LastIndex(body[:n], "\n\n"); idx >= minCut {
+		return idx + 2
+	}
+	if idx := strings.LastIndexByte(body[:n], '\n'); idx >= minCut {
+		return idx + 1
+	}
+	if idx := strings.LastIndexByte(body[:n], '>'); idx >= minCut {
+		return idx + 1
+	}
+	return n
+}
+
+func (c *connection) document(item Item, pos cursor, budget int) (Result, error) {
+	if budget <= 0 {
+		budget = maxChunk
+	}
+	part, next, err := c.chunk(item, pos, budget)
 	if err != nil {
 		return Result{}, err
 	}
 	return Result{Items: []Item{part}, NextCursor: next}, nil
 }
 
+func escapeJQLString(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
+}
+
 func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
 	text := strings.TrimSpace(q.Text)
 	if len(text) > 512 || strings.IndexFunc(text, unicode.IsControl) >= 0 || pos.Offset != 0 {
 		return Result{}, errors.New("invalid search text or cursor")
+	}
+	epicKey := strings.ToUpper(strings.TrimSpace(q.EpicKey))
+	issueType := strings.TrimSpace(q.IssueType)
+	status := strings.TrimSpace(q.Status)
+	updatedAfter := strings.TrimSpace(q.UpdatedAfter)
+	if c.Product != jira && (epicKey != "" || issueType != "" || status != "" || updatedAfter != "") {
+		return Result{}, errors.New("epicKey, issueType, status, and updatedAfter are only supported for jira_search")
+	}
+	if c.Product == jira && text != "" && hasAmbiguousUnparenthesizedOR(text) {
+		return Result{}, errAmbiguousOR
 	}
 	keys := c.Scope
 	if q.Scope != "" {
@@ -244,17 +306,69 @@ func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor
 		}
 		filters = append(filters, field+` in ("`+strings.Join(keys, `","`)+`")`)
 	}
-	if text != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text)
+	if epicKey != "" {
+		proj := domain.JiraProjectKey(epicKey)
+		if proj == "" {
+			return Result{}, errors.New("invalid epicKey: expected a Jira issue key such as TEAM-123")
+		}
+		if !c.allows(proj) {
+			return Result{}, errUnavailable
+		}
+		fmap, err := s.jiraFields(ctx, c)
+		if err != nil {
+			return Result{}, err
+		}
+		filters = append(filters, epicChildrenJQL(c, fmap, epicKey))
+	}
+	if issueType != "" {
+		if len(issueType) > 128 || strings.IndexFunc(issueType, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid issueType filter")
+		}
+		filters = append(filters, `issuetype = "`+escapeJQLString(issueType)+`"`)
+	}
+	if status != "" {
+		if len(status) > 128 || strings.IndexFunc(status, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid status filter")
+		}
+		filters = append(filters, `status = "`+escapeJQLString(status)+`"`)
+	}
+	if updatedAfter != "" {
+		if len(updatedAfter) != 10 {
+			return Result{}, errors.New("invalid updatedAfter filter: use YYYY-MM-DD")
+		}
+		if _, err := time.Parse("2006-01-02", updatedAfter); err != nil {
+			return Result{}, errors.New("invalid updatedAfter filter: use YYYY-MM-DD")
+		}
+		filters = append(filters, `updated >= "`+updatedAfter+`"`)
+	}
+	if text == "" {
+		if len(filters) == 0 {
+			return Result{}, errors.New("provide text, a filter, or a project/space key")
+		}
+		if c.Product == jira {
+			return s.searchIssues(ctx, c, strings.Join(filters, " AND "), pos)
+		}
+		return s.searchPages(ctx, c, "type = page AND "+strings.Join(filters, " AND "), pos)
+	}
+	escaped := escapeJQLString(text)
+	if c.Product == confluence {
 		filters = append(filters, `text ~ "`+escaped+`"`)
+		return s.searchPages(ctx, c, "type = page AND "+strings.Join(filters, " AND "), pos)
 	}
-	if len(filters) == 0 {
-		return Result{}, errors.New("provide text or a project/space key")
+	if upper := strings.ToUpper(text); domain.JiraProjectKey(upper) != "" {
+		proj := domain.JiraProjectKey(upper)
+		if c.allows(proj) && (q.Scope == "" || strings.EqualFold(q.Scope, proj)) {
+			keyFilters := append(slices.Clone(filters), `(key = "`+upper+`" OR text ~ "`+escaped+`")`)
+			res, err := s.searchIssues(ctx, c, strings.Join(keyFilters, " AND "), pos)
+			if !errors.Is(err, errBadQuery) {
+				return res, err
+			}
+			// Jira returns HTTP 400 when key = "..." references a nonexistent issue;
+			// fall back to full-text search so nonexistent keys return an empty list.
+		}
 	}
-	if c.Product == jira {
-		return s.searchIssues(ctx, c, strings.Join(filters, " AND "), pos)
-	}
-	return s.searchPages(ctx, c, "type = page AND "+strings.Join(filters, " AND "), pos)
+	filters = append(filters, `text ~ "`+escaped+`"`)
+	return s.searchIssues(ctx, c, strings.Join(filters, " AND "), pos)
 }
 
 func (s *Service) myOpenIssues(ctx context.Context, c *connection, pos cursor) (Result, error) {
@@ -268,6 +382,12 @@ func (s *Service) myOpenIssues(ctx context.Context, c *connection, pos cursor) (
 	return s.searchIssues(ctx, c, strings.Join(filters, " AND "), pos)
 }
 
+type jiraIssueType struct {
+	Name           string `json:"name"`
+	Subtask        bool   `json:"subtask"`
+	HierarchyLevel *int   `json:"hierarchyLevel"`
+}
+
 type jiraStatus struct {
 	Name           string
 	StatusCategory struct{ Key string }
@@ -276,8 +396,10 @@ type jiraStatus struct {
 type jiraLinkedIssue struct {
 	Key    string
 	Fields struct {
-		Summary string
-		Status  jiraStatus
+		Summary   string
+		IssueType jiraIssueType
+		Status    jiraStatus
+		Assignee  struct{ DisplayName string }
 	}
 }
 
@@ -300,18 +422,28 @@ type jiraAttachment struct {
 	Author   struct{ DisplayName string }
 }
 
+type jiraIssueFields struct {
+	Summary     string
+	Description string
+	Created     string
+	Updated     string
+	Project     struct{ Key string }
+	IssueType   jiraIssueType
+	Status      jiraStatus
+	Priority    struct{ Name string }
+	Assignee    struct{ DisplayName string }
+	Reporter    struct{ DisplayName string }
+	FixVersions []struct{ Name string }
+	Parent      *jiraLinkedIssue
+	Subtasks    []jiraLinkedIssue
+	IssueLinks  []jiraIssueLink
+	Attachment  []jiraAttachment
+}
+
 type jiraIssue struct {
-	ID, Key string
-	Fields  struct {
-		Summary, Description, Updated string
-		Project                       struct{ Key string }
-		Status                        jiraStatus
-		Assignee                      struct{ DisplayName string }
-		Parent                        *jiraLinkedIssue
-		Subtasks                      []jiraLinkedIssue
-		IssueLinks                    []jiraIssueLink
-		Attachment                    []jiraAttachment
-	}
+	ID        string          `json:"id"`
+	Key       string          `json:"key"`
+	RawFields json.RawMessage `json:"fields"`
 }
 
 func (raw *jiraLinkedIssue) issueRef(c *connection) (IssueRef, bool) {
@@ -325,33 +457,62 @@ func (raw *jiraLinkedIssue) issueRef(c *connection) (IssueRef, bool) {
 	return IssueRef{
 		Key:            key,
 		Title:          strings.TrimSpace(raw.Fields.Summary),
+		IssueType:      strings.TrimSpace(raw.Fields.IssueType.Name),
 		Status:         strings.TrimSpace(raw.Fields.Status.Name),
 		StatusCategory: strings.TrimSpace(raw.Fields.Status.StatusCategory.Key),
+		Assignee:       strings.TrimSpace(raw.Fields.Assignee.DisplayName),
 		URL:            c.site() + "/browse/" + key,
 	}, true
 }
 
-func (issue jiraIssue) item(c *connection) (Item, error) {
-	fields := issue.Fields
+type parsedJiraIssue struct {
+	item       Item
+	issueType  jiraIssueType
+	epicKey    string
+	epicName   string
+	parentLink string
+}
+
+func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue, error) {
+	var fields jiraIssueFields
+	if len(issue.RawFields) == 0 || json.Unmarshal(issue.RawFields, &fields) != nil {
+		return parsedJiraIssue{}, errMalformed
+	}
 	if !idPattern.MatchString(issue.ID) || domain.JiraProjectKey(issue.Key) == "" || strings.TrimSpace(fields.Summary) == "" {
-		return Item{}, errMalformed
+		return parsedJiraIssue{}, errMalformed
 	}
 	if !c.allows(fields.Project.Key) {
-		return Item{}, errUnavailable
+		return parsedJiraIssue{}, errUnavailable
 	}
 	item := Item{
 		ID:             issue.ID,
 		Key:            issue.Key,
 		Title:          fields.Summary,
+		IssueType:      strings.TrimSpace(fields.IssueType.Name),
 		Status:         fields.Status.Name,
 		StatusCategory: strings.TrimSpace(fields.Status.StatusCategory.Key),
+		Priority:       strings.TrimSpace(fields.Priority.Name),
 		Assignee:       fields.Assignee.DisplayName,
+		Reporter:       strings.TrimSpace(fields.Reporter.DisplayName),
+		Created:        strings.TrimSpace(fields.Created),
 		Updated:        fields.Updated,
 		Body:           fields.Description,
 		URL:            c.site() + "/browse/" + issue.Key,
 	}
+	for _, v := range fields.FixVersions {
+		if len(item.FixVersions) >= maxLinkedItems {
+			break
+		}
+		if name := strings.TrimSpace(v.Name); name != "" {
+			item.FixVersions = append(item.FixVersions, name)
+		}
+	}
 	if ref, ok := fields.Parent.issueRef(c); ok {
 		item.Parent = &ref
+		if isEpicIssue(fields.Parent.Fields.IssueType, "") {
+			epicCopy := ref
+			item.Epic = &epicCopy
+		}
 	}
 	for i := range fields.Subtasks {
 		if len(item.Subtasks) >= maxLinkedItems {
@@ -401,11 +562,26 @@ func (issue jiraIssue) item(c *connection) (Item, error) {
 			Author:   strings.TrimSpace(att.Author.DisplayName),
 		})
 	}
-	return item, nil
+	parsed := parsedJiraIssue{item: item, issueType: fields.IssueType}
+	if len(fmap.requestIDs()) > 0 {
+		var rawMap map[string]json.RawMessage
+		if json.Unmarshal(issue.RawFields, &rawMap) == nil {
+			parsed.item.StoryPoints = extractCustomFloat(rawMap, fmap.storyPointsIDs)
+			parsed.epicKey = extractCustomIssueKey(rawMap, fmap.epicLinkIDs)
+			parsed.epicName = extractCustomString(rawMap, fmap.epicNameIDs)
+			parsed.parentLink = extractCustomIssueKey(rawMap, fmap.parentLinkIDs)
+		}
+	}
+	return parsed, nil
+}
+
+func (issue jiraIssue) item(c *connection) (Item, error) {
+	parsed, err := issue.parse(c, jiraFieldMap{})
+	return parsed.item, err
 }
 
 func (s *Service) searchIssues(ctx context.Context, c *connection, jql string, pos cursor) (Result, error) {
-	payload := map[string]any{"jql": jql + " ORDER BY updated DESC, key ASC", "maxResults": pageSize, "fields": []string{"project", "summary", "status", "assignee", "updated"}}
+	payload := map[string]any{"jql": jql + " ORDER BY updated DESC, key ASC", "maxResults": pageSize, "fields": []string{"project", "summary", "status", "issuetype", "assignee", "updated"}}
 	route := "/rest/api/2/search"
 	if c.Edition == cloud {
 		route += "/jql"
@@ -446,16 +622,141 @@ func (s *Service) searchIssues(ctx context.Context, c *connection, jql string, p
 	return result, nil
 }
 
-func (s *Service) getIssue(ctx context.Context, c *connection, key string, details bool) (Item, error) {
-	fields := "project,summary,status,assignee,updated"
+func (s *Service) listEpicIssues(ctx context.Context, c *connection, fmap jiraFieldMap, epicKey string) ([]IssueRef, int, bool, error) {
+	clauses := []string{epicChildrenJQL(c, fmap, epicKey)}
+	if c.Scope[0] != "*" {
+		clauses = append([]string{`project in ("` + strings.Join(c.Scope, `","`) + `")`}, clauses...)
+	}
+	payload := map[string]any{
+		"jql":        strings.Join(clauses, " AND ") + " ORDER BY key ASC",
+		"maxResults": maxLinkedItems,
+		"fields":     []string{"project", "summary", "status", "issuetype", "assignee"},
+	}
+	route := "/rest/api/2/search"
+	if c.Edition == cloud {
+		route += "/jql"
+	} else {
+		payload["startAt"] = 0
+	}
+	var page struct {
+		Issues        []jiraIssue
+		Total         int
+		NextPageToken string
+	}
+	if err := s.request(ctx, c, route, nil, payload, &page); err != nil {
+		return nil, 0, false, err
+	}
+	if page.Issues == nil || len(page.Issues) > maxLinkedItems {
+		return nil, 0, false, errMalformed
+	}
+	refs := make([]IssueRef, 0, len(page.Issues))
+	for _, issue := range page.Issues {
+		item, err := issue.item(c)
+		if err != nil {
+			if errors.Is(err, errUnavailable) {
+				continue
+			}
+			return nil, 0, false, err
+		}
+		refs = append(refs, IssueRef{
+			Key:            item.Key,
+			Title:          item.Title,
+			IssueType:      item.IssueType,
+			Status:         item.Status,
+			StatusCategory: item.StatusCategory,
+			Assignee:       item.Assignee,
+			URL:            item.URL,
+		})
+	}
+	var total int
+	var truncated bool
+	if c.Edition == cloud {
+		truncated = page.NextPageToken != ""
+		if page.Total > 0 {
+			total = page.Total
+		} else if !truncated && len(refs) > 0 {
+			total = len(refs)
+		}
+	} else {
+		total = page.Total
+		truncated = page.Total > len(page.Issues)
+	}
+	return refs, total, truncated, nil
+}
+
+func (s *Service) resolveIssueRef(ctx context.Context, c *connection, key string) (*IssueRef, error) {
+	if !c.allows(domain.JiraProjectKey(key)) {
+		return nil, nil
+	}
+	ref := IssueRef{Key: key, URL: c.site() + "/browse/" + key}
+	item, err := s.getIssue(ctx, c, key, false, false)
+	if err != nil {
+		if errors.Is(err, errRevoked) {
+			return nil, err
+		}
+		return &ref, nil
+	}
+	ref.Title = item.Title
+	ref.IssueType = item.IssueType
+	ref.Status = item.Status
+	ref.StatusCategory = item.StatusCategory
+	ref.Assignee = item.Assignee
+	return &ref, nil
+}
+
+func (s *Service) getIssue(ctx context.Context, c *connection, key string, details, enrich bool) (Item, error) {
+	fieldList := []string{"project", "summary", "status", "issuetype", "assignee", "updated"}
+	var fmap jiraFieldMap
 	if details {
-		fields += ",description,parent,subtasks,issuelinks,attachment"
+		fieldList = append(fieldList, "priority", "reporter", "created", "fixVersions", "description", "parent", "subtasks", "issuelinks", "attachment")
+		if enrich {
+			var err error
+			fmap, err = s.jiraFields(ctx, c)
+			if err != nil {
+				return Item{}, err
+			}
+			fieldList = append(fieldList, fmap.requestIDs()...)
+		}
 	}
 	var issue jiraIssue
-	if err := s.request(ctx, c, "/rest/api/2/issue/"+key, url.Values{"fields": {fields}}, nil, &issue); err != nil {
+	if err := s.request(ctx, c, "/rest/api/2/issue/"+key, url.Values{"fields": {strings.Join(fieldList, ",")}}, nil, &issue); err != nil {
 		return Item{}, err
 	}
-	return issue.item(c)
+	parsed, err := issue.parse(c, fmap)
+	if err != nil {
+		return Item{}, err
+	}
+	item := parsed.item
+	if !details || !enrich {
+		return item, nil
+	}
+	if item.Epic == nil && parsed.epicKey != "" && !strings.EqualFold(parsed.epicKey, item.Key) {
+		epicRef, err := s.resolveIssueRef(ctx, c, parsed.epicKey)
+		if err != nil {
+			return Item{}, err
+		}
+		item.Epic = epicRef
+	}
+	if item.Parent == nil && parsed.parentLink != "" && !strings.EqualFold(parsed.parentLink, item.Key) {
+		parentRef, err := s.resolveIssueRef(ctx, c, parsed.parentLink)
+		if err != nil {
+			return Item{}, err
+		}
+		item.Parent = parentRef
+	}
+	if isEpicIssue(parsed.issueType, parsed.epicName) {
+		refs, total, truncated, err := s.listEpicIssues(ctx, c, fmap, item.Key)
+		if err != nil {
+			if errors.Is(err, errRevoked) {
+				return Item{}, err
+			}
+		} else {
+			item.EpicIssues = refs
+			item.EpicIssuesTotal = total
+			item.EpicIssuesTruncated = truncated
+		}
+	}
+	return item, nil
 }
 
 func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor) (Result, error) {
@@ -463,12 +764,12 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 	if !c.allows(domain.JiraProjectKey(key)) {
 		return Result{}, errUnavailable
 	}
-	item, err := s.getIssue(ctx, c, key, q.Operation == JiraIssue)
+	item, err := s.getIssue(ctx, c, key, q.Operation == JiraIssue, !q.previewOnly)
 	if err != nil {
 		return Result{}, err
 	}
 	if q.Operation == JiraIssue {
-		return c.document(item, pos)
+		return c.document(item, pos, q.maxChunk)
 	}
 	var page struct {
 		Comments []struct {
@@ -488,7 +789,7 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 		return Result{}, errChanged
 	}
 	if c.Scope[0] != "*" {
-		current, err := s.getIssue(ctx, c, item.ID, false)
+		current, err := s.getIssue(ctx, c, item.ID, false, false)
 		if err != nil {
 			return Result{}, err
 		}

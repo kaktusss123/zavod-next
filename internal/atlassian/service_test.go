@@ -52,7 +52,7 @@ func mustQuery(t *testing.T, s *Service, q Query) Result {
 }
 
 func TestCloudJiraSearchAndCommentPages(t *testing.T) {
-	long := strings.Repeat("文🍵", 2000)
+	long := strings.Repeat("文🍵", maxChunk/7+500)
 	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
 		user, pw, ok := r.BasicAuth()
 		if !ok || user != "a@example.com" || pw != fixtureToken {
@@ -128,7 +128,7 @@ func TestConfluenceSearchAndStorage(t *testing.T) {
 			if edition == cloud {
 				prefix = "/wiki"
 			}
-			markup := strings.Repeat(`<ac:link><ri:page ri:content-title="Пример"/></ac:link><![CDATA[x < y 🚀]]>`, 450)
+			markup := strings.Repeat(`<ac:link><ri:page ri:content-title="Пример"/></ac:link><![CDATA[x < y 🚀]]>`, 900)
 			var version atomic.Int32
 			version.Store(4)
 			s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +156,8 @@ func TestConfluenceSearchAndStorage(t *testing.T) {
 						t.Error("wrong format")
 					}
 					_, _ = fmt.Fprintf(w, `{`+file+`,"spaceId":"14","version":{"number":%d},"body":{"storage":{"value":%q}}}`, version.Load(), markup)
+				case "/api/v2/pages/12/attachments", "/rest/api/content/12/child/attachment":
+					_, _ = fmt.Fprint(w, `{"results":[]}`)
 				default:
 					t.Errorf("unexpected path %s", r.URL.Path)
 				}
@@ -175,8 +177,13 @@ func TestConfluenceSearchAndStorage(t *testing.T) {
 			if got := mustQuery(t, s, q); got.NextCursor != "" {
 				t.Fatal(got)
 			}
-			q = Query{Operation: ConfluencePage, PageID: "12"}
+			mdRes := mustQuery(t, s, Query{Operation: ConfluencePage, PageID: "12"})
+			if !strings.Contains(mdRes.Items[0].Body, "[Пример](confluence:Пример)") {
+				t.Fatalf("default markdown body missing converted link: %q", mdRes.Items[0].Body[:min(200, len(mdRes.Items[0].Body))])
+			}
+			q = Query{Operation: ConfluencePage, PageID: "12", Format: "storage"}
 			var body string
+			chunks := 0
 			for range 8 {
 				result := mustQuery(t, s, q)
 				part := result.Items[0].Body
@@ -184,13 +191,14 @@ func TestConfluenceSearchAndStorage(t *testing.T) {
 					t.Fatal("invalid UTF-8 fragment")
 				}
 				body += part
+				chunks++
 				if result.NextCursor == "" {
 					break
 				}
 				q.Cursor = result.NextCursor
 			}
-			if body != markup {
-				t.Fatal("storage markup corrupted")
+			if body != markup || chunks < 2 {
+				t.Fatalf("storage markup corrupted or unchunked (chunks=%d, len=%d/%d)", chunks, len(body), len(markup))
 			}
 			version.Add(1)
 			if _, err := s.Query(t.Context(), q); err == nil || !strings.Contains(err.Error(), "changed") {
@@ -258,6 +266,8 @@ func TestScopeAndRevocation(t *testing.T) {
 		switch r.URL.Path {
 		case "/rest/api/2/myself":
 			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
 		case "/rest/api/2/issue/APP-2":
 			_, _ = fmt.Fprint(w, strings.ReplaceAll(fixtureIssue, "APP", "OTHER"))
 		case "/rest/api/2/issue/APP-1":
@@ -334,6 +344,8 @@ func TestRejectedResponsesDoNotBecomeContent(t *testing.T) {
 		switch r.URL.Path {
 		case "/rest/api/2/myself":
 			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
 		case "/rest/api/2/issue/APP-1":
 			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Text", fixtureToken, 1))
 		case "/rest/api/2/issue/APP-2":
@@ -391,6 +403,8 @@ func TestCredentialEchoIsRejectedBeforeChunkingAndCursorEncoding(t *testing.T) {
 		switch r.URL.Path {
 		case "/rest/api/2/myself", "/wiki/rest/api/user/current":
 			_, _ = fmt.Fprint(w, `{"accountId":"reader"}`)
+		case "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
 		case "/rest/api/2/issue/APP-1":
 			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Text", strings.Repeat("x", maxChunk-1)+fixtureToken, 1))
 		case "/rest/api/2/search/jql":
@@ -418,6 +432,8 @@ func TestCredentialEchoInEscapedMetadata(t *testing.T) {
 		switch r.URL.Path {
 		case "/rest/api/2/myself":
 			_, _ = fmt.Fprint(w, `{"name":"reader"}`)
+		case "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
 		case "/rest/api/2/issue/APP-1":
 			_, _ = fmt.Fprint(w, strings.Replace(fixtureIssue, "Summary", token, 1))
 		default:

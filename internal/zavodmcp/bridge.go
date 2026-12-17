@@ -73,7 +73,19 @@ func Listen(service *atlassian.Service, getSession func(context.Context, string)
 			}
 			_ = json.NewEncoder(w).Encode(res)
 		case "/download-attachment":
-			dl, err := service.DownloadJiraAttachment(ctx, req.Query.Key, req.Query.AttachmentID, req.SessionDir)
+			var (
+				dl  atlassian.AttachmentDownload
+				err error
+			)
+			switch req.Query.Operation {
+			case "", atlassian.JiraAttachment:
+				dl, err = service.DownloadJiraAttachment(ctx, req.Query.Key, req.Query.AttachmentID, req.SessionDir)
+			case atlassian.ConfluenceAttachment:
+				dl, err = service.DownloadConfluenceAttachment(ctx, req.Query.PageID, req.Query.AttachmentID, req.SessionDir)
+			default:
+				http.Error(w, "unknown attachment operation", http.StatusBadRequest)
+				return
+			}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
@@ -130,7 +142,7 @@ func (c bridgeClient) call(ctx context.Context, path string, q atlassian.Query) 
 		return nil, errors.New("local Zavod node unavailable")
 	}
 	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 128<<10))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 192<<10))
 	if err != nil {
 		return nil, errors.New("cannot read Zavod response")
 	}

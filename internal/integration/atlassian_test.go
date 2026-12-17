@@ -38,6 +38,8 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 		switch r.URL.Path {
 		case "/jira/rest/api/2/myself":
 			data = `{"name":"tester"}`
+		case "/jira/rest/api/2/field":
+			data = `[{"id":"customfield_10101","name":"Epic Link","custom":true,"schema":{"custom":"com.pyxis.greenhopper.jira:gh-epic-link"}}]`
 		case "/wiki/rest/api/user/current":
 			data = `{"accountId":"123","displayName":"Cloud reader"}`
 		case "/jira/rest/api/2/search":
@@ -53,7 +55,15 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 		case "/wiki/rest/api/content/search":
 			data = `{"results":[{"type":"page","id":"70","title":"Guide","space":{"key":"DOC"}}]}`
 		case "/wiki/api/v2/pages/70":
-			data = `{"id":"70","spaceId":"45","title":"Guide","version":{"number":3},"body":{"storage":{"value":"<p>Read me</p>"}}}`
+			data = `{"id":"70","spaceId":"45","title":"Guide","version":{"number":3},"body":{"storage":{"value":"<h1>Intro</h1><p>Read me</p>"}}}`
+		case "/wiki/api/v2/pages/70/attachments":
+			data = `{"results":[{"id":"att501","title":"diagram.mmd","mediaType":"text/plain","fileSize":15}]}`
+		case "/wiki/api/v2/attachments/att501":
+			data = `{"id":"att501","pageId":"70","title":"diagram.mmd","mediaType":"text/plain","fileSize":15}`
+		case "/wiki/rest/api/content/70/child/attachment/att501/download":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = fmt.Fprint(w, "graph TD\nA-->B\n")
+			return
 		case "/wiki/api/v2/spaces/45":
 			data = `{"key":"DOC"}`
 		default:
@@ -136,7 +146,7 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 	tools, err := client.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 8 {
+	if err != nil || len(tools.Tools) != 9 {
 		t.Fatalf("tools: %+v %v", tools, err)
 	}
 	issueArgs := map[string]any{"key": "TEAM-7"}
@@ -174,6 +184,20 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	}
 	if fileBytes, err := os.ReadFile(dl.Path); err != nil || string(fileBytes) != "trace-data" {
 		t.Fatalf("downloaded file = %q, err=%v", string(fileBytes), err)
+	}
+	confDLResult, err := client.CallTool(ctx, &mcp.CallToolParams{
+		Name:      atlassian.ConfluenceAttachment,
+		Arguments: map[string]any{"pageId": "70", "attachmentId": "att501"},
+	})
+	if err != nil || confDLResult.IsError || len(confDLResult.Content) != 1 {
+		t.Fatalf("download confluence attachment: %+v %v", confDLResult, err)
+	}
+	var confDL atlassian.AttachmentDownload
+	if err := json.Unmarshal([]byte(confDLResult.Content[0].(*mcp.TextContent).Text), &confDL); err != nil {
+		t.Fatalf("unmarshal confluence download: %v", err)
+	}
+	if fileBytes, err := os.ReadFile(confDL.Path); err != nil || string(fileBytes) != "graph TD\nA-->B\n" {
+		t.Fatalf("downloaded confluence file = %q, err=%v", string(fileBytes), err)
 	}
 	call("DELETE", target+"/jira", nil, 200)
 	call("POST", lookup, q, 409)
