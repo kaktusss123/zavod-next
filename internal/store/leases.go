@@ -256,6 +256,17 @@ func (s *Store) CompleteRootTurn(
 		if err != nil {
 			return err
 		}
+		if sess.NativeSessionID != "" {
+			if err := q.AdvanceSessionHarnessThreadSeq(ctx, db.AdvanceSessionHarnessThreadSeqParams{
+				SessionID:       sessionID,
+				Harness:         sess.Harness,
+				NativeSessionID: sess.NativeSessionID,
+				LastSeenSeq:     turnEv.Seq,
+				UpdatedAt:       formatTime(now),
+			}); err != nil {
+				return mapSQLiteErr(err, "advance session harness thread seq")
+			}
+		}
 		updated = sess
 		events = append(events, sessEv)
 		return nil

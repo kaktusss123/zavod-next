@@ -21,10 +21,19 @@ import {
   type SessionUploadItem,
 } from "./sessionUploads.js";
 
+export interface PendingHandoffDraft {
+  readonly harness: string;
+  readonly modelId: string | null;
+  readonly thinkingLevel: string | null;
+  readonly serviceTier: string | null;
+  readonly permissionMode: string | null;
+}
+
 export interface SessionDraft {
   text: string;
   uploads: SessionUploadItem[];
   selectedSecretFileIds: string[];
+  pendingHandoff: PendingHandoffDraft | null;
   pendingSubmission: PendingSubmission | null;
   submitting: boolean;
   deliveryAttemptId: string | null;
@@ -55,6 +64,7 @@ export function defaultSessionDraft(): SessionDraft {
     text: "",
     uploads: [],
     selectedSecretFileIds: [],
+    pendingHandoff: null,
     ...IDLE_SUBMISSION_FIELDS,
     stopEpoch: 0,
     draftEditSeq: 0,

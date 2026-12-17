@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -58,7 +59,16 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	driverText := formatDriverInputText(cmd.Text, resolvedSecrets)
+	baseDriverText := formatDriverInputText(cmd.Text, resolvedSecrets)
+	var handoffPath, handoffBrief string
+	if cmd.Mode == domain.InputModeSend && sess.PendingHandoffPath != "" {
+		handoffPath = sess.PendingHandoffPath
+		handoffBrief, err = e.readPendingHandoffBrief(sess.WorkspaceDir, handoffPath)
+		if err != nil {
+			return domain.SubmitInputResult{}, err
+		}
+	}
+	driverText := combineHandoffBrief(handoffBrief, baseDriverText)
 	verified, err := e.prepareInput(ctx, sess, cmd.Mode, driverText, cmd.Attachments)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -69,7 +79,7 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	case domain.InputModeQueue:
 		return e.submitQueuedInput(ctx, cmd, secretRefs, bodyHash, finishIntake)
 	case domain.InputModeSend:
-		return e.submitDirectSend(ctx, cmd, secretRefs, bodyHash, rt, target.stopGen, finishIntake)
+		return e.submitDirectSend(ctx, cmd, secretRefs, baseDriverText, handoffPath, handoffBrief, bodyHash, rt, target.stopGen, finishIntake)
 	default:
 		return e.submitSteerInput(ctx, cmd, secretRefs, bodyHash, sess, rt, target, finishIntake)
 	}
@@ -273,7 +283,7 @@ func (e *Engine) submitQueuedInput(ctx context.Context, cmd domain.SubmitInputCm
 	return res, nil
 }
 
-func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, secretRefs []domain.SecretFileRef, bodyHash string, rt *sessionRuntime, stopGen uint64, finishIntake func()) (domain.SubmitInputResult, error) {
+func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd, secretRefs []domain.SecretFileRef, baseDriverText, handoffPath, handoffBrief, bodyHash string, rt *sessionRuntime, stopGen uint64, finishIntake func()) (domain.SubmitInputResult, error) {
 	var (
 		sess             domain.Session
 		wasPausedAtStart bool
@@ -307,10 +317,26 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		}
 	}()
 
+	if sess.PendingHandoffPath != handoffPath {
+		handoffPath = sess.PendingHandoffPath
+		handoffBrief, err = e.readPendingHandoffBrief(sess.WorkspaceDir, handoffPath)
+		if err != nil {
+			return domain.SubmitInputResult{}, err
+		}
+		if handoffBrief != "" {
+			if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, combineHandoffBrief(handoffBrief, baseDriverText), cmd.Attachments); err != nil {
+				return domain.SubmitInputResult{}, err
+			}
+		}
+	}
+
 	var ds domain.DriverSession
 	var launchID int64
 	if cmd.Intake == nil {
-		ds, launchID, err = e.ensureDriverSession(ctx, rt, sess, stopGen, "")
+		ds, launchID, err = e.ensureDriverSessionWithHandoffFallback(
+			ctx, rt, &sess, stopGen, "", "",
+			&handoffPath, &handoffBrief, baseDriverText, cmd.Attachments,
+		)
 		if err != nil {
 			return domain.SubmitInputResult{}, err
 		}
@@ -360,6 +386,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 		cmd: cmd, session: sess, rt: rt, stopGen: stopGen, turnID: turnID,
 		paused: wasPausedAtStart, attemptID: lease.Attempt.AttemptID,
 		driver: ds, launchID: launchID,
+		handoffPath: handoffPath, handoffBrief: handoffBrief,
 	}
 	releaseTurn = false
 	if cmd.Intake != nil {
@@ -382,15 +409,17 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 }
 
 type directSendWork struct {
-	cmd       domain.SubmitInputCmd
-	session   domain.Session
-	rt        *sessionRuntime
-	stopGen   uint64
-	turnID    string
-	paused    bool
-	attemptID string
-	driver    domain.DriverSession
-	launchID  int64
+	cmd          domain.SubmitInputCmd
+	session      domain.Session
+	rt           *sessionRuntime
+	stopGen      uint64
+	turnID       string
+	paused       bool
+	attemptID    string
+	driver       domain.DriverSession
+	launchID     int64
+	handoffPath  string
+	handoffBrief string
 }
 
 func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain.SubmitInputResult, error) {
@@ -409,9 +438,16 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			preWriteAttemptID = work.attemptID
 		}
 		var err error
-		ds, launchID, err = e.ensureDriverSession(ctx, rt, work.session, stopGen, preWriteAttemptID)
+		ds, launchID, err = e.ensureDriverSessionWithHandoffFallback(
+			ctx, rt, &work.session, stopGen, preWriteAttemptID, turnID,
+			&work.handoffPath, &work.handoffBrief, cmd.Text, cmd.Attachments,
+		)
 		if err != nil {
-			e.finishUnsentIntake(work.attemptID, "launch_unavailable")
+			code := "launch_unavailable"
+			if errors.Is(err, domain.ErrPayloadTooLarge) {
+				code = domain.DeliveryErrorPayloadTooLarge
+			}
+			e.finishUnsentIntake(work.attemptID, code)
 			return domain.SubmitInputResult{}, err
 		}
 	}
@@ -458,7 +494,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
-		Text:        formatDriverInputText(cmd.Text, resolvedSecrets),
+		Text:        combineHandoffBrief(work.handoffBrief, formatDriverInputText(cmd.Text, resolvedSecrets)),
 		Attachments: cmd.Attachments,
 	}, guard)
 
@@ -474,6 +510,9 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	}
 
 	e.commitPublishMu.Lock()
+	if work.handoffPath != "" && (state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain) {
+		e.clearPendingHandoff(finCtx, cmd.SessionID, work.handoffPath)
+	}
 	finEvents, err := e.store.FinishDelivery(finCtx, work.attemptID, state, outcome.ErrorCode)
 	if err != nil {
 		e.commitPublishMu.Unlock()

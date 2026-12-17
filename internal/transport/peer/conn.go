@@ -614,6 +614,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	if fresh.SupportsQuotas {
 		pc.info.SupportsQuotas = true
 	}
+	if fresh.SupportsSessionHandoff {
+		pc.info.SupportsSessionHandoff = true
+	}
 	if fresh.SupportsSessionTask {
 		pc.info.SupportsSessionTask = true
 	}

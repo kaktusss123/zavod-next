@@ -188,3 +188,70 @@ export function getPermissionModeMeta(
     warmAccent: spec.warmAccent,
   };
 }
+
+const PERMISSION_MODE_STRICTNESS_RANK: Readonly<Record<PermissionModeKind, number>> = {
+  plan: 0,
+  read_only: 0,
+  manual: 1,
+  workspace_untrusted: 2,
+  accept_edits: 2,
+  workspace_on_request: 3,
+  automatic: 4,
+  zavod_auto_approve: 5,
+  unrestricted: 6,
+};
+
+/**
+ * Selects a permission mode supported by targetCap without silently escalating
+ * privileges relative to sourceMode on sourceCap. Mirrors backend handoff
+ * permission-mode resolution so the draft preview matches what the server commits.
+ */
+export function resolveHandoffPermissionMode(
+  sourceMode: string | null | undefined,
+  sourceCap: Capabilities | null | undefined,
+  targetCap: Capabilities | null | undefined,
+): string | null {
+  if (!targetCap) return null;
+  if (targetCap.permissionModes.length === 0) {
+    return targetCap.defaultPermissionMode ?? null;
+  }
+
+  const sourceKind = getPermissionModeKind(sourceCap?.permissionModeKinds, sourceMode);
+  if (sourceKind !== null) {
+    const sourceRank = PERMISSION_MODE_STRICTNESS_RANK[sourceKind];
+    // 1. Exact PermissionModeKind match on target.
+    for (const mode of targetCap.permissionModes) {
+      if (getPermissionModeKind(targetCap.permissionModeKinds, mode) === sourceKind) {
+        return mode;
+      }
+    }
+    // 2. Least-restrictive mode on target that does not exceed sourceRank
+    //    (never auto-opting into zavod_auto_approve unless source was zavod_auto_approve).
+    let bestMode: string | null = null;
+    let bestRank = -1;
+    for (const mode of targetCap.permissionModes) {
+      const kind = getPermissionModeKind(targetCap.permissionModeKinds, mode);
+      if (kind === null) continue;
+      if (kind === "zavod_auto_approve" && sourceKind !== "zavod_auto_approve") {
+        continue;
+      }
+      const rank = PERMISSION_MODE_STRICTNESS_RANK[kind];
+      if (rank > sourceRank) continue;
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestMode = mode;
+      }
+    }
+    if (bestMode !== null) {
+      return bestMode;
+    }
+  }
+
+  if (
+    targetCap.defaultPermissionMode &&
+    targetCap.permissionModes.includes(targetCap.defaultPermissionMode)
+  ) {
+    return targetCap.defaultPermissionMode;
+  }
+  return pickDefaultPermissionMode(targetCap)?.mode ?? targetCap.defaultPermissionMode ?? null;
+}

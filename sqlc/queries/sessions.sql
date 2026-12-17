@@ -18,6 +18,7 @@ SELECT
     s.title_manual,
     s.harness,
     s.native_session_id,
+    s.pending_handoff_path,
     s.workspace_dir,
     s.model_id,
     s.thinking_level,

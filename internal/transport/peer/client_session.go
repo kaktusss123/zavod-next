@@ -556,6 +556,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return nil, eng.RestartSession(ctx, req.SessionID)
 
+	case MethodHandoffSession:
+		svc, ok := eng.(domain.SessionHandoffService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var cmd domain.HandoffSessionCmd
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.HandoffSession(ctx, cmd)
+
 	case MethodRespondDialog:
 		var cmd domain.RespondDialogCmd
 		if err := json.Unmarshal(raw, &cmd); err != nil {

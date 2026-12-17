@@ -43,6 +43,9 @@
     type FeedQueueRowEntry,
     type FeedQueueView,
   } from "./FeedQueueSection.svelte";
+  import HandoffDivider, {
+    type HandoffDividerData,
+  } from "./HandoffDivider.svelte";
   import StartupChecklist from "./StartupChecklist.svelte";
   import TurnCard from "./TurnCard.svelte";
   import TurnSettingsDivider from "./TurnSettingsDivider.svelte";
@@ -57,6 +60,16 @@
         readonly turn: XRayTurn;
         readonly turnIndex: number;
         readonly settingsTransition?: TurnSettingsTransition;
+      }
+    | {
+        readonly kind: "handoff";
+        readonly id: string;
+        readonly handoff: Extract<HandoffDividerData, { mode: "committed" }>;
+      }
+    | {
+        readonly kind: "handoff_preview";
+        readonly id: string;
+        readonly handoff: Extract<HandoffDividerData, { mode: "preview" }>;
       }
     | {
         readonly kind: "startup_checklist";
@@ -91,6 +104,8 @@
     queueFeed?: FeedQueueView | null;
     optimisticPending?: PendingSubmission | null;
     startupSteps?: readonly StartupStep[] | null;
+    handoffPreview?: Extract<HandoffDividerData, { mode: "preview" }> | null;
+    onCancelHandoffPreview?: () => void;
     nested?: boolean;
     compact?: boolean;
     hidePlanStrip?: boolean;
@@ -128,6 +143,8 @@
     queueFeed = null,
     optimisticPending = null,
     startupSteps = null,
+    handoffPreview = null,
+    onCancelHandoffPreview,
     nested = false,
     compact = false,
     hidePlanStrip = false,
@@ -220,22 +237,44 @@
   > = Object.create(null);
 
   const feedRows = $derived.by<FeedRow[]>(() => {
-    const transitions: Array<TurnSettingsTransition | undefined> = isRootStream
-      ? turns.map((turn, index) =>
-          index > 0
-            ? computeTurnSettingsTransition(
-                turns[index - 1].runtimeSettings,
-                turn.runtimeSettings,
-              )
-            : undefined,
+    const handoffEvents = isRootStream
+      ? events.filter(
+          (ev): ev is StreamEvent & { payload: Extract<StreamEvent["payload"], { kind: "handoff" }> } =>
+            ev.streamId === streamId && ev.payload.kind === "handoff",
         )
       : [];
+
     const nextById: Record<
       string,
       Extract<FeedRow, { kind: "turn" }>
     > = Object.create(null);
-    const rows: FeedRow[] = turns.map((turn, turnIndex) => {
-      const transition = transitions[turnIndex];
+    const rows: FeedRow[] = [];
+
+    let hi = 0;
+    let handoffBeforeTurn = false;
+    for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
+      const turn = turns[turnIndex];
+      const turnSeq = turn.firstSeq ?? Number.MAX_SAFE_INTEGER;
+      while (hi < handoffEvents.length && handoffEvents[hi].seq < turnSeq) {
+        const hev = handoffEvents[hi];
+        rows.push({
+          kind: "handoff",
+          id: `handoff:${hev.seq}`,
+          handoff: { mode: "committed", payload: hev.payload },
+        });
+        handoffBeforeTurn = true;
+        hi += 1;
+      }
+
+      const transition =
+        isRootStream && turnIndex > 0 && !handoffBeforeTurn
+          ? computeTurnSettingsTransition(
+              turns[turnIndex - 1].runtimeSettings,
+              turn.runtimeSettings,
+            )
+          : undefined;
+      handoffBeforeTurn = false;
+
       const prev = prevTurnRowsById[turn.id];
       const row: Extract<FeedRow, { kind: "turn" }> =
         prev &&
@@ -251,8 +290,19 @@
               settingsTransition: transition,
             };
       nextById[turn.id] = row;
-      return row;
-    });
+      rows.push(row);
+    }
+
+    while (hi < handoffEvents.length) {
+      const hev = handoffEvents[hi];
+      rows.push({
+        kind: "handoff",
+        id: `handoff:${hev.seq}`,
+        handoff: { mode: "committed", payload: hev.payload },
+      });
+      hi += 1;
+    }
+
     prevTurnRowsById = nextById;
     if (!nested && startupSteps && startupSteps.length > 0) {
       rows.push({
@@ -282,6 +332,13 @@
     if (!nested && queueFeed) {
       rows.push(...queueFeed.rows);
     }
+    if (!nested && isRootStream && handoffPreview && turns.length > 0) {
+      rows.push({
+        kind: "handoff_preview",
+        id: "handoff-preview",
+        handoff: handoffPreview,
+      });
+    }
     return rows;
   });
 
@@ -297,6 +354,7 @@
   function estimateRowSize(index: number): number {
     const row = feedRows[index];
     if (!row || row.kind === "turn") return 140;
+    if (row.kind === "handoff" || row.kind === "handoff_preview") return 44;
     if (row.kind === "startup_checklist") return 112;
     if (row.kind === "optimistic_pending") return 72;
     if (row.kind === "queue_header") return 34;
@@ -1109,6 +1167,10 @@
                 {onPreviewAttachment}
               />
             </div>
+          {:else if entry.kind === "handoff"}
+            <HandoffDivider handoff={entry.handoff} />
+          {:else if entry.kind === "handoff_preview"}
+            <HandoffDivider handoff={entry.handoff} onCancel={onCancelHandoffPreview} />
           {:else if entry.kind === "startup_checklist"}
             <div class="pb-2">
               <StartupChecklist steps={entry.steps} />

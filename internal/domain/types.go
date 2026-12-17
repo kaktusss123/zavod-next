@@ -270,6 +270,7 @@ type NodeInfo struct {
 	SupportsQuotas               bool `json:",omitempty"`
 	SupportsSessionTask          bool `json:",omitempty"`
 	SupportsSessionReadAPI       bool `json:",omitempty"`
+	SupportsSessionHandoff       bool `json:",omitempty"`
 	AutoRenameEnabled            bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
@@ -280,6 +281,7 @@ type Session struct {
 	TitleManual            bool `json:"-"`
 	Harness                string
 	NativeSessionID        string
+	PendingHandoffPath     string `json:"-"`
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string

@@ -21,6 +21,7 @@ const (
 	StreamEventKindPlan       StreamEventKind = "plan"
 	StreamEventKindCompaction StreamEventKind = "compaction"
 	StreamEventKindContext    StreamEventKind = "context"
+	StreamEventKindHandoff    StreamEventKind = "handoff"
 )
 
 // NewStreamEvent is an event ready to be persisted in stream_events.
@@ -404,6 +405,28 @@ type ContextEventPayload struct {
 	Kind         StreamEventKind `json:"kind"`
 	ContextUsed  int64           `json:"contextUsed"`
 	ContextLimit int64           `json:"contextLimit"`
+}
+
+type HandoffStrategy string
+
+const (
+	HandoffStrategyFull  HandoffStrategy = "full"
+	HandoffStrategyDelta HandoffStrategy = "delta"
+)
+
+type HandoffEventPayload struct {
+	Kind             StreamEventKind `json:"kind"`
+	FromHarness      string          `json:"fromHarness"`
+	ToHarness        string          `json:"toHarness"`
+	FromModelID      string          `json:"fromModelId,omitempty"`
+	ToModelID        string          `json:"toModelId,omitempty"`
+	ToThinkingLevel  string          `json:"toThinkingLevel,omitempty"`
+	ToServiceTier    string          `json:"toServiceTier,omitempty"`
+	ToPermissionMode string          `json:"toPermissionMode,omitempty"`
+	Strategy         HandoffStrategy `json:"strategy"`
+	TranscriptPath   string          `json:"transcriptPath,omitempty"`
+	IncludedMessages int             `json:"includedMessages,omitempty"`
+	OmittedMessages  int             `json:"omittedMessages,omitempty"`
 }
 
 type ResyncReason string

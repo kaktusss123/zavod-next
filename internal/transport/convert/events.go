@@ -414,6 +414,33 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		})
 		return out, err
 
+	case domain.StreamEventKindHandoff:
+		var p domain.HandoffEventPayload
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return out, err
+		}
+		strategy := api.HandoffStrategy(p.Strategy)
+		if !strategy.Valid() {
+			strategy = api.HandoffStrategyFull
+		}
+		included := max(p.IncludedMessages, 0)
+		omitted := max(p.OmittedMessages, 0)
+		err := out.FromHandoffEventPayload(api.HandoffEventPayload{
+			Kind:             api.HandoffEventPayloadKindHandoff,
+			FromHarness:      p.FromHarness,
+			ToHarness:        p.ToHarness,
+			FromModelId:      strPtr(p.FromModelID),
+			ToModelId:        strPtr(p.ToModelID),
+			ToThinkingLevel:  strPtr(p.ToThinkingLevel),
+			ToServiceTier:    strPtr(p.ToServiceTier),
+			ToPermissionMode: strPtr(p.ToPermissionMode),
+			Strategy:         strategy,
+			TranscriptPath:   strPtr(p.TranscriptPath),
+			IncludedMessages: &included,
+			OmittedMessages:  &omitted,
+		})
+		return out, err
+
 	default:
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &out); err == nil {

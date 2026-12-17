@@ -546,6 +546,16 @@ func (s *Store) updateSessionRuntime(
 			}); err != nil {
 				return mapSQLiteErr(err, "record native session origin")
 			}
+			if nativeID != "" {
+				if err := q.SyncOpenedSessionHarnessThread(ctx, db.SyncOpenedSessionHarnessThreadParams{
+					SessionID:       sessionID,
+					Harness:         current.Harness,
+					NativeSessionID: nativeID,
+					UpdatedAt:       formatTime(now),
+				}); err != nil {
+					return mapSQLiteErr(err, "sync opened session harness thread")
+				}
+			}
 		}
 
 		sess, err = getSessionAtTx(ctx, tx, q, sessionID, now)
@@ -725,6 +735,7 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 		TitleManual:            r.TitleManual != 0,
 		Harness:                r.Harness,
 		NativeSessionID:        r.NativeSessionID,
+		PendingHandoffPath:     r.PendingHandoffPath,
 		WorkspaceDir:           r.WorkspaceDir,
 		ModelID:                r.ModelID,
 		ThinkingLevel:          r.ThinkingLevel,

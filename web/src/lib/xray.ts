@@ -194,6 +194,7 @@ export interface XRayTurnEventMeta {
 export interface XRayTurn {
   id: string;
   turnId?: string;
+  firstSeq?: number;
   startedAt: string;
   status?: TurnStatus;
   outcomeConfidence?: TurnOutcomeConfidence;
@@ -685,6 +686,7 @@ export function projectStreamTurnsIncremental(
           ev.payload.kind === "stream" ||
           ev.payload.kind === "dialog" ||
           ev.payload.kind === "session" ||
+          ev.payload.kind === "handoff" ||
           (ev.payload.kind === "message" && ev.payload.role === "user") ||
           (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined) ||
           (ev.payload.kind === "tool_call" &&
@@ -796,12 +798,14 @@ export function projectStreamTurns(
   const createTurn = (
     turnId: string | undefined,
     startedAt: string,
+    firstSeq?: number,
     fallbackId?: string,
   ): XRayTurn => {
     const id = turnId ?? fallbackId ?? `synthetic-turn-${++syntheticCounter}`;
     const turn: XRayTurn = {
       id,
       turnId,
+      ...(firstSeq !== undefined ? { firstSeq } : {}),
       startedAt,
       segments: [],
       userMessages: [],
@@ -830,13 +834,16 @@ export function projectStreamTurns(
     if (ev.turnId) {
       const existing = turnById.get(ev.turnId);
       if (existing) {
+        if (existing.firstSeq === undefined || ev.seq < existing.firstSeq) {
+          existing.firstSeq = ev.seq;
+        }
         currentTurn = existing;
         return existing;
       }
-      return createTurn(ev.turnId, ev.createdAt);
+      return createTurn(ev.turnId, ev.createdAt, ev.seq);
     }
     if (!currentTurn || startNewIfSynthetic) {
-      return createTurn(undefined, ev.createdAt, fallbackTurnId);
+      return createTurn(undefined, ev.createdAt, ev.seq, fallbackTurnId);
     }
     return currentTurn;
   };
@@ -855,15 +862,19 @@ export function projectStreamTurns(
     if (attempt.turnId) {
       const existing = turnById.get(attempt.turnId);
       if (existing) {
+        if (existing.firstSeq === undefined || attempt.initialSeq < existing.firstSeq) {
+          existing.firstSeq = attempt.initialSeq;
+        }
         currentTurn = existing;
         return existing;
       }
-      return createTurn(attempt.turnId, attempt.createdAt);
+      return createTurn(attempt.turnId, attempt.createdAt, attempt.initialSeq);
     }
     if (!currentTurn || startNewIfSynthetic) {
       return createTurn(
         undefined,
         attempt.createdAt,
+        attempt.initialSeq,
         `attempt-turn-${attempt.attemptId}`,
       );
     }

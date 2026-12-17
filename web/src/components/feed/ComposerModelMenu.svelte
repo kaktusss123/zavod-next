@@ -194,8 +194,7 @@
       serviceTierOptions.length === 0,
   );
   const canSwitchHarness = $derived(
-    mode === "draft" &&
-      Boolean(onSelectHarness) &&
+    Boolean(onSelectHarness) &&
       capabilitiesList.some((c) => c.harness !== harness),
   );
   const hasAnyOptions = $derived(
@@ -231,7 +230,9 @@
   });
 
   const showExecutorRail = $derived(
-    mode === "draft" && capabilitiesList.length > 0,
+    mode === "draft"
+      ? capabilitiesList.length > 0
+      : Boolean(onSelectHarness) && capabilitiesList.length > 1,
   );
   const showDepthColumn = $derived(thinkingLevels.length > 0);
   const showSpeedSection = $derived(serviceTierOptions.length > 0);

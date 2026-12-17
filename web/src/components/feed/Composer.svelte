@@ -54,11 +54,15 @@
     resolvePopupFooterNote,
     type HarnessCatalogStatus,
   } from "./composerViewModel.js";
-  import type {
-    FirstSendActionResult,
-    FirstSendFile,
-    FirstSendHandoff,
+  import {
+    pickDefaultModel,
+    resolveServiceTierForModel,
+    resolveThinkingLevelForModel,
+    type FirstSendActionResult,
+    type FirstSendFile,
+    type FirstSendHandoff,
   } from "../../lib/firstSendState.js";
+  import { resolveHandoffPermissionMode } from "../../lib/permissionModes.js";
   import {
     isFocusableElement,
     isUsableFocusTarget,
@@ -335,6 +339,9 @@
   const draftNode = $derived(
     draftNodeId ? nodes.find((n) => n.nodeId === draftNodeId) : undefined,
   );
+  const sessionNode = $derived(
+    mode === "session" && nodeId ? nodes.find((n) => n.nodeId === nodeId) : undefined,
+  );
 
   const sessionReady = $derived(mode === "session" && Boolean(nodeId && session));
   const sessionWriteDisabledReason = $derived<string | null>(
@@ -362,6 +369,25 @@
       ? composer.getDraft(nodeId, activeSessionId)
       : defaultSessionDraft(),
   );
+  const activePendingHandoff = $derived(
+    mode === "session" &&
+      session &&
+      sessionDraft.pendingHandoff &&
+      sessionDraft.pendingHandoff.harness !== session.harness
+      ? sessionDraft.pendingHandoff
+      : null,
+  );
+  $effect(() => {
+    if (
+      mode === "session" &&
+      nodeId &&
+      session &&
+      sessionDraft.pendingHandoff &&
+      sessionDraft.pendingHandoff.harness === session.harness
+    ) {
+      untrack(() => composer.clearPendingHandoff(nodeId, session.id));
+    }
+  });
   const acceptedAttachments = $derived(
     mode === "session" ? getAcceptedAttachments(sessionDraft.uploads) : [],
   );
@@ -384,12 +410,18 @@
       (mode === "draft" && wsConnected && firstSend.busy),
   );
   const steerAvailability = $derived(
-    resolveSteerAvailability({
-      session: mode === "session" ? session : null,
-      capabilities,
-      restarting: sessionStore.restarting,
-      activeRootTurnId: sessionStore.activeRootTurnId,
-    }),
+    activePendingHandoff
+      ? {
+          ok: false as const,
+          reasonCode: "harness_unsupported" as const,
+          reason: "Переключение агента выполняется обычной отправкой",
+        }
+      : resolveSteerAvailability({
+          session: mode === "session" ? session : null,
+          capabilities,
+          restarting: sessionStore.restarting,
+          activeRootTurnId: sessionStore.activeRootTurnId,
+        }),
   );
   const processRestartAvailability = $derived(
     sessionStore.restartPhase === "uncertain"
@@ -451,6 +483,7 @@
           isBusySession,
           hasInput: hasSessionInput,
           hasWorkspaceHandler: Boolean(onOpenWorkspace),
+          sessionNode,
         }),
   );
 
@@ -964,6 +997,36 @@
     });
   }
 
+  function handleSelectHarness(nextHarness: string): void {
+    if (mode === "draft") {
+      validationError = null;
+      firstSend.setHarness(nextHarness);
+      return;
+    }
+    if (!nodeId || !session) return;
+    if (nextHarness === session.harness) {
+      composer.clearPendingHandoff(nodeId, session.id);
+      return;
+    }
+    const targetCap = sessionNode?.capabilities.find((c) => c.harness === nextHarness);
+    const defaultModel = targetCap ? pickDefaultModel(targetCap) : null;
+    const modelId = defaultModel?.id ?? targetCap?.defaultModelId ?? null;
+    const thinkingLevel = resolveThinkingLevelForModel(targetCap, defaultModel, null);
+    const serviceTier = resolveServiceTierForModel(targetCap, defaultModel, null);
+    const permissionMode = resolveHandoffPermissionMode(
+      session.permissionMode ?? null,
+      capabilities,
+      targetCap,
+    );
+    composer.setPendingHandoff(nodeId, session.id, {
+      harness: nextHarness,
+      modelId,
+      thinkingLevel,
+      serviceTier,
+      permissionMode,
+    });
+  }
+
   function handleParamChange(
     field: ParamEditField,
     value: string | null,
@@ -984,6 +1047,35 @@
         firstSend.setThinkingLevel(value);
       }
       return;
+    }
+    if (activePendingHandoff && nodeId && session) {
+      const targetCap = modeView.params.activeCapability;
+      let next = activePendingHandoff;
+      if (field === "modelId") {
+        const nextModel = targetCap?.models.find((m) => m.id === value) ?? null;
+        next = {
+          ...activePendingHandoff,
+          modelId: value,
+          thinkingLevel: resolveThinkingLevelForModel(
+            targetCap,
+            nextModel,
+            activePendingHandoff.thinkingLevel,
+          ),
+          serviceTier: resolveServiceTierForModel(
+            targetCap,
+            nextModel,
+            activePendingHandoff.serviceTier,
+          ),
+        };
+      } else if (field === "thinkingLevel") {
+        next = { ...activePendingHandoff, thinkingLevel: value };
+      } else if (field === "serviceTier") {
+        next = { ...activePendingHandoff, serviceTier: value };
+      } else {
+        next = { ...activePendingHandoff, permissionMode: value };
+      }
+      composer.setPendingHandoff(nodeId, session.id, next);
+      return Promise.resolve(true);
     }
     if (!activeParamTarget) return Promise.resolve(false);
     if (value === null && field !== "serviceTier") return Promise.resolve(false);
@@ -1714,16 +1806,13 @@
             modelState={activeParamEntry.modelId}
             thinkingState={activeParamEntry.thinkingLevel}
             serviceTierState={activeParamEntry.serviceTier}
-            runtimeComparison={runtimeComparison}
+            runtimeComparison={activePendingHandoff ? null : runtimeComparison}
             restartAvailability={applyRestartAvailability}
             refreshingCapabilities={nodesLoading}
             onRefreshCapabilities={onRetryNodes}
             {isPhone}
             onRequestApplyRestart={openApplyRestartModal}
-            onSelectHarness={(nextHarness) => {
-              validationError = null;
-              firstSend.setHarness(nextHarness);
-            }}
+            onSelectHarness={handleSelectHarness}
             onChange={(field, value) => handleParamChange(field, value)}
           />
 

@@ -5,6 +5,7 @@ import {
 } from "../../lib/composerTriggers.js";
 import { validateLaunchDraft } from "../../lib/firstSendState.js";
 import { findContinuationBlocker } from "../../lib/firstSendTransitions.js";
+import { launchProblem } from "../../lib/harnessAvailability.js";
 import { hasPermissionModeMetadataConflict } from "../../lib/permissionModes.js";
 import { getIncompleteUploadsBlocker } from "../../lib/sessionUploads.js";
 import type { SessionDraft } from "../../stores/composer.svelte.js";
@@ -190,6 +191,7 @@ export function buildSessionComposerView(
     readonly isBusySession: boolean;
     readonly hasInput: boolean;
     readonly hasWorkspaceHandler: boolean;
+    readonly sessionNode?: NodeInfo;
   },
 ): ComposerModeView {
   const effectiveWriteDisabledReason = session
@@ -234,7 +236,40 @@ export function buildSessionComposerView(
   const continueDisabledReason = baseSubmitBlocker;
 
   const writeReason = effectiveWriteDisabledReason ?? undefined;
-  const activeCapability = session ? capabilities : undefined;
+  const sessionNode = opts.sessionNode;
+  const readyNodeCaps =
+    session && sessionNode?.supportsSessionHandoff === true
+      ? sessionNode.capabilities.filter((cap) => !launchProblem(cap))
+      : [];
+  let capabilitiesList: Capabilities[];
+  if (readyNodeCaps.length > 1) {
+    capabilitiesList = [...readyNodeCaps];
+    if (
+      capabilities &&
+      !capabilitiesList.some((cap) => cap.harness === capabilities.harness)
+    ) {
+      capabilitiesList.unshift(capabilities);
+    }
+  } else {
+    capabilitiesList = session && capabilities ? [capabilities] : [];
+  }
+
+  const pendingHandoff =
+    session &&
+    sessionDraft.pendingHandoff &&
+    sessionDraft.pendingHandoff.harness !== session.harness
+      ? sessionDraft.pendingHandoff
+      : null;
+
+  const activeCapability = session
+    ? pendingHandoff
+      ? (capabilitiesList.find((cap) => cap.harness === pendingHandoff.harness) ??
+          sessionNode?.capabilities.find(
+            (cap) => cap.harness === pendingHandoff.harness,
+          ) ??
+          capabilities)
+      : capabilities
+    : undefined;
   const permissionModesCount = activeCapability?.permissionModes.length ?? 0;
   const modelDisabledReason =
     writeReason ?? (!activeCapability ? "Модели недоступны для этой сессии" : undefined);
@@ -254,14 +289,20 @@ export function buildSessionComposerView(
     attachDisabledReason: writeReason,
     paramsDisabledReason: writeReason,
     params: {
-      capabilitiesList: activeCapability ? [activeCapability] : [],
+      capabilitiesList,
       activeCapability,
       catalogKnown: Boolean(activeCapability),
-      harness: session?.harness ?? null,
-      modelId: session?.modelId ?? null,
-      thinkingLevel: session?.thinkingLevel ?? null,
-      serviceTier: session?.serviceTier ?? null,
-      permissionMode: session?.permissionMode ?? null,
+      harness: pendingHandoff ? pendingHandoff.harness : (session?.harness ?? null),
+      modelId: pendingHandoff ? pendingHandoff.modelId : (session?.modelId ?? null),
+      thinkingLevel: pendingHandoff
+        ? pendingHandoff.thinkingLevel
+        : (session?.thinkingLevel ?? null),
+      serviceTier: pendingHandoff
+        ? pendingHandoff.serviceTier
+        : (session?.serviceTier ?? null),
+      permissionMode: pendingHandoff
+        ? pendingHandoff.permissionMode
+        : (session?.permissionMode ?? null),
       permissionModeMetadataChanged: false,
     },
     commandBuildBase: {

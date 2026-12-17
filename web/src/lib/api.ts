@@ -346,6 +346,11 @@ export interface ZavodApi extends AgySharedApi {
   ): Promise<Schemas["AckResponse"]>;
   stopSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
   restartSession(nodeId: string, sessionId: string): Promise<Schemas["AckResponse"]>;
+  handoffSession?(
+    nodeId: string,
+    sessionId: string,
+    body: Schemas["HandoffSessionRequest"],
+  ): Promise<Schemas["HandoffSessionResponse"]>;
   respondDialog(
     nodeId: string,
     sessionId: string,
@@ -1074,6 +1079,17 @@ export function createZavodApi(
         );
         return { ok: true };
       });
+    },
+
+    handoffSession(nodeId, sessionId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/sessions/{id}/handoff", {
+            params: { path: { nodeId, id: sessionId } },
+            body,
+          }),
+        ),
+      );
     },
 
     respondDialog(nodeId, sessionId, requestId, idempotencyKey, answer, exactAnswerJson) {

@@ -154,6 +154,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsUpdates:              boolPtr(n.SupportsUpdates),
 		SupportsQuotas:               boolPtr(n.SupportsQuotas),
 		SupportsSessionReadApi:       boolPtr(n.SupportsSessionReadAPI),
+		SupportsSessionHandoff:       boolPtr(n.SupportsSessionHandoff),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
 		Capabilities:                 caps,
 	}
@@ -862,5 +863,19 @@ func HarnessCommandCatalogToAPI(c domain.HarnessCommandCatalog) api.HarnessComma
 	return api.HarnessCommandCatalogResponse{
 		Harness:  c.Harness,
 		Commands: cmds,
+	}
+}
+
+func HandoffSessionResultToAPI(r domain.HandoffSessionResult) api.HandoffSessionResponse {
+	strategy := api.HandoffStrategy(r.Strategy)
+	if !strategy.Valid() {
+		strategy = api.HandoffStrategyFull
+	}
+	return api.HandoffSessionResponse{
+		Session:          SessionToAPI(r.Session),
+		Strategy:         strategy,
+		TranscriptPath:   r.TranscriptPath,
+		IncludedMessages: max(r.IncludedMessages, 0),
+		OmittedMessages:  max(r.OmittedMessages, 0),
 	}
 }

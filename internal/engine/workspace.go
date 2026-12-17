@@ -344,6 +344,32 @@ type visualizationReader interface {
 	ReadVisualization(context.Context, domain.Session, string) (domain.FileContent, error)
 }
 
+type authorizedVisualizationReader interface {
+	ReadVisualizationWithAuthorizedThread(context.Context, domain.Session, string, func(threadID string) (bool, error)) (domain.FileContent, error)
+}
+
+func codexVisualizationThreadID(reqPath string) (string, bool) {
+	rest, ok := strings.CutPrefix(reqPath, "zavod-viz:codex/")
+	if !ok {
+		return "", false
+	}
+	threadID, _, hasSlash := strings.Cut(rest, "/")
+	if !hasSlash || threadID == "" {
+		return "", false
+	}
+	return threadID, true
+}
+
+func (e *Engine) isCodexThreadAuthorized(ctx context.Context, sess domain.Session, threadID string) (bool, error) {
+	if sess.Harness == "codex" && sess.NativeSessionID == threadID {
+		return true, nil
+	}
+	if e.handoffStore == nil {
+		return false, nil
+	}
+	return e.handoffStore.HasSessionNativeThread(ctx, sess.ID, "codex", threadID)
+}
+
 func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domain.FileContent, error) {
 	if sessionID == "" || reqPath == "" {
 		return domain.FileContent{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
@@ -357,21 +383,38 @@ func (e *Engine) ReadFile(ctx context.Context, sessionID, reqPath string) (domai
 		return domain.FileContent{}, err
 	}
 	if strings.HasPrefix(reqPath, "zavod-viz:") {
-		reader, ok := e.workspace.(visualizationReader)
-		if !ok {
+		var page domain.FileContent
+		if authReader, ok := e.workspace.(authorizedVisualizationReader); ok {
+			page, err = authReader.ReadVisualizationWithAuthorizedThread(ctx, sess, reqPath, func(threadID string) (bool, error) {
+				if e.handoffStore == nil {
+					return false, nil
+				}
+				return e.handoffStore.HasSessionNativeThread(ctx, sessionID, "codex", threadID)
+			})
+		} else if reader, ok := e.workspace.(visualizationReader); ok {
+			page, err = reader.ReadVisualization(ctx, sess, reqPath)
+		} else {
 			return domain.FileContent{}, domain.ErrUnsupportedCapability
 		}
-		page, err := reader.ReadVisualization(ctx, sess, reqPath)
 		if err != nil {
 			return domain.FileContent{}, err
 		}
-		// The session or native thread may have changed during file I/O.
+		// Re-verify session workspace and native thread ownership after file I/O.
 		current, err := e.store.GetSession(ctx, sessionID)
 		if err != nil {
 			return domain.FileContent{}, err
 		}
-		if current.WorkspaceDir != sess.WorkspaceDir || current.NativeSessionID != sess.NativeSessionID || current.Harness != sess.Harness {
+		if current.WorkspaceDir != sess.WorkspaceDir {
 			return domain.FileContent{}, domain.ErrForbidden
+		}
+		if threadID, isCodex := codexVisualizationThreadID(reqPath); isCodex {
+			authorized, authErr := e.isCodexThreadAuthorized(ctx, current, threadID)
+			if authErr != nil {
+				return domain.FileContent{}, authErr
+			}
+			if !authorized {
+				return domain.FileContent{}, domain.ErrForbidden
+			}
 		}
 		return page, nil
 	}
