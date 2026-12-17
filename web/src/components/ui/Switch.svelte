@@ -34,14 +34,15 @@
     : 'p-1'}"
 >
   <span
-    class="relative inline-flex h-[1.375rem] w-[2.375rem] items-center rounded-full border transition-colors {checked
-      ? 'border-status-online/50 bg-status-online/25'
-      : 'border-border-default bg-bg-field'}"
+    aria-hidden="true"
+    class="relative inline-flex h-[1.25rem] w-[2.125rem] items-center rounded-full p-[2px] transition-colors duration-150 {checked
+      ? 'bg-[#3d9a72]'
+      : 'bg-[#30302e]'}"
   >
     <span
-      class="inline-block h-[0.9375rem] w-[0.9375rem] rounded-full transition-transform duration-150 {checked
-        ? 'translate-x-[1.125rem] bg-status-online'
-        : 'translate-x-[0.1875rem] bg-text-muted'}"
+      class="inline-block h-[1rem] w-[1rem] rounded-full bg-[#f0efe9] transition-transform duration-150 {checked
+        ? 'translate-x-[0.875rem]'
+        : 'translate-x-0'}"
     ></span>
   </span>
 </button>

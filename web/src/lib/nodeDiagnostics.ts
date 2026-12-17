@@ -1,4 +1,5 @@
 import type { NodeCursor, NodeInfo } from "../gen/client.js";
+import { isLocalNode } from "./nodeIcons.js";
 import { formatSyncAge } from "./sessionList.js";
 
 function resolveNodeEpoch(
@@ -16,10 +17,6 @@ function resolveNodeSeq(cursor: NodeCursor | undefined): number | null {
     return null;
   }
   return cursor.seq;
-}
-
-function isLocalNode(node: NodeInfo, localNodeId: string | null): boolean {
-  return node.nodeId === localNodeId || node.role === "local";
 }
 
 /**

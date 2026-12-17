@@ -1820,9 +1820,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
       expect(onLoadNodeSettings).toHaveBeenCalledWith("node-remote");
 
-      // Navigate to the remote node's "Запуск сред" sub-screen where AutoRename lives.
+      // Navigate to the remote node's "Узел" sub-screen where AutoRename lives.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-launch"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-node"]')!
         .click();
       await flushMicrotasks();
 
@@ -2078,9 +2078,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       // Loaded v1 on Access tab.
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
 
-      // Switch to Launch sub-screen (node-remote) and enable auto-rename -> PUT expectedVersion=1 -> v2.
+      // Switch to Node sub-screen (node-remote) and enable auto-rename -> PUT expectedVersion=1 -> v2.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-launch"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-node"]')!
         .click();
       await flushMicrotasks();
 
@@ -2093,9 +2093,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(remoteVersion).toBe(2);
       expect(remoteSettings.autoRename?.enabled).toBe(true);
 
-      // Switch back to Access sub-screen and add a permission rule -> must send expectedVersion=2 (not stale 1).
+      // Switch back to Harnesses sub-screen and add a permission rule -> must send expectedVersion=2 (not stale 1).
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-access"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-harnesses"]')!
         .click();
       await flushMicrotasks();
 
@@ -2115,9 +2115,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(remoteSettings.permissionRules?.codex?.allow).toContain("npm test*");
       expect(remoteSettings.autoRename?.enabled).toBe(true);
 
-      // Switch back to Launch sub-screen and toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
+      // Switch back to Node sub-screen and toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-launch"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-node"]')!
         .click();
       await flushMicrotasks();
       document

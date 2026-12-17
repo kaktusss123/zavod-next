@@ -1,10 +1,12 @@
 <script lang="ts">
+  import type { XRayMessage, XRayToolCall, XRayTurn } from "../../lib/xray.js";
   import {
     DEFAULT_ACTION_GROUP_PREFERENCE,
     DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
     DEFAULT_READING_FONT_PREFERENCE,
     DEFAULT_READING_FONT_SIZE_PREFERENCE,
-    READING_FONT_SIZE_OPTIONS,
+    MAX_READING_FONT_SIZE,
+    MIN_READING_FONT_SIZE,
     formatLocalPreferenceValue,
     parseReadingFontSize,
     type ActionGroupDefaultPreference,
@@ -14,6 +16,7 @@
     type ReadingFontSizePreference,
     type SinglePreferenceUndoSpec,
   } from "../../stores/preferences.svelte.js";
+  import TurnCard from "../feed/TurnCard.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
@@ -62,13 +65,6 @@
     },
   ];
 
-  const fontSizeOptions: readonly SelectMenuOption<string>[] =
-    READING_FONT_SIZE_OPTIONS.map((sz) => ({
-      value: String(sz),
-      label: `${sz} px`,
-      meta: sz === DEFAULT_READING_FONT_SIZE_PREFERENCE ? "по умолчанию" : undefined,
-    }));
-
   const widthOptions: readonly SegmentedOption<FeedColumnWidthPreference>[] = [
     { value: "narrow", label: "Узкая", meta: "640", testId: "pref-width-narrow" },
     { value: "normal", label: "Обычная", meta: "740", testId: "pref-width-normal" },
@@ -81,14 +77,111 @@
     { value: "expanded", label: "Развёрнуты", testId: "pref-actions-expanded" },
   ];
 
-  let previewManualExpanded = $state<boolean | null>(null);
-  const previewExpanded = $derived(
-    previewManualExpanded ?? preferences.actionGroupDefault === "expanded",
-  );
+  const PREVIEW_TS = "2026-01-01T12:00:00Z";
 
-  $effect(() => {
-    void preferences.actionGroupDefault;
-    previewManualExpanded = null;
+  const previewUserMessage: XRayMessage = {
+    id: "preview-user-1",
+    seq: 1,
+    role: "user",
+    text: "Проверь, как сохраняются размер шрифта и ширина ленты в настройках узла.",
+    createdAt: PREVIEW_TS,
+    attachments: [],
+    streaming: false,
+  };
+
+  const previewReadTool: XRayToolCall = {
+    kind: "tool_call",
+    id: "preview-tool-read",
+    seq: 2,
+    name: "read_file",
+    category: "read",
+    status: "completed",
+    summary: "internal/domain/search_and_settings.go",
+    rawArguments: JSON.stringify({ path: "internal/domain/search_and_settings.go" }),
+    outputTruncated: false,
+    createdAt: PREVIEW_TS,
+    startedAt: PREVIEW_TS,
+    canonical: {
+      kind: "tool_call",
+      toolCallId: "preview-tool-read",
+      name: "read_file",
+      category: "read",
+      status: "completed",
+      summary: "internal/domain/search_and_settings.go",
+    },
+  };
+
+  const previewEditTool: XRayToolCall = {
+    kind: "tool_call",
+    id: "preview-tool-edit",
+    seq: 3,
+    name: "edit_file",
+    category: "edit",
+    status: "completed",
+    summary: "web/src/stores/preferences.svelte.ts",
+    rawArguments: JSON.stringify({ path: "web/src/stores/preferences.svelte.ts" }),
+    outputTruncated: false,
+    createdAt: PREVIEW_TS,
+    startedAt: PREVIEW_TS,
+    canonical: {
+      kind: "tool_call",
+      toolCallId: "preview-tool-edit",
+      name: "edit_file",
+      category: "edit",
+      status: "completed",
+      summary: "web/src/stores/preferences.svelte.ts",
+    },
+  };
+
+  const previewTurn = $derived.by<XRayTurn>(() => {
+    const assistantMsg: XRayMessage = {
+      id: "preview-assistant-1",
+      seq: 4,
+      role: "assistant",
+      text: [
+        "Параметры чтения сохраняются в `NodeSettings` и сразу применяются к ленте диалога:",
+        "",
+        "```ts",
+        `readingFont: "${preferences.readingFont}",`,
+        `readingFontSize: ${preferences.readingFontSize},`,
+        `feedColumnWidth: "${preferences.feedColumnWidth}",`,
+        "```",
+      ].join("\n"),
+      createdAt: PREVIEW_TS,
+      attachments: [],
+      streaming: false,
+    };
+    const actions: XRayToolCall[] = [previewReadTool, previewEditTool];
+    return {
+      id: "preview-turn-1",
+      turnId: "preview-turn-1",
+      startedAt: PREVIEW_TS,
+      status: "completed",
+      segments: [
+        { kind: "user_message", id: "preview-seg-user", message: previewUserMessage },
+        {
+          kind: "action_group",
+          id: "preview-seg-actions",
+          actions,
+          toolCallCount: 2,
+          thinkingCount: 0,
+          categories: ["read", "edit"],
+          actionSummary: "Выполнено 2 действия",
+          hasRunningAction: false,
+          hasFailedAction: false,
+        },
+        { kind: "assistant_message", id: "preview-seg-assistant", message: assistantMsg },
+      ],
+      userMessages: [previewUserMessage],
+      actions,
+      assistantMessages: [assistantMsg],
+      toolCallCount: 2,
+      thinkingCount: 0,
+      categories: ["read", "edit"],
+      actionSummary: "Выполнено 2 действия",
+      hasRunningAction: false,
+      hasFailedAction: false,
+    };
   });
 
   const previewFontCss = $derived(
@@ -99,14 +192,14 @@
         : "var(--font-sans)",
   );
 
-  const previewMaxWidthCss = $derived(
+  const previewColWidthCss = $derived(
     preferences.feedColumnWidth === "narrow"
-      ? "30rem"
+      ? "28rem"
       : preferences.feedColumnWidth === "wide"
-        ? "44rem"
+        ? "40rem"
         : preferences.feedColumnWidth === "full"
           ? "100%"
-          : "36rem",
+          : "34rem",
   );
 
   const typographyModified = $derived(
@@ -132,9 +225,13 @@
     );
   }
 
-  function handleFontSizeChange(raw: string): void {
-    const next: ReadingFontSizePreference = parseReadingFontSize(raw);
+  function stepFontSize(delta: number): void {
     const prev = preferences.readingFontSize;
+    const clamped = Math.max(
+      MIN_READING_FONT_SIZE,
+      Math.min(MAX_READING_FONT_SIZE, prev + delta),
+    );
+    const next: ReadingFontSizePreference = parseReadingFontSize(clamped);
     if (prev === next) return;
     preferences.setReadingFontSize(next);
     onNotifySingleChange("Сохранено", `Размер шрифта: ${next} px`, {
@@ -238,7 +335,7 @@
             Шрифт и размер текста
           </div>
           <p class="mt-0.5 text-xs text-text-muted">
-            Применяется к сообщениям и Markdown-ответам в ленте.
+            Применяется к сообщениям и Markdown-ответам в ленте ({MIN_READING_FONT_SIZE}–{MAX_READING_FONT_SIZE} px).
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
@@ -252,17 +349,45 @@
             {isPhone}
             onChange={handleFontChange}
           />
-          <SelectMenu
-            options={fontSizeOptions}
-            value={String(preferences.readingFontSize)}
-            ariaLabel="Размер шрифта ответов"
-            testId="pref-reading-font-size"
-            align="end"
-            triggerClass="min-w-[5.25rem] font-mono tabular-nums"
-            menuClass="min-w-[10rem]"
-            {isPhone}
-            onChange={handleFontSizeChange}
-          />
+          <div
+            role="group"
+            aria-label="Размер шрифта ответов"
+            data-testid="pref-reading-font-size"
+            class="inline-flex items-center overflow-hidden rounded-[0.4375rem] border border-border-default bg-bg-field {isPhone
+              ? 'min-h-[44px]'
+              : 'h-[2.125rem]'}"
+          >
+            <button
+              type="button"
+              data-testid="pref-reading-font-size-dec"
+              aria-label="Уменьшить размер шрифта"
+              disabled={preferences.readingFontSize <= MIN_READING_FONT_SIZE}
+              onclick={() => stepFontSize(-1)}
+              class="inline-flex h-full items-center justify-center px-2.5 text-text-secondary transition-colors hover:bg-bg-surface hover:text-text-primary focus-visible:!-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
+                ? 'min-w-[44px]'
+                : 'w-8'}"
+            >
+              <Icon name="minus" size={13} />
+            </button>
+            <span
+              data-testid="pref-reading-font-size-value"
+              class="min-w-[3.5rem] border-x border-border-subtle px-2 text-center font-mono text-[0.8125rem] tabular-nums text-text-primary select-none"
+            >
+              {preferences.readingFontSize} px
+            </span>
+            <button
+              type="button"
+              data-testid="pref-reading-font-size-inc"
+              aria-label="Увеличить размер шрифта"
+              disabled={preferences.readingFontSize >= MAX_READING_FONT_SIZE}
+              onclick={() => stepFontSize(1)}
+              class="inline-flex h-full items-center justify-center px-2.5 text-text-secondary transition-colors hover:bg-bg-surface hover:text-text-primary focus-visible:!-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {isPhone
+                ? 'min-w-[44px]'
+                : 'w-8'}"
+            >
+              <Icon name="plus" size={13} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -333,7 +458,7 @@
 
   <section class="space-y-2.5">
     <div class="flex items-center justify-between gap-2">
-      <h3 class="text-[0.8125rem] font-medium text-text-secondary">Предпросмотр</h3>
+      <h3 class="text-[0.8125rem] font-medium text-text-secondary">Предпросмотр ленты</h3>
       <span class="font-mono text-[0.6875rem] text-text-faint tabular-nums">
         {formatLocalPreferenceValue("readingFont", preferences.readingFont)} · {preferences.readingFontSize} px · {formatLocalPreferenceValue("feedColumnWidth", preferences.feedColumnWidth)}
       </span>
@@ -342,56 +467,23 @@
     <div
       data-testid="pref-feed-preview"
       data-group-mode={preferences.actionGroupDefault}
-      class="rounded-lg border border-border-subtle bg-bg-code p-4"
+      class="overflow-hidden rounded-lg border border-border-subtle bg-bg-canvas px-4 py-5"
+      style:--zavod-reading-font={previewFontCss}
+      style:--zavod-reading-font-size={`${preferences.readingFontSize}px`}
+      style:--zavod-col-width={previewColWidthCss}
     >
-      <div
-        class="mx-auto space-y-3 transition-[max-width] duration-150"
-        style:max-width={previewMaxWidthCss}
-      >
-        <div class="rounded-md border border-border-subtle bg-bg-panel/80">
-          <button
-            type="button"
-            aria-expanded={previewExpanded}
-            onclick={() => (previewManualExpanded = !previewExpanded)}
-            class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-text-secondary transition-colors hover:bg-bg-hover cursor-pointer"
-          >
-            <span class="flex min-w-0 items-center gap-2">
-              <Icon
-                name={previewExpanded ? "chevron-down" : "chevron-right"}
-                size={13}
-                class="shrink-0 text-text-muted"
-              />
-              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-text-faint"></span>
-              <span class="truncate font-medium text-text-primary">
-                Выполнено 2 шага
-              </span>
-            </span>
-            <span class="shrink-0 font-mono text-[0.6875rem] text-text-muted">
-              0.4 с
-            </span>
-          </button>
-          {#if previewExpanded}
-            <div class="space-y-1 border-t border-border-subtle px-3 py-2 font-mono text-[0.75rem] text-text-muted">
-              <div class="truncate">Read internal/domain/search_and_settings.go</div>
-              <div class="truncate">Edit web/src/stores/preferences.svelte.ts</div>
-            </div>
-          {/if}
-        </div>
-
-        <div
-          class="space-y-2 leading-[1.6] text-text-primary"
-          style:font-family={previewFontCss}
-          style:font-size={`${preferences.readingFontSize}px`}
-        >
-          <p>
-            Имя и иконка узла сохраняются в <code class="rounded bg-bg-surface px-1 py-0.5 font-mono text-[0.875em] text-text-secondary">NodeSettings</code> и синхронизируются между подключёнными браузерами.
-          </p>
-        </div>
-
-        <div class="overflow-x-auto rounded-md border border-border-subtle bg-bg-panel px-3 py-2 font-mono text-[0.75rem] leading-relaxed">
-          <div class="text-diff-del-text">- readingFont: "system"</div>
-          <div class="text-diff-add-text">+ readingFont: "{preferences.readingFont}", readingFontSize: {preferences.readingFontSize}</div>
-        </div>
+      <div class="zavod-column-shell transition-[width] duration-150">
+        {#key preferences.actionGroupDefault}
+          <TurnCard
+            turn={previewTurn}
+            streams={[]}
+            allEvents={[]}
+            isFirstTurn={true}
+            isActiveTurn={false}
+            defaultActionGroupExpanded={preferences.actionGroupDefault === "expanded"}
+            forceUnfold={true}
+          />
+        {/key}
       </div>
     </div>
   </section>

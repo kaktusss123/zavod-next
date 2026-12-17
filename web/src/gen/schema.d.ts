@@ -1194,8 +1194,7 @@ export interface components {
             feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
             /** @enum {string} */
             readingFont?: "system" | "sans" | "mono";
-            /** @enum {integer} */
-            readingFontSize?: 13 | 14 | 15 | 16 | 18;
+            readingFontSize?: number;
             nodeDisplayName?: string;
             nodeIcon?: string;
             /** @enum {string} */

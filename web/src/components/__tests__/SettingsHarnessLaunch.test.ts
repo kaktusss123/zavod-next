@@ -203,16 +203,16 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         '[data-setting-field="nodes.harnessLaunch"]',
       )!;
       expect(section).not.toBeNull();
-      expect(section.textContent).toContain("стандартный запуск (agy)");
       expect(section.textContent).toContain("/opt/bin/codex · env: 1");
       // Honest UI: no misleading "настроено" chip on default entries.
       expect(section.textContent).not.toContain("настроено");
 
-      // Open agy launch editor row.
+      // Switch to agy tab on the unified Harnesses screen (launch section is already expanded for nodes.harnessLaunch).
       document
-        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
+      expect(section.textContent).toContain("стандартный запуск (agy)");
 
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
@@ -341,7 +341,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
 
       document
-        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
 
@@ -442,7 +442,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         document.querySelector('[data-testid="harness-launch-offline-notice"]'),
       ).not.toBeNull();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
       const saveBtn = document.querySelector<HTMLButtonElement>(
@@ -532,9 +532,15 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
 
       document
-        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
+      if (!document.querySelector('[data-testid="harness-launch-command-agy"]')) {
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+          .click();
+        await flushMicrotasks();
+      }
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
       )!;
@@ -682,9 +688,9 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
       expect(onLoad).toHaveBeenCalledTimes(1);
 
-      // Open agy drawer, edit, and save (which triggers onRefreshNodes -> fresh NodeInfo object)
+      // Select agy tab, edit, and save (which triggers onRefreshNodes -> fresh NodeInfo object)
       document
-        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
 
@@ -771,9 +777,9 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     try {
       await flushMicrotasks();
 
-      // Save v1
+      // Save v1 on agy tab
       document
-        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
       const cmdInput1 = document.querySelector<HTMLInputElement>(
@@ -811,13 +817,17 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
       expect(document.body.textContent).toContain("v2-agy");
 
-      // Navigate away to Access and back to Launch (remounts NodeLaunchSection)
+      // Navigate away to Node overview and back to Harnesses (remounts NodeHarnessesSection)
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-a-node"]')!
+        .click();
+      await flushMicrotasks();
       document
         .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-session"]')!
         .click();
       await flushMicrotasks();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-a-launch"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
       await flushMicrotasks();
 

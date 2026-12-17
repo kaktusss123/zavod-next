@@ -8,6 +8,12 @@
   } from "../../lib/crq.js";
   import ForgeMark from "../ui/ForgeMark.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
+
+  const PROTOCOL_OPTIONS: readonly SegmentedOption<"ssh" | "https">[] = [
+    { value: "ssh", label: "SSH" },
+    { value: "https", label: "HTTPS" },
+  ];
 
   type NodeForgeStatusResponse = Schemas["NodeForgeStatusResponse"];
   type ForgeProviderStatus = Schemas["ForgeProviderStatus"];
@@ -604,16 +610,18 @@
                     class="mt-1 w-full rounded-[0.375rem] border border-[#3d3f3c] bg-[#101110] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[#ecebe6] focus:border-[#9ebce3] focus:outline-none"
                   />
                 </label>
-                <label class="block text-[0.75rem] text-[#aaa9a2]">
-                  Git протокол
-                  <select
-                    bind:value={loginProtocol}
-                    class="mt-1 w-full rounded-[0.375rem] border border-[#3d3f3c] bg-[#101110] px-2.5 py-1.5 text-[0.8125rem] text-[#ecebe6] focus:border-[#9ebce3] focus:outline-none"
-                  >
-                    <option value="ssh">SSH</option>
-                    <option value="https">HTTPS</option>
-                  </select>
-                </label>
+                <div class="block text-[0.75rem] text-[#aaa9a2]">
+                  <div>Git протокол</div>
+                  <div class="mt-1">
+                    <SegmentedControl
+                      options={PROTOCOL_OPTIONS}
+                      value={loginProtocol}
+                      ariaLabel="Git протокол"
+                      layout="equal"
+                      onChange={(next) => (loginProtocol = next)}
+                    />
+                  </div>
+                </div>
               </div>
 
               <label class="block text-[0.75rem] text-[#aaa9a2]">
@@ -697,16 +705,16 @@
 
 <style>
   .zavod-forge-heading {
-    margin: 1.375rem 0 0.5625rem;
-    font-size: 0.9375rem;
-    font-weight: 560;
-    color: #ecebe6;
+    margin: 0 0 0.625rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--zavod-text-secondary);
   }
 
   .zavod-forge-box {
-    border: 1px solid rgba(240, 236, 224, 0.11);
-    border-radius: 0.75rem;
-    background: #1a1b19;
+    border: 1px solid var(--zavod-border-subtle);
+    border-radius: 0.5rem;
+    background: var(--zavod-bg-surface);
     overflow: hidden;
   }
 

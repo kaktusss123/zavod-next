@@ -52,16 +52,22 @@ export function defaultNodeIcon(platform?: string | null, isLocal = false): Node
   return isLocal ? "laptop" : "server";
 }
 
+export function isLocalNode(
+  node: Pick<NodeInfo, "nodeId" | "role"> | null | undefined,
+  localNodeId: string | null | undefined,
+): boolean {
+  if (!node) return false;
+  if (localNodeId) return node.nodeId === localNodeId;
+  return node.role === "local";
+}
+
 export function resolveNodeIcon(
   node: Pick<NodeInfo, "nodeId" | "role" | "icon" | "platform"> | null | undefined,
   localNodeId?: string | null,
 ): NodeIconId {
   const custom = normalizeNodeIconId(node?.icon);
   if (custom) return custom;
-  const isLocal = Boolean(
-    node && (node.role === "local" || (localNodeId && node.nodeId === localNodeId)),
-  );
-  return defaultNodeIcon(node?.platform, isLocal);
+  return defaultNodeIcon(node?.platform, isLocalNode(node, localNodeId));
 }
 
 export function getNodeIconLabel(id: NodeIconId): string {

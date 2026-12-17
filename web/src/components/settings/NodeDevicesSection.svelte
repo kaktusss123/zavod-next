@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { NodeInfo } from "../../gen/client.js";
+  import type { NodeInfo, Schemas } from "../../gen/client.js";
   import { harnessNotice } from "../../lib/harnessAvailability.js";
   import {
     defaultNodeIcon,
@@ -17,7 +17,9 @@
     formatUpdateCheckTime,
     isUpdateBusy,
   } from "../../lib/updates.js";
+  import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import type { UpdatesStore } from "../../stores/updates.svelte.js";
+  import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
   import Devices from "../sidebar/Devices.svelte";
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
@@ -30,10 +32,23 @@
     isLocal: boolean;
     localNodeId?: string | null;
     nodeDisplayName: string;
+    preferences: PreferencesStore;
     isPhone?: boolean;
     aboutOpen?: boolean;
     highlightedField?: string | null;
     updates?: UpdatesStore;
+    externalRemoteSettings?: Schemas["NodeSettingsResponse"] | null;
+    externalRemoteLoading?: boolean;
+    externalRemoteError?: string | null;
+    onRemoteSettingsUpdated?: (
+      nodeId: string,
+      updated: Schemas["NodeSettingsResponse"] | null,
+    ) => void;
+    onLoadNodeSettings?: (nodeId: string) => Promise<Schemas["NodeSettingsResponse"]>;
+    onSaveNodeSettings?: (
+      nodeId: string,
+      body: Schemas["UpdateNodeSettingsRequest"],
+    ) => Promise<Schemas["NodeSettingsResponse"]>;
     canSaveToNode: boolean;
     identitySyncNotice?: string | null;
     onReloadNodeSettings?: () => Promise<void> | void;
@@ -50,10 +65,17 @@
     isLocal,
     localNodeId = null,
     nodeDisplayName,
+    preferences,
     isPhone = false,
     aboutOpen = $bindable(false),
     highlightedField = null,
     updates,
+    externalRemoteSettings,
+    externalRemoteLoading = false,
+    externalRemoteError = null,
+    onRemoteSettingsUpdated,
+    onLoadNodeSettings,
+    onSaveNodeSettings,
     canSaveToNode,
     identitySyncNotice = null,
     onReloadNodeSettings,
@@ -238,10 +260,10 @@
 <div class="space-y-6" data-testid="settings-section-devices">
   <div>
     <h2 class="text-base font-semibold tracking-[-0.015em] text-text-primary">
-      Устройства <span class="font-normal text-text-faint">/</span> {nodeDisplayName}
+      Узел <span class="font-normal text-text-faint">/</span> {nodeDisplayName}
     </h2>
     <p class="mt-1 text-[0.8125rem] text-text-muted">
-      Подключённые браузеры, имя и иконка узла, технические сведения.
+      Имя и иконка узла, автопереименование сессий, подключённые браузеры и технические сведения.
     </p>
   </div>
 
@@ -250,19 +272,8 @@
       role="status"
       class="rounded-lg border border-status-warning/35 bg-status-warning-soft/45 px-3.5 py-2.5 text-xs text-text-primary"
     >
-      Узел сейчас не в сети — QR-вход, имя и иконка узла недоступны для изменения.
+      Узел сейчас не в сети — настройки узла, имя, иконка и QR-вход недоступны для изменения.
     </div>
-  {/if}
-
-  {#if isOnline}
-    <section class="space-y-2.5">
-      <h3 class="text-[0.8125rem] font-medium text-text-secondary">
-        Браузеры и QR-вход
-      </h3>
-      {#key node.nodeId}
-        <Devices nodeId={node.nodeId} />
-      {/key}
-    </section>
   {/if}
 
   <section
@@ -441,6 +452,35 @@
     </div>
   </section>
 
+  {#key node.nodeId}
+    <AutoRenameSection
+      {node}
+      {isLocal}
+      {preferences}
+      {isPhone}
+      highlighted={highlightedField === "nodes.autoRename"}
+      {externalRemoteSettings}
+      {externalRemoteLoading}
+      {externalRemoteError}
+      onReloadRemoteSettings={!isLocal ? onReloadNodeSettings : undefined}
+      {onRemoteSettingsUpdated}
+      {onLoadNodeSettings}
+      {onSaveNodeSettings}
+      {onRefreshNodes}
+    />
+  {/key}
+
+  {#if isOnline}
+    <section class="space-y-2.5">
+      <h3 class="text-[0.8125rem] font-medium text-text-secondary">
+        Браузеры и QR-вход
+      </h3>
+      {#key node.nodeId}
+        <Devices nodeId={node.nodeId} />
+      {/key}
+    </section>
+  {/if}
+
   {#if updates}
     <section
       data-testid="settings-node-updates-card"
@@ -496,7 +536,7 @@
       aria-expanded={aboutOpen}
       data-testid="settings-about-node-toggle"
       onclick={() => (aboutOpen = !aboutOpen)}
-      class="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+      class="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:!-outline-offset-2 cursor-pointer {isPhone
         ? 'min-h-[44px]'
         : ''}"
     >

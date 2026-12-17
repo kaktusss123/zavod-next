@@ -5,6 +5,7 @@
     SessionSummary,
     Stream,
   } from "../../gen/client.js";
+  import { isLocalNode as checkIsLocalNode } from "../../lib/nodeIcons.js";
   import { sessionAddressKey } from "../../lib/sessionList.js";
   import { activeSessionStatusRank } from "../../lib/sidebarListView.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
@@ -113,8 +114,9 @@
     <SessionCard
       {item}
       node={nodesById[item.nodeId]}
-      isLocalNode={item.nodeId === localNodeId ||
-        nodesById[item.nodeId]?.role === "local"}
+      isLocalNode={localNodeId
+        ? item.nodeId === localNodeId
+        : checkIsLocalNode(nodesById[item.nodeId], localNodeId)}
       {active}
       {wsConnected}
       summarySynced={Boolean(nodeSummarySynced[item.nodeId])}

@@ -31,7 +31,6 @@ export interface SettingCatalogField {
   readonly description: string;
   readonly keywords: readonly string[];
   readonly localField?: LocalPreferenceFieldId;
-  readonly requiresActiveSession?: boolean;
 }
 
 export interface SettingCatalogSection {
@@ -67,13 +66,13 @@ export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze
   },
   {
     id: "session",
-    title: "Доступ",
+    title: "Среды",
     scope: "node",
     scopeLabel: "Узел",
     icon: "shield-check",
     resettable: true,
     description:
-      "Режим по умолчанию для новых сессий и списки правил доступа сред на выбранном узле.",
+      "Режим по умолчанию для новых сессий, правила доступа и параметры запуска сред на выбранном узле.",
   },
   {
     id: "nodes",
@@ -197,7 +196,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     scopeLabel: "Синхронизируется",
     icon: "type",
     label: "Размер шрифта ответов",
-    description: "Размер текста сообщений и ответов в ленте: от 13 до 18 px.",
+    description: "Размер текста сообщений и ответов в ленте: от 10 до 28 px.",
     keywords: [
       "размер",
       "шрифт",
@@ -288,39 +287,6 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     localField: "permissionRules",
   },
   {
-    id: "session.modelId",
-    sectionId: "session",
-    scope: "session",
-    scopeLabel: "Сессия",
-    icon: "sparkles",
-    label: "Модель сессии",
-    description: "Модель, сохранённая для текущей открытой сессии.",
-    keywords: ["model", "модель", "сессия", "llm", "оформление"],
-    requiresActiveSession: true,
-  },
-  {
-    id: "session.thinkingLevel",
-    sectionId: "session",
-    scope: "session",
-    scopeLabel: "Сессия",
-    icon: "sliders-horizontal",
-    label: "Глубина рассуждения",
-    description: "Уровень рассуждения (thinking), сохранённый для текущей сессии.",
-    keywords: ["thinking", "глубина", "рассуждение", "reasoning", "low", "medium", "high"],
-    requiresActiveSession: true,
-  },
-  {
-    id: "session.permissionMode",
-    sectionId: "session",
-    scope: "session",
-    scopeLabel: "Сессия",
-    icon: "shield-check",
-    label: "Режим доступа сессии",
-    description: "Политика доступа текущей сессии на узле-владельце.",
-    keywords: ["permission", "доступ", "режим", "sandbox", "авто"],
-    requiresActiveSession: true,
-  },
-  {
     id: "nodes.connections",
     sectionId: "peers",
     scope: "node",
@@ -400,6 +366,8 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "бинарь",
       "команда",
       "запуска",
+      "среды",
+      "среда",
       "agy",
       "codex",
       "pi",
@@ -449,15 +417,12 @@ export function getSettingsSection(id: string): SettingCatalogSection | undefine
 
 export function findSettingsMatches(
   query: string,
-  hasActiveSession: boolean,
+  _hasActiveSession = false,
 ): readonly SettingCatalogField[] {
   const needle = query.trim().toLowerCase();
-  const available = SETTINGS_FIELDS.filter(
-    (field) => !field.requiresActiveSession || hasActiveSession,
-  );
-  if (!needle) return available;
+  if (!needle) return SETTINGS_FIELDS;
 
-  return available.filter((field) => {
+  return SETTINGS_FIELDS.filter((field) => {
     const section = getSettingsSection(field.sectionId);
     const haystack = [
       field.label,

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { NodeInfo, NodeUpdateStatus } from "../../gen/client.js";
-  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import { isLocalNode, resolveNodeIcon } from "../../lib/nodeIcons.js";
   import {
     formatBuildLabel,
     formatChannelLabel,
@@ -52,8 +52,8 @@
 
   const orderedNodes = $derived.by(() =>
     [...nodes].sort((a, b) => {
-      const aLocal = a.role === "local" || a.nodeId === effectiveLocalNodeId;
-      const bLocal = b.role === "local" || b.nodeId === effectiveLocalNodeId;
+      const aLocal = isLocalNode(a, effectiveLocalNodeId);
+      const bLocal = isLocalNode(b, effectiveLocalNodeId);
       if (aLocal !== bLocal) return aLocal ? -1 : 1;
       const aOnline = a.state === "online";
       const bOnline = b.state === "online";
@@ -116,7 +116,7 @@
       if (ch === "edge") seenEdge = true;
       else if (ch === "stable") seenStable = true;
       else continue;
-      if (n.role === "local" || n.nodeId === effectiveLocalNodeId) {
+      if (isLocalNode(n, effectiveLocalNodeId)) {
         localCh = ch;
       }
     }
@@ -204,7 +204,7 @@
     {:else}
     <div class="space-y-2.5">
       {#each orderedNodes as node (node.nodeId)}
-        {@const isLocal = node.role === "local" || node.nodeId === effectiveLocalNodeId}
+        {@const isLocal = isLocalNode(node, effectiveLocalNodeId)}
         {@const isOnline = node.state === "online"}
         {@const status = updates.statusByNode[node.nodeId]}
         {@const checking = Boolean(updates.checkingByNode[node.nodeId])}

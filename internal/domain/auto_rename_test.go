@@ -79,9 +79,17 @@ func TestValidateAndNormalizeNodeSettingsAutoRename(t *testing.T) {
 			t.Fatalf("defaults = (%d, %q, %q)", def.ReadingFontSize, def.NodeDisplayName, def.NodeIcon)
 		}
 
+		for _, validSize := range []int{MinReadingFontSize, 17, MaxReadingFontSize} {
+			sized, err := ValidateAndNormalizeNodeSettings(NodeSettings{ReadingFontSize: validSize})
+			if err != nil || sized.ReadingFontSize != validSize {
+				t.Fatalf("ValidateAndNormalizeNodeSettings(size=%d) = (%d, %v)", validSize, sized.ReadingFontSize, err)
+			}
+		}
+
 		invalid := []NodeSettings{
-			{ReadingFontSize: 12},
-			{ReadingFontSize: 17},
+			{ReadingFontSize: 9},
+			{ReadingFontSize: 29},
+			{ReadingFontSize: -1},
 			{NodeDisplayName: "bad\nname"},
 			{NodeDisplayName: strings.Repeat("a", 81)},
 			{NodeIcon: "rocket"},

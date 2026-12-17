@@ -85,6 +85,8 @@ const (
 	maxAutoRenameModelIDLen   = 256
 	maxAutoRenameThinkingLen  = 64
 	maxNodeDisplayNameRunes   = 80
+	MinReadingFontSize        = 10
+	MaxReadingFontSize        = 28
 	DefaultReadingFontSize    = 15
 )
 
@@ -126,10 +128,10 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 		return NodeSettings{}, fmt.Errorf("%w: invalid readingFont %q", ErrBadRequest, in.ReadingFont)
 	}
 
-	switch in.ReadingFontSize {
-	case 0, DefaultReadingFontSize:
+	switch {
+	case in.ReadingFontSize == 0:
 		out.ReadingFontSize = DefaultReadingFontSize
-	case 13, 14, 16, 18:
+	case in.ReadingFontSize >= MinReadingFontSize && in.ReadingFontSize <= MaxReadingFontSize:
 		out.ReadingFontSize = in.ReadingFontSize
 	default:
 		return NodeSettings{}, fmt.Errorf("%w: invalid readingFontSize %d", ErrBadRequest, in.ReadingFontSize)
