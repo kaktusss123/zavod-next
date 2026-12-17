@@ -46,7 +46,7 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
-  import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import { defaultNodeIcon, normalizeNodeIconId } from "../../lib/nodeIcons.js";
   import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -499,7 +499,7 @@
   <div class="zavod-card-tooltip-node">
     <span class="inline-flex min-w-0 items-center gap-1.5">
       <NodeIcon
-        icon={node ? resolveNodeIcon(node) : defaultNodeIcon(undefined, isLocalNode)}
+        icon={normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocalNode)}
         size={14}
         class="shrink-0 text-[#a1a69f]"
       />
@@ -690,7 +690,7 @@
                     : 'zavod-card-node-icon'}"
                 >
                   <NodeIcon
-                    icon={node ? resolveNodeIcon(node) : defaultNodeIcon(undefined, isLocalNode)}
+                    icon={normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocalNode)}
                     size={12}
                   />
                 </span>

@@ -64,8 +64,12 @@
     restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl);
   }
 
+  const effectiveLocalNodeId = $derived(
+    resolveLocalNodeId(nodes, localNodeId),
+  );
+
   function isLocalNode(node: NodeInfo): boolean {
-    return checkIsLocalNode(node, localNodeId);
+    return checkIsLocalNode(node, effectiveLocalNodeId);
   }
 
   function getNodeName(node: NodeInfo): string {
@@ -85,10 +89,6 @@
       return a.nodeId.localeCompare(b.nodeId, undefined, { numeric: true });
     });
   });
-
-  const effectiveLocalNodeId = $derived(
-    resolveLocalNodeId(orderedNodes, localNodeId),
-  );
 
   const hasOnlineUpdatableNodes = $derived(
     orderedNodes.some(

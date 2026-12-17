@@ -580,7 +580,7 @@
             aria-label={item.ariaLabel}
             aria-describedby={descriptionId}
             onclick={() => handleMenuItemClick(item.kind)}
-            class="flex w-full flex-col justify-center rounded-[0.5rem] px-3 py-2.5 text-left transition-colors hover:bg-[#303030] focus:bg-[#303030] focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="flex w-full flex-col justify-center rounded-[0.5rem] px-3 py-2.5 text-left transition-colors hover:bg-[#303030] focus:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'min-h-[2.5rem]'}"
           >

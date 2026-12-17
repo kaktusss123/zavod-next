@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Tooltip as BitsTooltip } from "bits-ui";
   import { tick, type Snippet } from "svelte";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import {
     isProgrammaticTooltipFocusSuppressed,
     isTooltipFocusSuppressed,
@@ -334,13 +335,6 @@
     }
   }
 
-  function mergeWrapperStyle(style: unknown): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return "z-index: var(--zavod-z-tooltip);";
-    return base.endsWith(";")
-      ? `${base} z-index: var(--zavod-z-tooltip);`
-      : `${base}; z-index: var(--zavod-z-tooltip);`;
-  }
 </script>
 
 <BitsTooltip.Provider delayDuration={120} disableHoverableContent={false}>
@@ -398,7 +392,7 @@
           {#snippet child({ wrapperProps, props })}
             <div
               {...wrapperProps}
-              style={mergeWrapperStyle(wrapperProps.style)}
+              style={mergeFloatingStyle(wrapperProps.style, "var(--zavod-z-tooltip)")}
             >
               <div {...props}>
                 <div class="flex min-w-0 items-center gap-2">

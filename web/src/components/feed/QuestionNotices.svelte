@@ -86,7 +86,7 @@
       tabindex="-1"
       aria-label="Уведомления по вопросам"
       data-testid="question-notices"
-      class="zavod-column-shell scroll-mt-1.5 space-y-1.5 rounded-xl focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1"
+      class="zavod-column-shell scroll-mt-1.5 space-y-1.5 rounded-xl focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1"
     >
       {#each notices as item (makeDialogKey(nodeId, sessionId, item.dialog.requestId))}
         {@const reqId = item.dialog.requestId}
