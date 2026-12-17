@@ -61,9 +61,15 @@ type sessionRuntime struct {
 
 	titleManual          bool
 	autoRenameTriggered  bool
+	autoRenameInFlight   bool
 	autoRenameGen        uint64
 	autoRenameCancel     context.CancelFunc
 	manualRenameInFlight bool
+	manualRenameGen      uint64
+}
+
+func (rt *sessionRuntime) titleGeneratingLocked() bool {
+	return rt.autoRenameInFlight || rt.manualRenameInFlight
 }
 
 func (rt *sessionRuntime) lockWriteState() {
@@ -135,7 +141,7 @@ type Engine struct {
 	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
 	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
 	// It is NEVER held across driver, network, or workspace filesystem I/O.
-	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.writeMu -> rt.mu -> metaMu -> stateMu -> broker.mu.
+	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.writeMu -> rt.mu -> metaMu -> stateMu -> broker.mu / titleStateMu.
 	commitPublishMu sync.Mutex
 
 	sessionsMu      sync.Mutex
@@ -171,6 +177,11 @@ type Engine struct {
 	capsBroadcastRunning bool
 	capsBroadcastPending bool
 	lastBroadcastCaps    []domain.Capabilities
+
+	titleStateMu        sync.Mutex
+	titleStateSubs      map[uint64]*titleStateSub
+	nextTitleStateSubID uint64
+	titleStateClosed    bool
 
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
@@ -245,6 +256,7 @@ func New(cfg Config) (*Engine, error) {
 		inputIntakes:        make(map[inputIntakeKey]chan struct{}),
 		worktreeCache:       make(map[string]*sessionWorktreeScanCache),
 		capsSubs:            make(map[uint64]*capabilitiesSub),
+		titleStateSubs:      make(map[uint64]*titleStateSub),
 		baseCtx:             baseCtx,
 		baseCancel:          baseCancel,
 	}, nil
@@ -323,6 +335,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 
 	e.baseCancel()
 	e.closeCapabilities()
+	e.closeTitleStateSubs()
 
 	e.sessionsMu.Lock()
 	runtimes := make([]*sessionRuntime, 0, len(e.sessions))
@@ -580,6 +593,18 @@ func (e *Engine) isSandboxRestartRequired(sessionID string) bool {
 	return rt.sandboxRestartRequired
 }
 
+func (e *Engine) isTitleGenerating(sessionID string) bool {
+	e.sessionsMu.Lock()
+	rt, ok := e.sessions[sessionID]
+	e.sessionsMu.Unlock()
+	if !ok {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.titleGeneratingLocked()
+}
+
 func newFinalizationContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), finalizationTimeout)
 }
@@ -646,6 +671,7 @@ func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 		e.broker.InvalidateShell()
 		return
 	}
+	summary.TitleGenerating = e.isTitleGenerating(sessionID)
 	e.broker.PublishShell(domain.ShellDelta{
 		NodeID:    meta.NodeID,
 		NodeEpoch: meta.NodeEpoch,

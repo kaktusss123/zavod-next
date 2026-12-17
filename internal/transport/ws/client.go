@@ -16,7 +16,13 @@ import (
 const (
 	backpressureNoticeTimeout = 100 * time.Millisecond
 	maxBufferedShellDeltas    = 4096
+	maxBufferedTitleStates    = 256
 )
+
+type bufferedTitleState struct {
+	nodeEpoch string
+	state     domain.SessionTitleState
+}
 
 type peerShellPhase int
 
@@ -28,13 +34,14 @@ const (
 )
 
 type peerShellState struct {
-	phase          peerShellPhase
-	announcedEpoch string
-	initGen        uint64
-	epoch          string
-	lastSeq        int64
-	buffered       []domain.ShellDelta
-	retryCancel    context.CancelFunc
+	phase               peerShellPhase
+	announcedEpoch      string
+	initGen             uint64
+	epoch               string
+	lastSeq             int64
+	buffered            []domain.ShellDelta
+	bufferedTitleStates []bufferedTitleState
+	retryCancel         context.CancelFunc
 }
 
 type outboundFrame struct {

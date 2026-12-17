@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -557,4 +558,485 @@ func TestEngineAutoRenameDoesNotOverwriteManualPatch(t *testing.T) {
 	if sess.Title != manual {
 		t.Fatalf("title = %q, want manual title %q preserved", sess.Title, manual)
 	}
+}
+
+func waitTitleStateEvent(t *testing.T, ch <-chan domain.SessionTitleState, sessionID string, want bool) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatalf("title state channel closed before receiving session=%s generating=%v", sessionID, want)
+			}
+			if ev.SessionID == sessionID && ev.Generating == want {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for title state session=%s generating=%v", sessionID, want)
+		}
+	}
+}
+
+func TestEngineTitleGeneratingLifecycleAndNotifications(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("initial auto-rename hydrates snapshots, emits start/stop, and clears atomically on commit", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		started := make(chan struct{})
+		release := make(chan struct{})
+		eng := newAutoRenameTestEngine(t, st, func(_ context.Context, _ domain.OneShotRequest) (string, error) {
+			close(started)
+			<-release
+			return "Generated Initial Title", nil
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Prompt draft", Harness: "codex"})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-tg-1",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Please debug title shimmer animation",
+		}); err != nil {
+			t.Fatalf("SubmitInput: %v", err)
+		}
+
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, true)
+		<-started
+
+		// Mid-flight shell & session snapshots must report TitleGenerating=true.
+		shellSub, err := eng.SubscribeShell(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeShell: %v", err)
+		}
+		defer shellSub.Close()
+		foundShell := false
+		for _, item := range shellSub.Snapshot().Items {
+			if item.ID == created.Session.ID {
+				foundShell = true
+				if !item.TitleGenerating {
+					t.Fatalf("SubscribeShell snapshot TitleGenerating = false, want true")
+				}
+			}
+		}
+		if !foundShell {
+			t.Fatalf("session %s missing from SubscribeShell snapshot", created.Session.ID)
+		}
+
+		sessSub, err := eng.SubscribeSession(ctx, created.Session.ID, "", 0)
+		if err != nil {
+			t.Fatalf("SubscribeSession: %v", err)
+		}
+		defer sessSub.Close()
+		if sessSub.Initial().Snapshot == nil || !sessSub.Initial().Snapshot.Session.TitleGenerating {
+			t.Fatalf("SubscribeSession snapshot TitleGenerating = false, want true")
+		}
+
+		close(release)
+
+		// ShellDelta committing the new title must already carry TitleGenerating=false.
+		deadline := time.After(3 * time.Second)
+		gotRenamedDelta := false
+		for !gotRenamedDelta {
+			select {
+			case delta := <-shellSub.Events():
+				for _, u := range delta.Upserts {
+					if u.ID == created.Session.ID && u.Title == "Generated Initial Title" {
+						if u.TitleGenerating {
+							t.Fatalf("committed rename ShellDelta still had TitleGenerating=true")
+						}
+						gotRenamedDelta = true
+					}
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for renamed ShellDelta")
+			}
+		}
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, false)
+	})
+
+	t.Run("initial auto-rename failure and manual rename clear generating state cleanly", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		var failMode atomic.Bool
+		failMode.Store(true)
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		eng := newAutoRenameTestEngine(t, st, func(callCtx context.Context, _ domain.OneShotRequest) (string, error) {
+			started <- struct{}{}
+			if failMode.Load() {
+				return "", errors.New("model failed")
+			}
+			select {
+			case <-release:
+				return "Late Auto Title", nil
+			case <-callCtx.Done():
+				return "", callCtx.Err()
+			}
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		// 1. Failing initial auto-rename clears generating immediately.
+		s1, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Will fail", Harness: "codex"})
+		if err != nil {
+			t.Fatalf("CreateSession(1): %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-tg-fail",
+			SessionID: s1.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "First prompt",
+		}); err != nil {
+			t.Fatalf("SubmitInput(1): %v", err)
+		}
+		waitTitleStateEvent(t, titleSub.Events(), s1.Session.ID, true)
+		waitTitleStateEvent(t, titleSub.Events(), s1.Session.ID, false)
+
+		// 2. Manual PatchSession(Title) clears generating before publishing ShellDelta.
+		failMode.Store(false)
+		s2, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Will manual rename", Harness: "codex"})
+		if err != nil {
+			t.Fatalf("CreateSession(2): %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-tg-manual",
+			SessionID: s2.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Another first prompt",
+		}); err != nil {
+			t.Fatalf("SubmitInput(2): %v", err)
+		}
+		waitTitleStateEvent(t, titleSub.Events(), s2.Session.ID, true)
+		<-started
+
+		manual := "User Custom Title"
+		patched, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: s2.Session.ID,
+			Title:     &manual,
+		})
+		if err != nil {
+			t.Fatalf("PatchSession: %v", err)
+		}
+		if patched.TitleGenerating {
+			t.Fatalf("PatchSession returned TitleGenerating=true, want false")
+		}
+		waitTitleStateEvent(t, titleSub.Events(), s2.Session.ID, false)
+		close(release)
+	})
+
+	t.Run("multi-turn session after restart does not flicker titleGenerating", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		eng1 := newAutoRenameTestEngine(t, st, func(_ context.Context, _ domain.OneShotRequest) (string, error) {
+			return "Should Not Run", nil
+		})
+		created, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{Title: "Existing multi-turn", Harness: "codex"})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-mt-1",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Turn 1",
+		}); err != nil {
+			t.Fatalf("SubmitInput(1): %v", err)
+		}
+
+		// Simulate restart with fresh engine instance & auto-rename enabled.
+		eng2 := newAutoRenameTestEngine(t, st, func(_ context.Context, _ domain.OneShotRequest) (string, error) {
+			t.Errorf("CompleteOnce must not run on multi-turn session")
+			return "Unexpected", nil
+		})
+		if _, err := eng2.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+		titleSub, err := eng2.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		if _, err := eng2.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-mt-2",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Turn 2",
+		}); err != nil {
+			t.Fatalf("SubmitInput(2): %v", err)
+		}
+		select {
+		case ev := <-titleSub.Events():
+			t.Fatalf("unexpected title state flicker on multi-turn session: %+v", ev)
+		case <-time.After(120 * time.Millisecond):
+		}
+	})
+
+	t.Run("manual RegenerateSessionTitle emits start/stop on success and error", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		var calls atomic.Int32
+		started := make(chan struct{}, 2)
+		release := make(chan struct{})
+		eng := newAutoRenameTestEngine(t, st, func(_ context.Context, _ domain.OneShotRequest) (string, error) {
+			n := calls.Add(1)
+			started <- struct{}{}
+			if n == 1 {
+				<-release
+				return "Manual Regenerated Title", nil
+			}
+			return "", errors.New("boom")
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:       "Manual Initial",
+			TitleManual: true,
+			Harness:     "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-mr-1",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Regenerate me",
+		}); err != nil {
+			t.Fatalf("SubmitInput: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+		shellSub, err := eng.SubscribeShell(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeShell: %v", err)
+		}
+		defer shellSub.Close()
+
+		done := make(chan domain.Session, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			s, err := eng.RegenerateSessionTitle(ctx, created.Session.ID)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			done <- s
+		}()
+
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, true)
+		<-started
+		close(release)
+
+		select {
+		case err := <-errCh:
+			t.Fatalf("RegenerateSessionTitle: %v", err)
+		case s := <-done:
+			if s.Title != "Manual Regenerated Title" || s.TitleGenerating {
+				t.Fatalf("regenerated session = (%q, generating=%v), want (%q, false)", s.Title, s.TitleGenerating, "Manual Regenerated Title")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for RegenerateSessionTitle")
+		}
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, false)
+
+		// Verify committed ShellDelta carried TitleGenerating=false alongside new title.
+		deadline := time.After(3 * time.Second)
+		gotDelta := false
+		for !gotDelta {
+			select {
+			case d := <-shellSub.Events():
+				for _, u := range d.Upserts {
+					if u.ID == created.Session.ID && u.Title == "Manual Regenerated Title" {
+						if u.TitleGenerating {
+							t.Fatalf("manual regen ShellDelta had TitleGenerating=true")
+						}
+						gotDelta = true
+					}
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for manual regen ShellDelta")
+			}
+		}
+
+		// Failing manual regeneration must also clear generating state cleanly.
+		if _, err := eng.RegenerateSessionTitle(ctx, created.Session.ID); err == nil {
+			t.Fatalf("expected second RegenerateSessionTitle to fail")
+		}
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, true)
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, false)
+	})
+
+	t.Run("concurrent initial auto-rename, manual rename, and regeneration never strand generating true", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		var callCount atomic.Int32
+		eng := newAutoRenameTestEngine(t, st, func(callCtx context.Context, _ domain.OneShotRequest) (string, error) {
+			n := callCount.Add(1)
+			select {
+			case <-time.After(time.Duration(n%4) * time.Millisecond):
+			case <-callCtx.Done():
+				return "", callCtx.Err()
+			}
+			if n%3 == 0 {
+				return "", errors.New("transient model failure")
+			}
+			return fmt.Sprintf("Generated Title %d", n), nil
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		var eventsMu sync.Mutex
+		historyBySession := make(map[string][]bool)
+		collectDone := make(chan struct{})
+		go func() {
+			defer close(collectDone)
+			for ev := range titleSub.Events() {
+				eventsMu.Lock()
+				historyBySession[ev.SessionID] = append(historyBySession[ev.SessionID], ev.Generating)
+				eventsMu.Unlock()
+			}
+		}()
+
+		const iterations = 25
+		sessionIDs := make([]string, 0, iterations)
+		for i := range iterations {
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+				Title:   fmt.Sprintf("Draft %d", i),
+				Harness: "codex",
+			})
+			if err != nil {
+				t.Fatalf("CreateSession(%d): %v", i, err)
+			}
+			sessionIDs = append(sessionIDs, created.Session.ID)
+
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				CommandID: fmt.Sprintf("cmd-conc-%d", i),
+				SessionID: created.Session.ID,
+				Mode:      domain.InputModeSend,
+				Text:      fmt.Sprintf("Investigate concurrency %d", i),
+			}); err != nil {
+				t.Fatalf("SubmitInput(%d): %v", i, err)
+			}
+
+			var wg sync.WaitGroup
+			wg.Add(3)
+			go func(sid string, idx int) {
+				defer wg.Done()
+				manual := fmt.Sprintf("Manual %d", idx)
+				_, _ = eng.PatchSession(ctx, domain.PatchSessionCmd{
+					SessionID: sid,
+					Title:     &manual,
+				})
+			}(created.Session.ID, i)
+			go func(sid string) {
+				defer wg.Done()
+				_, _ = eng.RegenerateSessionTitle(ctx, sid)
+			}(created.Session.ID)
+			go func(sid string) {
+				defer wg.Done()
+				_, _ = eng.RegenerateSessionTitle(ctx, sid)
+			}(created.Session.ID)
+			wg.Wait()
+		}
+
+		// Wait until every session settles to TitleGenerating == false in live snapshots.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			shellSub, err := eng.SubscribeShell(ctx)
+			if err != nil {
+				t.Fatalf("SubscribeShell: %v", err)
+			}
+			snap := shellSub.Snapshot()
+			shellSub.Close()
+			anyGenerating := false
+			for _, item := range snap.Items {
+				if item.TitleGenerating {
+					anyGenerating = true
+					break
+				}
+			}
+			if !anyGenerating {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for all sessions to clear TitleGenerating in shell snapshot")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		titleSub.Close()
+		<-collectDone
+
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		for _, sid := range sessionIDs {
+			seq := historyBySession[sid]
+			if len(seq) == 0 {
+				continue
+			}
+			if seq[len(seq)-1] {
+				t.Fatalf("session %s ended with stale Generating=true; history=%v", sid, seq)
+			}
+			for i := 1; i < len(seq); i++ {
+				if seq[i] == seq[i-1] {
+					t.Fatalf("session %s emitted non-alternating title states: %v", sid, seq)
+				}
+			}
+		}
+	})
 }

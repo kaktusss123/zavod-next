@@ -463,6 +463,18 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			Capabilities: caps,
 		})
 
+	case FrameSessionTitleState:
+		var state domain.SessionTitleState
+		if err := json.Unmarshal(env.Payload, &state); err != nil || state.SessionID == "" {
+			return
+		}
+		pc.hub.broadcastPeerEvent(pc, HubEvent{
+			Type:       HubEventSessionTitleState,
+			NodeID:     pc.peerID,
+			NodeEpoch:  pc.nodeInfoSnapshot().NodeEpoch,
+			TitleState: &state,
+		})
+
 	case FrameSessionHistory:
 		pc.mu.Lock()
 		sub := pc.sessionSubs[env.ID]

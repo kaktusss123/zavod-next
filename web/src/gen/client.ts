@@ -60,6 +60,7 @@ export type ShellSnapshotFrame = Schemas["ShellSnapshotFrame"];
 export type ShellDeltaFrame = Schemas["ShellDeltaFrame"];
 export type NodeStatusFrame = Schemas["NodeStatusFrame"];
 export type NodeUpdateFrame = Schemas["NodeUpdateFrame"];
+export type SessionTitleStateFrame = Schemas["SessionTitleStateFrame"];
 export type SessionSnapshotFrame = Schemas["SessionSnapshotFrame"];
 export type SessionEventsFrame = Schemas["SessionEventsFrame"];
 export type SessionResyncRequiredFrame = Schemas["SessionResyncRequiredFrame"];

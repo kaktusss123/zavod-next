@@ -68,6 +68,8 @@ export function describeServerFrame(frame: WSServerFrame): string {
       return `${frame.nodeId}:${frame.status.state}:${frame.status.channel}`;
     case "node.capabilities":
       return `${frame.nodeId}:${frame.capabilities.length}`;
+    case "session.title_state":
+      return `${frame.nodeId}:${frame.sessionId}:${String(frame.generating)}`;
     case "session.history":
     case "session.snapshot":
       return `${frame.subId}@${frame.seq}`;

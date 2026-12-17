@@ -1690,6 +1690,21 @@ func (e SessionTaskSource) Valid() bool {
 	}
 }
 
+// Defines values for SessionTitleStateFrameType.
+const (
+	SessionTitleStateFrameTypeSessionTitleState SessionTitleStateFrameType = "session.title_state"
+)
+
+// Valid indicates whether the value is a known member of the SessionTitleStateFrameType enum.
+func (e SessionTitleStateFrameType) Valid() bool {
+	switch e {
+	case SessionTitleStateFrameTypeSessionTitleState:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SetNodeUpdateChannelRequestChannel.
 const (
 	SetNodeUpdateChannelRequestChannelEdge   SetNodeUpdateChannelRequestChannel = "edge"
@@ -3569,8 +3584,11 @@ type Session struct {
 	Task          *SessionTask  `json:"task,omitempty"`
 	ThinkingLevel *string       `json:"thinkingLevel,omitempty"`
 	Title         string        `json:"title"`
-	UpdatedAt     time.Time     `json:"updatedAt"`
-	WorkspaceDir  string        `json:"workspaceDir"`
+
+	// TitleGenerating True while the owning node is currently generating or regenerating the session title.
+	TitleGenerating *bool     `json:"titleGenerating,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+	WorkspaceDir    string    `json:"workspaceDir"`
 }
 
 // SessionEventPayload defines model for SessionEventPayload.
@@ -3785,7 +3803,10 @@ type SessionSummary struct {
 	StatusChangedAt *time.Time   `json:"statusChangedAt,omitempty"`
 	Task            *SessionTask `json:"task,omitempty"`
 	Title           string       `json:"title"`
-	UpdatedAt       time.Time    `json:"updatedAt"`
+
+	// TitleGenerating True while the owning node is currently generating or regenerating the session title.
+	TitleGenerating *bool     `json:"titleGenerating,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 // SessionTask defines model for SessionTask.
@@ -3810,6 +3831,17 @@ type SessionTaskPatch struct {
 
 // SessionTaskSource Origin of the task reference bound to a session.
 type SessionTaskSource string
+
+// SessionTitleStateFrame defines model for SessionTitleStateFrame.
+type SessionTitleStateFrame struct {
+	Generating bool                       `json:"generating"`
+	NodeId     string                     `json:"nodeId"`
+	SessionId  string                     `json:"sessionId"`
+	Type       SessionTitleStateFrameType `json:"type"`
+}
+
+// SessionTitleStateFrameType defines model for SessionTitleStateFrame.Type.
+type SessionTitleStateFrameType string
 
 // SetNodeUpdateChannelRequest defines model for SetNodeUpdateChannelRequest.
 type SetNodeUpdateChannelRequest struct {
@@ -6069,6 +6101,40 @@ func (t *WSServerFrame) MergeNodeCapabilitiesFrame(v NodeCapabilitiesFrame) erro
 	return err
 }
 
+// AsSessionTitleStateFrame returns the union data inside the WSServerFrame as a SessionTitleStateFrame
+func (t WSServerFrame) AsSessionTitleStateFrame() (SessionTitleStateFrame, error) {
+	var body SessionTitleStateFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromSessionTitleStateFrame overwrites any union data inside the WSServerFrame as the provided SessionTitleStateFrame
+func (t *WSServerFrame) FromSessionTitleStateFrame(v SessionTitleStateFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.title_state"}`))
+	t.union = b
+	return err
+}
+
+// MergeSessionTitleStateFrame performs a merge with any union data inside the WSServerFrame, using the provided SessionTitleStateFrame
+func (t *WSServerFrame) MergeSessionTitleStateFrame(v SessionTitleStateFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"session.title_state"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsSessionSnapshotFrame returns the union data inside the WSServerFrame as a SessionSnapshotFrame
 func (t WSServerFrame) AsSessionSnapshotFrame() (SessionSnapshotFrame, error) {
 	var body SessionSnapshotFrame
@@ -6269,6 +6335,8 @@ func (t WSServerFrame) ValueByDiscriminator() (any, error) {
 		return t.AsSessionSnapshotFrame()
 	case "session.subscription_error":
 		return t.AsSessionSubscriptionErrorFrame()
+	case "session.title_state":
+		return t.AsSessionTitleStateFrame()
 	case "shell.delta":
 		return t.AsShellDeltaFrame()
 	case "shell.snapshot":

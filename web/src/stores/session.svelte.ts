@@ -1,4 +1,4 @@
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type {
   Dialog,
   ErrorCode,
@@ -167,6 +167,10 @@ export class SessionStore {
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
   private readonly now: () => number;
   private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
+  private readonly manualRegeneratingTokens = new SvelteMap<string, number>();
+  private readonly serverTitleGeneratingKeys = new SvelteSet<string>();
+  private readonly lastObservedTitles = new SvelteMap<string, string>();
+  private nextManualRegenToken = 0;
   private readonly eventIndex = new SessionEventIndex();
   private readonly streamVersions = new SvelteMap<string, number>();
   private readonly streamControlVersions = new SvelteMap<string, number>();
@@ -509,15 +513,89 @@ export class SessionStore {
     return this.resubscribe(forceFullSnapshot);
   }
 
+  handleConnectionOpen(): void {
+    // Drop pre-disconnect server title-generating flags until each online node
+    // delivers its fresh shell.snapshot on the new WebSocket connection.
+    this.serverTitleGeneratingKeys.clear();
+  }
+
   handleFrame(frame: WSServerFrame): void {
     if (frame.type === "shell.snapshot") {
       this.recordServerTime(frame.nodeId, frame.serverTime);
       this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+      const prefix = sessionAddressKey(frame.nodeId, "");
+      for (const key of Array.from(this.serverTitleGeneratingKeys)) {
+        if (key.startsWith(prefix)) {
+          this.serverTitleGeneratingKeys.delete(key);
+        }
+      }
+      for (const key of Array.from(this.lastObservedTitles.keys())) {
+        if (key.startsWith(prefix)) {
+          this.lastObservedTitles.delete(key);
+        }
+      }
+      for (const item of frame.items) {
+        const key = sessionAddressKey(frame.nodeId, item.id);
+        this.lastObservedTitles.set(key, item.title);
+        if (item.titleGenerating) {
+          this.serverTitleGeneratingKeys.add(key);
+        }
+      }
+      return;
+    }
+    if (frame.type === "shell.delta") {
+      for (const removedId of frame.removedIds) {
+        const key = sessionAddressKey(frame.nodeId, removedId);
+        this.serverTitleGeneratingKeys.delete(key);
+        this.manualRegeneratingTokens.delete(key);
+        this.lastObservedTitles.delete(key);
+      }
+      for (const upsert of frame.upserts) {
+        const key = sessionAddressKey(frame.nodeId, upsert.id);
+        const prevTitle = this.lastObservedTitles.get(key);
+        this.lastObservedTitles.set(key, upsert.title);
+        // Never add to serverTitleGeneratingKeys from unordered shell.delta; only
+        // clear early when a committed title change lands before session.title_state(false).
+        if (
+          upsert.titleGenerating !== true &&
+          ((prevTitle !== undefined && upsert.title !== prevTitle) ||
+            (this.activeNodeId === frame.nodeId &&
+              this.activeSessionId === upsert.id &&
+              this.session &&
+              upsert.title !== this.session.title))
+        ) {
+          this.serverTitleGeneratingKeys.delete(key);
+          this.manualRegeneratingTokens.delete(key);
+        }
+      }
+      return;
+    }
+    if (frame.type === "session.title_state") {
+      const key = sessionAddressKey(frame.nodeId, frame.sessionId);
+      if (frame.generating) {
+        this.serverTitleGeneratingKeys.add(key);
+      } else {
+        this.serverTitleGeneratingKeys.delete(key);
+        this.manualRegeneratingTokens.delete(key);
+      }
       return;
     }
     if (frame.type === "node.status") {
       if (frame.nodeEpoch) {
         this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+      }
+      if (frame.state === "offline") {
+        const prefix = sessionAddressKey(frame.nodeId, "");
+        for (const key of Array.from(this.serverTitleGeneratingKeys)) {
+          if (key.startsWith(prefix)) {
+            this.serverTitleGeneratingKeys.delete(key);
+          }
+        }
+        for (const key of Array.from(this.manualRegeneratingTokens.keys())) {
+          if (key.startsWith(prefix)) {
+            this.manualRegeneratingTokens.delete(key);
+          }
+        }
       }
       if (
         frame.nodeId === this.activeNodeId &&
@@ -806,6 +884,8 @@ export class SessionStore {
     this.history = null;
     this.pendingResumeSnapshot = null;
     this.session = input.session;
+    const loadedKey = sessionAddressKey(input.nodeId, input.sessionId);
+    this.lastObservedTitles.set(loadedKey, input.session.title);
     this.streams = input.streams;
     this._events = input.events;
     this.queue = sortQueue(input.queue);
@@ -972,6 +1052,32 @@ export class SessionStore {
   clearControlSessions(nodeId: string, removedIds: readonly string[]): void {
     this.controlOps.clearSessions(nodeId, removedIds);
     this.purgeOfflineSnapshots(nodeId, removedIds);
+    for (const sessionId of removedIds) {
+      const key = sessionAddressKey(nodeId, sessionId);
+      this.manualRegeneratingTokens.delete(key);
+      this.serverTitleGeneratingKeys.delete(key);
+      this.lastObservedTitles.delete(key);
+    }
+  }
+
+  isTitleGenerating(
+    nodeId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): boolean {
+    if (!nodeId || !sessionId) return false;
+    const key = sessionAddressKey(nodeId, sessionId);
+    return (
+      this.manualRegeneratingTokens.has(key) ||
+      this.serverTitleGeneratingKeys.has(key)
+    );
+  }
+
+  isManualTitleRegenerating(
+    nodeId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): boolean {
+    if (!nodeId || !sessionId) return false;
+    return this.manualRegeneratingTokens.has(sessionAddressKey(nodeId, sessionId));
   }
 
   /**
@@ -1075,18 +1181,38 @@ export class SessionStore {
     );
   }
 
-  regenerateTitle(): Promise<Session | null> {
+  async regenerateTitle(): Promise<Session | null> {
     // Authoritative session metadata updates arrive in monotonic seq order over
     // the session subscription, so the unordered HTTP response must not
     // overwrite WS state.
-    return this.runActiveRequest((api, nodeId, sessionId) => {
-      if (!api.regenerateSessionTitle) {
-        return Promise.reject(
-          new Error("Перегенерация названия недоступна на этом сервере."),
-        );
+    const { api, activeNodeId: nodeId, activeSessionId: sessionId, generation } = this;
+    if (!api || !nodeId || !sessionId) return null;
+    if (!api.regenerateSessionTitle) {
+      throw new Error("Перегенерация названия недоступна на этом сервере.");
+    }
+    const key = sessionAddressKey(nodeId, sessionId);
+    if (this.manualRegeneratingTokens.has(key)) {
+      return null;
+    }
+    const isCurrent = () =>
+      generation === this.generation &&
+      nodeId === this.activeNodeId &&
+      sessionId === this.activeSessionId;
+
+    const token = ++this.nextManualRegenToken;
+    this.manualRegeneratingTokens.set(key, token);
+    try {
+      const updated = await api.regenerateSessionTitle(nodeId, sessionId);
+      if (!isCurrent()) return null;
+      return updated;
+    } catch (error) {
+      if (!isCurrent()) return null;
+      throw error;
+    } finally {
+      if (this.manualRegeneratingTokens.get(key) === token) {
+        this.manualRegeneratingTokens.delete(key);
       }
-      return api.regenerateSessionTitle(nodeId, sessionId);
-    });
+    }
   }
 
   /**
@@ -1272,6 +1398,8 @@ export class SessionStore {
   ): void {
     if (!this.session || this.session.id !== sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
+    const { titleGenerating: _ephemeralTitleGenerating, ...persistedSession } =
+      this.session;
     this.offlineSnapshots.delete(key);
     this.offlineSnapshots.set(key, {
       nodeId,
@@ -1279,7 +1407,7 @@ export class SessionStore {
       nodeEpoch,
       seq,
       savedAtMs: this.now(),
-      session: { ...this.session },
+      session: persistedSession,
       streams: [...this.streams],
       events: this.events,
       queue: [...this.queue],
@@ -1478,6 +1606,7 @@ export class SessionStore {
 
       case "session": {
         if (payload.session) {
+          const prevTitle = this.session?.title;
           const rootId =
             this.streams.find((s) => s.role === "root")?.id ??
             this.streams[0]?.id ??
@@ -1494,6 +1623,16 @@ export class SessionStore {
           this.session = payload.session;
           this.sandboxRestartRequired = payload.session.sandboxRestartRequired;
           if (this.activeNodeId && this.activeSessionId) {
+            const key = sessionAddressKey(this.activeNodeId, this.activeSessionId);
+            this.lastObservedTitles.set(key, payload.session.title);
+            if (
+              prevTitle !== undefined &&
+              payload.session.title !== prevTitle &&
+              payload.session.titleGenerating !== true
+            ) {
+              this.serverTitleGeneratingKeys.delete(key);
+              this.manualRegeneratingTokens.delete(key);
+            }
             this.controlOps.syncFromSession(
               this.activeNodeId,
               this.activeSessionId,

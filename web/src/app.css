@@ -158,6 +158,36 @@ body { font-size: 0.875rem; }
   animation-delay: calc(var(--bar-index, 0) * 80ms - 6400ms);
 }
 
+/* Session title generation sweep (global name so Header + Sidebar card stay phase-locked via syncWaveAnimation) */
+@keyframes zavod-title-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  78%, to {
+    background-position: 0% 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) or (-webkit-background-clip: text) {
+    .zavod-title-generating {
+      color: var(--chalk-3, #999992);
+      background-image: linear-gradient(
+        108deg,
+        var(--chalk-3, #999992) 34%,
+        #fffefa 50%,
+        var(--chalk-3, #999992) 66%
+      );
+      background-size: 260% 100%;
+      background-position: 100% 0;
+      -webkit-background-clip: text;
+      background-clip: text;
+      -webkit-text-fill-color: transparent;
+      animation: zavod-title-sweep 2.1s linear infinite;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zavod-tick-active {
     animation: none;
@@ -165,5 +195,11 @@ body { font-size: 0.875rem; }
   .zavod-activity-bar-animated {
     animation: none !important;
     opacity: 0.85;
+  }
+  .zavod-title-generating {
+    animation: none !important;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--chalk-2, #bdbeb8);
   }
 }

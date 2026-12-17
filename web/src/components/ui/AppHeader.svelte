@@ -10,6 +10,7 @@
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
   import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
+  import { syncWaveAnimation } from "../../lib/waveSync.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { LayoutStore } from "../../stores/layout.svelte.js";
@@ -83,6 +84,14 @@
 
   let headerTaskMenuOpen = $state(false);
   const headerTaskScopeKey = $derived(`${openGeneration}:${session?.id ?? ""}`);
+  const pendingTitleGenerating = $derived(
+    wsConnected &&
+      (node ? node.state === "online" : true) &&
+      sessionStore.isTitleGenerating(
+        sessionStore.activeNodeId ?? summary?.nodeId,
+        sessionStore.activeSessionId ?? summary?.id,
+      ),
+  );
 
   $effect(() => {
     void headerTaskScopeKey;
@@ -386,7 +395,13 @@
         <div class="inline-flex min-w-0 max-w-full items-center px-[0.5625rem] py-[0.4375rem]">
           <h1
             data-testid="pending-session-title"
-            class="zavod-conv-title font-semibold truncate"
+            data-title-generating={pendingTitleGenerating ? "true" : "false"}
+            use:syncWaveAnimation={{
+              active: pendingTitleGenerating,
+              animationName: "zavod-title-sweep",
+              count: 1,
+            }}
+            class="zavod-conv-title font-semibold truncate {pendingTitleGenerating ? 'zavod-title-generating' : ''}"
           >
             {summary?.title?.trim() || "Сессия"}
           </h1>

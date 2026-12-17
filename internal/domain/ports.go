@@ -133,6 +133,18 @@ type NodeCapabilitiesService interface {
 	SubscribeCapabilities(ctx context.Context) (CapabilitiesSubscription, error)
 }
 
+// TitleStateSubscription streams ephemeral title-generation start/stop transitions.
+type TitleStateSubscription interface {
+	Events() <-chan SessionTitleState
+	Close()
+}
+
+// SessionTitleStateService is an optional EngineService port for subscribing
+// to live session title generation state changes.
+type SessionTitleStateService interface {
+	SubscribeTitleState(ctx context.Context) (TitleStateSubscription, error)
+}
+
 // EngineService is the primary application port implemented by internal/engine and called by internal/transport.
 type EngineService interface {
 	NodeInfo(ctx context.Context) (NodeInfo, error)

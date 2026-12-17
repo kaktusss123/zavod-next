@@ -261,6 +261,10 @@ func (e *Engine) LookupCreateReceipt(ctx context.Context, commandID string) (str
 }
 
 func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (domain.Session, error) {
+	return e.patchSession(ctx, cmd, false)
+}
+
+func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, clearManualRename bool) (domain.Session, error) {
 	if err := cmd.Validate(); err != nil {
 		return domain.Session{}, err
 	}
@@ -281,11 +285,6 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	if cmd.MutatesArchive() {
 		e.setArchiveReleaseLocked(cmd.SessionID, sess.ArchivedAt != nil)
 	}
-	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
-	e.publishSessionAndShell(ev)
-	if cmd.Snooze != nil && cmd.Snooze.Mode == domain.SessionSnoozeModeTimed {
-		e.notifySnoozeSchedule()
-	}
 
 	var (
 		liveRT           *sessionRuntime
@@ -295,12 +294,27 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	if cmd.Title != nil {
 		rt := e.getOrCreateRuntime(cmd.SessionID)
 		rt.mu.Lock()
+		wasGenerating := rt.titleGeneratingLocked()
 		rt.titleManual = true
 		rt.autoRenameTriggered = true
+		rt.autoRenameInFlight = false
+		if clearManualRename {
+			rt.manualRenameInFlight = false
+			rt.manualRenameGen++
+		}
 		autoRenameCancel = rt.autoRenameCancel
 		rt.autoRenameCancel = nil
 		rt.autoRenameGen++
+		if wasGenerating && !rt.titleGeneratingLocked() {
+			e.publishTitleState(cmd.SessionID, false)
+		}
 		rt.mu.Unlock()
+	}
+	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
+	sess.TitleGenerating = e.isTitleGenerating(cmd.SessionID)
+	e.publishSessionAndShell(ev)
+	if cmd.Snooze != nil && cmd.Snooze.Mode == domain.SessionSnoozeModeTimed {
+		e.notifySnoozeSchedule()
 	}
 	if cmd.PermissionMode != nil && strings.TrimSpace(*cmd.PermissionMode) != "" {
 		e.sessionsMu.Lock()
@@ -462,10 +476,17 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 			oldLaunchID = rt.unconfirmedLaunchID
 			rt.unconfirmedDS = nil
 		}
+		wasTitleGenerating := rt.titleGeneratingLocked()
 		rt.deleted = true
+		rt.autoRenameInFlight = false
+		rt.manualRenameInFlight = false
 		autoRenameCancel = rt.autoRenameCancel
 		rt.autoRenameCancel = nil
 		rt.autoRenameGen++
+		rt.manualRenameGen++
+		if wasTitleGenerating {
+			e.publishTitleState(sessionID, false)
+		}
 		rt.activeLaunchID = 0
 		rt.driverSession = nil
 		rt.turnActive = false

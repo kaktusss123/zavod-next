@@ -285,6 +285,7 @@ type Session struct {
 	ActiveLaunchID         int64
 	HasUncertain           bool
 	SandboxRestartRequired bool
+	TitleGenerating        bool `json:",omitempty"`
 	ArchivedAt             *time.Time
 	SnoozedUntil           *time.Time   `json:"SnoozedUntil,omitempty"`
 	SnoozeIndefinite       bool         `json:"SnoozeIndefinite,omitempty"`
@@ -315,6 +316,7 @@ type SessionSummary struct {
 	RunningSubagentCount *int                  `json:",omitempty"`
 	ChangeRequests       []ChangeRequest       `json:",omitempty"`
 	Task                 *SessionTask          `json:"Task,omitempty"`
+	TitleGenerating      bool                  `json:",omitempty"`
 	CreatedAt            time.Time
 	UpdatedAt            time.Time
 	StatusChangedAt      *time.Time `json:"StatusChangedAt,omitempty"`

@@ -26,6 +26,7 @@
     isPhone: boolean;
     archive: ArchiveStore;
     snooze?: SnoozeStore;
+    isTitleGenerating?: (nodeId: string, sessionId: string) => boolean;
     gapClass?: string;
     showStatusGaps?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
@@ -48,6 +49,7 @@
     isPhone,
     archive,
     snooze,
+    isTitleGenerating,
     gapClass = "flex flex-col gap-[0.375rem]",
     showStatusGaps = false,
     onSelect,
@@ -123,6 +125,9 @@
       {nowMs}
       inFlight={archive.isInFlight(item.nodeId, item.id)}
       reconciling={archive.isReconciling(item.nodeId, item.id)}
+      titleGenerating={isTitleGenerating
+        ? isTitleGenerating(item.nodeId, item.id)
+        : Boolean(item.titleGenerating)}
       error={archive.getError(item.nodeId, item.id)}
       {snooze}
       statusGroupGap={hasGroupGap}

@@ -895,7 +895,7 @@ func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
 		}
 	}
 
-	var s1, s2, s3, s4, s5, s6, s7 api.WSServerFrame
+	var s1, s2, s3, s4, s5, s6, s7, s8 api.WSServerFrame
 	if err := s1.FromShellSnapshotFrame(api.ShellSnapshotFrame{
 		NodeId: "local", NodeEpoch: "ep-1", Seq: 1, Items: []api.SessionSummary{},
 	}); err != nil {
@@ -940,6 +940,13 @@ func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := s8.FromSessionTitleStateFrame(api.SessionTitleStateFrame{
+		NodeId:     "work-mac",
+		SessionId:  "s-1",
+		Generating: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, want := range []struct {
 		typ   string
@@ -949,6 +956,7 @@ func TestWSFramesDiscriminatedUnionRoundTrip(t *testing.T) {
 		{"shell.delta", s2},
 		{"node.status", s3},
 		{"node.update", s7},
+		{"session.title_state", s8},
 		{"session.snapshot", s4},
 		{"session.events", s5},
 		{"session.resync_required", s6},

@@ -919,6 +919,22 @@ func (s *localResponder) runShellSub(subCtx context.Context, entry *clientSubEnt
 }
 
 func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bool) {
+	// Subscribe to ephemeral title-generation notifications BEFORE opening the
+	// shell snapshot so transitions during snapshot assembly are written strictly
+	// after FrameShellSnapshot.
+	var (
+		titleSub    domain.TitleStateSubscription
+		titleEvents <-chan domain.SessionTitleState
+	)
+	if titleSvc, ok := s.engine.(domain.SessionTitleStateService); ok {
+		ts, err := titleSvc.SubscribeTitleState(subCtx)
+		if err == nil {
+			titleSub = ts
+			titleEvents = ts.Events()
+			defer titleSub.Close()
+		}
+	}
+
 	sub, err := s.engine.SubscribeShell(subCtx)
 	if err != nil {
 		return false
@@ -950,6 +966,21 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 			}
 			if err := s.writeEnvelope(subCtx, Envelope{
 				Type:    FrameShellDelta,
+				Payload: raw,
+			}); err != nil {
+				return false
+			}
+		case state, ok := <-titleEvents:
+			if !ok {
+				titleEvents = nil
+				continue
+			}
+			raw, mErr := marshalPayload(state)
+			if mErr != nil {
+				continue
+			}
+			if err := s.writeEnvelope(subCtx, Envelope{
+				Type:    FrameSessionTitleState,
 				Payload: raw,
 			}); err != nil {
 				return false

@@ -12,7 +12,101 @@ import (
 
 const autoRenameTimeout = 30 * time.Second
 
-var _ domain.SessionTitleService = (*Engine)(nil)
+var (
+	_ domain.SessionTitleService      = (*Engine)(nil)
+	_ domain.SessionTitleStateService = (*Engine)(nil)
+)
+
+const titleStateSubBuffer = 64
+
+type titleStateSub struct {
+	engine *Engine
+	id     uint64
+	ch     chan domain.SessionTitleState
+	closed bool
+}
+
+func (s *titleStateSub) Events() <-chan domain.SessionTitleState {
+	return s.ch
+}
+
+func (s *titleStateSub) Close() {
+	s.engine.titleStateMu.Lock()
+	defer s.engine.titleStateMu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	delete(s.engine.titleStateSubs, s.id)
+	close(s.ch)
+}
+
+// SubscribeTitleState registers a live listener receiving ephemeral title-generation
+// start/stop notifications for sessions owned by this node.
+func (e *Engine) SubscribeTitleState(ctx context.Context) (domain.TitleStateSubscription, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.titleStateMu.Lock()
+	defer e.titleStateMu.Unlock()
+	if e.titleStateClosed {
+		return nil, domain.ErrConflict
+	}
+	e.nextTitleStateSubID++
+	sub := &titleStateSub{
+		engine: e,
+		id:     e.nextTitleStateSubID,
+		ch:     make(chan domain.SessionTitleState, titleStateSubBuffer),
+	}
+	e.titleStateSubs[sub.id] = sub
+	return sub, nil
+}
+
+func (e *Engine) publishTitleState(sessionID string, generating bool) {
+	if sessionID == "" {
+		return
+	}
+	ev := domain.SessionTitleState{
+		SessionID:  sessionID,
+		Generating: generating,
+	}
+	e.titleStateMu.Lock()
+	defer e.titleStateMu.Unlock()
+	if e.titleStateClosed || len(e.titleStateSubs) == 0 {
+		return
+	}
+	for _, sub := range e.titleStateSubs {
+		if sub.closed {
+			continue
+		}
+		select {
+		case sub.ch <- ev:
+		default:
+			// Drop oldest unread state if slow subscriber filled buffer, then enqueue latest.
+			select {
+			case <-sub.ch:
+			default:
+			}
+			select {
+			case sub.ch <- ev:
+			default:
+			}
+		}
+	}
+}
+
+func (e *Engine) closeTitleStateSubs() {
+	e.titleStateMu.Lock()
+	defer e.titleStateMu.Unlock()
+	e.titleStateClosed = true
+	for id, sub := range e.titleStateSubs {
+		if !sub.closed {
+			sub.closed = true
+			close(sub.ch)
+		}
+		delete(e.titleStateSubs, id)
+	}
+}
 
 func (e *Engine) resolveAutoRenameTarget() (domain.AutoRenameSettings, domain.OneShotCompleter, bool) {
 	if e.autoRenameStore == nil {
@@ -71,11 +165,16 @@ func (e *Engine) maybeScheduleInitialAutoRename(sessionID, expectedTitle string)
 			cancel()
 			rt.mu.Lock()
 			if rt.autoRenameGen == gen {
+				was := rt.titleGeneratingLocked()
+				rt.autoRenameInFlight = false
 				rt.autoRenameCancel = nil
+				if was && !rt.titleGeneratingLocked() {
+					e.publishTitleState(sessionID, false)
+				}
 			}
 			rt.mu.Unlock()
 		}()
-		e.runInitialAutoRename(runCtx, rt, sessionID, expectedTitle, cfg, completer)
+		e.runInitialAutoRename(runCtx, rt, sessionID, expectedTitle, gen, cfg, completer)
 	}()
 }
 
@@ -83,16 +182,10 @@ func (e *Engine) runInitialAutoRename(
 	ctx context.Context,
 	rt *sessionRuntime,
 	sessionID, expectedTitle string,
+	gen uint64,
 	cfg domain.AutoRenameSettings,
 	completer domain.OneShotCompleter,
 ) {
-	select {
-	case e.autoRenameSem <- struct{}{}:
-		defer func() { <-e.autoRenameSem }()
-	case <-ctx.Done():
-		return
-	}
-
 	messages, err := e.autoRenameStore.ReadSessionDialogue(ctx, sessionID)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, domain.ErrNotFound) {
@@ -115,6 +208,25 @@ func (e *Engine) runInitialAutoRename(
 
 	sysPrompt, userPrompt := domain.BuildTitleGenerationPrompt(messages)
 	if userPrompt == "" {
+		return
+	}
+
+	rt.mu.Lock()
+	if ctx.Err() != nil || rt.deleted || rt.titleManual || rt.manualRenameInFlight || rt.autoRenameGen != gen {
+		rt.mu.Unlock()
+		return
+	}
+	wasGenerating := rt.titleGeneratingLocked()
+	rt.autoRenameInFlight = true
+	if !wasGenerating {
+		e.publishTitleState(sessionID, true)
+	}
+	rt.mu.Unlock()
+
+	select {
+	case e.autoRenameSem <- struct{}{}:
+		defer func() { <-e.autoRenameSem }()
+	case <-ctx.Done():
 		return
 	}
 
@@ -142,7 +254,7 @@ func (e *Engine) runInitialAutoRename(
 		return
 	}
 	rt.mu.Lock()
-	aborted := rt.deleted || rt.titleManual || rt.manualRenameInFlight
+	aborted := rt.deleted || rt.titleManual || rt.manualRenameInFlight || rt.autoRenameGen != gen
 	rt.mu.Unlock()
 	if aborted {
 		e.commitPublishMu.Unlock()
@@ -157,6 +269,15 @@ func (e *Engine) runInitialAutoRename(
 		}
 		return
 	}
+	rt.mu.Lock()
+	if rt.autoRenameGen == gen {
+		was := rt.titleGeneratingLocked()
+		rt.autoRenameInFlight = false
+		if was && !rt.titleGeneratingLocked() {
+			e.publishTitleState(sessionID, false)
+		}
+	}
+	rt.mu.Unlock()
 	if updated && ev != nil {
 		e.publishSessionAndShell(*ev)
 	}
@@ -189,10 +310,17 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		rt.mu.Unlock()
 		return domain.Session{}, fmt.Errorf("%w: session title regeneration is already in progress", domain.ErrConflict)
 	}
+	wasGenerating := rt.titleGeneratingLocked()
 	rt.manualRenameInFlight = true
+	rt.manualRenameGen++
+	manualGen := rt.manualRenameGen
+	rt.autoRenameInFlight = false
 	autoCancel := rt.autoRenameCancel
 	rt.autoRenameCancel = nil
 	rt.autoRenameGen++
+	if !wasGenerating {
+		e.publishTitleState(sessionID, true)
+	}
 	rt.mu.Unlock()
 
 	if autoCancel != nil {
@@ -200,7 +328,13 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 	}
 	defer func() {
 		rt.mu.Lock()
-		rt.manualRenameInFlight = false
+		if rt.manualRenameGen == manualGen {
+			was := rt.titleGeneratingLocked()
+			rt.manualRenameInFlight = false
+			if was && !rt.titleGeneratingLocked() {
+				e.publishTitleState(sessionID, false)
+			}
+		}
 		rt.mu.Unlock()
 	}()
 
@@ -237,8 +371,8 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return domain.Session{}, errors.New("generated session title was empty")
 	}
 
-	return e.PatchSession(ctx, domain.PatchSessionCmd{
+	return e.patchSession(ctx, domain.PatchSessionCmd{
 		SessionID: sessionID,
 		Title:     &newTitle,
-	})
+	}, true)
 }

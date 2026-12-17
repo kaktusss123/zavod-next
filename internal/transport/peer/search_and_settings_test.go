@@ -130,6 +130,14 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		}
 
 		// Append a user message on nodeB and regenerate the title over peer RPC.
+		titleStates := make(chan domain.SessionTitleState, 8)
+		unsubTitle := nodeA.hub.SubscribeHubEvents(func(ev HubEvent) {
+			if ev.Type == HubEventSessionTitleState && ev.NodeID == "node-b" && ev.TitleState != nil {
+				titleStates <- *ev.TitleState
+			}
+		})
+		defer unsubTitle()
+
 		rawMsg, _ := json.Marshal(domain.MessageEventPayload{
 			Kind: domain.StreamEventKindMessage,
 			Role: "user",
@@ -149,6 +157,25 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		}
 		if regen.Title != "Peer regenerated title" {
 			t.Fatalf("regen.Title = %q, want %q", regen.Title, "Peer regenerated title")
+		}
+
+		// Peer tunnel must have relayed title-generation start and stop states.
+		var sawStart, sawStop bool
+		deadline := time.After(3 * time.Second)
+		for !sawStart || !sawStop {
+			select {
+			case st := <-titleStates:
+				if st.SessionID != created.Session.ID {
+					continue
+				}
+				if st.Generating {
+					sawStart = true
+				} else if sawStart {
+					sawStop = true
+				}
+			case <-deadline:
+				t.Fatalf("peer HubEventSessionTitleState incomplete: sawStart=%v sawStop=%v", sawStart, sawStop)
+			}
 		}
 
 		// Disabling autoRename must refresh AutoRenameEnabled back to false.
