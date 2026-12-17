@@ -543,6 +543,80 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     }
   });
 
+  it("clears previous node launch entries and blocks editing when switching to a node whose load fails or is pending", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const nodeA = makeNode({ nodeId: "node-a", name: "mac-a", role: "local" });
+    const nodeB = makeNode({ nodeId: "node-b", name: "linux-b", role: "node" });
+
+    let rejectB!: (err: Error) => void;
+    const onLoad = vi.fn((nodeId: string) => {
+      if (nodeId === "node-a") {
+        return Promise.resolve(
+          makeLaunchConfig({
+            codex: { command: ["proxychains4", "codex-a"], env: { NODE_A: "1" } },
+          }),
+        );
+      }
+      return new Promise<Schemas["NodeHarnessLaunchConfigResponse"]>((_res, rej) => {
+        rejectB = rej;
+      });
+    });
+    const onSave = vi.fn();
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        initialFieldId: "nodes.harnessLaunch",
+        activeNode: nodeA,
+        nodes: [nodeA, nodeB],
+        onLoadHarnessLaunchConfig: onLoad,
+        onSaveHarnessLaunchConfig: onSave,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+      expect(document.body.textContent).toContain("proxychains4 codex-a");
+
+      // Switch to node-b while its GET is still pending: node-a entries and editable rows must vanish immediately
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-b"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(document.body.textContent).not.toContain("proxychains4 codex-a");
+      expect(
+        document.querySelector('[data-testid="harness-launch-loading"]'),
+      ).not.toBeNull();
+      expect(
+        document.querySelector('[data-testid="harness-launch-toggle-agy"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-testid="harness-launch-save-agy"]'),
+      ).toBeNull();
+
+      // Reject node-b GET: editable rows remain hidden so sibling harnesses cannot be wiped
+      rejectB(new Error("Node B unreachable"));
+      await flushMicrotasks();
+
+      expect(
+        document.querySelector('[data-testid="harness-launch-load-error"]')
+          ?.textContent,
+      ).toContain("Node B unreachable");
+      expect(
+        document.querySelector('[data-testid="harness-launch-toggle-agy"]'),
+      ).toBeNull();
+      expect(onSave).not.toHaveBeenCalled();
+    } finally {
+      unmount(comp);
+      prefs.destroy();
+    }
+  });
+
   it("calls GET and PUT /api/nodes/{nodeId}/harness-launch-config via createZavodApi with standard ApiError handling", async () => {
     const sample = makeLaunchConfig({
       agy: { command: ["proxychains4", "agy"], env: { HTTPS_PROXY: "http://p:8080" } },

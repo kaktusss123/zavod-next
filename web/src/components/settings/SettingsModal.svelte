@@ -156,6 +156,7 @@
   let undoConflictNotice = $state<string | null>(null);
   let remoteCache = $state<Record<string, NodeRemoteSettingsCacheEntry>>({});
   const remoteLoadSeqByNode: Record<string, number> = Object.create(null);
+  let modalCloseEpoch = 0;
   let launchSync = $state<{
     readonly nodeId: string;
     readonly seq: number;
@@ -422,17 +423,21 @@
     if (!onSaveNodeSettings) return false;
     const entry = remoteCache[nodeId];
     if (!entry?.state) return false;
+    const closeEpoch = modalCloseEpoch;
     try {
       const res = await onSaveNodeSettings(nodeId, {
         expectedVersion: entry.state.version,
         settings: updater(entry.state.settings ?? {}),
       });
-      remoteCache = {
-        ...remoteCache,
-        [nodeId]: { state: res, loading: false, error: null },
-      };
+      if (open && closeEpoch === modalCloseEpoch) {
+        remoteCache = {
+          ...remoteCache,
+          [nodeId]: { state: res, loading: false, error: null },
+        };
+      }
       return true;
     } catch (err) {
+      if (!open || closeEpoch !== modalCloseEpoch) return false;
       const msg =
         err instanceof ApiError && err.status === 409
           ? "Настройки узла изменены в другом браузере. Обновите данные узла."
@@ -557,6 +562,7 @@
         clearUndoToast();
         pendingReset = null;
         mobPickerOpen = false;
+        modalCloseEpoch += 1;
         remoteCache = {};
         for (const key of Object.keys(remoteLoadSeqByNode)) {
           remoteLoadSeqByNode[key] = (remoteLoadSeqByNode[key] ?? 0) + 1;
@@ -764,7 +770,9 @@
               <Button
                 variant="secondary"
                 size="xs"
-                onclick={() => void preferences.reloadNodeSettings()}
+                onclick={() => {
+                  void preferences.reloadNodeSettings().then(() => onRefreshNodes?.());
+                }}
               >
                 Обновить с узла
               </Button>
@@ -973,9 +981,17 @@
                           ? "Загрузка настроек узла…"
                           : null}
                     onReloadNodeSettings={currentNodeIsLocal
-                      ? () => void preferences.reloadNodeSettings()
+                      ? () => {
+                          void preferences
+                            .reloadNodeSettings()
+                            .then(() => onRefreshNodes?.());
+                        }
                       : onLoadNodeSettings
-                        ? () => void loadRemoteNodeSettings(currentNode.nodeId, true)
+                        ? () => {
+                            void loadRemoteNodeSettings(currentNode.nodeId, true).then(
+                              () => onRefreshNodes?.(),
+                            );
+                          }
                         : undefined}
                     onSaveNodeIdentity={handleSaveNodeIdentity}
                     {onRefreshNodes}

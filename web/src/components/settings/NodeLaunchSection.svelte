@@ -81,6 +81,7 @@
   const HARNESSES = ["codex", "agy", "pi"] as const;
 
   let entries = $state<HarnessLaunchEntry[]>([]);
+  let loaded = $state(false);
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let openHarness = $state<string | null>(null);
@@ -91,7 +92,9 @@
   let loadSeq = 0;
 
   const isOnline = $derived(node.state === "online");
-  const readOnly = $derived(!isOnline || !onSaveHarnessLaunchConfig);
+  const readOnly = $derived(
+    !isOnline || !onSaveHarnessLaunchConfig || !loaded || loading || Boolean(loadError),
+  );
 
   const harnessList = $derived.by(() => {
     const out: string[] = [...HARNESSES];
@@ -153,18 +156,29 @@
 
   async function loadLaunchConfig(targetNodeId: string): Promise<void> {
     if (!onLoadHarnessLaunchConfig || !isOnline) {
+      loadSeq += 1;
       entries = [];
+      loaded = false;
       loading = false;
       loadError = null;
+      cmdDraft = "";
+      envDraft = "";
+      saveError = null;
       return;
     }
     const seq = ++loadSeq;
+    entries = [];
+    loaded = false;
     loading = true;
     loadError = null;
+    cmdDraft = "";
+    envDraft = "";
+    saveError = null;
     try {
       const res = await onLoadHarnessLaunchConfig(targetNodeId);
       if (seq !== loadSeq || targetNodeId !== node.nodeId) return;
       entries = [...(res.harnesses ?? [])];
+      loaded = true;
       if (openHarness) {
         const cfg = entryFor(openHarness);
         cmdDraft = formatLaunchCommand(cfg.command);
@@ -172,6 +186,8 @@
       }
     } catch (err) {
       if (seq !== loadSeq || targetNodeId !== node.nodeId) return;
+      entries = [];
+      loaded = false;
       loadError =
         err instanceof Error && err.message
           ? err.message
@@ -186,6 +202,11 @@
     const online = isOnline;
     const preOpen = initialHarness;
     untrack(() => {
+      entries = [];
+      loaded = false;
+      cmdDraft = "";
+      envDraft = "";
+      savingHarness = null;
       openHarness =
         preOpen && HARNESSES.includes(preOpen as (typeof HARNESSES)[number])
           ? preOpen
@@ -194,7 +215,7 @@
       if (online) {
         void loadLaunchConfig(id);
       } else {
-        entries = [];
+        loadSeq += 1;
         loading = false;
         loadError = null;
       }
@@ -233,6 +254,8 @@
     untrack(() => {
       lastExternalSyncSeq = sync.seq;
       entries = [...(sync.response.harnesses ?? [])];
+      loaded = true;
+      loadError = null;
       if (openHarness) {
         const cfg = entryFor(openHarness);
         cmdDraft = formatLaunchCommand(cfg.command);
@@ -270,18 +293,22 @@
       });
       if (targetNodeId !== node.nodeId) return;
       entries = [...(res.harnesses ?? [])];
+      loaded = true;
       const updated = entryFor(harness);
       cmdDraft = formatLaunchCommand(updated.command);
       envDraft = formatLaunchEnv(updated.env);
       onLaunchSaved?.({ nodeId: targetNodeId, harness, previousHarnesses });
       await onRefreshNodes?.({ refresh: true });
     } catch (err) {
+      if (targetNodeId !== node.nodeId) return;
       saveError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось сохранить настройки запуска.";
     } finally {
-      savingHarness = null;
+      if (targetNodeId === node.nodeId) {
+        savingHarness = null;
+      }
     }
   }
 
@@ -344,11 +371,12 @@
         >
           {loadError}
         </div>
-      {:else if loading && entries.length === 0}
-        <div class="text-xs text-text-muted">Загрузка настроек запуска…</div>
-      {/if}
-
-      <div class="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-bg-surface">
+      {:else if isOnline && (!loaded || loading)}
+        <div data-testid="harness-launch-loading" class="text-xs text-text-muted">
+          Загрузка настроек запуска…
+        </div>
+      {:else}
+        <div class="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-bg-surface">
         {#each harnessList as harness (harness)}
           {@const cfg = entryFor(harness)}
           {@const cap = (node.capabilities ?? []).find((c) => c.harness.toLowerCase() === harness)}
@@ -493,7 +521,8 @@
             {/if}
           </div>
         {/each}
-      </div>
+        </div>
+      {/if}
     </section>
   {/if}
 

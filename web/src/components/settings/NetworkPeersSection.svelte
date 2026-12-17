@@ -279,9 +279,17 @@
   }
 
   function findKnownNode(peerId?: string, name?: string): NodeInfo | undefined {
-    return nodes.find(
-      (n) => (peerId && n.nodeId === peerId) || (name && n.name === name),
+    const remoteNodes = nodes.filter(
+      (n) => n.role !== "local" && (!localNodeId || n.nodeId !== localNodeId),
     );
+    if (peerId) {
+      const byId = remoteNodes.find((n) => n.nodeId === peerId);
+      if (byId) return byId;
+    }
+    if (name) {
+      return remoteNodes.find((n) => n.name === name);
+    }
+    return undefined;
   }
 </script>
 
@@ -637,7 +645,9 @@
             {#each peersData.outbound as peer (peer.id || peer.bindingId || peer.hubUrl)}
               {@const linked = findKnownNode(peer.hubNodeId, peer.name)}
               {@const isOnline = linked ? linked.state === "online" : peer.online}
-              {@const label = linked ? preferences.getNodeDisplayName(linked) : peer.name}
+              {@const label = linked
+                ? preferences.getNodeDisplayName(linked)
+                : peer.name || peer.hubNodeId || peer.hubUrl}
               {@const outboundTargetId = peer.id || peer.hubNodeId || peer.peerId || ""}
               {@const confirming =
                 confirmRemove?.dir === "outbound" &&
@@ -741,7 +751,9 @@
           {:else}
             {#each peersData.inbound as peer (peer.peerId)}
               {@const linked = findKnownNode(peer.peerId, peer.name)}
-              {@const label = linked ? preferences.getNodeDisplayName(linked) : peer.name}
+              {@const label = linked
+                ? preferences.getNodeDisplayName(linked)
+                : peer.name || peer.peerId}
               {@const confirming =
                 confirmRemove?.dir === "inbound" &&
                 confirmRemove.peerId === peer.peerId}
