@@ -116,6 +116,7 @@ type Engine struct {
 	crqs                changeRequestStore
 	snoozeWake          snoozeWakeStore
 	searchStore         domain.SessionSearchStore
+	sessionReadStore    domain.SessionReadStore
 	nodeSettingsStore   domain.NodeSettingsStore
 	autoRenameStore     domain.SessionAutoRenameStore
 	autoRenameSem       chan struct{}
@@ -219,6 +220,7 @@ func New(cfg Config) (*Engine, error) {
 	crqStore, _ := cfg.Store.(changeRequestStore)
 	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
 	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
+	sessionReadStore, _ := cfg.Store.(domain.SessionReadStore)
 	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
 	autoRenameStore, _ := cfg.Store.(domain.SessionAutoRenameStore)
 	updateActivityStore, _ := cfg.Store.(domain.UpdateActivityStore)
@@ -237,6 +239,7 @@ func New(cfg Config) (*Engine, error) {
 		crqs:                crqStore,
 		snoozeWake:          snoozeWake,
 		searchStore:         searchStore,
+		sessionReadStore:    sessionReadStore,
 		nodeSettingsStore:   nodeSettingsStore,
 		autoRenameStore:     autoRenameStore,
 		autoRenameSem:       make(chan struct{}, 3),
@@ -523,6 +526,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsUpdates:              e.updater != nil,
 		SupportsQuotas:               true,
 		SupportsSessionTask:          true,
+		SupportsSessionReadAPI:       e.sessionReadStore != nil,
 		AutoRenameEnabled:            e.isAutoRenameReady(),
 	}, nil
 }

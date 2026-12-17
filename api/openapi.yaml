@@ -1038,6 +1038,55 @@ paths:
           $ref: '#/components/responses/NodeOffline'
 
   /api/nodes/{nodeId}/sessions:
+    get:
+      operationId: listSessions
+      summary: List sessions on the owning node with optional filtering
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: status
+          in: query
+          required: false
+          description: Filter by session status.
+          schema:
+            type: string
+        - name: includeArchived
+          in: query
+          required: false
+          description: Include archived sessions when true (default false).
+          schema:
+            type: boolean
+        - name: query
+          in: query
+          required: false
+          description: Optional search query matching session title, project names/paths, task key, or indexed messages.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          description: Maximum sessions to return (1-200, default 50).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Session summaries ordered by most recent update
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListSessionsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
     post:
       operationId: createSession
       summary: Create a new task session (idempotent)
@@ -1077,6 +1126,30 @@ paths:
           $ref: '#/components/responses/NodeOffline'
 
   /api/nodes/{nodeId}/sessions/{id}:
+    get:
+      operationId: getSessionDetail
+      summary: Read structured session metadata, attached projects, redacted pending dialogs, queue count, and latest result preview
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Structured session detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionDetailResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
     patch:
       operationId: patchSession
       summary: Update session metadata (title, model, thinking level, service tier, permission mode, archive)
@@ -1132,6 +1205,61 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DeleteSessionResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/sessions/{id}/messages:
+    get:
+      operationId: readSessionMessages
+      summary: Read paginated, secret-redacted projected root-stream dialogue for a session
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: afterSeq
+          in: query
+          required: false
+          description: Return dialogue entries strictly after this sequence number (mutually exclusive with tail).
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: tail
+          in: query
+          required: false
+          description: Return the most recent N dialogue entries (1-100, default 20; mutually exclusive with afterSeq).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: includeTools
+          in: query
+          required: false
+          description: Include compact redacted root-stream tool-call summaries when true (default false).
+          schema:
+            type: boolean
+        - name: limit
+          in: query
+          required: false
+          description: Maximum entries to return in forward cursor mode (1-100, default 50).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Projected root-stream dialogue page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionMessagesResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -2372,6 +2500,9 @@ components:
         supportsQuotas:
           type: boolean
           description: Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`.
+        supportsSessionReadApi:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports programmatic session listing, session detail, and projected dialogue reads (`GET /api/nodes/{nodeId}/sessions*`).
         autoRenameEnabled:
           type: boolean
           description: Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
@@ -2893,6 +3024,11 @@ components:
         firstProjectName:
           type: string
           description: Name of the first attached project, when present and known.
+        projectNames:
+          type: array
+          items:
+            type: string
+          description: Attached project names in attachment order, populated by programmatic session listing.
         result:
           $ref: '#/components/schemas/SessionResultPreview'
         runningSubagentCount:
@@ -2920,6 +3056,119 @@ components:
           type: string
           format: date-time
           description: UTC timestamp of the latest session status transition. Omitted by older nodes; clients fall back to `updatedAt`.
+
+    ListSessionsResponse:
+      type: object
+      required: [sessions]
+      properties:
+        sessions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionSummary'
+
+    SessionDetailResponse:
+      type: object
+      required: [nodeId, nodeEpoch, session, projects, pendingDialogs, queuedCount]
+      properties:
+        nodeId:
+          type: string
+        nodeEpoch:
+          type: string
+        session:
+          $ref: '#/components/schemas/Session'
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectRef'
+        pendingDialogs:
+          type: array
+          items:
+            $ref: '#/components/schemas/Dialog'
+        queuedCount:
+          type: integer
+          format: int32
+          minimum: 0
+        result:
+          $ref: '#/components/schemas/SessionResultPreview'
+        archive:
+          $ref: '#/components/schemas/ArchivePolicy'
+
+    DialogueEntryKind:
+      type: string
+      enum: [message, tool_call]
+
+    DialogueToolCall:
+      type: object
+      required: [toolCallId, name, status]
+      properties:
+        toolCallId:
+          type: string
+        name:
+          type: string
+        category:
+          $ref: '#/components/schemas/ToolCallCategory'
+        status:
+          $ref: '#/components/schemas/ToolCallStatus'
+        summary:
+          type: string
+        output:
+          type: string
+        outputTruncated:
+          type: boolean
+        error:
+          type: string
+        redacted:
+          type: boolean
+
+    SessionDialogueEntry:
+      type: object
+      required: [seq, kind, createdAt]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        turnId:
+          type: string
+        kind:
+          $ref: '#/components/schemas/DialogueEntryKind'
+        role:
+          type: string
+        phase:
+          $ref: '#/components/schemas/MessagePhase'
+        text:
+          type: string
+        textTruncated:
+          type: boolean
+        attachments:
+          type: array
+          items:
+            type: string
+        toolCall:
+          $ref: '#/components/schemas/DialogueToolCall'
+        createdAt:
+          type: string
+          format: date-time
+
+    SessionMessagesResponse:
+      type: object
+      required: [sessionId, nodeEpoch, lastSeq, messages, hasMore, nextAfterSeq]
+      properties:
+        sessionId:
+          type: string
+        nodeEpoch:
+          type: string
+        lastSeq:
+          type: integer
+          format: int64
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionDialogueEntry'
+        hasMore:
+          type: boolean
+        nextAfterSeq:
+          type: integer
+          format: int64
 
     Stream:
       type: object

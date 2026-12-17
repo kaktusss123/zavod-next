@@ -46,6 +46,7 @@ type Server struct {
 	PeerOnly     http.Handler
 	Auth         *auth.Service
 	PeerHub      *peer.Hub
+	NodeRouter   *NodeRouter
 	WS           *ws.Handler
 	peerHandlers *peerHandlers
 }
@@ -194,6 +195,7 @@ func NewServer(cfg Config) (*Server, error) {
 		PeerOnly:     peerOnly,
 		Auth:         authSvc,
 		PeerHub:      peerHub,
+		NodeRouter:   NewNodeRouter(cfg.Engine, peerHub),
 		WS:           wsHandler,
 		peerHandlers: pHandlers,
 	}, nil

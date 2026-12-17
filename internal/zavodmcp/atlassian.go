@@ -61,20 +61,21 @@ func addReadTool[T any](server *mcp.Server, client bridgeClient, name, descripti
 }
 
 // SessionServer snapshots tool availability at harness launch. The node still
-// enforces the current connection and scope on every call.
+// enforces the current connection, caller session, and scope on every call.
 func SessionServer(ctx context.Context, sessionDir, socket string) *mcp.Server {
-	server := NewServer(sessionDir)
 	if socket == "" {
-		return server
+		return NewServer(sessionDir)
 	}
 	client := newBridgeClient(sessionDir, socket)
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	raw, err := client.call(ctx, "/products", atlassian.Query{})
-	var products map[string][]string
-	if err != nil || json.Unmarshal(raw, &products) != nil {
-		return server
+	raw, err := client.call(probeCtx, "/capabilities", atlassian.Query{})
+	var caps bridgeCapabilities
+	if err != nil || json.Unmarshal(raw, &caps) != nil {
+		return NewServer(sessionDir)
 	}
+	server := newServer(sessionDir, caps.Sessions)
+	products := caps.Products
 	if scope, ok := products["jira"]; ok {
 		jiraSearch := func(in jiraSearchInput) atlassian.Query {
 			return atlassian.Query{
@@ -130,6 +131,9 @@ func SessionServer(ctx context.Context, sessionDir, socket string) *mcp.Server {
 			}
 			return text(string(raw)), nil, nil
 		})
+	}
+	if caps.Sessions {
+		registerSessionTools(server, client)
 	}
 	return server
 }

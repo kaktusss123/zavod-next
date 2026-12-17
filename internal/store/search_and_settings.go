@@ -76,12 +76,32 @@ func (s *Store) SearchSessions(
 	limit int,
 	includeArchived bool,
 ) (domain.SessionSearchResult, error) {
+	var res domain.SessionSearchResult
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		var searchErr error
+		res, searchErr = s.searchSessionsTx(ctx, tx, q, nodeID, rawQuery, limit, maxSearchLimit, includeArchived)
+		return searchErr
+	})
+	return res, err
+}
+
+func (s *Store) searchSessionsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	q *db.Queries,
+	nodeID, rawQuery string,
+	limit, maxLimit int,
+	includeArchived bool,
+) (domain.SessionSearchResult, error) {
 	trimmed := strings.TrimSpace(rawQuery)
 	if limit <= 0 {
 		limit = defaultSearchLimit
 	}
-	if limit > maxSearchLimit {
-		limit = maxSearchLimit
+	if maxLimit <= 0 {
+		maxLimit = maxSearchLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
 	}
 
 	ftsQuery, lowerTokens := buildFTS5PrefixQuery(trimmed)
@@ -99,8 +119,9 @@ func (s *Store) SearchSessions(
 	if rawLimit < 60 {
 		rawLimit = 60
 	}
-	if rawLimit > 300 {
-		rawLimit = 300
+	maxRaw := max(300, maxLimit*3)
+	if rawLimit > maxRaw {
+		rawLimit = maxRaw
 	}
 
 	const searchSQL = `
@@ -185,104 +206,94 @@ LIMIT ?`
 		includeArchivedInt = 1
 	}
 
-	var hits []domain.SessionSearchHit
-	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
-		rows, err := tx.QueryContext(ctx, searchSQL, ftsQuery, includeArchivedInt, rawLimit)
-		if err != nil {
-			return fmt.Errorf("fts5 search sessions: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-
-		type rawCandidate struct {
-			sessionID  string
-			streamID   string
-			seq        int64
-			turnID     string
-			role       string
-			content    string
-			title      string
-			harness    string
-			status     string
-			archivedAt sql.NullString
-			updatedAt  string
-		}
-		candidates := make([]rawCandidate, 0, min(rawLimit, 64))
-		for rows.Next() {
-			var c rawCandidate
-			if err := rows.Scan(
-				&c.sessionID,
-				&c.streamID,
-				&c.seq,
-				&c.turnID,
-				&c.role,
-				&c.content,
-				&c.title,
-				&c.harness,
-				&c.status,
-				&c.archivedAt,
-				&c.updatedAt,
-			); err != nil {
-				return fmt.Errorf("scan search hit: %w", err)
-			}
-			candidates = append(candidates, c)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("iterate search hits: %w", err)
-		}
-
-		secretCache := make(map[string]secretProjectionState)
-		seenSessions := make(map[string]struct{}, limit)
-		hits = make([]domain.SessionSearchHit, 0, min(limit, len(candidates)))
-
-		for _, c := range candidates {
-			if len(hits) >= limit {
-				break
-			}
-			if _, dup := seenSessions[c.sessionID]; dup {
-				continue
-			}
-
-			secrets, loaded := secretCache[c.sessionID]
-			if !loaded {
-				var secErr error
-				secrets, secErr = s.loadSecretProjectionTx(ctx, q, c.sessionID, true)
-				if secErr != nil {
-					return secErr
-				}
-				secretCache[c.sessionID] = secrets
-			}
-			if c.streamID != "" {
-				if _, isSecretStream := secrets.secretChildStreams[c.streamID]; isSecretStream {
-					continue
-				}
-			}
-			if domain.HasSecretMarkerJSON([]byte(c.content)) {
-				continue
-			}
-
-			updatedAt, _ := parseTime(c.updatedAt)
-			seenSessions[c.sessionID] = struct{}{}
-			hits = append(hits, domain.SessionSearchHit{
-				NodeID:    nodeID,
-				SessionID: c.sessionID,
-				Title:     c.title,
-				Harness:   c.harness,
-				Status:    domain.SessionStatus(c.status),
-				Archived:  c.archivedAt.Valid && strings.TrimSpace(c.archivedAt.String) != "",
-				Seq:       c.seq,
-				TurnID:    c.turnID,
-				Role:      c.role,
-				Snippet:   extractSearchSnippet(c.content, lowerTokens),
-				UpdatedAt: updatedAt,
-			})
-		}
-		return nil
-	})
+	rows, err := tx.QueryContext(ctx, searchSQL, ftsQuery, includeArchivedInt, rawLimit)
 	if err != nil {
-		return domain.SessionSearchResult{}, err
+		return domain.SessionSearchResult{}, fmt.Errorf("fts5 search sessions: %w", err)
 	}
-	if hits == nil {
-		hits = []domain.SessionSearchHit{}
+	defer func() { _ = rows.Close() }()
+
+	type rawCandidate struct {
+		sessionID  string
+		streamID   string
+		seq        int64
+		turnID     string
+		role       string
+		content    string
+		title      string
+		harness    string
+		status     string
+		archivedAt sql.NullString
+		updatedAt  string
+	}
+	candidates := make([]rawCandidate, 0, min(rawLimit, 64))
+	for rows.Next() {
+		var c rawCandidate
+		if err := rows.Scan(
+			&c.sessionID,
+			&c.streamID,
+			&c.seq,
+			&c.turnID,
+			&c.role,
+			&c.content,
+			&c.title,
+			&c.harness,
+			&c.status,
+			&c.archivedAt,
+			&c.updatedAt,
+		); err != nil {
+			return domain.SessionSearchResult{}, fmt.Errorf("scan search hit: %w", err)
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.SessionSearchResult{}, fmt.Errorf("iterate search hits: %w", err)
+	}
+
+	secretCache := make(map[string]secretProjectionState)
+	seenSessions := make(map[string]struct{}, limit)
+	hits := make([]domain.SessionSearchHit, 0, min(limit, len(candidates)))
+
+	for _, c := range candidates {
+		if len(hits) >= limit {
+			break
+		}
+		if _, dup := seenSessions[c.sessionID]; dup {
+			continue
+		}
+
+		secrets, loaded := secretCache[c.sessionID]
+		if !loaded {
+			var secErr error
+			secrets, secErr = s.loadSecretProjectionTx(ctx, q, c.sessionID, true)
+			if secErr != nil {
+				return domain.SessionSearchResult{}, secErr
+			}
+			secretCache[c.sessionID] = secrets
+		}
+		if c.streamID != "" {
+			if _, isSecretStream := secrets.secretChildStreams[c.streamID]; isSecretStream {
+				continue
+			}
+		}
+		if domain.HasSecretMarkerJSON([]byte(c.content)) {
+			continue
+		}
+
+		updatedAt, _ := parseTime(c.updatedAt)
+		seenSessions[c.sessionID] = struct{}{}
+		hits = append(hits, domain.SessionSearchHit{
+			NodeID:    nodeID,
+			SessionID: c.sessionID,
+			Title:     c.title,
+			Harness:   c.harness,
+			Status:    domain.SessionStatus(c.status),
+			Archived:  c.archivedAt.Valid && strings.TrimSpace(c.archivedAt.String) != "",
+			Seq:       c.seq,
+			TurnID:    c.turnID,
+			Role:      c.role,
+			Snippet:   extractSearchSnippet(c.content, lowerTokens),
+			UpdatedAt: updatedAt,
+		})
 	}
 	return domain.SessionSearchResult{
 		Query: trimmed,

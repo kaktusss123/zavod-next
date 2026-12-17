@@ -269,6 +269,7 @@ type NodeInfo struct {
 	SupportsUpdates              bool `json:",omitempty"`
 	SupportsQuotas               bool `json:",omitempty"`
 	SupportsSessionTask          bool `json:",omitempty"`
+	SupportsSessionReadAPI       bool `json:",omitempty"`
 	AutoRenameEnabled            bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
@@ -316,6 +317,7 @@ type SessionSummary struct {
 	Archive              *ArchivePolicy        `json:",omitempty"`
 	ProjectCount         *int                  `json:",omitempty"`
 	FirstProjectName     *string               `json:",omitempty"`
+	ProjectNames         []string              `json:",omitempty"`
 	Result               *SessionResultPreview `json:",omitempty"`
 	RunningSubagentCount *int                  `json:",omitempty"`
 	ChangeRequests       []ChangeRequest       `json:",omitempty"`

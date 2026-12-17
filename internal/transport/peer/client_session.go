@@ -281,6 +281,41 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.SearchSessions(ctx, req.Query, req.Limit, req.IncludeArchived)
 
+	case MethodListSessions:
+		svc, ok := eng.(domain.SessionReadService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var filter domain.SessionListFilter
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &filter); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.ListSessions(ctx, filter)
+
+	case MethodGetSessionDetail:
+		svc, ok := eng.(domain.SessionReadService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req sessionIDReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.GetSessionDetail(ctx, req.SessionID)
+
+	case MethodReadSessionMessages:
+		svc, ok := eng.(domain.SessionReadService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req readSessionMessagesReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.ReadSessionMessages(ctx, req.SessionID, req.Opts)
+
 	case MethodGetNodeSettings:
 		svc, ok := eng.(domain.NodeSettingsService)
 		if !ok {

@@ -19,7 +19,10 @@ import (
 //go:embed SKILL.md
 var guide string
 
-const instructions = "Use zavod_visualize_guide for interactive diagrams, charts and design comparisons inside the conversation. Publish each view with zavod_visualize and place its returned marker verbatim in its own paragraph in your answer. Prefer this over client-specific visualization paths."
+const (
+	instructions        = "Use zavod_visualize_guide for interactive diagrams, charts and design comparisons inside the conversation. Publish each view with zavod_visualize and place its returned marker verbatim in its own paragraph in your answer. Prefer this over client-specific visualization paths."
+	sessionInstructions = "ZAVOD session tools are available: use zavod_list_nodes to inspect local/paired nodes, harnesses, and models; zavod_list_sessions and zavod_get_session to list sessions and read projected dialogue; zavod_create_session, zavod_send_message, and zavod_control_session to create, message, stop, restart, archive, or update sessions."
+)
 
 type page struct {
 	Title string `json:"title" jsonschema:"Plain accessible title in the reader's language (1–120 characters; no brackets or backslashes)."`
@@ -41,7 +44,15 @@ func renderGuide(sessionDir string) string {
 }
 
 func NewServer(sessionDir string) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: instructions})
+	return newServer(sessionDir, false)
+}
+
+func newServer(sessionDir string, withSessions bool) *mcp.Server {
+	inst := instructions
+	if withSessions {
+		inst = instructions + "\n" + sessionInstructions
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: inst})
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "zavod_visualize_guide",
 		Description: "Read before creating an interactive visual inside a Zavod reply. Use when a chart, diagram or working UI mockup makes a comparison or explanation clearer. No setup required.",

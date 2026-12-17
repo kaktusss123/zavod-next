@@ -532,6 +532,24 @@ func (e DialogState) Valid() bool {
 	}
 }
 
+// Defines values for DialogueEntryKind.
+const (
+	DialogueEntryKindMessage  DialogueEntryKind = "message"
+	DialogueEntryKindToolCall DialogueEntryKind = "tool_call"
+)
+
+// Valid indicates whether the value is a known member of the DialogueEntryKind enum.
+func (e DialogueEntryKind) Valid() bool {
+	switch e {
+	case DialogueEntryKindMessage:
+		return true
+	case DialogueEntryKindToolCall:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DiffFileStatus.
 const (
 	DiffFileStatusAdded     DiffFileStatus = "added"
@@ -2623,6 +2641,22 @@ type DialogEventPayloadKind string
 // DialogState defines model for DialogState.
 type DialogState string
 
+// DialogueEntryKind defines model for DialogueEntryKind.
+type DialogueEntryKind string
+
+// DialogueToolCall defines model for DialogueToolCall.
+type DialogueToolCall struct {
+	Category        *ToolCallCategory `json:"category,omitempty"`
+	Error           *string           `json:"error,omitempty"`
+	Name            string            `json:"name"`
+	Output          *string           `json:"output,omitempty"`
+	OutputTruncated *bool             `json:"outputTruncated,omitempty"`
+	Redacted        *bool             `json:"redacted,omitempty"`
+	Status          ToolCallStatus    `json:"status"`
+	Summary         *string           `json:"summary,omitempty"`
+	ToolCallId      string            `json:"toolCallId"`
+}
+
 // DiffCommit defines model for DiffCommit.
 type DiffCommit struct {
 	AuthorName string    `json:"authorName"`
@@ -2934,6 +2968,11 @@ type ListSecretFilesResponse struct {
 	Items []SecretFile `json:"items"`
 }
 
+// ListSessionsResponse defines model for ListSessionsResponse.
+type ListSessionsResponse struct {
+	Sessions []SessionSummary `json:"sessions"`
+}
+
 // MessageEventPayload defines model for MessageEventPayload.
 type MessageEventPayload struct {
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
@@ -3066,6 +3105,9 @@ type NodeInfo struct {
 
 	// SupportsServerSnooze Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
 	SupportsServerSnooze *bool `json:"supportsServerSnooze,omitempty"`
+
+	// SupportsSessionReadApi Explicit confirmation from the owning node that it supports programmatic session listing, session detail, and projected dialogue reads (`GET /api/nodes/{nodeId}/sessions*`).
+	SupportsSessionReadApi *bool `json:"supportsSessionReadApi,omitempty"`
 
 	// SupportsUpdates Explicit confirmation from the owning node that it supports in-app update status, on-demand checks, and self-updates via `/api/nodes/{nodeId}/update*`.
 	SupportsUpdates *bool `json:"supportsUpdates,omitempty"`
@@ -3607,6 +3649,40 @@ type Session struct {
 	WorkspaceDir    string    `json:"workspaceDir"`
 }
 
+// SessionDetailResponse defines model for SessionDetailResponse.
+type SessionDetailResponse struct {
+	// Archive Snapshot-derived hint for archive eligibility and conditional archiving.
+	// When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
+	// The owning node always re-validates archive eligibility on write, including live engine transitions.
+	// Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
+	Archive        *ArchivePolicy `json:"archive,omitempty"`
+	NodeEpoch      string         `json:"nodeEpoch"`
+	NodeId         string         `json:"nodeId"`
+	PendingDialogs []Dialog       `json:"pendingDialogs"`
+	Projects       []ProjectRef   `json:"projects"`
+	QueuedCount    int32          `json:"queuedCount"`
+
+	// Result Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status.
+	Result  *SessionResultPreview `json:"result,omitempty"`
+	Session Session               `json:"session"`
+}
+
+// SessionDialogueEntry defines model for SessionDialogueEntry.
+type SessionDialogueEntry struct {
+	Attachments []string          `json:"attachments,omitempty"`
+	CreatedAt   time.Time         `json:"createdAt"`
+	Kind        DialogueEntryKind `json:"kind"`
+
+	// Phase Optional structured phase of an assistant message when reported by the harness.
+	Phase         *MessagePhase     `json:"phase,omitempty"`
+	Role          *string           `json:"role,omitempty"`
+	Seq           int64             `json:"seq"`
+	Text          *string           `json:"text,omitempty"`
+	TextTruncated *bool             `json:"textTruncated,omitempty"`
+	ToolCall      *DialogueToolCall `json:"toolCall,omitempty"`
+	TurnId        *string           `json:"turnId,omitempty"`
+}
+
 // SessionEventPayload defines model for SessionEventPayload.
 type SessionEventPayload struct {
 	Action                 SessionMutationAction   `json:"action"`
@@ -3670,6 +3746,16 @@ type SessionHistoryFrame struct {
 
 // SessionHistoryFrameType defines model for SessionHistoryFrame.Type.
 type SessionHistoryFrameType string
+
+// SessionMessagesResponse defines model for SessionMessagesResponse.
+type SessionMessagesResponse struct {
+	HasMore      bool                   `json:"hasMore"`
+	LastSeq      int64                  `json:"lastSeq"`
+	Messages     []SessionDialogueEntry `json:"messages"`
+	NextAfterSeq int64                  `json:"nextAfterSeq"`
+	NodeEpoch    string                 `json:"nodeEpoch"`
+	SessionId    string                 `json:"sessionId"`
+}
 
 // SessionMutationAction defines model for SessionMutationAction.
 type SessionMutationAction string
@@ -3799,8 +3885,11 @@ type SessionSummary struct {
 
 	// ProjectCount Number of projects attached to the session. Omission indicates unknown count (e.g. from older nodes) and is distinct from `0`.
 	ProjectCount *int32 `json:"projectCount,omitempty"`
-	QueuePaused  bool   `json:"queuePaused"`
-	QueuedCount  int32  `json:"queuedCount"`
+
+	// ProjectNames Attached project names in attachment order, populated by programmatic session listing.
+	ProjectNames []string `json:"projectNames,omitempty"`
+	QueuePaused  bool     `json:"queuePaused"`
+	QueuedCount  int32    `json:"queuedCount"`
 
 	// Result Short confirmed outcome preview of the latest root turn. Omitted when no confirmed root turn outcome exists; never inferred from `idle` session status.
 	Result *SessionResultPreview `json:"result,omitempty"`
@@ -4451,6 +4540,21 @@ type SearchNodeSessionsParams struct {
 	IncludeArchived *bool `form:"includeArchived,omitempty" json:"includeArchived,omitempty"`
 }
 
+// ListSessionsParams defines parameters for ListSessions.
+type ListSessionsParams struct {
+	// Status Filter by session status.
+	Status *string `form:"status,omitempty" json:"status,omitempty"`
+
+	// IncludeArchived Include archived sessions when true (default false).
+	IncludeArchived *bool `form:"includeArchived,omitempty" json:"includeArchived,omitempty"`
+
+	// Query Optional search query matching session title, project names/paths, task key, or indexed messages.
+	Query *string `form:"query,omitempty" json:"query,omitempty"`
+
+	// Limit Maximum sessions to return (1-200, default 50).
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // CreateSessionParams defines parameters for CreateSession.
 type CreateSessionParams struct {
 	// IdempotencyKey Client-generated intake command ID (e.g. UUIDv7) reused on retry
@@ -4506,6 +4610,21 @@ type SearchSessionFilesParams struct {
 type SubmitInputParams struct {
 	// IdempotencyKey Client-generated intake command ID (e.g. UUIDv7) reused on retry
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// ReadSessionMessagesParams defines parameters for ReadSessionMessages.
+type ReadSessionMessagesParams struct {
+	// AfterSeq Return dialogue entries strictly after this sequence number (mutually exclusive with tail).
+	AfterSeq *int64 `form:"afterSeq,omitempty" json:"afterSeq,omitempty"`
+
+	// Tail Return the most recent N dialogue entries (1-100, default 20; mutually exclusive with afterSeq).
+	Tail *int `form:"tail,omitempty" json:"tail,omitempty"`
+
+	// IncludeTools Include compact redacted root-stream tool-call summaries when true (default false).
+	IncludeTools *bool `form:"includeTools,omitempty" json:"includeTools,omitempty"`
+
+	// Limit Maximum entries to return in forward cursor mode (1-100, default 50).
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // DetachProjectParams defines parameters for DetachProject.
@@ -6457,12 +6576,18 @@ type ServerInterface interface {
 	// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
 	// (GET /api/nodes/{nodeId}/search)
 	SearchNodeSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchNodeSessionsParams)
+	// ListSessions List sessions on the owning node with optional filtering
+	// (GET /api/nodes/{nodeId}/sessions)
+	ListSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListSessionsParams)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams)
 	// DeleteSession Delete a session and cascade-delete dependent records in one transaction
 	// (DELETE /api/nodes/{nodeId}/sessions/{id})
 	DeleteSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// GetSessionDetail Read structured session metadata, attached projects, redacted pending dialogs, queue count, and latest result preview
+	// (GET /api/nodes/{nodeId}/sessions/{id})
+	GetSessionDetail(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// PatchSession Update session metadata (title, model, thinking level, service tier, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -6490,6 +6615,9 @@ type ServerInterface interface {
 	// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
 	// (GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId})
 	GetInputReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, commandId CommandId)
+	// ReadSessionMessages Read paginated, secret-redacted projected root-stream dialogue for a session
+	// (GET /api/nodes/{nodeId}/sessions/{id}/messages)
+	ReadSessionMessages(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionMessagesParams)
 	// DetachProject Detach a project from the session immediately in SQLite
 	// (DELETE /api/nodes/{nodeId}/sessions/{id}/projects)
 	DetachProject(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params DetachProjectParams)
@@ -6720,6 +6848,12 @@ func (_ Unimplemented) SearchNodeSessions(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
+// ListSessions List sessions on the owning node with optional filtering
+// (GET /api/nodes/{nodeId}/sessions)
+func (_ Unimplemented) ListSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListSessionsParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
 // CreateSession Create a new task session (idempotent)
 // (POST /api/nodes/{nodeId}/sessions)
 func (_ Unimplemented) CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams) {
@@ -6729,6 +6863,12 @@ func (_ Unimplemented) CreateSession(w http.ResponseWriter, r *http.Request, nod
 // DeleteSession Delete a session and cascade-delete dependent records in one transaction
 // (DELETE /api/nodes/{nodeId}/sessions/{id})
 func (_ Unimplemented) DeleteSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetSessionDetail Read structured session metadata, attached projects, redacted pending dialogs, queue count, and latest result preview
+// (GET /api/nodes/{nodeId}/sessions/{id})
+func (_ Unimplemented) GetSessionDetail(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -6783,6 +6923,12 @@ func (_ Unimplemented) SubmitInput(w http.ResponseWriter, r *http.Request, nodeI
 // GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
 // (GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId})
 func (_ Unimplemented) GetInputReceipt(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, commandId CommandId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ReadSessionMessages Read paginated, secret-redacted projected root-stream dialogue for a session
+// (GET /api/nodes/{nodeId}/sessions/{id}/messages)
+func (_ Unimplemented) ReadSessionMessages(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionMessagesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -7918,6 +8064,87 @@ func (siw *ServerInterfaceWrapper) SearchNodeSessions(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ListSessions operation middleware
+func (siw *ServerInterfaceWrapper) ListSessions(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ListSessionsParams
+
+	// ------------- Optional query parameter "status" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "status", r.URL.Query(), &params.Status, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "status"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "status", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "includeArchived" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "includeArchived", r.URL.Query(), &params.IncludeArchived, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "includeArchived"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "includeArchived", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "query" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "query", r.URL.Query(), &params.Query, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "query"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "query", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListSessions(w, r, nodeId, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // CreateSession operation middleware
 func (siw *ServerInterfaceWrapper) CreateSession(w http.ResponseWriter, r *http.Request) {
 
@@ -7998,6 +8225,41 @@ func (siw *ServerInterfaceWrapper) DeleteSession(w http.ResponseWriter, r *http.
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.DeleteSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSessionDetail operation middleware
+func (siw *ServerInterfaceWrapper) GetSessionDetail(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSessionDetail(w, r, nodeId, id)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -8526,6 +8788,96 @@ func (siw *ServerInterfaceWrapper) GetInputReceipt(w http.ResponseWriter, r *htt
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetInputReceipt(w, r, nodeId, id, commandId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ReadSessionMessages operation middleware
+func (siw *ServerInterfaceWrapper) ReadSessionMessages(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ReadSessionMessagesParams
+
+	// ------------- Optional query parameter "afterSeq" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "afterSeq", r.URL.Query(), &params.AfterSeq, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "afterSeq"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "afterSeq", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "tail" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "tail", r.URL.Query(), &params.Tail, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "tail"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "tail", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "includeTools" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "includeTools", r.URL.Query(), &params.IncludeTools, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "includeTools"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "includeTools", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "limit" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "limit"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "limit", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ReadSessionMessages(w, r, nodeId, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -9619,13 +9971,22 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/creation-receipts/{commandId}", wrapper.GetCreationReceipt)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions", wrapper.ListSessions)
+	})
+	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions", wrapper.CreateSession)
 	})
 	r.Group(func(r chi.Router) {
 		r.Delete(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}", wrapper.DeleteSession)
 	})
 	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}", wrapper.GetSessionDetail)
+	})
+	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}", wrapper.PatchSession)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/messages", wrapper.ReadSessionMessages)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/regenerate-title", wrapper.RegenerateSessionTitle)
@@ -12151,6 +12512,101 @@ func (response SearchNodeSessions503JSONResponse) VisitSearchNodeSessionsRespons
 	return err
 }
 
+type ListSessionsRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Params ListSessionsParams
+}
+
+type ListSessionsResponseObject interface {
+	VisitListSessionsResponse(w http.ResponseWriter) error
+}
+
+type ListSessions200JSONResponse ListSessionsResponse
+
+func (response ListSessions200JSONResponse) VisitListSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSessions400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListSessions400JSONResponse) VisitListSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSessions401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListSessions401JSONResponse) VisitListSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSessions404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ListSessions404JSONResponse) VisitListSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSessions502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ListSessions502JSONResponse) VisitListSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListSessions503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ListSessions503JSONResponse) VisitListSessionsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type CreateSessionRequestObject struct {
 	NodeId NodeId `json:"nodeId"`
 	Params CreateSessionParams
@@ -12345,6 +12801,101 @@ func (response DeleteSession502JSONResponse) VisitDeleteSessionResponse(w http.R
 type DeleteSession503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response DeleteSession503JSONResponse) VisitDeleteSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionDetailRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+}
+
+type GetSessionDetailResponseObject interface {
+	VisitGetSessionDetailResponse(w http.ResponseWriter) error
+}
+
+type GetSessionDetail200JSONResponse SessionDetailResponse
+
+func (response GetSessionDetail200JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionDetail400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetSessionDetail400JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionDetail401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSessionDetail401JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionDetail404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSessionDetail404JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionDetail502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetSessionDetail502JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionDetail503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetSessionDetail503JSONResponse) VisitGetSessionDetailResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -13295,6 +13846,102 @@ func (response GetInputReceipt502JSONResponse) VisitGetInputReceiptResponse(w ht
 type GetInputReceipt503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response GetInputReceipt503JSONResponse) VisitGetInputReceiptResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadSessionMessagesRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Params ReadSessionMessagesParams
+}
+
+type ReadSessionMessagesResponseObject interface {
+	VisitReadSessionMessagesResponse(w http.ResponseWriter) error
+}
+
+type ReadSessionMessages200JSONResponse SessionMessagesResponse
+
+func (response ReadSessionMessages200JSONResponse) VisitReadSessionMessagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadSessionMessages400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ReadSessionMessages400JSONResponse) VisitReadSessionMessagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadSessionMessages401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ReadSessionMessages401JSONResponse) VisitReadSessionMessagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadSessionMessages404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ReadSessionMessages404JSONResponse) VisitReadSessionMessagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadSessionMessages502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ReadSessionMessages502JSONResponse) VisitReadSessionMessagesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ReadSessionMessages503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ReadSessionMessages503JSONResponse) VisitReadSessionMessagesResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -15837,12 +16484,18 @@ type StrictServerInterface interface {
 	// SearchNodeSessions Full-text search across session titles and finalized messages on the owning node
 	// (GET /api/nodes/{nodeId}/search)
 	SearchNodeSessions(ctx context.Context, request SearchNodeSessionsRequestObject) (SearchNodeSessionsResponseObject, error)
+	// ListSessions List sessions on the owning node with optional filtering
+	// (GET /api/nodes/{nodeId}/sessions)
+	ListSessions(ctx context.Context, request ListSessionsRequestObject) (ListSessionsResponseObject, error)
 	// CreateSession Create a new task session (idempotent)
 	// (POST /api/nodes/{nodeId}/sessions)
 	CreateSession(ctx context.Context, request CreateSessionRequestObject) (CreateSessionResponseObject, error)
 	// DeleteSession Delete a session and cascade-delete dependent records in one transaction
 	// (DELETE /api/nodes/{nodeId}/sessions/{id})
 	DeleteSession(ctx context.Context, request DeleteSessionRequestObject) (DeleteSessionResponseObject, error)
+	// GetSessionDetail Read structured session metadata, attached projects, redacted pending dialogs, queue count, and latest result preview
+	// (GET /api/nodes/{nodeId}/sessions/{id})
+	GetSessionDetail(ctx context.Context, request GetSessionDetailRequestObject) (GetSessionDetailResponseObject, error)
 	// PatchSession Update session metadata (title, model, thinking level, service tier, permission mode, archive)
 	// (PATCH /api/nodes/{nodeId}/sessions/{id})
 	PatchSession(ctx context.Context, request PatchSessionRequestObject) (PatchSessionResponseObject, error)
@@ -15870,6 +16523,9 @@ type StrictServerInterface interface {
 	// GetInputReceipt Look up a direct-input acceptance receipt by commandId within a session
 	// (GET /api/nodes/{nodeId}/sessions/{id}/input-receipts/{commandId})
 	GetInputReceipt(ctx context.Context, request GetInputReceiptRequestObject) (GetInputReceiptResponseObject, error)
+	// ReadSessionMessages Read paginated, secret-redacted projected root-stream dialogue for a session
+	// (GET /api/nodes/{nodeId}/sessions/{id}/messages)
+	ReadSessionMessages(ctx context.Context, request ReadSessionMessagesRequestObject) (ReadSessionMessagesResponseObject, error)
 	// DetachProject Detach a project from the session immediately in SQLite
 	// (DELETE /api/nodes/{nodeId}/sessions/{id}/projects)
 	DetachProject(ctx context.Context, request DetachProjectRequestObject) (DetachProjectResponseObject, error)
@@ -16747,6 +17403,33 @@ func (sh *strictHandler) SearchNodeSessions(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// ListSessions operation middleware
+func (sh *strictHandler) ListSessions(w http.ResponseWriter, r *http.Request, nodeId NodeId, params ListSessionsParams) {
+	var request ListSessionsRequestObject
+
+	request.NodeId = nodeId
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListSessions(ctx, request.(ListSessionsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListSessions")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListSessionsResponseObject); ok {
+		if err := validResponse.VisitListSessionsResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
 // CreateSession operation middleware
 func (sh *strictHandler) CreateSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, params CreateSessionParams) {
 	var request CreateSessionRequestObject
@@ -16801,6 +17484,33 @@ func (sh *strictHandler) DeleteSession(w http.ResponseWriter, r *http.Request, n
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(DeleteSessionResponseObject); ok {
 		if err := validResponse.VisitDeleteSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSessionDetail operation middleware
+func (sh *strictHandler) GetSessionDetail(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request GetSessionDetailRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSessionDetail(ctx, request.(GetSessionDetailRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSessionDetail")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionDetailResponseObject); ok {
+		if err := validResponse.VisitGetSessionDetailResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
@@ -17079,6 +17789,34 @@ func (sh *strictHandler) GetInputReceipt(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(GetInputReceiptResponseObject); ok {
 		if err := validResponse.VisitGetInputReceiptResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ReadSessionMessages operation middleware
+func (sh *strictHandler) ReadSessionMessages(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionMessagesParams) {
+	var request ReadSessionMessagesRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ReadSessionMessages(ctx, request.(ReadSessionMessagesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ReadSessionMessages")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ReadSessionMessagesResponseObject); ok {
+		if err := validResponse.VisitReadSessionMessagesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
