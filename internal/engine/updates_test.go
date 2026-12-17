@@ -777,3 +777,470 @@ func (s *sqliteRecoveryMockStore) MarkInflightUncertain(ctx context.Context) (in
 	}
 	return n, nil
 }
+
+type failingUpdatePrepStore struct {
+	*mockStore
+
+	errMu              sync.Mutex
+	getSessionErr      error
+	getSessionHook     func(sessionID string)
+	pendingDeliveryErr error
+}
+
+func (s *failingUpdatePrepStore) GetSession(ctx context.Context, sessionID string) (domain.Session, error) {
+	s.errMu.Lock()
+	hook := s.getSessionHook
+	err := s.getSessionErr
+	s.errMu.Unlock()
+	if hook != nil {
+		hook(sessionID)
+	}
+	if err != nil {
+		return domain.Session{}, err
+	}
+	return s.mockStore.GetSession(ctx, sessionID)
+}
+
+func (s *failingUpdatePrepStore) SessionHasPendingOrUncertainDelivery(ctx context.Context, sessionID string) (bool, error) {
+	s.errMu.Lock()
+	err := s.pendingDeliveryErr
+	s.errMu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return s.mockStore.SessionHasPendingOrUncertainDelivery(ctx, sessionID)
+}
+
+func TestPrepareUpdateRestartFailureKeepsEngineLiveAndNeverStopsTurns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	newRunningHarness := func(t *testing.T, withNativeID bool) (*engine.Engine, *failingUpdatePrepStore, *mockDriverSession, string, string) {
+		t.Helper()
+		dataDir := t.TempDir()
+		st := &failingUpdatePrepStore{mockStore: newMockStore("node-1", "ep-1")}
+		var (
+			mu sync.Mutex
+			ds *mockDriverSession
+		)
+		drv := &mockDriver{
+			name: "codex",
+			caps: domain.Capabilities{Harness: "codex", SupportsNativeResume: true},
+			onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+				nativeID := ""
+				if withNativeID {
+					nativeID = "native-" + spec.SessionID
+				}
+				d := newMockDriverSession(100, nativeID, sink)
+				if err := onSpawned(domain.RuntimeLease{SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID, PID: 100, PGID: 100}); err != nil {
+					return nil, err
+				}
+				mu.Lock()
+				ds = d
+				mu.Unlock()
+				return d, nil
+			},
+		}
+		eng, err := engine.New(engine.Config{
+			DataDir:     dataDir,
+			Store:       st,
+			Drivers:     map[string]domain.HarnessDriver{"codex": drv},
+			BuildCommit: testBuildCommitV1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+		res, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			CommandID: "create-s1",
+			SessionID: "s1",
+			Title:     "Active session",
+			Harness:   "codex",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "send-s1",
+			SessionID: res.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "working",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		gotDS := ds
+		mu.Unlock()
+		return eng, st, gotDS, dataDir, res.Session.ID
+	}
+
+	assertEngineAcceptsNewWork := func(t *testing.T, eng *engine.Engine, suffix string) {
+		t.Helper()
+		newSess, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			CommandID: "create-after-fail-" + suffix,
+			SessionID: "after-fail-" + suffix,
+			Title:     "Post-failure work",
+			Harness:   "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession after failed PrepareUpdateRestart: %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "send-after-failure-" + suffix,
+			SessionID: newSess.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "still admitting turns",
+		}); err != nil {
+			t.Fatalf("expected engine to admit new direct send after failed PrepareUpdateRestart, got: %v", err)
+		}
+	}
+
+	t.Run("GetSession store error aborts before disk write and StopTurn, then retry succeeds", func(t *testing.T) {
+		eng, st, ds, dataDir, sid := newRunningHarness(t, true)
+		st.errMu.Lock()
+		st.getSessionErr = errors.New("sqlite busy")
+		st.errMu.Unlock()
+
+		err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2)
+		if err == nil || !strings.Contains(err.Error(), "sqlite busy") {
+			t.Fatalf("PrepareUpdateRestart err = %v, want sqlite busy", err)
+		}
+		if ds.stopCalls.Load() != 0 {
+			t.Fatalf("StopTurn calls = %d, want 0 on GetSession error", ds.stopCalls.Load())
+		}
+		if _, statErr := os.Stat(filepath.Join(dataDir, "update-resume.json")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected no update-resume.json written on GetSession error, stat err = %v", statErr)
+		}
+
+		st.errMu.Lock()
+		st.getSessionErr = nil
+		st.errMu.Unlock()
+		assertEngineAcceptsNewWork(t, eng, sid)
+
+		if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); err != nil {
+			t.Fatalf("retry PrepareUpdateRestart after transient GetSession error: %v", err)
+		}
+		if ds.stopCalls.Load() != 1 {
+			t.Fatalf("StopTurn calls after successful retry = %d, want 1", ds.stopCalls.Load())
+		}
+	})
+
+	t.Run("pending/uncertain check error aborts before disk write and StopTurn, then retry succeeds", func(t *testing.T) {
+		eng, st, ds, dataDir, sid := newRunningHarness(t, true)
+		st.errMu.Lock()
+		st.pendingDeliveryErr = errors.New("delivery query failed")
+		st.errMu.Unlock()
+
+		err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2)
+		if err == nil || !strings.Contains(err.Error(), "delivery query failed") {
+			t.Fatalf("PrepareUpdateRestart err = %v, want delivery query failed", err)
+		}
+		if ds.stopCalls.Load() != 0 {
+			t.Fatalf("StopTurn calls = %d, want 0 on pending delivery check error", ds.stopCalls.Load())
+		}
+		if _, statErr := os.Stat(filepath.Join(dataDir, "update-resume.json")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected no update-resume.json written on pending check error, stat err = %v", statErr)
+		}
+
+		st.errMu.Lock()
+		st.pendingDeliveryErr = nil
+		st.errMu.Unlock()
+		assertEngineAcceptsNewWork(t, eng, sid)
+
+		if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); err != nil {
+			t.Fatalf("retry PrepareUpdateRestart after transient pending check error: %v", err)
+		}
+		if ds.stopCalls.Load() != 1 {
+			t.Fatalf("StopTurn calls after successful retry = %d, want 1", ds.stopCalls.Load())
+		}
+	})
+
+	t.Run("plan write/rename failure aborts with 0 StopTurn calls and allows retry", func(t *testing.T) {
+		eng, _, ds, dataDir, sid := newRunningHarness(t, true)
+		blocker := filepath.Join(dataDir, "update-resume.json")
+		if err := os.MkdirAll(filepath.Join(blocker, "nested"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2)
+		if err == nil {
+			t.Fatalf("expected error when update-resume.json target is a non-empty directory")
+		}
+		if ds.stopCalls.Load() != 0 {
+			t.Fatalf("StopTurn calls = %d, want 0 on plan rename failure", ds.stopCalls.Load())
+		}
+		assertEngineAcceptsNewWork(t, eng, sid)
+
+		if err := os.RemoveAll(blocker); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); err != nil {
+			t.Fatalf("retry PrepareUpdateRestart after clearing write blocker: %v", err)
+		}
+		if ds.stopCalls.Load() != 1 {
+			t.Fatalf("StopTurn calls after retry = %d, want 1", ds.stopCalls.Load())
+		}
+	})
+
+	t.Run("stale plan removal failure aborts with 0 StopTurn calls and allows retry", func(t *testing.T) {
+		eng, _, ds, dataDir, sid := newRunningHarness(t, false) // running without native_session_id -> 0 eligible, 1 stopTarget
+		blocker := filepath.Join(dataDir, "update-resume.json")
+		if err := os.MkdirAll(filepath.Join(blocker, "nested"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2)
+		if err == nil || !strings.Contains(err.Error(), "remove stale update resume plan") {
+			t.Fatalf("PrepareUpdateRestart err = %v, want remove stale update resume plan error", err)
+		}
+		if ds.stopCalls.Load() != 0 {
+			t.Fatalf("StopTurn calls = %d, want 0 on stale plan removal failure", ds.stopCalls.Load())
+		}
+		assertEngineAcceptsNewWork(t, eng, sid)
+
+		if err := os.RemoveAll(blocker); err != nil {
+			t.Fatal(err)
+		}
+		if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); err != nil {
+			t.Fatalf("retry PrepareUpdateRestart after clearing stale plan blocker: %v", err)
+		}
+		if ds.stopCalls.Load() != 1 {
+			t.Fatalf("StopTurn calls after retry = %d, want 1", ds.stopCalls.Load())
+		}
+	})
+
+	t.Run("concurrent Shutdown stays closed when PrepareUpdateRestart unfreezes on failure", func(t *testing.T) {
+		eng, st, ds, _, sid := newRunningHarness(t, true)
+		inGetSession := make(chan struct{})
+		releaseGetSession := make(chan struct{})
+		var once sync.Once
+
+		st.errMu.Lock()
+		st.getSessionErr = errors.New("read failed mid-shutdown")
+		st.getSessionHook = func(string) {
+			once.Do(func() {
+				close(inGetSession)
+				<-releaseGetSession
+			})
+		}
+		st.errMu.Unlock()
+
+		prepErrCh := make(chan error, 1)
+		go func() {
+			prepErrCh <- eng.PrepareUpdateRestart(ctx, testBuildCommitV2)
+		}()
+
+		<-inGetSession
+
+		// Concurrent second PrepareUpdateRestart while frozen fails immediately with ErrConflict.
+		if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("concurrent PrepareUpdateRestart err = %v, want ErrConflict", err)
+		}
+
+		shutdownDone := make(chan error, 1)
+		go func() {
+			shutdownDone <- eng.Shutdown(ctx)
+		}()
+
+		// Wait until Shutdown sets permanent shuttingDown=true (which completes Shutdown after closing processes).
+		if err := <-shutdownDone; err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+
+		// Now let PrepareUpdateRestart fail and run unfreeze().
+		close(releaseGetSession)
+		if err := <-prepErrCh; err == nil {
+			t.Fatalf("expected PrepareUpdateRestart failure")
+		}
+		if ds.stopCalls.Load() != 0 {
+			t.Fatalf("StopTurn calls = %d, want 0", ds.stopCalls.Load())
+		}
+
+		// Clear store error and verify admission stays permanently closed despite unfreeze().
+		st.errMu.Lock()
+		st.getSessionErr = nil
+		st.getSessionHook = nil
+		st.errMu.Unlock()
+
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "after-shutdown",
+			SessionID: sid,
+			Mode:      domain.InputModeSend,
+			Text:      "must not be admitted",
+		}); !errors.Is(err, domain.ErrLaunchSuperseded) {
+			t.Fatalf("SubmitInput(send) after concurrent Shutdown + unfreeze err = %v, want ErrLaunchSuperseded", err)
+		}
+		if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "shutting down") {
+			t.Fatalf("PrepareUpdateRestart after concurrent Shutdown + unfreeze err = %v, want shutting down ErrConflict", err)
+		}
+	})
+}
+
+func TestCountUpdateActivityMatchesPrepareUpdateRestartEligibility(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	st := newMockStore("node-1", "ep-1")
+	var (
+		mu            sync.Mutex
+		driversBySess = make(map[string]*mockDriverSession)
+	)
+	drv := &mockDriver{
+		name: "codex",
+		caps: domain.Capabilities{Harness: "codex", SupportsNativeResume: true},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			nativeID := "native-" + spec.SessionID
+			if spec.SessionID == "s-no-native" {
+				nativeID = ""
+			}
+			ds := newMockDriverSession(100, nativeID, sink)
+			if err := onSpawned(domain.RuntimeLease{SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID, PID: 100, PGID: 100}); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			driversBySess[spec.SessionID] = ds
+			mu.Unlock()
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		DataDir:     dataDir,
+		Store:       st,
+		Drivers:     map[string]domain.HarnessDriver{"codex": drv},
+		BuildCommit: testBuildCommitV1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	// 1. Eligible running session with paused queue (paused queue must NOT disqualify active turn).
+	for _, id := range []string{"s-paused-eligible", "s-no-native", "s-uncertain", "s-waiting"} {
+		if _, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			CommandID: "create-" + id,
+			SessionID: id,
+			Title:     id,
+			Harness:   "codex",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "send-" + id,
+			SessionID: id,
+			Mode:      domain.InputModeSend,
+			Text:      "work",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.SetQueuePaused(ctx, "s-paused-eligible", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mark s-uncertain with a prior uncertain delivery attempt while still running.
+	uncertainLease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "unc-cmd",
+		BodyHash:  "unc-hash",
+		SessionID: "s-uncertain",
+		TurnID:    "unc-turn",
+		AttemptID: "unc-att",
+		Mode:      domain.InputModeSend,
+		Text:      "uncertain prior attempt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.FinishDelivery(ctx, uncertainLease.Attempt.AttemptID, domain.DeliveryStateUncertain, "broken"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open a dialog on s-waiting so it moves to waiting_input.
+	mu.Lock()
+	waitDS := driversBySess["s-waiting"]
+	noNativeDS := driversBySess["s-no-native"]
+	eligibleDS := driversBySess["s-paused-eligible"]
+	mu.Unlock()
+	if err := waitDS.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-preview-1",
+		Kind:      "confirm",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a SQLite-only running session with no in-memory runtime.
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "create-orphan",
+		SessionID: "s-sqlite-only",
+		Title:     "SQLite only",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	orphanNative := "native-orphan"
+	if _, _, err := st.UpdateSessionRuntime(ctx, "s-sqlite-only", domain.SessionStatusRunning, &orphanNative); err != nil {
+		t.Fatal(err)
+	}
+
+	// Preview via CountUpdateActivity must match PrepareUpdateRestart eligibility exactly.
+	act, err := eng.CountUpdateActivity(ctx)
+	if err != nil {
+		t.Fatalf("CountUpdateActivity: %v", err)
+	}
+	if act.RunningSessions != 4 {
+		t.Fatalf("RunningSessions = %d, want 4", act.RunningSessions)
+	}
+	if act.WaitingInputSessions != 1 {
+		t.Fatalf("WaitingInputSessions = %d, want 1", act.WaitingInputSessions)
+	}
+	if act.ResumableSessions == nil || *act.ResumableSessions != 1 {
+		t.Fatalf("ResumableSessions = %v, want 1", act.ResumableSessions)
+	}
+	if *act.ResumableSessions > act.RunningSessions {
+		t.Fatalf("invariant violated: resumableSessions (%d) > runningSessions (%d)", *act.ResumableSessions, act.RunningSessions)
+	}
+	wantReasons := map[string]int{
+		"empty_native_session_id": 1,
+		"has_uncertain":           1,
+		"no_active_runtime":       1,
+	}
+	if len(act.NonResumableReasons) != len(wantReasons) {
+		t.Fatalf("NonResumableReasons = %+v, want %+v", act.NonResumableReasons, wantReasons)
+	}
+	for k, v := range wantReasons {
+		if act.NonResumableReasons[k] != v {
+			t.Fatalf("NonResumableReasons[%q] = %d, want %d (full=%+v)", k, act.NonResumableReasons[k], v, act.NonResumableReasons)
+		}
+	}
+
+	// Now run PrepareUpdateRestart and confirm the persisted plan has the exact same 1 eligible session
+	// while stopping all active live driver sessions.
+	if err := eng.PrepareUpdateRestart(ctx, testBuildCommitV2); err != nil {
+		t.Fatalf("PrepareUpdateRestart: %v", err)
+	}
+	rawPlan, err := os.ReadFile(filepath.Join(dataDir, "update-resume.json"))
+	if err != nil {
+		t.Fatalf("read update-resume.json: %v", err)
+	}
+	var plan struct {
+		SessionIDs []string `json:"sessionIds"`
+	}
+	if err := json.Unmarshal(rawPlan, &plan); err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.SessionIDs) != 1 || plan.SessionIDs[0] != "s-paused-eligible" {
+		t.Fatalf("plan.SessionIDs = %v, want [s-paused-eligible]", plan.SessionIDs)
+	}
+	if eligibleDS.stopCalls.Load() < 1 || noNativeDS.stopCalls.Load() < 1 || waitDS.stopCalls.Load() < 1 {
+		t.Fatalf("expected StopTurn on all live active sessions (eligible=%d, noNative=%d, wait=%d)",
+			eligibleDS.stopCalls.Load(), noNativeDS.stopCalls.Load(), waitDS.stopCalls.Load())
+	}
+}

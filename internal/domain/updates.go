@@ -57,9 +57,11 @@ type UpdateProgress struct {
 
 // UpdateActivity summarizes local session counts relevant before restarting for an update.
 type UpdateActivity struct {
-	RunningSessions       int `json:"runningSessions"`
-	WaitingInputSessions  int `json:"waitingInputSessions"`
-	OtherBlockingSessions int `json:"otherBlockingSessions"`
+	RunningSessions       int            `json:"runningSessions"`
+	WaitingInputSessions  int            `json:"waitingInputSessions"`
+	OtherBlockingSessions int            `json:"otherBlockingSessions"`
+	ResumableSessions     *int           `json:"resumableSessions,omitempty"`
+	NonResumableReasons   map[string]int `json:"nonResumableReasons,omitempty"`
 }
 
 // ApplyUpdateOptions configures an update apply request.

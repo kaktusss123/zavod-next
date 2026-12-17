@@ -157,6 +157,41 @@ export function formatUpdateCheckTime(iso?: string | null, nowMs = Date.now()): 
   return `${dd}.${mo} ${hh}:${mm}`;
 }
 
+const NON_RESUMABLE_REASON_LABELS: Readonly<Record<string, string>> = {
+  empty_native_session_id: "нет идентификатора сессии исполнителя",
+  has_uncertain: "неподтверждённая доставка",
+  pending_or_uncertain_delivery: "незавершённая или неподтверждённая доставка",
+  open_dialog: "открыт вопрос исполнителя",
+  stopping: "ход уже останавливается",
+  no_active_turn: "нет активного хода в памяти",
+  unrecorded_turn: "ход ещё не зафиксирован",
+  driver_unavailable: "исполнитель недоступен",
+  archived: "сессия в архиве",
+  deleted: "сессия удалена",
+  no_active_runtime: "нет активного процесса исполнителя",
+};
+
+export function formatNonResumableReason(reason: string): string {
+  const key = reason.trim();
+  if (key && Object.hasOwn(NON_RESUMABLE_REASON_LABELS, key)) {
+    return NON_RESUMABLE_REASON_LABELS[key]!;
+  }
+  if (key.startsWith("status_")) {
+    return `неподходящий статус (${key.slice("status_".length)})`;
+  }
+  return key || "неизвестная причина";
+}
+
+export function formatNonResumableReasons(
+  reasons?: Readonly<Record<string, number>> | null,
+): string[] {
+  if (!reasons) return [];
+  return Object.entries(reasons)
+    .filter(([, count]) => typeof count === "number" && Number.isFinite(count) && count > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, count]) => `${formatNonResumableReason(reason)}: ${count}`);
+}
+
 export function hasActiveSessionsNotice(
   activity?: UpdateActivity | null,
 ): boolean {
