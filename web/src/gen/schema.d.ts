@@ -551,7 +551,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List sessions on the owning node with optional filtering */
+        get: operations["listSessions"];
         put?: never;
         /** Create a new task session (idempotent) */
         post: operations["createSession"];
@@ -568,7 +569,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Read structured session metadata, attached projects, redacted pending dialogs, queue count, and latest result preview */
+        get: operations["getSessionDetail"];
         put?: never;
         post?: never;
         /** Delete a session and cascade-delete dependent records in one transaction */
@@ -588,6 +590,23 @@ export interface paths {
          *     Clients issuing `guardedArchive` must treat the command as succeeded only when the `200` response contains an exact `Session.archiveRevision` and the expected archive state (`archivedAt` set for `hide`, omitted for `restore`), and must not automatically retry unconditionally with `archived`. Otherwise an older server that ignores unknown fields may return `200` without changing archive state (or only update metadata if combined).
          */
         patch: operations["patchSession"];
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/sessions/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read paginated, secret-redacted projected root-stream dialogue for a session */
+        get: operations["readSessionMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/nodes/{nodeId}/sessions/{id}/regenerate-title": {
@@ -1097,6 +1116,8 @@ export interface components {
             supportsUpdates?: boolean;
             /** @description Explicit confirmation from the owning node that it supports subscription quota inspection via `GET /api/nodes/{nodeId}/quotas`. */
             supportsQuotas?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports programmatic session listing, session detail, and projected dialogue reads (`GET /api/nodes/{nodeId}/sessions*`). */
+            supportsSessionReadApi?: boolean;
             /** @description Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node. */
             autoRenameEnabled?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
@@ -1355,6 +1376,8 @@ export interface components {
             projectCount?: number;
             /** @description Name of the first attached project, when present and known. */
             firstProjectName?: string;
+            /** @description Attached project names in attachment order, populated by programmatic session listing. */
+            projectNames?: string[];
             result?: components["schemas"]["SessionResultPreview"];
             /**
              * Format: int32
@@ -1375,6 +1398,57 @@ export interface components {
              * @description UTC timestamp of the latest session status transition. Omitted by older nodes; clients fall back to `updatedAt`.
              */
             statusChangedAt?: string;
+        };
+        ListSessionsResponse: {
+            sessions: components["schemas"]["SessionSummary"][];
+        };
+        SessionDetailResponse: {
+            nodeId: string;
+            nodeEpoch: string;
+            session: components["schemas"]["Session"];
+            projects: components["schemas"]["ProjectRef"][];
+            pendingDialogs: components["schemas"]["Dialog"][];
+            /** Format: int32 */
+            queuedCount: number;
+            result?: components["schemas"]["SessionResultPreview"];
+            archive?: components["schemas"]["ArchivePolicy"];
+        };
+        /** @enum {string} */
+        DialogueEntryKind: "message" | "tool_call";
+        DialogueToolCall: {
+            toolCallId: string;
+            name: string;
+            category?: components["schemas"]["ToolCallCategory"];
+            status: components["schemas"]["ToolCallStatus"];
+            summary?: string;
+            output?: string;
+            outputTruncated?: boolean;
+            error?: string;
+            redacted?: boolean;
+        };
+        SessionDialogueEntry: {
+            /** Format: int64 */
+            seq: number;
+            turnId?: string;
+            kind: components["schemas"]["DialogueEntryKind"];
+            role?: string;
+            phase?: components["schemas"]["MessagePhase"];
+            text?: string;
+            textTruncated?: boolean;
+            attachments?: string[];
+            toolCall?: components["schemas"]["DialogueToolCall"];
+            /** Format: date-time */
+            createdAt: string;
+        };
+        SessionMessagesResponse: {
+            sessionId: string;
+            nodeEpoch: string;
+            /** Format: int64 */
+            lastSeq: number;
+            messages: components["schemas"]["SessionDialogueEntry"][];
+            hasMore: boolean;
+            /** Format: int64 */
+            nextAfterSeq: number;
         };
         Stream: {
             id: string;
@@ -4020,6 +4094,43 @@ export interface operations {
             503: components["responses"]["NodeOffline"];
         };
     };
+    listSessions: {
+        parameters: {
+            query?: {
+                /** @description Filter by session status. */
+                status?: string;
+                /** @description Include archived sessions when true (default false). */
+                includeArchived?: boolean;
+                /** @description Optional search query matching session title, project names/paths, task key, or indexed messages. */
+                query?: string;
+                /** @description Maximum sessions to return (1-200, default 50). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Session summaries ordered by most recent update */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSessionsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
     createSession: {
         parameters: {
             query?: never;
@@ -4061,6 +4172,36 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getSessionDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Structured session detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDetailResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };
@@ -4125,6 +4266,45 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    readSessionMessages: {
+        parameters: {
+            query?: {
+                /** @description Return dialogue entries strictly after this sequence number (mutually exclusive with tail). */
+                afterSeq?: number;
+                /** @description Return the most recent N dialogue entries (1-100, default 20; mutually exclusive with afterSeq). */
+                tail?: number;
+                /** @description Include compact redacted root-stream tool-call summaries when true (default false). */
+                includeTools?: boolean;
+                /** @description Maximum entries to return in forward cursor mode (1-100, default 50). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Projected root-stream dialogue page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionMessagesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

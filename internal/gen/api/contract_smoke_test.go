@@ -219,6 +219,28 @@ func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreatio
 	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
 }
 
+func (s *stubTransportServer) ListSessions(context.Context, api.ListSessionsRequestObject) (api.ListSessionsResponseObject, error) {
+	return api.ListSessions200JSONResponse{Sessions: []api.SessionSummary{}}, nil
+}
+
+func (s *stubTransportServer) GetSessionDetail(_ context.Context, req api.GetSessionDetailRequestObject) (api.GetSessionDetailResponseObject, error) {
+	return api.GetSessionDetail200JSONResponse{
+		NodeId:         req.NodeId,
+		NodeEpoch:      "epoch-1",
+		Session:        api.Session{Id: req.Id},
+		Projects:       []api.ProjectRef{},
+		PendingDialogs: []api.Dialog{},
+	}, nil
+}
+
+func (s *stubTransportServer) ReadSessionMessages(_ context.Context, req api.ReadSessionMessagesRequestObject) (api.ReadSessionMessagesResponseObject, error) {
+	return api.ReadSessionMessages200JSONResponse{
+		SessionId: req.Id,
+		NodeEpoch: "epoch-1",
+		Messages:  []api.SessionDialogueEntry{},
+	}, nil
+}
+
 func (s *stubTransportServer) CreateSession(context.Context, api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
 	return api.CreateSession201JSONResponse{CommandId: "cmd-1", Created: true}, nil
 }

@@ -153,6 +153,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsAgySharedPermissions: boolPtr(n.SupportsAgySharedPermissions),
 		SupportsUpdates:              boolPtr(n.SupportsUpdates),
 		SupportsQuotas:               boolPtr(n.SupportsQuotas),
+		SupportsSessionReadApi:       boolPtr(n.SupportsSessionReadAPI),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
 		Capabilities:                 caps,
 	}
@@ -271,6 +272,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		Archive:              ArchivePolicyToAPI(s.Archive),
 		ProjectCount:         intToInt32Ptr(s.ProjectCount),
 		FirstProjectName:     cloneNonEmptyStrPtr(s.FirstProjectName),
+		ProjectNames:         slices.Clone(s.ProjectNames),
 		Result:               SessionResultPreviewToAPI(s.Result),
 		RunningSubagentCount: intToInt32Ptr(s.RunningSubagentCount),
 		ChangeRequests:       ChangeRequestsToAPIOpt(s.ChangeRequests),

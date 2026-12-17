@@ -44,27 +44,28 @@ const (
 )
 
 type serveOptions struct {
-	peerListen     string
-	tlsListen      string
-	tlsCert        string
-	tlsKey         string
-	publicURL      string
-	listen         string
-	dataDir        string
-	name           string
-	role           domain.NodeRole
-	hubURL         string
-	peerToken      string
-	trustedLAN     bool
-	allowedOrigins []string
-	codexBin       string
-	agyBin         string
-	piBin          string
-	idleTimeout    time.Duration
-	shareCodex     bool
-	updateRepo     string
-	execPath       string
-	updaterConfig  func(*updater.Config)
+	peerListen        string
+	tlsListen         string
+	tlsCert           string
+	tlsKey            string
+	publicURL         string
+	listen            string
+	dataDir           string
+	name              string
+	role              domain.NodeRole
+	hubURL            string
+	peerToken         string
+	trustedLAN        bool
+	allowedOrigins    []string
+	codexBin          string
+	agyBin            string
+	piBin             string
+	idleTimeout       time.Duration
+	shareCodex        bool
+	updateRepo        string
+	execPath          string
+	updaterConfig     func(*updater.Config)
+	beforeEngineStart func(dataDir string)
 }
 
 type runtimeInfo struct {
@@ -370,16 +371,8 @@ func serve(
 		_ = upd.Close()
 	}()
 
-	var socket string
 	atlassianService := atlassian.New(opts.dataDir, nil)
 	var atlassianSettings domain.AtlassianSettings = atlassianService
-	bridge, err := zavodmcp.Listen(atlassianService, st.GetSession)
-	if err != nil {
-		logger.Warn("Atlassian MCP tools unavailable", "err", err)
-	} else {
-		defer bridge.Close()
-		socket = bridge.Path
-	}
 
 	eng, err := engine.New(engine.Config{
 		Atlassian:     atlassianSettings,
@@ -400,24 +393,6 @@ func serve(
 		return fmt.Errorf("create engine: %w", err)
 	}
 	upd.SetActivityFunc(eng.CountUpdateActivity)
-	// Engine startup may resume a session and launch its MCP process.
-	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
-		MCPSocket:  socket,
-		Direct:     direct,
-		BaseURL:    runtimeBaseURL(ln.Addr().String()),
-		ListenAddr: ln.Addr().String(),
-		PID:        os.Getpid(),
-	})
-	if err != nil {
-		return fmt.Errorf("write runtime info: %w", err)
-	}
-	defer func() {
-		_ = os.Remove(rtPath)
-	}()
-
-	if err := eng.Start(ctx); err != nil {
-		return fmt.Errorf("start engine: %w", err)
-	}
 
 	srv, err := transport.NewServer(transport.Config{
 		Engine:         eng,
@@ -430,8 +405,43 @@ func serve(
 		Logger:         logger,
 	})
 	if err != nil {
-		_ = eng.Shutdown(context.Background())
 		return fmt.Errorf("create transport server: %w", err)
+	}
+
+	var socket string
+	bridge, err := zavodmcp.Listen(atlassianService, st.GetSession)
+	if err != nil {
+		logger.Warn("Zavod MCP bridge unavailable", "err", err)
+	} else {
+		bridge.SetRouter(srv.NodeRouter)
+		defer bridge.Close()
+		socket = bridge.Path
+	}
+
+	// Engine startup may resume a session and launch its MCP process, so the MCP bridge
+	// (with PeerHub and NodeRouter attached) and runtime.json must be ready first.
+	rtPath, err := saveRuntimeInfo(opts.dataDir, runtimeInfo{
+		MCPSocket:  socket,
+		Direct:     direct,
+		BaseURL:    runtimeBaseURL(ln.Addr().String()),
+		ListenAddr: ln.Addr().String(),
+		PID:        os.Getpid(),
+	})
+	if err != nil {
+		_ = srv.Close()
+		return fmt.Errorf("write runtime info: %w", err)
+	}
+	defer func() {
+		_ = os.Remove(rtPath)
+	}()
+
+	if opts.beforeEngineStart != nil {
+		opts.beforeEngineStart(opts.dataDir)
+	}
+
+	if err := eng.Start(ctx); err != nil {
+		_ = srv.Close()
+		return fmt.Errorf("start engine: %w", err)
 	}
 
 	var cliOverride *peer.OutboundPeerConfig
