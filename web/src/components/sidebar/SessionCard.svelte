@@ -550,6 +550,11 @@
       </span>
     {/if}
   </div>
+  {#if item.task}
+    <div class="mt-2 flex">
+      {@render taskReference(item.task)}
+    </div>
+  {/if}
   {#if snoozeWokenLabel}
     <div
       data-testid={pinned ? undefined : "session-card-tooltip-woken"}
@@ -557,11 +562,6 @@
     >
       <Icon name="alarm-clock" size={13} class="shrink-0" />
       <span>{snoozeWokenLabel}</span>
-    </div>
-  {/if}
-  {#if item.task}
-    <div class="mt-2 flex">
-      {@render taskReference(item.task)}
     </div>
   {/if}
   {#if tooltipProjects.text && linkedSummaryCRQs.length === 0}
