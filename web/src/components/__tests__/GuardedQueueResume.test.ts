@@ -208,7 +208,18 @@ describe("Guarded queue resume (POST /queue/resume-guarded)", () => {
       });
     });
     const intake = new CommandIntake(
-      (id) => (id === "node-local" ? { nodeId: "node-local", name: "mac", role: "local", state: "online", nodeEpoch: "epoch-42", capabilities: [] } : undefined),
+      (id) =>
+        id === "node-local"
+          ? {
+              nodeId: "node-local",
+              name: "mac",
+              role: "local",
+              state: "online",
+              nodeEpoch: "epoch-42",
+              supportsCommandIntake: true,
+              capabilities: [],
+            }
+          : undefined,
     );
     const realApi = createZavodApi(
       createApiClient({ baseUrl: "https://hub.example", fetch: fetchImpl }),

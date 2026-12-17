@@ -51,34 +51,55 @@ export function buildDraftComposerView(
   const catalogKnown = Boolean(draftNode && draftNode.state === "online");
   const permissionModesCount = activeCapability?.permissionModes.length ?? 0;
 
+  const draftIntakeRoute = draftNode
+    ? firstSend.getNodeIntakeRoute(draftNode.nodeId)
+    : undefined;
+  const draftUnsupported = draftIntakeRoute?.kind === "unsupported";
+
   let placeholder = "С чего начнём? · / команды, @ файлы, $ навыки";
   if (firstSend.isTextLocked) {
     placeholder = firstSend.busy
-      ? "Отправка сообщения…"
+      ? firstSend.activity === "reconciling"
+        ? "Проверяем состояние прежней попытки…"
+        : "Отправка сообщения…"
       : "Ввод временно заблокирован для текущей попытки.";
   } else if (!wsConnected) {
     placeholder = "Нет соединения с сервером. Можно редактировать черновик…";
   } else if (draftNode && draftNode.state !== "online") {
     placeholder = "Выбранная машина не в сети. Можно редактировать черновик…";
+  } else if (draftUnsupported) {
+    placeholder =
+      "Выбранная машина не поддерживает защищённый приём команд — доступен только просмотр.";
   }
 
   let submitDisabledReason: string | undefined;
   if (firstSend.busy) {
-    submitDisabledReason = "Отправка сообщения…";
+    submitDisabledReason =
+      firstSend.activity === "reconciling"
+        ? "Проверяем состояние прежней попытки…"
+        : "Отправка сообщения…";
   } else if (!wsConnected) {
     submitDisabledReason = "Нет соединения с сервером. Текст остался в этой вкладке.";
   } else if (firstSend.attempt) {
     submitDisabledReason =
       !draftNode || draftNode.state !== "online"
         ? "Исходная машина не в сети. Текст остался в этой вкладке."
-        : (findContinuationBlocker(firstSend.attempt, firstSend.files) ?? undefined);
+        : draftUnsupported
+          ? "Выбранная машина не поддерживает защищённый приём команд — доступен только просмотр."
+          : (findContinuationBlocker(firstSend.attempt, firstSend.files) ?? undefined);
   } else if (!firstSend.draft.nodeId && !nodesStatus.loaded && nodesStatus.loading) {
     submitDisabledReason = "Загрузка списка машин…";
   } else if (!firstSend.draft.nodeId && !nodesStatus.loaded && nodesStatus.error) {
     submitDisabledReason =
       "Не удалось загрузить список машин. Повторите загрузку или выберите машину.";
   } else {
-    const checked = validateLaunchDraft(firstSend.draft, draftNode, firstSend.files);
+    const checked = validateLaunchDraft(
+      firstSend.draft,
+      draftNode,
+      firstSend.files,
+      false,
+      draftIntakeRoute,
+    );
     submitDisabledReason = checked.ok ? undefined : checked.reason;
   }
 

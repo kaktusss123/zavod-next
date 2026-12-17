@@ -6,6 +6,7 @@ import {
   getAllowedServiceTierIds,
   getAllowedThinkingLevels,
   resolveServiceTierForModel,
+  resolveThinkingLevelForModel,
 } from "./firstSendState.js";
 import { sessionAddressKey } from "./sessionList.js";
 import type { SessionRoute } from "./sessionRoute.js";
@@ -29,6 +30,7 @@ export interface ParamPatchContext {
   readonly canWrite: boolean;
   readonly capabilities: Capabilities | undefined;
   readonly currentModelId: string | null;
+  readonly currentThinkingLevel?: string | null;
   readonly currentServiceTier?: string | null;
 }
 
@@ -299,16 +301,31 @@ export class SessionParamController {
       const patchBody: Partial<Record<ParamEditField, string>> = {
         [field]: value,
       };
-      if (field === "modelId" && ctx.currentServiceTier && ctx.capabilities) {
+      if (field === "modelId" && ctx.capabilities) {
         const targetModel = ctx.capabilities.models.find((m) => m.id === value);
-        if (
-          targetModel &&
-          !getAllowedServiceTierIds(ctx.capabilities, targetModel).includes(
-            ctx.currentServiceTier,
-          )
-        ) {
-          patchBody.serviceTier =
-            resolveServiceTierForModel(ctx.capabilities, targetModel, null) ?? "";
+        if (targetModel) {
+          if (ctx.currentThinkingLevel !== undefined) {
+            const currentThinking = ctx.currentThinkingLevel || null;
+            const nextThinking = resolveThinkingLevelForModel(
+              ctx.capabilities,
+              targetModel,
+              currentThinking,
+            );
+            if (nextThinking !== currentThinking) {
+              patchBody.thinkingLevel = nextThinking ?? "";
+            }
+          }
+          if (ctx.currentServiceTier !== undefined) {
+            const currentTier = ctx.currentServiceTier || null;
+            const nextTier = resolveServiceTierForModel(
+              ctx.capabilities,
+              targetModel,
+              currentTier,
+            );
+            if (nextTier !== currentTier) {
+              patchBody.serviceTier = nextTier ?? "";
+            }
+          }
         }
       }
       const updated = await sessionStore.patchSessionFor(
@@ -342,13 +359,16 @@ export class SessionParamController {
       if (!isCurrent()) return false;
       const uncertain =
         !(err instanceof ApiError) ||
-        err.isUncertain ||
-        err.isNodeOffline ||
-        err.status === 0 ||
-        err.status === 404 ||
-        err.status === 408 ||
-        err.status >= 500 ||
-        err.code === "internal_error";
+        (err.code !== "node_catalog_pending" &&
+          err.code !== "node_intake_unsupported" &&
+          (err.isUncertain ||
+            err.isNodeOffline ||
+            err.status === 0 ||
+            err.status === 404 ||
+            err.status === 408 ||
+            err.status === 429 ||
+            err.status >= 500 ||
+            err.code === "internal_error"));
       const message = uncertain
         ? "Результат сохранения неизвестен — проверьте настройки сессии."
         : err instanceof ApiError && err.message.trim()

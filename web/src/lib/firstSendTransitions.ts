@@ -1,5 +1,5 @@
 import type { AttachmentRef } from "../gen/client.js";
-import { ApiError } from "./api.js";
+import { ApiError, isUncertainWriteError } from "./api.js";
 import {
   isNonEmptyString,
   type ValidatedCreateSessionResponse,
@@ -82,20 +82,22 @@ export function classifyFirstSendError(
     (apiErr.isForbidden || apiErr.isConflict);
   const conflictReason = isIntegrityConflict ? null : readConflictReason(apiErr);
   const isCatalogPending = apiErr.code === "node_catalog_pending";
+  const isIntakeUnsupported = apiErr.code === "node_intake_unsupported";
   const isUncertain =
     !isCatalogPending &&
+    !isIntakeUnsupported &&
     (apiErr.isUncertain ||
       (isWrite &&
-        (apiErr.status === 0 ||
+        (isUncertainWriteError(apiErr) ||
           apiErr.status === 404 ||
-          apiErr.status === 408 ||
-          apiErr.status >= 500 ||
-          apiErr.code === "internal_error" ||
-          apiErr.code === "node_offline")));
+          apiErr.isNodeOffline)));
 
   let message: string;
   if (isIntegrityConflict) {
     message = INTEGRITY_CONFLICT_MESSAGE;
+  } else if (isIntakeUnsupported) {
+    message =
+      "Выбранная машина не поддерживает защищённый приём команд — доступен только просмотр.";
   } else if (isCatalogPending) {
     message = hadPriorUncertainty
       ? "Сведения о выбранной машине ещё не получены. Исход прежней отправки остаётся неизвестным — повторите после загрузки списка машин."
@@ -209,6 +211,21 @@ export function findContinuationBlocker(
   attempt: FirstSendAttempt,
   files: readonly FirstSendFile[],
 ): string | null {
+  if (attempt.reconciliationState === "pending" || attempt.reconciliationState === "checking") {
+    return "Проверяем состояние прежней попытки на машине…";
+  }
+  if (attempt.reconciliationState === "needs_choice") {
+    return (
+      attempt.issue?.message ??
+      "Не удалось подтвердить прежнюю попытку запуска. Повторите проверку или нажмите «Начать заново»."
+    );
+  }
+  if (attempt.sessionId === null && attempt.createRequest === null) {
+    return (
+      attempt.issue?.message ??
+      "Сессия не подтверждена на машине. Повторное создание после перезагрузки заблокировано — проверьте статус или нажмите «Начать заново»."
+    );
+  }
   if (attempt.sessionId === null && attempt.createConflict === "confirmed") {
     return createConflictBlockedMessage("confirmed");
   }
@@ -219,7 +236,10 @@ export function findContinuationBlocker(
     return "Сообщение уже принято машиной. Откройте сессию для проверки доставки.";
   }
   if (attempt.input.kind === "uncertain" && attempt.input.pending === null) {
-    return "Этот ключ отправки уже принят машиной с другим содержимым. Откройте сессию или нажмите «Начать заново».";
+    return (
+      attempt.issue?.message ??
+      "Этот ключ отправки уже принят машиной с другим содержимым. Откройте сессию или нажмите «Начать заново»."
+    );
   }
   for (const item of files) {
     if (item.status === "removed" || item.status === "accepted") continue;
@@ -230,7 +250,7 @@ export function findContinuationBlocker(
       return "Подтвердите отправку выбранных файлов для текущей машины.";
     }
     if (item.file === null) {
-      return "Отсутствует локальный файл для загрузки.";
+      return "Отсутствует локальный файл для загрузки. Выберите файл заново или уберите его.";
     }
   }
   return null;

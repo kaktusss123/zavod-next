@@ -7,12 +7,13 @@ import {
 import {
   classifySubmissionResponse,
   dispatchSessionSubmission,
-  isCommandConfirmedInHistory,
   normalizeSubmissionError,
+  resolveHistorySubmissionOutcome,
   shouldClearDraftAfterConfirm,
   type ClarificationResult,
   type HistoryCommandIndex,
   type PendingSubmission,
+  type SubmissionResponseOutcome,
 } from "./sessionSubmission.js";
 import {
   getAcceptedAttachments,
@@ -131,6 +132,101 @@ function clearConfirmedSubmission(
   host.onInputAccepted?.(submission.nodeId, submission.sessionId);
 }
 
+/**
+ * Idempotently applies a submission outcome from either an HTTP acceptance
+ * response or ordered WebSocket session history so both paths converge to the
+ * exact same draft state regardless of event arrival order.
+ */
+export function applySubmissionOutcome(
+  host: ComposerSubmissionHost,
+  key: string,
+  draft: SessionDraft,
+  submission: PendingSubmission,
+  outcome: SubmissionResponseOutcome,
+  options: { readonly fromHttp?: boolean } = {},
+): void {
+  const fromHttp = options.fromHttp === true;
+  const nextAttemptId = outcome.deliveryAttemptId ?? draft.deliveryAttemptId;
+
+  if (outcome.kind === "dispatching") {
+    // Phase 1 accepted while Phase 2 is still in flight: never downgrade a
+    // terminal owner_uncertain state, and preserve the draft text untouched.
+    if (draft.ownerUncertain) {
+      if (nextAttemptId !== draft.deliveryAttemptId) {
+        host.writeDraft(key, {
+          ...draft,
+          deliveryAttemptId: nextAttemptId,
+        });
+      }
+      return;
+    }
+    const nextSubmitting = fromHttp ? false : draft.submitting;
+    if (
+      draft.pendingSubmission?.commandId === submission.commandId &&
+      draft.pendingSubmission?.requestSeq === submission.requestSeq &&
+      draft.deliveryAttemptId === nextAttemptId &&
+      draft.submitting === nextSubmitting &&
+      draft.error === null &&
+      draft.errorCode === null &&
+      !draft.outcomeUncertain &&
+      !draft.ownerUncertain &&
+      !draft.notSent &&
+      !draft.restartRequired
+    ) {
+      return;
+    }
+    host.writeDraft(key, {
+      ...draft,
+      ...IDLE_SUBMISSION_FIELDS,
+      pendingSubmission: submission,
+      submitting: nextSubmitting,
+      deliveryAttemptId: nextAttemptId,
+    });
+    return;
+  }
+
+  if (outcome.kind === "not_sent") {
+    host.writeDraft(key, {
+      ...draft,
+      ...IDLE_SUBMISSION_FIELDS,
+      error: outcome.message,
+      notSent: true,
+    });
+    notifyClarificationSettled(host, submission, {
+      kind: "not_sent",
+      mode: submission.mode,
+      message: outcome.message,
+    });
+    return;
+  }
+
+  if (outcome.kind === "owner_uncertain") {
+    if (
+      draft.pendingSubmission?.commandId === submission.commandId &&
+      draft.pendingSubmission?.requestSeq === submission.requestSeq &&
+      draft.deliveryAttemptId === nextAttemptId &&
+      draft.submitting === false &&
+      draft.ownerUncertain &&
+      draft.outcomeUncertain &&
+      draft.error === outcome.message
+    ) {
+      return;
+    }
+    host.writeDraft(key, {
+      ...draft,
+      ...IDLE_SUBMISSION_FIELDS,
+      pendingSubmission: submission,
+      deliveryAttemptId: nextAttemptId,
+      error: outcome.message,
+      outcomeUncertain: true,
+      ownerUncertain: true,
+    });
+    return;
+  }
+
+  clearConfirmedSubmission(host, key, draft, submission);
+}
+
 export function reconcilePendingDraftWithHistory(
   host: ComposerSubmissionHost,
   key: string,
@@ -138,14 +234,18 @@ export function reconcilePendingDraftWithHistory(
 ): void {
   const draft = host.readDraft(key);
   const pending = draft?.pendingSubmission;
-  if (
-    !draft ||
-    !pending ||
-    !isCommandConfirmedInHistory(index, pending.commandId, draft.deliveryAttemptId)
-  ) {
+  if (!draft || !pending) {
     return;
   }
-  clearConfirmedSubmission(host, key, draft, pending);
+  const outcome = resolveHistorySubmissionOutcome(
+    index,
+    pending,
+    draft.deliveryAttemptId,
+  );
+  if (!outcome) {
+    return;
+  }
+  applySubmissionOutcome(host, key, draft, pending, outcome, { fromHttp: false });
 }
 
 export async function executeSessionSubmission(
@@ -179,36 +279,8 @@ export async function executeSessionSubmission(
     );
     if (!latest) return res;
 
-    const outcome = classifySubmissionResponse(res);
-    if (outcome.kind === "not_sent") {
-      host.writeDraft(key, {
-        ...latest,
-        ...IDLE_SUBMISSION_FIELDS,
-        error: outcome.message,
-        notSent: true,
-      });
-      notifyClarificationSettled(host, submission, {
-        kind: "not_sent",
-        mode: submission.mode,
-        message: outcome.message,
-      });
-      return res;
-    }
-
-    if (outcome.kind === "owner_uncertain") {
-      host.writeDraft(key, {
-        ...latest,
-        ...IDLE_SUBMISSION_FIELDS,
-        pendingSubmission: submission,
-        deliveryAttemptId: res.deliveryAttemptId ?? latest.deliveryAttemptId,
-        error: outcome.message,
-        outcomeUncertain: true,
-        ownerUncertain: true,
-      });
-      return res;
-    }
-
-    clearConfirmedSubmission(host, key, latest, submission);
+    const outcome = classifySubmissionResponse(res, submission.mode);
+    applySubmissionOutcome(host, key, latest, submission, outcome, { fromHttp: true });
     return res;
   } catch (err) {
     const latest = readMatchingPending(

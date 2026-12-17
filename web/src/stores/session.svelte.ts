@@ -1485,7 +1485,10 @@ export class SessionStore {
   }
 
   private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
+    this.purgeOfflineSnapshots(nodeId, [sessionId]);
+    this.history = null;
     this.pendingResumeSnapshot = null;
+    this.selectedSubagentStreamId = null;
     this.resetEventIndex([], sessionId);
     this._events = [];
     this.dialogs = [];
