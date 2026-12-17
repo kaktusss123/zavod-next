@@ -98,6 +98,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 		if err := q.InsertSession(ctx, db.InsertSessionParams{
 			ID:                     sessionID,
 			Title:                  cmd.Title,
+			TitleManual:            boolToInt64(cmd.TitleManual),
 			Harness:                cmd.Harness,
 			NativeSessionID:        "",
 			WorkspaceDir:           cmd.WorkspaceDir,
@@ -314,6 +315,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		}
 		if cmd.Title != nil {
 			current.Title = *cmd.Title
+			current.TitleManual = true
 		}
 		if cmd.ModelID != nil {
 			current.ModelID = *cmd.ModelID
@@ -337,6 +339,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		nowStr := formatTime(now)
 		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
 			Title:          current.Title,
+			TitleManual:    boolToInt64(current.TitleManual),
 			ModelID:        current.ModelID,
 			ThinkingLevel:  current.ThinkingLevel,
 			ServiceTier:    current.ServiceTier,
@@ -719,6 +722,7 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 	return domain.Session{
 		ID:                     r.ID,
 		Title:                  r.Title,
+		TitleManual:            r.TitleManual != 0,
 		Harness:                r.Harness,
 		NativeSessionID:        r.NativeSessionID,
 		WorkspaceDir:           r.WorkspaceDir,

@@ -163,6 +163,7 @@ func (s *mockStore) CreateSession(_ context.Context, cmd domain.CreateSessionCmd
 	sess := domain.Session{
 		ID:             cmd.SessionID,
 		Title:          cmd.Title,
+		TitleManual:    cmd.TitleManual,
 		Harness:        cmd.Harness,
 		WorkspaceDir:   cmd.WorkspaceDir,
 		ModelID:        cmd.ModelID,
@@ -364,6 +365,7 @@ func (s *mockStore) PatchSession(_ context.Context, cmd domain.PatchSessionCmd) 
 	}
 	if cmd.Title != nil {
 		sess.Title = *cmd.Title
+		sess.TitleManual = true
 	}
 	if cmd.ModelID != nil {
 		sess.ModelID = *cmd.ModelID

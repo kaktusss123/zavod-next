@@ -1,13 +1,17 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/pressly/goose/v3"
+
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/migrations"
 )
 
 func openAutoRenameTestStore(t *testing.T) *Store {
@@ -209,7 +213,7 @@ func TestUpdateSessionTitleIfMatch(t *testing.T) {
 	sid := created.Session.ID
 
 	// Mismatched expectedTitle does not overwrite or emit event.
-	cur, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, sid, "Wrong expected", "New title")
+	cur, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, sid, "Wrong expected", "New title", false)
 	if err != nil {
 		t.Fatalf("UpdateSessionTitleIfMatch mismatch err: %v", err)
 	}
@@ -218,7 +222,7 @@ func TestUpdateSessionTitleIfMatch(t *testing.T) {
 	}
 
 	// Matching expectedTitle updates title, emits session updated event, and updates FTS index.
-	updatedSess, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, sid, "Placeholder title", "Auth token refresh fix")
+	updatedSess, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, sid, "Placeholder title", "Auth token refresh fix", false)
 	if err != nil {
 		t.Fatalf("UpdateSessionTitleIfMatch match err: %v", err)
 	}
@@ -246,9 +250,154 @@ func TestUpdateSessionTitleIfMatch(t *testing.T) {
 	}
 
 	// Missing session returns ErrNotFound.
-	if _, _, _, err := st.UpdateSessionTitleIfMatch(ctx, "missing-id", "a", "b"); !errors.Is(err, domain.ErrNotFound) {
+	if _, _, _, err := st.UpdateSessionTitleIfMatch(ctx, "missing-id", "a", "b", false); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("UpdateSessionTitleIfMatch(missing) err = %v, want ErrNotFound", err)
 	}
+}
+
+func TestTitleManualPersistenceCASAndLegacyMigrationDefault(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t.Run("persists title_manual on create and patch and enforces allowManual CAS", func(t *testing.T) {
+		t.Parallel()
+		st := openAutoRenameTestStore(t)
+
+		autoSess, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:       "Draft placeholder",
+			TitleManual: false,
+			Harness:     "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession(auto): %v", err)
+		}
+		if autoSess.Session.TitleManual {
+			t.Fatalf("auto session TitleManual = true, want false")
+		}
+
+		manualSess, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:       "User named session",
+			TitleManual: true,
+			Harness:     "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession(manual): %v", err)
+		}
+		if !manualSess.Session.TitleManual {
+			t.Fatalf("manual session TitleManual = false, want true")
+		}
+
+		// Background auto-rename (allowManual=false) must NOT overwrite a manual title
+		// even when expectedTitle matches.
+		cur, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, manualSess.Session.ID, "User named session", "Auto generated", false)
+		if err != nil {
+			t.Fatalf("UpdateSessionTitleIfMatch(allowManual=false): %v", err)
+		}
+		if ok || ev != nil || cur.Title != "User named session" {
+			t.Fatalf("manual title was overwritten by auto-rename: (%q, %v, %v)", cur.Title, ev, ok)
+		}
+
+		// Explicit regeneration (allowManual=true) succeeds when expectedTitle matches,
+		// and fails CAS when expectedTitle is stale.
+		cur, ev, ok, err = st.UpdateSessionTitleIfMatch(ctx, manualSess.Session.ID, "Stale title", "Regenerated", true)
+		if err != nil || ok || ev != nil || cur.Title != "User named session" {
+			t.Fatalf("stale allowManual CAS got (%q, %v, %v, %v), want unchanged", cur.Title, ev, ok, err)
+		}
+		updated, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, manualSess.Session.ID, "User named session", "Regenerated title", true)
+		if err != nil || !ok || ev == nil || updated.Title != "Regenerated title" {
+			t.Fatalf("matching allowManual CAS got (%q, %v, %v, %v), want updated", updated.Title, ev, ok, err)
+		}
+
+		// Patching non-title metadata preserves TitleManual=false.
+		model := "gpt-5.4"
+		patchedModel, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: autoSess.Session.ID,
+			ModelID:   &model,
+		})
+		if err != nil {
+			t.Fatalf("PatchSession(model): %v", err)
+		}
+		if patchedModel.TitleManual {
+			t.Fatalf("patching ModelID unexpectedly set TitleManual=true")
+		}
+
+		// Patching Title sets TitleManual=true in SQLite even when keeping the same string,
+		// blocking subsequent background auto-rename.
+		sameTitle := "Draft placeholder"
+		patchedTitle, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: autoSess.Session.ID,
+			Title:     &sameTitle,
+		})
+		if err != nil {
+			t.Fatalf("PatchSession(title): %v", err)
+		}
+		if !patchedTitle.TitleManual {
+			t.Fatalf("patching Title did not set TitleManual=true")
+		}
+		reloaded, err := st.GetSession(ctx, autoSess.Session.ID)
+		if err != nil || !reloaded.TitleManual {
+			t.Fatalf("GetSession after title patch = (%+v, %v), want TitleManual=true", reloaded, err)
+		}
+		_, ev, ok, err = st.UpdateSessionTitleIfMatch(ctx, autoSess.Session.ID, "Draft placeholder", "Auto overwrite", false)
+		if err != nil || ok || ev != nil {
+			t.Fatalf("auto-rename overwrote manually patched title: (ok=%v, ev=%v, err=%v)", ok, ev, err)
+		}
+	})
+
+	t.Run("legacy pre-migration sessions default to protected title_manual=1", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "legacy_title_manual.sqlite")
+		writerDSN, _, err := buildDSNs(dbPath)
+		if err != nil {
+			t.Fatalf("buildDSNs: %v", err)
+		}
+		rawDB, err := sql.Open("sqlite", writerDSN)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		rawDB.SetMaxOpenConns(1)
+		provider, err := goose.NewProvider(goose.DialectSQLite3, rawDB, migrations.FS)
+		if err != nil {
+			t.Fatalf("goose.NewProvider: %v", err)
+		}
+		if _, err := provider.UpTo(ctx, 25); err != nil {
+			t.Fatalf("UpTo(25): %v", err)
+		}
+		if _, err := rawDB.ExecContext(ctx, `
+			INSERT INTO sessions (
+				id, title, harness, native_session_id, workspace_dir,
+				model_id, thinking_level, permission_mode, status,
+				queue_paused, active_launch_id, sandbox_restart_required,
+				archived_at, deleted_at, created_at, updated_at
+			) VALUES (
+				'legacy-v25', 'Legacy Existing Title', 'codex', '', '/tmp',
+				'', '', '', 'idle', 0, 0, 0, NULL, NULL,
+				'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'
+			)`); err != nil {
+			t.Fatalf("seed v25 session: %v", err)
+		}
+		if err := rawDB.Close(); err != nil {
+			t.Fatalf("close rawDB: %v", err)
+		}
+
+		st, err := Open(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("Open upgraded store: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		legacy, err := st.GetSession(ctx, "legacy-v25")
+		if err != nil {
+			t.Fatalf("GetSession(legacy-v25): %v", err)
+		}
+		if !legacy.TitleManual {
+			t.Fatalf("legacy pre-migration session TitleManual = false, want true")
+		}
+		cur, ev, ok, err := st.UpdateSessionTitleIfMatch(ctx, "legacy-v25", "Legacy Existing Title", "Auto generated", false)
+		if err != nil || ok || ev != nil || cur.Title != "Legacy Existing Title" {
+			t.Fatalf("auto-rename overwrote legacy session: (%q, %v, %v, %v)", cur.Title, ev, ok, err)
+		}
+	})
 }
 
 func TestNodeSettingsAutoRenamePersistence(t *testing.T) {

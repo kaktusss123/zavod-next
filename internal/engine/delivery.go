@@ -383,7 +383,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
-	if cmd.Origin != domain.MessageOriginUpdateResume {
+	if cmd.Origin != domain.MessageOriginUpdateResume && !sess.TitleManual {
 		e.maybeScheduleInitialAutoRename(cmd.SessionID, sess.Title)
 	}
 	if cmd.Intake != nil {

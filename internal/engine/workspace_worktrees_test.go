@@ -135,6 +135,61 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 				RawArguments: `{"CommandLine":"# inspect foreign worktree\nexport PATH=/opt/homebrew/bin:$PATH; bash -euo pipefail -c 'git -C ` + wtForeign + ` log -n 1'"}`,
 				Output:       wtForeign + "\n",
 			}),
+			// Read-only git status via -C or after cd/pushd, bare cd, and short-circuited
+			// cd after a failing guard must never attach a foreign worktree.
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"git -C ` + wtForeign + ` status"}`,
+				Output:       wtForeign + "\n",
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"cd ` + wtForeign + ` && git status"}`,
+				Output:       wtForeign + "\n",
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"pushd \"` + wtForeign + `\" && rg -n foo"}`,
+				Output:       wtForeign + "/a.go:1:foo\n",
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"cd ` + wtForeign + `"}`,
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusFailed,
+				RawArguments: `{"CommandLine":"false && cd ` + wtForeign + `"}`,
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				ExitCode:     intPtr(1),
+				RawArguments: `{"CommandLine":"false && cd ` + wtForeign + ` && go test ./..."}`,
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusFailed,
+				RawArguments: `{"CommandLine":"test -d ` + wtForeign + ` && cd ` + wtForeign + ` && go test ./..."}`,
+			}),
+			mustToolEvent(t, domain.ToolCallEventPayload{
+				Name:         "run_command",
+				Category:     domain.ToolCallCategoryBash,
+				Status:       domain.ToolCallStatusCompleted,
+				RawArguments: `{"CommandLine":"bash -c 'cd \"` + wtForeign + `\" && git status'"}`,
+				Output:       wtForeign + "\n",
+			}),
 		}
 
 		sig := extractWorktreeToolSignals(events)
@@ -182,6 +237,24 @@ func TestExtractWorktreeToolSignalsOwnershipVsPassiveMentions(t *testing.T) {
 					Category:     domain.ToolCallCategoryBash,
 					Status:       domain.ToolCallStatusFailed,
 					RawArguments: `{"CommandLine":"cd \"` + wtOwned + `\" && go test ./..."}`,
+				}),
+			},
+			{
+				name: "bash env setup then cd into worktree on failure",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:         "run_command",
+					Category:     domain.ToolCallCategoryBash,
+					Status:       domain.ToolCallStatusFailed,
+					RawArguments: `{"CommandLine":"export CGO_ENABLED=0 && cd \"` + wtOwned + `\" && go test ./..."}`,
+				}),
+			},
+			{
+				name: "bash cd after non-setup segment when command succeeds",
+				event: mustToolEvent(t, domain.ToolCallEventPayload{
+					Name:         "run_command",
+					Category:     domain.ToolCallCategoryBash,
+					Status:       domain.ToolCallStatusCompleted,
+					RawArguments: `{"CommandLine":"mkdir -p tmp && cd \"` + wtOwned + `\" && go test ./..."}`,
 				}),
 			},
 			{

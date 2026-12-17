@@ -1,11 +1,11 @@
 -- name: InsertSession :exec
 INSERT INTO sessions (
-    id, title, harness, native_session_id, workspace_dir,
+    id, title, title_manual, harness, native_session_id, workspace_dir,
     model_id, thinking_level, service_tier, permission_mode, status,
     queue_paused, active_launch_id, sandbox_restart_required,
     archived_at, deleted_at, created_at, updated_at, status_changed_at
 ) VALUES (
-    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?, ?
@@ -15,6 +15,7 @@ INSERT INTO sessions (
 SELECT
     s.id,
     s.title,
+    s.title_manual,
     s.harness,
     s.native_session_id,
     s.workspace_dir,
@@ -54,6 +55,7 @@ WHERE id = ?;
 UPDATE sessions
 SET
     title = ?,
+    title_manual = ?,
     model_id = ?,
     thinking_level = ?,
     service_tier = ?,

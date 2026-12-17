@@ -232,3 +232,42 @@ func TestAssistantReportRefreshesVerifiedBranchOnly(t *testing.T) {
 	}
 	t.Fatal("assistant report did not trigger a branch refresh")
 }
+
+func TestCRQScannerIgnoresDeliveryReceiptTurnEvents(t *testing.T) {
+	t.Parallel()
+
+	part1 := linkEvent(t, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind:  domain.StreamEventKindMessage,
+		Role:  "user",
+		Text:  "Please review https://github.com/acme/widget/",
+		Delta: true,
+	})
+	part1.TurnID = "turn-crq-steer"
+
+	failedReceipt := linkEvent(t, domain.StreamEventKindTurn, domain.TurnEventPayload{
+		Kind:              domain.StreamEventKindTurn,
+		Status:            domain.TurnStatusFailed,
+		DeliveryAttemptID: "att-steer-fail",
+		DeliveryState:     domain.DeliveryStateNotSent,
+	})
+	failedReceipt.TurnID = "turn-crq-steer"
+
+	part2 := linkEvent(t, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind:  domain.StreamEventKindMessage,
+		Role:  "user",
+		Text:  "pull/77 now",
+		Delta: true,
+	})
+	part2.TurnID = "turn-crq-steer"
+
+	completed := linkEvent(t, domain.StreamEventKindTurn, domain.TurnEventPayload{
+		Kind:   domain.StreamEventKindTurn,
+		Status: domain.TurnStatusCompleted,
+	})
+	completed.TurnID = "turn-crq-steer"
+
+	got := extractCRQRefsFromEvents([]domain.StreamEvent{part1, failedReceipt, part2, completed}, nil, nil)
+	if len(got) != 1 || got[0].Number != 77 {
+		t.Fatalf("expected PR #77 after ignoring failed steer delivery receipt, got %+v", got)
+	}
+}

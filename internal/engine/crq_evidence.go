@@ -106,8 +106,7 @@ func (s *crqScanner) scan(ev domain.StreamEvent) {
 			s.message(p.Text)
 		}
 	case domain.StreamEventKindTurn:
-		var p domain.TurnEventPayload
-		if json.Unmarshal(ev.PayloadJSON, &p) == nil && isTerminalTurnStatus(p.Status) {
+		if p, ok := decodeRootLifecycleTurn(ev.PayloadJSON); ok && isTerminalTurnStatus(p.Status) {
 			for _, text := range s.rt.flushCRQDelta(ev.StreamID, ev.TurnID) {
 				s.message(text)
 			}
