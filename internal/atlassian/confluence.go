@@ -223,12 +223,9 @@ func (s *Service) page(ctx context.Context, c *connection, q Query, pos cursor) 
 	if len(headings) > 0 {
 		item.Headings = headings
 	}
-	if format == "storage" {
-		item.Body = storage
-	} else if rendered {
+	item.Body = storage
+	if format != "storage" && rendered {
 		item.Body = md
-	} else {
-		item.Body = storage
 	}
 	if section != "" {
 		secBody, found := extractMarkdownSection(item.Body, section)

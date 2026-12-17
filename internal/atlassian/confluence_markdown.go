@@ -54,7 +54,7 @@ func parseConfluenceStorage(storage string) (*storageNode, error) {
 			}
 			parent := stack[len(stack)-1]
 			parent.children = append(parent.children, node)
-			if !(node.space == "" && isVoidHTMLTag(local)) {
+			if node.space != "" || !isVoidHTMLTag(local) {
 				stack = append(stack, node)
 			}
 		case xml.EndElement:
@@ -599,27 +599,41 @@ func prefixBlockquote(s string) string {
 	return strings.Join(lines, "\n")
 }
 
+type fenceState struct {
+	marker string
+}
+
+// step updates fence state for a trimmed Markdown line and reports whether the
+// line belongs to a fenced code block (including its opening and closing lines).
+func (f *fenceState) step(trimmed string) bool {
+	if f.marker == "" {
+		if strings.HasPrefix(trimmed, "```") {
+			marker := leadingBackticks(trimmed)
+			// CommonMark backtick info strings cannot contain backticks, so a
+			// line like ```foo``` at column 0 is inline code, not a fence.
+			if !strings.Contains(trimmed[len(marker):], "`") {
+				f.marker = marker
+				return true
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(trimmed, f.marker) && strings.Trim(trimmed, "`") == "" {
+		f.marker = ""
+	}
+	return true
+}
+
 func normalizeMarkdown(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	lines := strings.Split(s, "\n")
 	var out []string
 	blankRun := 0
-	inFence := false
-	fenceMarker := ""
+	var fence fenceState
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if !inFence && strings.HasPrefix(trimmed, "```") {
-			inFence = true
-			fenceMarker = leadingBackticks(trimmed)
+		if fence.step(trimmed) {
 			blankRun = 0
-			out = append(out, line)
-			continue
-		}
-		if inFence {
-			if strings.HasPrefix(trimmed, fenceMarker) && strings.Trim(trimmed, "`") == "" {
-				inFence = false
-				fenceMarker = ""
-			}
 			out = append(out, line)
 			continue
 		}
@@ -646,20 +660,9 @@ type markdownHeading struct {
 func scanMarkdownHeadings(markdown string) []markdownHeading {
 	lines := strings.Split(markdown, "\n")
 	var headings []markdownHeading
-	inFence := false
-	fenceMarker := ""
+	var fence fenceState
 	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if !inFence && strings.HasPrefix(trimmed, "```") {
-			inFence = true
-			fenceMarker = leadingBackticks(trimmed)
-			continue
-		}
-		if inFence {
-			if strings.HasPrefix(trimmed, fenceMarker) && strings.Trim(trimmed, "`") == "" {
-				inFence = false
-				fenceMarker = ""
-			}
+		if fence.step(strings.TrimSpace(line)) {
 			continue
 		}
 		if level, title, ok := parseMarkdownHeading(line); ok {
@@ -673,9 +676,12 @@ func scanMarkdownHeadings(markdown string) []markdownHeading {
 // sectionQuery (exact case-insensitive match first, otherwise substring match)
 // through the next heading of equal or higher level, skipping fenced code.
 func extractMarkdownSection(markdown, sectionQuery string) (string, bool) {
+	if strings.TrimSpace(sectionQuery) == "" {
+		return markdown, true
+	}
 	needle := normalizeSectionQuery(sectionQuery)
 	if needle == "" {
-		return markdown, true
+		return "", false
 	}
 	lines := strings.Split(markdown, "\n")
 	headings := scanMarkdownHeadings(markdown)

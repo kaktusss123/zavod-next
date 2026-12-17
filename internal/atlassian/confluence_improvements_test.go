@@ -246,6 +246,7 @@ func TestConfluenceHeadingsSectionConsistencyAndEdgeCases(t *testing.T) {
 		`<table><tbody><tr><td><h2>Table Heading</h2></td></tr></tbody></table>` +
 		`<ac:structured-macro ac:name="info"><ac:rich-text-body><h3>Callout Note</h3><p>Details</p></ac:rich-text-body></ac:structured-macro>` +
 		`<ac:structured-macro ac:name="drawio"><ac:parameter ac:name="simple">0</ac:parameter></ac:structured-macro>` +
+		"<p>```inline```</p>" +
 		`<h2><ac:link><ri:page ri:content-title="[DP] API" /><ac:plain-text-link-body><![CDATA[[DP] API]]></ac:plain-text-link-body></ac:link> Overview</h2>` +
 		`<p>Overview body</p>`
 
@@ -271,6 +272,13 @@ func TestConfluenceHeadingsSectionConsistencyAndEdgeCases(t *testing.T) {
 		sec, found := extractMarkdownSection(md, query)
 		if !found || sec == "" {
 			t.Errorf("extractMarkdownSection(%q) failed on:\n%s", query, md)
+		}
+	}
+	// Punctuation-only non-empty section query must report not-found instead of
+	// returning the full document.
+	for _, query := range []string{"***", "~~", "`"} {
+		if _, found := extractMarkdownSection(md, query); found {
+			t.Errorf("extractMarkdownSection(%q) unexpectedly matched", query)
 		}
 	}
 }
