@@ -724,7 +724,7 @@
     {isPhone}
     {archive}
     {snooze}
-    isTitleGenerating={(nodeId, sessionId) => shell.isTitleGenerating(nodeId, sessionId)}
+    isTitleGenerating={(nodeId, sessionId) => session.isTitleGenerating(nodeId, sessionId)}
     {showStatusGaps}
     gapClass="flex flex-col gap-[0.375rem]"
     onSelect={onSelectSession}
@@ -1107,7 +1107,7 @@
           {wsConnected}
           {isPhone}
           {archive}
-          isTitleGenerating={(nodeId, sessionId) => shell.isTitleGenerating(nodeId, sessionId)}
+          isTitleGenerating={(nodeId, sessionId) => session.isTitleGenerating(nodeId, sessionId)}
           onSelect={onSelectSession}
           onArchive={handleArchiveItem}
           onRestore={handleRestoreItem}

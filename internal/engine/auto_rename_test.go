@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -907,5 +908,135 @@ func TestEngineTitleGeneratingLifecycleAndNotifications(t *testing.T) {
 		}
 		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, true)
 		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, false)
+	})
+
+	t.Run("concurrent initial auto-rename, manual rename, and regeneration never strand generating true", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		var callCount atomic.Int32
+		eng := newAutoRenameTestEngine(t, st, func(callCtx context.Context, _ domain.OneShotRequest) (string, error) {
+			n := callCount.Add(1)
+			select {
+			case <-time.After(time.Duration(n%4) * time.Millisecond):
+			case <-callCtx.Done():
+				return "", callCtx.Err()
+			}
+			if n%3 == 0 {
+				return "", errors.New("transient model failure")
+			}
+			return fmt.Sprintf("Generated Title %d", n), nil
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		var eventsMu sync.Mutex
+		historyBySession := make(map[string][]bool)
+		collectDone := make(chan struct{})
+		go func() {
+			defer close(collectDone)
+			for ev := range titleSub.Events() {
+				eventsMu.Lock()
+				historyBySession[ev.SessionID] = append(historyBySession[ev.SessionID], ev.Generating)
+				eventsMu.Unlock()
+			}
+		}()
+
+		const iterations = 25
+		sessionIDs := make([]string, 0, iterations)
+		for i := range iterations {
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+				Title:   fmt.Sprintf("Draft %d", i),
+				Harness: "codex",
+			})
+			if err != nil {
+				t.Fatalf("CreateSession(%d): %v", i, err)
+			}
+			sessionIDs = append(sessionIDs, created.Session.ID)
+
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				CommandID: fmt.Sprintf("cmd-conc-%d", i),
+				SessionID: created.Session.ID,
+				Mode:      domain.InputModeSend,
+				Text:      fmt.Sprintf("Investigate concurrency %d", i),
+			}); err != nil {
+				t.Fatalf("SubmitInput(%d): %v", i, err)
+			}
+
+			var wg sync.WaitGroup
+			wg.Add(3)
+			go func(sid string, idx int) {
+				defer wg.Done()
+				manual := fmt.Sprintf("Manual %d", idx)
+				_, _ = eng.PatchSession(ctx, domain.PatchSessionCmd{
+					SessionID: sid,
+					Title:     &manual,
+				})
+			}(created.Session.ID, i)
+			go func(sid string) {
+				defer wg.Done()
+				_, _ = eng.RegenerateSessionTitle(ctx, sid)
+			}(created.Session.ID)
+			go func(sid string) {
+				defer wg.Done()
+				_, _ = eng.RegenerateSessionTitle(ctx, sid)
+			}(created.Session.ID)
+			wg.Wait()
+		}
+
+		// Wait until every session settles to TitleGenerating == false in live snapshots.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			shellSub, err := eng.SubscribeShell(ctx)
+			if err != nil {
+				t.Fatalf("SubscribeShell: %v", err)
+			}
+			snap := shellSub.Snapshot()
+			shellSub.Close()
+			anyGenerating := false
+			for _, item := range snap.Items {
+				if item.TitleGenerating {
+					anyGenerating = true
+					break
+				}
+			}
+			if !anyGenerating {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for all sessions to clear TitleGenerating in shell snapshot")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		titleSub.Close()
+		<-collectDone
+
+		eventsMu.Lock()
+		defer eventsMu.Unlock()
+		for _, sid := range sessionIDs {
+			seq := historyBySession[sid]
+			if len(seq) == 0 {
+				continue
+			}
+			if seq[len(seq)-1] {
+				t.Fatalf("session %s ended with stale Generating=true; history=%v", sid, seq)
+			}
+			for i := 1; i < len(seq); i++ {
+				if seq[i] == seq[i-1] {
+					t.Fatalf("session %s emitted non-alternating title states: %v", sid, seq)
+				}
+			}
+		}
 	})
 }

@@ -287,10 +287,9 @@ func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, c
 	}
 
 	var (
-		liveRT              *sessionRuntime
-		liveDS              domain.DriverSession
-		autoRenameCancel    context.CancelFunc
-		publishTitleCleared bool
+		liveRT           *sessionRuntime
+		liveDS           domain.DriverSession
+		autoRenameCancel context.CancelFunc
 	)
 	if cmd.Title != nil {
 		rt := e.getOrCreateRuntime(cmd.SessionID)
@@ -301,11 +300,14 @@ func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, c
 		rt.autoRenameInFlight = false
 		if clearManualRename {
 			rt.manualRenameInFlight = false
+			rt.manualRenameGen++
 		}
 		autoRenameCancel = rt.autoRenameCancel
 		rt.autoRenameCancel = nil
 		rt.autoRenameGen++
-		publishTitleCleared = wasGenerating && !rt.titleGeneratingLocked()
+		if wasGenerating && !rt.titleGeneratingLocked() {
+			e.publishTitleState(cmd.SessionID, false)
+		}
 		rt.mu.Unlock()
 	}
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
@@ -332,9 +334,6 @@ func (e *Engine) patchSession(ctx context.Context, cmd domain.PatchSessionCmd, c
 
 	if autoRenameCancel != nil {
 		autoRenameCancel()
-	}
-	if publishTitleCleared {
-		e.publishTitleState(cmd.SessionID, false)
 	}
 	if cmd.TaskPatch != nil {
 		e.syncAgentManifest(cmd.SessionID)
@@ -477,12 +476,17 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 			oldLaunchID = rt.unconfirmedLaunchID
 			rt.unconfirmedDS = nil
 		}
+		wasTitleGenerating := rt.titleGeneratingLocked()
 		rt.deleted = true
 		rt.autoRenameInFlight = false
 		rt.manualRenameInFlight = false
 		autoRenameCancel = rt.autoRenameCancel
 		rt.autoRenameCancel = nil
 		rt.autoRenameGen++
+		rt.manualRenameGen++
+		if wasTitleGenerating {
+			e.publishTitleState(sessionID, false)
+		}
 		rt.activeLaunchID = 0
 		rt.driverSession = nil
 		rt.turnActive = false

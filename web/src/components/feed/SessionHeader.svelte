@@ -94,8 +94,7 @@
   const titleGenerating = $derived(
     wsConnected &&
       (node ? node.state === "online" : true) &&
-      (Boolean(summary?.titleGenerating) ||
-        sessionStore.isTitleGenerating(activeNodeId, session.id)),
+      sessionStore.isTitleGenerating(activeNodeId, session.id),
   );
   const manualRegenerating = $derived(
     sessionStore.isManualTitleRegenerating(activeNodeId, session.id),

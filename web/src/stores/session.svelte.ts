@@ -91,6 +91,7 @@ interface SessionHistoryAssembly {
   baseSeq: number;
   seq: number;
   lastEventSeq: number;
+  titleStateRevision: number;
   session: Session;
   streams: Stream[];
   events: StreamEvent[];
@@ -165,15 +166,12 @@ export class SessionStore {
   private readonly api?: ZavodApi;
   private readonly generateSubId: () => string;
   private readonly onSessionNotFound?: (nodeId: string, sessionId: string) => void;
-  private readonly onTitleRegeneratingChange?: (
-    nodeId: string,
-    sessionId: string,
-    generating: boolean,
-  ) => void;
   private readonly now: () => number;
   private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
   private readonly manualRegeneratingTokens = new SvelteMap<string, number>();
   private readonly serverTitleGeneratingKeys = new SvelteSet<string>();
+  private readonly lastObservedTitles = new Map<string, string>();
+  private readonly titleStateRevisions = new Map<string, number>();
   private nextManualRegenToken = 0;
   private readonly eventIndex = new SessionEventIndex();
   private readonly streamVersions = new SvelteMap<string, number>();
@@ -203,17 +201,11 @@ export class SessionStore {
     onSessionNotFound?: (nodeId: string, sessionId: string) => void,
     onSessionRestarted?: (nodeId: string, sessionId: string) => void,
     now: () => number = Date.now,
-    onTitleRegeneratingChange?: (
-      nodeId: string,
-      sessionId: string,
-      generating: boolean,
-    ) => void,
   ) {
     this.transport = transport;
     this.api = api;
     this.generateSubId = generateSubId;
     this.onSessionNotFound = onSessionNotFound;
-    this.onTitleRegeneratingChange = onTitleRegeneratingChange;
     this.now = now;
     this.controlOps = new SessionControlOps({
       api,
@@ -527,15 +519,24 @@ export class SessionStore {
     if (frame.type === "shell.snapshot") {
       this.recordServerTime(frame.nodeId, frame.serverTime);
       this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
-      const prefix = `${frame.nodeId}:`;
+      const prefix = sessionAddressKey(frame.nodeId, "");
       for (const key of Array.from(this.serverTitleGeneratingKeys)) {
         if (key.startsWith(prefix)) {
           this.serverTitleGeneratingKeys.delete(key);
+          this.bumpTitleStateRevision(key);
+        }
+      }
+      for (const key of Array.from(this.lastObservedTitles.keys())) {
+        if (key.startsWith(prefix)) {
+          this.lastObservedTitles.delete(key);
         }
       }
       for (const item of frame.items) {
+        const key = sessionAddressKey(frame.nodeId, item.id);
+        this.lastObservedTitles.set(key, item.title);
+        this.bumpTitleStateRevision(key);
         if (item.titleGenerating) {
-          this.serverTitleGeneratingKeys.add(sessionAddressKey(frame.nodeId, item.id));
+          this.serverTitleGeneratingKeys.add(key);
         }
       }
       return;
@@ -545,25 +546,33 @@ export class SessionStore {
         const key = sessionAddressKey(frame.nodeId, removedId);
         this.serverTitleGeneratingKeys.delete(key);
         this.manualRegeneratingTokens.delete(key);
+        this.lastObservedTitles.delete(key);
+        this.titleStateRevisions.delete(key);
       }
       for (const upsert of frame.upserts) {
         const key = sessionAddressKey(frame.nodeId, upsert.id);
+        const prevTitle = this.lastObservedTitles.get(key);
+        this.lastObservedTitles.set(key, upsert.title);
         if (upsert.titleGenerating) {
           this.serverTitleGeneratingKeys.add(key);
+          this.bumpTitleStateRevision(key);
         } else if (
-          this.activeNodeId === frame.nodeId &&
-          this.activeSessionId === upsert.id &&
-          this.session &&
-          upsert.title !== this.session.title
+          (prevTitle !== undefined && upsert.title !== prevTitle) ||
+          (this.activeNodeId === frame.nodeId &&
+            this.activeSessionId === upsert.id &&
+            this.session &&
+            upsert.title !== this.session.title)
         ) {
           this.serverTitleGeneratingKeys.delete(key);
           this.manualRegeneratingTokens.delete(key);
+          this.bumpTitleStateRevision(key);
         }
       }
       return;
     }
     if (frame.type === "session.title_state") {
       const key = sessionAddressKey(frame.nodeId, frame.sessionId);
+      this.bumpTitleStateRevision(key);
       if (frame.generating) {
         this.serverTitleGeneratingKeys.add(key);
       } else {
@@ -577,10 +586,16 @@ export class SessionStore {
         this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
       }
       if (frame.state === "offline") {
-        const prefix = `${frame.nodeId}:`;
+        const prefix = sessionAddressKey(frame.nodeId, "");
         for (const key of Array.from(this.serverTitleGeneratingKeys)) {
           if (key.startsWith(prefix)) {
             this.serverTitleGeneratingKeys.delete(key);
+            this.bumpTitleStateRevision(key);
+          }
+        }
+        for (const key of Array.from(this.manualRegeneratingTokens.keys())) {
+          if (key.startsWith(prefix)) {
+            this.manualRegeneratingTokens.delete(key);
           }
         }
       }
@@ -671,6 +686,7 @@ export class SessionStore {
             dialogs: [...pendingResume.dialogs],
             projects: [...pendingResume.projects],
             sandboxRestartRequired: pendingResume.sandboxRestartRequired,
+            hydrateTitleGenerating: false,
           });
         } else if (this.session === null) {
           // Incremental resume base was invalidated mid-flight before session.events
@@ -768,6 +784,10 @@ export class SessionStore {
         baseSeq: frame.baseSeq,
         seq: frame.seq,
         lastEventSeq: frame.baseSeq,
+        titleStateRevision:
+          this.titleStateRevisions.get(
+            sessionAddressKey(frame.nodeId, frame.sessionId),
+          ) ?? 0,
         session: frame.session,
         streams: [],
         events: [],
@@ -821,6 +841,10 @@ export class SessionStore {
       }
       const nextEvents =
         history.baseSeq > 0 ? baseEvents.concat(history.events) : history.events;
+      const currentTitleRev =
+        this.titleStateRevisions.get(
+          sessionAddressKey(frame.nodeId, frame.sessionId),
+        ) ?? 0;
       this.commitLoadedState({
         nodeId: frame.nodeId,
         sessionId: frame.sessionId,
@@ -833,6 +857,7 @@ export class SessionStore {
         dialogs: history.dialogs,
         projects: history.projects,
         sandboxRestartRequired: history.session.sandboxRestartRequired,
+        hydrateTitleGenerating: currentTitleRev === history.titleStateRevision,
       });
     }
     if (!this.transport.send({ type: "session.history_ack", subId: frame.subId, index: frame.index })) {
@@ -852,6 +877,7 @@ export class SessionStore {
     readonly dialogs: Dialog[];
     readonly projects: ProjectRef[];
     readonly sandboxRestartRequired: boolean;
+    readonly hydrateTitleGenerating?: boolean;
   }): void {
     const shouldBumpWorkspace = this.resyncing || this.session !== null;
     this.resetEventIndex(input.events, input.sessionId);
@@ -872,10 +898,13 @@ export class SessionStore {
     this.pendingResumeSnapshot = null;
     this.session = input.session;
     const loadedKey = sessionAddressKey(input.nodeId, input.sessionId);
-    if (input.session.titleGenerating) {
-      this.serverTitleGeneratingKeys.add(loadedKey);
-    } else {
-      this.serverTitleGeneratingKeys.delete(loadedKey);
+    this.lastObservedTitles.set(loadedKey, input.session.title);
+    if (input.hydrateTitleGenerating !== false) {
+      if (input.session.titleGenerating) {
+        this.serverTitleGeneratingKeys.add(loadedKey);
+      } else {
+        this.serverTitleGeneratingKeys.delete(loadedKey);
+      }
     }
     this.streams = input.streams;
     this._events = input.events;
@@ -1047,7 +1076,13 @@ export class SessionStore {
       const key = sessionAddressKey(nodeId, sessionId);
       this.manualRegeneratingTokens.delete(key);
       this.serverTitleGeneratingKeys.delete(key);
+      this.lastObservedTitles.delete(key);
+      this.titleStateRevisions.delete(key);
     }
+  }
+
+  private bumpTitleStateRevision(key: string): void {
+    this.titleStateRevisions.set(key, (this.titleStateRevisions.get(key) ?? 0) + 1);
   }
 
   isTitleGenerating(
@@ -1191,7 +1226,6 @@ export class SessionStore {
 
     const token = ++this.nextManualRegenToken;
     this.manualRegeneratingTokens.set(key, token);
-    this.onTitleRegeneratingChange?.(nodeId, sessionId, true);
     try {
       const updated = await api.regenerateSessionTitle(nodeId, sessionId);
       if (!isCurrent()) return null;
@@ -1202,7 +1236,6 @@ export class SessionStore {
     } finally {
       if (this.manualRegeneratingTokens.get(key) === token) {
         this.manualRegeneratingTokens.delete(key);
-        this.onTitleRegeneratingChange?.(nodeId, sessionId, false);
       }
     }
   }
@@ -1390,6 +1423,8 @@ export class SessionStore {
   ): void {
     if (!this.session || this.session.id !== sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
+    const { titleGenerating: _ephemeralTitleGenerating, ...persistedSession } =
+      this.session;
     this.offlineSnapshots.delete(key);
     this.offlineSnapshots.set(key, {
       nodeId,
@@ -1397,7 +1432,7 @@ export class SessionStore {
       nodeEpoch,
       seq,
       savedAtMs: this.now(),
-      session: { ...this.session },
+      session: persistedSession,
       streams: [...this.streams],
       events: this.events,
       queue: [...this.queue],
@@ -1613,15 +1648,16 @@ export class SessionStore {
           this.session = payload.session;
           this.sandboxRestartRequired = payload.session.sandboxRestartRequired;
           if (this.activeNodeId && this.activeSessionId) {
+            const key = sessionAddressKey(this.activeNodeId, this.activeSessionId);
+            this.lastObservedTitles.set(key, payload.session.title);
             if (
               prevTitle !== undefined &&
               payload.session.title !== prevTitle &&
               payload.session.titleGenerating !== true
             ) {
-              const key = sessionAddressKey(this.activeNodeId, this.activeSessionId);
               this.serverTitleGeneratingKeys.delete(key);
               this.manualRegeneratingTokens.delete(key);
-              this.onTitleRegeneratingChange?.(this.activeNodeId, this.activeSessionId, false);
+              this.bumpTitleStateRevision(key);
             }
             this.controlOps.syncFromSession(
               this.activeNodeId,

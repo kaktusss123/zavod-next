@@ -65,6 +65,7 @@ type sessionRuntime struct {
 	autoRenameGen        uint64
 	autoRenameCancel     context.CancelFunc
 	manualRenameInFlight bool
+	manualRenameGen      uint64
 }
 
 func (rt *sessionRuntime) titleGeneratingLocked() bool {
@@ -140,7 +141,7 @@ type Engine struct {
 	// commitPublishMu serializes fast local Store writes with their immediate non-blocking
 	// broker fan-out so ShellDelta and StreamEvent arrive strictly in committed seq order.
 	// It is NEVER held across driver, network, or workspace filesystem I/O.
-	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.writeMu -> rt.mu -> metaMu -> stateMu -> broker.mu.
+	// Lock hierarchy: commitPublishMu -> sessionsMu -> rt.writeMu -> rt.mu -> metaMu -> stateMu -> broker.mu / titleStateMu.
 	commitPublishMu sync.Mutex
 
 	sessionsMu      sync.Mutex

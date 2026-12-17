@@ -82,10 +82,6 @@ export function createAppStores(options?: {
       queue.clearRestartRequired(nodeId, sessionId);
       composer.clearRestartRequired(nodeId, sessionId);
     },
-    undefined,
-    (nodeId, sessionId, generating) => {
-      shell.setLocalTitleGenerating(nodeId, sessionId, generating);
-    },
   );
   const getRestartEpoch = (nodeId: string, sessionId: string) =>
     session.getRestartEpoch(nodeId, sessionId);

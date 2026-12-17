@@ -163,18 +163,16 @@ func (e *Engine) maybeScheduleInitialAutoRename(sessionID, expectedTitle string)
 		defer e.wg.Done()
 		defer func() {
 			cancel()
-			shouldClear := false
 			rt.mu.Lock()
 			if rt.autoRenameGen == gen {
 				was := rt.titleGeneratingLocked()
 				rt.autoRenameInFlight = false
 				rt.autoRenameCancel = nil
-				shouldClear = was && !rt.titleGeneratingLocked()
+				if was && !rt.titleGeneratingLocked() {
+					e.publishTitleState(sessionID, false)
+				}
 			}
 			rt.mu.Unlock()
-			if shouldClear {
-				e.publishTitleState(sessionID, false)
-			}
 		}()
 		e.runInitialAutoRename(runCtx, rt, sessionID, expectedTitle, gen, cfg, completer)
 	}()
@@ -220,10 +218,10 @@ func (e *Engine) runInitialAutoRename(
 	}
 	wasGenerating := rt.titleGeneratingLocked()
 	rt.autoRenameInFlight = true
-	rt.mu.Unlock()
 	if !wasGenerating {
 		e.publishTitleState(sessionID, true)
 	}
+	rt.mu.Unlock()
 
 	select {
 	case e.autoRenameSem <- struct{}{}:
@@ -271,21 +269,19 @@ func (e *Engine) runInitialAutoRename(
 		}
 		return
 	}
-	cleared := false
 	rt.mu.Lock()
 	if rt.autoRenameGen == gen {
 		was := rt.titleGeneratingLocked()
 		rt.autoRenameInFlight = false
-		cleared = was && !rt.titleGeneratingLocked()
+		if was && !rt.titleGeneratingLocked() {
+			e.publishTitleState(sessionID, false)
+		}
 	}
 	rt.mu.Unlock()
 	if updated && ev != nil {
 		e.publishSessionAndShell(*ev)
 	}
 	e.commitPublishMu.Unlock()
-	if cleared {
-		e.publishTitleState(sessionID, false)
-	}
 }
 
 // RegenerateSessionTitle regenerates a session's title on demand from its full root-stream
@@ -316,27 +312,30 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 	}
 	wasGenerating := rt.titleGeneratingLocked()
 	rt.manualRenameInFlight = true
+	rt.manualRenameGen++
+	manualGen := rt.manualRenameGen
 	rt.autoRenameInFlight = false
 	autoCancel := rt.autoRenameCancel
 	rt.autoRenameCancel = nil
 	rt.autoRenameGen++
+	if !wasGenerating {
+		e.publishTitleState(sessionID, true)
+	}
 	rt.mu.Unlock()
 
 	if autoCancel != nil {
 		autoCancel()
 	}
-	if !wasGenerating {
-		e.publishTitleState(sessionID, true)
-	}
 	defer func() {
 		rt.mu.Lock()
-		was := rt.titleGeneratingLocked()
-		rt.manualRenameInFlight = false
-		shouldClear := was && !rt.titleGeneratingLocked()
-		rt.mu.Unlock()
-		if shouldClear {
-			e.publishTitleState(sessionID, false)
+		if rt.manualRenameGen == manualGen {
+			was := rt.titleGeneratingLocked()
+			rt.manualRenameInFlight = false
+			if was && !rt.titleGeneratingLocked() {
+				e.publishTitleState(sessionID, false)
+			}
 		}
+		rt.mu.Unlock()
 	}()
 
 	messages, err := e.autoRenameStore.ReadSessionDialogue(ctx, sessionID)

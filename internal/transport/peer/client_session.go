@@ -820,13 +820,6 @@ func (s *localResponder) startShellSub(parentCtx context.Context, wg *sync.WaitG
 			s.runCapabilitiesSub(subCtx, capSvc)
 		}()
 	}
-	if titleSvc, ok := s.engine.(domain.SessionTitleStateService); ok {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.runTitleStateSub(subCtx, titleSvc)
-		}()
-	}
 }
 
 func (s *localResponder) runCapabilitiesSub(subCtx context.Context, svc domain.NodeCapabilitiesService) {
@@ -850,35 +843,6 @@ func (s *localResponder) runCapabilitiesSub(subCtx context.Context, svc domain.N
 			}
 			if s.writeEnvelope(subCtx, Envelope{
 				Type:    FrameNodeCapabilities,
-				Payload: raw,
-			}) != nil {
-				return
-			}
-		}
-	}
-}
-
-func (s *localResponder) runTitleStateSub(subCtx context.Context, svc domain.SessionTitleStateService) {
-	sub, err := svc.SubscribeTitleState(subCtx)
-	if err != nil {
-		return
-	}
-	defer sub.Close()
-
-	for {
-		select {
-		case <-subCtx.Done():
-			return
-		case state, ok := <-sub.Events():
-			if !ok {
-				return
-			}
-			raw, mErr := marshalPayload(state)
-			if mErr != nil {
-				continue
-			}
-			if s.writeEnvelope(subCtx, Envelope{
-				Type:    FrameSessionTitleState,
 				Payload: raw,
 			}) != nil {
 				return
@@ -955,6 +919,22 @@ func (s *localResponder) runShellSub(subCtx context.Context, entry *clientSubEnt
 }
 
 func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bool) {
+	// Subscribe to ephemeral title-generation notifications BEFORE opening the
+	// shell snapshot so transitions during snapshot assembly are written strictly
+	// after FrameShellSnapshot.
+	var (
+		titleSub    domain.TitleStateSubscription
+		titleEvents <-chan domain.SessionTitleState
+	)
+	if titleSvc, ok := s.engine.(domain.SessionTitleStateService); ok {
+		ts, err := titleSvc.SubscribeTitleState(subCtx)
+		if err == nil {
+			titleSub = ts
+			titleEvents = ts.Events()
+			defer titleSub.Close()
+		}
+	}
+
 	sub, err := s.engine.SubscribeShell(subCtx)
 	if err != nil {
 		return false
@@ -986,6 +966,21 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 			}
 			if err := s.writeEnvelope(subCtx, Envelope{
 				Type:    FrameShellDelta,
+				Payload: raw,
+			}); err != nil {
+				return false
+			}
+		case state, ok := <-titleEvents:
+			if !ok {
+				titleEvents = nil
+				continue
+			}
+			raw, mErr := marshalPayload(state)
+			if mErr != nil {
+				continue
+			}
+			if err := s.writeEnvelope(subCtx, Envelope{
+				Type:    FrameSessionTitleState,
 				Payload: raw,
 			}); err != nil {
 				return false

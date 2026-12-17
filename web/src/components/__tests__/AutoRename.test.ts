@@ -20,6 +20,7 @@ import {
 import { SessionStore } from "../../stores/session.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import App from "../../App.svelte";
+import AppHeader from "../ui/AppHeader.svelte";
 import SessionHeader from "../feed/SessionHeader.svelte";
 import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
@@ -691,18 +692,19 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       btn.click();
       await flushAll();
 
-      // Popover closes immediately on click and header title enters generating shimmer.
+      // Popover closes immediately on click, restores focus to trigger, and header enters shimmer.
       expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
+      expect(document.activeElement).toBe(trigger);
       expect(titleEl.getAttribute("data-title-generating")).toBe("true");
       expect(titleEl.getAttribute("aria-busy")).toBe("true");
-      expect(stores.shell.isTitleGenerating("node-local", "sess-1")).toBe(true);
+      expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
 
       resolveRegen(makeSession({ title: "Обновлённый заголовок" }));
       await flushAll();
 
       expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
       expect(titleEl.getAttribute("data-title-generating")).toBe("false");
-      expect(stores.shell.isTitleGenerating("node-local", "sess-1")).toBe(false);
+      expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
 
       // Failure closes popover immediately, stops shimmer silently with NO error alert, and re-enables button.
       trigger.click();
@@ -825,7 +827,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(regenerateSessionTitle).toHaveBeenCalledTimes(1);
       expect(document.body.querySelector('[data-testid="session-title-menu"]')).toBeNull();
 
-      // Reopen popover while manual regeneration is in flight: stable label, disabled, ignores clicks.
+      // Reopen popover while manual regeneration is in flight: stable label, spinner icon, disabled, ignores clicks.
       trigger.click();
       await flushAll();
       const reopenedBtn = document.body.querySelector<HTMLButtonElement>(
@@ -833,6 +835,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       )!;
       expect(reopenedBtn.disabled).toBe(true);
       expect(reopenedBtn.textContent?.trim()).toBe("Перегенерировать название");
+      expect(reopenedBtn.querySelector("svg.animate-spin")).not.toBeNull();
       expect(
         document.body.querySelector<HTMLButtonElement>('[data-testid="session-header-rename-btn"]')!
           .disabled,
@@ -1007,16 +1010,10 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("true");
       expect(getCard1Title().getAttribute("data-title-generating")).toBe("true");
 
-      // 2. Initial auto-rename commits new title -> clears shimmer and plays blur-slide swap in BOTH places.
+      // 2. Initial auto-rename commits new title in real engine order (session.events BEFORE shell.delta).
+      // Header must clear shimmer and remove .zavod-title-generating BEFORE shell.delta arrives so the
+      // WAAPI reveal swap never renders with transparent shimmer fill.
       const renamed1 = "Анимация генерации названия сессии";
-      emit({
-        type: "shell.delta",
-        nodeId: "node-local",
-        nodeEpoch: "epoch-1",
-        seq: 3,
-        upserts: [{ ...summary1, title: renamed1, updatedAt: "2026-12-16T11:01:00Z" }],
-        removedIds: [],
-      });
       emit({
         type: "session.events",
         subId: stores.session.activeSubId!,
@@ -1036,6 +1033,22 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
             },
           },
         ],
+      });
+      await flushAll();
+
+      expect(getHeaderTitle().getAttribute("data-title-generating")).toBe("false");
+      expect(getHeaderTitle().querySelector(".zavod-title-generating")).toBeNull();
+      expect(getHeaderTitle().getAttribute("data-title-swapping")).toBe("true");
+      expect(animateCalls.length).toBe(2);
+
+      // Now shell.delta arrives for the sidebar card -> card also clears shimmer and plays its swap.
+      emit({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 3,
+        upserts: [{ ...summary1, title: renamed1, updatedAt: "2026-12-16T11:01:00Z" }],
+        removedIds: [],
       });
       await flushAll();
 
@@ -1139,6 +1152,248 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     } finally {
       HTMLElement.prototype.animate = origAnimate;
       unmount(appMount);
+    }
+  });
+
+  it("SessionStore strips ephemeral titleGenerating from offline cache, preserves live title_state across paged history, and AppHeader gates pending title shimmer on live state", async () => {
+    const stores = createTestStores();
+    stores.ws.status = "connected";
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const sess1 = makeSession({
+      id: "sess-1",
+      title: "Черновик",
+      status: "running",
+      titleGenerating: true,
+    });
+
+    // 1. Live session.snapshot caches offline snapshot WITHOUT ephemeral titleGenerating.
+    stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.snapshot",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 5,
+      state: {
+        session: sess1,
+        streams: [],
+        events: [],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
+    expect(
+      stores.session.getOfflineSnapshot("node-local", "sess-1")?.session.titleGenerating,
+    ).toBeUndefined();
+
+    // node.status(offline) clears server titleGenerating state for that node.
+    stores.session.handleFrame({
+      type: "node.status",
+      nodeId: "node-local",
+      state: "offline",
+      nodeEpoch: "epoch-1",
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+
+    // Re-set generating true, then verify shell.snapshot without titleGenerating clears it
+    // and cached incremental resume does NOT resurrect stale titleGenerating=true.
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      generating: true,
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(true);
+    stores.session.close();
+    stores.session.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 6,
+      items: [
+        {
+          id: "sess-1",
+          nodeId: "node-local",
+          title: "Черновик",
+          harness: "codex",
+          status: "running",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: sess1.createdAt,
+          updatedAt: sess1.updatedAt,
+        },
+      ],
+    });
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+
+    stores.session.open("node-local", "sess-1");
+    stores.session.handleFrame({
+      type: "session.events",
+      subId: stores.session.activeSubId!,
+      nodeId: "node-local",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [],
+    });
+    expect(stores.session.session?.id).toBe("sess-1");
+    expect(stores.session.isTitleGenerating("node-local", "sess-1")).toBe(false);
+
+    // 2. Paged session.history: live session.title_state(false) between page 0 and done must win.
+    stores.session.close();
+    stores.session.open("node-local", "sess-hist");
+    const histSubId = stores.session.activeSubId!;
+    stores.session.handleFrame({
+      type: "session.history",
+      subId: histSubId,
+      nodeId: "node-local",
+      sessionId: "sess-hist",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 2,
+      index: 0,
+      done: false,
+      session: makeSession({
+        id: "sess-hist",
+        title: "Длинная история",
+        titleGenerating: true,
+      }),
+    });
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-hist",
+      generating: false,
+    });
+    stores.session.handleFrame({
+      type: "session.history",
+      subId: histSubId,
+      nodeId: "node-local",
+      sessionId: "sess-hist",
+      nodeEpoch: "epoch-1",
+      baseSeq: 0,
+      seq: 2,
+      index: 1,
+      done: true,
+    });
+    expect(stores.session.session?.id).toBe("sess-hist");
+    expect(stores.session.isTitleGenerating("node-local", "sess-hist")).toBe(false);
+
+    // 3. AppHeader pending-session-title gates shimmer on wsConnected, online node, and SessionStore state.
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const emptySignals = {
+      waiting: 0,
+      running: 0,
+      result: 0,
+      error: 0,
+      uncertain: 0,
+      active: 0,
+      archived: 0,
+      byNode: {},
+      offlineNodeCount: 0,
+      awaitingSyncNodeCount: 0,
+      wsDisconnected: false,
+    };
+    const summary: Schemas["SessionSummary"] = {
+      id: "sess-pending",
+      nodeId: "node-local",
+      title: "Ожидающая сессия",
+      harness: "codex",
+      status: "running",
+      queuePaused: false,
+      hasUncertain: false,
+      pendingDialogsCount: 0,
+      queuedCount: 0,
+      createdAt: sess1.createdAt,
+      updatedAt: sess1.updatedAt,
+      titleGenerating: true,
+    };
+    stores.session.open("node-local", "sess-pending");
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-pending",
+      generating: true,
+    });
+
+    const onlineHeader = mount(AppHeader, {
+      target: host,
+      props: {
+        layout,
+        session: null,
+        sessionStore: stores.session,
+        archive: stores.archive,
+        summary,
+        signals: emptySignals,
+        wsConnected: true,
+        summarySynced: true,
+        openGeneration: 1,
+        node: makeNode({ nodeId: "node-local", state: "online" }),
+        writeEnabled: true,
+        hasActiveSession: false,
+        isSessionRoute: true,
+        onToggleLeft: vi.fn(),
+        onToggleRight: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      const pendingEl = host.querySelector<HTMLElement>('[data-testid="pending-session-title"]')!;
+      expect(pendingEl.getAttribute("data-title-generating")).toBe("true");
+      expect(pendingEl.classList.contains("zavod-title-generating")).toBe(true);
+
+      stores.session.handleFrame({
+        type: "session.title_state",
+        nodeId: "node-local",
+        sessionId: "sess-pending",
+        generating: false,
+      });
+      await flushAll();
+      expect(pendingEl.getAttribute("data-title-generating")).toBe("false");
+      expect(pendingEl.classList.contains("zavod-title-generating")).toBe(false);
+    } finally {
+      unmount(onlineHeader);
+    }
+
+    // Disconnected WS suppresses pending-session-title shimmer even when SessionStore still tracks true.
+    stores.session.handleFrame({
+      type: "session.title_state",
+      nodeId: "node-local",
+      sessionId: "sess-pending",
+      generating: true,
+    });
+    const offlineHeader = mount(AppHeader, {
+      target: host,
+      props: {
+        layout,
+        session: null,
+        sessionStore: stores.session,
+        archive: stores.archive,
+        summary,
+        signals: { ...emptySignals, wsDisconnected: true },
+        wsConnected: false,
+        summarySynced: true,
+        openGeneration: 2,
+        node: makeNode({ nodeId: "node-local", state: "online" }),
+        writeEnabled: false,
+        hasActiveSession: false,
+        isSessionRoute: true,
+        onToggleLeft: vi.fn(),
+        onToggleRight: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      const pendingEl = host.querySelector<HTMLElement>('[data-testid="pending-session-title"]')!;
+      expect(pendingEl.getAttribute("data-title-generating")).toBe("false");
+      expect(pendingEl.classList.contains("zavod-title-generating")).toBe(false);
+    } finally {
+      unmount(offlineHeader);
     }
   });
 

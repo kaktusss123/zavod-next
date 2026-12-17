@@ -48,7 +48,6 @@ func (c *client) handleSubscribeShell() {
 	c.shellStop = cancel
 	updSvc, hasLocalUpdates := c.h.engine.(domain.NodeUpdateService)
 	capSvc, hasLocalCaps := c.h.engine.(domain.NodeCapabilitiesService)
-	titleSvc, hasLocalTitleState := c.h.engine.(domain.SessionTitleStateService)
 	if c.h.engine != nil {
 		c.wg.Add(1)
 	}
@@ -56,9 +55,6 @@ func (c *client) handleSubscribeShell() {
 		c.wg.Add(1)
 	}
 	if hasLocalCaps {
-		c.wg.Add(1)
-	}
-	if hasLocalTitleState {
 		c.wg.Add(1)
 	}
 	if c.h.peers != nil {
@@ -81,6 +77,7 @@ func (c *client) handleSubscribeShell() {
 				if st.phase == peerShellBuffering {
 					st.phase = peerShellAwaiting
 					st.buffered = nil
+					st.bufferedTitleStates = nil
 				}
 			}
 		}
@@ -105,13 +102,6 @@ func (c *client) handleSubscribeShell() {
 		go func() {
 			defer c.wg.Done()
 			c.runLocalCapabilitiesSub(subCtx, capSvc)
-		}()
-	}
-
-	if hasLocalTitleState {
-		go func() {
-			defer c.wg.Done()
-			c.runLocalTitleStateSub(subCtx, titleSvc)
 		}()
 	}
 
@@ -192,37 +182,6 @@ func (c *client) runLocalCapabilitiesSub(ctx context.Context, svc domain.NodeCap
 	}
 }
 
-func (c *client) runLocalTitleStateSub(ctx context.Context, svc domain.SessionTitleStateService) {
-	sub, err := svc.SubscribeTitleState(ctx)
-	if err != nil {
-		return
-	}
-	defer sub.Close()
-
-	nodeID := c.h.localNodeID(ctx)
-	if nodeID == "" {
-		return
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case state, ok := <-sub.Events():
-			if !ok {
-				return
-			}
-			raw, encErr := encodeSessionTitleState(nodeID, state)
-			if encErr != nil {
-				continue
-			}
-			if !c.enqueueSubscription(ctx, raw, nil) {
-				return
-			}
-		}
-	}
-}
-
 func (c *client) runLocalShellSub(ctx context.Context) {
 	for ctx.Err() == nil && c.forwardLocalShell(ctx) {
 		// Limit the retry rate if the broker overflows again while rebuilding the feed.
@@ -240,6 +199,22 @@ func (c *client) runLocalShellSub(ctx context.Context) {
 }
 
 func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
+	// Subscribe to ephemeral title-generation notifications BEFORE opening the
+	// shell snapshot so any stop/start transition during snapshot assembly is
+	// buffered and delivered strictly after shell.snapshot.
+	var (
+		titleSub    domain.TitleStateSubscription
+		titleEvents <-chan domain.SessionTitleState
+	)
+	if titleSvc, ok := c.h.engine.(domain.SessionTitleStateService); ok {
+		ts, err := titleSvc.SubscribeTitleState(ctx)
+		if err == nil {
+			titleSub = ts
+			titleEvents = ts.Events()
+			defer titleSub.Close()
+		}
+	}
+
 	sub, err := c.h.engine.SubscribeShell(ctx)
 	if err != nil {
 		c.closeForReconnect(ctx, "local shell subscribe failed")
@@ -247,7 +222,12 @@ func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 	}
 	defer sub.Close()
 
-	raw, err := encodeShellSnapshot(sub.Snapshot())
+	snap := sub.Snapshot()
+	nodeID := snap.NodeID
+	if nodeID == "" {
+		nodeID = c.h.localNodeID(ctx)
+	}
+	raw, err := encodeShellSnapshot(snap)
 	if err != nil {
 		c.closeForReconnect(ctx, "local shell snapshot encode failed")
 		return false
@@ -268,6 +248,21 @@ func (c *client) forwardLocalShell(ctx context.Context) (needsResync bool) {
 			if err != nil {
 				c.closeForReconnect(ctx, "local shell delta encode failed")
 				return false
+			}
+			if !c.enqueueSubscription(ctx, raw, nil) {
+				return false
+			}
+		case state, ok := <-titleEvents:
+			if !ok {
+				titleEvents = nil
+				continue
+			}
+			if nodeID == "" {
+				continue
+			}
+			raw, encErr := encodeSessionTitleState(nodeID, state)
+			if encErr != nil {
+				continue
 			}
 			if !c.enqueueSubscription(ctx, raw, nil) {
 				return false
@@ -408,12 +403,15 @@ func (c *client) fetchPeerShell(
 	if !c.enqueue(rawStatus, nil) || !c.enqueue(rawSnap, nil) {
 		return true, false
 	}
-	return true, c.finishPeerShellSnapshot(st, snap)
+	return true, c.finishPeerShellSnapshot(nodeID, st, snap)
 }
 
-func (c *client) finishPeerShellSnapshot(st *peerShellState, snap domain.ShellSnapshot) bool {
+func (c *client) finishPeerShellSnapshot(nodeID string, st *peerShellState, snap domain.ShellSnapshot) bool {
 	lastSeq, ok := c.flushBufferedShellDeltasLocked(snap, st.buffered)
 	if !ok {
+		return false
+	}
+	if !c.flushBufferedTitleStatesLocked(nodeID, snap, st.bufferedTitleStates) {
 		return false
 	}
 	if st.retryCancel != nil {
@@ -425,6 +423,7 @@ func (c *client) finishPeerShellSnapshot(st *peerShellState, snap domain.ShellSn
 	st.epoch = snap.NodeEpoch
 	st.lastSeq = lastSeq
 	st.buffered = nil
+	st.bufferedTitleStates = nil
 	return true
 }
 
@@ -485,8 +484,32 @@ func (c *client) runPeerShellRetry(ctx context.Context, gen uint64, nodeID strin
 	if c.needsPeerShellRetry(ctx, gen, nodeID, st, initGen) {
 		st.phase = peerShellAwaiting
 		st.buffered = nil
+		st.bufferedTitleStates = nil
 		st.retryCancel = nil
 	}
+}
+
+func (c *client) flushBufferedTitleStatesLocked(nodeID string, snap domain.ShellSnapshot, buffered []bufferedTitleState) bool {
+	if len(buffered) == 0 {
+		return true
+	}
+	targetNodeID := nodeID
+	if targetNodeID == "" {
+		targetNodeID = snap.NodeID
+	}
+	for _, b := range buffered {
+		if b.nodeEpoch != "" && snap.NodeEpoch != "" && b.nodeEpoch != snap.NodeEpoch {
+			continue
+		}
+		raw, err := encodeSessionTitleState(targetNodeID, b.state)
+		if err != nil {
+			continue
+		}
+		if !c.enqueue(raw, nil) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *client) flushBufferedShellDeltasLocked(snap domain.ShellSnapshot, buffered []domain.ShellDelta) (int64, bool) {
@@ -845,7 +868,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		if c.enqueue(raw, nil) {
-			c.finishPeerShellSnapshot(st, snap)
+			c.finishPeerShellSnapshot(ev.NodeID, st, snap)
 		}
 		c.peerShellMu.Unlock()
 
@@ -873,6 +896,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		case peerShellBuffering:
 			if len(st.buffered) >= maxBufferedShellDeltas {
 				st.buffered = nil
+				st.bufferedTitleStates = nil
 				c.peerShellMu.Unlock()
 				c.triggerBackpressure(nil)
 				return
@@ -935,17 +959,46 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		if ev.TitleState == nil || ev.TitleState.SessionID == "" {
 			return
 		}
+		state := *ev.TitleState
 		c.peerShellMu.Lock()
-		subscribed := c.peerShellCtx != nil
-		c.peerShellMu.Unlock()
-		if !subscribed {
+		if c.peerShellCtx == nil {
+			c.peerShellMu.Unlock()
 			return
 		}
-		raw, err := encodeSessionTitleState(ev.NodeID, *ev.TitleState)
-		if err != nil {
+		st := c.peerShells[ev.NodeID]
+		if st == nil || (st.announcedEpoch != "" && ev.NodeEpoch != "" && st.announcedEpoch != ev.NodeEpoch) {
+			c.peerShellMu.Unlock()
 			return
 		}
-		c.enqueue(raw, nil)
+		switch st.phase {
+		case peerShellBuffering:
+			if len(st.bufferedTitleStates) >= maxBufferedTitleStates {
+				st.buffered = nil
+				st.bufferedTitleStates = nil
+				c.peerShellMu.Unlock()
+				c.triggerBackpressure(nil)
+				return
+			}
+			st.bufferedTitleStates = append(st.bufferedTitleStates, bufferedTitleState{
+				nodeEpoch: ev.NodeEpoch,
+				state:     state,
+			})
+			c.peerShellMu.Unlock()
+		case peerShellLive:
+			if st.epoch != "" && ev.NodeEpoch != "" && ev.NodeEpoch != st.epoch {
+				c.peerShellMu.Unlock()
+				return
+			}
+			raw, err := encodeSessionTitleState(ev.NodeID, state)
+			if err != nil {
+				c.peerShellMu.Unlock()
+				return
+			}
+			c.enqueue(raw, nil)
+			c.peerShellMu.Unlock()
+		default:
+			c.peerShellMu.Unlock()
+		}
 	}
 }
 

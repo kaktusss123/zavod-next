@@ -9,7 +9,6 @@ import type {
 } from "../gen/client.js";
 import { ApiError, type ZavodApi } from "../lib/api.js";
 import { findRemovedSessionIds } from "../lib/removedSessions.js";
-import { sessionAddressKey } from "../lib/sessionList.js";
 
 export interface ShellTransport {
   send(frame: WSClientFrame): boolean;
@@ -57,7 +56,6 @@ export class ShellStore {
   private readonly nodeRevisions = new SvelteMap<string, number>();
   private readonly capabilitiesRevisions = new SvelteMap<string, number>();
   private readonly catalogNodes = new SvelteSet<string>();
-  private readonly localTitleGenerating = new SvelteSet<string>();
 
   constructor(
     transport: ShellTransport,
@@ -247,29 +245,9 @@ export class ShellStore {
         }
         for (const removedId of frame.removedIds) {
           delete byId[removedId];
-          this.localTitleGenerating.delete(sessionAddressKey(frame.nodeId, removedId));
         }
         for (const upsert of frame.upserts) {
-          const prev = byId[upsert.id];
-          if (
-            prev &&
-            upsert.title !== prev.title &&
-            upsert.titleGenerating !== true
-          ) {
-            this.localTitleGenerating.delete(sessionAddressKey(frame.nodeId, upsert.id));
-            byId[upsert.id] = upsert;
-          } else if (
-            prev?.titleGenerating &&
-            upsert.title === prev.title &&
-            upsert.titleGenerating !== true
-          ) {
-            // Preserve live ephemeral title-generating state across concurrent same-title
-            // shell deltas (e.g. SubmitInput/TurnStarted) until session.title_state(false)
-            // or a title-changing delta confirms completion.
-            byId[upsert.id] = { ...upsert, titleGenerating: true };
-          } else {
-            byId[upsert.id] = upsert;
-          }
+          byId[upsert.id] = upsert;
         }
         const actuallyRemoved =
           frame.removedIds.length > 0
@@ -340,32 +318,8 @@ export class ShellStore {
         return;
       }
 
-      case "session.title_state": {
-        const key = sessionAddressKey(frame.nodeId, frame.sessionId);
-        if (!frame.generating) {
-          this.localTitleGenerating.delete(key);
-        }
-        const current = this.sessionsByNode[frame.nodeId];
-        if (current) {
-          const idx = current.findIndex((item) => item.id === frame.sessionId);
-          if (idx >= 0) {
-            const existing = current[idx];
-            if (Boolean(existing.titleGenerating) !== frame.generating) {
-              const next = [...current];
-              if (frame.generating) {
-                next[idx] = { ...existing, titleGenerating: true };
-              } else {
-                const { titleGenerating: _ignored, ...rest } = existing;
-                next[idx] = rest;
-              }
-              this.sessionsByNode[frame.nodeId] = next;
-            }
-          }
-        }
-        return;
-      }
-
       case "node.update":
+      case "session.title_state":
       case "session.history":
       case "session.snapshot":
       case "session.events":
@@ -431,26 +385,6 @@ export class ShellStore {
 
   isNodeSummarySynced(nodeId: string): boolean {
     return Boolean(this.nodeSummarySynced[nodeId]);
-  }
-
-  setLocalTitleGenerating(
-    nodeId: string,
-    sessionId: string,
-    generating: boolean,
-  ): void {
-    const key = sessionAddressKey(nodeId, sessionId);
-    if (generating) {
-      this.localTitleGenerating.add(key);
-    } else {
-      this.localTitleGenerating.delete(key);
-    }
-  }
-
-  isTitleGenerating(nodeId: string, sessionId: string): boolean {
-    if (this.localTitleGenerating.has(sessionAddressKey(nodeId, sessionId))) {
-      return true;
-    }
-    return Boolean(this.getSessionSummary(nodeId, sessionId)?.titleGenerating);
   }
 
   getNodeCapabilities(nodeId: string): Capabilities[] {
