@@ -170,8 +170,8 @@ export class SessionStore {
   private readonly offlineSnapshots = new SvelteMap<string, ReadOnlyOfflineSnapshot>();
   private readonly manualRegeneratingTokens = new SvelteMap<string, number>();
   private readonly serverTitleGeneratingKeys = new SvelteSet<string>();
-  private readonly lastObservedTitles = new Map<string, string>();
-  private readonly titleStateRevisions = new Map<string, number>();
+  private readonly lastObservedTitles = new SvelteMap<string, string>();
+  private readonly titleStateRevisions = new SvelteMap<string, number>();
   private nextManualRegenToken = 0;
   private readonly eventIndex = new SessionEventIndex();
   private readonly streamVersions = new SvelteMap<string, number>();
