@@ -8,7 +8,9 @@ import {
   PreferencesStore,
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
+import { ShellStore } from "../../stores/shell.svelte.js";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
+import { createMockApi } from "./shellFixtures.js";
 
 function createMemoryStorage(): PreferencesStorage & {
   data: Map<string, string>;
@@ -611,6 +613,118 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         document.querySelector('[data-testid="harness-launch-toggle-agy"]'),
       ).toBeNull();
       expect(onSave).not.toHaveBeenCalled();
+    } finally {
+      unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("preserves open drawer, unsaved draft, and loaded state across same-node ShellStore refreshes", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    let refreshCount = 0;
+    const api = createMockApi({
+      listNodes: vi.fn(async () => {
+        refreshCount += 1;
+        return {
+          localNodeId: "node-a",
+          nodes: [
+            makeNode({
+              nodeId: "node-a",
+              name: "mac-a",
+              role: "local",
+              state: "online",
+              nodeEpoch: `epoch-${refreshCount}`,
+            }),
+          ],
+        };
+      }),
+    });
+    const shell = new ShellStore({ send: () => true }, api);
+    await shell.loadNodes();
+
+    let savedCfg = makeLaunchConfig({
+      agy: { command: ["proxychains4", "agy"], env: {} },
+    });
+    const onLoad = vi.fn(async () => savedCfg);
+    const onSave = vi.fn(
+      async (
+        _nodeId: string,
+        req: Schemas["UpdateHarnessLaunchConfigRequest"],
+      ) => {
+        savedCfg = makeLaunchConfig({
+          agy: req.harnesses.agy,
+        });
+        return savedCfg;
+      },
+    );
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        initialFieldId: "nodes.harnessLaunch",
+        get activeNode() {
+          return shell.nodeList[0] ?? null;
+        },
+        get nodes() {
+          return shell.nodeList;
+        },
+        onLoadHarnessLaunchConfig: onLoad,
+        onSaveHarnessLaunchConfig: onSave,
+        onRefreshNodes: (opts) => shell.loadNodes(opts),
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+      expect(onLoad).toHaveBeenCalledTimes(1);
+
+      // Open agy drawer, edit, and save (which triggers onRefreshNodes -> fresh NodeInfo object)
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
+
+      const agyCmd = document.querySelector<HTMLInputElement>(
+        '[data-testid="harness-launch-command-agy"]',
+      )!;
+      agyCmd.value = "proxychains4 -q agy";
+      agyCmd.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-save-agy"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(onSave).toHaveBeenCalledTimes(1);
+      expect(refreshCount).toBe(2);
+      // Same-node NodeInfo refresh must NOT re-trigger GET or collapse the open drawer
+      expect(onLoad).toHaveBeenCalledTimes(1);
+      const stillOpenCmd = document.querySelector<HTMLInputElement>(
+        '[data-testid="harness-launch-command-agy"]',
+      );
+      expect(stillOpenCmd).not.toBeNull();
+      expect(stillOpenCmd!.value).toBe("proxychains4 -q agy");
+
+      // Typing an unsaved draft and receiving a live ShellStore refresh must preserve the draft
+      stillOpenCmd!.value = "unsaved-wrapper agy";
+      stillOpenCmd!.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+
+      await shell.loadNodes({ refresh: true });
+      await flushMicrotasks();
+
+      expect(refreshCount).toBe(3);
+      expect(onLoad).toHaveBeenCalledTimes(1);
+      expect(
+        document.querySelector<HTMLInputElement>(
+          '[data-testid="harness-launch-command-agy"]',
+        )?.value,
+      ).toBe("unsaved-wrapper agy");
     } finally {
       unmount(comp);
       prefs.destroy();

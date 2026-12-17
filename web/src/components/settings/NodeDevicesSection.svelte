@@ -99,6 +99,7 @@
         confirmedDisplayName = null;
         confirmedIcon = null;
         nameDraft = currentDisplay;
+        savingIdentity = false;
         identityError = null;
         identitySavedNote = null;
         return;
@@ -140,6 +141,7 @@
     readonly icon?: NodeIconId | "";
   }): Promise<void> {
     if (identityReadOnly || savingIdentity) return;
+    const targetNodeId = node.nodeId;
     savingIdentity = true;
     identityError = null;
     identitySavedNote = null;
@@ -151,6 +153,7 @@
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
       };
       const res = await onSaveNodeIdentity(normalizedPatch);
+      if (targetNodeId !== node.nodeId) return;
       if (!res.ok) {
         identityError = res.error ?? "Не удалось сохранить имя и иконку узла.";
       } else {
@@ -164,7 +167,9 @@
         identitySavedNote = "Сохранено на узле.";
       }
     } finally {
-      savingIdentity = false;
+      if (targetNodeId === node.nodeId) {
+        savingIdentity = false;
+      }
     }
   }
 

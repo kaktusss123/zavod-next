@@ -91,7 +91,9 @@
   let saveError = $state<string | null>(null);
   let loadSeq = 0;
 
+  const nodeId = $derived(node.nodeId);
   const isOnline = $derived(node.state === "online");
+  const anySaving = $derived(savingHarness !== null);
   const readOnly = $derived(
     !isOnline || !onSaveHarnessLaunchConfig || !loaded || loading || Boolean(loadError),
   );
@@ -176,7 +178,7 @@
     saveError = null;
     try {
       const res = await onLoadHarnessLaunchConfig(targetNodeId);
-      if (seq !== loadSeq || targetNodeId !== node.nodeId) return;
+      if (seq !== loadSeq || targetNodeId !== nodeId) return;
       entries = [...(res.harnesses ?? [])];
       loaded = true;
       if (openHarness) {
@@ -185,7 +187,7 @@
         envDraft = formatLaunchEnv(cfg.env);
       }
     } catch (err) {
-      if (seq !== loadSeq || targetNodeId !== node.nodeId) return;
+      if (seq !== loadSeq || targetNodeId !== nodeId) return;
       entries = [];
       loaded = false;
       loadError =
@@ -198,10 +200,10 @@
   }
 
   $effect(() => {
-    const id = node.nodeId;
+    const id = nodeId;
     const online = isOnline;
-    const preOpen = initialHarness;
     untrack(() => {
+      const preOpen = initialHarness;
       entries = [];
       loaded = false;
       cmdDraft = "";
@@ -218,6 +220,22 @@
         loadSeq += 1;
         loading = false;
         loadError = null;
+      }
+    });
+  });
+
+  $effect(() => {
+    const preOpen = initialHarness;
+    if (!preOpen || !HARNESSES.includes(preOpen as (typeof HARNESSES)[number])) {
+      return;
+    }
+    untrack(() => {
+      if (openHarness !== preOpen) {
+        openHarness = preOpen;
+        const cfg = entryFor(preOpen);
+        cmdDraft = formatLaunchCommand(cfg.command);
+        envDraft = formatLaunchEnv(cfg.env);
+        saveError = null;
       }
     });
   });
@@ -248,11 +266,13 @@
   let lastExternalSyncSeq = 0;
   $effect(() => {
     const sync = externalLaunchSync;
-    if (!sync || sync.nodeId !== node.nodeId || sync.seq === lastExternalSyncSeq) {
+    if (!sync || sync.nodeId !== nodeId || sync.seq === lastExternalSyncSeq) {
       return;
     }
     untrack(() => {
       lastExternalSyncSeq = sync.seq;
+      loadSeq += 1;
+      loading = false;
       entries = [...(sync.response.harnesses ?? [])];
       loaded = true;
       loadError = null;
@@ -274,9 +294,9 @@
   }
 
   async function handleSave(harness: string): Promise<void> {
-    if (!onSaveHarnessLaunchConfig || readOnly || validationError) return;
+    if (!onSaveHarnessLaunchConfig || readOnly || anySaving || validationError) return;
     if (!cmdParsed.ok || !envParsed.ok) return;
-    const targetNodeId = node.nodeId;
+    const targetNodeId = nodeId;
     const previousHarnesses = snapshotHarnesses(entries);
     const nextHarnesses: Record<string, HarnessLaunchSpec> = {
       ...previousHarnesses,
@@ -291,22 +311,24 @@
       const res = await onSaveHarnessLaunchConfig(targetNodeId, {
         harnesses: nextHarnesses,
       });
-      if (targetNodeId !== node.nodeId) return;
+      if (targetNodeId !== nodeId) return;
       entries = [...(res.harnesses ?? [])];
       loaded = true;
-      const updated = entryFor(harness);
-      cmdDraft = formatLaunchCommand(updated.command);
-      envDraft = formatLaunchEnv(updated.env);
+      if (openHarness === harness) {
+        const updated = entryFor(harness);
+        cmdDraft = formatLaunchCommand(updated.command);
+        envDraft = formatLaunchEnv(updated.env);
+      }
       onLaunchSaved?.({ nodeId: targetNodeId, harness, previousHarnesses });
       await onRefreshNodes?.({ refresh: true });
     } catch (err) {
-      if (targetNodeId !== node.nodeId) return;
+      if (targetNodeId !== nodeId) return;
       saveError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось сохранить настройки запуска.";
     } finally {
-      if (targetNodeId === node.nodeId) {
+      if (targetNodeId === nodeId && savingHarness === harness) {
         savingHarness = null;
       }
     }
@@ -356,7 +378,7 @@
             variant="secondary"
             size="xs"
             data-testid="harness-launch-retry-btn"
-            onclick={() => void loadLaunchConfig(node.nodeId)}
+            onclick={() => void loadLaunchConfig(nodeId)}
           >
             Повторить
           </Button>
@@ -372,7 +394,11 @@
           {loadError}
         </div>
       {:else if isOnline && (!loaded || loading)}
-        <div data-testid="harness-launch-loading" class="text-xs text-text-muted">
+        <div
+          role="status"
+          data-testid="harness-launch-loading"
+          class="rounded-lg border border-border-subtle bg-bg-surface px-4 py-4 text-xs text-text-muted"
+        >
           Загрузка настроек запуска…
         </div>
       {:else}
@@ -429,7 +455,7 @@
                     id="zavod-launch-cmd-{harness}"
                     type="text"
                     bind:value={cmdDraft}
-                    disabled={readOnly || saving}
+                    disabled={readOnly || anySaving}
                     data-testid="harness-launch-command-{harness}"
                     placeholder="Стандартная команда"
                     class="w-full rounded-md border bg-bg-field px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-45 {!cmdParsed.ok
@@ -458,7 +484,7 @@
                     id="zavod-launch-env-{harness}"
                     rows="4"
                     bind:value={envDraft}
-                    disabled={readOnly || saving}
+                    disabled={readOnly || anySaving}
                     data-testid="harness-launch-env-{harness}"
                     placeholder="Без дополнительных переменных"
                     class="w-full rounded-md border bg-bg-field px-2.5 py-1.5 font-mono text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-45 {!envParsed.ok
@@ -489,7 +515,7 @@
                   <Button
                     variant="primary"
                     size="sm"
-                    disabled={readOnly || saving || !draftDirty || Boolean(validationError)}
+                    disabled={readOnly || anySaving || !draftDirty || Boolean(validationError)}
                     data-testid="harness-launch-save-{harness}"
                     onclick={() => void handleSave(harness)}
                   >
@@ -499,7 +525,7 @@
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={saving}
+                      disabled={anySaving}
                       data-testid="harness-launch-reset-draft-{harness}"
                       onclick={handleDiscardDraft}
                     >
@@ -509,7 +535,7 @@
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={saving}
+                      disabled={anySaving}
                       data-testid="harness-launch-reset-draft-{harness}"
                       onclick={handleClearDraft}
                     >

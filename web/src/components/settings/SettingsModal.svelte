@@ -889,8 +889,11 @@
                     remoteSettings={currentRemoteEntry.state}
                     remoteLoading={currentRemoteEntry.loading}
                     remoteError={currentRemoteEntry.error}
-                    onRetryRemoteLoad={() =>
-                      void loadRemoteNodeSettings(currentNode.nodeId, true)}
+                    onRetryRemoteLoad={() => {
+                      void loadRemoteNodeSettings(currentNode.nodeId, true).then(() =>
+                        onRefreshNodes?.(),
+                      );
+                    }}
                     onSaveRemoteSettings={(updater) =>
                       saveRemoteNodeSettings(currentNode.nodeId, updater)}
                     {pendingReset}
