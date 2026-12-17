@@ -74,6 +74,10 @@ func (c *client) handleSubscribeShell() {
 					st.retryCancel()
 					st.retryCancel = nil
 				}
+				st.initGen++
+				st.recoveryInFlight = false
+				st.nextRecoveryAt = time.Time{}
+				st.seenDeltaSeq = 0
 				if st.phase == peerShellBuffering {
 					st.phase = peerShellAwaiting
 					st.buffered = nil
@@ -323,6 +327,9 @@ func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 				st.retryCancel = nil
 			}
 			st.phase = peerShellBuffering
+			st.recoveryInFlight = false
+			st.nextRecoveryAt = time.Time{}
+			st.seenDeltaSeq = 0
 		}
 		st.initGen++
 		initGen := st.initGen
@@ -336,23 +343,24 @@ func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 			c.schedulePeerShellRetry(ctx, gen, node.NodeID, st, initGen)
 		}
 		if node.SupportsUpdates {
-			c.fetchInitialPeerUpdate(ctx, node.NodeID)
+			c.fetchInitialPeerUpdate(ctx, gen, node.NodeID)
 		}
 	}
 }
 
-func (c *client) fetchInitialPeerUpdate(ctx context.Context, nodeID string) {
+func (c *client) fetchInitialPeerUpdate(ctx context.Context, gen uint64, nodeID string) {
 	updPeers, ok := c.h.peers.(peerUpdateReader)
 	if !ok {
 		return
 	}
-	c.mu.Lock()
-	if c.closing || ctx.Err() != nil {
-		c.mu.Unlock()
+	c.peerShellMu.Lock()
+	if c.peerShellCtx == nil || c.peerShellGen != gen || ctx.Err() != nil {
+		c.peerShellMu.Unlock()
 		return
 	}
+	startSeq := c.peerUpdateSeq[nodeID]
 	c.wg.Add(1)
-	c.mu.Unlock()
+	c.peerShellMu.Unlock()
 
 	go func() {
 		defer c.wg.Done()
@@ -366,7 +374,13 @@ func (c *client) fetchInitialPeerUpdate(ctx context.Context, nodeID string) {
 		if encErr != nil {
 			return
 		}
+		c.peerShellMu.Lock()
+		if c.peerShellCtx == nil || c.peerShellGen != gen || ctx.Err() != nil || c.peerUpdateSeq[nodeID] != startSeq {
+			c.peerShellMu.Unlock()
+			return
+		}
 		c.enqueueSubscription(ctx, raw, nil)
+		c.peerShellMu.Unlock()
 	}()
 }
 
@@ -418,13 +432,85 @@ func (c *client) finishPeerShellSnapshot(nodeID string, st *peerShellState, snap
 		st.retryCancel()
 		st.retryCancel = nil
 	}
+	needCatchup := st.seenDeltaSeq > lastSeq
+	sameEpochFollowUp := st.epoch != "" && st.epoch == snap.NodeEpoch
+	nextAt := st.nextRecoveryAt
+	st.seenDeltaSeq = 0
+	st.recoveryInFlight = false
+	st.nextRecoveryAt = time.Time{}
 	st.initGen++
-	st.phase = peerShellLive
 	st.epoch = snap.NodeEpoch
 	st.lastSeq = lastSeq
 	st.buffered = nil
 	st.bufferedTitleStates = nil
+	if needCatchup && c.peerShellCtx != nil && c.peerShellCtx.Err() == nil {
+		// Unbuffered deltas arrived past the fetched snapshot sequence; keep awaiting
+		// so later deltas cannot skip past the gap before a catch-up snapshot arrives.
+		st.phase = peerShellAwaiting
+		now := time.Now()
+		var delay time.Duration
+		if sameEpochFollowUp && !nextAt.IsZero() && now.Before(nextAt) {
+			delay = min(nextAt.Sub(now), peerShellRetryMaxDelay)
+		}
+		c.spawnPeerShellRecoveryLocked(c.peerShellCtx, c.peerShellGen, nodeID, st, now, delay)
+		return true
+	}
+	st.phase = peerShellLive
 	return true
+}
+
+func (c *client) maybeStartPeerShellRecoveryLocked(nodeID string, st *peerShellState, now time.Time) {
+	if c.peerShellCtx == nil || c.peerShellCtx.Err() != nil {
+		return
+	}
+	if st.recoveryInFlight || (!st.nextRecoveryAt.IsZero() && now.Before(st.nextRecoveryAt)) {
+		return
+	}
+	c.spawnPeerShellRecoveryLocked(c.peerShellCtx, c.peerShellGen, nodeID, st, now, 0)
+}
+
+func (c *client) spawnPeerShellRecoveryLocked(
+	ctx context.Context,
+	gen uint64,
+	nodeID string,
+	st *peerShellState,
+	now time.Time,
+	delay time.Duration,
+) {
+	if st.retryCancel != nil {
+		st.retryCancel()
+		st.retryCancel = nil
+	}
+	recCtx, recCancel := context.WithCancel(ctx)
+	st.retryCancel = recCancel
+	st.recoveryInFlight = true
+	st.nextRecoveryAt = now.Add(delay + peerShellRetryMaxDelay)
+	st.initGen++
+	initGen := st.initGen
+	c.wg.Add(1)
+
+	go func() {
+		defer func() {
+			recCancel()
+			c.peerShellMu.Lock()
+			if c.peerShells[nodeID] == st && st.initGen == initGen {
+				st.recoveryInFlight = false
+				st.retryCancel = nil
+			}
+			c.peerShellMu.Unlock()
+			c.wg.Done()
+		}()
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-recCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		c.fetchPeerShell(recCtx, gen, nodeID, st, initGen)
+	}()
 }
 
 func (c *client) schedulePeerShellRetry(ctx context.Context, gen uint64, nodeID string, st *peerShellState, initGen uint64) {
@@ -486,6 +572,9 @@ func (c *client) runPeerShellRetry(ctx context.Context, gen uint64, nodeID strin
 		st.buffered = nil
 		st.bufferedTitleStates = nil
 		st.retryCancel = nil
+		st.recoveryInFlight = false
+		st.nextRecoveryAt = time.Time{}
+		st.seenDeltaSeq = 0
 	}
 }
 
@@ -825,6 +914,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			st.retryCancel()
 		}
 		c.peerShells[ev.NodeID] = next
+		c.peerUpdateSeq[ev.NodeID]++
 		ctx, gen := c.peerShellCtx, c.peerShellGen
 		if state == domain.NodeStateOnline && ctx != nil {
 			next.phase = peerShellBuffering
@@ -919,6 +1009,12 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			}
 			st.lastSeq = delta.Seq
 			c.peerShellMu.Unlock()
+		case peerShellAwaiting:
+			if (st.epoch == "" || delta.NodeEpoch == st.epoch) && delta.Seq > st.seenDeltaSeq {
+				st.seenDeltaSeq = delta.Seq
+			}
+			c.maybeStartPeerShellRecoveryLocked(ev.NodeID, st, time.Now())
+			c.peerShellMu.Unlock()
 		default:
 			c.peerShellMu.Unlock()
 		}
@@ -927,17 +1023,18 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		if ev.UpdateStatus == nil {
 			return
 		}
-		c.peerShellMu.Lock()
-		subscribed := c.peerShellCtx != nil
-		c.peerShellMu.Unlock()
-		if !subscribed {
-			return
-		}
 		raw, err := encodeNodeUpdate(ev.NodeID, *ev.UpdateStatus)
 		if err != nil {
 			return
 		}
+		c.peerShellMu.Lock()
+		if c.peerShellCtx == nil {
+			c.peerShellMu.Unlock()
+			return
+		}
+		c.peerUpdateSeq[ev.NodeID]++
 		c.enqueue(raw, nil)
+		c.peerShellMu.Unlock()
 
 	case peer.HubEventNodeCapabilities:
 		if ev.Capabilities == nil {
@@ -995,6 +1092,10 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 				return
 			}
 			c.enqueue(raw, nil)
+			c.peerShellMu.Unlock()
+		case peerShellAwaiting:
+			// Suppress title state before a baseline snapshot while allowing rate-limited recovery.
+			c.maybeStartPeerShellRecoveryLocked(ev.NodeID, st, time.Now())
 			c.peerShellMu.Unlock()
 		default:
 			c.peerShellMu.Unlock()

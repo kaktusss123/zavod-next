@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -517,7 +518,7 @@ func (e *Engine) ingestDetectedChangeRequestRefs(ctx context.Context, sessionID 
 		key := domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number)
 		for _, r := range refs {
 			if key == r.key() {
-				if polled := e.pollCRQ(ctx, item, false); polled != nil {
+				if polled, _ := e.pollCRQ(ctx, item, false); polled != nil {
 					updates = append(updates, *polled)
 				}
 				break
@@ -527,21 +528,24 @@ func (e *Engine) ingestDetectedChangeRequestRefs(ctx context.Context, sessionID 
 	_ = e.commitChangeRequestsAndPublish(ctx, sessionID, updates)
 }
 
-func (e *Engine) pollCRQ(ctx context.Context, item domain.ChangeRequest, force bool) *domain.ChangeRequest {
+func (e *Engine) pollCRQ(ctx context.Context, item domain.ChangeRequest, force bool) (*domain.ChangeRequest, error) {
 	if !e.forge.IsTrustedHost(item.Provider, item.Host) {
-		return nil
+		return nil, nil
 	}
 	p, err := e.forge.QueryByNumber(ctx, item.Provider, item.Host, item.RepoPath, item.Number, force)
-	if err != nil || p == nil {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, nil
 	}
 	if domain.ChangeRequestKey(p.Provider, p.Host, p.RepoPath, p.Number) != domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number) {
-		return nil
+		return nil, nil
 	}
 	out := *p
 	out.Source = domain.ChangeRequestSourceEvent
 	out.ProjectName = item.ProjectName
-	return &out
+	return &out, nil
 }
 
 func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string, force bool) error {
@@ -611,8 +615,12 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 		}
 	}
 
+	var queryErrors []error
+
 	// Always delegate to ProbeStatus so TTL expiration and repo hosts on default branches stay fresh.
-	_, _ = e.forge.ProbeStatus(ctx, extraProbeHosts, force)
+	if _, probeErr := e.forge.ProbeStatus(ctx, extraProbeHosts, force); probeErr != nil {
+		queryErrors = append(queryErrors, probeErr)
+	}
 
 	var updates []domain.ChangeRequest
 	seenKeys := make(map[string]struct{})
@@ -627,6 +635,7 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 		}
 		items, qErr := e.forge.QueryByBranch(ctx, bt.provider, bt.host, bt.repoPath, bt.branch, force)
 		if qErr != nil {
+			queryErrors = append(queryErrors, qErr)
 			continue
 		}
 		for _, item := range items {
@@ -635,8 +644,12 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 			}
 			item.Source = domain.ChangeRequestSourceBranch
 			item.ProjectName = bt.projectName
-			k := domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number)
-			seenKeys[k] = struct{}{}
+			// Only mark authoritative items as fully refreshed so partial list items
+			// still fall through to QueryByNumber for missing CI details.
+			if item.Authoritative {
+				k := domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number)
+				seenKeys[k] = struct{}{}
+			}
 			updates = append(updates, item)
 		}
 	}
@@ -699,11 +712,27 @@ func (e *Engine) syncSessionChangeRequests(ctx context.Context, sessionID string
 			continue
 		}
 		item.ProjectName = remoteToProject[remoteRepoKey(item.Host, item.RepoPath)]
-		if polled := e.pollCRQ(ctx, item, force); polled != nil {
+		polled, pollErr := e.pollCRQ(ctx, item, force)
+		if pollErr != nil {
+			queryErrors = append(queryErrors, pollErr)
+			continue
+		}
+		if polled != nil {
 			updates = append(updates, *polled)
 		}
 	}
-	return e.commitChangeRequestsAndPublish(ctx, sessionID, updates)
+	if err := e.commitChangeRequestsAndPublish(ctx, sessionID, updates); err != nil {
+		return err
+	}
+	if force {
+		if len(queryErrors) > 0 {
+			return fmt.Errorf("refresh change request status: %w", errors.Join(queryErrors...))
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) commitChangeRequestsAndPublish(

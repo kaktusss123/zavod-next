@@ -42,6 +42,9 @@ type peerShellState struct {
 	buffered            []domain.ShellDelta
 	bufferedTitleStates []bufferedTitleState
 	retryCancel         context.CancelFunc
+	recoveryInFlight    bool
+	nextRecoveryAt      time.Time
+	seenDeltaSeq        int64
 }
 
 type outboundFrame struct {
@@ -92,10 +95,11 @@ type client struct {
 	shellStop   context.CancelFunc
 	sessionSubs map[string]*activeSessionSub
 
-	peerShellMu  sync.Mutex
-	peerShellCtx context.Context
-	peerShellGen uint64
-	peerShells   map[string]*peerShellState
+	peerShellMu   sync.Mutex
+	peerShellCtx  context.Context
+	peerShellGen  uint64
+	peerShells    map[string]*peerShellState
+	peerUpdateSeq map[string]uint64
 
 	wg sync.WaitGroup
 }
@@ -104,16 +108,17 @@ func newClient(h *Handler, conn *websocket.Conn) *client {
 	ctx, cancel := context.WithCancel(context.Background())
 	drainCtx, drainCancel := context.WithCancel(context.Background())
 	return &client{
-		h:           h,
-		conn:        conn,
-		ctx:         ctx,
-		cancel:      cancel,
-		drainCtx:    drainCtx,
-		drainCancel: drainCancel,
-		sendCh:      make(chan outboundFrame, h.sendBufferSize),
-		bpCh:        make(chan struct{}),
-		sessionSubs: make(map[string]*activeSessionSub),
-		peerShells:  make(map[string]*peerShellState),
+		h:             h,
+		conn:          conn,
+		ctx:           ctx,
+		cancel:        cancel,
+		drainCtx:      drainCtx,
+		drainCancel:   drainCancel,
+		sendCh:        make(chan outboundFrame, h.sendBufferSize),
+		bpCh:          make(chan struct{}),
+		sessionSubs:   make(map[string]*activeSessionSub),
+		peerShells:    make(map[string]*peerShellState),
+		peerUpdateSeq: make(map[string]uint64),
 	}
 }
 
@@ -371,5 +376,6 @@ func (c *client) stopAllSubscriptions() {
 		}
 	}
 	c.peerShells = nil
+	clear(c.peerUpdateSeq)
 	c.peerShellMu.Unlock()
 }

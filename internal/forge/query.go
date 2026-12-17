@@ -75,16 +75,18 @@ func (c *Client) QueryByBranch(
 	if !c.IsTrustedHost(provider, normHost) {
 		return nil, nil
 	}
+	cfgSnap, gen := c.snapshotConfig()
 	repoPath = strings.Trim(strings.TrimSpace(repoPath), "/")
 	cacheKey := fmt.Sprintf("branch|%s|%s|%s|%s", provider, normHost, strings.ToLower(repoPath), branch)
 
 	if !force {
-		if entry, ok := c.getQueryCache(cacheKey); ok {
+		if entry, ok := c.getQueryCache(gen, cacheKey); ok {
 			return append([]domain.ChangeRequest(nil), entry.crqs...), nil
 		}
 	}
 
-	res, err := c.doSingleflight(ctx, cacheKey, func() (any, error) {
+	flightKey := fmt.Sprintf("g%d|%s", gen, cacheKey)
+	res, err := c.doSingleflight(ctx, flightKey, func() (any, error) {
 		queryCtx, cancel := context.WithTimeout(context.Background(), queryCmdTimeout*2)
 		defer cancel()
 		var (
@@ -93,21 +95,21 @@ func (c *Client) QueryByBranch(
 		)
 		switch provider {
 		case domain.ForgeProviderGitHub:
-			items, qErr = c.queryGitHubByBranch(queryCtx, normHost, repoPath, branch)
+			items, qErr = c.queryGitHubByBranch(queryCtx, cfgSnap, normHost, repoPath, branch)
 		case domain.ForgeProviderGitLab:
-			items, qErr = c.queryGitLabByBranch(queryCtx, normHost, repoPath, branch)
+			items, qErr = c.queryGitLabByBranch(queryCtx, cfgSnap, normHost, repoPath, branch)
 		default:
 			return nil, fmt.Errorf("%w: unsupported provider %q", domain.ErrBadRequest, provider)
 		}
 		if qErr != nil {
 			if !errors.Is(qErr, context.Canceled) && !errors.Is(qErr, context.DeadlineExceeded) {
-				c.setQueryCache(cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
+				c.setQueryCache(gen, cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
 			}
 			return nil, qErr
 		}
 		ttl := ttlForChangeRequests(items)
 		expiresAt := c.now().Add(ttl)
-		c.setQueryCache(cacheKey, queryCacheEntry{
+		c.setQueryCache(gen, cacheKey, queryCacheEntry{
 			crqs:      append([]domain.ChangeRequest(nil), items...),
 			expiresAt: expiresAt,
 		})
@@ -117,7 +119,7 @@ func (c *Client) QueryByBranch(
 			}
 			cp := item
 			numKey := fmt.Sprintf("num|%s|%s|%s|%d", provider, normHost, strings.ToLower(repoPath), item.Number)
-			c.setQueryCache(numKey, queryCacheEntry{
+			c.setQueryCache(gen, numKey, queryCacheEntry{
 				single:    &cp,
 				expiresAt: expiresAt,
 			})
@@ -151,11 +153,12 @@ func (c *Client) QueryByNumber(
 	if !c.IsTrustedHost(provider, normHost) {
 		return nil, nil
 	}
+	cfgSnap, gen := c.snapshotConfig()
 	repoPath = strings.Trim(strings.TrimSpace(repoPath), "/")
 	cacheKey := fmt.Sprintf("num|%s|%s|%s|%d", provider, normHost, strings.ToLower(repoPath), number)
 
 	if !force {
-		if entry, ok := c.getQueryCache(cacheKey); ok {
+		if entry, ok := c.getQueryCache(gen, cacheKey); ok {
 			if entry.single == nil {
 				return nil, nil
 			}
@@ -164,7 +167,8 @@ func (c *Client) QueryByNumber(
 		}
 	}
 
-	res, err := c.doSingleflight(ctx, cacheKey, func() (any, error) {
+	flightKey := fmt.Sprintf("g%d|%s", gen, cacheKey)
+	res, err := c.doSingleflight(ctx, flightKey, func() (any, error) {
 		queryCtx, cancel := context.WithTimeout(context.Background(), queryCmdTimeout*2)
 		defer cancel()
 		var (
@@ -173,15 +177,15 @@ func (c *Client) QueryByNumber(
 		)
 		switch provider {
 		case domain.ForgeProviderGitHub:
-			item, qErr = c.queryGitHubByNumber(queryCtx, normHost, repoPath, number)
+			item, qErr = c.queryGitHubByNumber(queryCtx, cfgSnap, normHost, repoPath, number)
 		case domain.ForgeProviderGitLab:
-			item, qErr = c.queryGitLabByNumber(queryCtx, normHost, repoPath, number)
+			item, qErr = c.queryGitLabByNumber(queryCtx, cfgSnap, normHost, repoPath, number)
 		default:
 			return nil, fmt.Errorf("%w: unsupported provider %q", domain.ErrBadRequest, provider)
 		}
 		if qErr != nil {
 			if !errors.Is(qErr, context.Canceled) && !errors.Is(qErr, context.DeadlineExceeded) {
-				c.setQueryCache(cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
+				c.setQueryCache(gen, cacheKey, queryCacheEntry{expiresAt: c.now().Add(negativeQueryTTL)})
 			}
 			return nil, qErr
 		}
@@ -194,13 +198,13 @@ func (c *Client) QueryByNumber(
 			cp := *item
 			cachedCopy = &cp
 		}
-		c.setQueryCache(cacheKey, queryCacheEntry{
+		c.setQueryCache(gen, cacheKey, queryCacheEntry{
 			single:    cachedCopy,
 			expiresAt: c.now().Add(ttl),
 		})
 		if cachedCopy != nil && cachedCopy.Branch != "" {
 			branchKey := fmt.Sprintf("branch|%s|%s|%s|%s", provider, normHost, strings.ToLower(repoPath), cachedCopy.Branch)
-			c.deleteQueryCache(branchKey)
+			c.deleteQueryCache(gen, branchKey)
 		}
 		return cachedCopy, nil
 	})
@@ -218,9 +222,10 @@ func (c *Client) QueryByNumber(
 
 func (c *Client) queryGitHubByBranch(
 	ctx context.Context,
+	cfg domain.NodeForgeConfig,
 	host, repoPath, branch string,
 ) ([]domain.ChangeRequest, error) {
-	resolved, err := c.runner.LookPath(c.providerBinary(domain.ForgeProviderGitHub))
+	resolved, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitHub))
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +243,7 @@ func (c *Client) queryGitHubByBranch(
 			"--limit", "3",
 			"--json", ghPRJSONFields,
 		},
-		Env: c.buildEnv(domain.ForgeProviderGitHub),
+		Env: buildEnvFromConfig(cfg, domain.ForgeProviderGitHub),
 	})
 	if res.Err != nil {
 		if runCtx.Err() != nil {
@@ -260,10 +265,11 @@ func (c *Client) queryGitHubByBranch(
 
 func (c *Client) queryGitHubByNumber(
 	ctx context.Context,
+	cfg domain.NodeForgeConfig,
 	host, repoPath string,
 	number int,
 ) (*domain.ChangeRequest, error) {
-	resolved, err := c.runner.LookPath(c.providerBinary(domain.ForgeProviderGitHub))
+	resolved, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitHub))
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +284,7 @@ func (c *Client) queryGitHubByNumber(
 			"--repo", repoArg,
 			"--json", ghPRJSONFields,
 		},
-		Env: c.buildEnv(domain.ForgeProviderGitHub),
+		Env: buildEnvFromConfig(cfg, domain.ForgeProviderGitHub),
 	})
 	if res.Err != nil {
 		if runCtx.Err() != nil {
@@ -296,12 +302,14 @@ func (c *Client) queryGitHubByNumber(
 
 func (c *Client) queryGitLabByBranch(
 	ctx context.Context,
+	cfg domain.NodeForgeConfig,
 	host, repoPath, branch string,
 ) ([]domain.ChangeRequest, error) {
-	resolved, err := c.runner.LookPath(c.providerBinary(domain.ForgeProviderGitLab))
+	resolved, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitLab))
 	if err != nil {
 		return nil, err
 	}
+	env := buildEnvFromConfig(cfg, domain.ForgeProviderGitLab)
 	endpoint := fmt.Sprintf(
 		"projects/%s/merge_requests?source_branch=%s&order_by=updated_at&sort=desc&per_page=3",
 		url.PathEscape(repoPath),
@@ -313,7 +321,7 @@ func (c *Client) queryGitLabByBranch(
 	res := c.runner.Run(runCtx, ExecRequest{
 		Binary: resolved,
 		Args:   []string{"api", "--hostname", host, endpoint},
-		Env:    c.buildEnv(domain.ForgeProviderGitLab),
+		Env:    env,
 	})
 	if res.Err != nil {
 		if runCtx.Err() != nil {
@@ -334,7 +342,7 @@ func (c *Client) queryGitLabByBranch(
 		detailed := mr
 		hasDetail := mr.HeadPipeline != nil
 		if mr.IID > 0 && (len(out) == 0 || strings.EqualFold(mr.State, "opened")) {
-			if full, detailErr := c.fetchGitLabMRDetail(ctx, resolved, host, repoPath, mr.IID); detailErr == nil && full != nil {
+			if full, detailErr := c.fetchGitLabMRDetail(ctx, resolved, env, host, repoPath, mr.IID); detailErr == nil && full != nil {
 				detailed = *full
 				hasDetail = true
 			}
@@ -351,14 +359,16 @@ func (c *Client) queryGitLabByBranch(
 
 func (c *Client) queryGitLabByNumber(
 	ctx context.Context,
+	cfg domain.NodeForgeConfig,
 	host, repoPath string,
 	number int,
 ) (*domain.ChangeRequest, error) {
-	resolved, err := c.runner.LookPath(c.providerBinary(domain.ForgeProviderGitLab))
+	resolved, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitLab))
 	if err != nil {
 		return nil, err
 	}
-	mr, err := c.fetchGitLabMRDetail(ctx, resolved, host, repoPath, number)
+	env := buildEnvFromConfig(cfg, domain.ForgeProviderGitLab)
+	mr, err := c.fetchGitLabMRDetail(ctx, resolved, env, host, repoPath, number)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +381,9 @@ func (c *Client) queryGitLabByNumber(
 
 func (c *Client) fetchGitLabMRDetail(
 	ctx context.Context,
-	resolvedBin, host, repoPath string,
+	resolvedBin string,
+	env []string,
+	host, repoPath string,
 	iid int,
 ) (*gitlabMRPayload, error) {
 	endpoint := fmt.Sprintf("projects/%s/merge_requests/%d", url.PathEscape(repoPath), iid)
@@ -381,7 +393,7 @@ func (c *Client) fetchGitLabMRDetail(
 	res := c.runner.Run(runCtx, ExecRequest{
 		Binary: resolvedBin,
 		Args:   []string{"api", "--hostname", host, endpoint},
-		Env:    c.buildEnv(domain.ForgeProviderGitLab),
+		Env:    env,
 	})
 	if res.Err != nil {
 		if runCtx.Err() != nil {
@@ -663,9 +675,12 @@ func ttlForChangeRequests(items []domain.ChangeRequest) time.Duration {
 	return settledOpenQueryTTL
 }
 
-func (c *Client) getQueryCache(key string) (queryCacheEntry, bool) {
+func (c *Client) getQueryCache(gen uint64, key string) (queryCacheEntry, bool) {
 	c.queryMu.RLock()
 	defer c.queryMu.RUnlock()
+	if c.queryGen != gen {
+		return queryCacheEntry{}, false
+	}
 	entry, ok := c.queryCache[key]
 	if !ok || c.now().After(entry.expiresAt) {
 		return queryCacheEntry{}, false
@@ -673,9 +688,12 @@ func (c *Client) getQueryCache(key string) (queryCacheEntry, bool) {
 	return entry, true
 }
 
-func (c *Client) setQueryCache(key string, entry queryCacheEntry) {
+func (c *Client) setQueryCache(gen uint64, key string, entry queryCacheEntry) {
 	c.queryMu.Lock()
 	defer c.queryMu.Unlock()
+	if c.queryGen != gen {
+		return
+	}
 	if len(c.queryCache) >= maxQueryCacheSize {
 		now := c.now()
 		for k, v := range c.queryCache {
@@ -701,8 +719,10 @@ func (c *Client) setQueryCache(key string, entry queryCacheEntry) {
 	c.queryCache[key] = entry
 }
 
-func (c *Client) deleteQueryCache(key string) {
+func (c *Client) deleteQueryCache(gen uint64, key string) {
 	c.queryMu.Lock()
-	delete(c.queryCache, key)
+	if c.queryGen == gen {
+		delete(c.queryCache, key)
+	}
 	c.queryMu.Unlock()
 }

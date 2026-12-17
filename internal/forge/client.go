@@ -128,16 +128,19 @@ type Client struct {
 	homeDir func() (string, error)
 	goos    string
 
-	cfgMu sync.RWMutex
-	cfg   domain.NodeForgeConfig
+	cfgMu     sync.RWMutex
+	cfg       domain.NodeForgeConfig
+	configGen uint64
 
 	statusMu       sync.RWMutex
+	statusGen      uint64
 	cachedStatus   *domain.NodeForgeStatus
 	statusExpireAt time.Time
 	knownGitHub    map[string]struct{}
 	knownGitLab    map[string]struct{}
 
 	queryMu    sync.RWMutex
+	queryGen   uint64
 	queryCache map[string]queryCacheEntry
 
 	flightMu sync.Mutex
@@ -229,12 +232,21 @@ func (c *Client) loadConfigOnStart() error {
 }
 
 func (c *Client) GetConfig() domain.NodeForgeConfig {
+	cfg, _ := c.snapshotConfig()
+	return cfg
+}
+
+func (c *Client) snapshotConfig() (domain.NodeForgeConfig, uint64) {
 	c.cfgMu.RLock()
 	defer c.cfgMu.RUnlock()
+	return cloneNodeForgeConfig(c.cfg), c.configGen
+}
+
+func cloneNodeForgeConfig(in domain.NodeForgeConfig) domain.NodeForgeConfig {
 	out := domain.NodeForgeConfig{
-		Providers: make(map[domain.ForgeProvider]domain.ForgeProviderConfig, len(c.cfg.Providers)),
+		Providers: make(map[domain.ForgeProvider]domain.ForgeProviderConfig, len(in.Providers)),
 	}
-	for prov, pcfg := range c.cfg.Providers {
+	for prov, pcfg := range in.Providers {
 		out.Providers[prov] = domain.ForgeProviderConfig{
 			Binary: pcfg.Binary,
 			Env:    maps.Clone(pcfg.Env),
@@ -262,9 +274,10 @@ func (c *Client) SetConfig(
 	}
 	c.cfgMu.Lock()
 	c.cfg = normalized
+	c.configGen++
+	c.invalidateAllCachesLocked(c.configGen)
 	c.cfgMu.Unlock()
 
-	c.invalidateAllCaches()
 	return c.ProbeStatus(ctx, extraHosts, true)
 }
 
@@ -316,21 +329,44 @@ func (c *Client) KnownHosts() (githubHosts, gitlabHosts map[string]struct{}) {
 	return gh, gl
 }
 
-func (c *Client) invalidateAllCaches() {
+// Caller holds c.cfgMu.Lock() so configGen, statusGen, and queryGen advance in lockstep.
+func (c *Client) invalidateAllCachesLocked(gen uint64) {
 	c.statusMu.Lock()
+	c.statusGen = gen
 	c.cachedStatus = nil
 	c.statusExpireAt = time.Time{}
 	c.statusMu.Unlock()
 
 	c.queryMu.Lock()
+	c.queryGen = gen
 	c.queryCache = make(map[string]queryCacheEntry)
 	c.queryMu.Unlock()
 }
 
-func (c *Client) providerBinary(provider domain.ForgeProvider) string {
-	c.cfgMu.RLock()
-	pcfg := c.cfg.Providers[provider]
-	c.cfgMu.RUnlock()
+func (c *Client) invalidateForAuthChange(prov domain.ForgeProvider, host string) {
+	c.cfgMu.Lock()
+	c.configGen++
+	gen := c.configGen
+	c.statusMu.Lock()
+	c.statusGen = gen
+	c.cachedStatus = nil
+	c.statusExpireAt = time.Time{}
+	if prov == domain.ForgeProviderGitHub && host != "github.com" {
+		delete(c.knownGitHub, host)
+	} else if prov == domain.ForgeProviderGitLab && host != "gitlab.com" {
+		delete(c.knownGitLab, host)
+	}
+	c.statusMu.Unlock()
+
+	c.queryMu.Lock()
+	c.queryGen = gen
+	c.queryCache = make(map[string]queryCacheEntry)
+	c.queryMu.Unlock()
+	c.cfgMu.Unlock()
+}
+
+func providerBinaryFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvider) string {
+	pcfg := cfg.Providers[provider]
 	if strings.TrimSpace(pcfg.Binary) != "" {
 		return strings.TrimSpace(pcfg.Binary)
 	}
@@ -340,21 +376,19 @@ func (c *Client) providerBinary(provider domain.ForgeProvider) string {
 	return "glab"
 }
 
-func (c *Client) providerEnvOverrides(provider domain.ForgeProvider) map[string]string {
-	c.cfgMu.RLock()
-	pcfg := c.cfg.Providers[provider]
-	c.cfgMu.RUnlock()
+func providerEnvOverridesFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvider) map[string]string {
+	pcfg := cfg.Providers[provider]
 	if len(pcfg.Env) == 0 {
 		return map[string]string{}
 	}
 	return maps.Clone(pcfg.Env)
 }
 
-// buildEnv merges process environment with non-interactive flags and per-provider overrides.
+// buildEnvFromConfig merges process environment with non-interactive flags and per-provider overrides.
 // Setting an override key to "" explicitly removes that variable from the child environment
 // (allowing operators to bypass a broken inherited corporate proxy for a single CLI).
-func (c *Client) buildEnv(provider domain.ForgeProvider) []string {
-	overrides := c.providerEnvOverrides(provider)
+func buildEnvFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvider) []string {
+	overrides := providerEnvOverridesFromConfig(cfg, provider)
 	envMap := make(map[string]string, 64)
 	for _, entry := range os.Environ() {
 		k, v, ok := strings.Cut(entry, "=")
