@@ -983,9 +983,13 @@ export class FirstSendStore {
         );
       }
 
-      // 2. Verify each persisted attachment ID via GET without re-uploading bytes.
+      // 2. Verify each still-active persisted attachment ID via GET without re-uploading bytes.
       for (const attachmentId of link.attachmentIds) {
         if (!this.isActive(epoch)) return { kind: "aborted" };
+        const current = this.files.find((f) => f.attachmentId === attachmentId);
+        if (!current || current.status === "removed" || current.file !== null) {
+          continue;
+        }
         try {
           const rawRef = await this.api.getSessionUpload(link.nodeId, verifiedSessionId, attachmentId);
           if (!this.isActive(epoch)) return { kind: "aborted" };
@@ -1338,13 +1342,16 @@ export class FirstSendStore {
     if (!this.storage) return;
     const activeFiles = this.files.filter((f) => f.status !== "removed");
     let pendingAttachmentNames: string[];
-    if (this.attempt !== null || activeFiles.length > 0) {
+    if (this.attempt !== null) {
       const activeFileNames = activeFiles.map(filePersistedName);
       pendingAttachmentNames = activeFileNames.some((name) => name.length > 0)
         ? activeFileNames
         : [];
     } else {
-      pendingAttachmentNames = this.pendingAttachmentNames;
+      const liveFileNames = activeFiles
+        .map(filePersistedName)
+        .filter((name) => name.length > 0);
+      pendingAttachmentNames = [...this.pendingAttachmentNames, ...liveFileNames];
     }
     const attemptLink = this.serializeAttemptLink();
     const payload: Record<string, unknown> = {

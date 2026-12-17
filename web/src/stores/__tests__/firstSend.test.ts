@@ -1757,13 +1757,23 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
 
     // Reloading after removing att-1 preserves att-2's own filename without shifting.
     const store2 = new FirstSendStore({
-      api: makeMockApi(),
+      api: makeMockApi({
+        getSessionUpload: async () => {
+          throw new ApiError(0, "network_error", "temporary drop");
+        },
+      }),
       getNode: (id) => (id === "work-mac" ? node : undefined),
       storage,
       getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
     });
     expect(store2.files).toHaveLength(1);
     expect(store2.files[0]).toMatchObject({ attachmentId: "att-2", restoredName: "second.txt" });
+    await store2.reconcileRestoredAttempt();
+    expect(store2.files[0]).toMatchObject({
+      attachmentId: "att-2",
+      status: "uncertain",
+      restoredName: "second.txt",
+    });
 
     // Removing the last restored file must persist [] and never resurrect "second.txt".
     expect(store2.acknowledgeAndRemoveFile("att-2")).toBe(true);
@@ -1774,6 +1784,94 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     expect(store2.abandonAttempt({ clearDraft: false })).toBe(true);
     expect(store2.pendingAttachmentNames).toEqual([]);
     expect(JSON.parse(storage.dump() ?? "{}").pendingAttachmentNames).toEqual([]);
+
+    // Removing an attachment during needs_choice must not be resurrected by a subsequent recheck.
+    const recheckStorage = createMemorySessionStorage();
+    recheckStorage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Recheck after removal", nodeId: "work-mac", harness: "codex" },
+        pendingAttachmentNames: ["first.txt", "second.txt"],
+        attempt: {
+          nodeId: "work-mac",
+          nodeEpoch: "epoch-9",
+          createCommandId: "cmd-create-recheck",
+          sessionId: null,
+          attachmentIds: ["att-1", "att-2"],
+          inputCommandId: null,
+        },
+      }),
+    );
+    let createState: "accepted" | "applied" = "accepted";
+    const recheckStore = new FirstSendStore({
+      api: makeMockApi({
+        getSessionUpload: async (_n, _s, id) =>
+          makeRef(id, id === "att-1" ? "first.txt" : "second.txt"),
+      }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: recheckStorage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+      lookupReceipt: async (addr) => ({
+        ...addr,
+        operation: "create_session",
+        sessionId: createState === "applied" ? "sess-recheck" : undefined,
+        state: createState,
+        replayed: false,
+      }),
+    });
+    await recheckStore.reconcileRestoredAttempt();
+    expect(recheckStore.attempt?.reconciliationState).toBe("needs_choice");
+    expect(recheckStore.acknowledgeAndRemoveFile("att-1")).toBe(true);
+    expect(JSON.parse(recheckStorage.dump() ?? "{}")).toMatchObject({
+      pendingAttachmentNames: ["second.txt"],
+      attempt: { attachmentIds: ["att-2"] },
+    });
+    createState = "applied";
+    await recheckStore.reconcileRestoredAttempt();
+    expect(recheckStore.files.find((f) => f.attachmentId === "att-1")?.status).toBe("removed");
+    expect(recheckStore.files.find((f) => f.attachmentId === "att-2")?.status).toBe("accepted");
+    expect(JSON.parse(recheckStorage.dump() ?? "{}")).toMatchObject({
+      pendingAttachmentNames: ["second.txt"],
+      attempt: { attachmentIds: ["att-2"] },
+    });
+
+    // Abandoning a restored attempt with both a lost restored file and a live local file keeps both names in storage.
+    const mixedStorage = createMemorySessionStorage();
+    mixedStorage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Mixed abandon", nodeId: "work-mac", harness: "codex" },
+        pendingAttachmentNames: ["confirmed.txt", "missing.txt"],
+        attempt: {
+          nodeId: "work-mac",
+          nodeEpoch: "epoch-9",
+          createCommandId: "cmd-create-mixed",
+          sessionId: "sess-mixed",
+          attachmentIds: ["att-ok", "att-404"],
+          inputCommandId: null,
+        },
+      }),
+    );
+    const mixedStore = new FirstSendStore({
+      api: makeMockApi({
+        getSessionUpload: async (_n, _s, id) => {
+          if (id === "att-ok") return makeRef("att-ok", "confirmed.txt");
+          throw new ApiError(404, "not_found", "missing");
+        },
+      }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: mixedStorage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+    });
+    await mixedStore.reconcileRestoredAttempt();
+    expect(mixedStore.replaceFile("att-404", makeFile("new", "replacement.txt"))).toBe(true);
+    expect(mixedStore.abandonAttempt({ clearDraft: false })).toBe(true);
+    expect(mixedStore.pendingAttachmentNames).toEqual(["confirmed.txt"]);
+    expect(mixedStore.files.map((f) => f.file?.name)).toEqual(["replacement.txt"]);
+    expect(JSON.parse(mixedStorage.dump() ?? "{}").pendingAttachmentNames).toEqual([
+      "confirmed.txt",
+      "replacement.txt",
+    ]);
 
     // An unnamed leading slot ahead of a named slot must not shift names on reload.
     const sparseStorage = createMemorySessionStorage();
