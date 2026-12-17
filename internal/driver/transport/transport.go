@@ -97,10 +97,10 @@ type Stdio struct {
 	closing  atomic.Bool
 	closeCh  chan struct{}
 
-	stateMu   sync.RWMutex
-	exited    bool
-	exitErr   error
-	stderrBuf bytes.Buffer
+	stateMu    sync.RWMutex
+	exited     bool
+	exitErr    error
+	stderrTail stderrTail
 
 	ioWG          sync.WaitGroup
 	groupDone     chan struct{}
@@ -303,7 +303,7 @@ func (t *Stdio) Done() <-chan struct{} { return t.doneCh }
 func (t *Stdio) RecentStderr() string {
 	t.stateMu.RLock()
 	defer t.stateMu.RUnlock()
-	return strings.TrimSpace(t.stderrBuf.String())
+	return strings.TrimSpace(t.stderrTail.String())
 }
 
 var errMissingExecutable = errors.New("start CLI: executable not found")
@@ -332,7 +332,7 @@ func (t *Stdio) ProcessStartError() error {
 	if !errors.As(t.exitErr, &exitErr) || (exitErr.ExitCode() != watchdogStartFailed && exitErr.ExitCode() != watchdogBinaryMissing) {
 		return nil
 	}
-	line := strings.TrimSpace(t.stderrBuf.String())
+	line := strings.TrimSpace(t.stderrTail.String())
 	quoted, ok := strings.CutPrefix(line, watchdogStartErrorPrefix)
 	if !ok {
 		return nil

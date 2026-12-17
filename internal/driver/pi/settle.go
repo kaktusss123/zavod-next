@@ -94,23 +94,23 @@ func (s *Session) onUserMessageStart(turn *activeTurn, raw json.RawMessage) {
 	}
 	s.mu.Lock()
 	var matched *steerAttempt
-	var slashCandidate *steerAttempt
-	eligibleCount := 0
+	var skillCandidate *steerAttempt
+	skillMatches := 0
 	for _, st := range turn.steers {
 		if st.registered || !st.writeStarted || st.outcome == steerNotSent || st.outcome == steerRejected {
 			continue
 		}
-		eligibleCount++
 		if st.text == text && st.imageCount == imageCount {
 			matched = st
 			break
 		}
-		if strings.HasPrefix(st.text, "/") && st.imageCount == imageCount {
-			slashCandidate = st
+		if st.imageCount == imageCount && matchesSkillExpansion(st.text, text) {
+			skillCandidate = st
+			skillMatches++
 		}
 	}
-	if matched == nil && eligibleCount == 1 && slashCandidate != nil {
-		matched = slashCandidate
+	if matched == nil && skillMatches == 1 {
+		matched = skillCandidate
 	}
 	if matched != nil {
 		matched.registered = true
@@ -119,6 +119,28 @@ func (s *Session) onUserMessageStart(turn *activeTurn, raw json.RawMessage) {
 	if matched != nil {
 		s.emitDeliveryEvidence(matched.turnID, matched.attemptID, domain.DeliveryEvidenceRegistered, "")
 	}
+}
+
+// matchesSkillExpansion recognizes Pi's deterministic /skill:<name> expansion
+// (<skill name="<name>">...) without guessing for arbitrary slash commands.
+func matchesSkillExpansion(steerText, observedText string) bool {
+	rest, ok := strings.CutPrefix(steerText, "/skill:")
+	if !ok {
+		return false
+	}
+	name := rest
+	if idx := strings.IndexAny(rest, " \t\r\n"); idx >= 0 {
+		name = rest[:idx]
+	}
+	if name == "" {
+		return false
+	}
+	prefix := `<skill name="` + name + `"`
+	if !strings.HasPrefix(observedText, prefix) {
+		return false
+	}
+	tail := observedText[len(prefix):]
+	return strings.HasPrefix(tail, ">") || strings.HasPrefix(tail, " ")
 }
 
 func extractUserMessageContent(raw json.RawMessage) (string, int, bool) {

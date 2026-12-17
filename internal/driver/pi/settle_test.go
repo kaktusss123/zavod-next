@@ -605,7 +605,7 @@ func TestSteerEmitsRegisteredOnUserMessageStart(t *testing.T) {
 			t.Fatalf("second registered = %+v, want att-2", ev2)
 		}
 
-		// Single slash-command steer expanded by Pi matches unambiguously.
+		// Single /skill:<name> steer expanded by Pi matches unambiguously.
 		slashTurn := &activeTurn{
 			id:              "t-slash",
 			primaryUserSeen: true,
@@ -618,6 +618,108 @@ func TestSteerEmitsRegisteredOnUserMessageStart(t *testing.T) {
 		ev3 := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
 		if ev3.DeliveryAttemptID != "att-skill" || ev3.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
 			t.Fatalf("slash registered = %+v, want att-skill", ev3)
+		}
+	})
+
+	t.Run("arbitrary_slash_command_never_matches_unrelated_text", func(t *testing.T) {
+		sink := newTestSink()
+		s := newSession(Config{}, launchSpec(t), sink)
+		t.Cleanup(func() { s.closeCancel() })
+
+		turn := &activeTurn{
+			id:              "t-list",
+			primaryUserSeen: true,
+			steers: []*steerAttempt{
+				{turnID: "t-list", attemptID: "att-list", text: "/list", imageCount: 0, writeStarted: true, outcome: steerAcked},
+			},
+		}
+		unrelated := json.RawMessage(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"unrelated text"}]}}`)
+		s.onUserMessageStart(turn, unrelated)
+
+		select {
+		case ev := <-sink.events:
+			t.Fatalf("unexpected delivery evidence for /list + unrelated text: %+v", ev)
+		default:
+		}
+		if turn.steers[0].registered {
+			t.Fatal("/list steer must remain unregistered on unrelated text")
+		}
+	})
+
+	t.Run("skill_expansion_requires_exact_name_and_isolates_multiple_steers", func(t *testing.T) {
+		sink := newTestSink()
+		s := newSession(Config{}, launchSpec(t), sink)
+		t.Cleanup(func() { s.closeCancel() })
+
+		// Wrong skill name, prefix collision, or unrelated text must not match /skill:deploy.
+		mismatchTurn := &activeTurn{
+			id:              "t-skill-mismatch",
+			primaryUserSeen: true,
+			steers: []*steerAttempt{
+				{turnID: "t-skill-mismatch", attemptID: "att-deploy", text: "/skill:deploy prod", writeStarted: true, outcome: steerAcked},
+			},
+		}
+		for _, raw := range []string{
+			`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"unrelated text"}]}}`,
+			`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"other\">body</skill>"}]}}`,
+			`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"deploy-v2\">body</skill>"}]}}`,
+		} {
+			s.onUserMessageStart(mismatchTurn, json.RawMessage(raw))
+		}
+		select {
+		case ev := <-sink.events:
+			t.Fatalf("unexpected registered evidence on non-matching skill message: %+v", ev)
+		default:
+		}
+		if mismatchTurn.steers[0].registered {
+			t.Fatal("deploy steer must remain unregistered on mismatched messages")
+		}
+
+		// Multiple pending steers stay isolated: /list stays unregistered while /skill:deploy and exact text match only themselves.
+		multiTurn := &activeTurn{
+			id:              "t-multi",
+			primaryUserSeen: true,
+			steers: []*steerAttempt{
+				{turnID: "t-multi", attemptID: "att-list", text: "/list", writeStarted: true, outcome: steerAcked},
+				{turnID: "t-multi", attemptID: "att-deploy", text: "/skill:deploy prod", writeStarted: true, outcome: steerAcked},
+				{turnID: "t-multi", attemptID: "att-plain", text: "plain followup", writeStarted: true, outcome: steerAcked},
+			},
+		}
+		s.onUserMessageStart(multiTurn, json.RawMessage(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"deploy\" location=\"/skills/deploy\">body</skill>\n\nprod"}]}}`))
+		evDeploy := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		if evDeploy.DeliveryAttemptID != "att-deploy" || evDeploy.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
+			t.Fatalf("got %+v, want att-deploy registered", evDeploy)
+		}
+		if multiTurn.steers[0].registered || multiTurn.steers[2].registered {
+			t.Fatal("unrelated pending steers must remain unregistered")
+		}
+
+		s.onUserMessageStart(multiTurn, json.RawMessage(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"plain followup"}]}}`))
+		evPlain := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		if evPlain.DeliveryAttemptID != "att-plain" || evPlain.DeliveryEvidence != domain.DeliveryEvidenceRegistered {
+			t.Fatalf("got %+v, want att-plain registered", evPlain)
+		}
+		if multiTurn.steers[0].registered {
+			t.Fatal("/list must remain unregistered")
+		}
+
+		// Two pending steers targeting the same skill name are ambiguous and must not misattribute.
+		ambigTurn := &activeTurn{
+			id:              "t-ambig-skill",
+			primaryUserSeen: true,
+			steers: []*steerAttempt{
+				{turnID: "t-ambig-skill", attemptID: "att-d1", text: "/skill:deploy a", writeStarted: true, outcome: steerAcked},
+				{turnID: "t-ambig-skill", attemptID: "att-d2", text: "/skill:deploy b", writeStarted: true, outcome: steerAcked},
+			},
+		}
+		s.onUserMessageStart(ambigTurn, json.RawMessage(`{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"deploy\">body</skill>\n\nb"}]}}`))
+		select {
+		case ev := <-sink.events:
+			t.Fatalf("unexpected registered evidence for ambiguous duplicate skill steers: %+v", ev)
+		default:
+		}
+		if ambigTurn.steers[0].registered || ambigTurn.steers[1].registered {
+			t.Fatal("ambiguous duplicate skill steers must remain unregistered")
 		}
 	})
 }

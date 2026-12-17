@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/engine"
@@ -134,4 +137,174 @@ func TestHandleGetSessionUploadContent(t *testing.T) {
 			t.Fatalf("status = %d (%s), want 403 Forbidden for tampered upload", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+type abortingUploadPeerRouter struct {
+	PeerRouter
+	onUpload func(ctx context.Context, content io.Reader) error
+}
+
+func (a *abortingUploadPeerRouter) SaveUpload(ctx context.Context, _, _, _, _ string, content io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, a.onUpload(ctx, content)
+}
+
+func (a *abortingUploadPeerRouter) PutUpload(ctx context.Context, _, _, _, _, _ string, content io.Reader) (domain.AttachmentRef, error) {
+	return domain.AttachmentRef{}, a.onUpload(ctx, content)
+}
+
+func (a *abortingUploadPeerRouter) AcceptCommand(context.Context, domain.IntakeSubmission) (domain.IntakeReceipt, error) {
+	return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
+}
+
+func (a *abortingUploadPeerRouter) GetCommandReceipt(context.Context, domain.IntakeAddress) (domain.IntakeReceipt, error) {
+	return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
+}
+
+func (a *abortingUploadPeerRouter) AcceptCommandUpload(ctx context.Context, _ domain.IntakeUploadRequest, content io.Reader) (domain.IntakeReceipt, error) {
+	return domain.IntakeReceipt{}, a.onUpload(ctx, content)
+}
+
+func TestMultipartUploadAbortReadWakesBlockedHTTPBody(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	ins := workspace.New(dataDir)
+	eng, err := engine.New(engine.Config{Store: st, Workspace: ins})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(context.Background()); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	cases := []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{
+			name:   "post_upload",
+			method: http.MethodPost,
+			path:   "/api/nodes/remote-node/sessions/sess-1/uploads",
+		},
+		{
+			name:   "put_upload",
+			method: http.MethodPut,
+			path:   "/api/nodes/remote-node/sessions/sess-1/uploads/" + uuid.NewString(),
+		},
+		{
+			name:   "intake_command_upload",
+			method: http.MethodPut,
+			path:   "/api/nodes/remote-node/commands/epoch-1/" + uuid.NewString() + "/uploads/sess-1/" + uuid.NewString(),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			readErrCh := make(chan error, 1)
+			peers := &abortingUploadPeerRouter{
+				onUpload: func(_ context.Context, content io.Reader) error {
+					aborter, ok := content.(interface{ AbortRead(error) })
+					if !ok {
+						t.Errorf("upload reader %T does not implement AbortRead(error)", content)
+						return domain.ErrPeerUncertain
+					}
+					// Consume the full initial chunk so the next Read blocks on the stalled HTTP body.
+					if _, err := io.ReadFull(content, make([]byte, 4096)); err != nil {
+						t.Errorf("initial read failed: %v", err)
+						return err
+					}
+					go func() {
+						time.Sleep(30 * time.Millisecond)
+						aborter.AbortRead(domain.ErrPeerUncertain)
+					}()
+					buf := make([]byte, 4096)
+					_, rErr := content.Read(buf)
+					readErrCh <- rErr
+					return domain.ErrPeerUncertain
+				},
+			}
+
+			srv, err := NewServer(ServerConfig{Engine: eng, Peers: peers})
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			router := chi.NewRouter()
+			MountOpenAPI(router, srv)
+
+			handlerDone := make(chan struct{}, 1)
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer func() { handlerDone <- struct{}{} }()
+				router.ServeHTTP(w, r)
+			}))
+			defer ts.Close()
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			pr, pw := io.Pipe()
+			mw := multipart.NewWriter(pw)
+			writerDone := make(chan struct{})
+			go func() {
+				defer close(writerDone)
+				part, pErr := mw.CreateFormFile("file", "stalled.bin")
+				if pErr == nil {
+					_, _ = part.Write(bytes.Repeat([]byte("x"), 4096))
+				}
+				<-ctx.Done()
+				_ = pw.Close()
+			}()
+			defer func() {
+				cancel()
+				_ = pw.Close()
+				<-writerDone
+			}()
+
+			req, err := http.NewRequestWithContext(ctx, tc.method, ts.URL+tc.path, pr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+
+			respCh := make(chan *http.Response, 1)
+			go func() {
+				resp, _ := ts.Client().Do(req)
+				respCh <- resp
+			}()
+
+			select {
+			case rErr := <-readErrCh:
+				if rErr == nil {
+					t.Fatal("expected aborted HTTP body read to return an error")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("blocked HTTP body read did not wake after AbortRead")
+			}
+
+			select {
+			case <-handlerDone:
+			case <-time.After(3 * time.Second):
+				t.Fatal("HTTP upload handler did not exit promptly after AbortRead")
+			}
+
+			select {
+			case resp := <-respCh:
+				if resp != nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode != http.StatusBadGateway {
+						t.Fatalf("status = %d, want 502", resp.StatusCode)
+					}
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("HTTP client did not finish after handler returned")
+			}
+		})
+	}
 }

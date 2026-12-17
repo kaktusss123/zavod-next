@@ -247,24 +247,59 @@ func (s *streamInbox) Close() error {
 	return nil
 }
 
-// streamOutbox paces outgoing binary chunks according to receiver credits.
-type streamOutbox struct {
-	id         string
-	mu         sync.Mutex
-	credits    int
-	aborted    bool
-	abortErr   error
-	creditWake chan struct{}
-	abortCh    chan struct{}
+type readAborter interface {
+	AbortRead(error)
 }
 
-func newStreamOutbox(id string, initialCredits int) *streamOutbox {
+func readerAborter(r io.Reader) func(error) {
+	if r == nil {
+		return nil
+	}
+	if aborter, ok := r.(readAborter); ok {
+		return aborter.AbortRead
+	}
+	if pipe, ok := r.(interface{ CloseWithError(error) error }); ok {
+		return func(err error) {
+			_ = pipe.CloseWithError(err)
+		}
+	}
+	return nil
+}
+
+// streamOutbox paces outgoing binary chunks according to receiver credits.
+type streamOutbox struct {
+	id          string
+	mu          sync.Mutex
+	credits     int
+	aborted     bool
+	abortErr    error
+	pumping     bool
+	creditWake  chan struct{}
+	abortCh     chan struct{}
+	onAbort     func(error)
+	onAbortOnce sync.Once
+}
+
+func newStreamOutbox(id string, initialCredits int, onAbort func(error)) *streamOutbox {
 	return &streamOutbox{
 		id:         id,
 		credits:    initialCredits,
 		creditWake: make(chan struct{}, 1),
 		abortCh:    make(chan struct{}),
+		onAbort:    onAbort,
 	}
+}
+
+func (s *streamOutbox) triggerAbort(err error) {
+	if s.onAbort == nil {
+		return
+	}
+	if err == nil {
+		err = context.Canceled
+	}
+	s.onAbortOnce.Do(func() {
+		s.onAbort(err)
+	})
 }
 
 func (s *streamOutbox) grantCredits(n int) {
@@ -292,12 +327,36 @@ func (s *streamOutbox) abort(err error) {
 	}
 	s.aborted = true
 	s.abortErr = err
+	shouldTrigger := s.pumping
 	close(s.abortCh)
 	s.mu.Unlock()
+	if shouldTrigger {
+		s.triggerAbort(err)
+	}
+}
+
+func (s *streamOutbox) checkAborted(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	aborted := s.aborted
+	err := s.abortErr
+	s.mu.Unlock()
+	if aborted {
+		if err == nil {
+			return context.Canceled
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *streamOutbox) takeCredit(ctx context.Context) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		s.mu.Lock()
 		if s.aborted {
 			err := s.abortErr
@@ -331,9 +390,43 @@ func (s *streamOutbox) takeCredit(ctx context.Context) error {
 }
 
 func (s *streamOutbox) pump(ctx context.Context, r io.Reader, writeChunk func(context.Context, []byte) error) (int64, error) {
+	s.mu.Lock()
+	if s.aborted {
+		err := s.abortErr
+		s.mu.Unlock()
+		if err == nil {
+			return 0, context.Canceled
+		}
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return 0, err
+	}
+	s.pumping = true
+	s.mu.Unlock()
+
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		shouldTrigger := s.pumping
+		s.mu.Unlock()
+		if shouldTrigger {
+			s.triggerAbort(ctx.Err())
+		}
+	})
+	defer func() {
+		s.mu.Lock()
+		s.pumping = false
+		s.mu.Unlock()
+		stop()
+	}()
+
 	buf := make([]byte, fileStreamChunkBytes)
 	var total int64
 	for {
+		if err := s.checkAborted(ctx); err != nil {
+			return total, err
+		}
 		n, readErr := r.Read(buf)
 		if n > 0 {
 			if err := s.takeCredit(ctx); err != nil {
@@ -347,6 +440,9 @@ func (s *streamOutbox) pump(ctx context.Context, r io.Reader, writeChunk func(co
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				return total, nil
+			}
+			if err := s.checkAborted(ctx); err != nil {
+				return total, err
 			}
 			return total, readErr
 		}
@@ -818,7 +914,7 @@ func (h *Hub) streamUploadToPeer(
 	}
 
 	streamID := uuid.NewString()
-	outbox := newStreamOutbox(streamID, 0)
+	outbox := newStreamOutbox(streamID, 0, readerAborter(content))
 	cs := &peerCallerStream{
 		id:      streamID,
 		readyCh: make(chan streamReadyResult, 1),
@@ -1159,7 +1255,7 @@ func (s *localResponder) pumpDownloadStream(
 	reader io.Reader,
 ) {
 	streamID := rs.id
-	outbox := newStreamOutbox(streamID, fileStreamWindowChunks)
+	outbox := newStreamOutbox(streamID, fileStreamWindowChunks, readerAborter(reader))
 	if !rs.attachOutbox(outbox) {
 		return
 	}
