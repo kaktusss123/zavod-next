@@ -249,7 +249,7 @@
         e.currentTarget.value,
       )}
     placeholder="Напишите уточнение для исполнителя…"
-    class="w-full resize-none rounded-lg border border-border-default bg-bg-field px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-secondary/80 focus:border-focus-ring focus:outline-none focus-visible:outline-2 focus-visible:outline-focus-ring"
+    class="w-full resize-none rounded-lg border border-border-default bg-bg-field px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-secondary/80 focus:border-focus-ring focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-focus-ring"
   ></textarea>
 
   {#if clarificationTarget.kind === "queue_only"}

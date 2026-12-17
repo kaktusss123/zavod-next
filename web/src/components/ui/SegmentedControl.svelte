@@ -106,7 +106,7 @@
     {@const focusable = active || (activeIdx === -1 && idx === firstEnabledIdx())}
     {@const attempted = attemptedValue === opt.value && !active}
     {@const elevated = opt.tone === "amber"}
-    {@const btnClass = `inline-flex items-center justify-center gap-1.5 rounded-[0.375rem] border text-xs font-medium transition-colors cursor-pointer focus-visible:!outline-2 focus-visible:!-outline-offset-2 focus-visible:!outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 ${
+    {@const btnClass = `inline-flex items-center justify-center gap-1.5 rounded-[0.375rem] border text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 ${
       layout === "equal" ? "w-full px-2" : "px-2.5"
     } ${isPhone ? "min-h-[40px]" : "h-[1.875rem]"} ${
       active

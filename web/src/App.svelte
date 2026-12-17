@@ -1931,6 +1931,7 @@
       query: paletteQuery,
       nodeFilter: paletteNodeFilter,
       nodes: displayNodeList,
+      localNodeId: app.shell.localNodeId,
       sessionsByNode: app.shell.sessionsByNode,
       wsConnected: app.ws.status === "connected",
       nodeSummarySynced: app.shell.nodeSummarySynced,

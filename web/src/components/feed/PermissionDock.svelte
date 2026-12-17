@@ -641,7 +641,7 @@
             tabindex="-1"
             aria-label="Ожидающие запросы разрешений"
             data-testid="permission-gate-bar"
-            class="permission-gate-bar mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eabd78]"
+            class="permission-gate-bar mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eabd78]"
           >
             <div class="flex min-w-0 items-center gap-2 text-[0.8125rem] font-medium text-[#b8b7b0]">
               <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />

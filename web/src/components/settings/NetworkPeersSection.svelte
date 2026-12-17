@@ -6,7 +6,11 @@
     PeersListResponse,
     ZavodApi,
   } from "../../lib/api.js";
-  import { isLocalNode, resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import {
+    isLocalNode,
+    resolveLocalNodeId,
+    resolveNodeIcon,
+  } from "../../lib/nodeIcons.js";
   import {
     directInviteError,
     formatInviteCode,
@@ -85,7 +89,7 @@
   let removeError = $state<string | null>(null);
 
   const effectiveLocalNodeId = $derived(
-    localNodeId ?? nodes.find((n) => n.role === "local")?.nodeId ?? null,
+    resolveLocalNodeId(nodes, localNodeId),
   );
   const localNode = $derived(
     nodes.find((n) => isLocalNode(n, effectiveLocalNodeId)) ?? nodes[0] ?? null,

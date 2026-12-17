@@ -1,7 +1,11 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { NodeInfo, NodeUpdateStatus } from "../../gen/client.js";
-  import { isLocalNode, resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import {
+    isLocalNode,
+    resolveLocalNodeId,
+    resolveNodeIcon,
+  } from "../../lib/nodeIcons.js";
   import {
     formatBuildLabel,
     formatChannelLabel,
@@ -47,7 +51,7 @@
   ];
 
   const effectiveLocalNodeId = $derived(
-    localNodeId ?? nodes.find((n) => n.role === "local")?.nodeId ?? null,
+    resolveLocalNodeId(nodes, localNodeId),
   );
 
   const orderedNodes = $derived.by(() =>

@@ -5,6 +5,7 @@
   import WifiOff from "lucide-svelte/icons/wifi-off";
   import X from "lucide-svelte/icons/x";
   import { tick } from "svelte";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     splitHighlightSegments,
@@ -264,12 +265,6 @@
         onSelectItem(result.items[clampedIndex]!);
       }
     }
-  }
-  function mergePaletteTooltipStyle(style: unknown): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    const zRule = "z-index: calc(var(--zavod-z-modal) + 20);";
-    if (!base) return zRule;
-    return base.endsWith(";") ? `${base} ${zRule}` : `${base}; ${zRule}`;
   }
 </script>
 
@@ -537,7 +532,7 @@
                                       {#snippet child({ wrapperProps, props })}
                                         <div
                                           {...wrapperProps}
-                                          style={mergePaletteTooltipStyle(wrapperProps.style)}
+                                          style={mergeFloatingStyle(wrapperProps.style, "calc(var(--zavod-z-modal) + 20)")}
                                         >
                                           <div {...props} class="zavod-palette-snooze-tip">
                                             {snoozeUntilText}

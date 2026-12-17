@@ -6,6 +6,7 @@
     QuotaPool,
     QuotaWindow,
   } from "../../gen/client.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import {
     QUOTA_RING_CIRCUMFERENCE,
@@ -122,17 +123,6 @@
       popoverOpen = false;
     }
   });
-
-  function mergeFloatingStyle(
-    style: unknown,
-    zIndex = "var(--zavod-z-popover-top)",
-  ): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return `z-index: ${zIndex};`;
-    return base.endsWith(";")
-      ? `${base} z-index: ${zIndex};`
-      : `${base}; z-index: ${zIndex};`;
-  }
 
   function triggerLiveRefresh(nodeId: string | null): void {
     if (!nodeId) return;
@@ -377,7 +367,7 @@
       {#snippet child({ wrapperProps, props })}
         <div
           {...wrapperProps}
-          style={mergeFloatingStyle(wrapperProps.style)}
+          style={mergeFloatingStyle(wrapperProps.style, "var(--zavod-z-popover-top)")}
         >
           <div
             {...props}

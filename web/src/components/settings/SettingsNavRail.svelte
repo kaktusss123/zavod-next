@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
   import type { NodeInfo } from "../../gen/client.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { resolveNodeIcon } from "../../lib/nodeIcons.js";
   import type { SettingCatalogField } from "../../lib/settingsCatalog.js";
   import type { PreferencesStore } from "../../stores/preferences.svelte.js";
@@ -353,7 +354,7 @@
                   {#snippet child({ wrapperProps, props })}
                     <div
                       {...wrapperProps}
-                      style={`${typeof wrapperProps.style === "string" ? wrapperProps.style : ""}; z-index: var(--zavod-z-popover-top, 65);`}
+                      style={mergeFloatingStyle(wrapperProps.style)}
                     >
                       <div
                         {...props}

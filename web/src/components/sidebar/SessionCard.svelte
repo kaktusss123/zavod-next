@@ -19,6 +19,7 @@
     summarizeChangeRequests,
     type ChangeRequest,
   } from "../../lib/crq.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { isTooltipFocusSuppressed } from "../../lib/focus.js";
   import {
     classifySessionTone,
@@ -45,7 +46,7 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
-  import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import { defaultNodeIcon, normalizeNodeIconId } from "../../lib/nodeIcons.js";
   import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -406,16 +407,6 @@
       : [],
   );
 
-  function mergeFloatingStyle(
-    style: unknown,
-    zIndex = "var(--zavod-z-tooltip)",
-  ): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return `z-index: ${zIndex};`;
-    return base.endsWith(";")
-      ? `${base} z-index: ${zIndex};`
-      : `${base}; z-index: ${zIndex};`;
-  }
 </script>
 
 {#snippet taskReference(task: Schemas["SessionTask"])}
@@ -508,7 +499,7 @@
   <div class="zavod-card-tooltip-node">
     <span class="inline-flex min-w-0 items-center gap-1.5">
       <NodeIcon
-        icon={node ? resolveNodeIcon(node) : defaultNodeIcon(undefined, isLocalNode)}
+        icon={normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocalNode)}
         size={14}
         class="shrink-0 text-[#a1a69f]"
       />
@@ -699,7 +690,7 @@
                     : 'zavod-card-node-icon'}"
                 >
                   <NodeIcon
-                    icon={node ? resolveNodeIcon(node) : defaultNodeIcon(undefined, isLocalNode)}
+                    icon={normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocalNode)}
                     size={12}
                   />
                 </span>
@@ -862,7 +853,7 @@
           style="z-index: var(--zavod-z-tooltip);"
         >
           {#snippet child({ wrapperProps, props })}
-            <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+            <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style, "var(--zavod-z-tooltip)")}>
               <div
                 {...props}
                 data-testid="session-card-summary-tooltip"
@@ -924,7 +915,7 @@
               style="z-index: var(--zavod-z-tooltip);"
             >
               {#snippet child({ wrapperProps, props })}
-                <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style)}>
+                <div {...wrapperProps} style={mergeFloatingStyle(wrapperProps.style, "var(--zavod-z-tooltip)")}>
                   <div
                     {...props}
                     data-testid="session-crq-popover-{item.nodeId}-{item.id}"

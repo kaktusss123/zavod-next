@@ -17,7 +17,11 @@
     isUpdateBusy,
     safeReleaseUrl,
   } from "../../lib/updates.js";
-  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import {
+    isLocalNode as checkIsLocalNode,
+    resolveLocalNodeId,
+    resolveNodeIcon,
+  } from "../../lib/nodeIcons.js";
   import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import type { UpdatesStore } from "../../stores/updates.svelte.js";
   import Badge from "../ui/Badge.svelte";
@@ -60,11 +64,12 @@
     restoreFocusWithoutTooltip(closeButtonEl ?? dialogEl);
   }
 
+  const effectiveLocalNodeId = $derived(
+    resolveLocalNodeId(nodes, localNodeId),
+  );
+
   function isLocalNode(node: NodeInfo): boolean {
-    if (localNodeId !== null) {
-      return node.nodeId === localNodeId;
-    }
-    return node.role === "local";
+    return checkIsLocalNode(node, effectiveLocalNodeId);
   }
 
   function getNodeName(node: NodeInfo): string {
@@ -84,10 +89,6 @@
       return a.nodeId.localeCompare(b.nodeId, undefined, { numeric: true });
     });
   });
-
-  const effectiveLocalNodeId = $derived(
-    localNodeId ?? orderedNodes.find((n) => n.role === "local")?.nodeId ?? null,
-  );
 
   const hasOnlineUpdatableNodes = $derived(
     orderedNodes.some(

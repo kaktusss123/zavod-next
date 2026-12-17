@@ -14,6 +14,7 @@
     STANDARD_SERVICE_TIER_ID,
     type ServiceTierChoice,
   } from "../../lib/firstSendState.js";
+  import { mergeFloatingStyle } from "../../lib/floating.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { ProcessRestartAvailability } from "../../lib/queuePresentation.js";
   import type { SessionLaunchComparison } from "../../lib/sessionRuntimeSettings.js";
@@ -384,13 +385,6 @@
     open = false;
   }
 
-  function mergeFloatingStyle(style: unknown, zIndex: string): string {
-    const base = typeof style === "string" ? style.trim() : "";
-    if (!base) return `z-index: ${zIndex};`;
-    return base.endsWith(";")
-      ? `${base} z-index: ${zIndex};`
-      : `${base}; z-index: ${zIndex};`;
-  }
 </script>
 
 {#if activeCapability || harness || capabilitiesList.length > 0}

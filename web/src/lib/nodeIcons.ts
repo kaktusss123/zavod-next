@@ -61,6 +61,14 @@ export function isLocalNode(
   return node.role === "local";
 }
 
+export function resolveLocalNodeId(
+  nodes: readonly Pick<NodeInfo, "nodeId" | "role">[],
+  localNodeId: string | null | undefined,
+): string | null {
+  if (localNodeId) return localNodeId;
+  return nodes.find((n) => n.role === "local")?.nodeId ?? null;
+}
+
 export function resolveNodeIcon(
   node: Pick<NodeInfo, "nodeId" | "role" | "icon" | "platform"> | null | undefined,
   localNodeId?: string | null,

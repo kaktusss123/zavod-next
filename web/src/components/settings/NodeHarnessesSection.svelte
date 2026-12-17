@@ -760,7 +760,7 @@
         data-testid="settings-access-tab-{h}"
         onclick={() => selectHarness(h)}
         onkeydown={(e) => handleTabKeydown(e, idx)}
-        class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer focus-visible:!outline-2 focus-visible:!-outline-offset-2 focus-visible:!outline-focus-ring {isPhone
+        class="inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-[0.8125rem] font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring {isPhone
           ? 'min-h-[44px]'
           : ''} {selected
           ? 'border-text-primary text-text-primary'
@@ -1148,7 +1148,7 @@
             onclick={() => {
               launchExpanded = !launchExpanded;
             }}
-            class="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:!-outline-offset-2 sm:flex-row sm:items-center sm:justify-between cursor-pointer {isPhone
+            class="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:-outline-offset-2 sm:flex-row sm:items-center sm:justify-between cursor-pointer {isPhone
               ? 'min-h-[52px]'
               : ''}"
           >
