@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -129,7 +130,7 @@ func TestCountUpdateActivityAndPendingDeliveries(t *testing.T) {
 		WaitingInputSessions:  1,
 		OtherBlockingSessions: 1,
 	}
-	if act != want {
+	if !reflect.DeepEqual(act, want) {
 		t.Fatalf("CountUpdateActivity = %+v, want %+v", act, want)
 	}
 
