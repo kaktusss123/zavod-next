@@ -65,20 +65,29 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-func (c Config) journalDirectory() string {
-	dir := strings.TrimSpace(c.AppDataDir)
-	if dir == "" {
-		dir = strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR"))
-	}
-	if dir != "" {
-		if abs, err := filepath.Abs(dir); err == nil {
-			return abs
+func resolveAppDataDir(cfg Config, launchEnv map[string]string) string {
+	for _, candidate := range []string{
+		launchEnv["ANTIGRAVITY_APP_DATA_DIR"],
+		cfg.ExtraEnv["ANTIGRAVITY_APP_DATA_DIR"],
+		cfg.AppDataDir,
+		os.Getenv("ANTIGRAVITY_APP_DATA_DIR"),
+	} {
+		if dir := strings.TrimSpace(candidate); dir != "" {
+			if abs, err := filepath.Abs(dir); err == nil {
+				return abs
+			}
+			return dir
 		}
-		return dir
 	}
 	home, err := os.UserHomeDir()
-	if err != nil {
+	if err != nil || home == "" {
 		return ""
 	}
 	return filepath.Join(home, ".gemini", "antigravity-cli")
+}
+
+func hasExplicitAppDataDir(cfg Config, launchEnv map[string]string) bool {
+	return strings.TrimSpace(launchEnv["ANTIGRAVITY_APP_DATA_DIR"]) != "" ||
+		strings.TrimSpace(cfg.ExtraEnv["ANTIGRAVITY_APP_DATA_DIR"]) != "" ||
+		strings.TrimSpace(cfg.AppDataDir) != ""
 }

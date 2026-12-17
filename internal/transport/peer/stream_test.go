@@ -6,14 +6,21 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	httpapi "github.com/kaktusss123/zavod-next/internal/transport/http"
 )
 
 func TestBidirectionalFileStreamsUnlimitedChunksBackpressureAndCancel(t *testing.T) {
@@ -276,15 +283,37 @@ func TestFileStreamDisconnectDuringUploadDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("CreateSession: %v", err)
 	}
 
+	// Control check: with the same io.Pipe source and an intact tunnel, the full payload arrives.
+	ctrlPayload := bytes.Repeat([]byte("a"), 256<<10)
+	ctrlPR, ctrlPW := io.Pipe()
+	go func() {
+		_, _ = ctrlPW.Write(ctrlPayload[:128<<10])
+		_, _ = ctrlPW.Write(ctrlPayload[128<<10:])
+		_ = ctrlPW.Close()
+	}()
+	ctrlAtt, err := nodeA.hub.SaveUpload(ctx, "disc-b", sessB.Session.ID, "complete.bin", "application/octet-stream", ctrlPR)
+	if err != nil {
+		t.Fatalf("control pipe SaveUpload: %v", err)
+	}
+	if ctrlAtt.SizeBytes != int64(len(ctrlPayload)) {
+		t.Fatalf("control pipe SaveUpload size = %d, want %d", ctrlAtt.SizeBytes, len(ctrlPayload))
+	}
+
 	pr, pw := io.Pipe()
-	defer func() { _ = pw.Close() }()
+	writerDone := make(chan struct{})
 	firstChunkWritten := make(chan struct{})
 	go func() {
+		defer close(writerDone)
 		_, _ = pw.Write(bytes.Repeat([]byte("z"), 128<<10))
 		close(firstChunkWritten)
-		// Block until pipe is closed so the responder stays parked inside serveUploadStream.
+		// Leave the pipe writer open so SaveUpload blocks inside pr.Read until aborted.
 		<-ctx.Done()
 		_ = pw.Close()
+	}()
+	defer func() {
+		cancel()
+		_ = pw.Close()
+		<-writerDone
 	}()
 
 	uploadErrCh := make(chan error, 1)
@@ -312,14 +341,315 @@ func TestFileStreamDisconnectDuringUploadDoesNotDeadlock(t *testing.T) {
 		t.Fatal("deadlock: client.Run did not exit when tunnel disconnected mid-upload")
 	}
 
-	_ = pw.Close()
+	// SaveUpload must abort the blocked pipe read and return promptly without closing pw manually.
 	select {
 	case upErr := <-uploadErrCh:
-		if upErr == nil {
-			t.Fatal("expected upload error after mid-stream disconnect")
+		if !errors.Is(upErr, domain.ErrPeerUncertain) {
+			t.Fatalf("SaveUpload err = %v, want ErrPeerUncertain", upErr)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("deadlock: SaveUpload did not return after mid-stream disconnect")
+		t.Fatal("deadlock: SaveUpload did not abort blocked source read after mid-stream disconnect")
+	}
+
+	// Verify no active caller streams leaked on the disconnected peer connection.
+	if pc, ok := nodeA.hub.getPeer("disc-b"); ok {
+		pc.mu.Lock()
+		leaked := len(pc.activeStreams)
+		pc.mu.Unlock()
+		if leaked != 0 {
+			t.Fatalf("leaked %d active caller streams after disconnect", leaked)
+		}
+	}
+}
+
+func TestStreamOutboxAbortAndConcurrentEOF(t *testing.T) {
+	t.Run("already_aborted_skips_read_and_onAbort", func(t *testing.T) {
+		var readCalls atomic.Int32
+		var abortCalls atomic.Int32
+		outbox := newStreamOutbox("pre-aborted", 2, func(error) {
+			abortCalls.Add(1)
+		})
+		outbox.abort(domain.ErrPeerUncertain)
+
+		_, err := outbox.pump(t.Context(), funcReader(func([]byte) (int, error) {
+			readCalls.Add(1)
+			return 0, io.EOF
+		}), func(context.Context, []byte) error {
+			return nil
+		})
+		if !errors.Is(err, domain.ErrPeerUncertain) {
+			t.Fatalf("pump err = %v, want ErrPeerUncertain", err)
+		}
+		if readCalls.Load() != 0 {
+			t.Fatalf("Read called %d times on pre-aborted outbox, want 0", readCalls.Load())
+		}
+		if abortCalls.Load() != 0 {
+			t.Fatalf("onAbort called %d times on pre-aborted outbox, want 0", abortCalls.Load())
+		}
+	})
+
+	t.Run("clean_eof_does_not_trigger_onAbort_on_late_close", func(t *testing.T) {
+		var abortCalls atomic.Int32
+		outbox := newStreamOutbox("clean-eof", 4, func(error) {
+			abortCalls.Add(1)
+		})
+		written, err := outbox.pump(t.Context(), bytes.NewReader([]byte("hello world")), func(context.Context, []byte) error {
+			return nil
+		})
+		if err != nil || written != 11 {
+			t.Fatalf("pump = (%d, %v), want (11, nil)", written, err)
+		}
+		// Simulate normal remote FrameStreamClose arriving after pump finished cleanly.
+		outbox.abort(io.EOF)
+		if abortCalls.Load() != 0 {
+			t.Fatalf("onAbort called %d times after clean EOF, want 0", abortCalls.Load())
+		}
+	})
+
+	t.Run("context_cancel_aborts_blocked_pipe_read_once", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+
+		var abortCalls atomic.Int32
+		baseAbort := readerAborter(pr)
+		outbox := newStreamOutbox("ctx-cancel", 2, func(err error) {
+			abortCalls.Add(1)
+			baseAbort(err)
+		})
+
+		pumpCtx, cancelPump := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := outbox.pump(pumpCtx, pr, func(context.Context, []byte) error { return nil })
+			done <- err
+		}()
+		time.Sleep(15 * time.Millisecond)
+		cancelPump()
+		outbox.abort(domain.ErrPeerUncertain)
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, domain.ErrPeerUncertain) {
+				t.Fatalf("pump err = %v, want context.Canceled or ErrPeerUncertain", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("pump did not unblock on context cancellation")
+		}
+		if abortCalls.Load() != 1 {
+			t.Fatalf("onAbort called %d times, want 1", abortCalls.Load())
+		}
+	})
+
+	t.Run("simultaneous_eof_and_abort_is_race_free", func(t *testing.T) {
+		for range 64 {
+			pr, pw := io.Pipe()
+			var abortCalls atomic.Int32
+			baseAbort := readerAborter(pr)
+			outbox := newStreamOutbox("race-eof", 4, func(err error) {
+				abortCalls.Add(1)
+				baseAbort(err)
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			var wg sync.WaitGroup
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				_, _ = pw.Write([]byte("chunk"))
+				_ = pw.Close()
+			}()
+			go func() {
+				defer wg.Done()
+				outbox.abort(domain.ErrPeerUncertain)
+			}()
+			go func() {
+				defer wg.Done()
+				cancel()
+			}()
+			_, _ = outbox.pump(ctx, pr, func(context.Context, []byte) error { return nil })
+			_ = pr.Close()
+			wg.Wait()
+			if abortCalls.Load() > 1 {
+				t.Fatalf("onAbort called %d times, want <= 1", abortCalls.Load())
+			}
+		}
+	})
+}
+
+type funcReader func([]byte) (int, error)
+
+func (f funcReader) Read(p []byte) (int, error) { return f(p) }
+
+func TestHTTPUploadStalledBodyAbortsOnPeerTunnelDisconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	nodeA := newBidirTestNode(t, "http-disc-a", "HTTP Disc A", domain.NodeRoleHub)
+	nodeB := newBidirTestNode(t, "http-disc-b", "HTTP Disc B", domain.NodeRoleNode)
+
+	_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "HTTP Disc B", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePeerInvite: %v", err)
+	}
+	_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "http-disc-b", "HTTP Disc B")
+	if err != nil {
+		t.Fatalf("JoinPeer: %v", err)
+	}
+
+	client, err := NewClient(ClientConfig{
+		HubURL:     nodeA.server.URL,
+		Credential: cred,
+		Engine:     nodeB.engine,
+		Hub:        nodeB.hub,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	clientCtx, stopClient := context.WithCancel(ctx)
+	clientDone := make(chan struct{})
+	go func() {
+		_ = client.Run(clientCtx)
+		close(clientDone)
+	}()
+	defer func() {
+		stopClient()
+		<-clientDone
+	}()
+
+	if err := client.WaitConnected(ctx); err != nil {
+		t.Fatalf("WaitConnected: %v", err)
+	}
+	waitForPeerState(t, nodeA.hub, "http-disc-b", true)
+
+	sessB, err := nodeA.hub.CreateSession(ctx, "http-disc-b", domain.CreateSessionCmd{
+		CommandID: "http-disc-create-b",
+		Title:     "HTTP Disc B Session",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	apiSrv, err := httpapi.NewServer(httpapi.ServerConfig{
+		Engine: nodeA.engine,
+		Peers:  nodeA.hub,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	router := chi.NewRouter()
+	httpapi.MountOpenAPI(router, apiSrv)
+	var trackHandler atomic.Bool
+	handlerDone := make(chan struct{}, 1)
+	httpTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if trackHandler.Load() {
+				select {
+				case handlerDone <- struct{}{}:
+				default:
+				}
+			}
+		}()
+		router.ServeHTTP(w, r)
+	}))
+	defer httpTS.Close()
+
+	uploadURL := httpTS.URL + "/api/nodes/http-disc-b/sessions/" + sessB.Session.ID + "/uploads"
+
+	// Positive control: normal streaming multipart upload through the HTTP handler succeeds.
+	var okBody bytes.Buffer
+	okMW := multipart.NewWriter(&okBody)
+	okPart, err := okMW.CreateFormFile("file", "healthy.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := okPart.Write(bytes.Repeat([]byte("h"), 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := okMW.Close(); err != nil {
+		t.Fatal(err)
+	}
+	okReq, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, &okBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okReq.Header.Set("Content-Type", okMW.FormDataContentType())
+	okResp, err := httpTS.Client().Do(okReq)
+	if err != nil {
+		t.Fatalf("control HTTP upload: %v", err)
+	}
+	_ = okResp.Body.Close()
+	if okResp.StatusCode != http.StatusCreated {
+		t.Fatalf("control HTTP upload status = %d, want 201", okResp.StatusCode)
+	}
+
+	// Stalled multipart upload: write headers + first chunk, then keep the HTTP body open.
+	trackHandler.Store(true)
+	bodyPR, bodyPW := io.Pipe()
+	mw := multipart.NewWriter(bodyPW)
+	firstWritten := make(chan struct{})
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		part, pErr := mw.CreateFormFile("file", "stalled.bin")
+		if pErr == nil {
+			_, _ = part.Write(bytes.Repeat([]byte("s"), 64<<10))
+		}
+		close(firstWritten)
+		// Stall until test finishes without closing bodyPW or mw.
+		<-ctx.Done()
+		_ = bodyPW.Close()
+	}()
+	defer func() {
+		cancel()
+		_ = bodyPW.Close()
+		<-writerDone
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bodyPR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+
+	type httpRes struct {
+		status int
+		err    error
+	}
+	respCh := make(chan httpRes, 1)
+	go func() {
+		resp, doErr := httpTS.Client().Do(req)
+		if doErr != nil {
+			respCh <- httpRes{err: doErr}
+			return
+		}
+		_ = resp.Body.Close()
+		respCh <- httpRes{status: resp.StatusCode}
+	}()
+
+	select {
+	case <-firstWritten:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for stalled HTTP multipart header and first chunk")
+	}
+
+	// Allow the first chunk to reach the peer stream, then sever the tunnel.
+	time.Sleep(80 * time.Millisecond)
+	stopClient()
+	<-clientDone
+
+	// The HTTP handler must abort its blocked body read and return promptly while bodyPW stays open.
+	select {
+	case <-handlerDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: HTTP upload handler goroutine stayed blocked after peer tunnel disconnect")
+	}
+	select {
+	case res := <-respCh:
+		if res.err == nil && res.status != http.StatusBadGateway {
+			t.Fatalf("stalled HTTP upload status = %d, want 502 (or transport abort)", res.status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("deadlock: HTTP upload client did not receive response after peer tunnel disconnect")
 	}
 }
 

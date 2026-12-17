@@ -89,8 +89,11 @@ func (d *Driver) buildCapabilities(cat catalog) domain.Capabilities {
 	defaultMode := cat.defaultPermissionMode
 	if len(cat.modes) == 0 {
 		defaultMode = ""
-	} else if d.cfg.Models == nil || strings.TrimSpace(d.cfg.AppDataDir) != "" {
-		defaultMode = resolveDefaultPermissionMode(cat.modes, defaultMode, d.readUserConfig())
+	} else {
+		launchEnv := d.currentLaunchSpec().Env
+		if d.cfg.Models == nil || hasExplicitAppDataDir(d.cfg, launchEnv) {
+			defaultMode = resolveDefaultPermissionMode(cat.modes, defaultMode, d.readUserConfig(launchEnv))
+		}
 	}
 	if len(cat.modes) > 0 && autoApproveBase(cat.modes) != "" {
 		cat.modes = append(cat.modes, domain.PermissionModeZavodAutoApprove)
@@ -145,6 +148,10 @@ func effectiveAgyCwd(spec domain.LaunchSpec) string {
 }
 
 func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error) (*transport.JsonRpcStdioTransport, error) {
+	return d.startTransportWithLaunchSpec(ctx, cwd, workspaceDir, projects, s, onSpawned, d.currentLaunchSpec())
+}
+
+func (d *Driver) startTransportWithLaunchSpec(ctx context.Context, cwd string, workspaceDir string, projects []domain.ProjectRef, s *Session, onSpawned func(domain.RuntimeLease) error, launchSpec domain.HarnessLaunchSpec) (*transport.JsonRpcStdioTransport, error) {
 	args := []string{"acp"}
 	if s != nil {
 		// Each live ACP worker must use the MCP server bound to its own session.
@@ -185,7 +192,7 @@ func (d *Driver) startTransport(ctx context.Context, cwd string, workspaceDir st
 		addDir(project.CanonicalPath)
 		addDir(transport.ResolveWorktreeCommonGitDir(project.CanonicalPath))
 	}
-	binary, launchArgs, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, args, d.cfg.ExtraEnv, d.currentLaunchSpec())
+	binary, launchArgs, extraEnv := transport.ResolveLaunch(d.cfg.BinaryPath, args, d.cfg.ExtraEnv, launchSpec)
 	cfg := transport.Config{
 		Binary:             binary,
 		Args:               launchArgs,
@@ -218,9 +225,10 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 		return nil, err
 	}
 	catalogGen := d.catalogGeneration()
-	s := newSession(d.cfg, spec, sink, d.cfg.journalDirectory())
+	launchSpec := d.currentLaunchSpec()
+	s := newSession(d.cfg, spec, sink, resolveAppDataDir(d.cfg, launchSpec.Env))
 	runCwd := effectiveAgyCwd(spec)
-	tr, err := d.startTransport(ctx, runCwd, spec.WorkspaceDir, spec.Projects, s, onSpawned)
+	tr, err := d.startTransportWithLaunchSpec(ctx, runCwd, spec.WorkspaceDir, spec.Projects, s, onSpawned, launchSpec)
 	if tr != nil {
 		s.tr.Store(tr)
 	}

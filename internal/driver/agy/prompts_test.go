@@ -130,20 +130,16 @@ func TestPromptDeliveryEvidenceBothSettlementOrders(t *testing.T) {
 		)
 		assertEvidenceSequence(t, ev, "turn-order-1", "att-steer",
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
-			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
 		primaryDoneIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
 			return item.attemptID == "att-primary" && item.evidence == domain.DeliveryEvidenceCompleted
 		})
-		steerRegIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
-			return item.attemptID == "att-steer" && item.evidence == domain.DeliveryEvidenceRegistered
-		})
 		steerDoneIdx := slices.IndexFunc(ev, func(item recordedEvidence) bool {
 			return item.attemptID == "att-steer" && item.evidence == domain.DeliveryEvidenceCompleted
 		})
-		if primaryDoneIdx < 0 || primaryDoneIdx >= steerRegIdx || steerRegIdx >= steerDoneIdx {
-			t.Fatalf("unexpected handoff order (primaryDone=%d steerReg=%d steerDone=%d): %+v", primaryDoneIdx, steerRegIdx, steerDoneIdx, ev)
+		if primaryDoneIdx < 0 || primaryDoneIdx >= steerDoneIdx {
+			t.Fatalf("unexpected handoff order (primaryDone=%d steerDone=%d): %+v", primaryDoneIdx, steerDoneIdx, ev)
 		}
 	})
 
@@ -183,7 +179,6 @@ func TestPromptDeliveryEvidenceBothSettlementOrders(t *testing.T) {
 		)
 		assertEvidenceSequence(t, ev, "turn-order-2", "att-steer",
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
-			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
 	})
@@ -341,7 +336,6 @@ func TestSteerMultipleFollowupsAfterEarlyEndTurn(t *testing.T) {
 	for _, attemptID := range []string{"att-steer-1", "att-steer-2", "att-steer-3"} {
 		assertEvidenceSequence(t, ev, "turn-multi", attemptID,
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
-			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
 	}
@@ -386,7 +380,6 @@ func TestSteerSequentialHandoffsRegisterInOrder(t *testing.T) {
 	for _, attemptID := range []string{"att-steer-1", "att-steer-2"} {
 		assertEvidenceSequence(t, ev, "turn-seq", attemptID,
 			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
-			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 		)
 	}
@@ -396,13 +389,11 @@ func TestSteerSequentialHandoffsRegisterInOrder(t *testing.T) {
 		})
 	}
 	pDone := idx("att-primary", domain.DeliveryEvidenceCompleted)
-	s1Reg := idx("att-steer-1", domain.DeliveryEvidenceRegistered)
 	s1Done := idx("att-steer-1", domain.DeliveryEvidenceCompleted)
-	s2Reg := idx("att-steer-2", domain.DeliveryEvidenceRegistered)
 	s2Done := idx("att-steer-2", domain.DeliveryEvidenceCompleted)
-	if pDone < 0 || pDone >= s1Reg || s1Reg >= s1Done || s1Done >= s2Reg || s2Reg >= s2Done {
-		t.Fatalf("unexpected sequential handoff order (pDone=%d s1Reg=%d s1Done=%d s2Reg=%d s2Done=%d): %+v",
-			pDone, s1Reg, s1Done, s2Reg, s2Done, ev)
+	if pDone < 0 || pDone >= s1Done || s1Done >= s2Done {
+		t.Fatalf("unexpected sequential handoff order (pDone=%d s1Done=%d s2Done=%d): %+v",
+			pDone, s1Done, s2Done, ev)
 	}
 }
 
@@ -480,7 +471,6 @@ func TestSteerBeforePrimaryDoesNotRegisterQueuedSteer(t *testing.T) {
 	allEvidence := extractEvidence(t, append(preEvents, postEvents...))
 	assertEvidenceSequence(t, allEvidence, "turn-steer-before-primary", "att-steer-self",
 		recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
-		recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
 		recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
 	)
 	assertEvidenceSequence(t, allEvidence, "turn-steer-before-primary", "att-steer-hold",
@@ -1217,5 +1207,286 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 		if active3 || count3 != 0 || checkpoints3 != 0 {
 			t.Fatalf("advance over 16MiB = (%d, %d, %v), want (0, 0, false)", count3, checkpoints3, active3)
 		}
+	})
+}
+
+func TestSteerWithoutJournalNeverFabricatesRegisteredOnFailureOrSuccess(t *testing.T) {
+	t.Run("primary_completion_then_steer_failure_never_emits_registered", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		sink := recordingSink()
+		s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-no-journal-fail"}, sink, cfg.AppDataDir)
+		s.nativeID = "native-1"
+		waitCtx, cancelWait := context.WithCancel(context.Background())
+		defer cancelWait()
+
+		steer := &steerEntry{attemptID: "att-steer", writtenEmitted: true}
+		turn := &activeTurn{
+			id:              "turn-no-journal-fail",
+			promptsInFlight: 2,
+			writes:          make(map[*promptWrite]struct{}),
+			steers:          []*steerEntry{steer},
+			waitCtx:         waitCtx,
+			cancelWait:      cancelWait,
+			primaryWritten:  true,
+			tools:           make(map[string]toolSnapshot),
+		}
+		s.turn = turn
+		s.turnWG.Add(2)
+
+		// Primary completes without an active journal; unsettled steer must NOT become registered.
+		s.finishPrompt(turn, nil, true, "att-primary", nil, transport.CallResult{
+			Written: true,
+			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+		})
+		var midEvents []domain.NewStreamEvent
+		for draining := true; draining; {
+			select {
+			case ev := <-sink.events:
+				midEvents = append(midEvents, ev)
+			default:
+				draining = false
+			}
+		}
+		midEv := extractEvidence(t, midEvents)
+		assertEvidenceSequence(t, midEv, "turn-no-journal-fail", "att-primary",
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
+		if got := evidenceForAttempt(midEv, "att-steer"); len(got) != 0 {
+			t.Fatalf("unsettled steer received premature evidence without journal: %+v", got)
+		}
+
+		// Steer then fails with an RPC error -> must emit only Failed, never Registered.
+		rpcErr := &transport.RPCError{Code: -32000, Message: "continuation failed"}
+		s.finishPrompt(turn, nil, false, "att-steer", steer, transport.CallResult{
+			Written:  true,
+			RPCError: rpcErr,
+			Err:      rpcErr,
+		})
+		end, postEvents := terminal(t, sink, "turn-no-journal-fail")
+		if end.Status != domain.TurnStatusFailed {
+			t.Fatalf("terminal status = %+v, want failed", end)
+		}
+		allEv := extractEvidence(t, slices.Concat(midEvents, postEvents))
+		assertEvidenceSequence(t, allEv, "turn-no-journal-fail", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceFailed, errorCode: deliveryErrPromptRPC},
+		)
+	})
+
+	t.Run("terminal_completed_without_journal_record_omits_registered", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "normal")
+		// Journal exists with only primary USER_INPUT; steer USER_INPUT is never recorded.
+		dir := filepath.Join(cfg.AppDataDir, "brain", "native-1", ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sink := recordingSink()
+		s := newSession(cfg, domain.LaunchSpec{SessionID: "sess-unseen-steer"}, sink, cfg.AppDataDir)
+		s.nativeID = "native-1"
+		waitCtx, cancelWait := context.WithCancel(context.Background())
+		defer cancelWait()
+
+		steer := &steerEntry{attemptID: "att-steer", writtenEmitted: true}
+		turn := &activeTurn{
+			id:              "turn-unseen-steer",
+			promptsInFlight: 2,
+			writes:          make(map[*promptWrite]struct{}),
+			steers:          []*steerEntry{steer},
+			waitCtx:         waitCtx,
+			cancelWait:      cancelWait,
+			primaryWritten:  true,
+			tools:           make(map[string]toolSnapshot),
+		}
+		s.turn = turn
+		s.turnWG.Add(2)
+
+		s.finishPrompt(turn, nil, false, "att-steer", steer, transport.CallResult{
+			Written: true,
+			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+		})
+		s.finishPrompt(turn, nil, true, "att-primary", nil, transport.CallResult{
+			Written: true,
+			Result:  json.RawMessage(`{"stopReason":"end_turn"}`),
+		})
+
+		end, events := terminal(t, sink, "turn-unseen-steer")
+		if end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal status = %+v, want completed", end)
+		}
+		ev := extractEvidence(t, events)
+		assertEvidenceSequence(t, ev, "turn-unseen-steer", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceAcknowledged},
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
+	})
+}
+
+func TestLaunchSpecAppDataDirUnifiesSettingsAndJournalIsolation(t *testing.T) {
+	writeParentJournal := func(t *testing.T, appDir, content string) string {
+		t.Helper()
+		dir := filepath.Join(appDir, "brain", "native-1", ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "transcript.jsonl")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	appendParentJournal := func(t *testing.T, path, line string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(line); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("launch_profile_B_reads_settings_and_journal_from_B_without_affecting_parallel_A", func(t *testing.T) {
+		cfgA, _ := fakeConfig(t, "normal")
+		dirA := cfgA.AppDataDir
+		dirB := t.TempDir()
+
+		if err := os.WriteFile(filepath.Join(dirA, "settings.json"), []byte(`{"agentMode":"accept-edits"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dirB, "settings.json"), []byte(`{"agentMode":"plan"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Journal exists ONLY in B, not in A.
+		journalB := writeParentJournal(t, dirB, "")
+
+		driverB := New(cfgA)
+		driverB.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+			Env: map[string]string{"ANTIGRAVITY_APP_DATA_DIR": dirB},
+		})
+		// Parallel driver on A must remain untouched by driverB's launch spec.
+		driverA := New(cfgA)
+
+		capsB, err := driverB.Capabilities(t.Context())
+		if err != nil {
+			t.Fatalf("driverB.Capabilities: %v", err)
+		}
+		if capsB.DefaultPermissionMode != "plan" {
+			t.Fatalf("driverB DefaultPermissionMode = %q, want plan from B", capsB.DefaultPermissionMode)
+		}
+		capsA, err := driverA.Capabilities(t.Context())
+		if err != nil {
+			t.Fatalf("driverA.Capabilities: %v", err)
+		}
+		if capsA.DefaultPermissionMode != "accept-edits" {
+			t.Fatalf("driverA DefaultPermissionMode = %q, want accept-edits from A", capsA.DefaultPermissionMode)
+		}
+
+		sinkB := recordingSink()
+		sessB := startSession(t, driverB, domain.LaunchSpec{SessionID: "sess-profile-b"}, sinkB).(*Session)
+		if sessB.journalDir != dirB {
+			t.Fatalf("sessB.journalDir = %q, want %q", sessB.journalDir, dirB)
+		}
+
+		sinkA := recordingSink()
+		sessA := startSession(t, driverA, domain.LaunchSpec{SessionID: "sess-profile-a"}, sinkA).(*Session)
+		if sessA.journalDir != dirA {
+			t.Fatalf("sessA.journalDir = %q, want %q", sessA.journalDir, dirA)
+		}
+
+		// Session on B observes parent transcript in B and proves steer registration.
+		sendWithAttempt(t, sessB, "turn-b", "steer-primary", "att-primary-b")
+		appendParentJournal(t, journalB, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n")
+		steerWithAttempt(t, sessB, "turn-b", "steer-settle-self", "att-steer-b")
+
+		var preEvents []domain.NewStreamEvent
+		deadline := time.Now().Add(3 * time.Second)
+		gotAck := false
+		for !gotAck && time.Now().Before(deadline) {
+			ev := receive(t, sinkB.events)
+			preEvents = append(preEvents, ev)
+			if ev.Kind == domain.StreamEventKindTurn {
+				var p domain.TurnEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil &&
+					p.DeliveryAttemptID == "att-steer-b" &&
+					p.DeliveryEvidence == domain.DeliveryEvidenceAcknowledged {
+					gotAck = true
+				}
+			}
+		}
+		if !gotAck {
+			t.Fatalf("expected Acknowledged from journal-backed profile B")
+		}
+		appendParentJournal(t, journalB, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"steer"}`+"\n")
+		if _, err := sessB.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		endB, postB := terminal(t, sinkB, "turn-b")
+		if endB.Status != domain.TurnStatusCompleted {
+			t.Fatalf("sessB terminal = %+v, want completed", endB)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, slices.Concat(preEvents, postB)), "turn-b", "att-steer-b",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceAcknowledged},
+			recordedEvidence{evidence: domain.DeliveryEvidenceRegistered},
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
+
+		// Parallel session on A (no journal in A) completes cleanly without reading B's journal.
+		sendWithAttempt(t, sessA, "turn-a", "steer-primary", "att-primary-a")
+		steerWithAttempt(t, sessA, "turn-a", "steer-settle-primary", "att-steer-a")
+		waitForPrimarySettlement(t, sessA)
+		if _, err := sessA.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		endA, postA := terminal(t, sinkA, "turn-a")
+		if endA.Status != domain.TurnStatusCompleted {
+			t.Fatalf("sessA terminal = %+v, want completed", endA)
+		}
+		assertEvidenceSequence(t, extractEvidence(t, postA), "turn-a", "att-steer-a",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
+	})
+
+	t.Run("empty_launch_profile_B_never_falls_back_to_profile_A_journal", func(t *testing.T) {
+		cfgA, _ := fakeConfig(t, "normal")
+		dirA := cfgA.AppDataDir
+		dirB := t.TempDir()
+
+		// Populate journal ONLY in A; leave B completely empty.
+		writeParentJournal(t, dirA, `{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"primary"}`+"\n"+
+			`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"steer"}`+"\n")
+
+		d := New(cfgA)
+		d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
+			Env: map[string]string{"ANTIGRAVITY_APP_DATA_DIR": dirB},
+		})
+		sink := recordingSink()
+		sess := startSession(t, d, domain.LaunchSpec{SessionID: "sess-empty-b"}, sink).(*Session)
+		if sess.journalDir != dirB {
+			t.Fatalf("sess.journalDir = %q, want %q", sess.journalDir, dirB)
+		}
+
+		sendWithAttempt(t, sess, "turn-empty-b", "steer-primary", "att-primary")
+		steerWithAttempt(t, sess, "turn-empty-b", "steer-settle-primary", "att-steer")
+		waitForPrimarySettlement(t, sess)
+		if _, err := sess.tr.Load().Notify(t.Context(), "test/settle", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		end, events := terminal(t, sink, "turn-empty-b")
+		if end.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal = %+v, want completed", end)
+		}
+		// B has no journal, so it must NOT read A's journal or emit Registered.
+		assertEvidenceSequence(t, extractEvidence(t, events), "turn-empty-b", "att-steer",
+			recordedEvidence{evidence: domain.DeliveryEvidenceWritten},
+			recordedEvidence{evidence: domain.DeliveryEvidenceCompleted},
+		)
 	})
 }

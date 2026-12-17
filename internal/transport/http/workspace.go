@@ -11,6 +11,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -213,10 +214,44 @@ func (u *uploadedFileStream) Close() error {
 	return u.part.Close()
 }
 
+type uploadResponseControllerKey struct{}
+
+func attachUploadResponseController(next api.StrictHandlerFunc, operationID string) api.StrictHandlerFunc {
+	switch operationID {
+	case "UploadSessionFile", "PutSessionUpload", "AcceptCommandUpload":
+		return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+			if w != nil {
+				ctx = context.WithValue(ctx, uploadResponseControllerKey{}, http.NewResponseController(w))
+			}
+			return next(ctx, w, r, request)
+		}
+	default:
+		return next
+	}
+}
+
+func uploadResponseController(ctx context.Context) *http.ResponseController {
+	if ctx == nil {
+		return nil
+	}
+	rc, _ := ctx.Value(uploadResponseControllerKey{}).(*http.ResponseController)
+	return rc
+}
+
 type boundedUploadStreamReader struct {
 	r     io.Reader
 	limit int64
 	read  int64
+	rc    *http.ResponseController
+}
+
+// AbortRead unblocks a stalled HTTP upload body read by expiring the
+// connection read deadline instead of closing multipart.Part concurrently.
+func (b *boundedUploadStreamReader) AbortRead(error) {
+	if b == nil || b.rc == nil {
+		return
+	}
+	_ = b.rc.SetReadDeadline(time.Now())
 }
 
 func (b *boundedUploadStreamReader) Read(p []byte) (int, error) {
@@ -247,7 +282,7 @@ func (b *boundedUploadStreamReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (s *Server) openMultipartUpload(body *multipart.Reader) (*uploadedFileStream, error) {
+func (s *Server) openMultipartUpload(ctx context.Context, body *multipart.Reader) (*uploadedFileStream, error) {
 	if body == nil {
 		return nil, fmt.Errorf("%w: multipart body is required", domain.ErrBadRequest)
 	}
@@ -275,18 +310,27 @@ func (s *Server) openMultipartUpload(body *multipart.Reader) (*uploadedFileStrea
 			filename: filename,
 			mimeType: mimeType,
 			part:     part,
-			reader:   &boundedUploadStreamReader{r: part, limit: s.maxUploadBytes},
+			reader: &boundedUploadStreamReader{
+				r:     part,
+				limit: s.maxUploadBytes,
+				rc:    uploadResponseController(ctx),
+			},
 		}, nil
 	}
 	return nil, fmt.Errorf("%w: multipart field 'file' is required", domain.ErrBadRequest)
 }
 
-func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
-	file, err := s.openMultipartUpload(req.Body)
+func (s *Server) UploadSessionFile(ctx context.Context, req api.UploadSessionFileRequestObject) (_ api.UploadSessionFileResponseObject, retErr error) {
+	file, err := s.openMultipartUpload(ctx, req.Body)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		if retErr != nil {
+			file.reader.AbortRead(retErr)
+		}
+		_ = file.Close()
+	}()
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
 	if err != nil {
@@ -337,15 +381,20 @@ func (s *Server) GetSessionUpload(ctx context.Context, req api.GetSessionUploadR
 	return api.GetSessionUpload200JSONResponse(convert.AttachmentRefToAPI(att)), nil
 }
 
-func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadRequestObject) (api.PutSessionUploadResponseObject, error) {
+func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadRequestObject) (_ api.PutSessionUploadResponseObject, retErr error) {
 	if strings.TrimSpace(req.Id) == "" || strings.TrimSpace(req.AttachmentId) == "" {
 		return nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
 	}
-	file, err := s.openMultipartUpload(req.Body)
+	file, err := s.openMultipartUpload(ctx, req.Body)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
+	defer func() {
+		if retErr != nil {
+			file.reader.AbortRead(retErr)
+		}
+		_ = file.Close()
+	}()
 
 	isLocal, err := s.isLocalNode(ctx, req.NodeId)
 	if err != nil {

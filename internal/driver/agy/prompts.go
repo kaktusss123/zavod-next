@@ -497,13 +497,8 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 					})
 				}
 			} else {
-				if !steer.registered && attemptID != "" {
-					steer.registered = true
-					toEmit = append(toEmit, pendingEvidence{
-						attemptID: attemptID,
-						evidence:  domain.DeliveryEvidenceRegistered,
-					})
-				}
+				// Without an active journal, completion proves the RPC settled but
+				// does not prove where the steer landed in transcript order.
 				if !steer.completedEmitted && attemptID != "" {
 					steer.completedEmitted = true
 					toEmit = append(toEmit, pendingEvidence{
@@ -527,26 +522,6 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 		})
 	}
 
-	if !journalActive && outcome.evidence == domain.DeliveryEvidenceCompleted && !terminal && turn.primarySettled {
-		for _, entry := range turn.steers {
-			if !entry.settled && !entry.registered && !entry.failedOrRejected {
-				entry.registered = true
-				if !entry.writtenEmitted {
-					entry.writtenEmitted = true
-					toEmit = append(toEmit, pendingEvidence{
-						attemptID: entry.attemptID,
-						evidence:  domain.DeliveryEvidenceWritten,
-					})
-				}
-				toEmit = append(toEmit, pendingEvidence{
-					attemptID: entry.attemptID,
-					evidence:  domain.DeliveryEvidenceRegistered,
-				})
-				break
-			}
-		}
-	}
-
 	var payload domain.TurnEventPayload
 	var dialogs []*pendingDialog
 	if terminal {
@@ -562,13 +537,6 @@ func (s *Session) finishPrompt(turn *activeTurn, unwritten *promptWrite, primary
 					toEmit = append(toEmit, pendingEvidence{
 						attemptID: entry.attemptID,
 						evidence:  domain.DeliveryEvidenceWritten,
-					})
-				}
-				if !entry.registered {
-					entry.registered = true
-					toEmit = append(toEmit, pendingEvidence{
-						attemptID: entry.attemptID,
-						evidence:  domain.DeliveryEvidenceRegistered,
 					})
 				}
 				toEmit = append(toEmit, pendingEvidence{
