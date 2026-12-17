@@ -316,62 +316,64 @@ func (c *SubagentCoordinator) OnParentStopped(parentSessionID string) {
 			targetSessionID: w.targetSessionID,
 		}
 	}
+	c.wg.Add(1)
 	c.mu.Unlock()
 
-	listCtx, cancelList := context.WithTimeout(rootCtx, 5*time.Second)
-	running, err := c.host.ListRunningExternalSubagentStreams(listCtx)
-	cancelList()
-	if err == nil {
-		for _, st := range running {
-			if st.SessionID != parentSessionID {
-				continue
-			}
-			targets[st.ID] = stopTarget{
-				streamID:        st.ID,
-				targetNodeID:    st.TargetNodeID,
-				targetSessionID: st.TargetSessionID,
+	go func() {
+		defer c.wg.Done()
+		listCtx, cancelList := context.WithTimeout(rootCtx, 5*time.Second)
+		running, err := c.host.ListRunningExternalSubagentStreams(listCtx)
+		cancelList()
+		if err == nil {
+			for _, st := range running {
+				if st.SessionID != parentSessionID {
+					continue
+				}
+				targets[st.ID] = stopTarget{
+					streamID:        st.ID,
+					targetNodeID:    st.TargetNodeID,
+					targetSessionID: st.TargetSessionID,
+				}
 			}
 		}
-	}
-
-	for _, t := range targets {
-		c.mu.Lock()
-		if c.closed {
-			c.mu.Unlock()
+		if len(targets) == 0 {
 			return
 		}
-		c.wg.Add(1)
-		c.mu.Unlock()
 
-		target := t
-		go func() {
-			defer c.wg.Done()
-			stopCtx, cancel := context.WithTimeout(rootCtx, subagentCascadeStopTimeout)
-			defer cancel()
-			if stopErr := c.router.StopSession(stopCtx, target.targetNodeID, target.targetSessionID); stopErr != nil &&
-				!errors.Is(stopErr, domain.ErrNotFound) {
-				c.logger.Warn("cascade stop external subagent failed",
-					"parentSessionId", parentSessionID,
-					"targetNodeId", target.targetNodeID,
-					"targetSessionId", target.targetSessionID,
-					"err", stopErr,
-				)
-			}
-			cur, getErr := c.host.GetSessionStream(stopCtx, parentSessionID, target.streamID)
-			if getErr != nil {
-				return
-			}
-			if cur.Status == domain.StreamStatusRunning || cur.HasPendingDialog {
-				now := time.Now().UTC()
-				cur.Status = domain.StreamStatusInterrupted
-				cur.HasPendingDialog = false
-				if cur.FinishedAt == nil {
-					cur.FinishedAt = &now
+		var stopWG sync.WaitGroup
+		for _, t := range targets {
+			target := t
+			stopWG.Add(1)
+			go func() {
+				defer stopWG.Done()
+				stopCtx, cancel := context.WithTimeout(rootCtx, subagentCascadeStopTimeout)
+				defer cancel()
+				if stopErr := c.router.StopSession(stopCtx, target.targetNodeID, target.targetSessionID); stopErr != nil &&
+					!errors.Is(stopErr, domain.ErrNotFound) {
+					c.logger.Warn("cascade stop external subagent failed",
+						"parentSessionId", parentSessionID,
+						"targetNodeId", target.targetNodeID,
+						"targetSessionId", target.targetSessionID,
+						"err", stopErr,
+					)
 				}
-				_ = c.host.UpsertExternalStream(stopCtx, cur)
-			}
-		}()
-	}
+				cur, getErr := c.host.GetSessionStream(stopCtx, parentSessionID, target.streamID)
+				if getErr != nil {
+					return
+				}
+				if cur.Status == domain.StreamStatusRunning || cur.HasPendingDialog {
+					now := time.Now().UTC()
+					cur.Status = domain.StreamStatusInterrupted
+					cur.HasPendingDialog = false
+					if cur.FinishedAt == nil {
+						cur.FinishedAt = &now
+					}
+					_ = c.host.UpsertExternalStream(stopCtx, cur)
+				}
+			}()
+		}
+		stopWG.Wait()
+	}()
 }
 
 func (c *SubagentCoordinator) cancelWatcher(parentSessionID, streamID string) {
