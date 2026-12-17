@@ -47,6 +47,7 @@ export interface FirstSendFile {
   readonly attachmentId: string;
   readonly file: File | null;
   readonly ref: AttachmentRef | null;
+  readonly restoredName?: string | null;
   readonly status: FirstSendFileStatus;
   readonly issue: FirstSendIssue | null;
 }

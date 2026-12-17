@@ -953,13 +953,17 @@ func sectionLabels(sections []docSection) []string {
 	titleCounts := make(map[string]int, len(sections))
 	bases := make([]string, len(sections))
 	normBases := make([]string, len(sections))
+	used := make(map[string]struct{}, len(sections)*2)
 	for i, sec := range sections {
 		base := strings.Join(sec.path, " > ")
 		nb := normalizeSectionQuery(base)
+		nt := normalizeSectionQuery(sec.title)
 		bases[i] = base
 		normBases[i] = nb
 		baseCounts[nb]++
-		titleCounts[normalizeSectionQuery(sec.title)]++
+		titleCounts[nt]++
+		used[nb] = struct{}{}
+		used[nt] = struct{}{}
 	}
 	seen := make(map[string]int, len(baseCounts))
 	labels := make([]string, len(sections))
@@ -969,11 +973,19 @@ func sectionLabels(sections []docSection) []string {
 		// (including literal '>' collisions), or when a top-level section shares its bare
 		// title with another section so every emitted label uniquely resolves to one section.
 		needsOrdinal := baseCounts[nb] > 1 || (len(sec.path) == 1 && titleCounts[normalizeSectionQuery(sec.title)] > 1)
-		if needsOrdinal {
-			seen[nb]++
-			labels[i] = fmt.Sprintf("%s [%d]", bases[i], seen[nb])
-		} else {
+		if !needsOrdinal {
 			labels[i] = bases[i]
+			continue
+		}
+		for {
+			seen[nb]++
+			candidate := fmt.Sprintf("%s [%d]", bases[i], seen[nb])
+			nc := normalizeSectionQuery(candidate)
+			if _, exists := used[nc]; !exists {
+				labels[i] = candidate
+				used[nc] = struct{}{}
+				break
+			}
 		}
 	}
 	return labels

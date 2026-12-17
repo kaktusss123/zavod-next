@@ -815,4 +815,40 @@ func TestConfluenceAmbiguousRootAndSuffixSectionsRemainSelectable(t *testing.T) 
 			t.Fatalf("extractSection(%q) = (%q, %q, %v), want body containing %q", tc.query, got, key, err, tc.want)
 		}
 	}
+
+	// 5. Literal "[1]" in a heading must not collide with generated disambiguation ordinals.
+	docLiteralOrdinal := renderConfluenceMarkdown(
+		`<h1>Response [1]</h1><p>Literal ordinal body</p>` +
+			`<h1>Response</h1><p>Root body</p>` +
+			`<h1>API</h1><h2>Response</h2><p>Nested body</p>` +
+			`<h2>Endpoint [1]</h2><p>Literal nested ordinal</p>` +
+			`<h2>Endpoint</h2><p>Nested endpoint first</p>` +
+			`<h2>Endpoint</h2><p>Nested endpoint second</p>`,
+	)
+	if _, _, err := docLiteralOrdinal.extractSection("Response"); err == nil ||
+		!strings.Contains(err.Error(), `"Response [2]"`) ||
+		!strings.Contains(err.Error(), `"API > Response"`) {
+		t.Fatalf("expected Response ambiguity to skip literal Response [1], got %v", err)
+	}
+	if _, _, err := docLiteralOrdinal.extractSection("Endpoint"); err == nil ||
+		!strings.Contains(err.Error(), `"API > Endpoint [2]"`) ||
+		!strings.Contains(err.Error(), `"API > Endpoint [3]"`) {
+		t.Fatalf("expected Endpoint ambiguity to skip literal API > Endpoint [1], got %v", err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"Response [1]", "Literal ordinal body"},
+		{"Response [2]", "Root body"},
+		{"API > Response", "Nested body"},
+		{"API > Endpoint [1]", "Literal nested ordinal"},
+		{"API > Endpoint [2]", "Nested endpoint first"},
+		{"API > Endpoint [3]", "Nested endpoint second"},
+	} {
+		got, key, err := docLiteralOrdinal.extractSection(tc.query)
+		if err != nil || !strings.Contains(got, tc.want) || key != tc.query {
+			t.Fatalf("extractSection(%q) = (%q, %q, %v), want body containing %q", tc.query, got, key, err, tc.want)
+		}
+	}
 }

@@ -91,7 +91,7 @@
   });
 
   function fileDisplayName(item: FirstSendFile, index: number): string {
-    return item.ref?.name ?? item.file?.name ?? firstSend.pendingAttachmentNames[index] ?? `Вложение ${index + 1}`;
+    return item.ref?.name ?? item.file?.name ?? item.restoredName ?? `Вложение ${index + 1}`;
   }
 
   function fileStatusLabel(item: FirstSendFile): string {

@@ -1527,9 +1527,9 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     expect(restored.files.find((f) => f.attachmentId === "att-404")).toMatchObject({
       status: "failed",
       file: null,
+      restoredName: "missing.txt",
     });
-    // Preserves saved attachment names both in memory and in sessionStorage across subsequent reloads.
-    expect(restored.pendingAttachmentNames).toEqual(["confirmed.txt", "missing.txt"]);
+    // Preserves per-slot attachment names in sessionStorage across subsequent reloads.
     expect(JSON.parse(uploadStorage.dump() ?? "{}").pendingAttachmentNames).toEqual([
       "confirmed.txt",
       "missing.txt",
@@ -1713,5 +1713,92 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     expect(getSessionUpload).toHaveBeenCalledTimes(1);
     expect(putSessionUpload).toHaveBeenCalledTimes(1);
     expect(store.files[0].status).toBe("accepted");
+  });
+
+  it("keeps restored attachment names aligned across removals, reloads, abandon, and unnamed slots", async () => {
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-9" });
+    const storage = createMemorySessionStorage();
+    storage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Two files", nodeId: "work-mac", harness: "codex" },
+        pendingAttachmentNames: ["first.txt", "second.txt"],
+        attempt: {
+          nodeId: "work-mac",
+          nodeEpoch: "epoch-9",
+          createCommandId: "cmd-create-align",
+          sessionId: "sess-align",
+          attachmentIds: ["att-1", "att-2"],
+          inputCommandId: null,
+        },
+      }),
+    );
+
+    const store1 = new FirstSendStore({
+      api: makeMockApi({
+        getSessionUpload: async (_n, _s, id) => {
+          if (id === "att-1") return makeRef("att-1", "first.txt");
+          throw new ApiError(404, "not_found", "missing");
+        },
+      }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+    });
+    await store1.reconcileRestoredAttempt();
+
+    // Removing the leading slot must keep "second.txt" bound to att-2 in memory and storage.
+    expect(store1.removeFile("att-1")).toBe(true);
+    expect(store1.files.find((f) => f.attachmentId === "att-2")?.restoredName).toBe("second.txt");
+    expect(JSON.parse(storage.dump() ?? "{}")).toMatchObject({
+      pendingAttachmentNames: ["second.txt"],
+      attempt: { attachmentIds: ["att-2"] },
+    });
+
+    // Reloading after removing att-1 preserves att-2's own filename without shifting.
+    const store2 = new FirstSendStore({
+      api: makeMockApi(),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+    });
+    expect(store2.files).toHaveLength(1);
+    expect(store2.files[0]).toMatchObject({ attachmentId: "att-2", restoredName: "second.txt" });
+
+    // Removing the last restored file must persist [] and never resurrect "second.txt".
+    expect(store2.acknowledgeAndRemoveFile("att-2")).toBe(true);
+    expect(JSON.parse(storage.dump() ?? "{}")).toMatchObject({
+      pendingAttachmentNames: [],
+      attempt: { attachmentIds: [] },
+    });
+    expect(store2.abandonAttempt({ clearDraft: false })).toBe(true);
+    expect(store2.pendingAttachmentNames).toEqual([]);
+    expect(JSON.parse(storage.dump() ?? "{}").pendingAttachmentNames).toEqual([]);
+
+    // An unnamed leading slot ahead of a named slot must not shift names on reload.
+    const sparseStorage = createMemorySessionStorage();
+    sparseStorage.setItem(
+      FIRST_SEND_DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        draft: { text: "Sparse names", nodeId: "work-mac", harness: "codex" },
+        pendingAttachmentNames: ["", "confirmed.txt"],
+        attempt: {
+          nodeId: "work-mac",
+          nodeEpoch: "epoch-9",
+          createCommandId: "cmd-create-sparse",
+          sessionId: "sess-sparse",
+          attachmentIds: ["att-unnamed", "att-named"],
+          inputCommandId: null,
+        },
+      }),
+    );
+    const sparseStore = new FirstSendStore({
+      api: makeMockApi(),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: sparseStorage,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-9" }),
+    });
+    expect(sparseStore.files[0].restoredName).toBeUndefined();
+    expect(sparseStore.files[1].restoredName).toBe("confirmed.txt");
   });
 });

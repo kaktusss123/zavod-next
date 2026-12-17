@@ -103,7 +103,12 @@ function getDefaultStorage(): FirstSendStorage | null {
 interface PersistedFirstSendPayload {
   readonly draft: FirstSendDraft;
   readonly pendingAttachmentNames: string[];
+  readonly restoredAttachmentNames: string[];
   readonly attempt: PersistedFirstSendAttemptLink | null;
+}
+
+function filePersistedName(item: FirstSendFile): string {
+  return item.ref?.name ?? item.file?.name ?? item.restoredName ?? "";
 }
 
 function parsePersistedAttemptLink(raw: unknown): PersistedFirstSendAttemptLink | null {
@@ -219,13 +224,14 @@ function loadPersistedDraft(
       title: typeof rawDraft.title === "string" ? rawDraft.title : "",
       task: readOptionalTask(rawDraft.task),
     };
-    const pendingAttachmentNames = Array.isArray(parsed.pendingAttachmentNames)
-      ? parsed.pendingAttachmentNames.filter(
-          (name): name is string => typeof name === "string" && name.trim().length > 0,
+    const restoredAttachmentNames = Array.isArray(parsed.pendingAttachmentNames)
+      ? parsed.pendingAttachmentNames.map((name) =>
+          typeof name === "string" ? name.trim() : "",
         )
       : [];
+    const pendingAttachmentNames = restoredAttachmentNames.filter((name) => name.length > 0);
     const attempt = parsePersistedAttemptLink(parsed.attempt);
-    return { draft, pendingAttachmentNames, attempt };
+    return { draft, pendingAttachmentNames, restoredAttachmentNames, attempt };
   } catch {
     return null;
   }
@@ -294,9 +300,11 @@ export class FirstSendStore {
     const restored = loadPersistedDraft(this.storage);
     if (restored) {
       this.draft = restored.draft;
-      this.pendingAttachmentNames = restored.pendingAttachmentNames;
       if (restored.attempt) {
-        this.hydrateRestoredAttempt(restored.attempt);
+        this.pendingAttachmentNames = [];
+        this.hydrateRestoredAttempt(restored.attempt, restored.restoredAttachmentNames);
+      } else {
+        this.pendingAttachmentNames = restored.pendingAttachmentNames;
       }
     }
     this.knownProjects =
@@ -659,7 +667,13 @@ export class FirstSendStore {
     const item = this.files.find((f) => f.attachmentId === attachmentId);
     if (!item || requiresExplicitRemoval(item)) return false;
     if (this.attempt) {
-      this.updateFile(attachmentId, { status: "removed", file: null, ref: null, issue: null });
+      this.updateFile(attachmentId, {
+        status: "removed",
+        file: null,
+        ref: null,
+        restoredName: null,
+        issue: null,
+      });
       this.persistDraft();
       return true;
     }
@@ -676,6 +690,7 @@ export class FirstSendStore {
       status: "removed",
       file: null,
       ref: null,
+      restoredName: null,
       issue: null,
     });
     this.persistDraft();
@@ -782,6 +797,7 @@ export class FirstSendStore {
       input: { kind: "idle" },
       issue: null,
     };
+    this.pendingAttachmentNames = [];
     this.restoredAttemptLink = null;
     this.recoveryNotice = null;
     this.preparationError = null;
@@ -1130,9 +1146,6 @@ export class FirstSendStore {
       }
 
       // Session confirmed and input has not been sent yet: ready for explicit user continuation.
-      if (this.files.length > 0 && this.files.every((f) => f.ref !== null || f.file !== null)) {
-        this.pendingAttachmentNames = [];
-      }
       this.attempt = {
         ...this.attempt!,
         sessionId: verifiedSessionId,
@@ -1236,7 +1249,10 @@ export class FirstSendStore {
     }
   }
 
-  private hydrateRestoredAttempt(link: PersistedFirstSendAttemptLink): void {
+  private hydrateRestoredAttempt(
+    link: PersistedFirstSendAttemptLink,
+    restoredAttachmentNames: readonly string[],
+  ): void {
     this.restoredAttemptLink = link;
     this.attempt = {
       nodeId: link.nodeId,
@@ -1258,13 +1274,17 @@ export class FirstSendStore {
       reconciliationState: "pending",
     };
     this.attemptNeedsRecovery = true;
-    this.files = link.attachmentIds.map((attachmentId) => ({
-      attachmentId,
-      file: null,
-      ref: null,
-      status: "uncertain",
-      issue: null,
-    }));
+    this.files = link.attachmentIds.map((attachmentId, idx) => {
+      const restoredName = restoredAttachmentNames[idx] ?? "";
+      return {
+        attachmentId,
+        file: null,
+        ref: null,
+        ...(restoredName ? { restoredName } : {}),
+        status: "uncertain",
+        issue: null,
+      };
+    });
   }
 
   private selectedCapability(): Capabilities | undefined {
@@ -1317,13 +1337,15 @@ export class FirstSendStore {
   private persistDraft(): void {
     if (!this.storage) return;
     const activeFiles = this.files.filter((f) => f.status !== "removed");
-    const activeFileNames = activeFiles.map(
-      (f, idx) => f.ref?.name ?? f.file?.name ?? this.pendingAttachmentNames[idx] ?? "",
-    );
-    const pendingAttachmentNames =
-      activeFiles.length > 0 && activeFileNames.some((name) => name.length > 0)
+    let pendingAttachmentNames: string[];
+    if (this.attempt !== null || activeFiles.length > 0) {
+      const activeFileNames = activeFiles.map(filePersistedName);
+      pendingAttachmentNames = activeFileNames.some((name) => name.length > 0)
         ? activeFileNames
-        : this.pendingAttachmentNames;
+        : [];
+    } else {
+      pendingAttachmentNames = this.pendingAttachmentNames;
+    }
     const attemptLink = this.serializeAttemptLink();
     const payload: Record<string, unknown> = {
       draft: this.draft,
@@ -1370,11 +1392,16 @@ export class FirstSendStore {
       this.files = [];
       this.pendingAttachmentNames = [];
     } else {
+      const lostAttachmentNames = this.files
+        .filter((item) => item.status !== "removed" && item.file === null)
+        .map(filePersistedName)
+        .filter((name) => name.length > 0);
       this.files = this.files.flatMap((item) =>
         item.status !== "removed" && item.file !== null
           ? [createPendingFile(this.generateId(), item.file)]
           : [],
       );
+      this.pendingAttachmentNames = lostAttachmentNames;
     }
   }
 
