@@ -2601,7 +2601,8 @@ components:
           enum: [system, sans, mono]
         readingFontSize:
           type: integer
-          enum: [13, 14, 15, 16, 18]
+          minimum: 10
+          maximum: 28
         nodeDisplayName:
           type: string
           maxLength: 80

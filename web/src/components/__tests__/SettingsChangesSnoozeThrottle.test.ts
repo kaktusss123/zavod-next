@@ -248,7 +248,9 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       modesTrigger.click();
       await flushAll();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="pref-access-mode-agy-opt-zavod-auto-approve"]')!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pref-access-mode-agy-menu"] [data-permission-mode="zavod-auto-approve"]',
+        )!
         .click();
       await flushAll();
       // Elevated mode requires explicit confirmation before saving.
@@ -371,9 +373,12 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       const pickMenuOption = async (testId: string, value: string) => {
         document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click();
         await flushAll();
-        document
-          .querySelector<HTMLButtonElement>(`[data-testid="${testId}-opt-${value}"]`)!
-          .click();
+        const opt =
+          document.querySelector<HTMLButtonElement>(`[data-testid="${testId}-opt-${value}"]`) ??
+          document.querySelector<HTMLButtonElement>(
+            `[data-testid="${testId}-menu"] [data-permission-mode="${value}"]`,
+          );
+        opt!.click();
         await flushAll();
       };
 

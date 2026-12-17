@@ -6,12 +6,15 @@ import type { LocalPreferenceFieldId } from "../lib/settingsCatalog.js";
 export type BusySubmitPreference = "steer" | "queue";
 export type ActionGroupDefaultPreference = "collapsed" | "expanded";
 export type ReadingFontPreference = "system" | "sans" | "mono";
-export type ReadingFontSizePreference = 13 | 14 | 15 | 16 | 18;
+export type ReadingFontSizePreference = number;
 export type FeedColumnWidthPreference = "narrow" | "normal" | "wide" | "full";
 
-export const READING_FONT_SIZE_OPTIONS: readonly ReadingFontSizePreference[] = [
-  13, 14, 15, 16, 18,
-];
+export const MIN_READING_FONT_SIZE = 10;
+export const MAX_READING_FONT_SIZE = 28;
+export const READING_FONT_SIZE_OPTIONS: readonly number[] = Array.from(
+  { length: MAX_READING_FONT_SIZE - MIN_READING_FONT_SIZE + 1 },
+  (_, idx) => MIN_READING_FONT_SIZE + idx,
+);
 
 export interface HarnessPermissionRules {
   readonly allow: readonly string[];
@@ -319,7 +322,11 @@ export function parseReadingFontSize(
   raw: string | number | null | undefined,
 ): ReadingFontSizePreference {
   const num = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
-  if (num === 13 || num === 14 || num === 15 || num === 16 || num === 18) {
+  if (
+    Number.isInteger(num) &&
+    num >= MIN_READING_FONT_SIZE &&
+    num <= MAX_READING_FONT_SIZE
+  ) {
     return num;
   }
   return DEFAULT_READING_FONT_SIZE_PREFERENCE;

@@ -197,7 +197,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     scopeLabel: "Синхронизируется",
     icon: "type",
     label: "Размер шрифта ответов",
-    description: "Размер текста сообщений и ответов в ленте: от 13 до 18 px.",
+    description: "Размер текста сообщений и ответов в ленте: от 10 до 28 px.",
     keywords: [
       "размер",
       "шрифт",

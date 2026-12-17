@@ -979,33 +979,6 @@ func (e NodeSettingsReadingFont) Valid() bool {
 	}
 }
 
-// Defines values for NodeSettingsReadingFontSize.
-const (
-	NodeSettingsReadingFontSizeN13 NodeSettingsReadingFontSize = 13
-	NodeSettingsReadingFontSizeN14 NodeSettingsReadingFontSize = 14
-	NodeSettingsReadingFontSizeN15 NodeSettingsReadingFontSize = 15
-	NodeSettingsReadingFontSizeN16 NodeSettingsReadingFontSize = 16
-	NodeSettingsReadingFontSizeN18 NodeSettingsReadingFontSize = 18
-)
-
-// Valid indicates whether the value is a known member of the NodeSettingsReadingFontSize enum.
-func (e NodeSettingsReadingFontSize) Valid() bool {
-	switch e {
-	case NodeSettingsReadingFontSizeN13:
-		return true
-	case NodeSettingsReadingFontSizeN14:
-		return true
-	case NodeSettingsReadingFontSizeN15:
-		return true
-	case NodeSettingsReadingFontSizeN16:
-		return true
-	case NodeSettingsReadingFontSizeN18:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for NodeState.
 const (
 	NodeStateOffline NodeState = "offline"
@@ -3120,7 +3093,7 @@ type NodeSettings struct {
 	NotificationsSound   *bool                             `json:"notificationsSound,omitempty"`
 	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
 	ReadingFont          *NodeSettingsReadingFont          `json:"readingFont,omitempty"`
-	ReadingFontSize      *NodeSettingsReadingFontSize      `json:"readingFontSize,omitempty"`
+	ReadingFontSize      *int                              `json:"readingFontSize,omitempty"`
 }
 
 // NodeSettingsActionGroupDefault defines model for NodeSettings.ActionGroupDefault.
@@ -3134,9 +3107,6 @@ type NodeSettingsFeedColumnWidth string
 
 // NodeSettingsReadingFont defines model for NodeSettings.ReadingFont.
 type NodeSettingsReadingFont string
-
-// NodeSettingsReadingFontSize defines model for NodeSettings.ReadingFontSize.
-type NodeSettingsReadingFontSize int
 
 // NodeSettingsResponse defines model for NodeSettingsResponse.
 type NodeSettingsResponse struct {

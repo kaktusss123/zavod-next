@@ -119,7 +119,7 @@
             : "border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]"
           : "border-transparent bg-transparent text-text-muted hover:bg-[rgba(240,236,224,0.05)] hover:text-text-primary"
     }`}
-    {#if opt.description || optionContent}
+    {#if opt.description}
       <Tooltip
         text={opt.label}
         detail={opt.description}
@@ -133,9 +133,7 @@
           tabindex={focusable ? 0 : -1}
           data-testid={opt.testId}
           aria-label={optionContent
-            ? opt.description
-              ? `${opt.label} — ${opt.description}`
-              : opt.label
+            ? `${opt.label} — ${opt.description}`
             : undefined}
           disabled={optDisabled}
           onclick={() => onChange(opt.value)}
@@ -160,13 +158,16 @@
         aria-checked={active}
         tabindex={focusable ? 0 : -1}
         data-testid={opt.testId}
+        aria-label={optionContent ? opt.label : undefined}
         disabled={optDisabled}
         onclick={() => onChange(opt.value)}
         onkeydown={(e) => handleKeydown(e, idx)}
         class={btnClass}
         {...(opt.dataAttrs ?? {})}
       >
-        {#if opt.meta}
+        {#if optionContent}
+          {@render optionContent(opt, idx, active)}
+        {:else if opt.meta}
           <span class="truncate">{opt.label}</span>
           <span class="font-mono text-[0.6875rem] text-text-faint">{opt.meta}</span>
         {:else}

@@ -1352,7 +1352,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(remoteBtn.getAttribute("aria-expanded")).toBe("true");
       expect(
         modal
-          .querySelector('[data-testid="settings-node-sub-node-remote-access"]')
+          .querySelector('[data-testid="settings-node-sub-node-remote-harnesses"]')
           ?.getAttribute("aria-current"),
       ).toBe("page");
       const title = modal.querySelector<HTMLElement>("[data-dialog-title]")!;
@@ -1368,7 +1368,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(localBtn.getAttribute("aria-expanded")).toBe("true");
       expect(
         modal
-          .querySelector('[data-testid="settings-node-sub-node-local-access"]')
+          .querySelector('[data-testid="settings-node-sub-node-local-harnesses"]')
           ?.getAttribute("aria-current"),
       ).toBe("page");
       expect(title.textContent).toContain("Mac Studio");

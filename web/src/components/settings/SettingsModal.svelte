@@ -28,10 +28,9 @@
   import GeneralSection from "./GeneralSection.svelte";
   import NetworkPeersSection from "./NetworkPeersSection.svelte";
   import NetworkUpdatesSection from "./NetworkUpdatesSection.svelte";
-  import NodeAccessSection from "./NodeAccessSection.svelte";
   import NodeDevicesSection from "./NodeDevicesSection.svelte";
+  import NodeHarnessesSection from "./NodeHarnessesSection.svelte";
   import NodeIntegrationsSection from "./NodeIntegrationsSection.svelte";
-  import NodeLaunchSection from "./NodeLaunchSection.svelte";
   import SettingsNavRail from "./SettingsNavRail.svelte";
   import SettingsUndoToast from "./SettingsUndoToast.svelte";
   import {
@@ -149,7 +148,6 @@
   let searchInputEl = $state<HTMLInputElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
   let highlightedField = $state<string | null>(null);
-  let launchInitialHarness = $state<string | null>(null);
   let aboutNodeOpen = $state(false);
   let pendingReset = $state<PendingResetPreview | null>(null);
   let undoBusy = $state(false);
@@ -240,13 +238,11 @@
     if (route.kind === "updates") return "Обновления";
     if (route.kind === "peers") return "Подключения";
     const subLabel =
-      route.sub === "access"
-        ? "Доступ"
+      route.sub === "harnesses"
+        ? "Среды"
         : route.sub === "integrations"
           ? "Интеграции"
-          : route.sub === "launch"
-            ? "Запуск сред"
-            : "Устройства";
+          : "Узел";
     return currentNodeName ? `${currentNodeName} / ${subLabel}` : subLabel;
   });
 
@@ -265,21 +261,21 @@
     if (sectionId === "peers") return { kind: "peers" };
     if (sectionId === "session") {
       return fallbackNode
-        ? { kind: "node", nodeId: fallbackNode, sub: "access" }
+        ? { kind: "node", nodeId: fallbackNode, sub: "harnesses" }
         : { kind: "delivery" };
     }
     if (fieldId?.startsWith("node:")) {
       const explicitNode = fieldId.slice(5);
       if (nodes.some((n) => n.nodeId === explicitNode)) {
-        return { kind: "node", nodeId: explicitNode, sub: "devices" };
+        return { kind: "node", nodeId: explicitNode, sub: "node" };
       }
     }
     const sub: NodeSubScreen =
       fieldId === "nodes.atlassian" || fieldId === "nodes.forgeIntegrations"
         ? "integrations"
-        : fieldId === "nodes.harnessLaunch" || fieldId === "nodes.autoRename"
-          ? "launch"
-          : "devices";
+        : fieldId === "nodes.harnessLaunch"
+          ? "harnesses"
+          : "node";
     return fallbackNode
       ? { kind: "node", nodeId: fallbackNode, sub }
       : { kind: "peers" };
@@ -367,7 +363,7 @@
             open &&
             closeEpoch === modalCloseEpoch &&
             route.kind === "node" &&
-            route.sub === "launch" &&
+            route.sub === "harnesses" &&
             route.nodeId === current.nodeId
           ) {
             launchSync = {
@@ -530,7 +526,6 @@
       selectedNodeId = next.nodeId;
     }
     highlightedField = null;
-    launchInitialHarness = null;
     launchSync = null;
     pendingReset = null;
     mobView = "page";
@@ -571,7 +566,6 @@
         pendingReset = null;
         searchQuery = "";
         aboutNodeOpen = false;
-        launchInitialHarness = null;
         launchSync = null;
         const init = resolveRouteFromInitial(
           initialSectionId,
@@ -617,7 +611,7 @@
   });
 
   $effect(() => {
-    if (!open || !updates || !currentNode || route.kind !== "node" || route.sub !== "devices") {
+    if (!open || !updates || !currentNode || route.kind !== "node" || route.sub !== "node") {
       return;
     }
     const target = currentNode;
@@ -726,7 +720,7 @@
                                   navigate({
                                     kind: "node",
                                     nodeId: n.nodeId,
-                                    sub: route.kind === "node" ? route.sub : "access",
+                                    sub: route.kind === "node" ? route.sub : "harnesses",
                                   })}
                                 class="flex min-h-[44px] w-full items-center gap-2 rounded-md px-2.5 text-left text-xs {n.nodeId ===
                                 currentNode.nodeId
@@ -749,13 +743,13 @@
                 </Popover.Root>
               {/if}
 
-              {#if route.kind === "node" && route.sub !== "devices" && currentNode}
+              {#if route.kind === "node" && route.sub !== "node" && currentNode}
                 <Button
                   variant="ghost"
                   size="xs"
                   onclick={() => {
                     aboutNodeOpen = true;
-                    navigate({ kind: "node", nodeId: currentNode.nodeId, sub: "devices" });
+                    navigate({ kind: "node", nodeId: currentNode.nodeId, sub: "node" });
                   }}
                 >
                   Об узле
@@ -886,7 +880,7 @@
                   {preferences}
                   {isPhone}
                   onOpenNode={(nodeId) =>
-                    navigate({ kind: "node", nodeId, sub: "access" })}
+                    navigate({ kind: "node", nodeId, sub: "harnesses" })}
                   onPeersChanged={() => void onRefreshNodes?.()}
                   onOpenPeersModal={onOpenPeers
                     ? () => {
@@ -903,8 +897,8 @@
                   Узел недоступен. Выберите другой узел в боковом списке.
                 </div>
               {:else if route.kind === "node" && currentNode}
-                {#if route.sub === "access"}
-                  <NodeAccessSection
+                {#if route.sub === "harnesses"}
+                  <NodeHarnessesSection
                     node={currentNode}
                     isLocal={currentNodeIsLocal}
                     nodeDisplayName={currentNodeName}
@@ -912,6 +906,7 @@
                     {session}
                     sessionIsOnThisNode={Boolean(session && activeNode?.nodeId === currentNode.nodeId)}
                     {isPhone}
+                    {highlightedField}
                     {agySharedApi}
                     {onRestartAgy}
                     remoteSettings={currentRemoteEntry.state}
@@ -929,40 +924,6 @@
                     onConfirmReset={handleConfirmReset}
                     onCancelReset={() => (pendingReset = null)}
                     onNotifySingleChange={handleNotifySingleChange}
-                    onOpenLaunchHarness={(harness) => {
-                      navigate({ kind: "node", nodeId: currentNode.nodeId, sub: "launch" });
-                      launchInitialHarness = harness;
-                    }}
-                  />
-                {:else if route.sub === "integrations"}
-                  <NodeIntegrationsSection
-                    node={currentNode}
-                    isLocal={currentNodeIsLocal}
-                    nodeDisplayName={currentNodeName}
-                    {highlightedField}
-                    {jiraLoginNodeId}
-                    {atlassian}
-                    {onAtlassianChanged}
-                    {onLoadForgeStatus}
-                    {onSaveForgeConfig}
-                    {onLoginForgeHost}
-                    {onLogoutForgeHost}
-                  />
-                {:else if route.sub === "launch"}
-                  <NodeLaunchSection
-                    node={currentNode}
-                    isLocal={currentNodeIsLocal}
-                    nodeDisplayName={currentNodeName}
-                    {preferences}
-                    {isPhone}
-                    initialHarness={launchInitialHarness}
-                    {highlightedField}
-                    externalRemoteSettings={currentNodeIsLocal
-                      ? undefined
-                      : currentRemoteEntry.state}
-                    onRemoteSettingsUpdated={handleRemoteSettingsUpdated}
-                    {onLoadNodeSettings}
-                    {onSaveNodeSettings}
                     {onLoadHarnessLaunchConfig}
                     {onSaveHarnessLaunchConfig}
                     {onRefreshNodes}
@@ -982,16 +943,38 @@
                       );
                     }}
                   />
+                {:else if route.sub === "integrations"}
+                  <NodeIntegrationsSection
+                    node={currentNode}
+                    isLocal={currentNodeIsLocal}
+                    nodeDisplayName={currentNodeName}
+                    {highlightedField}
+                    {jiraLoginNodeId}
+                    {atlassian}
+                    {onAtlassianChanged}
+                    {onLoadForgeStatus}
+                    {onSaveForgeConfig}
+                    {onLoginForgeHost}
+                    {onLogoutForgeHost}
+                  />
                 {:else}
                   <NodeDevicesSection
                     node={currentNode}
                     isLocal={currentNodeIsLocal}
                     localNodeId={effectiveLocalNodeId}
                     nodeDisplayName={currentNodeName}
+                    {preferences}
                     {isPhone}
                     bind:aboutOpen={aboutNodeOpen}
                     {highlightedField}
                     {updates}
+                    externalRemoteSettings={currentNodeIsLocal
+                      ? undefined
+                      : currentRemoteEntry.state}
+                    externalRemoteLoading={!currentNodeIsLocal && currentRemoteEntry.loading}
+                    onRemoteSettingsUpdated={handleRemoteSettingsUpdated}
+                    {onLoadNodeSettings}
+                    {onSaveNodeSettings}
                     canSaveToNode={currentNodeIsLocal
                       ? preferences.serverSyncLoaded &&
                         preferences.serverSyncNodeId === currentNode.nodeId &&

@@ -13,7 +13,10 @@
   } from "../../stores/preferences.svelte.js";
   import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
   import type { ComposerParamsView } from "../feed/composerViewModel.js";
+  import Badge from "../ui/Badge.svelte";
+  import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import Switch from "../ui/Switch.svelte";
 
   interface Props {
     node: NodeInfo;
@@ -22,6 +25,7 @@
     isPhone?: boolean;
     highlighted?: boolean;
     externalRemoteSettings?: Schemas["NodeSettingsResponse"] | null;
+    externalRemoteLoading?: boolean;
     onRemoteSettingsUpdated?: (
       nodeId: string,
       updated: Schemas["NodeSettingsResponse"] | null,
@@ -43,6 +47,7 @@
     isPhone = false,
     highlighted = false,
     externalRemoteSettings,
+    externalRemoteLoading = false,
     onRemoteSettingsUpdated,
     onLoadNodeSettings,
     onSaveNodeSettings,
@@ -91,7 +96,9 @@
           !preferences.serverSyncError
         : !onLoadNodeSettings || !onSaveNodeSettings),
   );
-  const isLoading = $derived(isLocal ? localLoading : remoteLoading);
+  const isLoading = $derived(
+    isLocal ? localLoading : remoteLoading || externalRemoteLoading,
+  );
   const isLoaded = $derived(
     isLocal ? localSyncedForNode : remoteState !== null,
   );
@@ -300,6 +307,7 @@
       if (
         loader &&
         !remoteLoading &&
+        !externalRemoteLoading &&
         remoteState === null &&
         remoteError === null
       ) {
@@ -484,387 +492,157 @@
   }
 </script>
 
-<h3 id="auto-rename-title" class="arHeading">Автопереименование сессий</h3>
-<div
-  class="arBox"
-  class:arHit={highlighted}
-  data-setting-field="nodes.autoRename"
-  data-testid="auto-rename-section"
-  role="group"
-  aria-labelledby="auto-rename-title"
-  tabindex="-1"
->
-  {#if !isOnline}
-    <div data-testid="auto-rename-offline-notice" class="arStatus">
-      Узел сейчас недоступен. Настройка автопереименования станет доступна после восстановления связи.
-    </div>
-  {:else if !supportsSettings}
-    <div data-testid="auto-rename-unsupported-notice" class="arStatus">
-      Этот узел не поддерживает сохранение настроек автопереименования. Обновите Завод на узле.
-    </div>
-  {:else if syncApiUnavailable}
-    <div data-testid="auto-rename-unavailable-notice" class="arStatus">
-      Управление настройками автопереименования недоступно в текущем режиме.
-    </div>
-  {:else if isLoading && !isLoaded}
-    <div data-testid="auto-rename-loading" class="arStatus" role="status">
-      <Icon name="loader-circle" size={14} class="motion-safe:animate-spin" />
-      <span>Загрузка настроек автопереименования…</span>
-    </div>
-  {/if}
-
-  {#if errorMessage}
-    <div role="alert" data-testid="auto-rename-error" class="arErrBar">
-      <span>{errorMessage}</span>
-      {#if isOnline && supportsSettings}
-        <button
-          type="button"
-          data-testid="auto-rename-reload-btn"
-          class="arBtn"
-          disabled={isLoading || saving}
-          onclick={() => void reloadSettings()}
-        >
-          {hasConflict ? "Обновить с узла" : "Повторить"}
-        </button>
-      {/if}
-    </div>
-  {/if}
-
-  {#if isOnline && supportsSettings && isLoaded}
-    <div class="arRow">
-      <div class="arTxt">
-        <div class="arTtl">
-          <span>Автоматическое переименование</span>
-          {#if showActiveBadge}
-            <span data-testid="auto-rename-active-badge" class="arBadge">
-              Активно
-            </span>
-          {/if}
-        </div>
-        <p class="arHint">
-          Задаёт короткое название новой сессии по первому сообщению и включает кнопку «Перегенерировать название» в шапке.
-        </p>
-      </div>
-      <div class="arCtl">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={currentEnabled}
-          aria-label="Автоматическое переименование сессий"
-          data-testid="auto-rename-toggle"
-          disabled={!canEdit || saving}
-          onclick={() => void handleToggle()}
-          class="arSwitch {isPhone ? 'min-h-[44px]' : ''}"
-        >
-          <span
-            class="arSwitchTrack"
-            data-checked={currentEnabled ? "true" : "false"}
-            aria-hidden="true"
-          >
-            <span class="arSwitchThumb"></span>
-          </span>
-          <span class="arSwitchLabel">
-            {currentEnabled ? "Включено" : "Выключено"}
-          </span>
-        </button>
-      </div>
-    </div>
-
-    <div class="arRow">
-      <div class="arTxt">
-        <div class="arTtl">Среда и модель</div>
-        <p class="arHint">
-          Исполнитель, модель и глубина рассуждения для генерации заголовков на этом узле.
-        </p>
-      </div>
-      <div class="arCtl">
-        {#if node.capabilities.length > 0 || Boolean(currentHarness)}
-          <div class="arPickerBox">
-            <ComposerModelMenu
-              bind:open={modelMenuOpen}
-              mode="draft"
-              params={pickerParams}
-              disabled={!canEdit || saving}
-              disabledReason={pickerDisabledReason}
-              refreshingCapabilities={refreshingModels}
-              onRefreshCapabilities={onRefreshNodes ? handleRefreshModels : undefined}
-              showServiceTier={false}
-              {isPhone}
-              popoverSide="bottom"
-              popoverZIndexVar="--zavod-z-popover-top"
-              triggerTestId="auto-rename-model-trigger"
-              menuTestId="auto-rename-model-menu"
-              onSelectHarness={handleSelectHarness}
-              onChange={handleModelOrThinkingChange}
-            />
-          </div>
-        {:else}
-          <div class="arEmptyModels">
-            <span class="arMuted">Нет доступных сред</span>
-            {#if onRefreshNodes}
-              <button
-                type="button"
-                data-testid="auto-rename-refresh-models-btn"
-                class="arBtn"
-                disabled={refreshingModels}
-                onclick={() => void handleRefreshModels({ refresh: true })}
-              >
-                {refreshingModels ? "Обновление…" : "Обновить"}
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    </div>
-
-    {#if incompleteHint}
+<section class="space-y-2.5">
+  <h3 id="auto-rename-title" class="text-[0.8125rem] font-medium text-text-secondary">
+    Автопереименование сессий
+  </h3>
+  <div
+    class="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-bg-surface {highlighted
+      ? 'arHit ring-1 ring-accent/60 ring-offset-4 ring-offset-bg-canvas'
+      : ''}"
+    data-setting-field="nodes.autoRename"
+    data-testid="auto-rename-section"
+    role="group"
+    aria-labelledby="auto-rename-title"
+    tabindex="-1"
+  >
+    {#if !isOnline}
       <div
-        role="status"
-        data-testid="auto-rename-incomplete-hint"
-        class="arWarnBar"
+        data-testid="auto-rename-offline-notice"
+        class="px-4 py-3 text-xs text-text-muted"
       >
-        <Icon name="triangle-alert" size={14} class="arWarnIcon" />
-        <span>{incompleteHint}</span>
+        Узел сейчас недоступен. Настройка автопереименования станет доступна после восстановления связи.
+      </div>
+    {:else if !supportsSettings}
+      <div
+        data-testid="auto-rename-unsupported-notice"
+        class="px-4 py-3 text-xs text-text-muted"
+      >
+        Этот узел не поддерживает сохранение настроек автопереименования. Обновите Завод на узле.
+      </div>
+    {:else if syncApiUnavailable}
+      <div
+        data-testid="auto-rename-unavailable-notice"
+        class="px-4 py-3 text-xs text-text-muted"
+      >
+        Управление настройками автопереименования недоступно в текущем режиме.
+      </div>
+    {:else if isLoading && !isLoaded}
+      <div
+        data-testid="auto-rename-loading"
+        class="flex items-center gap-2 px-4 py-3 text-xs text-text-muted"
+        role="status"
+      >
+        <Icon name="loader-circle" size={14} class="motion-safe:animate-spin" />
+        <span>Загрузка настроек автопереименования…</span>
       </div>
     {/if}
-  {/if}
-</div>
 
-<style>
-  .arHeading {
-    margin: 1.25rem 0 0.5rem;
-    padding: 0 1.25rem;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: #aaa9a2;
-  }
+    {#if errorMessage}
+      <div
+        role="alert"
+        data-testid="auto-rename-error"
+        class="flex flex-wrap items-center justify-between gap-2 bg-status-danger-soft/45 px-4 py-2.5 text-xs text-status-danger"
+      >
+        <span>{errorMessage}</span>
+        {#if isOnline && supportsSettings}
+          <Button
+            variant="secondary"
+            size="xs"
+            data-testid="auto-rename-reload-btn"
+            disabled={isLoading || saving}
+            onclick={() => void reloadSettings()}
+          >
+            {hasConflict ? "Обновить с узла" : "Повторить"}
+          </Button>
+        {/if}
+      </div>
+    {/if}
 
-  .arBox {
-    scroll-margin-block-start: 2.5rem;
-    border: 1px solid rgba(240, 236, 224, 0.08);
-    border-radius: 0.75rem;
-    background: #10100f;
-    overflow: hidden;
-    transition: background-color 0.6s;
-  }
+    {#if isOnline && supportsSettings && isLoaded}
+      <div class="flex items-center justify-between gap-4 px-4 py-3.5">
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[0.8125rem] font-medium text-text-primary">
+              Автоматическое переименование
+            </span>
+            {#if showActiveBadge}
+              <span data-testid="auto-rename-active-badge">
+                <Badge tone="online">Активно</Badge>
+              </span>
+            {/if}
+          </div>
+          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
+            Задаёт короткое название новой сессии по первому сообщению и включает кнопку «Перегенерировать название» в шапке.
+          </p>
+        </div>
+        <Switch
+          checked={currentEnabled}
+          ariaLabel="Автоматическое переименование сессий"
+          testId="auto-rename-toggle"
+          disabled={!canEdit || saving}
+          {isPhone}
+          onChange={() => void handleToggle()}
+        />
+      </div>
 
-  .arBox.arHit {
-    box-shadow: inset 2px 0 0 var(--zavod-accent);
-  }
+      <div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <div class="min-w-0 flex-1">
+          <div class="text-[0.8125rem] font-medium text-text-primary">Среда и модель</div>
+          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
+            Исполнитель, модель и глубина рассуждения для генерации заголовков на этом узле.
+          </p>
+        </div>
+        <div class="shrink-0">
+          {#if node.capabilities.length > 0 || Boolean(currentHarness)}
+            <div class="inline-flex max-w-full items-center rounded-[0.4375rem] border border-border-default bg-bg-field p-[1px] transition-colors hover:border-border-strong">
+              <ComposerModelMenu
+                bind:open={modelMenuOpen}
+                mode="draft"
+                params={pickerParams}
+                disabled={!canEdit || saving}
+                disabledReason={pickerDisabledReason}
+                refreshingCapabilities={refreshingModels}
+                onRefreshCapabilities={onRefreshNodes ? handleRefreshModels : undefined}
+                showServiceTier={false}
+                {isPhone}
+                popoverSide="bottom"
+                popoverZIndexVar="--zavod-z-popover-top"
+                triggerTestId="auto-rename-model-trigger"
+                menuTestId="auto-rename-model-menu"
+                onSelectHarness={handleSelectHarness}
+                onChange={handleModelOrThinkingChange}
+              />
+            </div>
+          {:else}
+            <div class="inline-flex items-center gap-2">
+              <span class="text-xs text-text-muted">Нет доступных сред</span>
+              {#if onRefreshNodes}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  data-testid="auto-rename-refresh-models-btn"
+                  disabled={refreshingModels}
+                  onclick={() => void handleRefreshModels({ refresh: true })}
+                >
+                  {refreshingModels ? "Обновление…" : "Обновить"}
+                </Button>
+              {/if}
+            </div>
+          {/if}
+        </div>
+      </div>
 
-  .arRow {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    column-gap: 1.75rem;
-    row-gap: 0.75rem;
-    min-height: 4.5rem;
-    padding: 1.125rem 1.25rem;
-  }
-
-  .arRow + .arRow {
-    border-top: 1px solid rgba(240, 236, 224, 0.07);
-  }
-
-  .arTxt {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-
-  .arTtl {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    font-size: 1rem;
-    font-weight: 500;
-    color: var(--zavod-text-primary);
-  }
-
-  .arHint {
-    margin: 0.25rem 0 0;
-    font-size: 0.875rem;
-    color: #a5a5a5;
-    text-wrap: pretty;
-  }
-
-  .arCtl {
-    display: flex;
-    align-items: center;
-    justify-self: end;
-    min-width: 0;
-  }
-
-  .arBadge {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 0.5rem;
-    border-radius: 999px;
-    border: 1px solid rgba(118, 183, 146, 0.35);
-    background: rgba(118, 183, 146, 0.12);
-    color: #9ed4b4;
-    font-size: 0.71875rem;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
-  .arSwitch {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5625rem;
-    height: 2.125rem;
-    padding: 0 0.75rem 0 0.5rem;
-    border: 1px solid rgba(240, 236, 224, 0.12);
-    border-radius: 0.5rem;
-    background: #151514;
-    color: var(--zavod-text-primary);
-    font-size: 0.875rem;
-    cursor: pointer;
-    transition: border-color 0.15s, background-color 0.15s;
-  }
-
-  .arSwitch:hover:not(:disabled) {
-    border-color: rgba(255, 255, 255, 0.2);
-    background: #1a1a18;
-  }
-
-  .arSwitch:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  .arSwitchTrack {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    width: 2rem;
-    height: 1.125rem;
-    padding: 2px;
-    border-radius: 999px;
-    background: #30302e;
-    transition: background-color 0.16s ease;
-    flex: none;
-  }
-
-  .arSwitchTrack[data-checked="true"] {
-    background: #3d9a72;
-  }
-
-  .arSwitchThumb {
-    width: 0.875rem;
-    height: 0.875rem;
-    border-radius: 999px;
-    background: #f0efe9;
-    transform: translateX(0);
-    transition: transform 0.16s ease;
-  }
-
-  .arSwitchTrack[data-checked="true"] .arSwitchThumb {
-    transform: translateX(0.875rem);
-  }
-
-  .arSwitchLabel {
-    white-space: nowrap;
-  }
-
-  .arPickerBox {
-    display: inline-flex;
-    align-items: center;
-    max-width: 100%;
-    border: 1px solid rgba(240, 236, 224, 0.12);
-    border-radius: 0.5rem;
-    background: #151514;
-    padding: 1px;
-  }
-
-  .arPickerBox:hover {
-    border-color: rgba(255, 255, 255, 0.2);
-  }
-
-  .arEmptyModels {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-
-  .arMuted {
-    font-size: 0.84375rem;
-    color: var(--zavod-text-muted);
-  }
-
-  .arStatus {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.875rem 1.25rem;
-    color: var(--zavod-text-muted);
-    font-size: 0.84375rem;
-    line-height: 1.45;
-  }
-
-  .arWarnBar {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.5rem;
-    padding: 0.75rem 1.25rem;
-    border-top: 1px solid rgba(240, 236, 224, 0.07);
-    background: rgba(227, 163, 59, 0.08);
-    color: #efb17e;
-    font-size: 0.8125rem;
-    line-height: 1.45;
-  }
-
-  .arWarnBar :global(.arWarnIcon) {
-    flex: none;
-    margin-top: 2px;
-  }
-
-  .arErrBar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    padding: 0.75rem 1.25rem;
-    border-top: 1px solid rgba(240, 236, 224, 0.07);
-    background: rgba(255, 157, 143, 0.06);
-    color: var(--zavod-status-danger);
-    font-size: 0.84375rem;
-    line-height: 1.45;
-  }
-
-  .arBtn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 1.875rem;
-    padding: 0 0.75rem;
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 0.5rem;
-    background: transparent;
-    color: #d4d4d4;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .arBtn:hover:not(:disabled) {
-    background: #151515;
-  }
-
-  .arBtn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  @media (max-width: 640px) {
-    .arRow {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .arCtl {
-      justify-self: start;
-    }
-  }
-</style>
+      {#if incompleteHint}
+        <div
+          role="status"
+          data-testid="auto-rename-incomplete-hint"
+          class="flex items-start gap-2 bg-status-warning-soft/35 px-4 py-2.5 text-xs leading-relaxed text-[#efb17e]"
+        >
+          <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+          <span>{incompleteHint}</span>
+        </div>
+      {/if}
+    {/if}
+  </div>
+</section>

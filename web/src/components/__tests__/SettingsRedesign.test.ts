@@ -114,7 +114,7 @@ describe("Settings redesign contracts", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses the exact same SelectMenu combobox for default access mode on both codex and agy tabs", async () => {
+  it("reuses ComposerAccessMenu on both codex and agy tabs and never renders active session banner", async () => {
     const prefs = new PreferencesStore({ storage: createMemoryStorage() });
     const node = makeNode();
     prefs.serverSyncLoaded = true;
@@ -128,6 +128,12 @@ describe("Settings redesign contracts", () => {
         activeNode: node,
         localNodeId: node.nodeId,
         nodes: [node],
+        session: {
+          id: "sess-active-1",
+          title: "Should Never Show In Settings",
+          harness: "agy",
+          permissionMode: "auto",
+        } as unknown as Parameters<typeof SettingsModal>[1]["session"],
         onClose: vi.fn(),
       },
     });
@@ -135,26 +141,42 @@ describe("Settings redesign contracts", () => {
     try {
       await flushMicrotasks();
 
+      // Active session banner must NOT appear in Settings.
+      expect(document.body.textContent).not.toContain("Открытая сессия");
+      expect(document.body.textContent).not.toContain("Should Never Show In Settings");
+
+      // Switch to codex tab first (session harness was agy, so agy tab opens by default).
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-codex"]')!
+        .click();
+      await flushMicrotasks();
+
       const codexTrigger = document.querySelector<HTMLButtonElement>(
         '[data-testid="pref-access-mode-codex"]',
       )!;
       expect(codexTrigger).not.toBeNull();
       expect(codexTrigger.tagName).toBe("BUTTON");
-      expect(codexTrigger.getAttribute("aria-haspopup")).toBe("listbox");
+      expect(codexTrigger.getAttribute("aria-haspopup")).toBe("menu");
 
       codexTrigger.click();
       await flushMicrotasks();
-      expect(
-        document.querySelectorAll('[data-testid="pref-access-mode-codex-menu"] [role="option"]')
-          .length,
-      ).toBe(3);
+      const codexMenu = document.querySelector<HTMLElement>(
+        '[data-testid="pref-access-mode-codex-menu"]',
+      )!;
+      expect(codexMenu).not.toBeNull();
+      expect(codexMenu.parentElement?.getAttribute("style") ?? "").toContain(
+        "z-index: var(--zavod-z-popover-top)",
+      );
+      expect(codexMenu.querySelectorAll("[data-permission-mode]").length).toBe(3);
       document
-        .querySelector<HTMLButtonElement>('[data-testid="pref-access-mode-codex-opt-read-only"]')!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pref-access-mode-codex-menu"] [data-permission-mode="read-only"]',
+        )!
         .click();
       await flushMicrotasks();
       expect(prefs.harnessDefaultModes.codex).toBe("read-only");
 
-      // Switch to adjacent agy tab: must use the exact same SelectMenu trigger contract.
+      // Switch to adjacent agy tab: must reuse the exact same ComposerAccessMenu contract.
       document
         .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
         .click();
@@ -165,16 +187,18 @@ describe("Settings redesign contracts", () => {
       )!;
       expect(agyTrigger).not.toBeNull();
       expect(agyTrigger.tagName).toBe("BUTTON");
-      expect(agyTrigger.getAttribute("aria-haspopup")).toBe("listbox");
+      expect(agyTrigger.getAttribute("aria-haspopup")).toBe("menu");
 
       agyTrigger.click();
       await flushMicrotasks();
       expect(
-        document.querySelectorAll('[data-testid="pref-access-mode-agy-menu"] [role="option"]')
+        document.querySelectorAll('[data-testid="pref-access-mode-agy-menu"] [data-permission-mode]')
           .length,
       ).toBe(5);
       document
-        .querySelector<HTMLButtonElement>('[data-testid="pref-access-mode-agy-opt-accept-edits"]')!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pref-access-mode-agy-menu"] [data-permission-mode="accept-edits"]',
+        )!
         .click();
       await flushMicrotasks();
       expect(prefs.harnessDefaultModes.agy).toBe("accept-edits");
@@ -184,7 +208,7 @@ describe("Settings redesign contracts", () => {
     }
   });
 
-  it("renders font options in their own font-family, updates readingFontSize live, and uses SegmentedControl radiogroup for feed width", async () => {
+  it("renders font options in their own font-family, steps readingFontSize across 10..28, uses real TurnCard preview, and SegmentedControl for feed width", async () => {
     const prefs = new PreferencesStore({ storage: createMemoryStorage() });
     const comp = mount(SettingsModal, {
       target: host,
@@ -198,6 +222,12 @@ describe("Settings redesign contracts", () => {
 
     try {
       await flushMicrotasks();
+
+      // Real TurnCard feed preview must render actual user bubble, X-Ray action strip, and MarkdownBody.
+      const preview = document.querySelector<HTMLElement>('[data-testid="pref-feed-preview"]')!;
+      expect(preview.querySelector('[data-user-bubble="true"]')).not.toBeNull();
+      expect(preview.querySelector('[data-action-group-toggle="true"]')).not.toBeNull();
+      expect(preview.querySelector(".markdown-body")).not.toBeNull();
 
       // Reading font SelectMenu renders each option in its own fontFamily.
       const fontTrigger = document.querySelector<HTMLButtonElement>(
@@ -218,21 +248,28 @@ describe("Settings redesign contracts", () => {
       await flushMicrotasks();
       expect(prefs.readingFont).toBe("mono");
 
-      // Reading font size selector updates store + CSS custom property.
-      const sizeTrigger = document.querySelector<HTMLButtonElement>(
-        '[data-testid="pref-reading-font-size"]',
+      // Reading font size stepper updates store + CSS custom property by 1px steps.
+      const sizeValue = document.querySelector<HTMLElement>(
+        '[data-testid="pref-reading-font-size-value"]',
       )!;
-      expect(sizeTrigger.textContent?.trim()).toBe("15 px");
-      sizeTrigger.click();
+      const incBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-reading-font-size-inc"]',
+      )!;
+      const decBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-reading-font-size-dec"]',
+      )!;
+      expect(sizeValue.textContent?.trim()).toBe("15 px");
+      incBtn.click();
+      incBtn.click();
       await flushMicrotasks();
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="pref-reading-font-size-opt-18"]')!
-        .click();
-      await flushMicrotasks();
-      expect(prefs.readingFontSize).toBe(18);
+      expect(prefs.readingFontSize).toBe(17);
+      expect(sizeValue.textContent?.trim()).toBe("17 px");
       expect(document.documentElement.style.getPropertyValue("--zavod-reading-font-size")).toBe(
-        "18px",
+        "17px",
       );
+      decBtn.click();
+      await flushMicrotasks();
+      expect(prefs.readingFontSize).toBe(16);
 
       // Feed column width uses SegmentedControl radiogroup.
       const widthGroup = document.querySelector<HTMLElement>(
@@ -601,6 +638,63 @@ describe("Settings redesign contracts", () => {
       await flushMicrotasks();
 
       expect(nameInput.value).toBe("Unsaved Draft Name");
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("marks only the actual localNodeId as 'этот' and treats remote peers with role='local' as remote", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const localMac = makeNode({
+      nodeId: "sc-mac-02104",
+      name: "sc-mac-02104",
+      role: "local",
+      platform: "darwin/arm64",
+    });
+    const remotePeerAlsoLocalRole = makeNode({
+      nodeId: "agent-dev",
+      name: "agent-dev",
+      role: "local",
+      platform: "linux/amd64",
+    });
+    const onLoadNodeSettings = vi.fn(
+      async (): Promise<Schemas["NodeSettingsResponse"]> => ({
+        version: 2,
+        settings: { nodeDisplayName: "Agent Dev", nodeIcon: "server" },
+      }),
+    );
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "session",
+        localNodeId: localMac.nodeId,
+        activeNode: localMac,
+        nodes: [remotePeerAlsoLocalRole, localMac],
+        onLoadNodeSettings,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      const localTab = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-tab-sc-mac-02104"]',
+      )!;
+      const remoteTab = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-tab-agent-dev"]',
+      )!;
+      expect(localTab.textContent).toContain("этот");
+      expect(remoteTab.textContent).not.toContain("этот");
+
+      // Switching to remotePeerAlsoLocalRole must load its remote NodeSettings, not treat it as local.
+      remoteTab.click();
+      await flushMicrotasks();
+      expect(onLoadNodeSettings).toHaveBeenCalledWith("agent-dev");
     } finally {
       await unmount(comp);
       prefs.destroy();

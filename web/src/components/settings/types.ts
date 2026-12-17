@@ -1,4 +1,5 @@
 import type { NodeInfo, Schemas } from "../../gen/client.js";
+import { isLocalNode } from "../../lib/nodeIcons.js";
 import type {
   LocalFieldChange,
   ResettableSettingsSectionId,
@@ -6,7 +7,7 @@ import type {
   SinglePreferenceUndoSpec,
 } from "../../stores/preferences.svelte.js";
 
-export type NodeSubScreen = "access" | "integrations" | "launch" | "devices";
+export type NodeSubScreen = "harnesses" | "integrations" | "node";
 
 export type SettingsRoute =
   | { readonly kind: "delivery" }
@@ -59,6 +60,5 @@ export function nodeIsLocal(
   node: Pick<NodeInfo, "nodeId" | "role"> | null | undefined,
   localNodeId: string | null | undefined,
 ): boolean {
-  if (!node) return false;
-  return node.role === "local" || (Boolean(localNodeId) && node.nodeId === localNodeId);
+  return isLocalNode(node, localNodeId);
 }

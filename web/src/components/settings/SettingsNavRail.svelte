@@ -50,10 +50,9 @@
   }: Props = $props();
 
   const NODE_SUBS: readonly { readonly id: NodeSubScreen; readonly label: string }[] = [
-    { id: "access", label: "Доступ" },
+    { id: "harnesses", label: "Среды" },
     { id: "integrations", label: "Интеграции" },
-    { id: "launch", label: "Запуск сред" },
-    { id: "devices", label: "Устройства" },
+    { id: "node", label: "Узел" },
   ];
 
   let pickerOpen = $state(false);
@@ -86,7 +85,7 @@
     orderedNodes.find((n) => n.nodeId === activeNodeId) ?? orderedNodes[0] ?? null,
   );
   const activeSub = $derived<NodeSubScreen>(
-    route.kind === "node" ? route.sub : "access",
+    route.kind === "node" ? route.sub : "harnesses",
   );
   const useSwitcher = $derived(orderedNodes.length >= 7);
 
@@ -279,7 +278,7 @@
               onNavigate({
                 kind: "node",
                 nodeId: onlyNode.nodeId,
-                sub: route.kind === "node" ? route.sub : "access",
+                sub: route.kind === "node" ? route.sub : "harnesses",
               })}
             class="mb-1 flex w-full items-center gap-1.5 rounded-md px-2.5 py-1 text-left text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
           >
@@ -301,7 +300,7 @@
           {#each NODE_SUBS as sub (sub.id)}
             <button
               type="button"
-              data-testid={sub.id === "access"
+              data-testid={sub.id === "harnesses"
                 ? "settings-section-tab-session"
                 : `settings-node-sub-${onlyNode.nodeId}-${sub.id}`}
               aria-current={isSubActive(onlyNode.nodeId, sub.id) ? "page" : undefined}
@@ -451,7 +450,7 @@
                   onNavigate({
                     kind: "node",
                     nodeId: node.nodeId,
-                    sub: route.kind === "node" ? route.sub : "access",
+                    sub: route.kind === "node" ? route.sub : "harnesses",
                   })}
                 class="flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1.5 text-left text-[0.8125rem] transition-colors cursor-pointer {isPhone
                   ? 'min-h-[44px]'

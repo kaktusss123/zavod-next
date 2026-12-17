@@ -840,18 +840,18 @@
 
 <style>
   .atlHeading {
-    margin: 1.375rem 0 0.5rem;
-    padding: 0 1rem;
+    margin: 0 0 0.625rem;
+    padding: 0;
     font-size: 0.8125rem;
     font-weight: 500;
-    color: var(--zavod-text-muted);
+    color: var(--zavod-text-secondary);
   }
 
   .atlBox {
     scroll-margin-block-start: 2.5rem;
     border: 1px solid var(--zavod-border-subtle);
-    border-radius: 0.75rem;
-    background: var(--zavod-bg-panel);
+    border-radius: 0.5rem;
+    background: var(--zavod-bg-surface);
     color: var(--zavod-text-secondary);
     font-size: 0.8125rem;
     line-height: 1.45;

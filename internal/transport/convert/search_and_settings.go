@@ -67,9 +67,9 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 		v := api.NodeSettingsReadingFont(st.Settings.ReadingFont)
 		readingFont = &v
 	}
-	var readingFontSize *api.NodeSettingsReadingFontSize
+	var readingFontSize *int
 	if st.Settings.ReadingFontSize != 0 {
-		v := api.NodeSettingsReadingFontSize(st.Settings.ReadingFontSize)
+		v := st.Settings.ReadingFontSize
 		readingFontSize = &v
 	}
 	nodeDisplayName := strPtr(st.Settings.NodeDisplayName)
@@ -123,7 +123,7 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 		out.ReadingFont = string(*in.ReadingFont)
 	}
 	if in.ReadingFontSize != nil {
-		out.ReadingFontSize = int(*in.ReadingFontSize)
+		out.ReadingFontSize = *in.ReadingFontSize
 	}
 	if in.NodeDisplayName != nil {
 		out.NodeDisplayName = *in.NodeDisplayName

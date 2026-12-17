@@ -6,7 +6,7 @@
     PeersListResponse,
     ZavodApi,
   } from "../../lib/api.js";
-  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import { isLocalNode, resolveNodeIcon } from "../../lib/nodeIcons.js";
   import {
     directInviteError,
     formatInviteCode,
@@ -84,8 +84,11 @@
   let removing = $state(false);
   let removeError = $state<string | null>(null);
 
+  const effectiveLocalNodeId = $derived(
+    localNodeId ?? nodes.find((n) => n.role === "local")?.nodeId ?? null,
+  );
   const localNode = $derived(
-    nodes.find((n) => n.role === "local" || n.nodeId === localNodeId) ?? nodes[0] ?? null,
+    nodes.find((n) => isLocalNode(n, effectiveLocalNodeId)) ?? nodes[0] ?? null,
   );
   const localLabel = $derived(
     localNode ? preferences.getNodeDisplayName(localNode) : "текущий узел",
@@ -279,9 +282,7 @@
   }
 
   function findKnownNode(peerId?: string, name?: string): NodeInfo | undefined {
-    const remoteNodes = nodes.filter(
-      (n) => n.role !== "local" && (!localNodeId || n.nodeId !== localNodeId),
-    );
+    const remoteNodes = nodes.filter((n) => !isLocalNode(n, effectiveLocalNodeId));
     if (peerId) {
       const byId = remoteNodes.find((n) => n.nodeId === peerId);
       if (byId) return byId;

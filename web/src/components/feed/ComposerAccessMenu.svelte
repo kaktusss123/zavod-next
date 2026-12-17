@@ -28,6 +28,12 @@
     refreshingCapabilities?: boolean;
     onRefreshCapabilities?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
     isPhone?: boolean;
+    popoverSide?: "top" | "bottom";
+    popoverZIndexVar?: string;
+    triggerVariant?: "composer" | "field";
+    triggerTestId?: string;
+    menuTestId?: string;
+    triggerClass?: string;
     onChange: (mode: string | null) => void | Promise<boolean>;
   }
 
@@ -46,12 +52,25 @@
     refreshingCapabilities = false,
     onRefreshCapabilities,
     isPhone = false,
+    popoverSide = "top",
+    popoverZIndexVar = "--zavod-z-menu",
+    triggerVariant = "composer",
+    triggerTestId = "composer-access",
+    menuTestId = "composer-access-menu",
+    triggerClass = "",
     onChange,
   }: Props = $props();
 
   let triggerEl = $state<HTMLButtonElement | null>(null);
+  let menuContentEl = $state<HTMLDivElement | null>(null);
   const AUTO_REFRESH_COOLDOWN_MS = 20_000;
   let lastAutoRefreshMs = 0;
+
+  function mergeFloatingStyle(style: unknown, zIndex: string): string {
+    const base = typeof style === "string" ? style.trim() : "";
+    if (!base) return `z-index: ${zIndex};`;
+    return base.endsWith(";") ? `${base} z-index: ${zIndex};` : `${base}; z-index: ${zIndex};`;
+  }
 
   $effect(() => {
     if (!open || !onRefreshCapabilities) return;
@@ -175,8 +194,10 @@
             bind:this={triggerEl}
             type="button"
             disabled={isDisabled}
-            data-testid="composer-access"
+            data-testid={triggerTestId}
             data-elevated={isElevated ? "true" : "false"}
+            aria-haspopup="menu"
+            aria-expanded={open}
             aria-label="Режим доступа: {needsExplicitChoice
               ? 'не выбран'
               : label}{valueUnavailable
@@ -184,20 +205,49 @@
               : metadataChanged
                 ? ' (требуется подтверждение)'
                 : ''}"
-            class="inline-flex items-center justify-center rounded-[0.4375rem] text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-              ? 'h-11 w-11 shrink-0 p-0'
-              : 'min-h-[2rem] min-w-0 max-w-[12.5rem] gap-[0.3125rem] px-[0.375rem] py-[0.3125rem]'} {isWarmAccent
-              ? 'text-[#f3ae75] hover:text-[#f8c498]'
-              : metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
-                ? 'text-[#efb17e] hover:text-[#f5c49b]'
-                : 'text-[#aaaaaa] hover:text-[#e0e0dc]'}"
+            class={triggerVariant === "field"
+              ? `inline-flex items-center justify-between gap-2 rounded-[0.4375rem] border px-2.5 text-[0.8125rem] leading-tight transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+                  isPhone ? "min-h-[44px]" : "h-[2.125rem]"
+                } ${
+                  isWarmAccent
+                    ? "border-[rgba(227,163,59,0.42)] bg-[rgba(227,163,59,0.12)] text-[#f3c169] hover:bg-[rgba(227,163,59,0.18)]"
+                    : "border-border-default bg-bg-field text-text-primary hover:border-border-strong hover:bg-bg-surface"
+                } ${triggerClass}`
+              : `inline-flex items-center justify-center rounded-[0.4375rem] text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-[#202020] data-[state=open]:bg-[#202020] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
+                  isPhone
+                    ? "h-11 w-11 shrink-0 p-0"
+                    : "min-h-[2rem] min-w-0 max-w-[12.5rem] gap-[0.3125rem] px-[0.375rem] py-[0.3125rem]"
+                } ${
+                  isWarmAccent
+                    ? "text-[#f3ae75] hover:text-[#f8c498]"
+                    : metadataChanged || needsExplicitChoice || (canClear && valueUnavailable)
+                      ? "text-[#efb17e] hover:text-[#f5c49b]"
+                      : "text-[#aaaaaa] hover:text-[#e0e0dc]"
+                } ${triggerClass}`}
           >
-            <Icon name={iconName} size={isPhone ? 16 : 15} class="shrink-0" />
-            {#if !isPhone}
-              <span class="min-w-0 truncate">{label}</span>
-            {/if}
-            {#if saving}
-              <Icon name="loader-circle" size={12} class="shrink-0 animate-spin" />
+            {#if triggerVariant === "field"}
+              <span class="flex min-w-0 items-center gap-2">
+                <Icon name={iconName} size={15} class="shrink-0" />
+                <span class="min-w-0 truncate">{label}</span>
+              </span>
+              <span class="inline-flex shrink-0 items-center gap-1.5">
+                {#if saving}
+                  <Icon name="loader-circle" size={12} class="shrink-0 animate-spin" />
+                {/if}
+                <Icon
+                  name="chevron-down"
+                  size={13}
+                  class="shrink-0 text-text-muted transition-transform duration-150 {open ? 'rotate-180' : ''}"
+                />
+              </span>
+            {:else}
+              <Icon name={iconName} size={isPhone ? 16 : 15} class="shrink-0" />
+              {#if !isPhone}
+                <span class="min-w-0 truncate">{label}</span>
+              {/if}
+              {#if saving}
+                <Icon name="loader-circle" size={12} class="shrink-0 animate-spin" />
+              {/if}
             {/if}
           </button>
         {/snippet}
@@ -205,20 +255,36 @@
 
       <Popover.Portal>
         <Popover.Content
-          side="top"
+          side={popoverSide}
           align="start"
           sideOffset={8}
           collisionPadding={8}
           avoidCollisions={true}
           sticky="always"
+          updatePositionStrategy="always"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            menuContentEl?.focus();
+          }}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
             restoreFocusWithoutTooltip(triggerEl);
           }}
-          data-testid="composer-access-menu"
-          style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(362px,calc(100vw-16px))] max-h-[min(464px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          style="z-index: var({popoverZIndexVar});"
         >
+          {#snippet child({ wrapperProps, props })}
+            <div
+              {...wrapperProps}
+              style={mergeFloatingStyle(wrapperProps.style, `var(${popoverZIndexVar})`)}
+            >
+              <div
+                {...props}
+                bind:this={menuContentEl}
+                tabindex="-1"
+                data-testid={menuTestId}
+                style={mergeFloatingStyle(props.style, `var(${popoverZIndexVar})`)}
+                class="flex w-[min(362px,calc(100vw-16px))] max-h-[min(464px,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+              >
           <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             {#if savedText}
               <div
@@ -279,7 +345,7 @@
                   data-permission-mode={mode}
                   data-elevated={meta.elevated ? "true" : "false"}
                   onclick={() => void handleSelect(mode)}
-                  class="flex w-full min-w-0 items-start gap-[0.625rem] rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+                  class="flex w-full min-w-0 items-start gap-[0.625rem] rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left transition-colors hover:bg-[#303030] focus-visible:!outline-2 focus-visible:!-outline-offset-2 focus-visible:!outline-focus-ring disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''} {active
                     ? 'bg-[#252525]'
@@ -320,6 +386,9 @@
               {/each}
             </div>
           </div>
+              </div>
+            </div>
+          {/snippet}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
