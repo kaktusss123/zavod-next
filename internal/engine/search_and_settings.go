@@ -107,47 +107,87 @@ func (e *Engine) permissionRulesForHarness(harness string) (domain.HarnessPermis
 	}, true
 }
 
-func (e *Engine) maybeAutoRespondPermissionDialog(sessionID string, dialog domain.Dialog) {
-	if (dialog.Kind != "confirm" && dialog.Kind != "permission") ||
+type pendingAutoDialogDelivery struct {
+	baseCtx context.Context
+	cmd     domain.RespondDialogCmd
+	lease   domain.DialogAnswerLease
+	target  dialogDeliveryTarget
+}
+
+// beginAutoPermissionDialogLocked evaluates automatic permission rules and
+// claims the answering lease while OnDialogOpen still holds commitPublishMu.
+// Doing pending -> answering synchronously keeps PatchSession from revoking
+// auto-approval between decision and lease, and prevents an auto-approved
+// dialog from briefly flipping the session to waiting_input and resetting
+// status_changed_at.
+func (e *Engine) beginAutoPermissionDialogLocked(
+	ctx context.Context,
+	dialog domain.Dialog,
+	target dialogDeliveryTarget,
+) *pendingAutoDialogDelivery {
+	if dialog.RequestID == "" ||
+		(dialog.Kind != "confirm" && dialog.Kind != "permission") ||
 		(len(dialog.PayloadJSON) == 0 && len(dialog.SchemaJSON) == 0) {
-		return
+		return nil
 	}
 	e.nodeSettingsMu.RLock()
 	hasAnyRules := len(e.nodeSettings.PermissionRules) > 0
 	e.nodeSettingsMu.RUnlock()
 	if (!hasAnyRules && !dialog.AutoApproveOnce) || e.isShuttingDown() {
+		return nil
+	}
+	baseCtx := e.baseCtx
+	if baseCtx == nil || baseCtx.Err() != nil {
+		return nil
+	}
+	if target.blocked || target.driver == nil || target.launchID == 0 {
+		return nil
+	}
+	sess, err := e.store.GetSession(ctx, dialog.SessionID)
+	if err != nil {
+		return nil
+	}
+	decision := e.automaticPermissionDecision(sess, dialog)
+	if decision == "" {
+		return nil
+	}
+	answerJSON, err := json.Marshal(map[string]string{"decision": decision})
+	if err != nil {
+		return nil
+	}
+	cmd := domain.RespondDialogCmd{
+		CommandID:  "auto-perm-" + dialog.RequestID,
+		SessionID:  dialog.SessionID,
+		RequestID:  dialog.RequestID,
+		AnswerJSON: answerJSON,
+	}
+	lease, err := e.store.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  cmd.CommandID,
+		BodyHash:   computeBodyHash(cmd.AnswerJSON),
+		SessionID:  cmd.SessionID,
+		RequestID:  cmd.RequestID,
+		AttemptID:  newID(),
+		AnswerJSON: cmd.AnswerJSON,
+	})
+	if err != nil || lease.Replayed {
+		return nil
+	}
+	return &pendingAutoDialogDelivery{
+		baseCtx: baseCtx,
+		cmd:     cmd,
+		lease:   lease,
+		target:  target,
+	}
+}
+
+func (e *Engine) dispatchAutoPermissionDialog(auto *pendingAutoDialogDelivery) {
+	if auto == nil {
 		return
 	}
-
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
-		ctx := e.baseCtx
-		if ctx == nil || ctx.Err() != nil {
-			return
-		}
-		e.commitPublishMu.Lock()
-		sess, err := e.store.GetSession(ctx, sessionID)
-		if err != nil {
-			e.commitPublishMu.Unlock()
-			return
-		}
-		decision := e.automaticPermissionDecision(sess, dialog)
-		if decision == "" {
-			e.commitPublishMu.Unlock()
-			return
-		}
-		answerJSON, err := json.Marshal(map[string]string{"decision": decision})
-		if err != nil {
-			e.commitPublishMu.Unlock()
-			return
-		}
-		_, _ = e.respondDialogLocked(ctx, domain.RespondDialogCmd{
-			CommandID:  "auto-perm-" + dialog.RequestID,
-			SessionID:  sessionID,
-			RequestID:  dialog.RequestID,
-			AnswerJSON: answerJSON,
-		})
+		_, _ = e.runDialogDelivery(auto.baseCtx, auto.cmd, auto.lease, auto.target)
 	}()
 }
 

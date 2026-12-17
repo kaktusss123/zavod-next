@@ -314,6 +314,25 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 
 	s.rt.mu.Lock()
 	s.rt.openDialogs[dialog.RequestID] = s.launchAttemptID
+	target := dialogDeliveryTarget{
+		runtime:  s.rt,
+		driver:   s.rt.driverSession,
+		launchID: s.rt.activeLaunchID,
+		stopGen:  s.rt.stopGen,
+		blocked:  s.rt.deleted || s.rt.stopping || s.rt.activeLaunchID != s.launchAttemptID,
+	}
+	s.rt.mu.Unlock()
+
+	if auto := s.engine.beginAutoPermissionDialogLocked(ctx, dialog, target); auto != nil {
+		s.engine.publishSessionAndShell(ev)
+		if auto.lease.Event != nil {
+			s.engine.publishSessionAndShell(*auto.lease.Event)
+		}
+		s.engine.dispatchAutoPermissionDialog(auto)
+		return nil
+	}
+
+	s.rt.mu.Lock()
 	shouldWait := !s.rt.deleted && !s.rt.stopping && s.rt.status != domain.SessionStatusWaitingInput
 	if shouldWait {
 		s.rt.status = domain.SessionStatusWaitingInput
@@ -325,7 +344,6 @@ func (s *driverSink) OnDialogOpen(ctx context.Context, dialog domain.Dialog) err
 	if shouldWait {
 		_, _, _ = s.engine.updateSessionRuntimeLocked(ctx, s.sessionID, domain.SessionStatusWaitingInput)
 	}
-	s.engine.maybeAutoRespondPermissionDialog(s.sessionID, dialog)
 	return nil
 }
 

@@ -16,8 +16,10 @@ import {
   formatCompactAge,
   formatCompletedAgeLabel,
   formatProjectSummary,
+  formatRunningAgeLabel,
   formatSyncAge,
   formatTooltipProjects,
+  formatWaitingAgeLabel,
   getNodeSummaryFreshness,
   getSessionStatusChangedAt,
   sanitizeSessionPreview,
@@ -750,6 +752,8 @@ describe("sessionList domain rules", () => {
     expect(formatCompactAge("not-a-date", now)).toBeNull();
     expect(formatCompactAge(iso(0), Number.NaN)).toBeNull();
     expect(formatCompletedAgeLabel(undefined, now)).toBeNull();
+    expect(formatRunningAgeLabel(undefined, now)).toBeNull();
+    expect(formatWaitingAgeLabel(undefined, now)).toBeNull();
 
     // Future timestamp (clock skew) clamps to <1m rather than negative values.
     expect(formatCompactAge(iso(-120_000), now)).toBe("<1m");
@@ -758,12 +762,24 @@ describe("sessionList domain rules", () => {
     expect(formatCompletedAgeLabel(iso(30_000), now)).toBe(
       "Завершена меньше минуты назад",
     );
+    expect(formatRunningAgeLabel(iso(30_000), now)).toBe(
+      "Выполняется меньше минуты",
+    );
+    expect(formatWaitingAgeLabel(iso(30_000), now)).toBe(
+      "Ждёт ответа меньше минуты",
+    );
 
     expect(formatCompactAge(iso(60_000), now)).toBe("1m");
     expect(formatCompactAge(iso(3 * 60_000), now)).toBe("3m");
     expect(formatCompactAge(iso(59 * 60_000), now)).toBe("59m");
     expect(formatCompletedAgeLabel(iso(3 * 60_000), now)).toBe(
       "Завершена 3 мин назад",
+    );
+    expect(formatRunningAgeLabel(iso(7 * 60_000), now)).toBe(
+      "Выполняется 7 мин",
+    );
+    expect(formatWaitingAgeLabel(iso(15 * 60_000), now)).toBe(
+      "Ждёт ответа 15 мин",
     );
 
     expect(formatCompactAge(iso(60 * 60_000), now)).toBe("1h");
@@ -772,23 +788,35 @@ describe("sessionList domain rules", () => {
     expect(formatCompletedAgeLabel(iso(9 * 60 * 60_000), now)).toBe(
       "Завершена 9 ч назад",
     );
+    expect(formatRunningAgeLabel(iso(2 * 60 * 60_000), now)).toBe(
+      "Выполняется 2 ч",
+    );
+    expect(formatWaitingAgeLabel(iso(11 * 60 * 60_000), now)).toBe(
+      "Ждёт ответа 11 ч",
+    );
 
     const day = 24 * 60 * 60_000;
     expect(formatCompactAge(iso(day), now)).toBe("1d");
     expect(formatCompactAge(iso(29 * day), now)).toBe("29d");
     expect(formatCompletedAgeLabel(iso(day), now)).toBe("Завершена 1 дн назад");
+    expect(formatRunningAgeLabel(iso(day), now)).toBe("Выполняется 1 дн");
+    expect(formatWaitingAgeLabel(iso(2 * day), now)).toBe("Ждёт ответа 2 дн");
 
     expect(formatCompactAge(iso(30 * day), now)).toBe("1mo");
     expect(formatCompactAge(iso(364 * day), now)).toBe("11mo");
     expect(formatCompletedAgeLabel(iso(60 * day), now)).toBe(
       "Завершена 2 мес назад",
     );
+    expect(formatRunningAgeLabel(iso(60 * day), now)).toBe("Выполняется 2 мес");
+    expect(formatWaitingAgeLabel(iso(60 * day), now)).toBe("Ждёт ответа 2 мес");
 
     expect(formatCompactAge(iso(365 * day), now)).toBe("1y");
     expect(formatCompactAge(iso(800 * day), now)).toBe("2y");
     expect(formatCompletedAgeLabel(iso(365 * day), now)).toBe(
       "Завершена 1 г назад",
     );
+    expect(formatRunningAgeLabel(iso(365 * day), now)).toBe("Выполняется 1 г");
+    expect(formatWaitingAgeLabel(iso(365 * day), now)).toBe("Ждёт ответа 1 г");
   });
 
   it("resolves statusChangedAt when present and falls back to updatedAt for older nodes", () => {

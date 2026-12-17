@@ -141,7 +141,196 @@ describe("SessionCard completed status age", () => {
     }
   });
 
-  it("hides status age on non-completed, archived, snoozed, stale, and subagent-active cards", async () => {
+  it("renders status age on active running and waiting_input cards alongside subagent pips without legacy updatedAt fallback", async () => {
+    const nowMs = Date.parse("2026-12-17T12:00:00Z");
+
+    const mounted = [
+      mount(SessionCard, {
+        target: host,
+        props: {
+          item: makeSummary({
+            id: "sess-running-solo",
+            status: "running",
+            result: undefined,
+            runningSubagentCount: 0,
+            statusChangedAt: "2026-12-17T11:53:00Z",
+          }),
+          node: LOCAL_NODE,
+          isLocalNode: true,
+          active: false,
+          wsConnected: true,
+          summarySynced: true,
+          isPhone: false,
+          openSessionStreams: null,
+          openSessionProjects: null,
+          nowMs,
+          inFlight: false,
+          reconciling: false,
+          onSelect: () => {},
+          onArchive: () => {},
+          onRestore: () => {},
+          onDismissError: () => {},
+        },
+      }),
+      mount(SessionCard, {
+        target: host,
+        props: {
+          item: makeSummary({
+            id: "sess-running-subagents",
+            status: "running",
+            result: undefined,
+            runningSubagentCount: 3,
+            statusChangedAt: "2026-12-17T11:46:00Z",
+          }),
+          node: LOCAL_NODE,
+          isLocalNode: true,
+          active: false,
+          wsConnected: true,
+          summarySynced: true,
+          isPhone: false,
+          openSessionStreams: null,
+          openSessionProjects: null,
+          nowMs,
+          inFlight: false,
+          reconciling: false,
+          onSelect: () => {},
+          onArchive: () => {},
+          onRestore: () => {},
+          onDismissError: () => {},
+        },
+      }),
+      mount(SessionCard, {
+        target: host,
+        props: {
+          item: makeSummary({
+            id: "sess-waiting-input",
+            status: "waiting_input",
+            pendingDialogsCount: 1,
+            result: undefined,
+            runningSubagentCount: 1,
+            statusChangedAt: "2026-12-17T10:00:00Z",
+          }),
+          node: LOCAL_NODE,
+          isLocalNode: true,
+          active: false,
+          wsConnected: true,
+          summarySynced: true,
+          isPhone: false,
+          openSessionStreams: null,
+          openSessionProjects: null,
+          nowMs,
+          inFlight: false,
+          reconciling: false,
+          onSelect: () => {},
+          onArchive: () => {},
+          onRestore: () => {},
+          onDismissError: () => {},
+        },
+      }),
+      mount(SessionCard, {
+        target: host,
+        props: {
+          item: makeSummary({
+            id: "sess-running-legacy",
+            status: "running",
+            result: undefined,
+            runningSubagentCount: 1,
+            updatedAt: "2026-12-17T11:55:00Z",
+            statusChangedAt: undefined,
+          }),
+          node: LOCAL_NODE,
+          isLocalNode: true,
+          active: false,
+          wsConnected: true,
+          summarySynced: true,
+          isPhone: false,
+          openSessionStreams: null,
+          openSessionProjects: null,
+          nowMs,
+          inFlight: false,
+          reconciling: false,
+          onSelect: () => {},
+          onArchive: () => {},
+          onRestore: () => {},
+          onDismissError: () => {},
+        },
+      }),
+    ];
+
+    try {
+      await flushAll();
+
+      const soloCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-running-solo"]',
+      );
+      const soloAge = soloCard?.querySelector<HTMLTimeElement>(
+        '[data-testid="card-status-age"]',
+      );
+      expect(soloAge?.textContent?.trim()).toBe("7m");
+      expect(soloAge?.getAttribute("data-status-age-kind")).toBe("running");
+      expect(soloAge?.getAttribute("datetime")).toBe("2026-12-17T11:53:00Z");
+      expect(soloCard?.querySelector('[data-testid="card-activity-bars"]')).toBeNull();
+      expect(soloCard?.querySelector(".sr-only")?.textContent?.trim()).toContain(
+        "Выполняется 7 мин",
+      );
+
+      const subCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-running-subagents"]',
+      );
+      const subPips = subCard?.querySelector<HTMLElement>(
+        '[data-testid="card-activity-bars"]',
+      );
+      const subAge = subCard?.querySelector<HTMLTimeElement>(
+        '[data-testid="card-status-age"]',
+      );
+      expect(subPips).not.toBeNull();
+      expect(subAge?.textContent?.trim()).toBe("14m");
+      expect(subAge?.getAttribute("data-status-age-kind")).toBe("running");
+      // Option A invariant: subagent pips precede the right-anchored status age.
+      expect(
+        Boolean(
+          subPips &&
+            subAge &&
+            (subPips.compareDocumentPosition(subAge) & Node.DOCUMENT_POSITION_FOLLOWING),
+        ),
+      ).toBe(true);
+      expect(subCard?.querySelector(".sr-only")?.textContent?.trim()).toContain(
+        "Выполняется 14 мин",
+      );
+
+      const waitCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-waiting-input"]',
+      );
+      const waitPips = waitCard?.querySelector<HTMLElement>(
+        '[data-testid="card-activity-bars"]',
+      );
+      const waitAge = waitCard?.querySelector<HTMLTimeElement>(
+        '[data-testid="card-status-age"]',
+      );
+      expect(waitPips).not.toBeNull();
+      expect(waitAge?.textContent?.trim()).toBe("2h");
+      expect(waitAge?.getAttribute("data-status-age-kind")).toBe("waiting");
+      expect(waitCard?.querySelector(".sr-only")?.textContent?.trim()).toContain(
+        "Ждёт ответа 2 ч",
+      );
+
+      const legacyRunningCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-running-legacy"]',
+      );
+      expect(
+        legacyRunningCard?.querySelector('[data-testid="card-activity-bars"]'),
+      ).not.toBeNull();
+      expect(
+        legacyRunningCard?.querySelector('[data-testid="card-status-age"]'),
+      ).toBeNull();
+    } finally {
+      for (const comp of mounted) {
+        unmount(comp);
+      }
+    }
+  });
+
+  it("hides status age on stopping, mismatching attention, error, calm, archived, snoozed, stale, and completed subagent-active cards", async () => {
     const nowMs = Date.parse("2026-12-17T12:00:00Z");
     const snooze = new SnoozeStore();
     snooze.snoozeForever("node-local", "sess-snoozed");
@@ -153,12 +342,27 @@ describe("SessionCard completed status age", () => {
       summarySynced?: boolean;
     }> = [
       {
-        id: "sess-running",
-        item: makeSummary({ id: "sess-running", status: "running", runningSubagentCount: 2 }),
+        id: "sess-stopping",
+        item: makeSummary({ id: "sess-stopping", status: "stopping", result: undefined }),
       },
       {
-        id: "sess-attention",
-        item: makeSummary({ id: "sess-attention", status: "waiting_input", pendingDialogsCount: 1 }),
+        id: "sess-attention-mismatch",
+        item: makeSummary({
+          id: "sess-attention-mismatch",
+          status: "running",
+          pendingDialogsCount: 1,
+          result: undefined,
+        }),
+      },
+      {
+        id: "sess-waiting-legacy",
+        item: makeSummary({
+          id: "sess-waiting-legacy",
+          status: "waiting_input",
+          pendingDialogsCount: 1,
+          result: undefined,
+          statusChangedAt: undefined,
+        }),
       },
       {
         id: "sess-error",
@@ -186,7 +390,7 @@ describe("SessionCard completed status age", () => {
       },
       {
         id: "sess-stale",
-        item: makeSummary({ id: "sess-stale" }),
+        item: makeSummary({ id: "sess-stale", status: "running", result: undefined }),
         wsConnected: false,
       },
       {
@@ -242,7 +446,7 @@ describe("SessionCard completed status age", () => {
     }
   });
 
-  it("ticks completed card status age live in the sidebar while online and refreshes on tab visibility", async () => {
+  it("ticks completed, running, and waiting card status ages live in the sidebar while online and refreshes on tab visibility", async () => {
     vi.useFakeTimers();
     const t0 = Date.parse("2026-12-17T12:00:00Z");
     vi.setSystemTime(t0);
@@ -260,6 +464,90 @@ describe("SessionCard completed status age", () => {
           updatedAt: new Date(t0 - 180_000).toISOString(),
           statusChangedAt: new Date(t0 - 180_000).toISOString(),
         }),
+        makeSummary({
+          id: "sess-live-running",
+          status: "running",
+          result: undefined,
+          runningSubagentCount: 2,
+          updatedAt: new Date(t0 - 120_000).toISOString(),
+          statusChangedAt: new Date(t0 - 120_000).toISOString(),
+        }),
+        makeSummary({
+          id: "sess-live-waiting",
+          status: "waiting_input",
+          pendingDialogsCount: 1,
+          result: undefined,
+          updatedAt: new Date(t0 - 300_000).toISOString(),
+          statusChangedAt: new Date(t0 - 300_000).toISOString(),
+        }),
+      ],
+    });
+
+    const layout = new LayoutStore({ viewportWidth: 1280, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      flushSync();
+      await tick();
+      const getAgeText = (id: string) =>
+        host
+          .querySelector<HTMLElement>(
+            `[data-testid="session-card-node-local-${id}"] [data-testid="card-status-age"]`,
+          )
+          ?.textContent?.trim();
+
+      expect(getAgeText("sess-live-age")).toBe("3m");
+      expect(getAgeText("sess-live-running")).toBe("2m");
+      expect(getAgeText("sess-live-waiting")).toBe("5m");
+
+      // After 60 seconds, the periodic sidebar clock updates all active/completed ages even when all nodes are online.
+      await vi.advanceTimersByTimeAsync(60_000);
+      flushSync();
+      await tick();
+      expect(getAgeText("sess-live-age")).toBe("4m");
+      expect(getAgeText("sess-live-running")).toBe("3m");
+      expect(getAgeText("sess-live-waiting")).toBe("6m");
+
+      // After waking a sleeping tab 2 hours later, visibilitychange refreshes immediately.
+      vi.setSystemTime(t0 + 2 * 60 * 60_000);
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      flushSync();
+      await tick();
+      expect(getAgeText("sess-live-age")).toBe("2h");
+      expect(getAgeText("sess-live-running")).toBe("2h");
+      expect(getAgeText("sess-live-waiting")).toBe("2h");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("activates the sidebar age clock when only running or waiting sessions exist", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.parse("2026-12-17T12:00:00Z");
+    vi.setSystemTime(t0);
+
+    const stores = createTestStores();
+    stores.ws.status = "connected";
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      items: [
+        makeSummary({
+          id: "sess-only-running",
+          status: "running",
+          result: undefined,
+          updatedAt: new Date(t0 - 60_000).toISOString(),
+          statusChangedAt: new Date(t0 - 60_000).toISOString(),
+        }),
       ],
     });
 
@@ -275,30 +563,132 @@ describe("SessionCard completed status age", () => {
       const getAgeText = () =>
         host
           .querySelector<HTMLElement>(
-            '[data-testid="session-card-node-local-sess-live-age"] [data-testid="card-status-age"]',
+            '[data-testid="session-card-node-local-sess-only-running"] [data-testid="card-status-age"]',
           )
           ?.textContent?.trim();
 
-      expect(getAgeText()).toBe("3m");
-
-      // After 60 seconds, the periodic sidebar clock updates 3m -> 4m even when all nodes are online.
+      expect(getAgeText()).toBe("1m");
       await vi.advanceTimersByTimeAsync(60_000);
       flushSync();
       await tick();
-      expect(getAgeText()).toBe("4m");
-
-      // After waking a sleeping tab 2 hours later, visibilitychange refreshes immediately.
-      vi.setSystemTime(t0 + 2 * 60 * 60_000);
-      Object.defineProperty(document, "visibilityState", {
-        configurable: true,
-        value: "visible",
-      });
-      document.dispatchEvent(new Event("visibilitychange"));
-      flushSync();
-      await tick();
-      expect(getAgeText()).toBe("2h");
+      expect(getAgeText()).toBe("2m");
     } finally {
       unmount(component);
+    }
+  });
+
+  it("activates the sidebar age clock when only waiting_input sessions exist", async () => {
+    vi.useFakeTimers();
+    const t0 = Date.parse("2026-12-17T12:00:00Z");
+    vi.setSystemTime(t0);
+
+    const stores = createTestStores();
+    stores.ws.status = "connected";
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      items: [
+        makeSummary({
+          id: "sess-only-waiting",
+          status: "waiting_input",
+          pendingDialogsCount: 1,
+          result: undefined,
+          updatedAt: new Date(t0 - 120_000).toISOString(),
+          statusChangedAt: new Date(t0 - 120_000).toISOString(),
+        }),
+      ],
+    });
+
+    const layout = new LayoutStore({ viewportWidth: 1280, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      flushSync();
+      await tick();
+      const getAgeText = () =>
+        host
+          .querySelector<HTMLElement>(
+            '[data-testid="session-card-node-local-sess-only-waiting"] [data-testid="card-status-age"]',
+          )
+          ?.textContent?.trim();
+
+      expect(getAgeText()).toBe("2m");
+      await vi.advanceTimersByTimeAsync(60_000);
+      flushSync();
+      await tick();
+      expect(getAgeText()).toBe("3m");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("shows both subagent activity and elapsed age together in the summary popover for running sessions", async () => {
+    const nowMs = Date.parse("2026-12-17T12:00:00Z");
+
+    const comp = mount(SessionCard, {
+      target: host,
+      props: {
+        item: makeSummary({
+          id: "sess-running-popover",
+          status: "running",
+          result: undefined,
+          runningSubagentCount: 2,
+          statusChangedAt: "2026-12-17T11:46:00Z",
+          changeRequests: [
+            {
+              provider: "github",
+              host: "github.com",
+              repoPath: "kaktusss123/zavod-next",
+              number: 101,
+              projectName: "zavod-next",
+              url: "https://github.com/kaktusss123/zavod-next/pull/101",
+              state: "open",
+              ciState: "running",
+              source: "branch",
+              updatedAt: "2026-12-17T11:50:00Z",
+            },
+          ],
+        }),
+        node: LOCAL_NODE,
+        isLocalNode: true,
+        active: false,
+        wsConnected: true,
+        summarySynced: true,
+        isPhone: false,
+        openSessionStreams: null,
+        openSessionProjects: null,
+        nowMs,
+        inFlight: false,
+        reconciling: false,
+        onSelect: () => {},
+        onArchive: () => {},
+        onRestore: () => {},
+        onDismissError: () => {},
+      },
+    });
+
+    try {
+      await flushAll();
+      const crqBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-crq-btn-node-local-sess-running-popover"]',
+      );
+      expect(crqBtn).not.toBeNull();
+      crqBtn?.click();
+      await flushAll();
+
+      const popover = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-crq-popover-node-local-sess-running-popover"]',
+      );
+      expect(popover).not.toBeNull();
+      expect(popover?.textContent).toContain("2 субагента работают");
+      expect(popover?.textContent).toContain("Выполняется 14 мин");
+    } finally {
+      unmount(comp);
     }
   });
 });

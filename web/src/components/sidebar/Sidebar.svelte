@@ -497,7 +497,9 @@
     !wsConnected ||
       signals.offlineNodeCount > 0 ||
       signals.awaitingSyncNodeCount > 0 ||
-      signals.result > 0,
+      signals.result > 0 ||
+      signals.running > 0 ||
+      signals.waiting > 0,
   );
   $effect(() => {
     if (!needsAgeClock) {
