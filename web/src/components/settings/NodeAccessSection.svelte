@@ -152,6 +152,8 @@
     { value: "deny", label: "Deny" },
   ];
 
+  let remoteSaveSeq = 0;
+
   $effect(() => {
     const id = node.nodeId;
     const sessHarness =
@@ -160,6 +162,8 @@
     untrack(() => {
       if (initKey !== lastInitKey) {
         lastInitKey = initKey;
+        remoteSaveSeq += 1;
+        savingRemote = false;
         pendingElevatedMode = null;
         ruleDraft = "";
         ruleError = null;
@@ -272,6 +276,8 @@
       );
       return;
     }
+    const targetNodeId = node.nodeId;
+    const seq = ++remoteSaveSeq;
     savingRemote = true;
     try {
       await onSaveRemoteSettings((current) => ({
@@ -282,7 +288,9 @@
         },
       }));
     } finally {
-      savingRemote = false;
+      if (seq === remoteSaveSeq && targetNodeId === node.nodeId) {
+        savingRemote = false;
+      }
     }
   }
 
@@ -333,6 +341,8 @@
       ruleDraft = "";
       return;
     }
+    const targetNodeId = node.nodeId;
+    const seq = ++remoteSaveSeq;
     savingRemote = true;
     try {
       const ok = await onSaveRemoteSettings((current) => {
@@ -348,9 +358,13 @@
         }
         return { ...current, permissionRules: out };
       });
-      if (ok) ruleDraft = "";
+      if (ok && seq === remoteSaveSeq && targetNodeId === node.nodeId) {
+        ruleDraft = "";
+      }
     } finally {
-      savingRemote = false;
+      if (seq === remoteSaveSeq && targetNodeId === node.nodeId) {
+        savingRemote = false;
+      }
     }
   }
 
@@ -364,6 +378,8 @@
       preferences.removePermissionRule(harness, kind, pattern);
       return;
     }
+    const targetNodeId = node.nodeId;
+    const seq = ++remoteSaveSeq;
     savingRemote = true;
     try {
       await onSaveRemoteSettings((current) => {
@@ -384,7 +400,9 @@
         return { ...current, permissionRules: out };
       });
     } finally {
-      savingRemote = false;
+      if (seq === remoteSaveSeq && targetNodeId === node.nodeId) {
+        savingRemote = false;
+      }
     }
   }
 

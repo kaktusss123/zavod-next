@@ -358,23 +358,48 @@
           2500,
         );
       } else if (current.kind === "harness_launch_save" && onSaveHarnessLaunchConfig) {
-        const res = await onSaveHarnessLaunchConfig(current.nodeId, {
-          harnesses: current.previousHarnesses,
-        });
-        launchSync = {
-          nodeId: current.nodeId,
-          seq: ++launchSyncSeq,
-          response: res,
-        };
-        await onRefreshNodes?.({ refresh: true });
-        showUndoToast(
-          {
-            kind: "reverted",
-            title: "Изменение отменено",
-            detail: `${current.harness} восстановлен`,
-          },
-          2500,
-        );
+        const closeEpoch = modalCloseEpoch;
+        try {
+          const res = await onSaveHarnessLaunchConfig(current.nodeId, {
+            harnesses: current.previousHarnesses,
+          });
+          if (
+            open &&
+            closeEpoch === modalCloseEpoch &&
+            route.kind === "node" &&
+            route.sub === "launch" &&
+            route.nodeId === current.nodeId
+          ) {
+            launchSync = {
+              nodeId: current.nodeId,
+              seq: ++launchSyncSeq,
+              response: res,
+            };
+          }
+          try {
+            await onRefreshNodes?.({ refresh: true });
+          } catch {
+            // Best-effort catalog refresh; the revert itself already succeeded.
+          }
+          if (open && closeEpoch === modalCloseEpoch) {
+            showUndoToast(
+              {
+                kind: "reverted",
+                title: "Изменение отменено",
+                detail: `${current.harness} восстановлен`,
+              },
+              2500,
+            );
+          }
+        } catch (err) {
+          if (open && closeEpoch === modalCloseEpoch) {
+            clearUndoToast();
+            undoConflictNotice =
+              err instanceof Error && err.message
+                ? err.message
+                : "Не удалось отменить изменение настроек запуска.";
+          }
+        }
       }
     } finally {
       undoBusy = false;
@@ -506,6 +531,7 @@
     }
     highlightedField = null;
     launchInitialHarness = null;
+    launchSync = null;
     pendingReset = null;
     mobView = "page";
     mobPickerOpen = false;
@@ -546,6 +572,7 @@
         searchQuery = "";
         aboutNodeOpen = false;
         launchInitialHarness = null;
+        launchSync = null;
         const init = resolveRouteFromInitial(
           initialSectionId,
           initialFieldId,
@@ -563,6 +590,7 @@
         pendingReset = null;
         mobPickerOpen = false;
         modalCloseEpoch += 1;
+        launchSync = null;
         remoteCache = {};
         for (const key of Object.keys(remoteLoadSeqByNode)) {
           remoteLoadSeqByNode[key] = (remoteLoadSeqByNode[key] ?? 0) + 1;
@@ -940,6 +968,7 @@
                     {onRefreshNodes}
                     externalLaunchSync={launchSync}
                     onLaunchSaved={({ nodeId, harness, previousHarnesses }) => {
+                      launchSync = null;
                       showUndoToast(
                         {
                           kind: "harness_launch_save",

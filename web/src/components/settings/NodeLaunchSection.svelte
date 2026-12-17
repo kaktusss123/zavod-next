@@ -263,7 +263,7 @@
       (!envParsed.ok ? envParsed.error : null),
   );
 
-  let lastExternalSyncSeq = 0;
+  let lastExternalSyncSeq = untrack(() => externalLaunchSync?.seq ?? 0);
   $effect(() => {
     const sync = externalLaunchSync;
     if (!sync || sync.nodeId !== nodeId || sync.seq === lastExternalSyncSeq) {

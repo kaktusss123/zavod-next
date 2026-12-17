@@ -731,6 +731,104 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     }
   });
 
+  it("does not replay stale Undo launchSync when remounting NodeLaunchSection after a newer save", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const nodeA = makeNode({ nodeId: "node-a", name: "mac-a", role: "local" });
+    let serverCfg = makeLaunchConfig({
+      agy: { command: ["v0-agy"], env: {} },
+    });
+
+    const onLoad = vi.fn(async () => serverCfg);
+    const onSave = vi.fn(
+      async (
+        _nodeId: string,
+        req: Schemas["UpdateHarnessLaunchConfigRequest"],
+      ) => {
+        serverCfg = makeLaunchConfig({
+          agy: req.harnesses.agy,
+          codex: req.harnesses.codex,
+          pi: req.harnesses.pi,
+        });
+        return serverCfg;
+      },
+    );
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        initialFieldId: "nodes.harnessLaunch",
+        activeNode: nodeA,
+        nodes: [nodeA],
+        onLoadHarnessLaunchConfig: onLoad,
+        onSaveHarnessLaunchConfig: onSave,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      // Save v1
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
+      const cmdInput1 = document.querySelector<HTMLInputElement>(
+        '[data-testid="harness-launch-command-agy"]',
+      )!;
+      cmdInput1.value = "v1-agy";
+      cmdInput1.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-save-agy"]')!
+        .click();
+      await flushMicrotasks();
+
+      // Undo back to v0 (populates launchSync in SettingsModal)
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-undo-btn"]')!
+        .click();
+      await flushMicrotasks();
+      expect(
+        document.querySelector<HTMLInputElement>(
+          '[data-testid="harness-launch-command-agy"]',
+        )?.value,
+      ).toBe("v0-agy");
+
+      // Save v2
+      const cmdInput2 = document.querySelector<HTMLInputElement>(
+        '[data-testid="harness-launch-command-agy"]',
+      )!;
+      cmdInput2.value = "v2-agy";
+      cmdInput2.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-save-agy"]')!
+        .click();
+      await flushMicrotasks();
+      expect(document.body.textContent).toContain("v2-agy");
+
+      // Navigate away to Access and back to Launch (remounts NodeLaunchSection)
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-session"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-a-launch"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(document.body.textContent).toContain("v2-agy");
+      expect(document.body.textContent).not.toContain("v0-agy");
+    } finally {
+      unmount(comp);
+      prefs.destroy();
+    }
+  });
+
   it("calls GET and PUT /api/nodes/{nodeId}/harness-launch-config via createZavodApi with standard ApiError handling", async () => {
     const sample = makeLaunchConfig({
       agy: { command: ["proxychains4", "agy"], env: { HTTPS_PROXY: "http://p:8080" } },

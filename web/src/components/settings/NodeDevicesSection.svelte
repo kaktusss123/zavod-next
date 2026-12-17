@@ -86,6 +86,7 @@
   let lastNodeId = "";
   let lastPropDisplayName = "";
   let lastPropIcon = "";
+  let identitySaveSeq = 0;
 
   $effect(() => {
     const currentId = node.nodeId;
@@ -96,6 +97,7 @@
         lastNodeId = currentId;
         lastPropDisplayName = currentDisplay;
         lastPropIcon = propIcon;
+        identitySaveSeq += 1;
         confirmedDisplayName = null;
         confirmedIcon = null;
         nameDraft = currentDisplay;
@@ -142,6 +144,7 @@
   }): Promise<void> {
     if (identityReadOnly || savingIdentity) return;
     const targetNodeId = node.nodeId;
+    const seq = ++identitySaveSeq;
     savingIdentity = true;
     identityError = null;
     identitySavedNote = null;
@@ -153,7 +156,7 @@
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
       };
       const res = await onSaveNodeIdentity(normalizedPatch);
-      if (targetNodeId !== node.nodeId) return;
+      if (seq !== identitySaveSeq || targetNodeId !== node.nodeId) return;
       if (!res.ok) {
         identityError = res.error ?? "Не удалось сохранить имя и иконку узла.";
       } else {
@@ -167,7 +170,7 @@
         identitySavedNote = "Сохранено на узле.";
       }
     } finally {
-      if (targetNodeId === node.nodeId) {
+      if (seq === identitySaveSeq && targetNodeId === node.nodeId) {
         savingIdentity = false;
       }
     }
