@@ -354,6 +354,13 @@ func (s *stubTransportServer) RestartSession(context.Context, api.RestartSession
 	return api.RestartSession200JSONResponse{Ok: true}, nil
 }
 
+func (s *stubTransportServer) HandoffSession(context.Context, api.HandoffSessionRequestObject) (api.HandoffSessionResponseObject, error) {
+	return api.HandoffSession200JSONResponse{
+		Strategy:       api.HandoffStrategyFull,
+		TranscriptPath: "handoffs/h1-transcript.md",
+	}, nil
+}
+
 func (s *stubTransportServer) UploadSessionFile(context.Context, api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
 	return api.UploadSessionFile201JSONResponse{}, nil
 }

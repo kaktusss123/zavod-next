@@ -585,6 +585,7 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 			SupportsAgySharedPermissions: true,
 			SupportsUpdates:              true,
 			SupportsQuotas:               true,
+			SupportsSessionHandoff:       true,
 			SupportsSessionTask:          true,
 			AutoRenameEnabled:            true,
 			Capabilities:                 []domain.Capabilities{{Harness: "agy"}},
@@ -620,6 +621,7 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 		!info.SupportsAgySharedPermissions ||
 		!info.SupportsUpdates ||
 		!info.SupportsQuotas ||
+		!info.SupportsSessionHandoff ||
 		!info.SupportsSessionTask ||
 		!info.AutoRenameEnabled ||
 		len(info.Capabilities) != 1 {

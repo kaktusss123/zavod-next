@@ -512,6 +512,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				info.SupportsAgySharedPermissions = ri.SupportsAgySharedPermissions
 				info.SupportsUpdates = ri.SupportsUpdates
 				info.SupportsQuotas = ri.SupportsQuotas
+				info.SupportsSessionHandoff = ri.SupportsSessionHandoff
 				info.SupportsSessionTask = ri.SupportsSessionTask
 				info.SupportsSessionReadAPI = ri.SupportsSessionReadAPI
 				info.AutoRenameEnabled = ri.AutoRenameEnabled

@@ -111,6 +111,7 @@ export function computeContextOccupancy(
 interface TurnUsageEntry {
   readonly key: string;
   readonly seq: number;
+  readonly epoch: number;
   readonly turnId?: string;
   readonly usage: TokenUsage;
 }
@@ -146,16 +147,48 @@ function aggregateStreamUsage(
   role: Stream["role"],
   entries: readonly TurnUsageEntry[],
   totalTurnCount: number,
-): StreamUsageTotals | null {
+  turnsByEpoch?: ReadonlyMap<number, ReadonlySet<string>>,
+): { readonly totals: StreamUsageTotals; readonly includesSessionScope: boolean } | null {
   if (entries.length === 0) return null;
 
-  const latest = entries[entries.length - 1];
-  const hasSessionScope = entries.some((e) => e.usage.usageScope === "session");
+  // Partition measurements by handoff epoch so a cumulative `session`-scoped
+  // harness (e.g. Codex) collapses to its latest snapshot within its own epoch
+  // without either collapsing or double-counting turns from another harness epoch.
+  const entriesByEpoch = new Map<number, TurnUsageEntry[]>();
+  for (const entry of entries) {
+    let bucket = entriesByEpoch.get(entry.epoch);
+    if (!bucket) {
+      bucket = [];
+      entriesByEpoch.set(entry.epoch, bucket);
+    }
+    bucket.push(entry);
+  }
 
-  // If the latest measurement has `usageScope === "session"`, it is already
-  // cumulative for the session — never sum earlier turns on top of it.
-  const effectiveEntries =
-    latest.usage.usageScope === "session" ? [latest] : entries;
+  const effectiveEntries: TurnUsageEntry[] = [];
+  let hasAnySessionScopeEpoch = false;
+  let allEpochsSessionScope = true;
+  let missingTurnUsage = false;
+
+  for (const [epoch, epochEntries] of entriesByEpoch.entries()) {
+    const epochLatest = epochEntries[epochEntries.length - 1];
+    if (epochLatest.usage.usageScope === "session") {
+      hasAnySessionScopeEpoch = true;
+      effectiveEntries.push(epochLatest);
+    } else {
+      allEpochsSessionScope = false;
+      effectiveEntries.push(...epochEntries);
+      const epochHasSession = epochEntries.some(
+        (e) => e.usage.usageScope === "session",
+      );
+      if (epochHasSession) {
+        hasAnySessionScopeEpoch = true;
+      }
+      const epochTurnCount = turnsByEpoch?.get(epoch)?.size ?? epochEntries.length;
+      if (!epochHasSession && epochTurnCount > epochEntries.length) {
+        missingTurnUsage = true;
+      }
+    }
+  }
 
   let inputSum = 0;
   let hasInput = false;
@@ -205,15 +238,16 @@ function aggregateStreamUsage(
   }
 
   const count = effectiveEntries.length;
-  const missingTurnUsage =
-    !hasSessionScope && totalTurnCount > entries.length;
+  if (!turnsByEpoch) {
+    missingTurnUsage = !hasAnySessionScopeEpoch && totalTurnCount > entries.length;
+  }
   const hasRequestScope = scopes.has("request");
   const mixedScopes = scopes.size > 1;
   const costPartial =
     costKnownCount > 0 && (costKnownCount < count || missingTurnUsage);
 
   let scope: StreamUsageTotals["scope"];
-  if (latest.usage.usageScope === "session" && !mixedScopes) {
+  if (allEpochsSessionScope && !mixedScopes) {
     scope = "session";
   } else if (hasRequestScope && !mixedScopes) {
     scope = "request";
@@ -233,22 +267,25 @@ function aggregateStreamUsage(
     (cacheWriteKnownCount > 0 && cacheWriteKnownCount < count);
 
   return {
-    streamId,
-    title,
-    role,
-    inputTokens: hasInput ? inputSum : null,
-    outputTokens: hasOutput ? outputSum : null,
-    cacheReadTokens: cacheReadKnownCount > 0 ? cacheReadSum : null,
-    cacheWriteTokens: cacheWriteKnownCount > 0 ? cacheWriteSum : null,
-    totalTokens: totalKnownCount === count ? totalSum : null,
-    costUsd: costKnownCount > 0 ? costSum : null,
-    costEstimated,
-    costPartial,
-    scope,
-    scopeLabel: formatScopeLabel(scope),
-    turnCountWithUsage: entries.length,
-    totalTurnCount: Math.max(totalTurnCount, entries.length),
-    isPartial,
+    totals: {
+      streamId,
+      title,
+      role,
+      inputTokens: hasInput ? inputSum : null,
+      outputTokens: hasOutput ? outputSum : null,
+      cacheReadTokens: cacheReadKnownCount > 0 ? cacheReadSum : null,
+      cacheWriteTokens: cacheWriteKnownCount > 0 ? cacheWriteSum : null,
+      totalTokens: totalKnownCount === count ? totalSum : null,
+      costUsd: costKnownCount > 0 ? costSum : null,
+      costEstimated,
+      costPartial,
+      scope,
+      scopeLabel: formatScopeLabel(scope),
+      turnCountWithUsage: entries.length,
+      totalTurnCount: Math.max(totalTurnCount, entries.length),
+      isPartial,
+    },
+    includesSessionScope: hasAnySessionScopeEpoch,
   };
 }
 
@@ -297,6 +334,8 @@ export function projectSessionUsage(
 
   const usageByStream = new Map<string, Map<string, TurnUsageEntry>>();
   const turnsSeenByStream = new Map<string, Set<string>>();
+  const turnsSeenByStreamEpoch = new Map<string, Map<number, Set<string>>>();
+  let handoffEpoch = 0;
   let latestContextStreamTurnId: string | undefined;
   let latestContext: ContextOccupancy | null = null;
   let isCompacting = false;
@@ -304,6 +343,21 @@ export function projectSessionUsage(
   const completedCompactionIds = new Set<string>();
 
   for (const ev of scoped) {
+    if (ev.payload.kind === "handoff") {
+      handoffEpoch += 1;
+      if (
+        !ev.streamId ||
+        ev.streamId === targetContextStreamId ||
+        ev.streamId === rootStream?.id
+      ) {
+        latestContext = null;
+        latestContextStreamTurnId = undefined;
+        isCompacting = false;
+        compactionStartSeq = null;
+      }
+      continue;
+    }
+
     if (ev.payload.kind === "context") {
       if (ev.streamId === targetContextStreamId) {
         const turnId = ev.turnId?.trim() || undefined;
@@ -407,13 +461,25 @@ export function projectSessionUsage(
     }
 
     const turnKey = ev.turnId?.trim() || `seq:${ev.seq}`;
+    const epochTurnKey = `${handoffEpoch}:${turnKey}`;
     let turnSet = turnsSeenByStream.get(ev.streamId);
     if (!turnSet) {
       turnSet = new Set<string>();
       turnsSeenByStream.set(ev.streamId, turnSet);
     }
+    let epochMap = turnsSeenByStreamEpoch.get(ev.streamId);
+    if (!epochMap) {
+      epochMap = new Map<number, Set<string>>();
+      turnsSeenByStreamEpoch.set(ev.streamId, epochMap);
+    }
+    let epochTurnSet = epochMap.get(handoffEpoch);
+    if (!epochTurnSet) {
+      epochTurnSet = new Set<string>();
+      epochMap.set(handoffEpoch, epochTurnSet);
+    }
     if (ev.payload.status !== "started") {
-      turnSet.add(turnKey);
+      turnSet.add(epochTurnKey);
+      epochTurnSet.add(turnKey);
       if (ev.streamId === targetContextStreamId) {
         isCompacting = false;
         compactionStartSeq = null;
@@ -432,9 +498,10 @@ export function projectSessionUsage(
       streamMap = new Map<string, TurnUsageEntry>();
       usageByStream.set(ev.streamId, streamMap);
     }
-    streamMap.set(turnKey, {
-      key: turnKey,
+    streamMap.set(epochTurnKey, {
+      key: epochTurnKey,
       seq: ev.seq,
+      epoch: handoffEpoch,
       turnId: ev.turnId?.trim() || undefined,
       usage,
     });
@@ -468,6 +535,7 @@ export function projectSessionUsage(
   }
 
   let rootTotals: StreamUsageTotals | null = null;
+  let rootIncludesSessionScope = false;
   const childTotals: StreamUsageTotals[] = [];
 
   for (const [streamId, entryMap] of usageByStream.entries()) {
@@ -486,16 +554,17 @@ export function projectSessionUsage(
       role,
       entries,
       totalTurns,
+      turnsSeenByStreamEpoch.get(streamId),
     );
     if (!aggregated) continue;
     if (role === "root" && !rootTotals) {
-      rootTotals = aggregated;
+      rootTotals = aggregated.totals;
+      rootIncludesSessionScope = aggregated.includesSessionScope;
     } else {
-      childTotals.push(aggregated);
+      childTotals.push(aggregated.totals);
     }
   }
 
-  const rootIncludesSessionScope = rootTotals?.scope === "session";
   const hasAnyData =
     rootTotals !== null || childTotals.length > 0 || latestContext !== null;
 

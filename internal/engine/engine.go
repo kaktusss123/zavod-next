@@ -119,6 +119,8 @@ type Engine struct {
 	sessionReadStore    domain.SessionReadStore
 	nodeSettingsStore   domain.NodeSettingsStore
 	autoRenameStore     domain.SessionAutoRenameStore
+	handoffStore        domain.SessionHandoffStore
+	handoffStorage      domain.HandoffFileStorage
 	autoRenameSem       chan struct{}
 	updateActivityStore domain.UpdateActivityStore
 	updater             domain.NodeUpdateService
@@ -223,6 +225,8 @@ func New(cfg Config) (*Engine, error) {
 	sessionReadStore, _ := cfg.Store.(domain.SessionReadStore)
 	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
 	autoRenameStore, _ := cfg.Store.(domain.SessionAutoRenameStore)
+	handoffStore, _ := cfg.Store.(domain.SessionHandoffStore)
+	handoffStorage, _ := cfg.Workspace.(domain.HandoffFileStorage)
 	updateActivityStore, _ := cfg.Store.(domain.UpdateActivityStore)
 
 	baseCtx, baseCancel := context.WithCancel(context.Background())
@@ -242,6 +246,8 @@ func New(cfg Config) (*Engine, error) {
 		sessionReadStore:    sessionReadStore,
 		nodeSettingsStore:   nodeSettingsStore,
 		autoRenameStore:     autoRenameStore,
+		handoffStore:        handoffStore,
+		handoffStorage:      handoffStorage,
 		autoRenameSem:       make(chan struct{}, 3),
 		updateActivityStore: updateActivityStore,
 		updater:             cfg.Updater,
@@ -527,6 +533,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsQuotas:               true,
 		SupportsSessionTask:          true,
 		SupportsSessionReadAPI:       e.sessionReadStore != nil,
+		SupportsSessionHandoff:       e.supportsSessionHandoff(),
 		AutoRenameEnabled:            e.isAutoRenameReady(),
 	}, nil
 }

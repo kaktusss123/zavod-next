@@ -179,6 +179,7 @@ type Session struct {
 	ServiceTier            string
 	StatusChangedAt        string
 	TitleManual            int64
+	PendingHandoffPath     string
 }
 
 type SessionCrq struct {
@@ -205,6 +206,14 @@ type SessionCrqExclusion struct {
 	Host      string
 	RepoPath  string
 	Number    int64
+}
+
+type SessionHarnessThread struct {
+	SessionID       string
+	Harness         string
+	NativeSessionID string
+	LastSeenSeq     int64
+	UpdatedAt       string
 }
 
 type SessionProject struct {

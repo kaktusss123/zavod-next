@@ -265,13 +265,32 @@ func (i *Inspector) importCodexPage(ctx context.Context, root *os.Root, thread, 
 }
 
 func (i *Inspector) ReadVisualization(ctx context.Context, sess domain.Session, key string) (domain.FileContent, error) {
+	return i.ReadVisualizationWithAuthorizedThread(ctx, sess, key, nil)
+}
+
+func (i *Inspector) ReadVisualizationWithAuthorizedThread(
+	ctx context.Context,
+	sess domain.Session,
+	key string,
+	allowCodexThread func(threadID string) (bool, error),
+) (domain.FileContent, error) {
 	id, ok := strings.CutPrefix(key, "zavod-viz:")
 	native := codexPage.FindStringSubmatch(id)
 	if !ok || (!visualizationID.MatchString(id) && native == nil) {
 		return domain.FileContent{}, domain.ErrForbidden
 	}
-	if native != nil && (sess.Harness != "codex" || sess.NativeSessionID != native[1]) {
-		return domain.FileContent{}, domain.ErrForbidden
+	if native != nil {
+		authorized := sess.Harness == "codex" && sess.NativeSessionID == native[1]
+		if !authorized && allowCodexThread != nil {
+			var err error
+			authorized, err = allowCodexThread(native[1])
+			if err != nil {
+				return domain.FileContent{}, err
+			}
+		}
+		if !authorized {
+			return domain.FileContent{}, domain.ErrForbidden
+		}
 	}
 	root, err := visualizationRoot(sess.WorkspaceDir, native != nil)
 	if err != nil {

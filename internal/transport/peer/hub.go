@@ -263,6 +263,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 			info.SupportsAgySharedPermissions = prev.SupportsAgySharedPermissions
 			info.SupportsUpdates = prev.SupportsUpdates
 			info.SupportsQuotas = prev.SupportsQuotas
+			info.SupportsSessionHandoff = prev.SupportsSessionHandoff
 			info.SupportsSessionTask = prev.SupportsSessionTask
 			info.SupportsSessionReadAPI = prev.SupportsSessionReadAPI
 			info.AutoRenameEnabled = prev.AutoRenameEnabled
@@ -354,6 +355,9 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				if prev.SupportsQuotas {
 					info.SupportsQuotas = true
+				}
+				if prev.SupportsSessionHandoff {
+					info.SupportsSessionHandoff = true
 				}
 				info.AutoRenameEnabled = prev.AutoRenameEnabled
 			}

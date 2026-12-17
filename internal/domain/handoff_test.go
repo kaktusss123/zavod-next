@@ -1,0 +1,163 @@
+package domain
+
+import "testing"
+
+func TestResolveHandoffPermissionModeNonEscalating(t *testing.T) {
+	t.Parallel()
+
+	agyCaps := Capabilities{
+		Harness:               "agy",
+		PermissionModes:       []string{"default", "accept-edits", "auto", "plan", PermissionModeZavodAutoApprove},
+		DefaultPermissionMode: "accept-edits",
+		PermissionModeKinds: map[string]PermissionModeKind{
+			"default":                      PermissionModeKindManual,
+			"accept-edits":                 PermissionModeKindAcceptEdits,
+			"auto":                         PermissionModeKindAutomatic,
+			"plan":                         PermissionModeKindPlan,
+			PermissionModeZavodAutoApprove: PermissionModeKindZavodAutoApprove,
+		},
+	}
+	codexCaps := Capabilities{
+		Harness:               "codex",
+		PermissionModes:       []string{"read-only", "on-request", "auto", "never"},
+		DefaultPermissionMode: "on-request",
+		PermissionModeKinds: map[string]PermissionModeKind{
+			"read-only":  PermissionModeKindReadOnly,
+			"on-request": PermissionModeKindWorkspaceOnRequest,
+			"auto":       PermissionModeKindAutomatic,
+			"never":      PermissionModeKindUnrestricted,
+		},
+	}
+	piCaps := Capabilities{
+		Harness: "pi",
+	}
+
+	cases := []struct {
+		name      string
+		requested string
+		source    string
+		srcCaps   Capabilities
+		dstCaps   Capabilities
+		want      string
+	}{
+		{
+			name:      "explicit supported target mode wins",
+			requested: "never",
+			source:    "plan",
+			srcCaps:   agyCaps,
+			dstCaps:   codexCaps,
+			want:      "never",
+		},
+		{
+			name:    "agy plan maps to codex read-only without escalation",
+			source:  "plan",
+			srcCaps: agyCaps,
+			dstCaps: codexCaps,
+			want:    "read-only",
+		},
+		{
+			name:    "agy manual maps to codex read-only rather than escalating to on-request",
+			source:  "default",
+			srcCaps: agyCaps,
+			dstCaps: codexCaps,
+			want:    "read-only",
+		},
+		{
+			name:    "agy accept-edits maps to codex read-only rather than escalating to on-request",
+			source:  "accept-edits",
+			srcCaps: agyCaps,
+			dstCaps: codexCaps,
+			want:    "read-only",
+		},
+		{
+			name:    "agy automatic matches codex automatic",
+			source:  "auto",
+			srcCaps: agyCaps,
+			dstCaps: codexCaps,
+			want:    "auto",
+		},
+		{
+			name:    "agy zavod-auto-approve steps down to codex auto instead of unrestricted",
+			source:  PermissionModeZavodAutoApprove,
+			srcCaps: agyCaps,
+			dstCaps: codexCaps,
+			want:    "auto",
+		},
+		{
+			name:    "codex read-only maps to agy plan",
+			source:  "read-only",
+			srcCaps: codexCaps,
+			dstCaps: agyCaps,
+			want:    "plan",
+		},
+		{
+			name:    "codex on-request maps to agy accept-edits",
+			source:  "on-request",
+			srcCaps: codexCaps,
+			dstCaps: agyCaps,
+			want:    "accept-edits",
+		},
+		{
+			name:    "codex auto matches agy auto",
+			source:  "auto",
+			srcCaps: codexCaps,
+			dstCaps: agyCaps,
+			want:    "auto",
+		},
+		{
+			name:    "codex unrestricted steps down to agy auto without auto-opting into zavod-auto-approve",
+			source:  "never",
+			srcCaps: codexCaps,
+			dstCaps: agyCaps,
+			want:    "auto",
+		},
+		{
+			name:      "unsupported requested mode falls back via source mode mapping",
+			requested: "bogus-mode",
+			source:    "read-only",
+			srcCaps:   codexCaps,
+			dstCaps:   agyCaps,
+			want:      "plan",
+		},
+		{
+			name:    "unknown source mode falls back to target default",
+			source:  "",
+			srcCaps: agyCaps,
+			dstCaps: codexCaps,
+			want:    "on-request",
+		},
+		{
+			name:    "target without permission modes returns empty",
+			source:  "auto",
+			srcCaps: codexCaps,
+			dstCaps: piCaps,
+			want:    "",
+		},
+		{
+			name:    "target with only modes more permissive than source picks strictest ranked mode instead of default",
+			source:  "plan",
+			srcCaps: agyCaps,
+			dstCaps: Capabilities{
+				Harness:               "permissive-target",
+				PermissionModes:       []string{"auto", "on-request", "never"},
+				DefaultPermissionMode: "auto",
+				PermissionModeKinds: map[string]PermissionModeKind{
+					"auto":       PermissionModeKindAutomatic,
+					"on-request": PermissionModeKindWorkspaceOnRequest,
+					"never":      PermissionModeKindUnrestricted,
+				},
+			},
+			want: "on-request",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ResolveHandoffPermissionMode(tc.requested, tc.source, tc.srcCaps, tc.dstCaps)
+			if got != tc.want {
+				t.Fatalf("ResolveHandoffPermissionMode(%q, %q) = %q, want %q", tc.requested, tc.source, got, tc.want)
+			}
+		})
+	}
+}

@@ -111,10 +111,21 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake)
 		e.finishUnsentIntake(p.AttemptID, domain.DeliveryErrorSecretFileUnavailable)
 		return
 	}
-	driverText := formatDriverInputText(input.Text, resolvedSecrets)
-	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, driverText, input.Attachments)
+	baseDriverText := formatDriverInputText(input.Text, resolvedSecrets)
+	handoffPath := sess.PendingHandoffPath
+	handoffBrief, err := e.readPendingHandoffBrief(sess.WorkspaceDir, handoffPath)
 	if err != nil {
 		e.finishUnsentIntake(p.AttemptID, "input_no_longer_available")
+		return
+	}
+	driverText := combineHandoffBrief(handoffBrief, baseDriverText)
+	attachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, driverText, input.Attachments)
+	if err != nil {
+		code := "input_no_longer_available"
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			code = domain.DeliveryErrorPayloadTooLarge
+		}
+		e.finishUnsentIntake(p.AttemptID, code)
 		return
 	}
 	rt, target := e.snapshotDirectInputTarget(p.SessionID)
@@ -142,6 +153,7 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake)
 			},
 			session: sess, rt: rt, stopGen: target.stopGen, turnID: input.TurnID,
 			paused: paused, attemptID: p.AttemptID,
+			handoffPath: handoffPath, handoffBrief: handoffBrief,
 		})
 		if err != nil && !errors.Is(err, domain.ErrLaunchSuperseded) {
 			e.cfg.Logger.Warn("continue accepted input", "commandId", p.Address.CommandID, "err", err)

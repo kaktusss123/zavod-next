@@ -26,6 +26,21 @@ export interface TurnSettingsTransition {
   readonly to: ProvenResponseSettings;
 }
 
+const EXECUTOR_LABELS: Readonly<Record<string, string>> = {
+  codex: "Codex",
+  agy: "agy",
+  pi: "Pi",
+  claude: "Claude",
+};
+
+export function formatExecutorLabel(harness: string): string {
+  const trimmed = harness.trim();
+  const key = trimmed.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(EXECUTOR_LABELS, key)
+    ? EXECUTOR_LABELS[key]
+    : trimmed;
+}
+
 export function presentString(value?: string): string | undefined {
   if (typeof value !== "string" || value.trim().length === 0) return undefined;
   return value;

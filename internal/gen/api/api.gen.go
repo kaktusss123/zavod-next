@@ -772,6 +772,39 @@ func (e GuardedArchiveAction) Valid() bool {
 	}
 }
 
+// Defines values for HandoffEventPayloadKind.
+const (
+	HandoffEventPayloadKindHandoff HandoffEventPayloadKind = "handoff"
+)
+
+// Valid indicates whether the value is a known member of the HandoffEventPayloadKind enum.
+func (e HandoffEventPayloadKind) Valid() bool {
+	switch e {
+	case HandoffEventPayloadKindHandoff:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for HandoffStrategy.
+const (
+	HandoffStrategyDelta HandoffStrategy = "delta"
+	HandoffStrategyFull  HandoffStrategy = "full"
+)
+
+// Valid indicates whether the value is a known member of the HandoffStrategy enum.
+func (e HandoffStrategy) Valid() bool {
+	switch e {
+	case HandoffStrategyDelta:
+		return true
+	case HandoffStrategyFull:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for HarnessCommandKind.
 const (
 	HarnessCommandKindCommand HarnessCommandKind = "command"
@@ -2855,6 +2888,55 @@ type GuardedArchive struct {
 // GuardedArchiveAction Conditional archive transition performed via `PatchSessionRequest.guardedArchive`.
 type GuardedArchiveAction string
 
+// HandoffEventPayload Session timeline marker emitted when the active harness is switched in place via session handoff.
+type HandoffEventPayload struct {
+	FromHarness      string                  `json:"fromHarness"`
+	FromModelId      *string                 `json:"fromModelId,omitempty"`
+	IncludedMessages *int                    `json:"includedMessages,omitempty"`
+	Kind             HandoffEventPayloadKind `json:"kind"`
+	OmittedMessages  *int                    `json:"omittedMessages,omitempty"`
+
+	// Strategy Whether the target harness starts a fresh native thread with a full brief or resumes its previous native thread with a delta brief.
+	Strategy         HandoffStrategy `json:"strategy"`
+	ToHarness        string          `json:"toHarness"`
+	ToModelId        *string         `json:"toModelId,omitempty"`
+	ToPermissionMode *string         `json:"toPermissionMode,omitempty"`
+	ToServiceTier    *string         `json:"toServiceTier,omitempty"`
+	ToThinkingLevel  *string         `json:"toThinkingLevel,omitempty"`
+	TranscriptPath   *string         `json:"transcriptPath,omitempty"`
+}
+
+// HandoffEventPayloadKind defines model for HandoffEventPayload.Kind.
+type HandoffEventPayloadKind string
+
+// HandoffSessionRequest defines model for HandoffSessionRequest.
+type HandoffSessionRequest struct {
+	Harness string  `json:"harness"`
+	ModelId *string `json:"modelId,omitempty"`
+
+	// PauseQueue When true (default when omitted) and the session has queued messages, pause queue dispatch across the harness switch.
+	PauseQueue     *bool   `json:"pauseQueue,omitempty"`
+	PermissionMode *string `json:"permissionMode,omitempty"`
+	ServiceTier    *string `json:"serviceTier,omitempty"`
+	ThinkingLevel  *string `json:"thinkingLevel,omitempty"`
+}
+
+// HandoffSessionResponse defines model for HandoffSessionResponse.
+type HandoffSessionResponse struct {
+	IncludedMessages int     `json:"includedMessages"`
+	OmittedMessages  int     `json:"omittedMessages"`
+	Session          Session `json:"session"`
+
+	// Strategy Whether the target harness starts a fresh native thread with a full brief or resumes its previous native thread with a delta brief.
+	Strategy HandoffStrategy `json:"strategy"`
+
+	// TranscriptPath Session-relative path to the full redacted Markdown transcript written for this handoff.
+	TranscriptPath string `json:"transcriptPath"`
+}
+
+// HandoffStrategy Whether the target harness starts a fresh native thread with a full brief or resumes its previous native thread with a delta brief.
+type HandoffStrategy string
+
 // HarnessCommandCatalogResponse defines model for HarnessCommandCatalogResponse.
 type HarnessCommandCatalogResponse struct {
 	Commands []HarnessCommandItem `json:"commands"`
@@ -3105,6 +3187,9 @@ type NodeInfo struct {
 
 	// SupportsServerSnooze Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
 	SupportsServerSnooze *bool `json:"supportsServerSnooze,omitempty"`
+
+	// SupportsSessionHandoff Explicit confirmation from the owning node that it supports in-place cross-agent session handoff via `POST /api/nodes/{nodeId}/sessions/{id}/handoff`.
+	SupportsSessionHandoff *bool `json:"supportsSessionHandoff,omitempty"`
 
 	// SupportsSessionReadApi Explicit confirmation from the owning node that it supports programmatic session listing, session detail, and projected dialogue reads (`GET /api/nodes/{nodeId}/sessions*`).
 	SupportsSessionReadApi *bool `json:"supportsSessionReadApi,omitempty"`
@@ -4691,6 +4776,9 @@ type SetSessionChangeRequestLinkJSONRequestBody = SetSessionChangeRequestLinkReq
 // RespondDialogJSONRequestBody defines body for RespondDialog for application/json ContentType.
 type RespondDialogJSONRequestBody = RespondDialogRequest
 
+// HandoffSessionJSONRequestBody defines body for HandoffSession for application/json ContentType.
+type HandoffSessionJSONRequestBody = HandoffSessionRequest
+
 // SubmitInputJSONRequestBody defines body for SubmitInput for application/json ContentType.
 type SubmitInputJSONRequestBody = SubmitInputRequest
 
@@ -5847,6 +5935,40 @@ func (t *StreamEventPayload) MergeContextEventPayload(v ContextEventPayload) err
 	return err
 }
 
+// AsHandoffEventPayload returns the union data inside the StreamEventPayload as a HandoffEventPayload
+func (t StreamEventPayload) AsHandoffEventPayload() (HandoffEventPayload, error) {
+	var body HandoffEventPayload
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromHandoffEventPayload overwrites any union data inside the StreamEventPayload as the provided HandoffEventPayload
+func (t *StreamEventPayload) FromHandoffEventPayload(v HandoffEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"handoff"}`))
+	t.union = b
+	return err
+}
+
+// MergeHandoffEventPayload performs a merge with any union data inside the StreamEventPayload, using the provided HandoffEventPayload
+func (t *StreamEventPayload) MergeHandoffEventPayload(v HandoffEventPayload) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"kind":"handoff"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t StreamEventPayload) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"kind"`
@@ -5867,6 +5989,8 @@ func (t StreamEventPayload) ValueByDiscriminator() (any, error) {
 		return t.AsContextEventPayload()
 	case "dialog":
 		return t.AsDialogEventPayload()
+	case "handoff":
+		return t.AsHandoffEventPayload()
 	case "message":
 		return t.AsMessageEventPayload()
 	case "plan":
@@ -6609,6 +6733,9 @@ type ServerInterface interface {
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
 	SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams)
+	// HandoffSession Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief
+	// (POST /api/nodes/{nodeId}/sessions/{id}/handoff)
+	HandoffSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SubmitInputParams)
@@ -6911,6 +7038,12 @@ func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, n
 // SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 // (GET /api/nodes/{nodeId}/sessions/{id}/files)
 func (_ Unimplemented) SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// HandoffSession Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief
+// (POST /api/nodes/{nodeId}/sessions/{id}/handoff)
+func (_ Unimplemented) HandoffSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8690,6 +8823,41 @@ func (siw *ServerInterfaceWrapper) SearchSessionFiles(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// HandoffSession operation middleware
+func (siw *ServerInterfaceWrapper) HandoffSession(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.HandoffSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SubmitInput operation middleware
 func (siw *ServerInterfaceWrapper) SubmitInput(w http.ResponseWriter, r *http.Request) {
 
@@ -10023,6 +10191,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/restart", wrapper.RestartSession)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/handoff", wrapper.HandoffSession)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", wrapper.RespondDialog)
@@ -13636,6 +13807,116 @@ func (response SearchSessionFiles503JSONResponse) VisitSearchSessionFilesRespons
 	return err
 }
 
+type HandoffSessionRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Body   *HandoffSessionJSONRequestBody
+}
+
+type HandoffSessionResponseObject interface {
+	VisitHandoffSessionResponse(w http.ResponseWriter) error
+}
+
+type HandoffSession200JSONResponse HandoffSessionResponse
+
+func (response HandoffSession200JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type HandoffSession400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response HandoffSession400JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type HandoffSession401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response HandoffSession401JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type HandoffSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response HandoffSession404JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type HandoffSession409JSONResponse struct{ ConflictJSONResponse }
+
+func (response HandoffSession409JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type HandoffSession502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response HandoffSession502JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type HandoffSession503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response HandoffSession503JSONResponse) VisitHandoffSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SubmitInputRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -16517,6 +16798,9 @@ type StrictServerInterface interface {
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
 	SearchSessionFiles(ctx context.Context, request SearchSessionFilesRequestObject) (SearchSessionFilesResponseObject, error)
+	// HandoffSession Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief
+	// (POST /api/nodes/{nodeId}/sessions/{id}/handoff)
+	HandoffSession(ctx context.Context, request HandoffSessionRequestObject) (HandoffSessionResponseObject, error)
 	// SubmitInput Submit user input to a session (send, queue, or legacy unguarded steer)
 	// (POST /api/nodes/{nodeId}/sessions/{id}/input)
 	SubmitInput(ctx context.Context, request SubmitInputRequestObject) (SubmitInputResponseObject, error)
@@ -17726,6 +18010,40 @@ func (sh *strictHandler) SearchSessionFiles(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SearchSessionFilesResponseObject); ok {
 		if err := validResponse.VisitSearchSessionFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// HandoffSession operation middleware
+func (sh *strictHandler) HandoffSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request HandoffSessionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	var body HandoffSessionJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.HandoffSession(ctx, request.(HandoffSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "HandoffSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(HandoffSessionResponseObject); ok {
+		if err := validResponse.VisitHandoffSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

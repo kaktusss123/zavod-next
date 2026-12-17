@@ -23,6 +23,7 @@ export interface ComposerActionsState {
 export interface ResolveComposerActionsInput {
   readonly mode: "draft" | "session";
   readonly isBusySession: boolean;
+  readonly hasPendingHandoff?: boolean;
   readonly hasRunningSubagents?: boolean;
   readonly hasInput: boolean;
   readonly hasQueuedMessages?: boolean;
@@ -188,6 +189,14 @@ export function resolveComposerActions(
 
   if (input.isBusySession && input.hasInput) {
     const wantsSteer = input.preferredMode === "steer";
+    if (input.hasPendingHandoff) {
+      return {
+        primary: wantsSteer ? steerAction : queueAction,
+        alternative: null,
+        menuItems: [stopAction],
+        canOpenMenu: true,
+      };
+    }
     return {
       primary: wantsSteer ? steerAction : queueAction,
       alternative: wantsSteer
@@ -233,9 +242,13 @@ export function resolveComposerActions(
   }
 
   const menuItems = input.hasInput
-    ? input.hasRunningSubagents
-      ? [queueAction, stopAction]
-      : [queueAction]
+    ? input.hasPendingHandoff
+      ? input.hasRunningSubagents
+        ? [stopAction]
+        : []
+      : input.hasRunningSubagents
+        ? [queueAction, stopAction]
+        : [queueAction]
     : [];
   return {
     primary: sendAction,

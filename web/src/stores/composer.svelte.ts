@@ -1,5 +1,9 @@
 import type { QueuedMessage, StreamEvent } from "../gen/client.js";
-import type { ValidatedSubmitInputResponse, ZavodApi } from "../lib/api.js";
+import {
+  ApiError,
+  type ValidatedSubmitInputResponse,
+  type ZavodApi,
+} from "../lib/api.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
 import { SecretFilesStore } from "./secretFiles.svelte.js";
 import {
@@ -8,6 +12,7 @@ import {
   IDLE_SUBMISSION_FIELDS,
   reconcilePendingDraftWithHistory,
   type ComposerSubmissionHost,
+  type PendingHandoffDraft,
   type SessionDraft,
 } from "../lib/composerSubmissionActions.js";
 import { sessionAddressKey } from "../lib/sessionList.js";
@@ -36,6 +41,7 @@ export {
   defaultSessionDraft,
   matchesSubmissionContent,
   type InputMode,
+  type PendingHandoffDraft,
   type PendingSubmission,
   type SessionDraft,
 };
@@ -107,6 +113,33 @@ export class ComposerStore {
       errorCode: current.pendingSubmission ? current.errorCode : null,
       notSent: current.pendingSubmission ? current.notSent : false,
       restartRequired: current.pendingSubmission ? current.restartRequired : false,
+    };
+  }
+
+  setPendingHandoff(
+    nodeId: string,
+    sessionId: string,
+    handoff: PendingHandoffDraft,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key] ?? defaultSessionDraft();
+    this.sessionDrafts[key] = {
+      ...current,
+      pendingHandoff: handoff,
+      error: current.pendingSubmission ? current.error : null,
+      errorCode: current.pendingSubmission ? current.errorCode : null,
+    };
+  }
+
+  clearPendingHandoff(nodeId: string, sessionId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key];
+    if (!current || current.pendingHandoff === null) return;
+    this.sessionDrafts[key] = {
+      ...current,
+      pendingHandoff: null,
+      error: current.pendingSubmission ? current.error : null,
+      errorCode: current.pendingSubmission ? current.errorCode : null,
     };
   }
 
@@ -336,8 +369,27 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
     mode: InputMode = "send",
-    options?: { readonly expectedTurnId?: string },
+    options?: {
+      readonly expectedTurnId?: string;
+      readonly isBusySession?: boolean;
+    },
   ): Promise<ValidatedSubmitInputResponse | null> {
+    const initial = this.getDraft(nodeId, sessionId);
+    if (hasIncompleteSessionUploads(initial.uploads)) return null;
+    const initialAttachments = getAcceptedAttachments(initial.uploads).map((att) => ({ ...att }));
+    const initialSecretFileIds = [...initial.selectedSecretFileIds];
+    if (!initial.text.trim() && initialAttachments.length === 0 && initialSecretFileIds.length === 0) {
+      return null;
+    }
+
+    if (initial.pendingHandoff !== null) {
+      if (mode !== "send" || options?.isBusySession) {
+        return null;
+      }
+      const ok = await this.commitPendingHandoff(nodeId, sessionId);
+      if (!ok) return null;
+    }
+
     const current = this.getDraft(nodeId, sessionId);
     if (hasIncompleteSessionUploads(current.uploads)) return null;
     const attachments = getAcceptedAttachments(current.uploads).map((att) => ({ ...att }));
@@ -364,14 +416,18 @@ export class ComposerStore {
     nodeId: string,
     sessionId: string,
   ): Promise<ValidatedSubmitInputResponse | null> {
-    const current = this.getDraft(nodeId, sessionId);
+    const initial = this.getDraft(nodeId, sessionId);
     if (
-      current.submitting ||
-      current.pendingSubmission !== null ||
-      current.outcomeUncertain ||
-      hasIncompleteSessionUploads(current.uploads)
+      initial.submitting ||
+      initial.pendingSubmission !== null ||
+      initial.outcomeUncertain ||
+      hasIncompleteSessionUploads(initial.uploads)
     ) {
       return null;
+    }
+    if (initial.pendingHandoff !== null) {
+      const ok = await this.commitPendingHandoff(nodeId, sessionId);
+      if (!ok) return null;
     }
     const submission = freezePendingSubmission({
       commandId: this.generateId(),
@@ -388,6 +444,72 @@ export class ComposerStore {
       sessionAddressKey(nodeId, sessionId),
       submission,
     );
+  }
+
+  private async commitPendingHandoff(
+    nodeId: string,
+    sessionId: string,
+  ): Promise<boolean> {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const current = this.sessionDrafts[key];
+    const handoff = current?.pendingHandoff ?? null;
+    if (!current || !handoff) return true;
+    if (current.submitting || current.outcomeUncertain || current.ownerUncertain) {
+      return false;
+    }
+    if (!this.api.handoffSession) {
+      this.sessionDrafts[key] = {
+        ...current,
+        error: "Переключение агента недоступно на этой машине.",
+        errorCode: "bad_request",
+      };
+      return false;
+    }
+
+    const gen = this.getSessionGeneration(key);
+    this.sessionDrafts[key] = {
+      ...current,
+      submitting: true,
+      error: null,
+      errorCode: null,
+    };
+
+    try {
+      await this.api.handoffSession(nodeId, sessionId, {
+        harness: handoff.harness,
+        ...(handoff.modelId ? { modelId: handoff.modelId } : {}),
+        ...(handoff.thinkingLevel ? { thinkingLevel: handoff.thinkingLevel } : {}),
+        ...(handoff.serviceTier ? { serviceTier: handoff.serviceTier } : {}),
+        ...(handoff.permissionMode ? { permissionMode: handoff.permissionMode } : {}),
+        pauseQueue: true,
+      });
+    } catch (err) {
+      if (this.getSessionGeneration(key) !== gen) return false;
+      const latest = this.sessionDrafts[key] ?? defaultSessionDraft();
+      const message =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : "Не удалось переключить агента.";
+      const errorCode = err instanceof ApiError ? err.code : "internal_error";
+      this.sessionDrafts[key] = {
+        ...latest,
+        submitting: false,
+        error: message,
+        errorCode,
+      };
+      return false;
+    }
+
+    if (this.getSessionGeneration(key) !== gen) return false;
+    const latest = this.sessionDrafts[key] ?? defaultSessionDraft();
+    this.sessionDrafts[key] = {
+      ...latest,
+      submitting: false,
+      pendingHandoff: null,
+      error: null,
+      errorCode: null,
+    };
+    return true;
   }
 
   /**

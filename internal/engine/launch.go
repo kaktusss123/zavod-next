@@ -364,12 +364,18 @@ func (e *Engine) retireSessionProcess(ctx context.Context, sessionID string, res
 	if err != nil {
 		return nil, 0, false, err
 	}
+	return e.retireSessionProcessLocked(ctx, prevSess, restart, intake)
+}
 
+func (e *Engine) retireSessionProcessLocked(ctx context.Context, prevSess domain.Session, restart bool, intake *domain.IntakeIdentity) (*sessionRuntime, uint64, bool, error) {
+	sessionID := prevSess.ID
 	hasPendingDelivery := false
 	if restart {
 		pending, pErr := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
 		hasPendingDelivery = pErr != nil || pending
 	}
+
+	var err error
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.lockWriteState()

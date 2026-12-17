@@ -148,6 +148,7 @@ SELECT
     s.title_manual,
     s.harness,
     s.native_session_id,
+    s.pending_handoff_path,
     s.workspace_dir,
     s.model_id,
     s.thinking_level,
@@ -180,6 +181,7 @@ type GetSessionByIDRow struct {
 	TitleManual            int64
 	Harness                string
 	NativeSessionID        string
+	PendingHandoffPath     string
 	WorkspaceDir           string
 	ModelID                string
 	ThinkingLevel          string
@@ -205,6 +207,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (GetSessionByID
 		&i.TitleManual,
 		&i.Harness,
 		&i.NativeSessionID,
+		&i.PendingHandoffPath,
 		&i.WorkspaceDir,
 		&i.ModelID,
 		&i.ThinkingLevel,

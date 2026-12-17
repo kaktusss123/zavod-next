@@ -1,0 +1,479 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { resolveComposerActions } from "../../lib/composerActions.js";
+import { ComposerStore, defaultSessionDraft } from "../../stores/composer.svelte.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
+import { SessionStore } from "../../stores/session.svelte.js";
+import { FirstSendStore } from "../../stores/firstSend.svelte.js";
+import Composer from "../feed/Composer.svelte";
+import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
+import HandoffDivider from "../feed/HandoffDivider.svelte";
+import {
+  buildSessionComposerView,
+  type ComposerParamsView,
+} from "../feed/composerViewModel.js";
+
+const CODEX_CAP: Capabilities = {
+  harness: "codex",
+  availability: "ready",
+  models: [
+    { id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["medium", "high"] },
+  ],
+  defaultModelId: "gpt-5.4",
+  permissionModes: ["workspace-write", "full-access"],
+  permissionModeKinds: {
+    "workspace-write": "workspace_on_request",
+    "full-access": "unrestricted",
+  },
+  defaultPermissionMode: "workspace-write",
+  supportsSteer: true,
+  supportsThinking: true,
+  supportsNativeResume: true,
+  supportsSubagents: true,
+  dialogAnswerMode: "protocol_acked",
+};
+
+const AGY_CAP: Capabilities = {
+  harness: "agy",
+  availability: "ready",
+  models: [
+    { id: "gemini-3-pro", displayName: "Gemini 3 Pro", thinkingLevels: ["low", "high"] },
+  ],
+  defaultModelId: "gemini-3-pro",
+  permissionModes: ["default", "accept-edits"],
+  permissionModeKinds: {
+    default: "manual",
+    "accept-edits": "accept_edits",
+  },
+  defaultPermissionMode: "default",
+  supportsSteer: true,
+  supportsThinking: true,
+  supportsNativeResume: true,
+  supportsSubagents: true,
+  dialogAnswerMode: "protocol_acked",
+};
+
+const MISSING_PI_CAP: Capabilities = {
+  harness: "pi",
+  availability: "missing",
+  models: [{ id: "sonnet", displayName: "Claude Sonnet" }],
+  permissionModes: ["default"],
+  supportsSteer: false,
+  supportsThinking: false,
+  supportsNativeResume: false,
+  supportsSubagents: false,
+  dialogAnswerMode: "protocol_acked",
+};
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+  return {
+    id: "sess-1",
+    title: "Handoff session",
+    status: "idle",
+    harness: "codex",
+    workspaceDir: "/tmp/ws",
+    modelId: "gpt-5.4",
+    thinkingLevel: "high",
+    permissionMode: "workspace-write",
+    sandboxRestartRequired: false,
+    queuePaused: false,
+    hasUncertain: false,
+    createdAt: "2026-12-17T10:00:00Z",
+    updatedAt: "2026-12-17T10:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeNode(overrides: Partial<NodeInfo> = {}): NodeInfo {
+  return {
+    nodeId: "local",
+    name: "Local",
+    role: "local",
+    state: "online",
+    supportsSessionHandoff: true,
+    capabilities: [CODEX_CAP, AGY_CAP, MISSING_PI_CAP],
+    ...overrides,
+  };
+}
+
+describe("Session handoff UX components and draft submit flow", () => {
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    host = document.createElement("div");
+    document.body.appendChild(host);
+  });
+
+  afterEach(() => {
+    host.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("renders HandoffDivider for committed (full & delta) and preview with cancel action", () => {
+    const fullComp = mount(HandoffDivider, {
+      target: host,
+      props: {
+        handoff: {
+          mode: "committed",
+          payload: {
+            kind: "handoff",
+            fromHarness: "codex",
+            toHarness: "agy",
+            strategy: "full",
+          },
+        },
+      },
+    });
+    flushSync();
+
+    const fullEl = host.querySelector<HTMLElement>('[data-testid="handoff-divider"]')!;
+    expect(fullEl).not.toBeNull();
+    expect(fullEl.getAttribute("data-handoff-strategy")).toBe("full");
+    expect(fullEl.textContent).toContain("Codex");
+    expect(fullEl.textContent).toContain("agy");
+    expect(fullEl.textContent).toContain("Передача контекста (полный)");
+    unmount(fullComp);
+
+    const deltaComp = mount(HandoffDivider, {
+      target: host,
+      props: {
+        handoff: {
+          mode: "committed",
+          payload: {
+            kind: "handoff",
+            fromHarness: "agy",
+            toHarness: "codex",
+            strategy: "delta",
+          },
+        },
+      },
+    });
+    flushSync();
+    expect(host.textContent).toContain("Передача контекста (дельта)");
+    unmount(deltaComp);
+
+    const onCancel = vi.fn();
+    const previewComp = mount(HandoffDivider, {
+      target: host,
+      props: {
+        handoff: {
+          mode: "preview",
+          fromHarness: "codex",
+          fromModelLabel: "GPT-5.4",
+          toHarness: "agy",
+          toModelLabel: "Gemini 3 Pro",
+        },
+        onCancel,
+      },
+    });
+    flushSync();
+
+    const previewEl = host.querySelector<HTMLElement>('[data-testid="handoff-preview-divider"]')!;
+    expect(previewEl).not.toBeNull();
+    expect(previewEl.textContent).toContain("Codex · GPT-5.4");
+    expect(previewEl.textContent).toContain("agy · Gemini 3 Pro");
+    expect(previewEl.textContent).toContain("Переход при отправке");
+
+    const cancelBtn = previewEl.querySelector<HTMLButtonElement>('[data-testid="handoff-preview-cancel"]')!;
+    expect(cancelBtn).not.toBeNull();
+    cancelBtn.click();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    unmount(previewComp);
+
+    const phonePreviewComp = mount(HandoffDivider, {
+      target: host,
+      props: {
+        handoff: {
+          mode: "preview",
+          fromHarness: "codex",
+          fromModelLabel: "GPT-5.4",
+          toHarness: "agy",
+          toModelLabel: "Gemini 3 Pro",
+        },
+        isPhone: true,
+        onCancel,
+      },
+    });
+    flushSync();
+    const phoneCancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="handoff-preview-cancel"]')!;
+    expect(phoneCancelBtn.className).toContain("min-h-[44px]");
+    unmount(phonePreviewComp);
+  });
+
+  it("shows executor rail in ComposerModelMenu session mode when >1 ready harnesses are available", () => {
+    const view = buildSessionComposerView(
+      makeSession(),
+      defaultSessionDraft(),
+      CODEX_CAP,
+      {
+        rawWriteDisabledReason: null,
+        isBusySession: false,
+        hasInput: true,
+        hasWorkspaceHandler: true,
+        sessionNode: makeNode(),
+      },
+    );
+
+    // Only ready harnesses (codex + agy) appear; missing pi is filtered out.
+    expect(view.params.capabilitiesList.map((c) => c.harness)).toEqual(["codex", "agy"]);
+
+    const onSelectHarness = vi.fn();
+    const comp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: view.params,
+        onSelectHarness,
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    const rail = menu.querySelector('aside[aria-label="Среда"]')!;
+    expect(rail).not.toBeNull();
+    const agyBtn = rail.querySelector<HTMLButtonElement>('button[aria-label^="agy"]')!;
+    expect(agyBtn).not.toBeNull();
+    agyBtn.click();
+    expect(onSelectHarness).toHaveBeenCalledWith("agy");
+    unmount(comp);
+
+    // When node does not support session handoff, only the active harness is listed and rail is hidden.
+    const legacyView = buildSessionComposerView(
+      makeSession(),
+      defaultSessionDraft(),
+      CODEX_CAP,
+      {
+        rawWriteDisabledReason: null,
+        isBusySession: false,
+        hasInput: true,
+        hasWorkspaceHandler: true,
+        sessionNode: makeNode({ supportsSessionHandoff: false }),
+      },
+    );
+    expect(legacyView.params.capabilitiesList.map((c) => c.harness)).toEqual(["codex"]);
+
+    const singleParams: ComposerParamsView = legacyView.params;
+    const legacyComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: singleParams,
+        onSelectHarness,
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+    const legacyMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    expect(legacyMenu.querySelector('aside[aria-label="Среда"]')).toBeNull();
+    unmount(legacyComp);
+  });
+
+  it("executes handoff before send in ComposerStore and preserves draft on handoff error", async () => {
+    const callOrder: string[] = [];
+    const handoffSession = vi.fn(async () => {
+      callOrder.push("handoff");
+      return {
+        session: makeSession({ harness: "agy", modelId: "gemini-3-pro" }),
+        strategy: "full" as const,
+        transcriptPath: "handoffs/h1-transcript.md",
+        includedMessages: 2,
+        omittedMessages: 0,
+      };
+    });
+    const submitInput = vi.fn(async () => {
+      callOrder.push("submit");
+      return {
+        commandId: "cmd-1",
+        mode: "send" as const,
+        deliveryState: "delivered" as const,
+        deliveryAttemptId: "att-1",
+      };
+    });
+
+    const api = {
+      handoffSession,
+      submitInput,
+    } as unknown as ZavodApi;
+
+    const store = new ComposerStore(api, () => "cmd-1");
+    store.setDraftText("local", "sess-1", "Continue implementation");
+    store.setPendingHandoff("local", "sess-1", {
+      harness: "agy",
+      modelId: "gemini-3-pro",
+      thinkingLevel: "high",
+      serviceTier: null,
+      permissionMode: "accept-edits",
+    });
+
+    // First verify failure preserves draft text + pendingHandoff and never calls submitInput.
+    handoffSession.mockRejectedValueOnce(new ApiError(409, "conflict", "Previous process still exiting"));
+    const failedRes = await store.submitInput("local", "sess-1", "send");
+    expect(failedRes).toBeNull();
+    expect(submitInput).not.toHaveBeenCalled();
+
+    const afterErr = store.getDraft("local", "sess-1");
+    expect(afterErr.text).toBe("Continue implementation");
+    expect(afterErr.pendingHandoff?.harness).toBe("agy");
+    expect(afterErr.error).toBe("Previous process still exiting");
+    expect(afterErr.submitting).toBe(false);
+
+    // Retry succeeds: handoff runs before submit with pauseQueue: true, pendingHandoff clears, and submit delivers.
+    callOrder.length = 0;
+    const okRes = await store.submitInput("local", "sess-1", "send");
+    expect(okRes?.deliveryState).toBe("delivered");
+    expect(callOrder).toEqual(["handoff", "submit"]);
+    expect(handoffSession).toHaveBeenLastCalledWith("local", "sess-1", {
+      harness: "agy",
+      modelId: "gemini-3-pro",
+      thinkingLevel: "high",
+      permissionMode: "accept-edits",
+      pauseQueue: true,
+    });
+    expect(store.getDraft("local", "sess-1").pendingHandoff).toBeNull();
+  });
+
+  it.each(["queue", "steer"] as const)(
+    "blocks submission with pendingHandoff on a busy session when preferredMode is %s without killing the active turn",
+    async (preferredMode) => {
+      const handoffSession = vi.fn(async () => ({
+        session: makeSession({ harness: "agy", modelId: "gemini-3-pro" }),
+        strategy: "full" as const,
+        transcriptPath: "handoffs/h1-transcript.md",
+        includedMessages: 1,
+        omittedMessages: 0,
+      }));
+      const submitInput = vi.fn(async () => ({
+        commandId: "cmd-busy",
+        mode: "send" as const,
+        deliveryState: "delivered" as const,
+        deliveryAttemptId: "att-busy",
+      }));
+      const api = {
+        handoffSession,
+        submitInput,
+      } as unknown as ZavodApi;
+
+      const composer = new ComposerStore(api, () => "cmd-busy");
+      const sessionStore = new SessionStore({ send: () => true }, api);
+      const firstSend = new FirstSendStore({ api, getNode: () => makeNode() });
+      const preferences = new PreferencesStore();
+      preferences.setBusySubmitMode(preferredMode);
+
+      const busySession = makeSession({ status: "running" });
+      composer.setDraftText("local", busySession.id, "Follow-up after handoff");
+      composer.setPendingHandoff("local", busySession.id, {
+        harness: "agy",
+        modelId: "gemini-3-pro",
+        thinkingLevel: "high",
+        serviceTier: null,
+        permissionMode: "accept-edits",
+      });
+
+      // Store-level guard: neither queue, steer, nor busy send may commit handoff or submit.
+      expect(await composer.submitInput("local", busySession.id, "queue", { isBusySession: true })).toBeNull();
+      expect(
+        await composer.submitInput("local", busySession.id, "steer", {
+          expectedTurnId: "turn-1",
+          isBusySession: true,
+        }),
+      ).toBeNull();
+      expect(await composer.submitInput("local", busySession.id, "send", { isBusySession: true })).toBeNull();
+      expect(handoffSession).not.toHaveBeenCalled();
+      expect(submitInput).not.toHaveBeenCalled();
+      expect(composer.getDraft("local", busySession.id).pendingHandoff?.harness).toBe("agy");
+
+      // View-model + action resolution: submission disabled with clear wait/Stop notice.
+      const view = buildSessionComposerView(
+        busySession,
+        composer.getDraft("local", busySession.id),
+        CODEX_CAP,
+        {
+          rawWriteDisabledReason: null,
+          isBusySession: true,
+          hasInput: true,
+          hasWorkspaceHandler: true,
+          sessionNode: makeNode(),
+        },
+      );
+      expect(view.submitDisabledReason).toContain("Дождитесь завершения хода или нажмите Stop");
+      expect(view.submitDisabledReason).toContain("agy");
+
+      const actions = resolveComposerActions({
+        mode: "session",
+        isBusySession: true,
+        hasPendingHandoff: true,
+        hasInput: true,
+        preferredMode,
+        steerAvailability: {
+          ok: false,
+          reasonCode: "harness_unsupported",
+          reason: "Переключение агента выполняется обычной отправкой",
+        },
+        canSubmitDraft: false,
+        draftBusy: false,
+        canSubmitSession: false,
+        sessionSubmitting: false,
+        sessionSubmitDisabledReason: view.submitDisabledReason,
+        canStop: true,
+        stopping: false,
+      });
+      expect(actions.primary.disabled).toBe(true);
+      expect(actions.primary.disabledReason).toContain("Дождитесь завершения хода или нажмите Stop");
+      expect(actions.alternative).toBeNull();
+      expect(actions.menuItems.map((item) => item.kind)).toEqual(["stop"]);
+
+      // Rendered Composer: shows explicit busy handoff notice with cancel button,
+      // never shows misleading steer-to-queue banner, and keeps primary submit disabled.
+      const comp = mount(Composer, {
+        target: host,
+        props: {
+          mode: "session",
+          nodeId: "local",
+          session: busySession,
+          sessionStore,
+          composer,
+          firstSend,
+          preferences,
+          nodes: [makeNode()],
+          capabilities: CODEX_CAP,
+          wsConnected: true,
+          onOpenPeers: vi.fn(),
+        },
+      });
+      flushSync();
+
+      const busyBanner = host.querySelector<HTMLElement>('[data-testid="pending-handoff-busy-banner"]');
+      expect(busyBanner).not.toBeNull();
+      expect(busyBanner?.textContent).toContain("Дождитесь завершения хода или нажмите Stop");
+      expect(busyBanner?.textContent).toContain("agy");
+      expect(host.querySelector('[data-testid="steer-unavailable-banner"]')).toBeNull();
+
+      const primaryBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]');
+      expect(primaryBtn).not.toBeNull();
+      expect(primaryBtn?.getAttribute("aria-disabled")).toBe("true");
+      primaryBtn?.click();
+      flushSync();
+      const textarea = host.querySelector<HTMLTextAreaElement>("textarea")!;
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      flushSync();
+      expect(handoffSession).not.toHaveBeenCalled();
+      expect(submitInput).not.toHaveBeenCalled();
+
+      // One-click cancel clears pendingHandoff and dismisses the notice.
+      const cancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="pending-handoff-busy-cancel-btn"]')!;
+      expect(cancelBtn).not.toBeNull();
+      cancelBtn.click();
+      flushSync();
+
+      expect(composer.getDraft("local", busySession.id).pendingHandoff).toBeNull();
+      expect(host.querySelector('[data-testid="pending-handoff-busy-banner"]')).toBeNull();
+      unmount(comp);
+    },
+  );
+});

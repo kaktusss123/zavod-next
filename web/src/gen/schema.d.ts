@@ -803,6 +803,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief */
+        post: operations["handoffSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}": {
         parameters: {
             query?: never;
@@ -1118,6 +1135,8 @@ export interface components {
             supportsQuotas?: boolean;
             /** @description Explicit confirmation from the owning node that it supports programmatic session listing, session detail, and projected dialogue reads (`GET /api/nodes/{nodeId}/sessions*`). */
             supportsSessionReadApi?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports in-place cross-agent session handoff via `POST /api/nodes/{nodeId}/sessions/{id}/handoff`. */
+            supportsSessionHandoff?: boolean;
             /** @description Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node. */
             autoRenameEnabled?: boolean;
             capabilities: components["schemas"]["Capabilities"][];
@@ -1961,6 +1980,28 @@ export interface components {
             seq?: number;
         };
         /**
+         * @description Whether the target harness starts a fresh native thread with a full brief or resumes its previous native thread with a delta brief.
+         * @enum {string}
+         */
+        HandoffStrategy: "full" | "delta";
+        HandoffSessionRequest: {
+            harness: string;
+            modelId?: string;
+            thinkingLevel?: string;
+            serviceTier?: string;
+            permissionMode?: string;
+            /** @description When true (default when omitted) and the session has queued messages, pause queue dispatch across the harness switch. */
+            pauseQueue?: boolean;
+        };
+        HandoffSessionResponse: {
+            session: components["schemas"]["Session"];
+            strategy: components["schemas"]["HandoffStrategy"];
+            /** @description Session-relative path to the full redacted Markdown transcript written for this handoff. */
+            transcriptPath: string;
+            includedMessages: number;
+            omittedMessages: number;
+        };
+        /**
          * @description Legacy input submission payload for `send`, `queue`, or unguarded `steer`.
          *     Must not contain `expectedTurnId` or `queuedMessage` (rejected with `400 Bad Request`); use `SteerSessionRequest` on `/steer` for turn-guarded steer or atomic queued-message promotion.
          */
@@ -2225,7 +2266,7 @@ export interface components {
             createdAt: string;
             payload: components["schemas"]["StreamEventPayload"];
         };
-        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"] | components["schemas"]["CompactionEventPayload"] | components["schemas"]["ContextEventPayload"];
+        StreamEventPayload: components["schemas"]["MessageEventPayload"] | components["schemas"]["ThinkingEventPayload"] | components["schemas"]["ToolCallEventPayload"] | components["schemas"]["TurnEventPayload"] | components["schemas"]["StreamLifecycleEventPayload"] | components["schemas"]["DialogEventPayload"] | components["schemas"]["QueueEventPayload"] | components["schemas"]["SessionEventPayload"] | components["schemas"]["PlanEventPayload"] | components["schemas"]["CompactionEventPayload"] | components["schemas"]["ContextEventPayload"] | components["schemas"]["HandoffEventPayload"];
         /**
          * @description Optional structured phase of an assistant message when reported by the harness.
          * @enum {string}
@@ -2445,6 +2486,25 @@ export interface components {
             contextUsed: number;
             /** Format: int64 */
             contextLimit: number;
+        };
+        /** @description Session timeline marker emitted when the active harness is switched in place via session handoff. */
+        HandoffEventPayload: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "handoff";
+            fromHarness: string;
+            toHarness: string;
+            fromModelId?: string;
+            toModelId?: string;
+            toThinkingLevel?: string;
+            toServiceTier?: string;
+            toPermissionMode?: string;
+            strategy: components["schemas"]["HandoffStrategy"];
+            transcriptPath?: string;
+            includedMessages?: number;
+            omittedMessages?: number;
         };
         NodeCursor: {
             nodeEpoch: string;
@@ -4713,6 +4773,41 @@ export interface operations {
                     "application/json": components["schemas"]["AckResponse"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    handoffSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HandoffSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Session harness switched in place */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffSessionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];

@@ -37,6 +37,13 @@ func (e *Engine) updateQueuedMessage(ctx context.Context, sessionID, msgID strin
 		if secretErr == nil {
 			checkText = formatDriverInputText(text, resolvedSecrets)
 		}
+		if sess.PendingHandoffPath != "" {
+			handoffBrief, briefErr := e.readPendingHandoffBrief(sess.WorkspaceDir, sess.PendingHandoffPath)
+			if briefErr != nil {
+				return domain.QueuedMessage{}, briefErr
+			}
+			checkText = combineHandoffBrief(handoffBrief, checkText)
+		}
 		if _, err := e.prepareInput(ctx, sess, domain.InputModeSend, checkText, msg.Attachments); err != nil {
 			return domain.QueuedMessage{}, err
 		}
@@ -248,6 +255,10 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		}
 	}()
 
+	if freshSess, gErr := e.store.GetSession(ctx, rt.sessionID); gErr == nil {
+		sess = freshSess
+	}
+
 	secretIDs := secretFileIDsFromRefs(lease.Message.SecretFiles)
 	_, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, rt.sessionID, secretIDs)
 	if err != nil {
@@ -257,7 +268,18 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		return
 	}
 
-	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, formatDriverInputText(lease.Message.Text, resolvedSecrets), lease.Message.Attachments)
+	handoffPath := sess.PendingHandoffPath
+	handoffBrief, err := e.readPendingHandoffBrief(sess.WorkspaceDir, handoffPath)
+	if err != nil {
+		finCtx, cancelFin := newFinalizationContext()
+		defer cancelFin()
+		e.cfg.Logger.Warn("read pending handoff brief for queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "input_preparation_failed")
+		return
+	}
+
+	baseDriverText := formatDriverInputText(lease.Message.Text, resolvedSecrets)
+	resolvedAttachments, err := e.prepareInput(ctx, sess, domain.InputModeSend, combineHandoffBrief(handoffBrief, baseDriverText), lease.Message.Attachments)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
@@ -274,10 +296,17 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		return
 	}
 
-	ds, launchID, err := e.ensureDriverSession(ctx, rt, sess, stopGen, lease.AttemptID)
+	ds, launchID, err := e.ensureDriverSessionWithHandoffFallback(
+		ctx, rt, &sess, stopGen, lease.AttemptID, turnID,
+		&handoffPath, &handoffBrief, baseDriverText, lease.Message.Attachments,
+	)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
-		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "launch_failed")
+		code := "launch_failed"
+		if errors.Is(err, domain.ErrPayloadTooLarge) {
+			code = domain.DeliveryErrorPayloadTooLarge
+		}
+		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code)
 		cancelFin()
 		return
 	}
@@ -325,7 +354,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
-		Text:        formatDriverInputText(lease.Message.Text, resolvedSecrets),
+		Text:        combineHandoffBrief(handoffBrief, formatDriverInputText(lease.Message.Text, resolvedSecrets)),
 		Attachments: resolvedAttachments,
 	}, guard)
 
@@ -338,6 +367,12 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {
 		return
+	}
+
+	if handoffPath != "" && (state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain) {
+		e.commitPublishMu.Lock()
+		e.clearPendingHandoff(finCtx, rt.sessionID, handoffPath)
+		e.commitPublishMu.Unlock()
 	}
 
 	e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, state, outcome.ErrorCode)

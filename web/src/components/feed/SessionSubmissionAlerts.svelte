@@ -31,8 +31,10 @@
     restartingProcess?: boolean;
     showSteerFallbackOffer?: boolean;
     steerUnavailableReason?: string | null;
+    pendingHandoffBusyTarget?: string | null;
     isPhone?: boolean;
     children?: Snippet;
+    onCancelPendingHandoff?: () => void;
     onDismissCommandNotice?: () => void;
     onDismissStopError?: () => void;
     onReconcileStop?: () => void;
@@ -63,8 +65,10 @@
     restartingProcess = false,
     showSteerFallbackOffer = false,
     steerUnavailableReason = null,
+    pendingHandoffBusyTarget = null,
     isPhone = false,
     children,
+    onCancelPendingHandoff,
     onDismissCommandNotice,
     onDismissStopError,
     onReconcileStop,
@@ -152,6 +156,30 @@
     onReconcile={onReconcileRestart}
     onDismiss={onDismissRestartError}
   />
+
+  {#if pendingHandoffBusyTarget}
+    <div
+      role="status"
+      data-testid="pending-handoff-busy-banner"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-warning/35 bg-status-warning-soft px-3 py-2 text-xs text-status-warning"
+    >
+      <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+        Дождитесь завершения хода или нажмите Stop, чтобы передать контекст в {pendingHandoffBusyTarget}.
+      </span>
+      {#if onCancelPendingHandoff}
+        <Button
+          variant="warning"
+          size="xs"
+          data-testid="pending-handoff-busy-cancel-btn"
+          class="shrink-0 {touchActionClass}"
+          disabled={sessionDraft.submitting}
+          onclick={onCancelPendingHandoff}
+        >
+          Отменить переход
+        </Button>
+      {/if}
+    </div>
+  {/if}
 
   {#if showSteerFallbackOffer && steerUnavailableReason && onQueueOnce}
     <div

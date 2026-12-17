@@ -35,6 +35,8 @@ export function describeStreamEvent(payload: StreamEventPayload): string {
       return `${payload.tokensBefore ?? 0}:${payload.tokensAfter ?? 0}`;
     case "context":
       return `${payload.contextUsed}:${payload.contextLimit}`;
+    case "handoff":
+      return `${payload.fromHarness}->${payload.toHarness}:${payload.strategy}`;
     default:
       return assertNever(payload);
   }

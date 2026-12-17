@@ -1646,6 +1646,39 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/handoff:
+    post:
+      operationId: handoffSession
+      summary: Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandoffSessionRequest'
+      responses:
+        '200':
+          description: Session harness switched in place
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HandoffSessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}:
     post:
       operationId: respondDialog
@@ -2503,6 +2536,9 @@ components:
         supportsSessionReadApi:
           type: boolean
           description: Explicit confirmation from the owning node that it supports programmatic session listing, session detail, and projected dialogue reads (`GET /api/nodes/{nodeId}/sessions*`).
+        supportsSessionHandoff:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports in-place cross-agent session handoff via `POST /api/nodes/{nodeId}/sessions/{id}/handoff`.
         autoRenameEnabled:
           type: boolean
           description: Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
@@ -4153,6 +4189,48 @@ components:
           type: integer
           format: int64
 
+    HandoffStrategy:
+      type: string
+      description: Whether the target harness starts a fresh native thread with a full brief or resumes its previous native thread with a delta brief.
+      enum: [full, delta]
+
+    HandoffSessionRequest:
+      type: object
+      required: [harness]
+      properties:
+        harness:
+          type: string
+          minLength: 1
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+        serviceTier:
+          type: string
+        permissionMode:
+          type: string
+        pauseQueue:
+          type: boolean
+          description: When true (default when omitted) and the session has queued messages, pause queue dispatch across the harness switch.
+
+    HandoffSessionResponse:
+      type: object
+      required: [session, strategy, transcriptPath, includedMessages, omittedMessages]
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        strategy:
+          $ref: '#/components/schemas/HandoffStrategy'
+        transcriptPath:
+          type: string
+          description: Session-relative path to the full redacted Markdown transcript written for this handoff.
+        includedMessages:
+          type: integer
+          minimum: 0
+        omittedMessages:
+          type: integer
+          minimum: 0
+
     SubmitInputRequest:
       type: object
       description: |
@@ -4711,6 +4789,7 @@ components:
         - $ref: '#/components/schemas/PlanEventPayload'
         - $ref: '#/components/schemas/CompactionEventPayload'
         - $ref: '#/components/schemas/ContextEventPayload'
+        - $ref: '#/components/schemas/HandoffEventPayload'
       discriminator:
         propertyName: kind
         mapping:
@@ -4725,6 +4804,7 @@ components:
           plan: '#/components/schemas/PlanEventPayload'
           compaction: '#/components/schemas/CompactionEventPayload'
           context: '#/components/schemas/ContextEventPayload'
+          handoff: '#/components/schemas/HandoffEventPayload'
 
     MessagePhase:
       type: string
@@ -5061,6 +5141,39 @@ components:
           type: integer
           format: int64
           minimum: 1
+
+    HandoffEventPayload:
+      type: object
+      description: Session timeline marker emitted when the active harness is switched in place via session handoff.
+      required: [kind, fromHarness, toHarness, strategy]
+      properties:
+        kind:
+          type: string
+          enum: [handoff]
+        fromHarness:
+          type: string
+        toHarness:
+          type: string
+        fromModelId:
+          type: string
+        toModelId:
+          type: string
+        toThinkingLevel:
+          type: string
+        toServiceTier:
+          type: string
+        toPermissionMode:
+          type: string
+        strategy:
+          $ref: '#/components/schemas/HandoffStrategy'
+        transcriptPath:
+          type: string
+        includedMessages:
+          type: integer
+          minimum: 0
+        omittedMessages:
+          type: integer
+          minimum: 0
 
     # -------------------------------------------------------------------------
     # WebSocket protocol frames (ARCHITECTURE.md §4)
