@@ -15,7 +15,6 @@
   } from "../../lib/xray.js";
   import Badge from "../ui/Badge.svelte";
   import Icon from "../ui/Icon.svelte";
-  import MessageChangeRequestAction from "./MessageChangeRequestAction.svelte";
   import TurnSettingsPanel from "./TurnSettingsPanel.svelte";
 
   interface Props {
@@ -205,7 +204,6 @@
       />
     </div>
 
-    <MessageChangeRequestAction text={message.text} />
     <button
       type="button"
       data-copy-message="true"

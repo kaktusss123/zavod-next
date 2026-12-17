@@ -2064,7 +2064,7 @@
         openUpdatesModal("canvas", null);
       } else if (item.commandId === "link_change_request") {
         if (!linkDisabledReason) {
-          changeRequestEdit = { trigger: null, urls: [] };
+          changeRequestEdit = { trigger: null };
         }
       }
       return;

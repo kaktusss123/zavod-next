@@ -189,7 +189,7 @@ describe("session change request links", () => {
     }
   });
 
-  it("offers a choice for multiple links without sending mentions, altering Markdown or forwarding URL parameters", async () => {
+  it("does not render message PR/MR link buttons and strips URL parameters when linking via Command Palette", async () => {
     const mr = "https://gitlab.com/dev/tools/repo/-/merge_requests/8";
     const setSessionChangeRequestLink = vi.fn().mockResolvedValue({ changeRequests: [pr] });
     const event = (seq: number, role: "user" | "assistant", text: string): StreamEvent => ({
@@ -206,19 +206,12 @@ describe("session change request links", () => {
     try {
       await flushAll();
       expect(document.querySelectorAll("[data-message-id]").length).toBeGreaterThanOrEqual(2);
-      const actions = document.querySelectorAll<HTMLButtonElement>('[data-testid="message-crq-link-btn"]');
-      expect(actions).toHaveLength(2);
+      expect(document.querySelectorAll('[data-testid="message-crq-link-btn"]')).toHaveLength(0);
       const anchor = document.querySelector<HTMLAnchorElement>(`.markdown-body a[href^="${pr.url}"]`);
       expect(anchor?.getAttribute("href")).toBe(`${pr.url}/files?tab=1#diff`);
       expect(anchor?.target).toBe("_blank");
       expect(anchor?.rel).toBe("noopener noreferrer");
-      actions[1]!.click();
-      await flushAll();
-      const radios = document.querySelectorAll<HTMLInputElement>('[role="dialog"] input[type="radio"]');
-      expect(Array.from(radios, (radio) => radio.value)).toEqual([mr, pr.url]);
-      radios[1]!.click();
-      await flushAll();
-      expect(setSessionChangeRequestLink).not.toHaveBeenCalled();
+      await openLink(`${pr.url}/files?tab=1#diff`);
       submit();
       await flushAll();
       expect(setSessionChangeRequestLink).toHaveBeenCalledWith("node-local", "sess-1", { url: pr.url, linked: true });
