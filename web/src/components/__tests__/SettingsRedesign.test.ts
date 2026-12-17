@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Schemas } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
+import { SETTINGS_FIELDS } from "../../lib/settingsCatalog.js";
 import {
   PreferencesStore,
   type PreferencesStorage,
@@ -382,13 +383,43 @@ describe("Settings redesign contracts", () => {
     }
   });
 
-  it("embeds Updates and Peers directly inside SettingsModal Network zone and passes bindingId on inbound revoke", async () => {
+  it("embeds Updates and Peers directly inside SettingsModal Network zone, resolves outbound hubNodeId/id, formats CLI pin, and routes catalog fields cleanly", async () => {
+    expect(SETTINGS_FIELDS.find((f) => f.id === "actionGroupDefault")?.sectionId).toBe("display");
+    expect(SETTINGS_FIELDS.find((f) => f.id === "nodes.connections")?.sectionId).toBe("peers");
+
     const prefs = new PreferencesStore({ storage: createMemoryStorage() });
     const node = makeNode();
+    const remoteHub = makeNode({
+      nodeId: "hub-remote-99",
+      name: "eu-server",
+      displayName: "EU Production",
+      role: "hub",
+      icon: "cloud",
+      platform: "linux/amd64",
+    });
     const removePeer = vi.fn().mockResolvedValue({ ok: true });
+    const pin64 = "a".repeat(64);
+    const createPeerInvite = vi.fn().mockResolvedValue({
+      id: "inv-1",
+      name: "laptop-2",
+      token: "tok-secret-123",
+      expiresAt: "2026-12-18T00:00:00Z",
+    });
     const listPeers = vi.fn().mockResolvedValue({
       localNode: { nodeId: node.nodeId, name: node.name },
-      outbound: [],
+      direct: { url: "https://192.168.1.10:7444", pin: pin64 },
+      outbound: [
+        {
+          id: "out-entry-7",
+          bindingId: "bind-out-7",
+          peerId: node.nodeId,
+          hubNodeId: remoteHub.nodeId,
+          name: "eu-server",
+          hubUrl: "https://eu.example.com",
+          online: true,
+          lastError: "",
+        },
+      ],
       inbound: [
         {
           bindingId: "bind-in-1",
@@ -400,6 +431,7 @@ describe("Settings redesign contracts", () => {
     });
     const fakeApi = {
       listPeers,
+      createPeerInvite,
       removePeer,
       checkNodeUpdate: vi.fn(),
       getNodeUpdateStatus: vi.fn(),
@@ -416,7 +448,7 @@ describe("Settings redesign contracts", () => {
         initialSectionId: "updates",
         localNodeId: node.nodeId,
         activeNode: node,
-        nodes: [node],
+        nodes: [node, remoteHub],
         onClose: vi.fn(),
       },
     });
@@ -432,8 +464,24 @@ describe("Settings redesign contracts", () => {
 
       expect(document.querySelector('[data-testid="settings-section-peers"]')).not.toBeNull();
       expect(listPeers).toHaveBeenCalledTimes(1);
+      // Outbound peer resolves remote hub display name (not local node).
+      expect(document.body.textContent).toContain("EU Production");
       expect(document.body.textContent).toContain("worker-eu");
 
+      // Disconnect outbound peer passes peer.id ("out-entry-7"), NOT local nodeId.
+      const disconnectBtn = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Отключить",
+      )!;
+      disconnectBtn.click();
+      await flushMicrotasks();
+      const confirmDisconnect = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Подтвердить отключение",
+      )!;
+      confirmDisconnect.click();
+      await flushMicrotasks();
+      expect(removePeer).toHaveBeenCalledWith("out-entry-7", "outbound", "bind-out-7");
+
+      // Revoke inbound peer passes peer.peerId + bindingId.
       const revokeBtn = Array.from(document.querySelectorAll("button")).find(
         (b) => b.textContent?.trim() === "Отозвать доступ",
       )!;
@@ -444,8 +492,115 @@ describe("Settings redesign contracts", () => {
       )!;
       confirmRevoke.click();
       await flushMicrotasks();
-
       expect(removePeer).toHaveBeenCalledWith("peer-12345678", "inbound", "bind-in-1");
+
+      // Direct TLS invite CLI command includes BOTH --name and --pin in the right positions.
+      const inviteToggle = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Пригласить узел",
+      )!;
+      inviteToggle.click();
+      await flushMicrotasks();
+      const inviteNameInput = document.querySelector<HTMLInputElement>("#zvs-peer-inv-name")!;
+      inviteNameInput.value = "laptop-2";
+      inviteNameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      inviteNameInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+      const cliBtn = Array.from(document.querySelectorAll("button")).find(
+        (b) => b.textContent?.includes("CLI-команда"),
+      )!;
+      cliBtn.click();
+      await flushMicrotasks();
+      expect(document.body.textContent).toContain("--name laptop-2");
+      expect(document.body.textContent).toContain(`--pin ${pin64}`);
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("gates local node identity edits until server sync is loaded and preserves unsaved nameDraft when picking an icon", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const localNode = makeNode({ displayName: "MacBook" });
+
+    // Before serverSyncLoaded: local node identity controls are gated (never silently drop icon).
+    const compUnloaded = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        localNodeId: localNode.nodeId,
+        activeNode: localNode,
+        nodes: [localNode],
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushMicrotasks();
+      const nameInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-node-name-input"]',
+      )!;
+      expect(nameInput.disabled).toBe(true);
+      expect(document.body.textContent).toContain("Загрузка настроек узла");
+    } finally {
+      await unmount(compUnloaded);
+    }
+
+    // With remote node: typing an unsaved name draft and picking an icon must NOT wipe nameDraft.
+    const remoteNode = makeNode({
+      nodeId: "node-remote-2",
+      name: "linux-box",
+      displayName: "Linux Box",
+      role: "node",
+      icon: "server",
+      platform: "linux/amd64",
+    });
+    const onLoadNodeSettings = vi.fn(
+      async (): Promise<Schemas["NodeSettingsResponse"]> => ({
+        version: 2,
+        settings: { nodeDisplayName: "Linux Box", nodeIcon: "server" },
+      }),
+    );
+    const onSaveNodeSettings = vi.fn(
+      async (
+        _nodeId: string,
+        body: Schemas["UpdateNodeSettingsRequest"],
+      ): Promise<Schemas["NodeSettingsResponse"]> => ({
+        version: body.expectedVersion + 1,
+        settings: body.settings,
+      }),
+    );
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        initialFieldId: "node:node-remote-2",
+        localNodeId: localNode.nodeId,
+        activeNode: localNode,
+        nodes: [localNode, remoteNode],
+        onLoadNodeSettings,
+        onSaveNodeSettings,
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushMicrotasks();
+      const nameInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-node-name-input"]',
+      )!;
+      nameInput.value = "Unsaved Draft Name";
+      nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-icon-cloud"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(nameInput.value).toBe("Unsaved Draft Name");
     } finally {
       await unmount(comp);
       prefs.destroy();

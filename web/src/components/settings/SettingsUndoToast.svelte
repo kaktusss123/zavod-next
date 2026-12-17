@@ -91,7 +91,7 @@
           aria-label="Скрыть уведомление"
           data-testid="settings-undo-dismiss-btn"
           onclick={onDismiss}
-          class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+          class="inline-flex h-11 w-11 -mr-1.5 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary sm:mr-0 sm:h-7 sm:w-7 cursor-pointer"
         >
           <Icon name="x" size={14} />
         </button>

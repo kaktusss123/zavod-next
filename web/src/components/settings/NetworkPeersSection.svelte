@@ -229,7 +229,7 @@
       const pin = inviteUseDirect ? peersData?.direct?.pin : undefined;
       generatedInvite = invite;
       generatedCode = formatInviteCode(addr, invite.token, pin);
-      generatedCli = formatJoinCliCommand(addr, invite.token, pin);
+      generatedCli = formatJoinCliCommand(addr, invite.token, invite.name || name, pin);
       cliOpen = false;
     } catch (err) {
       inviteError =
@@ -634,13 +634,14 @@
               Нет исходящих подключений к другим узлам.
             </div>
           {:else}
-            {#each peersData.outbound as peer (peer.bindingId ?? peer.peerId ?? peer.hubUrl)}
-              {@const linked = findKnownNode(peer.peerId, peer.name)}
+            {#each peersData.outbound as peer (peer.id || peer.bindingId || peer.hubUrl)}
+              {@const linked = findKnownNode(peer.hubNodeId, peer.name)}
               {@const isOnline = linked ? linked.state === "online" : peer.online}
               {@const label = linked ? preferences.getNodeDisplayName(linked) : peer.name}
+              {@const outboundTargetId = peer.id || peer.hubNodeId || peer.peerId || ""}
               {@const confirming =
                 confirmRemove?.dir === "outbound" &&
-                confirmRemove.peerId === (peer.peerId ?? "") &&
+                confirmRemove.peerId === outboundTargetId &&
                 confirmRemove.bindingId === peer.bindingId}
               <div class="space-y-2.5 px-4 py-3">
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -690,7 +691,7 @@
                       onclick={() =>
                         (confirmRemove = {
                           dir: "outbound",
-                          peerId: peer.peerId ?? "",
+                          peerId: outboundTargetId,
                           bindingId: peer.bindingId,
                         })}
                     >

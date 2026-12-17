@@ -197,6 +197,11 @@
   {/if}
 
   {#if updates}
+    {#if orderedNodes.length === 0}
+      <div class="rounded-lg border border-border-subtle bg-bg-surface px-4 py-4 text-xs text-text-muted">
+        Нет подключённых узлов для проверки обновлений.
+      </div>
+    {:else}
     <div class="space-y-2.5">
       {#each orderedNodes as node (node.nodeId)}
         {@const isLocal = node.role === "local" || node.nodeId === effectiveLocalNodeId}
@@ -390,5 +395,6 @@
         </div>
       {/each}
     </div>
+    {/if}
   {/if}
 </div>

@@ -35,6 +35,8 @@
     highlightedField?: string | null;
     updates?: UpdatesStore;
     canSaveToNode: boolean;
+    identitySyncNotice?: string | null;
+    onReloadNodeSettings?: () => Promise<void> | void;
     onSaveNodeIdentity: (next: {
       readonly displayName?: string;
       readonly icon?: NodeIconId | "";
@@ -53,6 +55,8 @@
     highlightedField = null,
     updates,
     canSaveToNode,
+    identitySyncNotice = null,
+    onReloadNodeSettings,
     onSaveNodeIdentity,
     onRefreshNodes,
     onOpenUpdatesSection,
@@ -79,18 +83,40 @@
   );
   const isCustomIcon = $derived(Boolean(savedIcon && savedIcon !== defIcon));
 
+  let lastNodeId = "";
+  let lastPropDisplayName = "";
+  let lastPropIcon = "";
+
   $effect(() => {
-    const currentDisplay = node.displayName?.trim() || "";
     const currentId = node.nodeId;
+    const currentDisplay = node.displayName?.trim() || "";
     const propIcon = node.icon ?? "";
     untrack(() => {
-      void currentId;
-      void propIcon;
-      confirmedDisplayName = null;
-      confirmedIcon = null;
-      nameDraft = currentDisplay;
-      identityError = null;
-      identitySavedNote = null;
+      if (currentId !== lastNodeId) {
+        lastNodeId = currentId;
+        lastPropDisplayName = currentDisplay;
+        lastPropIcon = propIcon;
+        confirmedDisplayName = null;
+        confirmedIcon = null;
+        nameDraft = currentDisplay;
+        identityError = null;
+        identitySavedNote = null;
+        return;
+      }
+      if (currentDisplay !== lastPropDisplayName) {
+        const wasDirty =
+          nameDraft.trim() !==
+          (confirmedDisplayName !== null ? confirmedDisplayName : lastPropDisplayName);
+        lastPropDisplayName = currentDisplay;
+        confirmedDisplayName = null;
+        if (!wasDirty) {
+          nameDraft = currentDisplay;
+        }
+      }
+      if (propIcon !== lastPropIcon) {
+        lastPropIcon = propIcon;
+        confirmedIcon = null;
+      }
     });
   });
 
@@ -266,7 +292,9 @@
                 nameDraft = "";
                 void saveIdentityPatch({ displayName: "" });
               }}
-              class="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                ? 'h-11 w-11 -mr-2'
+                : 'h-6 w-6'}"
             >
               <Icon name="rotate-ccw" size={12} />
             </button>
@@ -320,7 +348,9 @@
               title="Вернуть иконку по платформе"
               data-testid="settings-node-icon-reset-btn"
               onclick={() => void saveIdentityPatch({ icon: "" })}
-              class="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                ? 'h-11 w-11 -mr-2'
+                : 'h-6 w-6'}"
             >
               <Icon name="rotate-ccw" size={12} />
             </button>
@@ -330,6 +360,7 @@
         <div
           role="radiogroup"
           aria-label="Иконка узла {nodeDisplayName}"
+          aria-busy={savingIdentity}
           class="grid gap-1.5 {isPhone ? 'grid-cols-2' : 'grid-cols-5'}"
         >
           {#each NODE_ICON_OPTIONS as opt, idx (opt.id)}
@@ -340,7 +371,7 @@
               role="radio"
               aria-checked={selected}
               tabindex={selected ? 0 : -1}
-              disabled={identityReadOnly || savingIdentity}
+              disabled={identityReadOnly}
               data-testid="settings-node-icon-{opt.id}"
               title={`${opt.label}${isDef ? " (по умолчанию)" : ""}`}
               onclick={() => handlePickIcon(opt.id)}
@@ -373,8 +404,28 @@
           По умолчанию используются исходное имя машины (<code class="font-mono text-text-secondary">{node.name}</code>) и иконка по платформе ({node.platform || "ОС"}); <code class="font-mono text-text-secondary">nodeId</code> и место выполнения задач не меняются.
         </p>
 
-        {#if identityError}
-          <div role="alert" class="text-xs text-status-danger">{identityError}</div>
+        {#if identityError || identitySyncNotice}
+          <div
+            role={identityError ? "alert" : "status"}
+            class="flex flex-wrap items-center justify-between gap-2 text-xs {identityError
+              ? 'text-status-danger'
+              : 'text-text-muted'}"
+          >
+            <span>{identityError ?? identitySyncNotice}</span>
+            {#if onReloadNodeSettings && (identityError || !canSaveToNode)}
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="settings-node-identity-reload-btn"
+                onclick={() => {
+                  identityError = null;
+                  void onReloadNodeSettings();
+                }}
+              >
+                Обновить настройки
+              </Button>
+            {/if}
+          </div>
         {:else if identitySavedNote}
           <div role="status" class="text-xs text-status-online">{identitySavedNote}</div>
         {/if}
@@ -487,7 +538,9 @@
               type="button"
               aria-label="Копировать nodeId"
               onclick={() => void copyValue("nodeId", node.nodeId)}
-              class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              class="inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                ? 'h-11 w-11 -mr-2'
+                : 'h-6 w-6'}"
             >
               <Icon name={copiedKey === "nodeId" ? "copy-check" : "copy"} size={12} />
             </button>
@@ -502,7 +555,9 @@
                 type="button"
                 aria-label="Копировать nodeEpoch"
                 onclick={() => void copyValue("nodeEpoch", node.nodeEpoch ?? "")}
-                class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+                class="inline-flex shrink-0 items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                  ? 'h-11 w-11 -mr-2'
+                  : 'h-6 w-6'}"
               >
                 <Icon name={copiedKey === "nodeEpoch" ? "copy-check" : "copy"} size={12} />
               </button>

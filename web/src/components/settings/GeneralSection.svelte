@@ -17,6 +17,7 @@
   import Icon from "../ui/Icon.svelte";
   import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import Switch from "../ui/Switch.svelte";
+  import SettingsResetPreview from "./SettingsResetPreview.svelte";
   import type { PendingResetPreview } from "./types.js";
 
   interface Props {
@@ -169,44 +170,11 @@
   </div>
 
   {#if showingDeliveryReset && pendingReset}
-    <div
-      data-testid="settings-reset-preview"
-      class="rounded-lg border border-status-warning/35 bg-status-warning-soft/50 p-3.5 text-xs"
-    >
-      <div class="font-medium text-text-primary">{pendingReset.title}</div>
-      <ul class="mt-2 space-y-1 text-text-secondary">
-        {#each pendingReset.changes as change (change.field)}
-          <li>
-            {change.label}:
-            <span class="text-text-muted">
-              {formatLocalPreferenceValue(change.field, change.previousValue)}
-            </span>
-            →
-            <span class="font-medium text-text-primary">
-              {formatLocalPreferenceValue(change.field, change.nextValue)}
-            </span>
-          </li>
-        {/each}
-      </ul>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <Button
-          variant="warning"
-          size="sm"
-          data-testid="settings-reset-confirm-btn"
-          onclick={onConfirmReset}
-        >
-          Сбросить по умолчанию
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid="settings-reset-cancel-btn"
-          onclick={onCancelReset}
-        >
-          Отмена
-        </Button>
-      </div>
-    </div>
+    <SettingsResetPreview
+      preview={pendingReset}
+      onConfirm={onConfirmReset}
+      onCancel={onCancelReset}
+    />
   {/if}
 
   <section class="space-y-2.5">

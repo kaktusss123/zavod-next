@@ -467,23 +467,14 @@
       return { ok: false, error: "Узел недоступен для записи." };
     }
     if (currentNodeIsLocal) {
-      if (preferences.serverSyncLoaded && preferences.serverSyncNodeId === node.nodeId) {
-        const res = await preferences.setNodeIdentity(next);
-        if (res.ok) {
-          await onRefreshNodes?.();
-        }
-        return res;
+      const res = await preferences.setNodeIdentity(next);
+      if (res.ok) {
+        await onRefreshNodes?.();
       }
-      if (next.displayName !== undefined) {
-        preferences.setNodeAlias(node.nodeId, next.displayName, node.name);
-      }
-      return { ok: true };
+      return res;
     }
     if (!onSaveNodeSettings) {
-      if (next.displayName !== undefined) {
-        preferences.setNodeAlias(node.nodeId, next.displayName, node.name);
-      }
-      return { ok: true };
+      return { ok: false, error: "Сохранение настроек удалённого узла недоступно." };
     }
     if (!remoteCache[node.nodeId]?.state) {
       await loadRemoteNodeSettings(node.nodeId, true);
@@ -566,6 +557,10 @@
         clearUndoToast();
         pendingReset = null;
         mobPickerOpen = false;
+        remoteCache = {};
+        for (const key of Object.keys(remoteLoadSeqByNode)) {
+          remoteLoadSeqByNode[key] = (remoteLoadSeqByNode[key] ?? 0) + 1;
+        }
         onAfterClose?.();
       });
     }
@@ -606,7 +601,7 @@
 >
   <Dialog.Portal>
     <Dialog.Overlay
-      class="fixed inset-0 bg-bg-scrim backdrop-blur-[2px]"
+      class="fixed inset-0 bg-[var(--zavod-bg-scrim)] backdrop-blur-[2px]"
       style="z-index: var(--zavod-z-modal, 50);"
     />
     <Dialog.Content
@@ -742,7 +737,9 @@
               <Dialog.Close
                 aria-label="Закрыть настройки"
                 data-testid="settings-close-btn"
-                class="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+                class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                  ? 'h-11 w-11 -mr-1.5'
+                  : 'h-8 w-8'}"
               >
                 <Icon name="x" size={16} />
               </Dialog.Close>
@@ -955,7 +952,31 @@
                     bind:aboutOpen={aboutNodeOpen}
                     {highlightedField}
                     {updates}
-                    canSaveToNode={currentNodeIsLocal || Boolean(onSaveNodeSettings)}
+                    canSaveToNode={currentNodeIsLocal
+                      ? preferences.serverSyncLoaded &&
+                        preferences.serverSyncNodeId === currentNode.nodeId &&
+                        !preferences.serverSyncConflict
+                      : Boolean(onSaveNodeSettings) &&
+                        !currentRemoteEntry.loading &&
+                        currentRemoteEntry.state !== null}
+                    identitySyncNotice={currentNodeIsLocal
+                      ? preferences.serverSyncConflict
+                        ? "Обновите настройки узла перед изменением имени и иконки."
+                        : preferences.serverSyncError
+                          ? preferences.serverSyncError
+                          : !preferences.serverSyncLoaded && currentNode.supportsNodeSettings === true
+                            ? "Загрузка настроек узла…"
+                            : null
+                      : currentRemoteEntry.error
+                        ? currentRemoteEntry.error
+                        : currentRemoteEntry.loading && !currentRemoteEntry.state
+                          ? "Загрузка настроек узла…"
+                          : null}
+                    onReloadNodeSettings={currentNodeIsLocal
+                      ? () => void preferences.reloadNodeSettings()
+                      : onLoadNodeSettings
+                        ? () => void loadRemoteNodeSettings(currentNode.nodeId, true)
+                        : undefined}
                     onSaveNodeIdentity={handleSaveNodeIdentity}
                     {onRefreshNodes}
                     onOpenUpdatesSection={() => navigate({ kind: "updates" })}

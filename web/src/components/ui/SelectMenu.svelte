@@ -68,23 +68,32 @@
     btns[clamped]?.focus();
   }
 
-  function handleTriggerKeydown(event: KeyboardEvent): void {
+  function handleTriggerKeydown(
+    event: KeyboardEvent,
+    bitsKeydown?: (e: KeyboardEvent) => void,
+  ): void {
     if (disabled) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!open) {
         open = true;
-        const selectedIdx = options.findIndex((o) => o.value === value && !o.disabled);
-        void focusOption(selectedIdx >= 0 ? selectedIdx : 0);
       }
+      return;
     }
+    bitsKeydown?.(event);
   }
 
-  function handleListKeydown(event: KeyboardEvent): void {
+  function handleListKeydown(
+    event: KeyboardEvent,
+    bitsKeydown?: (e: KeyboardEvent) => void,
+  ): void {
     const btns = Array.from(
       listEl?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? [],
     );
-    if (btns.length === 0) return;
+    if (btns.length === 0) {
+      bitsKeydown?.(event);
+      return;
+    }
     const currentIdx = btns.findIndex((b) => b === document.activeElement);
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -100,8 +109,11 @@
       btns[btns.length - 1]?.focus();
     } else if (event.key === "Escape") {
       event.preventDefault();
+      event.stopPropagation();
       open = false;
       triggerEl?.focus();
+    } else {
+      bitsKeydown?.(event);
     }
   }
 
@@ -135,7 +147,8 @@
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onkeydown={handleTriggerKeydown}
+        onkeydown={(e) =>
+          handleTriggerKeydown(e, props.onkeydown as ((ev: KeyboardEvent) => void) | undefined)}
         class="inline-flex items-center justify-between gap-2 rounded-[0.4375rem] border px-2.5 text-[0.8125rem] leading-tight transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
           ? 'min-h-[44px]'
           : 'h-[2.125rem]'} {triggerIsAmber
@@ -180,7 +193,8 @@
             role="listbox"
             tabindex="-1"
             aria-label={ariaLabel}
-            onkeydown={handleListKeydown}
+            onkeydown={(e) =>
+              handleListKeydown(e, props.onkeydown as ((ev: KeyboardEvent) => void) | undefined)}
             data-testid={testId ? `${testId}-menu` : undefined}
             style={mergeFloatingStyle(props.style, "var(--zavod-z-popover-top, 65)")}
             class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[0.625rem] border border-border-strong bg-bg-elevated p-1 shadow-[0_14px_34px_rgba(0,0,0,0.55)] focus:outline-none {menuClass}"

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type {
     Capabilities,
     NodeInfo,
@@ -12,7 +13,6 @@
     pickDefaultPermissionMode,
   } from "../../lib/permissionModes.js";
   import {
-    formatLocalPreferenceValue,
     normalizePermissionRulesRecord,
     type HarnessPermissionRules,
     type PreferencesStore,
@@ -23,7 +23,9 @@
   import Button from "../ui/Button.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import SelectMenu, { type SelectMenuOption } from "../ui/SelectMenu.svelte";
+  import SettingsResetPreview from "./SettingsResetPreview.svelte";
   import type { PendingResetPreview } from "./types.js";
 
   interface Props {
@@ -145,33 +147,40 @@
     return out;
   });
 
+  const ruleKindOptions: readonly SegmentedOption<"allow" | "deny">[] = [
+    { value: "allow", label: "Allow" },
+    { value: "deny", label: "Deny" },
+  ];
+
   $effect(() => {
     const id = node.nodeId;
     const sessHarness =
       session && sessionIsOnThisNode ? session.harness.toLowerCase() : "";
     const initKey = `${id}:${sessHarness}`;
-    pendingElevatedMode = null;
-    ruleDraft = "";
-    ruleError = null;
-    showRestartAgyPrompt = false;
-    legacyOpen = true;
-    if (initKey !== lastInitKey) {
-      lastInitKey = initKey;
-      const firstCapHarness = (node.capabilities ?? [])[0]?.harness.toLowerCase();
-      if (sessHarness && harnessIds.includes(sessHarness)) {
-        activeHarness = sessHarness;
-      } else if (
-        !capabilitiesByHarness[activeHarness] &&
-        firstCapHarness &&
-        harnessIds.includes(firstCapHarness)
-      ) {
-        activeHarness = firstCapHarness;
+    untrack(() => {
+      if (initKey !== lastInitKey) {
+        lastInitKey = initKey;
+        pendingElevatedMode = null;
+        ruleDraft = "";
+        ruleError = null;
+        showRestartAgyPrompt = false;
+        legacyOpen = true;
+        const firstCapHarness = (node.capabilities ?? [])[0]?.harness.toLowerCase();
+        if (sessHarness && harnessIds.includes(sessHarness)) {
+          activeHarness = sessHarness;
+        } else if (
+          !capabilitiesByHarness[activeHarness] &&
+          firstCapHarness &&
+          harnessIds.includes(firstCapHarness)
+        ) {
+          activeHarness = firstCapHarness;
+        } else if (!harnessIds.includes(activeHarness)) {
+          activeHarness = harnessIds[0] ?? "codex";
+        }
       } else if (!harnessIds.includes(activeHarness)) {
         activeHarness = harnessIds[0] ?? "codex";
       }
-    } else if (!harnessIds.includes(activeHarness)) {
-      activeHarness = harnessIds[0] ?? "codex";
-    }
+    });
   });
 
   const activeCap = $derived<Capabilities | null>(
@@ -426,44 +435,11 @@
   </div>
 
   {#if showingSessionReset && pendingReset}
-    <div
-      data-testid="settings-reset-preview"
-      class="rounded-lg border border-status-warning/35 bg-status-warning-soft/50 p-3.5 text-xs"
-    >
-      <div class="font-medium text-text-primary">{pendingReset.title}</div>
-      <ul class="mt-2 space-y-1 text-text-secondary">
-        {#each pendingReset.changes as change (change.field)}
-          <li>
-            {change.label}:
-            <span class="text-text-muted">
-              {formatLocalPreferenceValue(change.field, change.previousValue)}
-            </span>
-            →
-            <span class="font-medium text-text-primary">
-              {formatLocalPreferenceValue(change.field, change.nextValue)}
-            </span>
-          </li>
-        {/each}
-      </ul>
-      <div class="mt-3 flex flex-wrap gap-2">
-        <Button
-          variant="warning"
-          size="sm"
-          data-testid="settings-reset-confirm-btn"
-          onclick={onConfirmReset}
-        >
-          Сбросить по умолчанию
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          data-testid="settings-reset-cancel-btn"
-          onclick={onCancelReset}
-        >
-          Отмена
-        </Button>
-      </div>
-    </div>
+    <SettingsResetPreview
+      preview={pendingReset}
+      onConfirm={onConfirmReset}
+      onCancel={onCancelReset}
+    />
   {/if}
 
   {#if !isOnline}
@@ -798,36 +774,14 @@
           onsubmit={(e) => void handleAddRule(e)}
           class="flex flex-wrap items-center gap-2 rounded-lg border border-border-subtle bg-bg-surface p-3"
         >
-          <div
-            role="radiogroup"
-            aria-label="Тип правила"
-            class="inline-flex rounded-md border border-border-default bg-bg-field p-0.5 text-xs"
-          >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={ruleKind === "allow"}
-              disabled={readOnly}
-              onclick={() => (ruleKind = "allow")}
-              class="rounded px-2.5 py-1 font-medium transition-colors cursor-pointer {ruleKind === 'allow'
-                ? 'bg-status-online-soft text-status-online'
-                : 'text-text-muted hover:text-text-primary'}"
-            >
-              Allow
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={ruleKind === "deny"}
-              disabled={readOnly}
-              onclick={() => (ruleKind = "deny")}
-              class="rounded px-2.5 py-1 font-medium transition-colors cursor-pointer {ruleKind === 'deny'
-                ? 'bg-status-danger-soft text-status-danger'
-                : 'text-text-muted hover:text-text-primary'}"
-            >
-              Deny
-            </button>
-          </div>
+          <SegmentedControl
+            options={ruleKindOptions}
+            value={ruleKind}
+            ariaLabel="Тип правила"
+            disabled={readOnly}
+            {isPhone}
+            onChange={(next) => (ruleKind = next)}
+          />
 
           <input
             type="text"
