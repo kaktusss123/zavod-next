@@ -68,14 +68,18 @@ func (s *Service) DownloadJiraAttachment(ctx context.Context, rawKey, rawAttachm
 	if err := s.request(dlCtx, c, "/rest/api/2/issue/"+key, url.Values{"fields": {"project,summary,attachment"}}, nil, &issue); err != nil {
 		return AttachmentDownload{}, err
 	}
-	item, err := issue.item(c)
+	fields, err := issue.decode(c)
 	if err != nil {
 		return AttachmentDownload{}, err
 	}
 	var att *Attachment
-	for i := range item.Attachments {
-		if item.Attachments[i].ID == attachmentID {
-			att = &item.Attachments[i]
+	for _, rawAtt := range fields.Attachment {
+		parsed, ok := rawAtt.toAttachment()
+		if !ok {
+			continue
+		}
+		if parsed.ID == attachmentID {
+			att = &parsed
 			break
 		}
 	}
@@ -97,7 +101,7 @@ func (s *Service) DownloadJiraAttachment(ctx context.Context, rawKey, rawAttachm
 		return AttachmentDownload{}, errMalformed
 	}
 
-	safeName := safeAttachmentFilename(item.Key, att.ID, att.Filename)
+	safeName := safeAttachmentFilename(issue.Key, att.ID, att.Filename)
 	outPath, err := writeSessionAttachment(sessionDir, attachmentJiraSubdir, safeName, data)
 	if err != nil {
 		return AttachmentDownload{}, err
@@ -105,7 +109,7 @@ func (s *Service) DownloadJiraAttachment(ctx context.Context, rawKey, rawAttachm
 	sum := sha256.Sum256(data)
 	return AttachmentDownload{
 		Path:         outPath,
-		IssueKey:     item.Key,
+		IssueKey:     issue.Key,
 		AttachmentID: att.ID,
 		Filename:     att.Filename,
 		MimeType:     att.MimeType,

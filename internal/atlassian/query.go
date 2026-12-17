@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"slices"
@@ -34,6 +36,8 @@ const (
 	maxChunk           = 32000
 	maxPreviewChunk    = 12000
 	maxLinkedItems     = 50
+	maxHeadings        = 200
+	maxHeadingsBytes   = 16 << 10
 	maxAttachmentBytes = 20 << 20
 	maxResultBytes     = 160 << 10
 )
@@ -96,33 +100,38 @@ type AttachmentDownload struct {
 }
 
 type Item struct {
-	ID                  string       `json:"id"`
-	Key                 string       `json:"key,omitempty"`
-	Title               string       `json:"title,omitempty"`
-	URL                 string       `json:"url,omitempty"`
-	IssueType           string       `json:"issueType,omitempty"`
-	Status              string       `json:"status,omitempty"`
-	StatusCategory      string       `json:"statusCategory,omitempty"`
-	Priority            string       `json:"priority,omitempty"`
-	Assignee            string       `json:"assignee,omitempty"`
-	Reporter            string       `json:"reporter,omitempty"`
-	Created             string       `json:"created,omitempty"`
-	Updated             string       `json:"updated,omitempty"`
-	FixVersions         []string     `json:"fixVersions,omitempty"`
-	StoryPoints         *float64     `json:"storyPoints,omitempty"`
-	Author              string       `json:"author,omitempty"`
-	Space               string       `json:"space,omitempty"`
-	Version             int          `json:"version,omitempty"`
-	Headings            []string     `json:"headings,omitempty"`
-	Body                string       `json:"body,omitempty"`
-	Epic                *IssueRef    `json:"epic,omitempty"`
-	EpicIssues          []IssueRef   `json:"epicIssues,omitempty"`
-	EpicIssuesTotal     int          `json:"epicIssuesTotal,omitempty"`
-	EpicIssuesTruncated bool         `json:"epicIssuesTruncated,omitempty"`
-	Parent              *IssueRef    `json:"parent,omitempty"`
-	Subtasks            []IssueRef   `json:"subtasks,omitempty"`
-	Links               []IssueLink  `json:"links,omitempty"`
-	Attachments         []Attachment `json:"attachments,omitempty"`
+	ID                     string       `json:"id"`
+	Key                    string       `json:"key,omitempty"`
+	Title                  string       `json:"title,omitempty"`
+	URL                    string       `json:"url,omitempty"`
+	IssueType              string       `json:"issueType,omitempty"`
+	Status                 string       `json:"status,omitempty"`
+	StatusCategory         string       `json:"statusCategory,omitempty"`
+	Priority               string       `json:"priority,omitempty"`
+	Assignee               string       `json:"assignee,omitempty"`
+	Reporter               string       `json:"reporter,omitempty"`
+	Created                string       `json:"created,omitempty"`
+	Updated                string       `json:"updated,omitempty"`
+	FixVersions            []string     `json:"fixVersions,omitempty"`
+	StoryPoints            *float64     `json:"storyPoints,omitempty"`
+	Author                 string       `json:"author,omitempty"`
+	Space                  string       `json:"space,omitempty"`
+	Version                int          `json:"version,omitempty"`
+	Headings               []string     `json:"headings,omitempty"`
+	HeadingsTotal          int          `json:"headingsTotal,omitempty"`
+	HeadingsTruncated      bool         `json:"headingsTruncated,omitempty"`
+	Body                   string       `json:"body,omitempty"`
+	Epic                   *IssueRef    `json:"epic,omitempty"`
+	EpicIssues             []IssueRef   `json:"epicIssues,omitempty"`
+	EpicIssuesTotal        int          `json:"epicIssuesTotal,omitempty"`
+	EpicIssuesTruncated    bool         `json:"epicIssuesTruncated,omitempty"`
+	Parent                 *IssueRef    `json:"parent,omitempty"`
+	Subtasks               []IssueRef   `json:"subtasks,omitempty"`
+	Links                  []IssueLink  `json:"links,omitempty"`
+	Attachments            []Attachment `json:"attachments,omitempty"`
+	AttachmentsTotal       int          `json:"attachmentsTotal,omitempty"`
+	AttachmentsTruncated   bool         `json:"attachmentsTruncated,omitempty"`
+	AttachmentsUnavailable bool         `json:"attachmentsUnavailable,omitempty"`
 }
 
 type Result struct {
@@ -143,10 +152,11 @@ func (p cursor) encode() string {
 }
 
 var (
-	idPattern      = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
-	errCursor      = errors.New("invalid cursor, restart the request")
-	errChanged     = errors.New("content changed, restart the request")
-	errAmbiguousOR = errors.New("ambiguous OR in search text: wrap OR alternatives in parentheses, e.g. 'service (timeout OR retry)'")
+	idPattern         = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+	errCursor         = errors.New("invalid cursor, restart the request")
+	errChanged        = errors.New("content changed, restart the request")
+	errResultTooLarge = errors.New("result exceeds the Atlassian response limit")
+	errAmbiguousOR    = errors.New("ambiguous OR in search text: wrap OR alternatives in parentheses, e.g. 'service (timeout OR retry)'")
 )
 
 func (q Query) position() (cursor, error) {
@@ -202,7 +212,7 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil || len(encoded) > maxResultBytes {
-		return Result{}, errors.New("result exceeds the Atlassian response limit")
+		return Result{}, errResultTooLarge
 	}
 	// Match JSON's escaping of credentials in metadata, including '&' and '<'.
 	quoted, _ := json.Marshal(c.Token)
@@ -215,38 +225,216 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	return result, nil
 }
 
+type chunkScope struct {
+	operation  string
+	format     string
+	sectionKey string
+}
+
+func writeHashField(h io.Writer, value string) {
+	var sizeBuf [8]byte
+	binary.BigEndian.PutUint64(sizeBuf[:], uint64(len(value)))
+	_, _ = h.Write(sizeBuf[:])
+	_, _ = io.WriteString(h, value)
+}
+
+// chunkRevision binds continuation cursors to the source connection, operation,
+// object identity, version/timestamp, rendering options, and actual body text
+// so auxiliary metadata failures (such as attachment listing) never invalidate
+// an unchanged text continuation.
+func (c *connection) chunkRevision(item Item, scope chunkScope) string {
+	h := sha256.New()
+	writeHashField(h, c.Product)
+	writeHashField(h, c.Edition)
+	writeHashField(h, c.endpoint())
+	writeHashField(h, scope.operation)
+	writeHashField(h, item.ID)
+	writeHashField(h, item.Key)
+	writeHashField(h, strconv.Itoa(item.Version))
+	if scope.operation == JiraComments {
+		writeHashField(h, item.Updated)
+	}
+	writeHashField(h, scope.format)
+	writeHashField(h, scope.sectionKey)
+	writeHashField(h, item.Body)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func omitContinuationLists(item *Item) {
+	item.Headings = nil
+	item.HeadingsTotal = 0
+	item.HeadingsTruncated = false
+	item.Attachments = nil
+	item.AttachmentsTotal = 0
+	item.AttachmentsTruncated = false
+	item.AttachmentsUnavailable = false
+	item.Subtasks = nil
+	item.Links = nil
+	item.EpicIssues = nil
+	item.EpicIssuesTotal = 0
+	item.EpicIssuesTruncated = false
+	item.FixVersions = nil
+}
+
+func capHeadings(all []string) ([]string, int, bool) {
+	if len(all) == 0 {
+		return nil, 0, false
+	}
+	kept := make([]string, 0, min(len(all), maxHeadings))
+	usedBytes := 0
+	for _, h := range all {
+		if len(kept) >= maxHeadings || usedBytes+len(h) > maxHeadingsBytes {
+			break
+		}
+		kept = append(kept, h)
+		usedBytes += len(h)
+	}
+	return kept, len(all), len(kept) < len(all)
+}
+
+func runeBoundaryAtOrBefore(s string, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	if n >= len(s) {
+		return len(s)
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return n
+}
+
 // Keep the native storage format intact. A continuation must refer to the same
 // text and revision, even if a comment shifts to a different list position.
-func (c *connection) chunk(item Item, pos cursor, budget int) (Item, string, error) {
+// Sizes each serialized JSON response (including metadata, JSON escaping, and
+// real nextCursor) to fit within maxResultBytes without splitting UTF-8 runes.
+func (c *connection) chunk(prefix []Item, item Item, pos cursor, scope chunkScope, budget int, hasMoreItems bool) (Item, string, bool, error) {
 	// A credential may straddle two fragments. Check before cutting the text.
 	if c.containsCredential(item.Body) {
-		return Item{}, "", errMalformed
+		return Item{}, "", false, errMalformed
 	}
-	if pos.Offset > 0 || len(item.Body) > budget {
-		data, _ := json.Marshal(item)
-		hash := fmt.Sprintf("%x", sha256.Sum256(data))
-		if pos.Offset > 0 && (pos.Revision != hash || pos.Offset >= len(item.Body) || !utf8.RuneStart(item.Body[pos.Offset])) {
-			return Item{}, "", errChanged
+	if budget <= 0 {
+		budget = maxChunk
+	}
+	var cachedRev string
+	revision := func() string {
+		if cachedRev == "" {
+			cachedRev = c.chunkRevision(item, scope)
 		}
-		pos.Revision = hash
-		item.Body = item.Body[pos.Offset:]
-		if len(item.Body) > budget {
-			n := smartCutOffset(item.Body, budget)
-			item.Body = item.Body[:n]
-			pos.Offset += n
-			return item, pos.encode(), nil
+		return cachedRev
+	}
+	if pos.Offset > 0 {
+		if pos.Revision != revision() || pos.Offset >= len(item.Body) || !utf8.RuneStart(item.Body[pos.Offset]) {
+			return Item{}, "", false, errChanged
+		}
+		omitContinuationLists(&item)
+	}
+	rem := item.Body[pos.Offset:]
+
+	makeCandidate := func(cut int) (Item, string) {
+		cand := item
+		cand.Body = rem[:cut]
+		if cut < len(rem) {
+			nextPos := cursor{Start: pos.Start, Offset: pos.Offset + cut, Revision: revision()}
+			return cand, nextPos.encode()
+		}
+		if hasMoreItems {
+			return cand, cursor{Start: pos.Start + 1}.encode()
+		}
+		return cand, ""
+	}
+	fits := func(cut int) (bool, error) {
+		cand, next := makeCandidate(cut)
+		res := Result{Items: append(slices.Clip(prefix), cand), NextCursor: next}
+		encoded, err := json.Marshal(res)
+		if err != nil {
+			return false, err
+		}
+		return len(encoded) <= maxResultBytes, nil
+	}
+
+	var searchHi int
+	if len(rem) <= budget {
+		ok, err := fits(len(rem))
+		if err != nil {
+			return Item{}, "", false, err
+		}
+		if ok {
+			cand, _ := makeCandidate(len(rem))
+			return cand, "", true, nil
+		}
+		if len(rem) == 0 {
+			if len(prefix) > 0 {
+				return Item{}, "", false, nil
+			}
+			return Item{}, "", false, errResultTooLarge
+		}
+		searchHi = runeBoundaryAtOrBefore(rem, len(rem)-1)
+	} else {
+		cut := smartCutOffset(rem, budget)
+		if cut == 0 {
+			if len(prefix) > 0 {
+				return Item{}, "", false, nil
+			}
+			return Item{}, "", false, errResultTooLarge
+		}
+		ok, err := fits(cut)
+		if err != nil {
+			return Item{}, "", false, err
+		}
+		if ok {
+			cand, next := makeCandidate(cut)
+			return cand, next, true, nil
+		}
+		searchHi = runeBoundaryAtOrBefore(rem, cut-1)
+	}
+
+	lo, hi := 0, searchHi
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		cand := runeBoundaryAtOrBefore(rem, mid)
+		if cand <= lo {
+			_, size := utf8.DecodeRuneInString(rem[lo:])
+			cand = lo + size
+			if cand > hi {
+				break
+			}
+		}
+		ok, err := fits(cand)
+		if err != nil {
+			return Item{}, "", false, err
+		}
+		if ok {
+			lo = cand
+		} else {
+			hi = runeBoundaryAtOrBefore(rem, cand-1)
 		}
 	}
-	return item, "", nil
+	if lo == 0 {
+		if len(prefix) > 0 {
+			return Item{}, "", false, nil
+		}
+		return Item{}, "", false, errResultTooLarge
+	}
+	finalCut := smartCutOffset(rem, lo)
+	if finalCut <= 0 {
+		finalCut = lo
+	}
+	cand, next := makeCandidate(finalCut)
+	return cand, next, true, nil
 }
 
 func smartCutOffset(body string, budget int) int {
-	n := budget
-	for n > 0 && !utf8.RuneStart(body[n]) {
-		n--
+	if budget <= 0 {
+		return 0
 	}
+	if budget >= len(body) {
+		return len(body)
+	}
+	n := runeBoundaryAtOrBefore(body, budget)
 	if n <= 0 {
-		return budget
+		return 0
 	}
 	minCut := n * 3 / 4
 	if idx := strings.LastIndex(body[:n], "\n\n"); idx >= minCut {
@@ -261,11 +449,8 @@ func smartCutOffset(body string, budget int) int {
 	return n
 }
 
-func (c *connection) document(item Item, pos cursor, budget int) (Result, error) {
-	if budget <= 0 {
-		budget = maxChunk
-	}
-	part, next, err := c.chunk(item, pos, budget)
+func (c *connection) document(item Item, pos cursor, budget int, scope chunkScope) (Result, error) {
+	part, next, _, err := c.chunk(nil, item, pos, scope, budget, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -473,16 +658,39 @@ type parsedJiraIssue struct {
 	parentLink string
 }
 
-func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue, error) {
+func (att jiraAttachment) toAttachment() (Attachment, bool) {
+	name := strings.TrimSpace(att.Filename)
+	if !idPattern.MatchString(att.ID) || name == "" {
+		return Attachment{}, false
+	}
+	return Attachment{
+		ID:       att.ID,
+		Filename: name,
+		MimeType: strings.TrimSpace(att.MimeType),
+		Size:     att.Size,
+		Created:  strings.TrimSpace(att.Created),
+		Author:   strings.TrimSpace(att.Author.DisplayName),
+	}, true
+}
+
+func (issue jiraIssue) decode(c *connection) (jiraIssueFields, error) {
 	var fields jiraIssueFields
 	if len(issue.RawFields) == 0 || json.Unmarshal(issue.RawFields, &fields) != nil {
-		return parsedJiraIssue{}, errMalformed
+		return jiraIssueFields{}, errMalformed
 	}
 	if !idPattern.MatchString(issue.ID) || domain.JiraProjectKey(issue.Key) == "" || strings.TrimSpace(fields.Summary) == "" {
-		return parsedJiraIssue{}, errMalformed
+		return jiraIssueFields{}, errMalformed
 	}
 	if !c.allows(fields.Project.Key) {
-		return parsedJiraIssue{}, errUnavailable
+		return jiraIssueFields{}, errUnavailable
+	}
+	return fields, nil
+}
+
+func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue, error) {
+	fields, err := issue.decode(c)
+	if err != nil {
+		return parsedJiraIssue{}, err
 	}
 	item := Item{
 		ID:             issue.ID,
@@ -545,23 +753,19 @@ func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue,
 			}
 		}
 	}
-	for _, att := range fields.Attachment {
-		if len(item.Attachments) >= maxLinkedItems {
-			break
-		}
-		name := strings.TrimSpace(att.Filename)
-		if !idPattern.MatchString(att.ID) || name == "" {
+	attachmentsTotal := 0
+	for _, rawAtt := range fields.Attachment {
+		att, ok := rawAtt.toAttachment()
+		if !ok {
 			continue
 		}
-		item.Attachments = append(item.Attachments, Attachment{
-			ID:       att.ID,
-			Filename: name,
-			MimeType: strings.TrimSpace(att.MimeType),
-			Size:     att.Size,
-			Created:  strings.TrimSpace(att.Created),
-			Author:   strings.TrimSpace(att.Author.DisplayName),
-		})
+		attachmentsTotal++
+		if len(item.Attachments) < maxLinkedItems {
+			item.Attachments = append(item.Attachments, att)
+		}
 	}
+	item.AttachmentsTotal = attachmentsTotal
+	item.AttachmentsTruncated = attachmentsTotal > len(item.Attachments)
 	parsed := parsedJiraIssue{item: item, issueType: fields.IssueType}
 	if len(fmap.requestIDs()) > 0 {
 		var rawMap map[string]json.RawMessage
@@ -769,7 +973,7 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 		return Result{}, err
 	}
 	if q.Operation == JiraIssue {
-		return c.document(item, pos, q.maxChunk)
+		return c.document(item, pos, q.maxChunk, chunkScope{operation: JiraIssue})
 	}
 	var page struct {
 		Comments []struct {
@@ -799,13 +1003,23 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 	}
 	res := Result{Items: []Item{}}
 	budget := maxChunk
-	for _, comment := range page.Comments {
+	for i, comment := range page.Comments {
 		if !idPattern.MatchString(comment.ID) {
 			return Result{}, errMalformed
 		}
-		part, next, err := c.chunk(Item{ID: comment.ID, Author: comment.Author.DisplayName, Updated: comment.Updated, Body: comment.Body}, pos, budget)
+		hasMore := pos.Start+1 < page.Total || i+1 < len(page.Comments)
+		commentItem := Item{
+			ID:      comment.ID,
+			Author:  comment.Author.DisplayName,
+			Updated: comment.Updated,
+			Body:    comment.Body,
+		}
+		part, next, added, err := c.chunk(res.Items, commentItem, pos, chunkScope{operation: JiraComments}, budget, hasMore)
 		if err != nil {
 			return Result{}, err
+		}
+		if !added {
+			break
 		}
 		res.Items = append(res.Items, part)
 		if next != "" {

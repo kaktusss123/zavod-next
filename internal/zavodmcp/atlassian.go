@@ -36,7 +36,7 @@ type attachmentInput struct {
 type pageInput struct {
 	PageID  string `json:"pageId" jsonschema:"Numeric Confluence page ID as a string."`
 	Format  string `json:"format,omitempty" jsonschema:"Body format: 'markdown' (default, compact readable Markdown) or 'storage' (raw Confluence storage XHTML)."`
-	Section string `json:"section,omitempty" jsonschema:"Optional heading text (case-insensitive substring) to read only that section and its subsections (requires markdown format)."`
+	Section string `json:"section,omitempty" jsonschema:"Optional heading text (case-insensitive substring, or 'Parent > Child' to disambiguate duplicates) to read only that section and its subsections (requires markdown format)."`
 	Cursor  string `json:"cursor,omitempty" jsonschema:"nextCursor for the same page."`
 }
 type confluenceAttachmentInput struct {

@@ -3,6 +3,7 @@ package atlassian
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -85,7 +86,10 @@ func isVoidHTMLTag(local string) bool {
 }
 
 type mdRenderer struct {
-	list []listFrame
+	list         []listFrame
+	preamble     strings.Builder
+	sections     []sectionBuilder
+	headingStack []headingFrame
 }
 
 type listFrame struct {
@@ -93,19 +97,196 @@ type listFrame struct {
 	index   int
 }
 
-func renderConfluenceMarkdown(storage string) (string, []string, bool) {
+type headingFrame struct {
+	level int
+	title string
+}
+
+type sectionBuilder struct {
+	level     int
+	title     string
+	headingMD string
+	rawBody   strings.Builder
+	path      []string
+}
+
+type docSection struct {
+	level     int
+	title     string
+	headingMD string
+	body      string
+	path      []string
+}
+
+type renderedDoc struct {
+	markdown string
+	headings []string
+	sections []docSection
+	ok       bool
+}
+
+func renderConfluenceMarkdown(storage string) renderedDoc {
 	root, err := parseConfluenceStorage(storage)
 	if err != nil {
-		return "", nil, false
+		return renderedDoc{}
 	}
 	r := &mdRenderer{}
-	md := normalizeMarkdown(r.renderChildren(root))
-	scanned := scanMarkdownHeadings(md)
-	headings := make([]string, 0, len(scanned))
-	for _, h := range scanned {
-		headings = append(headings, strings.Repeat("#", h.level)+" "+h.title)
+	r.walkFlow(root)
+
+	parts := make([]string, 0, len(r.sections)+1)
+	if pre := normalizeMarkdown(r.preamble.String()); pre != "" {
+		parts = append(parts, pre)
 	}
-	return md, headings, true
+	var sections []docSection
+	var headings []string
+	if len(r.sections) > 0 {
+		sections = make([]docSection, len(r.sections))
+		headings = make([]string, len(r.sections))
+		for i := range r.sections {
+			sb := &r.sections[i]
+			body := normalizeMarkdown(sb.rawBody.String())
+			sections[i] = docSection{
+				level:     sb.level,
+				title:     sb.title,
+				headingMD: sb.headingMD,
+				body:      body,
+				path:      sb.path,
+			}
+			headings[i] = strings.Repeat("#", sb.level) + " " + sb.title
+			if body != "" {
+				parts = append(parts, sb.headingMD+"\n\n"+body)
+			} else {
+				parts = append(parts, sb.headingMD)
+			}
+		}
+	}
+	return renderedDoc{
+		markdown: strings.Join(parts, "\n\n"),
+		headings: headings,
+		sections: sections,
+		ok:       true,
+	}
+}
+
+func (r *mdRenderer) currentBuf() *strings.Builder {
+	if len(r.sections) > 0 {
+		return &r.sections[len(r.sections)-1].rawBody
+	}
+	return &r.preamble
+}
+
+func (r *mdRenderer) write(s string) {
+	if s != "" {
+		r.currentBuf().WriteString(s)
+	}
+}
+
+func (r *mdRenderer) openHeading(n *storageNode) {
+	level := int(n.local[1] - '0')
+	content := collapseSpaces(r.renderChildren(n))
+	if content == "" {
+		return
+	}
+	headingMD := strings.Repeat("#", level) + " " + content
+	title := stripInlineMarkdown(content)
+	if title == "" {
+		r.write("\n\n" + headingMD + "\n\n")
+		return
+	}
+	for len(r.headingStack) > 0 && r.headingStack[len(r.headingStack)-1].level >= level {
+		r.headingStack = r.headingStack[:len(r.headingStack)-1]
+	}
+	r.headingStack = append(r.headingStack, headingFrame{level: level, title: title})
+	path := make([]string, len(r.headingStack))
+	for i, f := range r.headingStack {
+		path[i] = f.title
+	}
+	r.sections = append(r.sections, sectionBuilder{
+		level:     level,
+		title:     title,
+		headingMD: headingMD,
+		path:      path,
+	})
+}
+
+// walkFlow walks top-level and structural layout nodes so only real document
+// headings open sections. Nested/inline containers (p, table, blockquote,
+// lists, callout macros, inline tags) render as subtrees via renderNode without
+// adding entries to the outline or splitting sections.
+func (r *mdRenderer) walkFlow(n *storageNode) {
+	if n.local == "" {
+		r.write(cleanInlineText(n.text))
+		return
+	}
+	if n.space == "ac" {
+		r.walkACFlow(n)
+		return
+	}
+	if n.space == "ri" {
+		return
+	}
+	switch n.local {
+	case "root", "div", "section", "article", "header", "footer", "main":
+		for _, ch := range n.children {
+			r.walkFlow(ch)
+		}
+	case "h1", "h2", "h3", "h4", "h5", "h6":
+		r.openHeading(n)
+	case "p", "br", "hr", "strong", "b", "em", "i", "del", "s", "strike",
+		"code", "tt", "kbd", "pre", "a", "blockquote", "ul", "ol", "li",
+		"table", "tr", "th", "td", "tbody", "thead", "tfoot", "colgroup", "col",
+		"img", "span", "time", "u", "sup", "sub", "small", "big", "font":
+		r.write(r.renderNode(n))
+	default:
+		for _, ch := range n.children {
+			r.walkFlow(ch)
+		}
+	}
+}
+
+func (r *mdRenderer) walkACFlow(n *storageNode) {
+	switch n.local {
+	case "structured-macro":
+		name, params, plainBody, richBody := macroParts(n)
+		switch name {
+		case "expand":
+			if title := params["title"]; title != "" {
+				r.write("\n\n**" + title + "**\n\n")
+			}
+			if richBody != nil {
+				for _, ch := range richBody.children {
+					r.walkFlow(ch)
+				}
+			} else if strings.TrimSpace(plainBody) != "" {
+				r.write("\n\n" + strings.TrimSpace(plainBody) + "\n\n")
+			}
+		case "toc", "anchor", "children", "pagetree", "jira", "status",
+			"code", "noformat", "info", "note", "warning", "tip", "panel",
+			"drawio", "mermaid-cloud", "mermaid":
+			r.write(r.renderMacro(n))
+		default:
+			if richBody != nil {
+				sectionsBefore := len(r.sections)
+				lenBefore := r.currentBuf().Len()
+				r.write("\n\n")
+				for _, ch := range richBody.children {
+					r.walkFlow(ch)
+				}
+				r.write("\n\n")
+				if len(r.sections) == sectionsBefore && strings.TrimSpace(r.currentBuf().String()[lenBefore:]) == "" && strings.TrimSpace(plainBody) != "" {
+					r.write("\n\n" + strings.TrimSpace(plainBody) + "\n\n")
+				}
+			} else if strings.TrimSpace(plainBody) != "" {
+				r.write("\n\n" + strings.TrimSpace(plainBody) + "\n\n")
+			}
+		}
+	case "link", "image", "task-list", "task", "emoticon":
+		r.write(r.renderAC(n))
+	default:
+		for _, ch := range n.children {
+			r.walkFlow(ch)
+		}
+	}
 }
 
 func (r *mdRenderer) renderChildren(n *storageNode) string {
@@ -376,11 +557,9 @@ func (r *mdRenderer) renderAC(n *storageNode) string {
 	}
 }
 
-func (r *mdRenderer) renderMacro(n *storageNode) string {
-	name := strings.ToLower(strings.TrimSpace(n.attr("name")))
-	params := map[string]string{}
-	var plainBody string
-	var richBody *storageNode
+func macroParts(n *storageNode) (name string, params map[string]string, plainBody string, richBody *storageNode) {
+	name = strings.ToLower(strings.TrimSpace(n.attr("name")))
+	params = map[string]string{}
 	for _, ch := range n.children {
 		switch {
 		case ch.is("ac", "parameter"):
@@ -395,6 +574,11 @@ func (r *mdRenderer) renderMacro(n *storageNode) string {
 			richBody = ch
 		}
 	}
+	return name, params, plainBody, richBody
+}
+
+func (r *mdRenderer) renderMacro(n *storageNode) string {
+	name, params, plainBody, richBody := macroParts(n)
 	switch name {
 	case "toc", "anchor", "children", "pagetree":
 		return ""
@@ -651,74 +835,220 @@ func normalizeMarkdown(s string) string {
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
-type markdownHeading struct {
-	line  int
-	level int
-	title string
-}
-
-func scanMarkdownHeadings(markdown string) []markdownHeading {
-	lines := strings.Split(markdown, "\n")
-	var headings []markdownHeading
-	var fence fenceState
-	for i, line := range lines {
-		if fence.step(strings.TrimSpace(line)) {
-			continue
-		}
-		if level, title, ok := parseMarkdownHeading(line); ok {
-			headings = append(headings, markdownHeading{line: i, level: level, title: title})
-		}
-	}
-	return headings
-}
-
-// extractMarkdownSection returns the Markdown section whose heading matches
-// sectionQuery (exact case-insensitive match first, otherwise substring match)
-// through the next heading of equal or higher level, skipping fenced code.
-func extractMarkdownSection(markdown, sectionQuery string) (string, bool) {
+// extractSection returns the Markdown for the section matching sectionQuery
+// together with its subsections (until the next heading of equal or higher
+// level) and a canonical key identifying the matched section.
+func (d renderedDoc) extractSection(sectionQuery string) (string, string, error) {
 	if strings.TrimSpace(sectionQuery) == "" {
-		return markdown, true
+		return d.markdown, "", nil
 	}
-	needle := normalizeSectionQuery(sectionQuery)
-	if needle == "" {
-		return "", false
-	}
-	lines := strings.Split(markdown, "\n")
-	headings := scanMarkdownHeadings(markdown)
-	matchIdx := -1
-	for i, h := range headings {
-		if strings.EqualFold(h.title, needle) {
-			matchIdx = i
-			break
-		}
-	}
-	if matchIdx == -1 {
-		for i, h := range headings {
-			if strings.Contains(strings.ToLower(h.title), needle) {
-				matchIdx = i
-				break
+	labels, ordinals := sectionLabels(d.sections)
+	matches := d.matchSections(sectionQuery)
+	if len(matches) == 0 {
+		if base, wantOrd, ok := parseOrdinalSuffix(sectionQuery); ok {
+			for _, idx := range d.matchSections(base) {
+				if ordinals[idx] == wantOrd {
+					matches = append(matches, idx)
+				}
 			}
 		}
 	}
-	if matchIdx == -1 {
-		return "", false
+	switch len(matches) {
+	case 0:
+		return "", "", sectionNotFoundError(sectionQuery, d.headings)
+	case 1:
+		idx := matches[0]
+		return d.renderSectionRange(idx), labels[idx], nil
+	default:
+		matchedLabels := make([]string, len(matches))
+		for i, idx := range matches {
+			matchedLabels[i] = labels[idx]
+		}
+		return "", "", sectionAmbiguousError(sectionQuery, matchedLabels)
 	}
-	start := headings[matchIdx].line
-	end := len(lines)
-	for _, next := range headings[matchIdx+1:] {
-		if next.level <= headings[matchIdx].level {
-			end = next.line
+}
+
+func (d renderedDoc) matchSections(query string) []int {
+	needle := normalizeSectionQuery(query)
+	if needle == "" {
+		return nil
+	}
+	// Search full section titles first (exact, then substring) so headings
+	// whose titles contain '>' remain directly selectable.
+	var exact []int
+	for i, sec := range d.sections {
+		if strings.ToLower(sec.title) == needle {
+			exact = append(exact, i)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	var sub []int
+	for i, sec := range d.sections {
+		if strings.Contains(strings.ToLower(sec.title), needle) {
+			sub = append(sub, i)
+		}
+	}
+	if len(sub) > 0 {
+		return sub
+	}
+	// Fall back to '>' ancestor-path suffix matching when no full title matched.
+	if !strings.Contains(query, ">") {
+		return nil
+	}
+	rawSegs := strings.Split(query, ">")
+	segs := make([]string, 0, len(rawSegs))
+	for _, seg := range rawSegs {
+		norm := normalizeSectionQuery(seg)
+		if norm == "" {
+			return nil
+		}
+		segs = append(segs, norm)
+	}
+	var pathExact []int
+	for i, sec := range d.sections {
+		if pathSuffixMatches(sec.path, segs, true) {
+			pathExact = append(pathExact, i)
+		}
+	}
+	if len(pathExact) > 0 {
+		return pathExact
+	}
+	var pathSub []int
+	for i, sec := range d.sections {
+		if pathSuffixMatches(sec.path, segs, false) {
+			pathSub = append(pathSub, i)
+		}
+	}
+	return pathSub
+}
+
+func pathSuffixMatches(path, segs []string, exact bool) bool {
+	if len(path) < len(segs) {
+		return false
+	}
+	offset := len(path) - len(segs)
+	for i, seg := range segs {
+		got := strings.ToLower(path[offset+i])
+		if exact {
+			if got != seg {
+				return false
+			}
+		} else if !strings.Contains(got, seg) {
+			return false
+		}
+	}
+	return true
+}
+
+func sectionLabels(sections []docSection) ([]string, []int) {
+	counts := make(map[string]int, len(sections))
+	keys := make([]string, len(sections))
+	for i, sec := range sections {
+		k := strings.ToLower(strings.Join(sec.path, "\x00"))
+		keys[i] = k
+		counts[k]++
+	}
+	seen := make(map[string]int, len(counts))
+	labels := make([]string, len(sections))
+	ordinals := make([]int, len(sections))
+	for i, sec := range sections {
+		base := strings.Join(sec.path, " > ")
+		k := keys[i]
+		if counts[k] > 1 {
+			seen[k]++
+			ordinals[i] = seen[k]
+			labels[i] = fmt.Sprintf("%s [%d]", base, seen[k])
+		} else {
+			labels[i] = base
+		}
+	}
+	return labels, ordinals
+}
+
+func parseOrdinalSuffix(q string) (string, int, bool) {
+	s := strings.TrimSpace(q)
+	if !strings.HasSuffix(s, "]") {
+		return "", 0, false
+	}
+	open := strings.LastIndexByte(s, '[')
+	if open <= 0 {
+		return "", 0, false
+	}
+	numStr := s[open+1 : len(s)-1]
+	if numStr == "" || numStr[0] == '0' {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n <= 0 {
+		return "", 0, false
+	}
+	base := strings.TrimSpace(s[:open])
+	if base == "" {
+		return "", 0, false
+	}
+	return base, n, true
+}
+
+func (d renderedDoc) renderSectionRange(start int) string {
+	end := len(d.sections)
+	for j := start + 1; j < len(d.sections); j++ {
+		if d.sections[j].level <= d.sections[start].level {
+			end = j
 			break
 		}
 	}
-	return strings.TrimSpace(strings.Join(lines[start:end], "\n")), true
+	parts := make([]string, 0, end-start)
+	for j := start; j < end; j++ {
+		sec := d.sections[j]
+		if sec.body != "" {
+			parts = append(parts, sec.headingMD+"\n\n"+sec.body)
+		} else {
+			parts = append(parts, sec.headingMD)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func sectionNotFoundError(section string, headings []string) error {
+	if len(headings) == 0 {
+		return fmt.Errorf("section %q not found (page has no headings)", section)
+	}
+	const maxList = 15
+	shown := headings
+	suffix := ""
+	if len(shown) > maxList {
+		shown = shown[:maxList]
+		suffix = fmt.Sprintf(" (+%d more)", len(headings)-maxList)
+	}
+	return fmt.Errorf("section %q not found; available headings: %s%s", section, strings.Join(shown, ", "), suffix)
+}
+
+func sectionAmbiguousError(section string, matches []string) error {
+	const maxList = 15
+	shown := matches
+	suffix := ""
+	if len(shown) > maxList {
+		shown = shown[:maxList]
+		suffix = fmt.Sprintf(" (+%d more)", len(matches)-maxList)
+	}
+	quoted := make([]string, len(shown))
+	for i, m := range shown {
+		quoted[i] = fmt.Sprintf("%q", m)
+	}
+	return fmt.Errorf("section %q is ambiguous; matching sections: %s%s", section, strings.Join(quoted, ", "), suffix)
 }
 
 func normalizeSectionQuery(q string) string {
 	s := strings.TrimSpace(q)
 	// Accept headings copied verbatim from item.Headings (e.g. "## Section").
-	if _, title, ok := parseMarkdownHeading(s); ok {
-		return strings.ToLower(title)
+	level := 0
+	for level < len(s) && level < 6 && s[level] == '#' {
+		level++
+	}
+	if level > 0 && level < len(s) && s[level] == ' ' {
+		s = s[level+1:]
 	}
 	return strings.ToLower(stripInlineMarkdown(s))
 }
@@ -729,24 +1059,6 @@ func leadingBackticks(s string) string {
 		n++
 	}
 	return s[:n]
-}
-
-func parseMarkdownHeading(line string) (int, string, bool) {
-	if !strings.HasPrefix(line, "#") {
-		return 0, "", false
-	}
-	level := 0
-	for level < len(line) && level < 6 && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level >= len(line) || line[level] != ' ' {
-		return 0, "", false
-	}
-	plain := stripInlineMarkdown(line[level+1:])
-	if plain == "" {
-		return 0, "", false
-	}
-	return level, plain, true
 }
 
 func stripInlineMarkdown(s string) string {
