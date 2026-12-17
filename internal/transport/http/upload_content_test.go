@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"testing"
@@ -384,8 +385,15 @@ func TestLateAbortReadAfterHandlerReturnDoesNotPoisonKeepAliveConnection(t *test
 		t.Fatal("expected captured AbortRead handle")
 	}
 
-	// Next request reusing the same keep-alive HTTP client must succeed without i/o timeout.
-	req2, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/api/nodes/local/known-projects", nil)
+	// Next request reusing the same keep-alive HTTP client must actually reuse the TCP connection
+	// (proving late AbortRead did not expire the underlying net.Conn deadline).
+	var reusedConn bool
+	traceCtx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			reusedConn = info.Reused
+		},
+	})
+	req2, err := http.NewRequestWithContext(traceCtx, http.MethodGet, ts.URL+"/api/nodes/local/known-projects", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,5 +405,8 @@ func TestLateAbortReadAfterHandlerReturnDoesNotPoisonKeepAliveConnection(t *test
 	_ = resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("follow-up keep-alive status = %d, want 200", resp2.StatusCode)
+	}
+	if !reusedConn {
+		t.Fatal("expected follow-up request to reuse the existing keep-alive TCP connection")
 	}
 }

@@ -772,4 +772,47 @@ func TestConfluenceAmbiguousRootAndSuffixSectionsRemainSelectable(t *testing.T) 
 	if err != nil || !strings.Contains(bodyDeep, "Deep path body") || strings.Contains(bodyDeep, "Short path body") || keyDeep != "Service > API > Setup" {
 		t.Fatalf("Service > API > Setup = (%q, %q, %v)", bodyDeep, keyDeep, err)
 	}
+
+	// 3. Root section alongside duplicate nested sections sharing the same title.
+	docRootDupNested := renderConfluenceMarkdown(`<h1>Response</h1><p>Root resp</p><h1>API</h1><h2>Response</h2><p>Nested resp 1</p><h2>Response</h2><p>Nested resp 2</p>`)
+	if _, _, err := docRootDupNested.extractSection("Response"); err == nil ||
+		!strings.Contains(err.Error(), `"Response [1]"`) ||
+		!strings.Contains(err.Error(), `"API > Response [1]"`) ||
+		!strings.Contains(err.Error(), `"API > Response [2]"`) {
+		t.Fatalf("expected ambiguity error with all 3 unique labels, got %v", err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"Response [1]", "Root resp"},
+		{"API > Response [1]", "Nested resp 1"},
+		{"API > Response [2]", "Nested resp 2"},
+	} {
+		got, key, err := docRootDupNested.extractSection(tc.query)
+		if err != nil || !strings.Contains(got, tc.want) || key != tc.query {
+			t.Fatalf("extractSection(%q) = (%q, %q, %v), want body containing %q", tc.query, got, key, err, tc.want)
+		}
+	}
+
+	// 4. Literal '>' in a heading colliding with a nested ancestor path.
+	docLiteralGT := renderConfluenceMarkdown(`<h1>A &gt; B</h1><p>Literal gt body</p><h1>A</h1><h2>B</h2><p>Nested AB body</p><h1>C</h1><h2>B</h2><p>Nested CB body</p>`)
+	if _, _, err := docLiteralGT.extractSection("B"); err == nil ||
+		!strings.Contains(err.Error(), `"A > B [2]"`) ||
+		!strings.Contains(err.Error(), `"C > B"`) {
+		t.Fatalf("expected ambiguity error distinguishing literal '>' collision, got %v", err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"A > B [1]", "Literal gt body"},
+		{"A > B [2]", "Nested AB body"},
+		{"C > B", "Nested CB body"},
+	} {
+		got, key, err := docLiteralGT.extractSection(tc.query)
+		if err != nil || !strings.Contains(got, tc.want) || key != tc.query {
+			t.Fatalf("extractSection(%q) = (%q, %q, %v), want body containing %q", tc.query, got, key, err, tc.want)
+		}
+	}
 }

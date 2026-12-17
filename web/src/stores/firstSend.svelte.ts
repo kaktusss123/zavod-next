@@ -1316,12 +1316,14 @@ export class FirstSendStore {
 
   private persistDraft(): void {
     if (!this.storage) return;
-    const activeFileNames = this.files
-      .filter((f) => f.status !== "removed")
-      .map((f) => f.ref?.name ?? f.file?.name ?? "")
-      .filter((name) => name.length > 0);
+    const activeFiles = this.files.filter((f) => f.status !== "removed");
+    const activeFileNames = activeFiles.map(
+      (f, idx) => f.ref?.name ?? f.file?.name ?? this.pendingAttachmentNames[idx] ?? "",
+    );
     const pendingAttachmentNames =
-      activeFileNames.length > 0 ? activeFileNames : this.pendingAttachmentNames;
+      activeFiles.length > 0 && activeFileNames.some((name) => name.length > 0)
+        ? activeFileNames
+        : this.pendingAttachmentNames;
     const attemptLink = this.serializeAttemptLink();
     const payload: Record<string, unknown> = {
       draft: this.draft,

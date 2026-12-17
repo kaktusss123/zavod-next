@@ -1528,8 +1528,12 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
       status: "failed",
       file: null,
     });
-    // Preserves saved attachment names so the missing slot still displays its original filename hint.
+    // Preserves saved attachment names both in memory and in sessionStorage across subsequent reloads.
     expect(restored.pendingAttachmentNames).toEqual(["confirmed.txt", "missing.txt"]);
+    expect(JSON.parse(uploadStorage.dump() ?? "{}").pendingAttachmentNames).toEqual([
+      "confirmed.txt",
+      "missing.txt",
+    ]);
     expect(putSessionUpload).not.toHaveBeenCalled();
     expect(submitInput).not.toHaveBeenCalled();
 

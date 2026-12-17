@@ -842,17 +842,16 @@ func (d renderedDoc) extractSection(sectionQuery string) (string, string, error)
 	if strings.TrimSpace(sectionQuery) == "" {
 		return d.markdown, "", nil
 	}
-	labels, ordinals := sectionLabels(d.sections)
-	matches := d.matchSections(sectionQuery)
-	if len(matches) == 0 {
-		if base, wantOrd, ok := parseOrdinalSuffix(sectionQuery); ok {
-			for _, idx := range d.matchSections(base) {
-				if ordinals[idx] == wantOrd {
-					matches = append(matches, idx)
-				}
+	labels := sectionLabels(d.sections)
+	normQuery := normalizeSectionQuery(sectionQuery)
+	if normQuery != "" {
+		for i, label := range labels {
+			if normalizeSectionQuery(label) == normQuery {
+				return d.renderSectionRange(i), label, nil
 			}
 		}
 	}
+	matches := d.matchSections(sectionQuery)
 	switch len(matches) {
 	case 0:
 		return "", "", sectionNotFoundError(sectionQuery, d.headings)
@@ -949,59 +948,35 @@ func pathSuffixMatches(path, segs []string, exact bool) bool {
 	return true
 }
 
-func sectionLabels(sections []docSection) ([]string, []int) {
-	pathCounts := make(map[string]int, len(sections))
+func sectionLabels(sections []docSection) []string {
+	baseCounts := make(map[string]int, len(sections))
 	titleCounts := make(map[string]int, len(sections))
-	keys := make([]string, len(sections))
-	for i, sec := range sections {
-		k := strings.ToLower(strings.Join(sec.path, "\x00"))
-		keys[i] = k
-		pathCounts[k]++
-		titleCounts[strings.ToLower(sec.title)]++
-	}
-	seen := make(map[string]int, len(pathCounts))
-	labels := make([]string, len(sections))
-	ordinals := make([]int, len(sections))
+	bases := make([]string, len(sections))
+	normBases := make([]string, len(sections))
 	for i, sec := range sections {
 		base := strings.Join(sec.path, " > ")
-		k := keys[i]
-		// Assign an ordinal when multiple sections share the exact same full path, or when
-		// a top-level section shares its bare title with another nested section (otherwise
-		// re-querying its bare label would remain ambiguous).
-		needsOrdinal := pathCounts[k] > 1 || (len(sec.path) == 1 && titleCounts[strings.ToLower(sec.title)] > 1)
+		nb := normalizeSectionQuery(base)
+		bases[i] = base
+		normBases[i] = nb
+		baseCounts[nb]++
+		titleCounts[normalizeSectionQuery(sec.title)]++
+	}
+	seen := make(map[string]int, len(baseCounts))
+	labels := make([]string, len(sections))
+	for i, sec := range sections {
+		nb := normBases[i]
+		// Assign an ordinal when multiple sections produce the same rendered path label
+		// (including literal '>' collisions), or when a top-level section shares its bare
+		// title with another section so every emitted label uniquely resolves to one section.
+		needsOrdinal := baseCounts[nb] > 1 || (len(sec.path) == 1 && titleCounts[normalizeSectionQuery(sec.title)] > 1)
 		if needsOrdinal {
-			seen[k]++
-			ordinals[i] = seen[k]
-			labels[i] = fmt.Sprintf("%s [%d]", base, seen[k])
+			seen[nb]++
+			labels[i] = fmt.Sprintf("%s [%d]", bases[i], seen[nb])
 		} else {
-			labels[i] = base
+			labels[i] = bases[i]
 		}
 	}
-	return labels, ordinals
-}
-
-func parseOrdinalSuffix(q string) (string, int, bool) {
-	s := strings.TrimSpace(q)
-	if !strings.HasSuffix(s, "]") {
-		return "", 0, false
-	}
-	open := strings.LastIndexByte(s, '[')
-	if open <= 0 {
-		return "", 0, false
-	}
-	numStr := s[open+1 : len(s)-1]
-	if numStr == "" || numStr[0] == '0' {
-		return "", 0, false
-	}
-	n, err := strconv.Atoi(numStr)
-	if err != nil || n <= 0 {
-		return "", 0, false
-	}
-	base := strings.TrimSpace(s[:open])
-	if base == "" {
-		return "", 0, false
-	}
-	return base, n, true
+	return labels
 }
 
 func (d renderedDoc) renderSectionRange(start int) string {
