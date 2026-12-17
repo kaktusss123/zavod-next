@@ -262,7 +262,8 @@ func TestCloneProject_ConcurrentConflictAndCancellationKillsChildTree(t *testing
 		stalledSrv.Close()
 		if !drained {
 			select {
-			case <-firstErrCh:
+			case cleanupErr := <-firstErrCh:
+				_ = cleanupErr
 			case <-time.After(5 * time.Second):
 			}
 		}

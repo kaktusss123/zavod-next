@@ -233,7 +233,8 @@ func (s *Service) page(ctx context.Context, c *connection, q Query, pos cursor) 
 		if pos.Offset == 0 {
 			item.Headings, item.HeadingsTotal, item.HeadingsTruncated = capHeadings(doc.headings)
 		}
-		if section != "" {
+		switch {
+		case section != "":
 			if !doc.ok {
 				return Result{}, errors.New("cannot filter section: Confluence page storage could not be rendered as Markdown")
 			}
@@ -243,9 +244,9 @@ func (s *Service) page(ctx context.Context, c *connection, q Query, pos cursor) 
 			}
 			item.Body = secBody
 			sectionKey = key
-		} else if doc.ok {
+		case doc.ok:
 			item.Body = doc.markdown
-		} else {
+		default:
 			item.Body = storage
 		}
 	}

@@ -526,7 +526,7 @@ func TestCompleteRootTurnFailureBlocksMutationPublishAndQueueDispatch(t *testing
 		// even if the driver callback context was already canceled.
 		dl, ok := completeCtx.Deadline()
 		if !ok || time.Until(dl) < 6*time.Second || completeCtx.Err() != nil {
-			return fmt.Errorf("expected fresh 10s finalization ctx, got err=%v hasDeadline=%v remaining=%v", completeCtx.Err(), ok, time.Until(dl))
+			return fmt.Errorf("expected fresh 10s finalization ctx, got err=%w hasDeadline=%v remaining=%v", completeCtx.Err(), ok, time.Until(dl))
 		}
 		if failOnce.Swap(false) {
 			return commitErr

@@ -1064,7 +1064,7 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 					_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
 					_ = probe.Close()
 				}
-				return fmt.Errorf("expected lock held during exec (ErrConflict), got err=%v", lErr)
+				return fmt.Errorf("expected lock held during exec (ErrConflict), got err=%w", lErr)
 			}
 			return nil
 		})
@@ -1127,7 +1127,7 @@ func TestFinalizeSwapAndExecBackupAndRollback(t *testing.T) {
 					_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
 					_ = probe.Close()
 				}
-				return fmt.Errorf("call %d: expected lock held across exec/rollback, got err=%v", calls, lErr)
+				return fmt.Errorf("call %d: expected lock held across exec/rollback, got err=%w", calls, lErr)
 			}
 			b, rErr := os.ReadFile(argv0)
 			if rErr != nil {

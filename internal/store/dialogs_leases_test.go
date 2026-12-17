@@ -985,7 +985,7 @@ func TestCompleteRootTurnAtomicCommitRollbackAndCrashRecovery(t *testing.T) {
 		if events[0].Kind != domain.StreamEventKindQueue ||
 			events[1].Kind != domain.StreamEventKindTurn ||
 			events[2].Kind != domain.StreamEventKindSession ||
-			!(events[0].Seq < events[1].Seq && events[1].Seq < events[2].Seq) {
+			events[0].Seq >= events[1].Seq || events[1].Seq >= events[2].Seq {
 			t.Fatalf("unexpected event kinds/order: %+v", events)
 		}
 
