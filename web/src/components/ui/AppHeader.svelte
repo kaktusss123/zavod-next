@@ -290,7 +290,7 @@
 <!-- Unified 50px header for both existing and new conversations -->
 <header
   data-testid="center-header"
-  class="zavod-center-header relative z-[var(--zavod-z-pinned)] flex shrink-0 items-center"
+  class="zavod-center-header relative flex shrink-0 items-center"
 >
   {#if showLeftToggle}
     <div class="absolute top-1/2 left-[0.625rem] z-20 -translate-y-1/2">
@@ -565,6 +565,8 @@
 
 <style>
   .zavod-center-header {
+    /* Task errors extend below the header and must stay above floating details. */
+    z-index: calc(var(--zavod-z-pinned) + 1);
     height: var(--zavod-header-height, 50px);
     min-height: 3.125rem;
     background: var(--bench, #111110);
