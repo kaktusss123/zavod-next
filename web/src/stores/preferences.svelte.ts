@@ -11,10 +11,6 @@ export type FeedColumnWidthPreference = "narrow" | "normal" | "wide" | "full";
 
 export const MIN_READING_FONT_SIZE = 10;
 export const MAX_READING_FONT_SIZE = 28;
-export const READING_FONT_SIZE_OPTIONS: readonly number[] = Array.from(
-  { length: MAX_READING_FONT_SIZE - MIN_READING_FONT_SIZE + 1 },
-  (_, idx) => MIN_READING_FONT_SIZE + idx,
-);
 
 export interface HarnessPermissionRules {
   readonly allow: readonly string[];

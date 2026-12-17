@@ -538,6 +538,12 @@
     const targetRoute = resolveRouteFromInitial(field.sectionId, field.id, null);
     navigate(targetRoute);
     highlightedField = field.id;
+    void tick().then(() => {
+      const target = scrollEl?.querySelector<HTMLElement>(
+        `[data-setting-field="${field.id}"]`,
+      );
+      target?.scrollIntoView({ block: "nearest" });
+    });
   }
 
   function handleSearchSubmit(): void {
@@ -635,7 +641,7 @@
     <Dialog.Content
       data-testid="settings-modal"
       onkeydown={handleDialogKeydown}
-      class="fixed flex overflow-hidden bg-bg-canvas text-text-primary shadow-[0_24px_70px_rgba(0,0,0,0.65)] focus:outline-none {isPhone
+      class="fixed flex overflow-hidden bg-bg-canvas text-text-primary shadow-[0_24px_70px_rgba(0,0,0,0.65)] focus:!outline-none {isPhone
         ? 'inset-0 h-[100dvh] w-[100vw] rounded-none border-0'
         : 'top-1/2 left-1/2 h-[min(90dvh,52rem)] w-[min(96vw,68rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-default'}"
       style="z-index: var(--zavod-z-modal, 50);"
@@ -750,6 +756,11 @@
                   onclick={() => {
                     aboutNodeOpen = true;
                     navigate({ kind: "node", nodeId: currentNode.nodeId, sub: "node" });
+                    void tick().then(() => {
+                      document.getElementById("zvs-about-node")?.scrollIntoView({
+                        block: "nearest",
+                      });
+                    });
                   }}
                 >
                   Об узле
@@ -972,6 +983,7 @@
                       ? undefined
                       : currentRemoteEntry.state}
                     externalRemoteLoading={!currentNodeIsLocal && currentRemoteEntry.loading}
+                    externalRemoteError={!currentNodeIsLocal ? currentRemoteEntry.error : null}
                     onRemoteSettingsUpdated={handleRemoteSettingsUpdated}
                     {onLoadNodeSettings}
                     {onSaveNodeSettings}
@@ -996,16 +1008,14 @@
                           ? "Загрузка настроек узла…"
                           : null}
                     onReloadNodeSettings={currentNodeIsLocal
-                      ? () => {
-                          void preferences
-                            .reloadNodeSettings()
-                            .then(() => onRefreshNodes?.());
+                      ? async () => {
+                          await preferences.reloadNodeSettings();
+                          await onRefreshNodes?.();
                         }
                       : onLoadNodeSettings
-                        ? () => {
-                            void loadRemoteNodeSettings(currentNode.nodeId, true).then(
-                              () => onRefreshNodes?.(),
-                            );
+                        ? async () => {
+                            await loadRemoteNodeSettings(currentNode.nodeId, true);
+                            await onRefreshNodes?.();
                           }
                         : undefined}
                     onSaveNodeIdentity={handleSaveNodeIdentity}

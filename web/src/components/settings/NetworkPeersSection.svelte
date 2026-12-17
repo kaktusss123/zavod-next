@@ -666,7 +666,7 @@
                             : 'bg-text-faint'}"
                         ></span>
                         <NodeIcon
-                          icon={linked ? resolveNodeIcon(linked, localNodeId) : "server"}
+                          icon={linked ? resolveNodeIcon(linked, effectiveLocalNodeId) : "server"}
                           size={14}
                           dim={!isOnline}
                           class="text-text-secondary"
@@ -770,7 +770,7 @@
                             : 'bg-text-faint'}"
                         ></span>
                         <NodeIcon
-                          icon={linked ? resolveNodeIcon(linked, localNodeId) : "server"}
+                          icon={linked ? resolveNodeIcon(linked, effectiveLocalNodeId) : "server"}
                           size={14}
                           dim={!peer.online}
                           class="text-text-secondary"

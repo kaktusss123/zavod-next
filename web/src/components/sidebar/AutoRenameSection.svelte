@@ -26,6 +26,8 @@
     highlighted?: boolean;
     externalRemoteSettings?: Schemas["NodeSettingsResponse"] | null;
     externalRemoteLoading?: boolean;
+    externalRemoteError?: string | null;
+    onReloadRemoteSettings?: () => Promise<void> | void;
     onRemoteSettingsUpdated?: (
       nodeId: string,
       updated: Schemas["NodeSettingsResponse"] | null,
@@ -48,6 +50,8 @@
     highlighted = false,
     externalRemoteSettings,
     externalRemoteLoading = false,
+    externalRemoteError = null,
+    onReloadRemoteSettings,
     onRemoteSettingsUpdated,
     onLoadNodeSettings,
     onSaveNodeSettings,
@@ -111,7 +115,7 @@
           (preferences.serverSyncNodeId === nodeId
             ? preferences.serverSyncError
             : null))
-      : remoteError,
+      : (remoteError ?? externalRemoteError),
   );
   const canEdit = $derived(
     isOnline &&
@@ -223,7 +227,6 @@
     } catch (err) {
       if (seq !== loadSeq || nodeId !== targetNodeId) return;
       internalRemoteState = null;
-      onRemoteSettingsUpdated?.(targetNodeId, null);
       remoteError =
         err instanceof Error && err.message
           ? err.message
@@ -255,8 +258,24 @@
       }
       return;
     }
+    remoteError = null;
+    remoteConflict = false;
+    if (onReloadRemoteSettings) {
+      await onReloadRemoteSettings();
+      return;
+    }
     await loadRemoteSettings(nodeId);
   }
+
+  $effect(() => {
+    const ext = externalRemoteSettings;
+    if (ext && !externalRemoteError) {
+      untrack(() => {
+        remoteError = null;
+        remoteConflict = false;
+      });
+    }
+  });
 
   $effect(() => {
     const targetNodeId = nodeId;
@@ -308,6 +327,7 @@
         loader &&
         !remoteLoading &&
         !externalRemoteLoading &&
+        !externalRemoteError &&
         remoteState === null &&
         remoteError === null
       ) {

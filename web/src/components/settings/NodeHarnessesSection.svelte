@@ -109,7 +109,13 @@
   const isOnline = $derived(node.state === "online");
   const supportsSettings = $derived(node.supportsNodeSettings === true);
   const remoteReady = $derived(isLocal || remoteSettings !== null);
-  const localReady = $derived(!isLocal || preferences.serverSyncLoaded || !supportsSettings);
+  const localReady = $derived(
+    !isLocal ||
+      !supportsSettings ||
+      !isOnline ||
+      (preferences.serverSyncLoaded && preferences.serverSyncNodeId === nodeId) ||
+      Boolean(preferences.serverSyncError),
+  );
 
   // Access & rules state
   let activeHarness = $state<string>("codex");
@@ -134,13 +140,16 @@
   let launchExpanded = $state(false);
   let cmdDraft = $state("");
   let envDraft = $state("");
+  let pendingLaunchDrafts: Record<string, { cmd: string; env: string }> = Object.create(null);
   let savingHarness = $state<string | null>(null);
   let saveError = $state<string | null>(null);
   let loadSeq = 0;
 
   const anySavingLaunch = $derived(savingHarness !== null);
   const accessReadOnly = $derived(
-    !isOnline || (!isLocal && (!supportsSettings || !remoteReady || savingRemote)),
+    !isLocal
+      ? !isOnline || !supportsSettings || savingRemote || remoteLoading || !remoteReady
+      : !isOnline || preferences.serverSyncConflict,
   );
   const launchReadOnly = $derived(
     !isOnline ||
@@ -202,10 +211,16 @@
     );
   }
 
-  function syncLaunchDraftFor(harness: string): void {
-    const cfg = entryFor(harness);
-    cmdDraft = formatLaunchCommand(cfg.command);
-    envDraft = formatLaunchEnv(cfg.env);
+  function syncLaunchDraftFor(harness: string, options?: { readonly ignorePending?: boolean }): void {
+    const pending = options?.ignorePending ? undefined : pendingLaunchDrafts[harness];
+    if (pending) {
+      cmdDraft = pending.cmd;
+      envDraft = pending.env;
+    } else {
+      const cfg = entryFor(harness);
+      cmdDraft = formatLaunchCommand(cfg.command);
+      envDraft = formatLaunchEnv(cfg.env);
+    }
     saveError = null;
   }
 
@@ -310,6 +325,7 @@
       }
       launchEntries = [];
       launchLoaded = false;
+      pendingLaunchDrafts = Object.create(null);
       cmdDraft = "";
       envDraft = "";
       savingHarness = null;
@@ -346,7 +362,8 @@
       launchEntries = [...(sync.response.harnesses ?? [])];
       launchLoaded = true;
       launchLoadError = null;
-      syncLaunchDraftFor(activeHarness);
+      pendingLaunchDrafts = Object.create(null);
+      syncLaunchDraftFor(activeHarness, { ignorePending: true });
     });
   });
 
@@ -407,6 +424,11 @@
 
   function selectHarness(next: string): void {
     if (activeHarness === next) return;
+    if (launchLoaded && draftDirty) {
+      pendingLaunchDrafts[activeHarness] = { cmd: cmdDraft, env: envDraft };
+    } else {
+      delete pendingLaunchDrafts[activeHarness];
+    }
     activeHarness = next;
     pendingElevatedMode = null;
     ruleError = null;
@@ -493,6 +515,7 @@
 
   async function handleAddRule(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    if (accessReadOnly) return;
     ruleError = null;
     const pattern = ruleDraft.trim();
     if (!pattern) {
@@ -594,7 +617,8 @@
   }
 
   function handleDiscardLaunchDraft(): void {
-    syncLaunchDraftFor(activeHarness);
+    delete pendingLaunchDrafts[activeHarness];
+    syncLaunchDraftFor(activeHarness, { ignorePending: true });
   }
 
   function handleClearLaunchDraft(): void {
@@ -624,11 +648,16 @@
       if (targetNodeId !== nodeId) return;
       launchEntries = [...(res.harnesses ?? [])];
       launchLoaded = true;
+      delete pendingLaunchDrafts[harness];
       if (activeHarness === harness) {
-        syncLaunchDraftFor(harness);
+        syncLaunchDraftFor(harness, { ignorePending: true });
       }
       onLaunchSaved?.({ nodeId: targetNodeId, harness, previousHarnesses });
-      await onRefreshNodes?.({ refresh: true });
+      try {
+        await onRefreshNodes?.({ refresh: true });
+      } catch {
+        // Save already succeeded; refresh failure should not report save failure.
+      }
     } catch (err) {
       if (targetNodeId !== nodeId) return;
       saveError =
@@ -790,7 +819,9 @@
               pendingElevatedMode = null;
               void commitMode(activeHarness, defaultModePick.mode);
             }}
-            class="inline-flex h-7 w-7 items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+            class="inline-flex items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+              ? 'min-h-[44px] min-w-[44px]'
+              : 'h-7 w-7'}"
           >
             <Icon name="rotate-ccw" size={13} />
           </button>
@@ -1118,7 +1149,7 @@
               launchExpanded = !launchExpanded;
               if (launchExpanded) syncLaunchDraftFor(activeHarness);
             }}
-            class="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-bg-hover sm:flex-row sm:items-center sm:justify-between cursor-pointer {isPhone
+            class="flex w-full flex-col gap-1 px-4 py-3 text-left transition-colors hover:bg-bg-hover focus-visible:!-outline-offset-2 sm:flex-row sm:items-center sm:justify-between cursor-pointer {isPhone
               ? 'min-h-[52px]'
               : ''}"
           >

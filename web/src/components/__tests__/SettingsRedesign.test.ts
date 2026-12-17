@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Schemas } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
-import { SETTINGS_FIELDS } from "../../lib/settingsCatalog.js";
+import { findSettingsMatches, SETTINGS_FIELDS } from "../../lib/settingsCatalog.js";
 import {
   PreferencesStore,
   type PreferencesStorage,
@@ -423,6 +423,13 @@ describe("Settings redesign contracts", () => {
   it("embeds Updates and Peers directly inside SettingsModal Network zone, resolves outbound hubNodeId/id, formats CLI pin, and routes catalog fields cleanly", async () => {
     expect(SETTINGS_FIELDS.find((f) => f.id === "actionGroupDefault")?.sectionId).toBe("display");
     expect(SETTINGS_FIELDS.find((f) => f.id === "nodes.connections")?.sectionId).toBe("peers");
+    expect(SETTINGS_FIELDS.some((f) => f.id.startsWith("session."))).toBe(false);
+    expect(findSettingsMatches("среды", true).some((f) => f.id === "harnessDefaultModes")).toBe(
+      true,
+    );
+    expect(findSettingsMatches("среды", true).some((f) => f.id === "nodes.harnessLaunch")).toBe(
+      true,
+    );
 
     const prefs = new PreferencesStore({ storage: createMemoryStorage() });
     const node = makeNode();
@@ -695,6 +702,75 @@ describe("Settings redesign contracts", () => {
       remoteTab.click();
       await flushMicrotasks();
       expect(onLoadNodeSettings).toHaveBeenCalledWith("agent-dev");
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("propagates remote settings load error into AutoRenameSection with retry, and locks harness controls during local 409 conflict", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const localNode = makeNode({ nodeId: "node-local", name: "mac-local", role: "local" });
+    const remoteNode = makeNode({ nodeId: "node-remote", name: "linux-remote", role: "local" });
+
+    let remoteFail = true;
+    const onLoadNodeSettings = vi.fn(
+      async (nodeId: string): Promise<Schemas["NodeSettingsResponse"]> => {
+        if (nodeId === "node-remote" && remoteFail) {
+          throw new Error("remote node settings unreachable");
+        }
+        return { version: 3, settings: {} };
+      },
+    );
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        localNodeId: localNode.nodeId,
+        activeNode: remoteNode,
+        nodes: [localNode, remoteNode],
+        onLoadNodeSettings,
+        onSaveNodeSettings: vi.fn(async () => ({ version: 4, settings: {} })),
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      // Remote load error must surface inside AutoRenameSection (not blank box) with single initial GET.
+      expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
+      const autoRename = document.querySelector<HTMLElement>(
+        '[data-testid="auto-rename-section"]',
+      )!;
+      expect(autoRename.textContent).toContain("remote node settings unreachable");
+
+      // Retry recovers both parent cache and AutoRenameSection.
+      remoteFail = false;
+      const retryBtn = autoRename.querySelector<HTMLButtonElement>("button")!;
+      retryBtn.click();
+      await flushMicrotasks();
+      expect(autoRename.querySelector('[data-testid="auto-rename-toggle"]')).not.toBeNull();
+
+      // Local 409 conflict must lock harness mode and permission rule controls on local node.
+      prefs.serverSyncNodeId = localNode.nodeId;
+      prefs.serverSyncLoaded = true;
+      prefs.serverSyncConflict = true;
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-local-harnesses"]')!
+        .click();
+      await flushMicrotasks();
+      const codexTrigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-access-mode-codex"]',
+      )!;
+      const ruleInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-permission-rule-input"]',
+      )!;
+      expect(codexTrigger.disabled).toBe(true);
+      expect(ruleInput.disabled).toBe(true);
     } finally {
       await unmount(comp);
       prefs.destroy();

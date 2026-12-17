@@ -79,6 +79,16 @@
       openedByKeyboard = true;
       if (!open) {
         open = true;
+      } else {
+        const enabledOpts = options.filter((o) => !o.disabled);
+        const selectedIdx = enabledOpts.findIndex((o) => o.value === value);
+        const targetIdx =
+          selectedIdx >= 0
+            ? selectedIdx
+            : event.key === "ArrowUp"
+              ? enabledOpts.length - 1
+              : 0;
+        void focusOption(targetIdx);
       }
       return;
     }
@@ -209,7 +219,7 @@
               handleListKeydown(e, props.onkeydown as ((ev: KeyboardEvent) => void) | undefined)}
             data-testid={testId ? `${testId}-menu` : undefined}
             style={mergeFloatingStyle(props.style, "var(--zavod-z-popover-top, 65)")}
-            class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none {menuClass}"
+            class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:!outline-none {menuClass}"
           >
             <div class="grid gap-[2px]">
             {#each options as opt (opt.value)}
