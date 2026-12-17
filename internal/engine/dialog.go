@@ -21,8 +21,7 @@ func (e *Engine) RespondDialog(ctx context.Context, cmd domain.RespondDialogCmd)
 }
 
 // respondDialogLocked takes ownership of commitPublishMu and releases it
-// before delivery. Automatic decisions and their leases share the same lock
-// so PatchSession cannot revoke approval between the two.
+// before delivery.
 func (e *Engine) respondDialogLocked(ctx context.Context, cmd domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
 	bodyHash := cmd.BodyHash
 	if bodyHash == "" {

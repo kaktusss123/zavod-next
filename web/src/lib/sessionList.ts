@@ -320,6 +320,23 @@ export function formatCompactAge(
   }
 }
 
+function formatRussianElapsedDuration(bucket: ElapsedAgeBucket): string {
+  switch (bucket.unit) {
+    case "lt_minute":
+      return "меньше минуты";
+    case "minute":
+      return `${bucket.value} мин`;
+    case "hour":
+      return `${bucket.value} ч`;
+    case "day":
+      return `${bucket.value} дн`;
+    case "month":
+      return `${bucket.value} мес`;
+    case "year":
+      return `${bucket.value} г`;
+  }
+}
+
 /**
  * Formats a human-readable Russian completion age label for hover tooltips and screen readers.
  */
@@ -329,20 +346,31 @@ export function formatCompletedAgeLabel(
 ): string | null {
   const bucket = decomposeElapsedAge(isoTimestamp, nowMs);
   if (!bucket) return null;
-  switch (bucket.unit) {
-    case "lt_minute":
-      return "Завершена меньше минуты назад";
-    case "minute":
-      return `Завершена ${bucket.value} мин назад`;
-    case "hour":
-      return `Завершена ${bucket.value} ч назад`;
-    case "day":
-      return `Завершена ${bucket.value} дн назад`;
-    case "month":
-      return `Завершена ${bucket.value} мес назад`;
-    case "year":
-      return `Завершена ${bucket.value} г назад`;
-  }
+  return `Завершена ${formatRussianElapsedDuration(bucket)} назад`;
+}
+
+/**
+ * Formats a human-readable Russian elapsed running duration label for hover tooltips and screen readers.
+ */
+export function formatRunningAgeLabel(
+  isoTimestamp: string | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  const bucket = decomposeElapsedAge(isoTimestamp, nowMs);
+  if (!bucket) return null;
+  return `Выполняется ${formatRussianElapsedDuration(bucket)}`;
+}
+
+/**
+ * Formats a human-readable Russian waiting-for-input duration label for hover tooltips and screen readers.
+ */
+export function formatWaitingAgeLabel(
+  isoTimestamp: string | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  const bucket = decomposeElapsedAge(isoTimestamp, nowMs);
+  if (!bucket) return null;
+  return `Ждёт ответа ${formatRussianElapsedDuration(bucket)}`;
 }
 
 /**

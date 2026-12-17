@@ -25,8 +25,10 @@
     formatCompactAge,
     formatCompletedAgeLabel,
     formatProjectSummary,
+    formatRunningAgeLabel,
     formatSyncAge,
     formatTooltipProjects,
+    formatWaitingAgeLabel,
     getNodeSummaryFreshness,
     getSessionStatusChangedAt,
     sanitizeSessionPreview,
@@ -260,20 +262,56 @@
   const activityBars = $derived(
     computeActivityBars(item, openSessionStreams, stale || snoozeEntry !== null),
   );
-  const statusChangedAt = $derived(getSessionStatusChangedAt(item));
-  const showStatusAge = $derived(
-    tone === "result" &&
-      !isArchived &&
-      snoozeEntry === null &&
-      !stale &&
-      activityBars.kind === "none",
+  type StatusAgeKind = "completed" | "running" | "waiting";
+  const statusAgeKind = $derived.by<StatusAgeKind | null>(() => {
+    if (isArchived || snoozeEntry !== null || stale) {
+      return null;
+    }
+    if (tone === "result" && activityBars.kind === "none") {
+      return "completed";
+    }
+    if (
+      tone === "running" &&
+      item.status === "running" &&
+      activityBars.kind !== "error"
+    ) {
+      return "running";
+    }
+    if (
+      tone === "attention" &&
+      item.status === "waiting_input" &&
+      activityBars.kind !== "error"
+    ) {
+      return "waiting";
+    }
+    return null;
+  });
+  // Active running/waiting sessions never fall back to updatedAt because
+  // metadata/queue/project touches mutate updatedAt independently of status.
+  const statusAgeTimestamp = $derived(
+    statusAgeKind === "completed"
+      ? getSessionStatusChangedAt(item)
+      : statusAgeKind !== null
+        ? item.statusChangedAt
+        : undefined,
   );
   const statusAge = $derived(
-    showStatusAge ? formatCompactAge(statusChangedAt, nowMs) : null,
+    statusAgeKind !== null
+      ? formatCompactAge(statusAgeTimestamp, nowMs)
+      : null,
   );
-  const statusAgeLabel = $derived(
-    showStatusAge ? formatCompletedAgeLabel(statusChangedAt, nowMs) : null,
-  );
+  const statusAgeLabel = $derived.by(() => {
+    if (statusAgeKind === "completed") {
+      return formatCompletedAgeLabel(statusAgeTimestamp, nowMs);
+    }
+    if (statusAgeKind === "running") {
+      return formatRunningAgeLabel(statusAgeTimestamp, nowMs);
+    }
+    if (statusAgeKind === "waiting") {
+      return formatWaitingAgeLabel(statusAgeTimestamp, nowMs);
+    }
+    return null;
+  });
   const changeRequests = $derived<readonly ChangeRequest[]>(
     item.changeRequests ?? [],
   );
@@ -407,27 +445,34 @@
     {:else if pinned && stale}
       <span class="zavod-card-tooltip-sync zavod-card-offline">Данные устарели</span>
     {/if}
-    {#if activityBars.kind === "active"}
-      <span class="zavod-card-tooltip-agents">
-        <span class="zavod-card-tooltip-bars" aria-hidden="true">
-          {#each barIndices as barIndex (barIndex)}
-            <span></span>
-          {/each}
+    {#if activityBars.kind === "error"}
+      <span class="zavod-card-tooltip-status">
+        <span class="zavod-card-tooltip-agents zavod-card-offline">
+          {activityBars.label}
         </span>
-        <span>{activityBars.label}</span>
       </span>
-    {:else if activityBars.kind === "error"}
-      <span class="zavod-card-tooltip-agents zavod-card-offline">
-        {activityBars.label}
+    {:else if activityBars.kind === "active" || statusAgeLabel}
+      <span class="zavod-card-tooltip-status">
+        {#if activityBars.kind === "active"}
+          <span class="zavod-card-tooltip-agents">
+            <span class="zavod-card-tooltip-bars" aria-hidden="true">
+              {#each barIndices as barIndex (barIndex)}
+                <span></span>
+              {/each}
+            </span>
+            <span>{activityBars.label}</span>
+          </span>
+        {/if}
+        {#if statusAgeLabel}
+          <time
+            datetime={statusAgeTimestamp}
+            data-testid={pinned ? undefined : "session-card-tooltip-status-age"}
+            class="zavod-card-tooltip-age"
+          >
+            {statusAgeLabel}
+          </time>
+        {/if}
       </span>
-    {:else if statusAgeLabel}
-      <time
-        datetime={statusChangedAt}
-        data-testid={pinned ? undefined : "session-card-tooltip-status-age"}
-        class="zavod-card-tooltip-age"
-      >
-        {statusAgeLabel}
-      </time>
     {/if}
   </div>
   {#if snoozeWokenLabel}
@@ -626,33 +671,7 @@
                 {/if}
               </div>
 
-              {#if activityBars.kind === "active"}
-                <span
-                  use:syncWaveAnimation={{
-                    active: activityBars.animated,
-                    animationName: "zavod-activity-wave",
-                    count: barIndices.length,
-                  }}
-                  data-testid="card-activity-bars"
-                  data-activity-known-total={activityBars.knownTotal ? "true" : "false"}
-                  data-activity-total={activityBars.total}
-                  data-activity-subagents={activityBars.runningSubagents !== null
-                    ? String(activityBars.runningSubagents)
-                    : "unknown"}
-                  data-activity-animated={activityBars.animated ? "true" : "false"}
-                  aria-label={activityBars.label}
-                  class="zavod-card-pips"
-                >
-                  {#each barIndices as barIndex (barIndex)}
-                    <span
-                      style="--bar-index: {barIndex};"
-                      class="zavod-card-pip {activityBars.animated
-                        ? 'zavod-activity-bar-animated'
-                        : ''}"
-                    ></span>
-                  {/each}
-                </span>
-              {:else if activityBars.kind === "error"}
+              {#if activityBars.kind === "error"}
                 <span
                   data-testid="card-activity-bars"
                   data-activity-error="true"
@@ -661,15 +680,47 @@
                 >
                   <span class="zavod-card-pip zavod-card-pip-error"></span>
                 </span>
-              {:else if statusAge}
-                <time
-                  datetime={statusChangedAt}
-                  data-testid="card-status-age"
-                  aria-hidden="true"
-                  class="zavod-card-status-age"
-                >
-                  {statusAge}
-                </time>
+              {:else if activityBars.kind === "active" || statusAge}
+                <span class="zavod-card-meta-right">
+                  {#if activityBars.kind === "active"}
+                    <span
+                      use:syncWaveAnimation={{
+                        active: activityBars.animated,
+                        animationName: "zavod-activity-wave",
+                        count: barIndices.length,
+                      }}
+                      data-testid="card-activity-bars"
+                      data-activity-known-total={activityBars.knownTotal ? "true" : "false"}
+                      data-activity-total={activityBars.total}
+                      data-activity-subagents={activityBars.runningSubagents !== null
+                        ? String(activityBars.runningSubagents)
+                        : "unknown"}
+                      data-activity-animated={activityBars.animated ? "true" : "false"}
+                      aria-label={activityBars.label}
+                      class="zavod-card-pips"
+                    >
+                      {#each barIndices as barIndex (barIndex)}
+                        <span
+                          style="--bar-index: {barIndex};"
+                          class="zavod-card-pip {activityBars.animated
+                            ? 'zavod-activity-bar-animated'
+                            : ''}"
+                        ></span>
+                      {/each}
+                    </span>
+                  {/if}
+                  {#if statusAge}
+                    <time
+                      datetime={statusAgeTimestamp}
+                      data-testid="card-status-age"
+                      data-status-age-kind={statusAgeKind}
+                      aria-hidden="true"
+                      class="zavod-card-status-age"
+                    >
+                      {statusAge}
+                    </time>
+                  {/if}
+                </span>
               {/if}
             </div>
 
@@ -1320,6 +1371,14 @@
     color: #e2b376;
   }
 
+  .zavod-card-meta-right {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 0.4375rem;
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
   .zavod-card-pips {
     display: inline-flex;
     flex: none;
@@ -1517,8 +1576,16 @@
     color: #ffc658;
   }
 
-  .zavod-card-tooltip-agents {
+  .zavod-card-tooltip-status {
     margin-left: auto;
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.375rem 0.5rem;
+  }
+
+  .zavod-card-tooltip-agents {
     display: inline-flex;
     align-items: center;
     gap: 0.4375rem;
@@ -1528,7 +1595,6 @@
   }
 
   .zavod-card-tooltip-age {
-    margin-left: auto;
     font-size: 0.75rem;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -1586,6 +1652,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .zavod-session-card,
+    .zavod-card-meta-right,
     .zavod-card-pips,
     .zavod-card-status-age,
     .zavod-card-action,
@@ -1627,10 +1694,16 @@
 
   /* Swap desktop activity pips and status age cleanly for transient top-right quick actions */
   @media (hover: hover) {
+    .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-meta-right,
+    .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-meta-right,
+    .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-meta-right,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-meta-right,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-meta-right,
     .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"])[data-snooze-menu-open="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
+    .zavod-session-card:not([data-phone="true"])[data-snooze-woken="true"] .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-pips,
     .zavod-session-card:not([data-phone="true"]):hover .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
     .zavod-session-card:not([data-phone="true"]):global(:has(:focus-visible)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
     .zavod-session-card:not([data-phone="true"]):global(:has(.zavod-card-action:focus-within)) .zavod-card-meta-row:not([data-action-count="0"]) .zavod-card-status-age,
