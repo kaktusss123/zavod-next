@@ -23,9 +23,11 @@ func (c *Client) ProbeStatus(
 		return domain.NodeForgeStatus{}, err
 	}
 
+	cfgSnap, gen := c.snapshotConfig()
+
 	if !force {
 		c.statusMu.RLock()
-		if c.cachedStatus != nil && c.now().Before(c.statusExpireAt) && statusCoversExtraHosts(*c.cachedStatus, extraHosts) {
+		if c.statusGen == gen && c.cachedStatus != nil && c.now().Before(c.statusExpireAt) && statusCoversExtraHosts(*c.cachedStatus, extraHosts) {
 			snap := cloneNodeForgeStatus(*c.cachedStatus)
 			c.statusMu.RUnlock()
 			return snap, nil
@@ -33,7 +35,7 @@ func (c *Client) ProbeStatus(
 		c.statusMu.RUnlock()
 	}
 
-	probeKey := buildProbeSingleflightKey(extraHosts)
+	probeKey := fmt.Sprintf("g%d|%s", gen, buildProbeSingleflightKey(extraHosts))
 	res, err := c.doSingleflight(ctx, probeKey, func() (any, error) {
 		// Run probe on an independent bounded context so a single caller's cancellation
 		// cannot abort concurrent waiters or poison the shared status cache.
@@ -48,11 +50,11 @@ func (c *Client) ProbeStatus(
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			ghStatus = c.probeProvider(probeCtx, domain.ForgeProviderGitHub, extraHosts[domain.ForgeProviderGitHub])
+			ghStatus = c.probeProvider(probeCtx, cfgSnap, domain.ForgeProviderGitHub, extraHosts[domain.ForgeProviderGitHub])
 		}()
 		go func() {
 			defer wg.Done()
-			glStatus = c.probeProvider(probeCtx, domain.ForgeProviderGitLab, extraHosts[domain.ForgeProviderGitLab])
+			glStatus = c.probeProvider(probeCtx, cfgSnap, domain.ForgeProviderGitLab, extraHosts[domain.ForgeProviderGitLab])
 		}()
 		wg.Wait()
 
@@ -67,20 +69,22 @@ func (c *Client) ProbeStatus(
 
 		// Only mark explicitly configured or authenticated hosts as trusted for future CLI queries.
 		// Repo-discovered unauthenticated hosts stay visible in UI without auto-trusting arbitrary domains.
-		configuredGH := hostSetFromSlice(c.readConfiguredHostsFromFiles(domain.ForgeProviderGitHub))
-		configuredGL := hostSetFromSlice(c.readConfiguredHostsFromFiles(domain.ForgeProviderGitLab))
+		configuredGH := hostSetFromSlice(c.readConfiguredHostsFromFiles(cfgSnap, domain.ForgeProviderGitHub))
+		configuredGL := hostSetFromSlice(c.readConfiguredHostsFromFiles(cfgSnap, domain.ForgeProviderGitLab))
 
 		c.statusMu.Lock()
-		c.cachedStatus = &status
-		c.statusExpireAt = c.now().Add(statusCacheTTL)
-		for _, h := range ghStatus.Hosts {
-			if h.Status == domain.ForgeHostStatusAuthenticated || configuredGH[h.Host] {
-				c.knownGitHub[h.Host] = struct{}{}
+		if c.statusGen == gen {
+			c.cachedStatus = &status
+			c.statusExpireAt = c.now().Add(statusCacheTTL)
+			for _, h := range ghStatus.Hosts {
+				if h.Status == domain.ForgeHostStatusAuthenticated || configuredGH[h.Host] {
+					c.knownGitHub[h.Host] = struct{}{}
+				}
 			}
-		}
-		for _, h := range glStatus.Hosts {
-			if h.Status == domain.ForgeHostStatusAuthenticated || configuredGL[h.Host] {
-				c.knownGitLab[h.Host] = struct{}{}
+			for _, h := range glStatus.Hosts {
+				if h.Status == domain.ForgeHostStatusAuthenticated || configuredGL[h.Host] {
+					c.knownGitLab[h.Host] = struct{}{}
+				}
 			}
 		}
 		c.statusMu.Unlock()
@@ -113,7 +117,8 @@ func (c *Client) LoginWithToken(
 		return domain.NodeForgeStatus{}, fmt.Errorf("%w: token must be a single line", domain.ErrBadRequest)
 	}
 
-	bin := c.providerBinary(prov)
+	cfgSnap, _ := c.snapshotConfig()
+	bin := providerBinaryFromConfig(cfgSnap, prov)
 	resolved, lookErr := c.runner.LookPath(bin)
 	if lookErr != nil {
 		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s CLI not found (%s)", domain.ErrBadRequest, bin, c.installHint(prov))
@@ -137,7 +142,7 @@ func (c *Client) LoginWithToken(
 	res := c.runner.Run(runCtx, ExecRequest{
 		Binary: resolved,
 		Args:   args,
-		Env:    c.buildEnv(prov),
+		Env:    buildEnvFromConfig(cfgSnap, prov),
 		Stdin:  token + "\n",
 	})
 	if res.Err != nil {
@@ -145,14 +150,7 @@ func (c *Client) LoginWithToken(
 		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s login failed: %s", domain.ErrBadRequest, bin, msg)
 	}
 
-	c.invalidateAllCaches()
-	c.statusMu.Lock()
-	if prov == domain.ForgeProviderGitHub && host != "github.com" {
-		delete(c.knownGitHub, host)
-	} else if prov == domain.ForgeProviderGitLab && host != "gitlab.com" {
-		delete(c.knownGitLab, host)
-	}
-	c.statusMu.Unlock()
+	c.invalidateForAuthChange(prov, host)
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
 	return c.ProbeStatus(ctx, mergedExtra, true)
 }
@@ -170,7 +168,8 @@ func (c *Client) LogoutHost(
 	if err != nil {
 		return domain.NodeForgeStatus{}, err
 	}
-	bin := c.providerBinary(prov)
+	cfgSnap, _ := c.snapshotConfig()
+	bin := providerBinaryFromConfig(cfgSnap, prov)
 	resolved, lookErr := c.runner.LookPath(bin)
 	if lookErr != nil {
 		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s CLI not found", domain.ErrBadRequest, bin)
@@ -191,7 +190,7 @@ func (c *Client) LogoutHost(
 	res := c.runner.Run(runCtx, ExecRequest{
 		Binary: resolved,
 		Args:   args,
-		Env:    c.buildEnv(prov),
+		Env:    buildEnvFromConfig(cfgSnap, prov),
 		Stdin:  "y\n",
 	})
 	if res.Err != nil {
@@ -202,33 +201,27 @@ func (c *Client) LogoutHost(
 		return domain.NodeForgeStatus{}, fmt.Errorf("%w: %s logout failed: %s", domain.ErrBadRequest, bin, msg)
 	}
 
-	c.invalidateAllCaches()
-	c.statusMu.Lock()
-	if prov == domain.ForgeProviderGitHub && host != "github.com" {
-		delete(c.knownGitHub, host)
-	} else if prov == domain.ForgeProviderGitLab && host != "gitlab.com" {
-		delete(c.knownGitLab, host)
-	}
-	c.statusMu.Unlock()
+	c.invalidateForAuthChange(prov, host)
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
 	return c.ProbeStatus(ctx, mergedExtra, true)
 }
 
 func (c *Client) probeProvider(
 	ctx context.Context,
+	cfg domain.NodeForgeConfig,
 	provider domain.ForgeProvider,
 	repoHosts []string,
 ) domain.ForgeProviderStatus {
-	bin := c.providerBinary(provider)
+	bin := providerBinaryFromConfig(cfg, provider)
 	out := domain.ForgeProviderStatus{
 		Provider:    provider,
 		Binary:      bin,
 		InstallHint: c.installHint(provider),
-		Env:         c.providerEnvOverrides(provider),
+		Env:         providerEnvOverridesFromConfig(cfg, provider),
 		Hosts:       []domain.ForgeHostStatus{},
 	}
 
-	configHosts := c.readConfiguredHostsFromFiles(provider)
+	configHosts := c.readConfiguredHostsFromFiles(cfg, provider)
 	hosts, repoHostSet := mergeOrderedHosts(provider, configHosts, repoHosts)
 
 	resolved, err := c.runner.LookPath(bin)
@@ -248,7 +241,7 @@ func (c *Client) probeProvider(
 
 	out.Installed = true
 	out.ResolvedPath = resolved
-	env := c.buildEnv(provider)
+	env := buildEnvFromConfig(cfg, provider)
 
 	verCtx, verCancel := context.WithTimeout(ctx, probeCmdTimeout)
 	verRes := c.runner.Run(verCtx, ExecRequest{
@@ -523,23 +516,24 @@ func (c *Client) installHint(provider domain.ForgeProvider) string {
 }
 
 func (c *Client) seedKnownHostsFromConfigFiles() {
-	for _, h := range c.readConfiguredHostsFromFiles(domain.ForgeProviderGitHub) {
+	cfgSnap, _ := c.snapshotConfig()
+	for _, h := range c.readConfiguredHostsFromFiles(cfgSnap, domain.ForgeProviderGitHub) {
 		c.knownGitHub[h] = struct{}{}
 	}
-	for _, h := range c.readConfiguredHostsFromFiles(domain.ForgeProviderGitLab) {
+	for _, h := range c.readConfiguredHostsFromFiles(cfgSnap, domain.ForgeProviderGitLab) {
 		c.knownGitLab[h] = struct{}{}
 	}
 }
 
 // readConfiguredHostsFromFiles parses host keys from standard gh/glab YAML config files
 // without pulling a YAML dependency into the binary.
-func (c *Client) readConfiguredHostsFromFiles(provider domain.ForgeProvider) []string {
+func (c *Client) readConfiguredHostsFromFiles(cfg domain.NodeForgeConfig, provider domain.ForgeProvider) []string {
 	home, err := c.homeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return nil
 	}
 
-	overrides := c.providerEnvOverrides(provider)
+	overrides := providerEnvOverridesFromConfig(cfg, provider)
 	var paths []string
 	switch provider {
 	case domain.ForgeProviderGitHub:

@@ -386,6 +386,7 @@
   let workspace = $state<WorkspaceView | null>(null);
   let loadError = $state<string | null>(null);
   let crqRefreshing = $state(false);
+  let crqRefreshError = $state<string | null>(null);
   let workspaceReady = $derived(workspace !== null);
   type ChangeRequest = Schemas["ChangeRequest"];
 
@@ -465,15 +466,31 @@
 
   async function refreshCRQs(): Promise<void> {
     if (crqRefreshing) return;
+    const nodeId = session.activeNodeId;
+    const sessionId = session.activeSessionId;
+    const generation = session.openGeneration;
+    const isCurrent = () =>
+      nodeId === session.activeNodeId &&
+      sessionId === session.activeSessionId &&
+      generation === session.openGeneration;
     crqRefreshing = true;
+    crqRefreshError = null;
     try {
       const res = await session.refreshChangeRequests();
+      if (!isCurrent()) return;
       if (res && workspace) {
         workspace = { ...workspace, changeRequests: res.changeRequests };
       }
       await refresh();
-    } catch {
-      // Keep last known CRQs visible; workspace refresh handles transport errors.
+    } catch (err) {
+      if (isCurrent()) {
+        const detail = err instanceof Error ? err.message.trim() : "";
+        crqRefreshError = detail
+          ? `Не удалось обновить статус PR/MR и CI: ${detail}`
+          : "Не удалось обновить статус PR/MR и CI";
+        // Reload workspace so partial updates committed before the error stay visible.
+        await refresh();
+      }
     } finally {
       crqRefreshing = false;
     }
@@ -491,7 +508,7 @@
   let activeCatalog = $derived(
     projectCatalog ? projectCatalog.get(session.activeNodeId) : EMPTY_PROJECT_CATALOG,
   );
-  let error = $derived(workspaceState.mutationError ?? loadError);
+  let error = $derived(workspaceState.mutationError ?? loadError ?? crqRefreshError);
   let hasWorkspaceContent = $derived(
     Boolean(
       (workspace && workspace.projects.length > 0) ||
@@ -523,6 +540,7 @@
       pickerOpen = false;
       pickerOpenedFromEmpty = false;
       planCollapsed = false;
+      crqRefreshError = null;
     });
   });
   let mutationDisabledReason = $derived<string | undefined>(
