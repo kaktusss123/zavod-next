@@ -20,6 +20,7 @@
   import SessionTaskPopover from "../feed/SessionTaskPopover.svelte";
   import Button from "./Button.svelte";
   import Icon from "./Icon.svelte";
+  import SessionTaskMark from "./SessionTaskMark.svelte";
   import Tooltip from "./Tooltip.svelte";
 
   interface Props {
@@ -240,7 +241,7 @@
     }
   }
   const showHeaderTaskBadge = $derived(
-    hasActiveSession && !layout.isPhone && Boolean(primaryTaskRef),
+    hasActiveSession && !layout.rightOpen && !layout.isPhone && Boolean(primaryTaskRef),
   );
 
   $effect(() => {
@@ -504,9 +505,13 @@
                 type="button"
                 disabled={!writeEnabled}
                 data-testid="header-task-badge"
-                class="inline-flex max-w-[10rem] shrink-0 items-center truncate rounded-full border border-[rgba(240,236,224,0.12)] bg-[#1c1d1b] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1rem] text-[#c7c6be] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:text-[#ecebe6] disabled:cursor-default cursor-pointer"
+                aria-label={`Задача сессии${explicitSessionTask?.source === "jira" ? " в Jira" : ""} · ${primaryTaskRef}`}
+                class="inline-flex max-w-[10rem] shrink-0 items-center gap-1.5 rounded px-1.5 py-1 text-[0.75rem] leading-[1.125rem] text-[#c4c4bd] transition-colors hover:bg-[#ffffff0d] hover:text-white disabled:cursor-default cursor-pointer"
               >
-                {primaryTaskRef}
+                {#if explicitSessionTask}
+                  <SessionTaskMark task={explicitSessionTask} />
+                {/if}
+                <span class="truncate">{primaryTaskRef}</span>
               </button>
             {/snippet}
           </SessionTaskPopover>

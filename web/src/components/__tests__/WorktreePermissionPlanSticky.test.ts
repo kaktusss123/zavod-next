@@ -382,12 +382,19 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
       expect(wtCard?.textContent).toContain("8c12de4");
       expect(wtCard?.textContent).toContain("WEB-47");
 
-      // Task ref from nested worktree propagates to the persistent center header badge
+      // Keep the nested worktree reference available when details are hidden.
+      expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      layout.closeRight();
+      await flushAll();
       expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent).toContain("WEB-47");
+      layout.openRight();
+      await flushAll();
 
       // Clicking the nested worktree opens Changes filtered to that worktree, preserves cached diff across sync,
       // lists the linked worktree in the filter dropdown, and opens worktree files in FileViewerModal
-      wtCard!.querySelector<HTMLButtonElement>('[data-testid="workspace-open-changes-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-linked-worktree"] [data-testid="workspace-open-changes-btn"]',
+      )!.click();
       await flushAll();
       expect(getLocalDiff).toHaveBeenCalledWith(
         "node-local",

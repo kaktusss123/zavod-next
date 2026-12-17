@@ -142,6 +142,45 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
     vi.restoreAllMocks();
   });
 
+  it("opens task details on mobile without selecting the session and drops unsafe or removed links", async () => {
+    const stores = createTestStores();
+    const task = {
+      key: "WEB-31",
+      title: "Check builds",
+      url: "https://jira.example/browse/WEB-31",
+      source: "jira",
+    } as const;
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    layout.openLeft();
+    stores.shell.sessionsByNode["node-local"] = [makeSummary({ task })];
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const badge = () => document.querySelector<HTMLButtonElement>('button[data-testid="session-task-badge"]');
+      badge()!.click();
+      await flushAll();
+      const details = () => document.querySelector('[role="dialog"][aria-label="Jira WEB-31"]');
+      expect(details()?.textContent).toContain(task.title);
+      expect(details()?.querySelector("a")?.href).toBe(task.url);
+      expect(stores.session.activeSessionId).toBeNull();
+
+      stores.shell.sessionsByNode["node-local"] = [
+        makeSummary({ task: { ...task, url: "javascript:alert(1)" } }),
+      ];
+      await flushAll();
+      expect(details()?.textContent).toContain(task.key);
+      expect(details()?.querySelector("a")).toBeNull();
+
+      stores.shell.sessionsByNode["node-local"] = [makeSummary()];
+      await flushAll();
+      expect(badge()).toBeNull();
+      expect(details()).toBeNull();
+    } finally {
+      await unmount(component);
+      stores.destroy();
+    }
+  });
+
   it("shows waiting counter, result dot, and offline sign on closed sidebar toggle and keeps state across layout switches", async () => {
     const stores = createTestStores();
     stores.shell.nodes = {
@@ -643,6 +682,7 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
           id: "sess-bg",
           nodeId: "node-local",
           title: "Background task",
+          task: { source: "jira", key: "WEB-31", url: "https://jira.example/browse/WEB-31" },
           harness: "unknown-runner",
           projectCount: 4,
           firstProjectName: "fleet",
@@ -719,6 +759,8 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       )!;
       expect(openCard.querySelector('[data-executor-icon="codex"]')).not.toBeNull();
       expect(bgCard.querySelector('[data-icon="terminal"]')).not.toBeNull();
+      expect(openCard.querySelector('[data-testid="session-task-badge"]')).toBeNull();
+      expect(bgCard.querySelector('[data-testid="session-task-badge"]')).not.toBeNull();
 
       // Main card remains compact ("zavod +2")
       expect(openCard.textContent).toContain("zavod +2");
@@ -782,6 +824,11 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       expect(
         bgTooltip.querySelector('[data-testid="session-card-tooltip-projects"]')?.textContent,
       ).toContain("fleet +3");
+      const issue = bgTooltip.querySelector("a");
+      expect(issue?.textContent?.trim()).toBe("WEB-31");
+      expect(issue?.href).toBe("https://jira.example/browse/WEB-31");
+      expect(issue?.target).toBe("_blank");
+      expect(issue?.rel).toContain("noopener");
       expect(
         sendSpy.mock.calls.some(([frame]) => frame.type === "subscribe.session"),
       ).toBe(false);

@@ -366,7 +366,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     atlassian.status.mockResolvedValue({ connections: [] });
     const stores = createTestStores({ atlassian });
     stores.firstSend.setNodeId("node-local");
-    await mountApp(stores);
+    const layout = await mountApp(stores);
 
     const draftTaskBtn = host.querySelector<HTMLButtonElement>('[data-testid="draft-task"]')!;
     expect(draftTaskBtn.textContent).toContain("Подключить Jira");
@@ -399,8 +399,17 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       { name: "repo", canonicalPath: "/work/repo", kind: "worktree", agentKitTaskRef: "BRANCH-1", addedAt: "2026-12-06T00:00:00Z" },
     ];
     await flushAll();
-    expect(host.querySelector('[data-testid="header-task-badge"]')?.textContent?.trim()).toBe("EXPLICIT-9");
+    expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
     expect(host.querySelector('[data-testid="work-task-card"]')?.textContent).toContain("EXPLICIT-9");
+    layout.closeRight();
+    await flushAll();
+    const badge = host.querySelector('[data-testid="header-task-badge"]');
+    expect(badge?.textContent?.trim()).toBe("EXPLICIT-9");
+    expect(badge?.getAttribute("aria-label")).toContain("Jira");
+    expect(badge?.querySelector("svg")).not.toBeNull();
+    layout.openRight();
+    await flushAll();
+    expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
   });
 
   it("closes the + popup on outside click and offers process restart in session header and after connecting Jira", async () => {
@@ -498,7 +507,9 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
       id: "sess-1",
       task: { key: "TEAM-7", title: "Inspect logs", url: issue.url, source: "jira" },
     });
-    await mountApp(stores);
+    const layout = await mountApp(stores);
+    layout.closeRight();
+    await flushAll();
 
     host.querySelector<HTMLButtonElement>('[data-testid="header-task-badge"]')!.click();
     await flushAll();
