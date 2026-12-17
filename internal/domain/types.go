@@ -250,6 +250,9 @@ type NodeActivity struct {
 type NodeInfo struct {
 	NodeID                       string
 	Name                         string
+	DisplayName                  string `json:",omitempty"`
+	Icon                         string `json:",omitempty"`
+	Platform                     string `json:",omitempty"`
 	Role                         NodeRole
 	State                        NodeState
 	NodeEpoch                    string

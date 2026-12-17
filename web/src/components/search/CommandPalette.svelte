@@ -20,6 +20,7 @@
   } from "../../stores/snooze.svelte.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import NodeIcon from "../ui/NodeIcon.svelte";
 
   interface Props {
     open: boolean;
@@ -562,8 +563,8 @@
 
                         <div class="palMetaL">
                           <span class="nodeZ" aria-hidden="true">
-                            <Icon
-                              name={item.isLocalNode ? "laptop" : "server"}
+                            <NodeIcon
+                              icon={item.nodeIcon ?? (item.isLocalNode ? "laptop" : "server")}
                               size={13}
                             />
                           </span>
@@ -743,7 +744,11 @@
                     class="pickL"
                   >
                     <span class="palOptIconL" aria-hidden="true">
-                      <Icon name={item.icon} size={15} />
+                      {#if item.nodeIcon}
+                        <NodeIcon icon={item.nodeIcon} size={15} />
+                      {:else}
+                        <Icon name={item.icon} size={15} />
+                      {/if}
                     </span>
                     <span class="palOptTextL">
                       <span class="palOptValL">

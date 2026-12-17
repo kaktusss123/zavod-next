@@ -67,6 +67,13 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 		v := api.NodeSettingsReadingFont(st.Settings.ReadingFont)
 		readingFont = &v
 	}
+	var readingFontSize *api.NodeSettingsReadingFontSize
+	if st.Settings.ReadingFontSize != 0 {
+		v := api.NodeSettingsReadingFontSize(st.Settings.ReadingFontSize)
+		readingFontSize = &v
+	}
+	nodeDisplayName := strPtr(st.Settings.NodeDisplayName)
+	nodeIcon := strPtr(st.Settings.NodeIcon)
 	var busyMode *api.NodeSettingsBusySubmitMode
 	if st.Settings.BusySubmitMode != "" {
 		v := api.NodeSettingsBusySubmitMode(st.Settings.BusySubmitMode)
@@ -92,6 +99,9 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 		Settings: api.NodeSettings{
 			FeedColumnWidth:      feedWidth,
 			ReadingFont:          readingFont,
+			ReadingFontSize:      readingFontSize,
+			NodeDisplayName:      nodeDisplayName,
+			NodeIcon:             nodeIcon,
 			BusySubmitMode:       busyMode,
 			ActionGroupDefault:   groupDefault,
 			HarnessDefaultModes:  modes,
@@ -111,6 +121,15 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 	}
 	if in.ReadingFont != nil {
 		out.ReadingFont = string(*in.ReadingFont)
+	}
+	if in.ReadingFontSize != nil {
+		out.ReadingFontSize = int(*in.ReadingFontSize)
+	}
+	if in.NodeDisplayName != nil {
+		out.NodeDisplayName = *in.NodeDisplayName
+	}
+	if in.NodeIcon != nil {
+		out.NodeIcon = *in.NodeIcon
 	}
 	if in.BusySubmitMode != nil {
 		out.BusySubmitMode = string(*in.BusySubmitMode)

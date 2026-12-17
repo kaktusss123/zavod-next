@@ -2321,6 +2321,15 @@ components:
           type: string
         name:
           type: string
+        displayName:
+          type: string
+          description: Optional node-level custom display name. Empty or omitted falls back to name.
+        icon:
+          type: string
+          description: Optional node-level curated icon identifier. Empty or omitted uses platform default.
+        platform:
+          type: string
+          description: Operating system and architecture (GOOS/GOARCH) reported by the node.
         role:
           $ref: '#/components/schemas/NodeRole'
         state:
@@ -2590,6 +2599,15 @@ components:
         readingFont:
           type: string
           enum: [system, sans, mono]
+        readingFontSize:
+          type: integer
+          enum: [13, 14, 15, 16, 18]
+        nodeDisplayName:
+          type: string
+          maxLength: 80
+        nodeIcon:
+          type: string
+          maxLength: 32
         busySubmitMode:
           type: string
           enum: [steer, queue]

@@ -3,6 +3,7 @@ import type { SnoozeEntry } from "../stores/snooze.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
 import type { IconName } from "./icons.js";
+import { resolveNodeIcon, type NodeIconId } from "./nodeIcons.js";
 import { searchSessionTurns, type SessionSearchArea } from "./sessionSearch.js";
 import {
   findSettingsMatches,
@@ -104,6 +105,7 @@ export type PaletteItem =
       readonly harness: string;
       readonly tone: SessionTone;
       readonly isLocalNode: boolean;
+      readonly nodeIcon?: NodeIconId;
       readonly nodeLabel: string;
       readonly projectLabel: string | null;
       readonly matchReason: string | null;
@@ -142,6 +144,7 @@ export type PaletteItem =
       readonly sectionId: SettingsSectionId;
       readonly fieldId: string;
       readonly icon: IconName;
+      readonly nodeIcon?: NodeIconId;
       readonly label: string;
       readonly description: string;
       readonly scopeLabel: string;
@@ -378,6 +381,7 @@ export function buildSearchPaletteResults(
           harness: summary.harness,
           tone,
           isLocalNode,
+          nodeIcon: node ? resolveNodeIcon(node) : isLocalNode ? "laptop" : "server",
           nodeLabel,
           projectLabel,
           matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
@@ -485,6 +489,7 @@ export function buildSearchPaletteResults(
           harness: summary.harness,
           tone,
           isLocalNode,
+          nodeIcon: node ? resolveNodeIcon(node) : isLocalNode ? "laptop" : "server",
           nodeLabel,
           projectLabel,
           matchReason,
@@ -536,6 +541,7 @@ export function buildSearchPaletteResults(
           harness: hit.harness,
           tone: "calm",
           isLocalNode,
+          nodeIcon: node ? resolveNodeIcon(node) : isLocalNode ? "laptop" : "server",
           nodeLabel,
           projectLabel: null,
           matchReason:
@@ -715,6 +721,7 @@ export function buildSearchPaletteResults(
         sectionId: "nodes",
         fieldId: `node:${node.nodeId}`,
         icon: node.role === "local" ? "laptop" : "server",
+        nodeIcon: resolveNodeIcon(node),
         label,
         description: node.state === "online" ? "Узел в сети" : "Узел недоступен",
         scopeLabel: "Узел",

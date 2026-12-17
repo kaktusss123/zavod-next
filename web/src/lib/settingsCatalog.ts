@@ -2,12 +2,19 @@ import type { IconName } from "./icons.js";
 
 export type SettingsScopeKind = "browser" | "session" | "node";
 
-export type SettingsSectionId = "delivery" | "display" | "session" | "nodes";
+export type SettingsSectionId =
+  | "delivery"
+  | "display"
+  | "session"
+  | "nodes"
+  | "updates"
+  | "peers";
 
 export type LocalPreferenceFieldId =
   | "busySubmitMode"
   | "actionGroupDefault"
   | "readingFont"
+  | "readingFontSize"
   | "feedColumnWidth"
   | "notificationsEnabled"
   | "notificationsSound"
@@ -77,6 +84,24 @@ export const SETTINGS_SECTIONS: readonly SettingCatalogSection[] = Object.freeze
     resettable: false,
     description:
       "Подтверждённые узлы, их состояние, возможности и управление подключениями.",
+  },
+  {
+    id: "updates",
+    title: "Обновления",
+    scope: "node",
+    scopeLabel: "Сеть",
+    icon: "download",
+    resettable: false,
+    description: "Проверка версий, каналы stable/edge и обновление узлов Завода.",
+  },
+  {
+    id: "peers",
+    title: "Подключения",
+    scope: "node",
+    scopeLabel: "Сеть",
+    icon: "network",
+    resettable: false,
+    description: "Связи равноправных узлов, приглашения и отзыв доступа.",
   },
 ]);
 
@@ -164,6 +189,27 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "font",
     ],
     localField: "readingFont",
+  },
+  {
+    id: "readingFontSize",
+    sectionId: "display",
+    scope: "node",
+    scopeLabel: "Синхронизируется",
+    icon: "type",
+    label: "Размер шрифта ответов",
+    description: "Размер текста сообщений и ответов в ленте: от 13 до 18 px.",
+    keywords: [
+      "размер",
+      "шрифт",
+      "шрифта",
+      "кегль",
+      "крупнее",
+      "мельче",
+      "px",
+      "font size",
+      "оформление",
+    ],
+    localField: "readingFontSize",
   },
   {
     id: "feedColumnWidth",
@@ -293,6 +339,16 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     label: "Устройства",
     description: "Вход с телефона по QR-коду и отзыв доступа браузеров.",
     keywords: ["телефон", "браузер", "вход", "устройства", "подключить", "qr"],
+  },
+  {
+    id: "nodes.identity",
+    sectionId: "nodes",
+    scope: "node",
+    scopeLabel: "Узел",
+    icon: "server",
+    label: "Имя и иконка узла",
+    description: "Отображаемое имя и иконка узла во всех подключённых браузерах.",
+    keywords: ["имя", "иконка", "значок", "псевдоним", "узла", "node", "icon", "name"],
   },
   {
     id: "nodes.autoRename",

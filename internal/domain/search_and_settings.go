@@ -53,6 +53,9 @@ func (s AutoRenameSettings) IsConfigured() bool {
 type NodeSettings struct {
 	FeedColumnWidth      string                            `json:"feedColumnWidth,omitempty"`
 	ReadingFont          string                            `json:"readingFont,omitempty"`
+	ReadingFontSize      int                               `json:"readingFontSize,omitempty"`
+	NodeDisplayName      string                            `json:"nodeDisplayName,omitempty"`
+	NodeIcon             string                            `json:"nodeIcon,omitempty"`
 	BusySubmitMode       string                            `json:"busySubmitMode,omitempty"`
 	ActionGroupDefault   string                            `json:"actionGroupDefault,omitempty"`
 	HarnessDefaultModes  map[string]string                 `json:"harnessDefaultModes,omitempty"`
@@ -81,6 +84,8 @@ const (
 	maxHarnessKeyLen          = 64
 	maxAutoRenameModelIDLen   = 256
 	maxAutoRenameThinkingLen  = 64
+	maxNodeDisplayNameRunes   = 80
+	DefaultReadingFontSize    = 15
 )
 
 // DefaultNodeSettings returns the canonical default settings for a node.
@@ -88,6 +93,7 @@ func DefaultNodeSettings() NodeSettings {
 	return NodeSettings{
 		FeedColumnWidth:      "normal",
 		ReadingFont:          "system",
+		ReadingFontSize:      DefaultReadingFontSize,
 		BusySubmitMode:       "steer",
 		ActionGroupDefault:   "collapsed",
 		HarnessDefaultModes:  map[string]string{},
@@ -118,6 +124,32 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 		out.ReadingFont = strings.TrimSpace(in.ReadingFont)
 	default:
 		return NodeSettings{}, fmt.Errorf("%w: invalid readingFont %q", ErrBadRequest, in.ReadingFont)
+	}
+
+	switch in.ReadingFontSize {
+	case 0, DefaultReadingFontSize:
+		out.ReadingFontSize = DefaultReadingFontSize
+	case 13, 14, 16, 18:
+		out.ReadingFontSize = in.ReadingFontSize
+	default:
+		return NodeSettings{}, fmt.Errorf("%w: invalid readingFontSize %d", ErrBadRequest, in.ReadingFontSize)
+	}
+
+	if hasControlRune(in.NodeDisplayName) {
+		return NodeSettings{}, fmt.Errorf("%w: invalid nodeDisplayName", ErrBadRequest)
+	}
+	displayName := strings.TrimSpace(in.NodeDisplayName)
+	if len([]rune(displayName)) > maxNodeDisplayNameRunes {
+		return NodeSettings{}, fmt.Errorf("%w: nodeDisplayName exceeds %d characters", ErrBadRequest, maxNodeDisplayNameRunes)
+	}
+	out.NodeDisplayName = displayName
+
+	nodeIcon := strings.TrimSpace(strings.ToLower(in.NodeIcon))
+	switch nodeIcon {
+	case "", "apple", "server", "laptop", "desktop", "cpu", "cloud", "drive", "cli", "home", "box":
+		out.NodeIcon = nodeIcon
+	default:
+		return NodeSettings{}, fmt.Errorf("%w: invalid nodeIcon %q", ErrBadRequest, in.NodeIcon)
 	}
 
 	switch strings.TrimSpace(in.BusySubmitMode) {

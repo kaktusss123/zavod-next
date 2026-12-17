@@ -1,11 +1,17 @@
 import type { NodeInfo, Schemas } from "../gen/client.js";
 import { ApiError } from "../lib/api.js";
+import { normalizeNodeIconId, type NodeIconId } from "../lib/nodeIcons.js";
 import type { LocalPreferenceFieldId } from "../lib/settingsCatalog.js";
 
 export type BusySubmitPreference = "steer" | "queue";
 export type ActionGroupDefaultPreference = "collapsed" | "expanded";
 export type ReadingFontPreference = "system" | "sans" | "mono";
+export type ReadingFontSizePreference = 13 | 14 | 15 | 16 | 18;
 export type FeedColumnWidthPreference = "narrow" | "normal" | "wide" | "full";
+
+export const READING_FONT_SIZE_OPTIONS: readonly ReadingFontSizePreference[] = [
+  13, 14, 15, 16, 18,
+];
 
 export interface HarnessPermissionRules {
   readonly allow: readonly string[];
@@ -64,6 +70,9 @@ export const DEFAULT_ACTION_GROUP_PREFERENCE: ActionGroupDefaultPreference = "co
 export const READING_FONT_STORAGE_KEY = "zavod:reading-font";
 export const DEFAULT_READING_FONT_PREFERENCE: ReadingFontPreference = "system";
 
+export const READING_FONT_SIZE_STORAGE_KEY = "zavod:reading-font-size";
+export const DEFAULT_READING_FONT_SIZE_PREFERENCE: ReadingFontSizePreference = 15;
+
 export const FEED_COLUMN_WIDTH_STORAGE_KEY = "zavod:feed-column-width";
 export const DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE: FeedColumnWidthPreference = "normal";
 
@@ -114,6 +123,11 @@ export type SinglePreferenceUndoSpec =
       readonly field: "readingFont";
       readonly previousValue: ReadingFontPreference;
       readonly expectedValue: ReadingFontPreference;
+    }
+  | {
+      readonly field: "readingFontSize";
+      readonly previousValue: ReadingFontSizePreference;
+      readonly expectedValue: ReadingFontSizePreference;
     }
   | {
       readonly field: "feedColumnWidth";
@@ -301,6 +315,23 @@ export function parseStringRecord(
   }
 }
 
+export function parseReadingFontSize(
+  raw: string | number | null | undefined,
+): ReadingFontSizePreference {
+  const num = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  if (num === 13 || num === 14 || num === 15 || num === 16 || num === 18) {
+    return num;
+  }
+  return DEFAULT_READING_FONT_SIZE_PREFERENCE;
+}
+
+export function applyReadingFontSizeToDocument(
+  size: ReadingFontSizePreference,
+): void {
+  if (typeof document === "undefined") return;
+  document.documentElement.style.setProperty("--zavod-reading-font-size", `${size}px`);
+}
+
 export function applyReadingFontToDocument(font: ReadingFontPreference): void {
   if (typeof document === "undefined") return;
   const value =
@@ -318,10 +349,10 @@ export function applyNodeAliasesToList(
 ): readonly NodeInfo[] {
   let changed = false;
   const mapped = nodes.map((node) => {
-    const alias = aliases[node.nodeId]?.trim();
-    if (!alias || alias === node.name) return node;
+    const resolved = node.displayName?.trim() || aliases[node.nodeId]?.trim();
+    if (!resolved || resolved === node.name) return node;
     changed = true;
-    return { ...node, name: alias };
+    return { ...node, name: resolved };
   });
   return changed ? mapped : nodes;
 }
@@ -333,9 +364,9 @@ export function applyNodeAliasesToMap(
   let changed = false;
   const out: Record<string, NodeInfo> = {};
   for (const [id, node] of Object.entries(nodesById)) {
-    const alias = aliases[id]?.trim();
-    if (alias && alias !== node.name) {
-      out[id] = { ...node, name: alias };
+    const resolved = node.displayName?.trim() || aliases[id]?.trim();
+    if (resolved && resolved !== node.name) {
+      out[id] = { ...node, name: resolved };
       changed = true;
     } else {
       out[id] = node;
@@ -381,6 +412,9 @@ export function formatLocalPreferenceValue(
     if (value === "mono") return "Моноширинный";
     return "Системный";
   }
+  if (field === "readingFontSize") {
+    return `${parseReadingFontSize(value)} px`;
+  }
   if (field === "feedColumnWidth") {
     if (value === "narrow") return "Узкая";
     if (value === "wide") return "Широкая";
@@ -419,6 +453,9 @@ export class PreferencesStore {
     DEFAULT_ACTION_GROUP_PREFERENCE,
   );
   readingFont = $state<ReadingFontPreference>(DEFAULT_READING_FONT_PREFERENCE);
+  readingFontSize = $state<ReadingFontSizePreference>(
+    DEFAULT_READING_FONT_SIZE_PREFERENCE,
+  );
   feedColumnWidth = $state<FeedColumnWidthPreference>(
     DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
   );
@@ -427,6 +464,8 @@ export class PreferencesStore {
   harnessDefaultModes = $state<Record<string, string>>({});
   permissionRules = $state<Record<string, HarnessPermissionRules>>({});
   autoRename = $state<Schemas["AutoRenameSettings"] | undefined>(undefined);
+  nodeDisplayName = $state<string>("");
+  nodeIcon = $state<NodeIconId | "">("");
   nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
@@ -442,6 +481,9 @@ export class PreferencesStore {
   private serverSyncApi: NodeSettingsSyncApi | null = null;
   private lastSyncedAutoRename: Schemas["AutoRenameSettings"] | undefined = undefined;
   private autoRenameEditSeq = 0;
+  private lastSyncedNodeDisplayName = "";
+  private lastSyncedNodeIcon: NodeIconId | "" = "";
+  private nodeIdentityEditSeq = 0;
   private activeLoadPromise: Promise<boolean> | null = null;
   private activeSavePromise: Promise<void> | null = null;
   private activeSaveEpoch: number | null = null;
@@ -470,6 +512,9 @@ export class PreferencesStore {
     } else if (event.key === READING_FONT_STORAGE_KEY) {
       this.readingFont = parseReadingFont(event.newValue);
       applyReadingFontToDocument(this.readingFont);
+    } else if (event.key === READING_FONT_SIZE_STORAGE_KEY) {
+      this.readingFontSize = parseReadingFontSize(event.newValue);
+      applyReadingFontSizeToDocument(this.readingFontSize);
     } else if (event.key === FEED_COLUMN_WIDTH_STORAGE_KEY) {
       this.feedColumnWidth = parseFeedColumnWidth(event.newValue);
       applyFeedColumnWidthToDocument(this.feedColumnWidth);
@@ -514,6 +559,12 @@ export class PreferencesStore {
       ? parseReadingFont(fontRead.raw)
       : this.readingFont;
     applyReadingFontToDocument(this.readingFont);
+
+    const fontSizeRead = safeReadKey(this.storage, READING_FONT_SIZE_STORAGE_KEY);
+    this.readingFontSize = fontSizeRead.ok
+      ? parseReadingFontSize(fontSizeRead.raw)
+      : this.readingFontSize;
+    applyReadingFontSizeToDocument(this.readingFontSize);
 
     const widthRead = safeReadKey(this.storage, FEED_COLUMN_WIDTH_STORAGE_KEY);
     this.feedColumnWidth = widthRead.ok
@@ -576,6 +627,11 @@ export class PreferencesStore {
         this.autoRenameEditSeq += 1;
         this.autoRename = undefined;
         this.lastSyncedAutoRename = undefined;
+        this.nodeIdentityEditSeq += 1;
+        this.nodeDisplayName = "";
+        this.nodeIcon = "";
+        this.lastSyncedNodeDisplayName = "";
+        this.lastSyncedNodeIcon = "";
       } finally {
         this.suppressServerSave = false;
       }
@@ -616,6 +672,13 @@ export class PreferencesStore {
             this.autoRenameEditSeq += 1;
             this.autoRename = undefined;
             this.lastSyncedAutoRename = undefined;
+          }
+          if (!dirtyKeys.nodeIdentity) {
+            this.nodeIdentityEditSeq += 1;
+            this.nodeDisplayName = "";
+            this.nodeIcon = "";
+            this.lastSyncedNodeDisplayName = "";
+            this.lastSyncedNodeIcon = "";
           }
           if (!dirtyKeys.permissionRules) {
             this.suppressServerSave = true;
@@ -705,6 +768,9 @@ export class PreferencesStore {
       busySubmitMode: this.busySubmitMode,
       actionGroupDefault: this.actionGroupDefault,
       readingFont: this.readingFont,
+      readingFontSize: this.readingFontSize,
+      ...(this.nodeDisplayName ? { nodeDisplayName: this.nodeDisplayName } : {}),
+      ...(this.nodeIcon ? { nodeIcon: this.nodeIcon } : {}),
       feedColumnWidth: this.feedColumnWidth,
       notificationsEnabled: this.notificationsEnabled,
       notificationsSound: this.notificationsSound,
@@ -730,6 +796,21 @@ export class PreferencesStore {
       }
       if (settings.readingFont && !skipFields.readingFont) {
         this.setReadingFont(parseReadingFont(settings.readingFont));
+      }
+      if (settings.readingFontSize !== undefined && !skipFields.readingFontSize) {
+        this.setReadingFontSize(parseReadingFontSize(settings.readingFontSize));
+      }
+      const nextDisplayName =
+        typeof settings.nodeDisplayName === "string"
+          ? settings.nodeDisplayName.trim()
+          : "";
+      const nextNodeIcon = normalizeNodeIconId(settings.nodeIcon);
+      this.lastSyncedNodeDisplayName = nextDisplayName;
+      this.lastSyncedNodeIcon = nextNodeIcon;
+      if (!skipFields.nodeIdentity) {
+        this.nodeIdentityEditSeq += 1;
+        this.nodeDisplayName = nextDisplayName;
+        this.nodeIcon = nextNodeIcon;
       }
       if (settings.feedColumnWidth && !skipFields.feedColumnWidth) {
         this.setFeedColumnWidth(parseFeedColumnWidth(settings.feedColumnWidth));
@@ -816,6 +897,13 @@ export class PreferencesStore {
         this.serverSyncVersion = res.version;
         this.lastSyncedAutoRename = normalizeAutoRenameSettings(
           res.settings?.autoRename ?? settings.autoRename,
+        );
+        this.lastSyncedNodeDisplayName =
+          typeof (res.settings?.nodeDisplayName ?? settings.nodeDisplayName) === "string"
+            ? String(res.settings?.nodeDisplayName ?? settings.nodeDisplayName).trim()
+            : "";
+        this.lastSyncedNodeIcon = normalizeNodeIconId(
+          res.settings?.nodeIcon ?? settings.nodeIcon,
         );
         this.serverSyncConflict = false;
         this.serverSyncError = null;
@@ -935,6 +1023,91 @@ export class PreferencesStore {
     return { ok: true };
   }
 
+  async setNodeIdentity(next: {
+    readonly displayName?: string;
+    readonly icon?: NodeIconId | "";
+  }): Promise<AutoRenameSaveResult> {
+    const initialNodeId = this.serverSyncNodeId;
+    let lastAwaitedLoad: Promise<boolean> | null = null;
+    let lastLoadOk = true;
+    while (
+      this.activeLoadPromise &&
+      this.activeLoadPromise !== lastAwaitedLoad
+    ) {
+      lastAwaitedLoad = this.activeLoadPromise;
+      lastLoadOk = await lastAwaitedLoad;
+      if (initialNodeId !== null && this.serverSyncNodeId !== initialNodeId) {
+        return { ok: false, error: "Настройки узла были перезагружены." };
+      }
+    }
+    if (!lastLoadOk) {
+      return {
+        ok: false,
+        error: this.serverSyncError ?? "Не удалось загрузить настройки узла.",
+      };
+    }
+    if (
+      !this.serverSyncLoaded ||
+      this.serverLoadInFlight ||
+      !this.serverSyncNodeId ||
+      !this.serverSyncApi?.updateNodeSettings
+    ) {
+      return {
+        ok: false,
+        error: this.serverSyncError ?? "Настройки узла ещё не загружены.",
+      };
+    }
+    if (this.serverSyncConflict) {
+      return {
+        ok: false,
+        conflict: true,
+        error:
+          this.serverSyncError ??
+          "Настройки на узле изменены в другом браузере. Обновите их с узла, чтобы продолжить синхронизацию.",
+      };
+    }
+
+    const epoch = this.serverSyncEpoch;
+    const editSeq = ++this.nodeIdentityEditSeq;
+    const nextDisplayName =
+      next.displayName !== undefined ? next.displayName.trim() : this.nodeDisplayName;
+    const nextIcon =
+      next.icon !== undefined ? normalizeNodeIconId(next.icon) : this.nodeIcon;
+    this.nodeDisplayName = nextDisplayName;
+    this.nodeIcon = nextIcon;
+    this.serverSyncError = null;
+
+    const savePromise = this.enqueueServerSave();
+    if (!savePromise) {
+      if (this.nodeIdentityEditSeq === editSeq) {
+        this.nodeDisplayName = this.lastSyncedNodeDisplayName;
+        this.nodeIcon = this.lastSyncedNodeIcon;
+      }
+      return {
+        ok: false,
+        conflict: this.serverSyncConflict,
+        error: this.serverSyncError ?? "Не удалось сохранить имя и иконку узла.",
+      };
+    }
+    await savePromise;
+
+    if (epoch !== this.serverSyncEpoch) {
+      return { ok: false, error: "Настройки узла были перезагружены." };
+    }
+    if (this.serverSyncConflict || this.serverSyncError) {
+      if (this.nodeIdentityEditSeq === editSeq) {
+        this.nodeDisplayName = this.lastSyncedNodeDisplayName;
+        this.nodeIcon = this.lastSyncedNodeIcon;
+      }
+      return {
+        ok: false,
+        conflict: this.serverSyncConflict,
+        error: this.serverSyncError ?? "Не удалось сохранить имя и иконку узла.",
+      };
+    }
+    return { ok: true };
+  }
+
   setBusySubmitMode(next: BusySubmitPreference): void {
     const validated = parseBusySubmitPreference(next);
     this.busySubmitMode = validated;
@@ -957,6 +1130,15 @@ export class PreferencesStore {
     applyReadingFontToDocument(validated);
     this.markDirtyIfLoading("readingFont");
     this.persistValue(READING_FONT_STORAGE_KEY, validated);
+    this.scheduleServerSave();
+  }
+
+  setReadingFontSize(next: ReadingFontSizePreference): void {
+    const validated = parseReadingFontSize(next);
+    this.readingFontSize = validated;
+    applyReadingFontSizeToDocument(validated);
+    this.markDirtyIfLoading("readingFontSize");
+    this.persistValue(READING_FONT_SIZE_STORAGE_KEY, String(validated));
     this.scheduleServerSave();
   }
 
@@ -1113,8 +1295,14 @@ export class PreferencesStore {
     return true;
   }
 
-  getNodeDisplayName(node: Pick<NodeInfo, "nodeId" | "name">): string {
-    return this.nodeAliases[node.nodeId]?.trim() || node.name;
+  getNodeDisplayName(
+    node: Pick<NodeInfo, "nodeId" | "name"> & { readonly displayName?: string },
+  ): string {
+    return (
+      node.displayName?.trim() ||
+      this.nodeAliases[node.nodeId]?.trim() ||
+      node.name
+    );
   }
 
   setNodeAlias(nodeId: string, alias: string, defaultName: string): void {
@@ -1190,6 +1378,14 @@ export class PreferencesStore {
           nextValue: DEFAULT_READING_FONT_PREFERENCE,
         });
       }
+      if (this.readingFontSize !== DEFAULT_READING_FONT_SIZE_PREFERENCE) {
+        changes.push({
+          field: "readingFontSize",
+          label: "Размер шрифта ответов",
+          previousValue: String(this.readingFontSize),
+          nextValue: String(DEFAULT_READING_FONT_SIZE_PREFERENCE),
+        });
+      }
       if (this.feedColumnWidth !== DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE) {
         changes.push({
           field: "feedColumnWidth",
@@ -1224,6 +1420,8 @@ export class PreferencesStore {
         this.setActionGroupDefault(DEFAULT_ACTION_GROUP_PREFERENCE);
       } else if (change.field === "readingFont") {
         this.setReadingFont(DEFAULT_READING_FONT_PREFERENCE);
+      } else if (change.field === "readingFontSize") {
+        this.setReadingFontSize(DEFAULT_READING_FONT_SIZE_PREFERENCE);
       } else if (change.field === "feedColumnWidth") {
         this.setFeedColumnWidth(DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE);
       } else if (change.field === "notificationsEnabled") {
@@ -1262,6 +1460,13 @@ export class PreferencesStore {
     }
     if (spec.field === "readingFont") {
       const ok = this.tryRestoreReadingFont(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "readingFontSize") {
+      const ok = this.tryRestoreReadingFontSize(
         spec.expectedValue,
         spec.previousValue,
       );
@@ -1394,6 +1599,17 @@ export class PreferencesStore {
           this.tryRestoreReadingFont(
             parseReadingFont(change.nextValue),
             parseReadingFont(change.previousValue),
+          )
+        ) {
+          restored.push(change.field);
+        } else {
+          skippedConcurrent.push(change.field);
+        }
+      } else if (change.field === "readingFontSize") {
+        if (
+          this.tryRestoreReadingFontSize(
+            parseReadingFontSize(change.nextValue),
+            parseReadingFontSize(change.previousValue),
           )
         ) {
           restored.push(change.field);
@@ -1550,6 +1766,28 @@ export class PreferencesStore {
       return false;
     }
     this.setReadingFont(previousValue);
+    return true;
+  }
+
+  private tryRestoreReadingFontSize(
+    expectedValue: ReadingFontSizePreference,
+    previousValue: ReadingFontSizePreference,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, READING_FONT_SIZE_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseReadingFontSize(persisted.raw)
+      : this.readingFontSize;
+    if (
+      this.readingFontSize !== expectedValue ||
+      livePersisted !== expectedValue
+    ) {
+      if (persisted.ok && livePersisted !== this.readingFontSize) {
+        this.readingFontSize = livePersisted;
+        applyReadingFontSizeToDocument(livePersisted);
+      }
+      return false;
+    }
+    this.setReadingFontSize(previousValue);
     return true;
   }
 

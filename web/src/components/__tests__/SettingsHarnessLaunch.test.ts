@@ -201,16 +201,16 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         '[data-setting-field="nodes.harnessLaunch"]',
       )!;
       expect(section).not.toBeNull();
-      expect(section.textContent).toContain("по умолчанию:");
-      expect(section.textContent).toContain("agy");
+      expect(section.textContent).toContain("стандартный запуск (agy)");
+      expect(section.textContent).toContain("/opt/bin/codex · env: 1");
+      // Honest UI: no misleading "настроено" chip on default entries.
+      expect(section.textContent).not.toContain("настроено");
 
-      // Only codex is configured initially
-      expect(
-        document.querySelector('[data-testid="harness-launch-configured-badge-codex"]'),
-      ).not.toBeNull();
-      expect(
-        document.querySelector('[data-testid="harness-launch-configured-badge-agy"]'),
-      ).toBeNull();
+      // Open agy launch editor row.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
 
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
@@ -219,15 +219,11 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         '[data-testid="harness-launch-env-agy"]',
       )!;
       const saveBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="harness-launch-save-btn"]',
+        '[data-testid="harness-launch-save-agy"]',
       )!;
 
-      // Save is disabled while pristine; secondary button offers "Очистить настройки" because codex has saved config
+      // Save is disabled while pristine.
       expect(saveBtn.disabled).toBe(true);
-      const secondaryBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="harness-launch-reset-draft-btn"]',
-      )!;
-      expect(secondaryBtn.textContent?.trim()).toBe("Очистить настройки");
 
       // Edit agy command and env (using zshrc export paste format)
       setInputValue(agyCmd, "proxychains4 -q agy");
@@ -238,6 +234,9 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
 
       expect(saveBtn.disabled).toBe(false);
+      const secondaryBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="harness-launch-reset-draft-agy"]',
+      )!;
       expect(secondaryBtn.textContent?.trim()).toBe("Отменить правки");
 
       // Save triggers onSaveHarnessLaunchConfig and refreshes nodes
@@ -265,9 +264,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         },
       });
       expect(onRefreshNodes).toHaveBeenCalledTimes(1);
-      expect(
-        document.querySelector('[data-testid="harness-launch-configured-badge-agy"]'),
-      ).not.toBeNull();
+      expect(section.textContent).toContain("proxychains4 -q agy · env: 2");
       expect(saveBtn.disabled).toBe(true);
 
       // Floating Undo toast appears and clicking "Вернуть" reverts on the node
@@ -298,9 +295,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       expect(onRefreshNodes).toHaveBeenCalledTimes(2);
       expect(agyCmd.value).toBe("");
       expect(agyEnv.value).toBe("");
-      expect(
-        document.querySelector('[data-testid="harness-launch-configured-badge-agy"]'),
-      ).toBeNull();
+      expect(section.textContent).toContain("стандартный запуск (agy)");
 
       const revertedToast = document.querySelector<HTMLElement>(
         '[data-testid="settings-undo-toast"]',
@@ -331,6 +326,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         open: true,
         preferences: prefs,
         initialSectionId: "nodes",
+        initialFieldId: "nodes.harnessLaunch",
         activeNode: node,
         nodes: [node],
         onLoadHarnessLaunchConfig: onLoad,
@@ -342,6 +338,11 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     try {
       await flushMicrotasks();
 
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
+
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
       )!;
@@ -349,7 +350,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         '[data-testid="harness-launch-env-agy"]',
       )!;
       const saveBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="harness-launch-save-btn"]',
+        '[data-testid="harness-launch-save-agy"]',
       )!;
 
       // Invalid quote in command
@@ -372,7 +373,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
 
       // Discard restores saved config and clears errors
       const resetBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="harness-launch-reset-draft-btn"]',
+        '[data-testid="harness-launch-reset-draft-agy"]',
       )!;
       expect(resetBtn.textContent?.trim()).toBe("Отменить правки");
       resetBtn.click();
@@ -388,8 +389,11 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       ).toBeNull();
 
       // Clear draft makes save enabled so user can persist empty config
-      expect(resetBtn.textContent?.trim()).toBe("Очистить настройки");
-      resetBtn.click();
+      const clearBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="harness-launch-reset-draft-agy"]',
+      )!;
+      expect(clearBtn.textContent?.trim()).toBe("Очистить настройки");
+      clearBtn.click();
       await flushMicrotasks();
 
       expect(agyCmd.value).toBe("");
@@ -419,6 +423,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         open: true,
         preferences: prefs,
         initialSectionId: "nodes",
+        initialFieldId: "nodes.harnessLaunch",
         activeNode: offlineNode,
         nodes: [offlineNode],
         onLoadHarnessLaunchConfig: onLoad,
@@ -434,8 +439,12 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       expect(
         document.querySelector('[data-testid="harness-launch-offline-notice"]'),
       ).not.toBeNull();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
       const saveBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="harness-launch-save-btn"]',
+        '[data-testid="harness-launch-save-agy"]',
       )!;
       expect(saveBtn).not.toBeNull();
       expect(saveBtn.disabled).toBe(true);
@@ -475,6 +484,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         open: true,
         preferences: prefs,
         initialSectionId: "nodes",
+        initialFieldId: "nodes.harnessLaunch",
         activeNode: nodeA,
         nodes: [nodeA, nodeB],
         onLoadHarnessLaunchConfig: onLoad,
@@ -505,9 +515,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
         }),
       );
       await flushMicrotasks();
-      expect(
-        document.querySelector('[data-testid="harness-launch-command-agy"]'),
-      ).toBeNull();
+      expect(document.body.textContent).not.toContain("stale-from-a");
 
       // Retry node-b succeeds
       document
@@ -521,6 +529,10 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       );
       await flushMicrotasks();
 
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
       )!;

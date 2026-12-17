@@ -1064,6 +1064,12 @@ export interface components {
         NodeInfo: {
             nodeId: string;
             name: string;
+            /** @description Optional node-level custom display name. Empty or omitted falls back to name. */
+            displayName?: string;
+            /** @description Optional node-level curated icon identifier. Empty or omitted uses platform default. */
+            icon?: string;
+            /** @description Operating system and architecture (GOOS/GOARCH) reported by the node. */
+            platform?: string;
             role: components["schemas"]["NodeRole"];
             state: components["schemas"]["NodeState"];
             nodeEpoch?: string;
@@ -1188,6 +1194,10 @@ export interface components {
             feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
             /** @enum {string} */
             readingFont?: "system" | "sans" | "mono";
+            /** @enum {integer} */
+            readingFontSize?: 13 | 14 | 15 | 16 | 18;
+            nodeDisplayName?: string;
+            nodeIcon?: string;
             /** @enum {string} */
             busySubmitMode?: "steer" | "queue";
             /** @enum {string} */

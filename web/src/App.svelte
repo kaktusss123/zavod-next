@@ -459,6 +459,19 @@
     if (!mod || document.querySelector('dialog[open][aria-modal="true"]')) return;
     const key = event.key.toLowerCase();
 
+    // Cmd/Ctrl+, opens or closes Settings.
+    if ((key === "," || event.code === "Comma") && !event.shiftKey) {
+      if (event.repeat) return;
+      if (paletteOpen || peersModalOpen || updatesModalOpen) return;
+      event.preventDefault();
+      if (settingsModalOpen) {
+        settingsModalOpen = false;
+      } else {
+        openSettingsModal(undefined, "delivery", null, true);
+      }
+      return;
+    }
+
     // Cmd/Ctrl+K opens global command/search palette even when sidebar is hidden.
     if (key === "k" && !event.shiftKey) {
       if (event.repeat) return;
@@ -2653,7 +2666,7 @@
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
-          nodeDisplayName={activeNode ? activeNode.name : ""}
+          nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
           {writeDisabledReason}
           sessionChangeRequests={activeChangeRequests}
           suppressEscape={hasOpenModal() || localSearchOpen || changesOverlayOpen || effectiveSubagentDrawerOpen}
@@ -2681,7 +2694,7 @@
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
-          nodeDisplayName={activeNode ? activeNode.name : ""}
+          nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
           isPhone={layout.isPhone}
           readingState={app.readingState}
           {writeDisabledReason}
@@ -2914,6 +2927,7 @@
 
 <SettingsModal
   bind:open={settingsModalOpen}
+  api={app.api}
   preferences={app.preferences}
   isPhone={layout.isPhone}
   initialSectionId={settingsInitialSection}

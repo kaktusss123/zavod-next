@@ -9,6 +9,7 @@ import ArrowUp from "lucide-svelte/icons/arrow-up";
 import ArrowUpRight from "lucide-svelte/icons/arrow-up-right";
 import Ban from "lucide-svelte/icons/ban";
 import Bell from "lucide-svelte/icons/bell";
+import Box from "lucide-svelte/icons/box";
 import Check from "lucide-svelte/icons/check";
 import ChevronDown from "lucide-svelte/icons/chevron-down";
 import ChevronLeft from "lucide-svelte/icons/chevron-left";
@@ -24,10 +25,12 @@ import CircleDot from "lucide-svelte/icons/circle-dot";
 import CircleHelp from "lucide-svelte/icons/circle-help";
 import CircleX from "lucide-svelte/icons/circle-x";
 import Clock from "lucide-svelte/icons/clock";
+import Cloud from "lucide-svelte/icons/cloud";
 import Copy from "lucide-svelte/icons/copy";
 import CopyCheck from "lucide-svelte/icons/copy-check";
 import CornerDownLeft from "lucide-svelte/icons/corner-down-left";
 import CornerDownRight from "lucide-svelte/icons/corner-down-right";
+import Cpu from "lucide-svelte/icons/cpu";
 import Delete from "lucide-svelte/icons/delete";
 import Diff from "lucide-svelte/icons/diff";
 import Download from "lucide-svelte/icons/download";
@@ -42,6 +45,8 @@ import Gauge from "lucide-svelte/icons/gauge";
 import GitBranch from "lucide-svelte/icons/git-branch";
 import GitCommitHorizontal from "lucide-svelte/icons/git-commit-horizontal";
 import GitPullRequest from "lucide-svelte/icons/git-pull-request";
+import HardDrive from "lucide-svelte/icons/hard-drive";
+import House from "lucide-svelte/icons/house";
 import Laptop from "lucide-svelte/icons/laptop";
 import List from "lucide-svelte/icons/list";
 import ListChecks from "lucide-svelte/icons/list-checks";
@@ -101,6 +106,7 @@ export const ICON_REGISTRY = {
   "arrow-up-right": ArrowUpRight,
   ban: Ban,
   bell: Bell,
+  box: Box,
   check: Check,
   "chevron-down": ChevronDown,
   "chevron-left": ChevronLeft,
@@ -116,10 +122,12 @@ export const ICON_REGISTRY = {
   "circle-help": CircleHelp,
   "circle-x": CircleX,
   clock: Clock,
+  cloud: Cloud,
   copy: Copy,
   "copy-check": CopyCheck,
   "corner-down-left": CornerDownLeft,
   "corner-down-right": CornerDownRight,
+  cpu: Cpu,
   delete: Delete,
   diff: Diff,
   download: Download,
@@ -134,6 +142,8 @@ export const ICON_REGISTRY = {
   "git-branch": GitBranch,
   "git-commit-horizontal": GitCommitHorizontal,
   "git-pull-request": GitPullRequest,
+  "hard-drive": HardDrive,
+  house: House,
   laptop: Laptop,
   list: List,
   "list-checks": ListChecks,

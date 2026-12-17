@@ -1708,16 +1708,19 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect(serverSettings.autoRename?.enabled).toBe(false);
 
-      // Rail search inside SettingsModal matches the node and highlights nodes.autoRename.
+      // Rail search inside SettingsModal finds nodes.autoRename and highlights it on selection.
       const searchInput = document.querySelector<HTMLInputElement>(
         '[data-testid="settings-rail-search"]',
       )!;
       searchInput.value = "автопереименование";
       searchInput.dispatchEvent(new Event("input", { bubbles: true }));
       await flushMicrotasks();
-      expect(
-        document.querySelector('[data-testid="settings-node-tab-node-local"]'),
-      ).not.toBeNull();
+      const searchHit = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-search-hit-nodes.autoRename"]',
+      );
+      expect(searchHit).not.toBeNull();
+      searchHit!.click();
+      await flushMicrotasks();
       expect(
         document
           .querySelector('[data-setting-field="nodes.autoRename"]')
@@ -1816,6 +1819,12 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
 
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
       expect(onLoadNodeSettings).toHaveBeenCalledWith("node-remote");
+
+      // Navigate to the remote node's "Запуск сред" sub-screen where AutoRename lives.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-launch"]')!
+        .click();
+      await flushMicrotasks();
 
       const toggle = document.querySelector<HTMLButtonElement>(
         '[data-testid="auto-rename-toggle"]',
@@ -2069,9 +2078,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       // Loaded v1 on Access tab.
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
 
-      // Switch to Nodes tab (node-remote) and enable auto-rename -> PUT expectedVersion=1 -> v2.
+      // Switch to Launch sub-screen (node-remote) and enable auto-rename -> PUT expectedVersion=1 -> v2.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-remote"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-launch"]')!
         .click();
       await flushMicrotasks();
 
@@ -2084,9 +2093,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(remoteVersion).toBe(2);
       expect(remoteSettings.autoRename?.enabled).toBe(true);
 
-      // Switch back to Access tab and add a permission rule -> must send expectedVersion=2 (not stale 1).
+      // Switch back to Access sub-screen and add a permission rule -> must send expectedVersion=2 (not stale 1).
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-session"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-access"]')!
         .click();
       await flushMicrotasks();
 
@@ -2106,9 +2115,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(remoteSettings.permissionRules?.codex?.allow).toContain("npm test*");
       expect(remoteSettings.autoRename?.enabled).toBe(true);
 
-      // Switch back to Nodes tab and toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
+      // Switch back to Launch sub-screen and toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-remote"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-launch"]')!
         .click();
       await flushMicrotasks();
       document

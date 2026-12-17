@@ -494,6 +494,9 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				if strings.TrimSpace(ri.Name) != "" {
 					info.Name = strings.TrimSpace(ri.Name)
 				}
+				info.DisplayName = ri.DisplayName
+				info.Icon = ri.Icon
+				info.Platform = ri.Platform
 				if ri.Role != "" {
 					info.Role = ri.Role
 				}

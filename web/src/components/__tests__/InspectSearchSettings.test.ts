@@ -1062,10 +1062,14 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(document.querySelector('[data-testid="settings-undo-conflict-alert"]')).not.toBeNull();
       expect(prefs.busySubmitMode).toBe("queue");
 
-      // Two-column settings rail uses <nav> (no <aside>), shows feed preview reacting to actionGroupDefault, and supports '/' rail search.
+      // Two-column settings rail uses <nav> (no <aside>), shows feed preview in Оформление reacting to actionGroupDefault, and supports '/' rail search.
       const modal = document.querySelector<HTMLElement>('[data-testid="settings-modal"]')!;
       expect(modal.querySelector("aside")).toBeNull();
       expect(modal.querySelector('[data-testid="settings-nav-rail"]')?.tagName).toBe("NAV");
+      modal
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-display"]')!
+        .click();
+      await flushAll();
       const feedPreview = modal.querySelector<HTMLElement>('[data-testid="pref-feed-preview"]');
       expect(feedPreview).not.toBeNull();
       expect(feedPreview?.dataset.groupMode).toBe("expanded");
@@ -1345,7 +1349,12 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       remoteBtn.click();
       await flushAll();
 
-      expect(remoteBtn.getAttribute("aria-current")).toBe("page");
+      expect(remoteBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(
+        modal
+          .querySelector('[data-testid="settings-node-sub-node-remote-access"]')
+          ?.getAttribute("aria-current"),
+      ).toBe("page");
       const title = modal.querySelector<HTMLElement>("[data-dialog-title]")!;
       expect(title.textContent).toContain("agent-dev");
       expect(title.textContent).not.toContain("Общие");
@@ -1356,7 +1365,12 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       )!;
       localBtn.click();
       await flushAll();
-      expect(localBtn.getAttribute("aria-current")).toBe("page");
+      expect(localBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(
+        modal
+          .querySelector('[data-testid="settings-node-sub-node-local-access"]')
+          ?.getAttribute("aria-current"),
+      ).toBe("page");
       expect(title.textContent).toContain("Mac Studio");
     } finally {
       await unmount(mounted);
