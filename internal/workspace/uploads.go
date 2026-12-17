@@ -893,7 +893,7 @@ func (i *Inspector) readUploadMeta(
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return uploadMetaRecord{}, fmt.Errorf("%w: invalid upload metadata", domain.ErrForbidden)
 	}
-	if meta.ID != attachmentID || meta.SizeBytes < 0 || (i.maxUploadBytes > 0 && meta.SizeBytes > i.maxUploadBytes) || !isSafeUploadRelativePath(meta.RelativePath) {
+	if meta.ID != attachmentID || meta.SizeBytes < 0 || (i.maxUploadBytes > 0 && meta.SizeBytes > i.maxUploadBytes) || !domain.IsSafeUploadRelativePath(meta.RelativePath) {
 		return uploadMetaRecord{}, fmt.Errorf("%w: invalid upload metadata fields", domain.ErrForbidden)
 	}
 	return meta, nil
@@ -1228,14 +1228,6 @@ func validateAttachmentID(attachmentID string) error {
 		}
 	}
 	return nil
-}
-
-func isSafeUploadRelativePath(rel string) bool {
-	if rel == "" || strings.ContainsRune(rel, '\x00') || strings.Contains(rel, `\`) || hasTraversalSegment(rel) {
-		return false
-	}
-	clean := path.Clean(rel)
-	return clean == rel && strings.HasPrefix(clean, uploadsSubdir+"/") && len(clean) > len(uploadsSubdir)+1
 }
 
 func resolveUploadMimeType(clientMime string, sniffHead []byte) string {

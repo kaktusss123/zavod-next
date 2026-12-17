@@ -38,6 +38,7 @@ type mockStore struct {
 	onClearRuntimeLease         func(sessionID string, launchID int64)
 	onClaimQueued               func(ctx context.Context, sessionID string)
 	onSetQueuePaused            func(ctx context.Context, sessionID string, paused bool) error
+	onCompleteRootTurn          func(ctx context.Context, sessionID string, event domain.NewStreamEvent, nextStatus domain.SessionStatus, pauseQueue bool) error
 	onDeleteQueued              func(sessionID, msgID string)
 	onGetShellSession           func(ctx context.Context, nodeID, sessionID string) error
 	onListShellSnapshot         func(ctx context.Context)
@@ -542,6 +543,72 @@ func (s *mockStore) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinal
 		events = append(events, event)
 	}
 	return events, nil
+}
+
+func (s *mockStore) CompleteRootTurn(
+	ctx context.Context,
+	sessionID string,
+	event domain.NewStreamEvent,
+	nextStatus domain.SessionStatus,
+	pauseQueue bool,
+) (domain.Session, []domain.StreamEvent, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.Session{}, nil, err
+	}
+	s.mu.Lock()
+	completeHook := s.onCompleteRootTurn
+	pauseHook := s.onSetQueuePaused
+	s.mu.Unlock()
+	if completeHook != nil {
+		if err := completeHook(ctx, sessionID, event, nextStatus, pauseQueue); err != nil {
+			return domain.Session{}, nil, err
+		}
+	}
+	if pauseQueue && pauseHook != nil {
+		if err := pauseHook(ctx, sessionID, true); err != nil {
+			return domain.Session{}, nil, err
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		return domain.Session{}, nil, domain.ErrNotFound
+	}
+	var events []domain.StreamEvent
+	if pauseQueue {
+		pauseEv, err := s.setQueuePausedLocked(sessionID, true)
+		if err != nil {
+			return domain.Session{}, nil, err
+		}
+		events = append(events, pauseEv)
+		sess = s.sessions[sessionID]
+	}
+	streamID := event.StreamID
+	if streamID == "" || streamID == "root" {
+		streamID = sessionID + ":root"
+	}
+	turnEv := domain.StreamEvent{
+		Seq:         s.nextSeqLocked(),
+		SessionID:   sessionID,
+		StreamID:    streamID,
+		TurnID:      event.TurnID,
+		Kind:        event.Kind,
+		PayloadJSON: event.PayloadJSON,
+		CreatedAt:   event.CreatedAt,
+	}
+	s.events[sessionID] = append(s.events[sessionID], turnEv)
+	events = append(events, turnEv)
+
+	sess.Status = nextStatus
+	sess.UpdatedAt = time.Now().UTC()
+	s.sessions[sessionID] = sess
+	sessEv := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
+		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated, Session: &sess,
+	})
+	events = append(events, sessEv)
+	return sess, events, nil
 }
 
 func (s *mockStore) ClearRuntimeLease(_ context.Context, sessionID string, launchID int64) error {
@@ -1141,15 +1208,23 @@ func (s *mockStore) FinishDialogAnswer(ctx context.Context, lease domain.DialogA
 		return domain.StreamEvent{}, domain.ErrNotFound
 	}
 	now := time.Now().UTC()
-	d.State = state
-	d.ResolvedAt = &now
+	if state == domain.DialogStatePending {
+		if d.State == domain.DialogStateAnswering {
+			d.State = domain.DialogStatePending
+			d.AnswerJSON = nil
+			d.ResolvedAt = nil
+		}
+	} else {
+		d.State = state
+		d.ResolvedAt = &now
+	}
 	s.dialogs[requestID] = d
 	if att, ok := s.attempts[attemptID]; ok {
 		att.ErrorCode = errCode
 		switch state {
 		case domain.DialogStateAnswered:
 			att.State = domain.DeliveryStateDelivered
-		case domain.DialogStateFailed:
+		case domain.DialogStateFailed, domain.DialogStatePending:
 			att.State = domain.DeliveryStateNotSent
 		default:
 			att.State = domain.DeliveryStateUncertain

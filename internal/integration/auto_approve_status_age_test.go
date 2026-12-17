@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,5 +329,120 @@ func TestAutoApprovedDialogPreservesRunningStatusChangedAt(t *testing.T) {
 	}
 	if sumResumed.StatusChangedAt == nil || !sumResumed.StatusChangedAt.Equal(resumeAt) {
 		t.Fatalf("resumed statusChangedAt = %v, want %v", sumResumed.StatusChangedAt, resumeAt)
+	}
+}
+
+func TestAutoApprovedDialogPreWriteFailureReturnsToManualWithoutLoop(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+
+	st, err := store.Open(ctx, filepath.Join(base, "zavod.sqlite"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	drv := newScriptedDriver("codex")
+	var respondCalls atomic.Int32
+	drv.onRespond = func(_ *scriptedSession, _ context.Context, _ string, _ []byte, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+		if respondCalls.Add(1) == 1 {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "write_failed"}
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:         st,
+		Workspace:     workspace.New(filepath.Join(base, "data")),
+		Drivers:       map[string]domain.HarnessDriver{"codex": drv},
+		ProcessKiller: &recordingKiller{},
+		NodeName:      "AutoPermRetryNode",
+		NodeRole:      domain.NodeRoleLocal,
+		DataDir:       filepath.Join(base, "data"),
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(ctx) })
+
+	if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+		ExpectedVersion: 0,
+		Settings: domain.NodeSettings{
+			PermissionRules: map[string]domain.HarnessPermissionRules{
+				"codex": {Allow: []string{"git status*"}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateNodeSettings: %v", err)
+	}
+
+	nodeInfo, err := eng.NodeInfo(ctx)
+	if err != nil {
+		t.Fatalf("NodeInfo: %v", err)
+	}
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Auto fail fallback", Harness: "codex"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessID := created.Session.ID
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-start-auto-fail", SessionID: sessID, Mode: domain.InputModeSend, Text: "check status",
+	}); err != nil {
+		t.Fatalf("SubmitInput: %v", err)
+	}
+	waitUntil(t, 3*time.Second, "driver session started", func() bool {
+		drv.mu.Lock()
+		defer drv.mu.Unlock()
+		return len(drv.sessions[sessID]) > 0
+	})
+	drv.mu.Lock()
+	ds := drv.sessions[sessID][0]
+	drv.mu.Unlock()
+
+	if err := ds.sink.OnDialogOpen(ctx, domain.Dialog{
+		RequestID: "dlg-auto-fail-1",
+		Kind:      "confirm",
+		PayloadJSON: json.RawMessage(`{
+			"command": "git status --short",
+			"availableDecisions": ["accept", "decline"]
+		}`),
+	}); err != nil {
+		t.Fatalf("OnDialogOpen: %v", err)
+	}
+
+	// Failed pre-byte auto-permission must reopen to pending and transition to waiting_input
+	// without looping automatic approvals.
+	waitUntil(t, 3*time.Second, "auto-approve pre-byte failure returns dialog to user", func() bool {
+		sum, gErr := st.GetShellSession(ctx, nodeInfo.NodeID, sessID)
+		return gErr == nil && sum.Status == domain.SessionStatusWaitingInput && sum.PendingDialogsCount == 1
+	})
+	time.Sleep(40 * time.Millisecond)
+	if calls := respondCalls.Load(); calls != 1 {
+		t.Fatalf("auto-permission looped after pre-byte failure: driver respondCalls=%d, want 1", calls)
+	}
+
+	// Operator can now answer manually and resume running.
+	res, err := eng.RespondDialog(ctx, domain.RespondDialogCmd{
+		CommandID:  "cmd-manual-after-auto-fail",
+		SessionID:  sessID,
+		RequestID:  "dlg-auto-fail-1",
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	})
+	if err != nil || res.State != domain.DialogStateAnswered || res.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("manual answer after failed auto-permission = (%+v, %v), want answered/delivered", res, err)
+	}
+	if calls := respondCalls.Load(); calls != 2 {
+		t.Fatalf("driver respondCalls after manual answer = %d, want 2", calls)
+	}
+	sumAfter, err := st.GetShellSession(ctx, nodeInfo.NodeID, sessID)
+	if err != nil {
+		t.Fatalf("GetShellSession after manual answer: %v", err)
+	}
+	if sumAfter.Status != domain.SessionStatusRunning || sumAfter.PendingDialogsCount != 0 {
+		t.Fatalf("session after manual answer = (status=%s, pending=%d), want (running, 0)", sumAfter.Status, sumAfter.PendingDialogsCount)
 	}
 }

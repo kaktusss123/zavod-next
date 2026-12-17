@@ -397,6 +397,21 @@ func (a AttachmentRef) ValidateUploadRef(expectedID string, expectedSize *int64)
 	return nil
 }
 
+// IsSafeUploadRelativePath reports whether rel stays strictly inside the
+// session's uploads/ directory without traversal, backslashes, NUL bytes,
+// uncleaned segments, or trailing slashes. Service metadata lives in the
+// private upload registry outside uploads/, so normal user files ending in
+// .meta.json are accepted here.
+func IsSafeUploadRelativePath(rel string) bool {
+	if !strings.HasPrefix(rel, "uploads/") || len(rel) <= len("uploads/") {
+		return false
+	}
+	if strings.Contains(rel, "..") || strings.ContainsAny(rel, "\\\x00") || strings.HasSuffix(rel, "/") {
+		return false
+	}
+	return path.Clean(rel) == rel
+}
+
 type QueuedMessage struct {
 	ID              string
 	SessionID       string

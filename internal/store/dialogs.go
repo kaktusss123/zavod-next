@@ -381,12 +381,18 @@ func (s *Store) FinishDialogAnswer(
 		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}
 
-		if _, err := q.UpdateDialogResolved(ctx, db.UpdateDialogResolvedParams{
-			State:      string(state),
-			ResolvedAt: nowNull,
-			RequestID:  requestID,
-		}); err != nil {
-			return mapSQLiteErr(err, "update dialog resolved")
+		if state == domain.DialogStatePending {
+			if _, err := q.ReopenDialogPending(ctx, requestID); err != nil {
+				return mapSQLiteErr(err, "reopen dialog pending")
+			}
+		} else {
+			if _, err := q.UpdateDialogResolved(ctx, db.UpdateDialogResolvedParams{
+				State:      string(state),
+				ResolvedAt: nowNull,
+				RequestID:  requestID,
+			}); err != nil {
+				return mapSQLiteErr(err, "update dialog resolved")
+			}
 		}
 
 		if _, err := q.UpdateDeliveryAttemptState(ctx, db.UpdateDeliveryAttemptStateParams{
@@ -591,7 +597,7 @@ func deliveryStateForDialog(state domain.DialogState) domain.DeliveryState {
 		return domain.DeliveryStateDelivered
 	case domain.DialogStateUncertain:
 		return domain.DeliveryStateUncertain
-	case domain.DialogStateFailed, domain.DialogStateCancelled, domain.DialogStateExpired:
+	case domain.DialogStatePending, domain.DialogStateFailed, domain.DialogStateCancelled, domain.DialogStateExpired:
 		return domain.DeliveryStateNotSent
 	default:
 		return domain.DeliveryStateUncertain

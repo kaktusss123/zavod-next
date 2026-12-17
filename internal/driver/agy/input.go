@@ -3,7 +3,6 @@ package agy
 import (
 	"encoding/base64"
 	"fmt"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -88,9 +87,7 @@ func newPromptBudget(limit int, id, cwd, text string, hasAttachments bool) (func
 
 func attachmentBlock(cwd string, attachment domain.AttachmentRef) (contentBlock, error) {
 	rel := attachment.RelativePath
-	if !strings.HasPrefix(rel, "uploads/") || len(rel) <= len("uploads/") ||
-		path.Clean(rel) != rel || strings.Contains(rel, "..") || strings.ContainsAny(rel, "\\\x00") ||
-		strings.HasSuffix(rel, ".meta.json") {
+	if !domain.IsSafeUploadRelativePath(rel) {
 		return contentBlock{}, fmt.Errorf("%w: invalid upload path", domain.ErrForbidden)
 	}
 	if attachment.IsImage() {

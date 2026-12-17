@@ -58,11 +58,23 @@ func validateDialogAnswer(dlg domain.Dialog, rawAnswer json.RawMessage, exactNum
 		return err
 	case kind == "permissions":
 		return validatePermissionsAnswer(answer, schema, payload)
+	case kind == "editor":
+		return validateEditorAnswer(answer)
 	case isApprovalKind(kind):
 		return validateApprovalAnswer(answer, schema, payload)
 	default:
 		return nil
 	}
+}
+
+func validateEditorAnswer(answer map[string]any) error {
+	if len(answer) != 1 {
+		return fmt.Errorf("editor dialog answer must contain only value field: %w", domain.ErrBadRequest)
+	}
+	if _, ok := answer["value"].(string); !ok {
+		return fmt.Errorf("editor dialog answer.value must be a string: %w", domain.ErrBadRequest)
+	}
+	return nil
 }
 
 func isApprovalKind(kind string) bool {

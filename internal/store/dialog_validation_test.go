@@ -651,3 +651,169 @@ func TestReadProjectionRedactsMarkedHistoricalRecordsWithoutMutatingDB(t *testin
 		t.Fatalf("expected stored dialog bytes to remain untouched, got %s", storedPayload)
 	}
 }
+
+func TestBeginDialogAnswerEditorRequiresStringValueBeforeCapture(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-editor-val",
+		Title:     "Editor Validation",
+		Harness:   "pi",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	schema := json.RawMessage(`{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`)
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "req-editor-1",
+		SessionID:   "sess-editor-val",
+		Kind:        "editor",
+		SchemaJSON:  schema,
+		PayloadJSON: json.RawMessage(`{"title":"Edit","prefill":"old"}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"numeric_value", `{"value":42}`},
+		{"bool_value", `{"value":true}`},
+		{"null_value", `{"value":null}`},
+		{"extra_field", `{"value":"ok","extra":1}`},
+		{"missing_value", `{}`},
+	} {
+		cmdID := "cmd-bad-" + tc.name
+		if _, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+			CommandID:  cmdID,
+			BodyHash:   "hash-" + tc.name,
+			SessionID:  "sess-editor-val",
+			RequestID:  "req-editor-1",
+			AnswerJSON: json.RawMessage(tc.body),
+		}); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("%s: expected ErrBadRequest, got %v", tc.name, err)
+		}
+
+		snap, err := s.ReadSessionSnapshot(ctx, "sess-editor-val")
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot: %v", err)
+		}
+		if len(snap.Dialogs) != 1 || snap.Dialogs[0].State != domain.DialogStatePending {
+			t.Fatalf("%s: expected dialog to stay pending, got %+v", tc.name, snap.Dialogs)
+		}
+		if rec, err := s.LookupReceipt(ctx, cmdID, opRespondDialog, "req-editor-1", "hash-"+tc.name); err != nil || rec != nil {
+			t.Fatalf("%s: expected no receipt before capture, got rec=%+v err=%v", tc.name, rec, err)
+		}
+	}
+
+	lease, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-editor-ok",
+		BodyHash:   "hash-editor-ok",
+		SessionID:  "sess-editor-val",
+		RequestID:  "req-editor-1",
+		AnswerJSON: json.RawMessage(`{"value":"updated text"}`),
+	})
+	if err != nil || lease.Replayed || lease.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("valid editor string failed: lease=%+v err=%v", lease, err)
+	}
+	if _, err := s.FinishDialogAnswer(ctx, lease, domain.DialogStateAnswered, ""); err != nil {
+		t.Fatalf("FinishDialogAnswer: %v", err)
+	}
+}
+
+func TestFinishDialogAnswerPendingReopensDialogAndMarksAttemptNotSent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "sess-reopen-dlg",
+		Title:     "Reopen Dialog",
+		Harness:   "pi",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID:   "req-reopen-1",
+		SessionID:   "sess-reopen-dlg",
+		Kind:        "confirm",
+		SchemaJSON:  json.RawMessage(`{"type":"object","required":["decision"],"properties":{"decision":{"type":"string","enum":["accept","decline"]}}}`),
+		PayloadJSON: json.RawMessage(`{"availableDecisions":["accept","decline"]}`),
+	}); err != nil {
+		t.Fatalf("OpenDialog: %v", err)
+	}
+
+	lease1, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-reopen-1",
+		BodyHash:   "hash-accept",
+		SessionID:  "sess-reopen-dlg",
+		RequestID:  "req-reopen-1",
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	})
+	if err != nil || lease1.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("BeginDialogAnswer #1: lease=%+v err=%v", lease1, err)
+	}
+
+	finEv, err := s.FinishDialogAnswer(ctx, lease1, domain.DialogStatePending, "write_not_authorized")
+	if err != nil {
+		t.Fatalf("FinishDialogAnswer(pending): %v", err)
+	}
+	var evPayload domain.DialogEventPayload
+	if err := json.Unmarshal(finEv.PayloadJSON, &evPayload); err != nil {
+		t.Fatalf("unmarshal finish event: %v", err)
+	}
+	if evPayload.Dialog.State != domain.DialogStatePending ||
+		(len(evPayload.Dialog.AnswerJSON) > 0 && string(evPayload.Dialog.AnswerJSON) != "null") ||
+		evPayload.Dialog.ResolvedAt != nil {
+		t.Fatalf("expected reopened pending dialog event with cleared answer/resolvedAt, got %+v", evPayload.Dialog)
+	}
+	reopenedSnap, err := s.ReadSessionSnapshot(ctx, "sess-reopen-dlg")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot after reopen: %v", err)
+	}
+	if len(reopenedSnap.Dialogs) != 1 || reopenedSnap.Dialogs[0].State != domain.DialogStatePending ||
+		reopenedSnap.Dialogs[0].AnswerJSON != nil || reopenedSnap.Dialogs[0].ResolvedAt != nil {
+		t.Fatalf("expected SQLite dialog reopened to pending with NULL answer/resolved_at, got %+v", reopenedSnap.Dialogs)
+	}
+	if evPayload.CommandID != "cmd-reopen-1" || evPayload.DeliveryAttemptID != lease1.Attempt.AttemptID {
+		t.Fatalf("expected command/attempt IDs on reopen event, got %+v", evPayload)
+	}
+
+	// Replaying the failed command returns deliveryState=not_sent (never uncertain).
+	replay1, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-reopen-1",
+		BodyHash:   "hash-accept",
+		SessionID:  "sess-reopen-dlg",
+		RequestID:  "req-reopen-1",
+		AnswerJSON: json.RawMessage(`{"decision":"accept"}`),
+	})
+	if err != nil || !replay1.Replayed || replay1.Attempt.State != domain.DeliveryStateNotSent {
+		t.Fatalf("replay of reopened attempt = (%+v, %v), want Replayed with NotSent", replay1, err)
+	}
+
+	// A new command can answer the reopened pending dialog cleanly.
+	lease2, err := s.BeginDialogAnswer(ctx, domain.BeginDialogAnswerReq{
+		CommandID:  "cmd-reopen-2",
+		BodyHash:   "hash-decline",
+		SessionID:  "sess-reopen-dlg",
+		RequestID:  "req-reopen-1",
+		AnswerJSON: json.RawMessage(`{"decision":"decline"}`),
+	})
+	if err != nil || lease2.Replayed || lease2.Dialog.State != domain.DialogStateAnswering {
+		t.Fatalf("BeginDialogAnswer #2: lease=%+v err=%v", lease2, err)
+	}
+	if _, err := s.FinishDialogAnswer(ctx, lease2, domain.DialogStateAnswered, ""); err != nil {
+		t.Fatalf("FinishDialogAnswer(answered): %v", err)
+	}
+
+	snap, err := s.ReadSessionSnapshot(ctx, "sess-reopen-dlg")
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	if len(snap.Dialogs) != 1 || snap.Dialogs[0].State != domain.DialogStateAnswered {
+		t.Fatalf("expected answered dialog after retry, got %+v", snap.Dialogs)
+	}
+}

@@ -59,6 +59,9 @@ func (*stubStore) RevokeLaunch(context.Context, string, []string, bool) ([]domai
 func (*stubStore) FinalizeRuntime(context.Context, domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
 	return nil, nil
 }
+func (*stubStore) CompleteRootTurn(context.Context, string, domain.NewStreamEvent, domain.SessionStatus, bool) (domain.Session, []domain.StreamEvent, error) {
+	return domain.Session{}, nil, nil
+}
 func (*stubStore) ClearRuntimeLease(context.Context, string, int64) error { return nil }
 func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error) {
 	return nil, nil
@@ -595,5 +598,41 @@ func TestConflictReasonParsingAndError(t *testing.T) {
 	}
 	if got := err.Error(); got != "conflict: session process requires restart before accepting new input" {
 		t.Fatalf("Error() = %q", got)
+	}
+}
+
+func TestIsSafeUploadRelativePath(t *testing.T) {
+	valid := []string{
+		"uploads/att-1-report.json",
+		"uploads/att-1-report.meta.json",
+		"uploads/report.meta.json",
+		"uploads/nested/report.meta.json",
+	}
+	for _, rel := range valid {
+		if !domain.IsSafeUploadRelativePath(rel) {
+			t.Errorf("IsSafeUploadRelativePath(%q) = false, want true", rel)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"uploads",
+		"uploads/",
+		"uploads/dir/",
+		"other/report.json",
+		"/uploads/report.json",
+		"uploads/../secret.txt",
+		"uploads/a/../b.txt",
+		"uploads/file..meta.json",
+		"uploads/./report.json",
+		"uploads//report.json",
+		`uploads\report.json`,
+		"uploads/a\\b.json",
+		"uploads/a\x00b.json",
+	}
+	for _, rel := range invalid {
+		if domain.IsSafeUploadRelativePath(rel) {
+			t.Errorf("IsSafeUploadRelativePath(%q) = true, want false", rel)
+		}
 	}
 }

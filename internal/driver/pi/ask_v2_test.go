@@ -1,10 +1,15 @@
 package pi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -266,10 +271,10 @@ func TestAskV2SessionFlows(t *testing.T) {
 		}
 		piSession := s.(*Session)
 		piSession.mu.Lock()
-		cont, inv, answered := piSession.askV2Cont, piSession.askV2SeenInvocation, piSession.askV2AnsweredAny
+		waiter, inv, answered := piSession.askV2Wait, piSession.askV2SeenInvocation, piSession.askV2AnsweredAny
 		piSession.mu.Unlock()
-		if cont != nil || inv != "" || answered {
-			t.Fatalf("failed write must not install ask-v2 state: cont=%+v inv=%q answered=%v", cont, inv, answered)
+		if waiter != nil || inv != "" || answered {
+			t.Fatalf("failed write must not install ask-v2 state: wait=%+v inv=%q answered=%v", waiter, inv, answered)
 		}
 
 		// A subsequent valid write succeeds and completes the flow.
@@ -296,10 +301,10 @@ func TestAskV2SessionFlows(t *testing.T) {
 		}
 		piSession := s.(*Session)
 		piSession.mu.Lock()
-		cont, inv, answered := piSession.askV2Cont, piSession.askV2SeenInvocation, piSession.askV2AnsweredAny
+		waiter, inv, answered := piSession.askV2Wait, piSession.askV2SeenInvocation, piSession.askV2AnsweredAny
 		piSession.mu.Unlock()
-		if cont != nil || inv != "" || answered {
-			t.Fatalf("cancel must not install ask-v2 state: cont=%+v inv=%q answered=%v", cont, inv, answered)
+		if waiter != nil || inv != "" || answered {
+			t.Fatalf("cancel must not install ask-v2 state: wait=%+v inv=%q answered=%v", waiter, inv, answered)
 		}
 		row := awaitTrace(t, trace, func(r fakeTrace) bool {
 			return r.Request.Type == "extension_ui_response" && r.Request.ID == "ask-o1"
@@ -338,8 +343,8 @@ func TestAskV2SessionFlows(t *testing.T) {
 		}
 	})
 
-	t.Run("unexpected follow-up dialog clears askV2Cont and opens for user", func(t *testing.T) {
-		cfg, _ := fakeConfig(t, "")
+	t.Run("unexpected follow-up dialog returns uncertain and opens for user without leaking text", func(t *testing.T) {
+		cfg, trace := fakeConfig(t, "")
 		sink := newTestSink()
 		s := startSession(t, New(cfg), launchSpec(t), sink)
 
@@ -347,16 +352,17 @@ func TestAskV2SessionFlows(t *testing.T) {
 			t.Fatalf("send: %+v", got)
 		}
 		dlg1 := receive(t, sink.dialogs)
-		if got := s.RespondDialog(t.Context(), dlg1.RequestID, []byte(`{"answers":{"value":{"answers":["custom"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
-			t.Fatalf("respond: %+v", got)
+		if got := s.RespondDialog(t.Context(), dlg1.RequestID, []byte(`{"answers":{"value":{"answers":["custom"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateUncertain {
+			t.Fatalf("respond: got %+v, want uncertain", got)
 		}
 		dlg2 := receive(t, sink.dialogs)
 		piSession := s.(*Session)
 		piSession.mu.Lock()
-		remainingCont := piSession.askV2Cont
+		remainingWait := piSession.askV2Wait
+		_, stillRegistered := piSession.dialogs[dlg1.RequestID]
 		piSession.mu.Unlock()
-		if remainingCont != nil {
-			t.Fatalf("unexpected dialog must clear askV2Cont, still got %+v", remainingCont)
+		if remainingWait != nil || stillRegistered {
+			t.Fatalf("unexpected dialog must clear waiter and retire first dialog, got wait=%+v stillRegistered=%v", remainingWait, stillRegistered)
 		}
 		if got := s.RespondDialog(t.Context(), dlg2.RequestID, []byte(`{"answers":{"value":{"answers":["manual"]}}}`), domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
 			t.Fatalf("respond second: %+v", got)
@@ -365,5 +371,253 @@ func TestAskV2SessionFlows(t *testing.T) {
 		if terminal.Status != domain.TurnStatusCompleted {
 			t.Fatalf("terminal: %+v", terminal)
 		}
+		for _, row := range readTrace(t, trace) {
+			if row.Request.Type == "extension_ui_response" && row.Request.ID == "ask-unexp2" && row.Request.Value != "manual" {
+				t.Fatalf("unexpected text leaked to second dialog: %+v", row.Request)
+			}
+		}
 	})
+
+	t.Run("single-select other pre-byte failure on follow-up input retries text only", func(t *testing.T) {
+		cfg, trace := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-other-retry", Text: "ask-v2-other"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		var beforeWriteCalls atomic.Int32
+		first := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-777"]}}}`), domain.DeliveryGuard{
+			BeforeWrite: func() error {
+				if beforeWriteCalls.Add(1) == 2 {
+					return errors.New("pre-byte guard rejection on follow-up text")
+				}
+				return nil
+			},
+		})
+		if first.State != domain.DeliveryStateNotSent {
+			t.Fatalf("first respond = %+v, want NotSent (never false delivered)", first)
+		}
+
+		piSession := s.(*Session)
+		piSession.mu.Lock()
+		pending := piSession.dialogs[dlg.RequestID]
+		var wireID, method string
+		var askV2 *askV2Select
+		if pending != nil {
+			wireID, method, askV2 = pending.wireID, pending.method, pending.askV2
+		}
+		piSession.mu.Unlock()
+		if pending == nil || wireID != "ask-other-input" || method != "input" || askV2 != nil {
+			t.Fatalf("expected dialog converted in-place to follow-up input, got pending=%v wireID=%q method=%q askV2=%+v", pending != nil, wireID, method, askV2)
+		}
+
+		// Retry sends ONLY the follow-up text to ask-other-input and completes cleanly.
+		retry := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-777"]}}}`), domain.DeliveryGuard{})
+		if retry.State != domain.DeliveryStateDelivered {
+			t.Fatalf("retry respond = %+v, want Delivered", retry)
+		}
+		_, terminal := collectTurnUntilTerminal(t, sink, "ask-other-retry")
+		if terminal.Status != domain.TurnStatusCompleted {
+			t.Fatalf("terminal: %+v", terminal)
+		}
+
+		var selectCount, inputCount int
+		var inputVal string
+		for _, row := range readTrace(t, trace) {
+			if row.Request.Type != "extension_ui_response" {
+				continue
+			}
+			switch row.Request.ID {
+			case "ask-o1":
+				selectCount++
+			case "ask-other-input":
+				inputCount++
+				inputVal = row.Request.Value
+			}
+		}
+		if selectCount != 1 || inputCount != 1 || inputVal != "PROJ-777" {
+			t.Fatalf("expected 1 select and 1 input ('PROJ-777'), got select=%d input=%d val=%q", selectCount, inputCount, inputVal)
+		}
+	})
+
+	t.Run("extension_ui_dismiss matches converted follow-up wireID", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-dismiss", Text: "ask-v2-other"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		var calls atomic.Int32
+		if first := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-5"]}}}`), domain.DeliveryGuard{
+			BeforeWrite: func() error {
+				if calls.Add(1) == 2 {
+					return errors.New("pre-byte failure")
+				}
+				return nil
+			},
+		}); first.State != domain.DeliveryStateNotSent {
+			t.Fatalf("first respond = %+v, want NotSent", first)
+		}
+
+		piSession := s.(*Session)
+		if err := piSession.handleDialogEvent("extension_ui_dismiss", json.RawMessage(`{"id":"ask-other-input"}`)); err != nil {
+			t.Fatalf("handleDialogEvent(dismiss): %v", err)
+		}
+		if cancelledID := receive(t, sink.cancels); cancelledID != dlg.RequestID {
+			t.Fatalf("cancelled requestID = %q, want %q", cancelledID, dlg.RequestID)
+		}
+		if retry := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-5"]}}}`), domain.DeliveryGuard{}); retry.State != domain.DeliveryStateNotSent || retry.ErrorCode != "dialog_not_pending" {
+			t.Fatalf("retry after dismiss = %+v, want NotSent(dialog_not_pending)", retry)
+		}
+	})
+
+	t.Run("partial write error on follow-up input returns uncertain and retires dialog", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-partial", Text: "ask-v2-other"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		// A >64 KiB answer triggers multi-chunk WriteFrameGuarded so canceling ctx in
+		// OnWriteStart on step 1 deterministically interrupts after the first bytes were written.
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var starts atomic.Int32
+		largeText := strings.Repeat("A", 96*1024)
+		body, err := json.Marshal(map[string]any{
+			"answers": map[string]any{"value": map[string]any{"answers": []string{largeText}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := s.RespondDialog(ctx, dlg.RequestID, body, domain.DeliveryGuard{
+			OnWriteStart: func() {
+				if starts.Add(1) == 2 {
+					cancel()
+				}
+			},
+		})
+		if res.State != domain.DeliveryStateUncertain {
+			t.Fatalf("partial write on follow-up = %+v, want Uncertain", res)
+		}
+		if retry := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["retry"]}}}`), domain.DeliveryGuard{}); retry.State != domain.DeliveryStateNotSent || retry.ErrorCode != "dialog_not_pending" {
+			t.Fatalf("retry after uncertain follow-up = %+v, want NotSent(dialog_not_pending)", retry)
+		}
+	})
+
+	t.Run("multi-select failure after step 0 returns uncertain and retires dialog", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-multi-fail", Text: "ask-v2-multi"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		var calls atomic.Int32
+		res := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["Alpha","Beta","Extra note"]}}}`), domain.DeliveryGuard{
+			BeforeWrite: func() error {
+				if calls.Add(1) == 2 {
+					return errors.New("guard failed on second multi-select step")
+				}
+				return nil
+			},
+		})
+		if res.State != domain.DeliveryStateUncertain {
+			t.Fatalf("multi-select step 1 failure = %+v, want Uncertain", res)
+		}
+		if retry := s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["Alpha"]}}}`), domain.DeliveryGuard{}); retry.State != domain.DeliveryStateNotSent || retry.ErrorCode != "dialog_not_pending" {
+			t.Fatalf("retry after multi-select uncertain = %+v, want NotSent(dialog_not_pending)", retry)
+		}
+	})
+
+	t.Run("wait timeout after step 0 returns uncertain and clears waiter", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-timeout", Text: "ask-v2-other-no-followup"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		waitCtx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+		defer cancel()
+		res := s.RespondDialog(waitCtx, dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-TIMEOUT"]}}}`), domain.DeliveryGuard{})
+		if res.State != domain.DeliveryStateUncertain {
+			t.Fatalf("timed-out continuation = %+v, want Uncertain", res)
+		}
+
+		piSession := s.(*Session)
+		piSession.mu.Lock()
+		waiter := piSession.askV2Wait
+		_, registered := piSession.dialogs[dlg.RequestID]
+		piSession.mu.Unlock()
+		if waiter != nil || registered {
+			t.Fatalf("expected waiter cleared and dialog removed after timeout, got waiter=%+v registered=%v", waiter, registered)
+		}
+	})
+
+	t.Run("StopTurn while waiting for follow-up aborts wait as uncertain", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "")
+		sink := newTestSink()
+		s := startSession(t, New(cfg), launchSpec(t), sink)
+
+		if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "ask-stop-wait", Text: "ask-v2-other-no-followup"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("send: %+v", got)
+		}
+		dlg := receive(t, sink.dialogs)
+
+		outcomeCh := make(chan domain.DeliveryOutcome, 1)
+		go func() {
+			outcomeCh <- s.RespondDialog(t.Context(), dlg.RequestID, []byte(`{"answers":{"value":{"answers":["PROJ-STOP"]}}}`), domain.DeliveryGuard{})
+		}()
+
+		piSession := s.(*Session)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			piSession.mu.Lock()
+			waiting := piSession.askV2Wait != nil
+			piSession.mu.Unlock()
+			if waiting {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		if err := s.StopTurn(t.Context()); err != nil {
+			t.Fatalf("StopTurn: %v", err)
+		}
+		res := receive(t, outcomeCh)
+		if res.State != domain.DeliveryStateUncertain {
+			t.Fatalf("StopTurn during continuation = %+v, want Uncertain", res)
+		}
+	})
+}
+
+func TestAttachmentPathAcceptsMetaJSONAndRejectsTraversal(t *testing.T) {
+	cwd := t.TempDir()
+	got, err := attachmentPath(cwd, "uploads/att-1-report.meta.json")
+	if err != nil {
+		t.Fatalf("attachmentPath(.meta.json): %v", err)
+	}
+	want := filepath.Join(cwd, "uploads", "att-1-report.meta.json")
+	if got != want {
+		t.Fatalf("attachmentPath = %q, want %q", got, want)
+	}
+	for _, bad := range []string{"uploads/../secret.meta.json", "other/report.meta.json", "uploads/", "uploads/a\\b.meta.json"} {
+		if _, err := attachmentPath(cwd, bad); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("attachmentPath(%q) err = %v, want ErrForbidden", bad, err)
+		}
+	}
 }

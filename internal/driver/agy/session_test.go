@@ -1834,3 +1834,26 @@ func TestCloseAfterUnexpectedExitKeepsFailedTurn(t *testing.T) {
 		t.Fatal("Close after unexpected exit must not mark explicitClose")
 	}
 }
+
+func TestAttachmentBlockAcceptsMetaJSONAndRejectsTraversal(t *testing.T) {
+	cwd := t.TempDir()
+	block, err := attachmentBlock(cwd, domain.AttachmentRef{
+		ID:           "att-1",
+		Name:         "report.meta.json",
+		RelativePath: "uploads/att-1-report.meta.json",
+		MimeType:     "application/json",
+		SizeBytes:    12,
+	})
+	if err != nil {
+		t.Fatalf("attachmentBlock(.meta.json): %v", err)
+	}
+	want := "Attached file: " + filepath.Join(cwd, "uploads", "att-1-report.meta.json")
+	if block.Type != "text" || block.Text != want {
+		t.Fatalf("attachmentBlock = %+v, want text %q", block, want)
+	}
+	for _, bad := range []string{"uploads/../secret.meta.json", "other/report.meta.json", "uploads/", "uploads/a\\b.meta.json"} {
+		if _, err := attachmentBlock(cwd, domain.AttachmentRef{RelativePath: bad, MimeType: "application/json"}); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("attachmentBlock(%q) err = %v, want ErrForbidden", bad, err)
+		}
+	}
+}

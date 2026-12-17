@@ -28,6 +28,9 @@ type Store interface {
 	RecordRuntimeLease(ctx context.Context, res LaunchReservation, lease RuntimeLease) (stillValid bool, err error)
 	RevokeLaunch(ctx context.Context, sessionID string, dialogIDs []string, pauseQueue bool) ([]StreamEvent, error)
 	FinalizeRuntime(ctx context.Context, req RuntimeFinalization) ([]StreamEvent, error)
+	// CompleteRootTurn atomically persists an optional queue pause, a terminal root turn event
+	// (including its result projection), and the resulting session status update in one transaction.
+	CompleteRootTurn(ctx context.Context, sessionID string, event NewStreamEvent, nextStatus SessionStatus, pauseQueue bool) (Session, []StreamEvent, error)
 	ClearRuntimeLease(ctx context.Context, sessionID string, launchID int64) error
 	ListStaleLeases(ctx context.Context) ([]RuntimeLease, error)
 
