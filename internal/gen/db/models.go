@@ -178,6 +178,7 @@ type Session struct {
 	IntakeFence            int64
 	ServiceTier            string
 	StatusChangedAt        string
+	TitleManual            int64
 }
 
 type SessionCrq struct {

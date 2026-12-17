@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/engine"
+	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
 type autoRenameMockStore struct {
@@ -95,6 +97,7 @@ func (s *autoRenameMockStore) ReadSessionDialogue(_ context.Context, sessionID s
 func (s *autoRenameMockStore) UpdateSessionTitleIfMatch(
 	_ context.Context,
 	sessionID, expectedTitle, newTitle string,
+	allowManual bool,
 ) (domain.Session, *domain.StreamEvent, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -102,7 +105,7 @@ func (s *autoRenameMockStore) UpdateSessionTitleIfMatch(
 	if !ok || sess.DeletedAt != nil {
 		return domain.Session{}, nil, false, domain.ErrNotFound
 	}
-	if sess.Title != expectedTitle {
+	if sess.Title != expectedTitle || (!allowManual && sess.TitleManual) {
 		return sess, nil, false, nil
 	}
 	sess.Title = newTitle
@@ -1037,6 +1040,420 @@ func TestEngineTitleGeneratingLifecycleAndNotifications(t *testing.T) {
 					t.Fatalf("session %s emitted non-alternating title states: %v", sid, seq)
 				}
 			}
+		}
+	})
+}
+
+func newSQLiteAutoRenameTestEngine(
+	t *testing.T,
+	st *store.Store,
+	completeFn func(ctx context.Context, req domain.OneShotRequest) (string, error),
+) *engine.Engine {
+	t.Helper()
+	drv := &oneShotMockDriver{
+		mockDriver: &mockDriver{
+			name: "codex",
+			caps: domain.Capabilities{Harness: "codex", Availability: domain.HarnessReady},
+			onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+				if err := onSpawned(domain.RuntimeLease{SessionID: spec.SessionID, LaunchAttemptID: spec.LaunchAttemptID, PID: 100, PGID: 100}); err != nil {
+					return nil, err
+				}
+				ds := newMockDriverSession(100, "native-"+spec.SessionID, sink)
+				ds.sendHook = func(ctx context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+					if sink != nil {
+						raw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted})
+						_ = sink.OnEvent(ctx, domain.NewStreamEvent{TurnID: input.TurnID, Kind: domain.StreamEventKindTurn, PayloadJSON: raw})
+					}
+					return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+				}
+				return ds, nil
+			},
+		},
+		completeFn: completeFn,
+	}
+	eng, err := engine.New(engine.Config{
+		Store:   st,
+		Drivers: map[string]domain.HarnessDriver{"codex": drv},
+	})
+	if err != nil {
+		t.Fatalf("engine.New: %v", err)
+	}
+	if err := eng.Start(t.Context()); err != nil {
+		t.Fatalf("eng.Start: %v", err)
+	}
+	return eng
+}
+
+func TestEngineManualTitleSurvivesRestartBeforeFirstMessage(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "manual_title_restart.sqlite")
+
+	// Phase 1: create three sessions before any messages are sent, then shut down.
+	st1, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatalf("store.Open(1): %v", err)
+	}
+	eng1 := newSQLiteAutoRenameTestEngine(t, st1, func(context.Context, domain.OneShotRequest) (string, error) {
+		return "Unexpected Phase 1 Title", nil
+	})
+	if _, err := eng1.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+		ExpectedVersion: 0,
+		Settings: domain.NodeSettings{
+			AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateNodeSettings: %v", err)
+	}
+
+	manualOnCreate, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:       "Explicit Manual Create Title",
+		TitleManual: true,
+		Harness:     "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(manual): %v", err)
+	}
+	patchedBeforeMsg, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:       "Draft Before Patch",
+		TitleManual: false,
+		Harness:     "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(patched): %v", err)
+	}
+	customTitle := "Renamed Before First Message"
+	if _, err := eng1.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: patchedBeforeMsg.Session.ID,
+		Title:     &customTitle,
+	}); err != nil {
+		t.Fatalf("PatchSession: %v", err)
+	}
+	autoEligible, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:       "Unedited Draft Title",
+		TitleManual: false,
+		Harness:     "codex",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(auto): %v", err)
+	}
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := eng1.Shutdown(shutCtx); err != nil {
+		t.Fatalf("eng1.Shutdown: %v", err)
+	}
+	if err := st1.Close(); err != nil {
+		t.Fatalf("st1.Close: %v", err)
+	}
+
+	// Phase 2: reopen SQLite with a fresh Engine (simulated restart) and send first messages.
+	st2, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"), store.WithNodeEpoch("epoch-1"))
+	if err != nil {
+		t.Fatalf("store.Open(2): %v", err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+
+	var calls atomic.Int32
+	eng2 := newSQLiteAutoRenameTestEngine(t, st2, func(_ context.Context, _ domain.OneShotRequest) (string, error) {
+		calls.Add(1)
+		return "Auto Generated After Restart", nil
+	})
+	t.Cleanup(func() {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer sCancel()
+		_ = eng2.Shutdown(sCtx)
+	})
+
+	for i, sid := range []string{manualOnCreate.Session.ID, patchedBeforeMsg.Session.ID} {
+		if _, err := eng2.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: fmt.Sprintf("cmd-post-restart-manual-%d", i),
+			SessionID: sid,
+			Mode:      domain.InputModeSend,
+			Text:      "First prompt after restart",
+		}); err != nil {
+			t.Fatalf("SubmitInput(manual %d): %v", i, err)
+		}
+	}
+	time.Sleep(80 * time.Millisecond)
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("CompleteOnce called %d times for manual-title sessions after restart, want 0", got)
+	}
+	if s, err := st2.GetSession(ctx, manualOnCreate.Session.ID); err != nil || s.Title != "Explicit Manual Create Title" {
+		t.Fatalf("manualOnCreate after restart = (%q, %v), want %q", s.Title, err, "Explicit Manual Create Title")
+	}
+	if s, err := st2.GetSession(ctx, patchedBeforeMsg.Session.ID); err != nil || s.Title != customTitle {
+		t.Fatalf("patchedBeforeMsg after restart = (%q, %v), want %q", s.Title, err, customTitle)
+	}
+
+	// Control: unedited non-manual session still auto-renames on its first message after restart.
+	if _, err := eng2.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-post-restart-auto",
+		SessionID: autoEligible.Session.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "First prompt for auto-eligible session",
+	}); err != nil {
+		t.Fatalf("SubmitInput(auto): %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := st2.GetSession(ctx, autoEligible.Session.ID)
+		if err == nil && s.Title == "Auto Generated After Restart" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s, err := st2.GetSession(ctx, autoEligible.Session.ID); err != nil || s.Title != "Auto Generated After Restart" {
+		t.Fatalf("autoEligible after restart = (%q, %v), want %q", s.Title, err, "Auto Generated After Restart")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("CompleteOnce call count = %d, want 1", got)
+	}
+}
+
+func TestEngineManualPatchWinsRaceWithRegenerateSessionTitle(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("cancels in-flight regeneration when user edits title manually", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		regenStarted := make(chan struct{})
+		regenCancelled := make(chan struct{})
+		eng := newAutoRenameTestEngine(t, st, func(callCtx context.Context, _ domain.OneShotRequest) (string, error) {
+			close(regenStarted)
+			<-callCtx.Done()
+			close(regenCancelled)
+			return "", callCtx.Err()
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:       "Original Title",
+			TitleManual: true,
+			Harness:     "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-regen-cancel-1",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Discuss title race",
+		}); err != nil {
+			t.Fatalf("SubmitInput: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		type regenRes struct {
+			sess domain.Session
+			err  error
+		}
+		done := make(chan regenRes, 1)
+		go func() {
+			s, err := eng.RegenerateSessionTitle(ctx, created.Session.ID)
+			done <- regenRes{sess: s, err: err}
+		}()
+
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, true)
+		<-regenStarted
+
+		manualTitle := "User Edited Mid-Regeneration"
+		patched, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: created.Session.ID,
+			Title:     &manualTitle,
+		})
+		if err != nil {
+			t.Fatalf("PatchSession: %v", err)
+		}
+		if patched.Title != manualTitle || patched.TitleGenerating {
+			t.Fatalf("PatchSession = (%q, generating=%v), want (%q, false)", patched.Title, patched.TitleGenerating, manualTitle)
+		}
+
+		select {
+		case <-regenCancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("RegenerateSessionTitle context was not cancelled by manual PatchSession")
+		}
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, false)
+
+		res := <-done
+		if res.err != nil {
+			t.Fatalf("superseded RegenerateSessionTitle returned unexpected error: %v", res.err)
+		}
+		if res.sess.Title != manualTitle || res.sess.TitleGenerating {
+			t.Fatalf("superseded RegenerateSessionTitle = (%q, generating=%v), want (%q, false)",
+				res.sess.Title, res.sess.TitleGenerating, manualTitle)
+		}
+		stored, err := st.GetSession(ctx, created.Session.ID)
+		if err != nil || stored.Title != manualTitle {
+			t.Fatalf("stored session = (%q, %v), want %q", stored.Title, err, manualTitle)
+		}
+	})
+
+	t.Run("discards stale regeneration result that completes after manual edit", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		regenStarted := make(chan struct{})
+		releaseStale := make(chan struct{})
+		eng := newAutoRenameTestEngine(t, st, func(_ context.Context, _ domain.OneShotRequest) (string, error) {
+			close(regenStarted)
+			<-releaseStale
+			return "Stale Regenerated Title", nil
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:       "Original Title",
+			TitleManual: true,
+			Harness:     "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-regen-stale-1",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Discuss stale commit race",
+		}); err != nil {
+			t.Fatalf("SubmitInput: %v", err)
+		}
+
+		titleSub, err := eng.SubscribeTitleState(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeTitleState: %v", err)
+		}
+		defer titleSub.Close()
+
+		type regenRes struct {
+			sess domain.Session
+			err  error
+		}
+		done := make(chan regenRes, 1)
+		go func() {
+			s, err := eng.RegenerateSessionTitle(ctx, created.Session.ID)
+			done <- regenRes{sess: s, err: err}
+		}()
+
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, true)
+		<-regenStarted
+
+		// User edits title manually while regeneration ignores cancellation and finishes later.
+		manualTitle := "Manual Edit Wins"
+		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: created.Session.ID,
+			Title:     &manualTitle,
+		}); err != nil {
+			t.Fatalf("PatchSession: %v", err)
+		}
+		waitTitleStateEvent(t, titleSub.Events(), created.Session.ID, false)
+
+		close(releaseStale)
+		res := <-done
+		if res.err != nil {
+			t.Fatalf("RegenerateSessionTitle returned unexpected error: %v", res.err)
+		}
+		if res.sess.Title != manualTitle || res.sess.TitleGenerating {
+			t.Fatalf("RegenerateSessionTitle = (%q, generating=%v), want (%q, false)",
+				res.sess.Title, res.sess.TitleGenerating, manualTitle)
+		}
+
+		stored, err := st.GetSession(ctx, created.Session.ID)
+		if err != nil || stored.Title != manualTitle {
+			t.Fatalf("stored title = (%q, %v), want %q", stored.Title, err, manualTitle)
+		}
+
+		// Shell snapshot and session snapshot both agree on the manual title and TitleGenerating=false.
+		shellSub, err := eng.SubscribeShell(ctx)
+		if err != nil {
+			t.Fatalf("SubscribeShell: %v", err)
+		}
+		defer shellSub.Close()
+		for _, item := range shellSub.Snapshot().Items {
+			if item.ID == created.Session.ID && (item.Title != manualTitle || item.TitleGenerating) {
+				t.Fatalf("shell snapshot item = (%q, generating=%v), want (%q, false)",
+					item.Title, item.TitleGenerating, manualTitle)
+			}
+		}
+
+		// No duplicate or lingering title-state notifications after settling.
+		select {
+		case ev := <-titleSub.Events():
+			t.Fatalf("unexpected extra title state event after manual win: %+v", ev)
+		case <-time.After(80 * time.Millisecond):
+		}
+	})
+
+	t.Run("deleting session cancels in-flight regeneration and returns ErrNotFound", func(t *testing.T) {
+		st := newAutoRenameMockStore("node-1", "epoch-1")
+		regenStarted := make(chan struct{})
+		regenCancelled := make(chan struct{})
+		eng := newAutoRenameTestEngine(t, st, func(callCtx context.Context, _ domain.OneShotRequest) (string, error) {
+			close(regenStarted)
+			<-callCtx.Done()
+			close(regenCancelled)
+			return "", callCtx.Err()
+		})
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				AutoRename: domain.AutoRenameSettings{Enabled: true, Harness: "codex", ModelID: "gpt-5.4"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:       "Will Be Deleted",
+			TitleManual: true,
+			Harness:     "codex",
+		})
+		if err != nil {
+			t.Fatalf("CreateSession: %v", err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			CommandID: "cmd-regen-del-1",
+			SessionID: created.Session.ID,
+			Mode:      domain.InputModeSend,
+			Text:      "Prompt before delete",
+		}); err != nil {
+			t.Fatalf("SubmitInput: %v", err)
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := eng.RegenerateSessionTitle(ctx, created.Session.ID)
+			errCh <- err
+		}()
+		<-regenStarted
+
+		if err := eng.DeleteSession(ctx, created.Session.ID); err != nil {
+			t.Fatalf("DeleteSession: %v", err)
+		}
+		select {
+		case <-regenCancelled:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("RegenerateSessionTitle context was not cancelled by DeleteSession")
+		}
+		if err := <-errCh; !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("RegenerateSessionTitle after delete err = %v, want ErrNotFound", err)
 		}
 	})
 }

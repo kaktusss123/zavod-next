@@ -273,6 +273,7 @@ type NodeInfo struct {
 type Session struct {
 	ID                     string
 	Title                  string
+	TitleManual            bool `json:"-"`
 	Harness                string
 	NativeSessionID        string
 	WorkspaceDir           string

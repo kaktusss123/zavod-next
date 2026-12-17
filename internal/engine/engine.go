@@ -66,6 +66,7 @@ type sessionRuntime struct {
 	autoRenameCancel     context.CancelFunc
 	manualRenameInFlight bool
 	manualRenameGen      uint64
+	manualRenameCancel   context.CancelFunc
 }
 
 func (rt *sessionRuntime) titleGeneratingLocked() bool {

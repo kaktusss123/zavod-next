@@ -145,6 +145,7 @@ const getSessionByID = `-- name: GetSessionByID :one
 SELECT
     s.id,
     s.title,
+    s.title_manual,
     s.harness,
     s.native_session_id,
     s.workspace_dir,
@@ -176,6 +177,7 @@ WHERE s.id = ? AND s.deleted_at IS NULL
 type GetSessionByIDRow struct {
 	ID                     string
 	Title                  string
+	TitleManual            int64
 	Harness                string
 	NativeSessionID        string
 	WorkspaceDir           string
@@ -200,6 +202,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (GetSessionByID
 	err := row.Scan(
 		&i.ID,
 		&i.Title,
+		&i.TitleManual,
 		&i.Harness,
 		&i.NativeSessionID,
 		&i.WorkspaceDir,
@@ -410,12 +413,12 @@ func (q *Queries) InitSessionResultProjection(ctx context.Context, sessionID str
 
 const insertSession = `-- name: InsertSession :exec
 INSERT INTO sessions (
-    id, title, harness, native_session_id, workspace_dir,
+    id, title, title_manual, harness, native_session_id, workspace_dir,
     model_id, thinking_level, service_tier, permission_mode, status,
     queue_paused, active_launch_id, sandbox_restart_required,
     archived_at, deleted_at, created_at, updated_at, status_changed_at
 ) VALUES (
-    ?, ?, ?, ?, ?,
+    ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?, ?
@@ -425,6 +428,7 @@ INSERT INTO sessions (
 type InsertSessionParams struct {
 	ID                     string
 	Title                  string
+	TitleManual            int64
 	Harness                string
 	NativeSessionID        string
 	WorkspaceDir           string
@@ -447,6 +451,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 	_, err := q.db.ExecContext(ctx, insertSession,
 		arg.ID,
 		arg.Title,
+		arg.TitleManual,
 		arg.Harness,
 		arg.NativeSessionID,
 		arg.WorkspaceDir,
@@ -870,6 +875,7 @@ const updateSessionMeta = `-- name: UpdateSessionMeta :execrows
 UPDATE sessions
 SET
     title = ?,
+    title_manual = ?,
     model_id = ?,
     thinking_level = ?,
     service_tier = ?,
@@ -881,6 +887,7 @@ WHERE id = ? AND deleted_at IS NULL
 
 type UpdateSessionMetaParams struct {
 	Title          string
+	TitleManual    int64
 	ModelID        string
 	ThinkingLevel  string
 	ServiceTier    string
@@ -893,6 +900,7 @@ type UpdateSessionMetaParams struct {
 func (q *Queries) UpdateSessionMeta(ctx context.Context, arg UpdateSessionMetaParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, updateSessionMeta,
 		arg.Title,
+		arg.TitleManual,
 		arg.ModelID,
 		arg.ThinkingLevel,
 		arg.ServiceTier,

@@ -137,3 +137,97 @@ func TestSessionServiceTierMigrationAndPersistence(t *testing.T) {
 		t.Fatalf("reloaded ServiceTier = %q, want empty", reloaded.ServiceTier)
 	}
 }
+
+func TestPatchSessionAtomicallyClearsThinkingLevelWithModelChange(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	created, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID:      "sess-model-reset",
+		Title:          "Model parameter compatibility",
+		Harness:        "codex",
+		ModelID:        "gpt-6.2-sol",
+		ThinkingLevel:  "high",
+		ServiceTier:    "ultrafast",
+		PermissionMode: "on-request",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if created.Session.ThinkingLevel != "high" || created.Session.ServiceTier != "ultrafast" {
+		t.Fatalf("unexpected initial settings: %+v", created.Session)
+	}
+
+	// Omitting ThinkingLevel and ServiceTier preserves both values while updating ModelID.
+	compatModel := "gpt-6.3-pro"
+	preserved, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "sess-model-reset",
+		ModelID:   &compatModel,
+	})
+	if err != nil {
+		t.Fatalf("PatchSession(model only): %v", err)
+	}
+	if preserved.ModelID != compatModel || preserved.ThinkingLevel != "high" || preserved.ServiceTier != "ultrafast" {
+		t.Fatalf("omitted fields were not preserved: %+v", preserved)
+	}
+
+	// Switching to a model without thinking levels or service tiers clears both atomically via empty string pointers.
+	nextModel := "gpt-5-mini"
+	emptyThinking := ""
+	emptyTier := ""
+	cleared, ev, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID:     "sess-model-reset",
+		ModelID:       &nextModel,
+		ThinkingLevel: &emptyThinking,
+		ServiceTier:   &emptyTier,
+	})
+	if err != nil {
+		t.Fatalf("PatchSession(atomic clear): %v", err)
+	}
+	if cleared.ModelID != nextModel || cleared.ThinkingLevel != "" || cleared.ServiceTier != "" {
+		t.Fatalf("cleared session = %+v, want model=%q thinking='' serviceTier=''", cleared, nextModel)
+	}
+
+	var sessEv domain.SessionEventPayload
+	if err := json.Unmarshal(ev.PayloadJSON, &sessEv); err != nil {
+		t.Fatalf("unmarshal session event: %v", err)
+	}
+	if sessEv.Session == nil || sessEv.Session.ModelID != nextModel ||
+		sessEv.Session.ThinkingLevel != "" || sessEv.Session.ServiceTier != "" {
+		t.Fatalf("emitted session event = %+v, want cleared thinkingLevel and serviceTier", sessEv.Session)
+	}
+
+	reloaded, err := st.GetSession(ctx, "sess-model-reset")
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	if reloaded.ModelID != nextModel || reloaded.ThinkingLevel != "" || reloaded.ServiceTier != "" {
+		t.Fatalf("reloaded session = %+v, want model=%q thinking='' serviceTier=''", reloaded, nextModel)
+	}
+
+	// Subsequent direct input snapshots the cleared settings rather than stale thinking/serviceTier.
+	lease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "cmd-model-reset-1",
+		BodyHash:  "hash-model-reset-1",
+		SessionID: "sess-model-reset",
+		TurnID:    "turn-1",
+		AttemptID: "att-model-reset-1",
+		Mode:      domain.InputModeSend,
+		Text:      "verify cleared execution settings",
+	})
+	if err != nil || lease.Event == nil {
+		t.Fatalf("BeginDirectInput: lease=%+v err=%v", lease, err)
+	}
+	var msgPayload domain.MessageEventPayload
+	if err := json.Unmarshal(lease.Event.PayloadJSON, &msgPayload); err != nil {
+		t.Fatalf("unmarshal message event: %v", err)
+	}
+	if msgPayload.SavedSettings == nil ||
+		msgPayload.SavedSettings.ModelID != nextModel ||
+		msgPayload.SavedSettings.ThinkingLevel != "" ||
+		msgPayload.SavedSettings.ServiceTier != "" {
+		t.Fatalf("SavedSettings = %+v, want model=%q with empty thinkingLevel and serviceTier",
+			msgPayload.SavedSettings, nextModel)
+	}
+}
