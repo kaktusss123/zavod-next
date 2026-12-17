@@ -14,10 +14,10 @@ import (
 type HubEventType string
 
 const (
-	HubEventPeerOnline       HubEventType = "peer.online"
-	HubEventPeerOffline      HubEventType = "peer.offline"
-	HubEventShellSnapshot    HubEventType = "shell.snapshot"
-	HubEventShellDelta       HubEventType = "shell.delta"
+	HubEventPeerOnline        HubEventType = "peer.online"
+	HubEventPeerOffline       HubEventType = "peer.offline"
+	HubEventShellSnapshot     HubEventType = "shell.snapshot"
+	HubEventShellDelta        HubEventType = "shell.delta"
 	HubEventNodeUpdate        HubEventType = "node.update"
 	HubEventNodeCapabilities  HubEventType = "node.capabilities"
 	HubEventSessionTitleState HubEventType = "session.title_state"
