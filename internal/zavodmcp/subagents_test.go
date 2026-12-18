@@ -171,7 +171,11 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 			ParentSessionID string `json:"parentSessionId"`
 			SubagentDepth   int    `json:"subagentDepth"`
 		} `json:"session"`
-		Projects []domain.ProjectRef `json:"projects"`
+		Projects []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+			Kind string `json:"kind"`
+		} `json:"projects"`
 	}
 	callMCPJSON(t, ctx, client, "zavod_get_session", map[string]any{
 		"sessionId": createResp.Session.ID,
@@ -179,7 +183,7 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 	if getResp.Session.Kind != "subagent" || getResp.Session.ParentSessionID != caller.ID || getResp.Session.SubagentDepth != 1 {
 		t.Fatalf("zavod_get_session subagent meta = %+v", getResp.Session)
 	}
-	if len(getResp.Projects) != 1 || getResp.Projects[0].CanonicalPath == "" {
+	if len(getResp.Projects) != 1 || getResp.Projects[0].Path == "" || getResp.Projects[0].Name == "" {
 		t.Fatalf("expected subagent to inherit 1 project locally, got %+v", getResp.Projects)
 	}
 
@@ -244,7 +248,10 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 		"inheritProjects": false,
 	}, &noProjResp)
 	var noProjGet struct {
-		Projects []domain.ProjectRef `json:"projects"`
+		Projects []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+		} `json:"projects"`
 	}
 	callMCPJSON(t, ctx, client, "zavod_get_session", map[string]any{
 		"sessionId": noProjResp.Session.ID,

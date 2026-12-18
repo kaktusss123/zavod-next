@@ -19,15 +19,17 @@ import (
 )
 
 const (
-	maxNodeKnownProjects    = 50
-	maxDialogSummaryRunes   = 300
-	maxSubagentDepth        = 3
-	sessionBridgeNodesPath  = "/sessions/nodes"
-	sessionBridgeListPath   = "/sessions/list"
-	sessionBridgeGetPath    = "/sessions/get"
-	sessionBridgeCreatePath = "/sessions/create"
-	sessionBridgeSendPath   = "/sessions/send"
-	sessionBridgeCtrlPath   = "/sessions/control"
+	defaultMCPSessionListLimit    = 20
+	defaultMCPSessionMessagesTail = 10
+	maxNodeKnownProjects          = 50
+	maxDialogSummaryRunes         = 300
+	maxSubagentDepth              = 3
+	sessionBridgeNodesPath        = "/sessions/nodes"
+	sessionBridgeListPath         = "/sessions/list"
+	sessionBridgeGetPath          = "/sessions/get"
+	sessionBridgeCreatePath       = "/sessions/create"
+	sessionBridgeSendPath         = "/sessions/send"
+	sessionBridgeCtrlPath         = "/sessions/control"
 )
 
 type sessionEnvelope[T any] struct {
@@ -36,8 +38,11 @@ type sessionEnvelope[T any] struct {
 }
 
 type listNodesInput struct {
-	IncludeProjects *bool `json:"includeProjects,omitempty" jsonschema:"Include known project paths on each online node (default true)."`
-	Refresh         bool  `json:"refresh,omitempty" jsonschema:"Re-probe live harness capabilities instead of using cached catalogs (default false)."`
+	NodeID          string `json:"nodeId,omitempty" jsonschema:"Optional target node ID or 'local' to filter to a single node."`
+	Harness         string `json:"harness,omitempty" jsonschema:"Optional harness name (e.g. codex, agy, pi) to filter harnesses. Implies includeModels=true unless includeModels is explicitly false."`
+	IncludeModels   *bool  `json:"includeModels,omitempty" jsonschema:"Include full per-harness model catalogs (default false; defaults to true when harness is specified)."`
+	IncludeProjects *bool  `json:"includeProjects,omitempty" jsonschema:"Include known project paths on each online node (default true)."`
+	Refresh         bool   `json:"refresh,omitempty" jsonschema:"Re-probe live harness capabilities instead of using cached catalogs (default false)."`
 }
 
 type listSessionsInput struct {
@@ -45,18 +50,20 @@ type listSessionsInput struct {
 	Status           string `json:"status,omitempty" jsonschema:"Filter by status: idle, running, stopping, waiting_input, interrupted, or error."`
 	IncludeArchived  bool   `json:"includeArchived,omitempty" jsonschema:"Include archived sessions when true (default false)."`
 	IncludeSubagents bool   `json:"includeSubagents,omitempty" jsonschema:"Include hidden subagent sessions when true (default false)."`
+	IncludePreview   bool   `json:"includePreview,omitempty" jsonschema:"Include last-turn result preview text for each session (default false)."`
 	ParentSessionID  string `json:"parentSessionId,omitempty" jsonschema:"Filter to subagent sessions spawned by this parent session ID (implies includeSubagents)."`
 	Query            string `json:"query,omitempty" jsonschema:"Search text matching session title, projects, task key, or messages."`
-	Limit            int    `json:"limit,omitempty" jsonschema:"Maximum sessions to return (default 50, max 200)."`
+	Limit            int    `json:"limit,omitempty" jsonschema:"Maximum sessions to return (default 20, max 200)."`
 }
 
 type getSessionInput struct {
-	NodeID       string `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
-	SessionID    string `json:"sessionId" jsonschema:"Target session ID."`
-	Tail         int    `json:"tail,omitempty" jsonschema:"Return the last N dialogue entries (default 20, max 100). Mutually exclusive with afterSeq."`
-	AfterSeq     *int64 `json:"afterSeq,omitempty" jsonschema:"Return dialogue entries strictly after this sequence number for polling (use 0 to read from the beginning). Mutually exclusive with tail."`
-	IncludeTools bool   `json:"includeTools,omitempty" jsonschema:"Include compact redacted tool-call summaries (default false)."`
-	Limit        int    `json:"limit,omitempty" jsonschema:"Maximum entries to return when using afterSeq (default 50, max 100)."`
+	NodeID             string `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
+	SessionID          string `json:"sessionId" jsonschema:"Target session ID."`
+	Tail               int    `json:"tail,omitempty" jsonschema:"Return the last N dialogue entries (default 10, max 100). Mutually exclusive with afterSeq."`
+	AfterSeq           *int64 `json:"afterSeq,omitempty" jsonschema:"Return dialogue entries strictly after this sequence number for polling (use 0 to read from the beginning). Mutually exclusive with tail."`
+	IncludeTools       bool   `json:"includeTools,omitempty" jsonschema:"Include compact redacted tool-call summaries without output payloads (default false)."`
+	IncludeToolOutputs bool   `json:"includeToolOutputs,omitempty" jsonschema:"Include bounded tool-call output payloads in dialogue entries (default false; implies includeTools)."`
+	Limit              int    `json:"limit,omitempty" jsonschema:"Maximum entries to return when using afterSeq (default 50, max 100)."`
 }
 
 type createSessionInput struct {
@@ -113,6 +120,7 @@ type mcpHarnessSummary struct {
 	DefaultServiceTier    string            `json:"defaultServiceTier,omitempty"`
 	DefaultPermissionMode string            `json:"defaultPermissionMode,omitempty"`
 	PermissionModes       []string          `json:"permissionModes,omitempty"`
+	ModelCount            int               `json:"modelCount"`
 	Models                []mcpModelSummary `json:"models,omitempty"`
 }
 
@@ -135,20 +143,32 @@ type mcpListNodesResponse struct {
 	Nodes       []mcpNodeSummary `json:"nodes"`
 }
 
+type mcpResultPreview struct {
+	TurnID string                     `json:"turnId,omitempty"`
+	Status domain.SessionResultStatus `json:"status"`
+	Text   string                     `json:"text"`
+}
+
+type mcpProjectRef struct {
+	Name string             `json:"name"`
+	Path string             `json:"path"`
+	Kind domain.ProjectKind `json:"kind,omitempty"`
+}
+
 type mcpSessionSummary struct {
-	NodeID              string                       `json:"nodeId"`
-	ID                  string                       `json:"id"`
-	Title               string                       `json:"title"`
-	Harness             string                       `json:"harness"`
-	Kind                domain.SessionKind           `json:"kind,omitempty"`
-	ParentSessionID     string                       `json:"parentSessionId,omitempty"`
-	Status              domain.SessionStatus         `json:"status"`
-	Archived            bool                         `json:"archived,omitempty"`
-	Projects            []string                     `json:"projects"`
-	PendingDialogsCount int                          `json:"pendingDialogsCount"`
-	QueuedCount         int                          `json:"queuedCount"`
-	ResultPreview       *domain.SessionResultPreview `json:"resultPreview,omitempty"`
-	UpdatedAt           time.Time                    `json:"updatedAt"`
+	NodeID              string               `json:"nodeId"`
+	ID                  string               `json:"id"`
+	Title               string               `json:"title"`
+	Harness             string               `json:"harness"`
+	Kind                domain.SessionKind   `json:"kind,omitempty"`
+	ParentSessionID     string               `json:"parentSessionId,omitempty"`
+	Status              domain.SessionStatus `json:"status"`
+	Archived            bool                 `json:"archived,omitempty"`
+	Projects            []string             `json:"projects"`
+	PendingDialogsCount int                  `json:"pendingDialogsCount"`
+	QueuedCount         int                  `json:"queuedCount"`
+	ResultPreview       *mcpResultPreview    `json:"resultPreview,omitempty"`
+	UpdatedAt           time.Time            `json:"updatedAt"`
 }
 
 type mcpNodeWarning struct {
@@ -197,11 +217,10 @@ type mcpGetSessionResponse struct {
 	NodeID         string                        `json:"nodeId"`
 	NodeEpoch      string                        `json:"nodeEpoch"`
 	Session        mcpSessionMeta                `json:"session"`
-	Projects       []domain.ProjectRef           `json:"projects"`
+	Projects       []mcpProjectRef               `json:"projects"`
 	PendingDialogs []mcpPendingDialogSummary     `json:"pendingDialogs"`
 	QueuedCount    int                           `json:"queuedCount"`
-	Result         *domain.SessionResultPreview  `json:"result,omitempty"`
-	Archive        *domain.ArchivePolicy         `json:"archive,omitempty"`
+	Result         *mcpResultPreview             `json:"result,omitempty"`
 	LastSeq        int64                         `json:"lastSeq"`
 	HasMore        bool                          `json:"hasMore"`
 	NextAfterSeq   int64                         `json:"nextAfterSeq"`
@@ -278,9 +297,9 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
-	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses, models (with thinking levels and service tiers), permission modes, subagent support, and known project paths.", sessionBridgeNodesPath, readOnly)
-	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, and limit filters.", sessionBridgeListPath, readOnly)
-	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (use tail or afterSeq for pagination).", sessionBridgeGetPath, readOnly)
+	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
+	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
+	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
 	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node. Use kind='subagent' (with an initial prompt) for delegated work hidden from the main sidebar: ZAVOD automatically wakes your session with the subagent's summary when its turn finishes, so do not poll zavod_get_session in a loop.", sessionBridgeCreatePath, mutating)
 	addSessionTool[sendMessageInput](server, client, "zavod_send_message", "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node. Follow-up messages sent to your own subagent automatically re-arm completion wake delivery.", sessionBridgeSendPath, mutating)
 	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier, permissionMode). Archiving/unarchiving is not allowed for subagent sessions.", sessionBridgeCtrlPath, mutating)
@@ -382,6 +401,29 @@ func handleListNodes(ctx context.Context, deps sessionDeps, args listNodesInput)
 	if err != nil {
 		return mcpListNodesResponse{}, err
 	}
+	if trimmedNode := strings.TrimSpace(args.NodeID); trimmedNode != "" {
+		targetID := trimmedNode
+		if strings.EqualFold(trimmedNode, "local") {
+			targetID = localID
+		}
+		var filtered []domain.NodeInfo
+		for _, n := range nodes {
+			if n.NodeID == targetID {
+				filtered = append(filtered, n)
+				break
+			}
+		}
+		if len(filtered) == 0 {
+			return mcpListNodesResponse{}, fmt.Errorf("%w: node %q not found", domain.ErrNotFound, trimmedNode)
+		}
+		nodes = filtered
+	}
+
+	harnessFilter := strings.TrimSpace(args.Harness)
+	includeModels := harnessFilter != ""
+	if args.IncludeModels != nil {
+		includeModels = *args.IncludeModels
+	}
 	includeProjects := args.IncludeProjects == nil || *args.IncludeProjects
 
 	out := make([]mcpNodeSummary, len(nodes))
@@ -397,7 +439,7 @@ func handleListNodes(ctx context.Context, deps sessionDeps, args listNodesInput)
 			IsLocal:                  n.NodeID == localID,
 			SupportsSessionReadAPI:   n.SupportsSessionReadAPI,
 			SupportsSubagentSessions: n.SupportsSubagentSessions,
-			Harnesses:                compactHarnesses(n.Capabilities),
+			Harnesses:                compactHarnesses(n.Capabilities, harnessFilter, includeModels),
 		}
 		if includeProjects && n.State == domain.NodeStateOnline {
 			wg.Add(1)
@@ -422,19 +464,25 @@ func handleListNodes(ctx context.Context, deps sessionDeps, args listNodesInput)
 	}, nil
 }
 
-func compactHarnesses(caps []domain.Capabilities) []mcpHarnessSummary {
+func compactHarnesses(caps []domain.Capabilities, harnessFilter string, includeModels bool) []mcpHarnessSummary {
 	out := make([]mcpHarnessSummary, 0, len(caps))
 	for _, c := range caps {
-		models := make([]mcpModelSummary, 0, len(c.Models))
-		for _, m := range c.Models {
-			models = append(models, mcpModelSummary{
-				ID:                 m.ID,
-				DisplayName:        m.DisplayName,
-				ThinkingLevels:     slices.Clone(m.ThinkingLevels),
-				ServiceTiers:       slices.Clone(m.ServiceTiers),
-				DefaultServiceTier: m.DefaultServiceTier,
-				IsDefault:          m.IsDefault,
-			})
+		if harnessFilter != "" && !strings.EqualFold(c.Harness, harnessFilter) {
+			continue
+		}
+		var models []mcpModelSummary
+		if includeModels {
+			models = make([]mcpModelSummary, 0, len(c.Models))
+			for _, m := range c.Models {
+				models = append(models, mcpModelSummary{
+					ID:                 m.ID,
+					DisplayName:        m.DisplayName,
+					ThinkingLevels:     slices.Clone(m.ThinkingLevels),
+					ServiceTiers:       slices.Clone(m.ServiceTiers),
+					DefaultServiceTier: m.DefaultServiceTier,
+					IsDefault:          m.IsDefault,
+				})
+			}
 		}
 		out = append(out, mcpHarnessSummary{
 			Harness:               c.Harness,
@@ -446,6 +494,7 @@ func compactHarnesses(caps []domain.Capabilities) []mcpHarnessSummary {
 			DefaultServiceTier:    c.DefaultServiceTier,
 			DefaultPermissionMode: c.DefaultPermissionMode,
 			PermissionModes:       slices.Clone(c.PermissionModes),
+			ModelCount:            len(c.Models),
 			Models:                models,
 		})
 	}
@@ -454,13 +503,17 @@ func compactHarnesses(caps []domain.Capabilities) []mcpHarnessSummary {
 
 func handleListSessions(ctx context.Context, deps sessionDeps, args listSessionsInput) (mcpListSessionsResponse, error) {
 	router := deps.router
+	limit := args.Limit
+	if limit == 0 {
+		limit = defaultMCPSessionListLimit
+	}
 	filter, err := domain.SessionListFilter{
 		Status:           args.Status,
 		IncludeArchived:  args.IncludeArchived,
 		IncludeSubagents: args.IncludeSubagents,
 		ParentSessionID:  args.ParentSessionID,
 		Query:            args.Query,
-		Limit:            args.Limit,
+		Limit:            limit,
 	}.NormalizeAndValidate()
 	if err != nil {
 		return mcpListSessionsResponse{}, err
@@ -472,7 +525,7 @@ func handleListSessions(ctx context.Context, deps sessionDeps, args listSessions
 			return mcpListSessionsResponse{}, err
 		}
 		return mcpListSessionsResponse{
-			Sessions: compactSessionSummaries(items),
+			Sessions: compactSessionSummaries(items, args.IncludePreview),
 		}, nil
 	}
 
@@ -543,12 +596,12 @@ func handleListSessions(ctx context.Context, deps sessionDeps, args listSessions
 	}
 
 	return mcpListSessionsResponse{
-		Sessions: compactSessionSummaries(merged),
+		Sessions: compactSessionSummaries(merged, args.IncludePreview),
 		Warnings: warnings,
 	}, nil
 }
 
-func compactSessionSummaries(items []domain.SessionSummary) []mcpSessionSummary {
+func compactSessionSummaries(items []domain.SessionSummary, includePreview bool) []mcpSessionSummary {
 	out := make([]mcpSessionSummary, 0, len(items))
 	for _, s := range items {
 		projects := slices.Clone(s.ProjectNames)
@@ -557,6 +610,10 @@ func compactSessionSummaries(items []domain.SessionSummary) []mcpSessionSummary 
 		}
 		if projects == nil {
 			projects = []string{}
+		}
+		var preview *mcpResultPreview
+		if includePreview {
+			preview = toMCPResultPreview(s.Result)
 		}
 		out = append(out, mcpSessionSummary{
 			NodeID:              s.NodeID,
@@ -570,7 +627,7 @@ func compactSessionSummaries(items []domain.SessionSummary) []mcpSessionSummary 
 			Projects:            projects,
 			PendingDialogsCount: s.PendingDialogsCount,
 			QueuedCount:         s.QueuedCount,
-			ResultPreview:       s.Result,
+			ResultPreview:       preview,
 			UpdatedAt:           s.UpdatedAt,
 		})
 	}
@@ -580,10 +637,15 @@ func compactSessionSummaries(items []domain.SessionSummary) []mcpSessionSummary 
 func handleGetSession(ctx context.Context, deps sessionDeps, args getSessionInput) (mcpGetSessionResponse, error) {
 	router := deps.router
 	sessionID := strings.TrimSpace(args.SessionID)
+	tail := args.Tail
+	if args.AfterSeq == nil && tail == 0 && args.Limit == 0 {
+		tail = defaultMCPSessionMessagesTail
+	}
+	includeTools := args.IncludeTools || args.IncludeToolOutputs
 	opts, err := domain.ReadSessionMessagesOpts{
 		AfterSeq:     args.AfterSeq,
-		Tail:         args.Tail,
-		IncludeTools: args.IncludeTools,
+		Tail:         tail,
+		IncludeTools: includeTools,
 		Limit:        args.Limit,
 	}.NormalizeAndValidate()
 	if err != nil {
@@ -599,29 +661,68 @@ func handleGetSession(ctx context.Context, deps sessionDeps, args getSessionInpu
 		return mcpGetSessionResponse{}, err
 	}
 
-	projects := detail.Projects
-	if projects == nil {
-		projects = []domain.ProjectRef{}
-	}
-	messages := page.Messages
-	if messages == nil {
-		messages = []domain.SessionDialogueEntry{}
+	messages := compactDialogueMessages(page.Messages, args.IncludeToolOutputs)
+	var result *mcpResultPreview
+	if len(messages) == 0 {
+		result = toMCPResultPreview(detail.Result)
 	}
 
 	return mcpGetSessionResponse{
 		NodeID:         detail.NodeID,
 		NodeEpoch:      page.NodeEpoch,
 		Session:        toMCPSessionMeta(detail.Session),
-		Projects:       projects,
+		Projects:       toMCPProjects(detail.Projects),
 		PendingDialogs: summarizePendingDialogs(detail.PendingDialogs),
 		QueuedCount:    detail.QueuedCount,
-		Result:         detail.Result,
-		Archive:        detail.Archive,
+		Result:         result,
 		LastSeq:        page.LastSeq,
 		HasMore:        page.HasMore,
 		NextAfterSeq:   page.NextAfterSeq,
 		Messages:       messages,
 	}, nil
+}
+
+func compactDialogueMessages(messages []domain.SessionDialogueEntry, includeToolOutputs bool) []domain.SessionDialogueEntry {
+	if len(messages) == 0 {
+		return []domain.SessionDialogueEntry{}
+	}
+	if includeToolOutputs {
+		return messages
+	}
+	out := make([]domain.SessionDialogueEntry, len(messages))
+	for i, m := range messages {
+		if m.ToolCall != nil && (m.ToolCall.Output != "" || m.ToolCall.OutputTruncated) {
+			tc := *m.ToolCall
+			tc.Output = ""
+			tc.OutputTruncated = false
+			m.ToolCall = &tc
+		}
+		out[i] = m
+	}
+	return out
+}
+
+func toMCPProjects(items []domain.ProjectRef) []mcpProjectRef {
+	out := make([]mcpProjectRef, 0, len(items))
+	for _, p := range items {
+		out = append(out, mcpProjectRef{
+			Name: p.Name,
+			Path: p.CanonicalPath,
+			Kind: p.Kind,
+		})
+	}
+	return out
+}
+
+func toMCPResultPreview(r *domain.SessionResultPreview) *mcpResultPreview {
+	if r == nil {
+		return nil
+	}
+	return &mcpResultPreview{
+		TurnID: r.TurnID,
+		Status: r.Status,
+		Text:   r.Text,
+	}
 }
 
 func summarizePendingDialogs(dialogs []domain.Dialog) []mcpPendingDialogSummary {

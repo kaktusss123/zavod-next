@@ -21,7 +21,7 @@ var guide string
 
 const (
 	instructions        = "Use zavod_visualize_guide for interactive diagrams, charts and design comparisons inside the conversation. Publish each view with zavod_visualize and place its returned marker verbatim in its own paragraph in your answer. Prefer this over client-specific visualization paths."
-	sessionInstructions = "ZAVOD session tools are available: use zavod_list_nodes to inspect local/paired nodes, harnesses, and models; zavod_list_sessions and zavod_get_session to list sessions and read projected dialogue; zavod_create_session, zavod_send_message, and zavod_control_session to create, message, stop, restart, archive, or update sessions. For delegated work, call zavod_create_session with kind='subagent' (hidden from the main sidebar) and an initial prompt: when the subagent completes, ZAVOD automatically wakes your session with its summary, so do not poll zavod_get_session in a loop."
+	sessionInstructions = "ZAVOD session tools are available: use zavod_list_nodes to inspect local/paired nodes and harnesses (pass harness or includeModels=true to inspect models); zavod_list_sessions and zavod_get_session to list sessions and read projected dialogue; zavod_create_session, zavod_send_message, and zavod_control_session to create, message, stop, restart, archive, or update sessions. For delegated work, call zavod_create_session with kind='subagent' (hidden from the main sidebar) and an initial prompt: when the subagent completes, ZAVOD automatically wakes your session with its summary, so do not poll zavod_get_session in a loop."
 )
 
 type page struct {
