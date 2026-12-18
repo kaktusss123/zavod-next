@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StreamEvent } from "../../gen/client.js";
+import type { Session, StreamEvent } from "../../gen/client.js";
 import {
   formatSafeDeliveryReason,
   NO_AUTO_RETRY_NOTE,
@@ -13,6 +13,7 @@ import {
   formatToolSummary,
   isTurnActiveInFeed,
   projectStreamTurns,
+  projectStreamTurnsIncremental,
 } from "../xray.js";
 
 describe("projectStreamTurns (Inline X-Ray)", () => {
@@ -2625,6 +2626,210 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     });
     expect(conflictView.showNotice).toBe(true);
     expect(conflictView.details).toContain("Сведения о доставке противоречат друг другу.");
+  });
+
+  it("keeps streaming turns incremental across session, context, queue, and handoff events and short-circuits pure no-op appends", () => {
+    const runningSession: Session = {
+      id: "s1",
+      title: "Live session",
+      status: "running",
+      harness: "codex",
+      workspaceDir: "/tmp/ws",
+      modelId: "gpt-5.4",
+      permissionMode: "workspace-write",
+      sandboxRestartRequired: false,
+      queuePaused: false,
+      hasUncertain: false,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:05Z",
+    };
+
+    const mkEv = (
+      seq: number,
+      streamId: string,
+      payload: StreamEvent["payload"],
+      overrides: Partial<StreamEvent> = {},
+    ): StreamEvent => ({
+      seq,
+      sessionId: "s1",
+      streamId,
+      createdAt: `2026-01-01T00:00:${String(seq).padStart(2, "0")}Z`,
+      payload,
+      ...overrides,
+    });
+
+    // Initial history has completed turn 1 + running turn 2 containing root and streamless session events,
+    // a turnless context event, and a handoff event.
+    const initial: StreamEvent[] = [
+      mkEv(1, "root", { kind: "message", role: "user", text: "Turn 1" }, { turnId: "t1" }),
+      mkEv(2, "root", { kind: "turn", status: "started" }, { turnId: "t1" }),
+      mkEv(3, "root", { kind: "message", role: "assistant", text: "Done 1" }, { turnId: "t1" }),
+      mkEv(4, "root", { kind: "turn", status: "completed" }, { turnId: "t1" }),
+      mkEv(5, "root", { kind: "message", role: "user", text: "Turn 2", deliveryAttemptId: "att-2", inputMode: "send" }, { turnId: "t2" }),
+      mkEv(6, "root", { kind: "session", action: "updated", session: runningSession }),
+      mkEv(7, "", { kind: "session", action: "updated", session: runningSession }),
+      mkEv(8, "root", { kind: "turn", status: "started" }, { turnId: "t2" }),
+      mkEv(9, "root", { kind: "context", contextUsed: 12000, contextLimit: 200000 }),
+      mkEv(10, "root", { kind: "handoff", fromHarness: "codex", toHarness: "agy", strategy: "delta" }),
+    ];
+
+    let state = projectStreamTurnsIncremental(null, initial, "root", 1, { sessionId: "s1" });
+    expect(state.lastTurnStartIdx).toBe(4);
+    expect(state.turns).toEqual(projectStreamTurns(initial, "root", { sessionId: "s1" }));
+
+    // Pure no-op appends (streamless/root session, turnless/matching context, queue, handoff)
+    // must return the exact prev.turns reference without re-projecting.
+    const afterNoops: StreamEvent[] = [
+      ...initial,
+      mkEv(11, "", { kind: "session", action: "updated", session: runningSession }),
+      mkEv(12, "root", { kind: "session", action: "updated", session: runningSession }),
+      mkEv(13, "root", { kind: "context", contextUsed: 14000, contextLimit: 200000 }),
+      mkEv(14, "root", { kind: "context", contextUsed: 15000, contextLimit: 200000 }, { turnId: "t2" }),
+      mkEv(15, "", { kind: "queue", action: "paused", queuePaused: true }),
+      mkEv(16, "root", { kind: "handoff", fromHarness: "agy", toHarness: "codex", strategy: "full" }),
+    ];
+    const noopState = projectStreamTurnsIncremental(state, afterNoops, "root", 1, { sessionId: "s1" });
+    expect(noopState.turns).toBe(state.turns);
+    expect(noopState.turns).toEqual(projectStreamTurns(afterNoops, "root", { sessionId: "s1" }));
+    state = noopState;
+
+    // Mixed batch containing session/context no-ops + active assistant delta must stay on the
+    // incremental tail fast path (preserving exact object identity of completed turn 1).
+    const afterDelta: StreamEvent[] = [
+      ...afterNoops,
+      mkEv(17, "", { kind: "session", action: "updated", session: runningSession }),
+      mkEv(18, "root", { kind: "message", role: "assistant", text: "Hello ", delta: true }, { turnId: "t2" }),
+      mkEv(19, "root", { kind: "context", contextUsed: 16000, contextLimit: 200000 }),
+    ];
+    const deltaState = projectStreamTurnsIncremental(state, afterDelta, "root", 1, { sessionId: "s1" });
+    expect(deltaState.turns[0]).toBe(state.turns[0]);
+    expect(deltaState.turns[1]).not.toBe(state.turns[1]);
+    expect(deltaState.turns).toEqual(projectStreamTurns(afterDelta, "root", { sessionId: "s1" }));
+    state = deltaState;
+
+    // Earlier-timestamp context event on an earlier turn must still fall back and update its eventMeta.
+    const afterEarlierMeta: StreamEvent[] = [
+      ...afterDelta,
+      mkEv(
+        20,
+        "root",
+        { kind: "context", contextUsed: 16500, contextLimit: 200000 },
+        { turnId: "t1", createdAt: "2026-01-01T00:00:00.500Z" },
+      ),
+    ];
+    const earlierMetaState = projectStreamTurnsIncremental(state, afterEarlierMeta, "root", 1, {
+      sessionId: "s1",
+    });
+    expect(earlierMetaState.turns).toEqual(
+      projectStreamTurns(afterEarlierMeta, "root", { sessionId: "s1" }),
+    );
+    expect(earlierMetaState.turns[0].eventMeta?.earliestEventAtMs).toBe(
+      Date.parse("2026-01-01T00:00:00.500Z"),
+    );
+
+    // Pure no-op appends must also return prev.turns directly when prev.lastTurnStartIdx < 0
+    // (e.g. empty turn list or turn without a turnId).
+    const emptyBase = [mkEv(1, "", { kind: "session", action: "updated", session: runningSession })];
+    const emptyState1 = projectStreamTurnsIncremental(null, emptyBase, "root", 1, { sessionId: "s1" });
+    expect(emptyState1.lastTurnStartIdx).toBe(-1);
+    const emptyNext = [
+      ...emptyBase,
+      mkEv(2, "root", { kind: "context", contextUsed: 100, contextLimit: 200000 }),
+    ];
+    const emptyState2 = projectStreamTurnsIncremental(emptyState1, emptyNext, "root", 1, {
+      sessionId: "s1",
+    });
+    expect(emptyState2.turns).toBe(emptyState1.turns);
+    expect(emptyState2.turns).toEqual([]);
+
+    const turnlessBase = [mkEv(1, "root", { kind: "message", role: "user", text: "No turnId" })];
+    const turnlessState1 = projectStreamTurnsIncremental(null, turnlessBase, "root", 1, {
+      sessionId: "s1",
+    });
+    expect(turnlessState1.lastTurnStartIdx).toBe(-1);
+    const turnlessNext = [
+      ...turnlessBase,
+      mkEv(2, "", { kind: "session", action: "updated", session: runningSession }),
+    ];
+    const turnlessState2 = projectStreamTurnsIncremental(turnlessState1, turnlessNext, "root", 1, {
+      sessionId: "s1",
+    });
+    expect(turnlessState2.turns).toBe(turnlessState1.turns);
+    expect(turnlessState2.turns).toEqual(
+      projectStreamTurns(turnlessNext, "root", { sessionId: "s1" }),
+    );
+  });
+
+  it("does not break inline user delta merging when a handoff event occurs in between", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "Hello ", delta: true },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: { kind: "handoff", fromHarness: "codex", toHarness: "agy", strategy: "delta" },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "user", text: "world", delta: true },
+      },
+    ];
+
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.userMessages).toHaveLength(1);
+    expect(turn.userMessages[0].text).toBe("Hello world");
+  });
+
+  it("treats empty sessionId option as unscoped in projectStreamTurnsIncremental matching projectStreamTurns", () => {
+    const base: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "Hello" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: { kind: "turn", status: "started" },
+      },
+    ];
+
+    const state1 = projectStreamTurnsIncremental(null, base, "root", 1, { sessionId: "" });
+    expect(state1.turns).toEqual(projectStreamTurns(base, "root", { sessionId: "" }));
+
+    // Appending an assistant delta with { sessionId: "" } must project it (never drop as foreign).
+    const withDelta: StreamEvent[] = [
+      ...base,
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "World", delta: true },
+      },
+    ];
+    const state2 = projectStreamTurnsIncremental(state1, withDelta, "root", 1, { sessionId: "" });
+    expect(state2.turns).toEqual(projectStreamTurns(withDelta, "root", { sessionId: "" }));
+    expect(state2.turns[0].assistantMessages[0]?.text).toBe("World");
   });
 });
 

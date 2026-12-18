@@ -123,7 +123,8 @@ function breaksInlineUserSequence(payload: StreamEvent["payload"]): boolean {
     payload.kind === "stream" ||
     payload.kind === "queue" ||
     payload.kind === "session" ||
-    payload.kind === "context"
+    payload.kind === "context" ||
+    payload.kind === "handoff"
   ) {
     return false;
   }

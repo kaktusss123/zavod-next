@@ -540,6 +540,34 @@ function eventDeliveryAttemptId(ev: StreamEvent): string | undefined {
   return undefined;
 }
 
+function isTurnProjectionNoop(ev: StreamEvent): boolean {
+  const kind = ev.payload.kind;
+  return (
+    kind === "session" ||
+    kind === "queue" ||
+    kind === "context" ||
+    kind === "handoff"
+  );
+}
+
+function noopMayAffectTurnEventMeta(
+  ev: StreamEvent,
+  streamId: string,
+  turns: readonly XRayTurn[],
+): boolean {
+  if (turns.length === 0 || ev.streamId !== streamId || !ev.turnId || !ev.createdAt) {
+    return false;
+  }
+  const ms = Date.parse(ev.createdAt);
+  if (!Number.isFinite(ms)) return false;
+  const lastTurn = turns[turns.length - 1];
+  if (lastTurn.turnId !== ev.turnId) {
+    return true;
+  }
+  const earliest = lastTurn.eventMeta?.earliestEventAtMs ?? null;
+  return earliest === null || ms < earliest;
+}
+
 interface SafeTailMeta {
   readonly startIdx: number;
   readonly earlierChildToolCallIds: ReadonlySet<string> | null;
@@ -605,6 +633,7 @@ function computeSafeTailMeta(
   const earlierDialogRequestIds = new Set<string>();
   for (let i = 0; i < startIdx; i += 1) {
     const ev = events[i];
+    if (i > 0 && ev.seq <= events[i - 1].seq) return UNSAFE_TAIL;
     if (ev.payload.kind === "stream") {
       const { stream } = ev.payload;
       if (
@@ -633,6 +662,10 @@ function computeSafeTailMeta(
   let sawNonDeltaInlineUser = false;
   for (let i = startIdx; i < events.length; i += 1) {
     const ev = events[i];
+    if (i > 0 && ev.seq <= events[i - 1].seq) return UNSAFE_TAIL;
+    if (isTurnProjectionNoop(ev)) {
+      continue;
+    }
     const attemptId = eventDeliveryAttemptId(ev);
     if (attemptId !== undefined && earlierAttemptIds.has(attemptId)) {
       return UNSAFE_TAIL;
@@ -650,7 +683,7 @@ function computeSafeTailMeta(
       return UNSAFE_TAIL;
     }
     if (ev.turnId && ev.turnId !== lastTurnId) return UNSAFE_TAIL;
-    if (ev.payload.kind === "stream" || ev.payload.kind === "session") return UNSAFE_TAIL;
+    if (ev.payload.kind === "stream") return UNSAFE_TAIL;
     if (
       ev.payload.kind === "tool_call" &&
       ((earlierChildToolCallIds !== null &&
@@ -701,70 +734,109 @@ export function projectStreamTurnsIncremental(
   resetEpoch: number,
   options?: ProjectStreamTurnsOptions,
 ): IncrementalTurnsState {
-  const sessionId = options?.sessionId;
-  if (
+  const sessionId = options?.sessionId || undefined;
+  const matchesPrevBase =
     prev !== null &&
     prev.resetEpoch === resetEpoch &&
     prev.streamId === streamId &&
     prev.sessionId === sessionId &&
-    prev.lastTurnStartIdx >= 0 &&
-    prev.turns.length > 0 &&
     events.length >= prev.events.length &&
     (prev.events.length === 0 ||
-      events[prev.events.length - 1] === prev.events[prev.events.length - 1])
-  ) {
+      events[prev.events.length - 1] === prev.events[prev.events.length - 1]);
+
+  if (matchesPrevBase) {
     if (events.length === prev.events.length) {
       return prev;
     }
-    const lastTurn = prev.turns[prev.turns.length - 1];
-    const lastTurnId = lastTurn.turnId;
-    let canUseTailFastPath = lastTurnId !== undefined;
-    if (canUseTailFastPath) {
-      for (let i = prev.events.length; i < events.length; i += 1) {
-        const ev = events[i];
-        if (
-          ev.streamId !== streamId ||
-          ev.turnId !== lastTurnId ||
-          ev.payload.kind === "stream" ||
-          ev.payload.kind === "dialog" ||
-          ev.payload.kind === "session" ||
-          ev.payload.kind === "handoff" ||
-          (ev.payload.kind === "message" && ev.payload.role === "user") ||
-          (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined) ||
-          (ev.payload.kind === "tool_call" &&
-            ((prev.earlierChildToolCallIds !== null &&
-              prev.earlierChildToolCallIds.has(ev.payload.toolCallId)) ||
-              (prev.earlierChildStreamIds !== null &&
-                ev.payload.childStreamId !== undefined &&
-                prev.earlierChildStreamIds.has(ev.payload.childStreamId))))
-        ) {
-          canUseTailFastPath = false;
-          break;
-        }
+
+    let monotonic = true;
+    let prevSeq =
+      prev.events.length > 0 ? prev.events[prev.events.length - 1].seq : -Infinity;
+    let allNoops = true;
+    for (let i = prev.events.length; i < events.length; i += 1) {
+      const ev = events[i];
+      if (ev.seq <= prevSeq) {
+        monotonic = false;
+        allNoops = false;
+        break;
+      }
+      prevSeq = ev.seq;
+      if (sessionId !== undefined && ev.sessionId !== sessionId) {
+        continue;
+      }
+      if (
+        !isTurnProjectionNoop(ev) ||
+        noopMayAffectTurnEventMeta(ev, streamId, prev.turns)
+      ) {
+        allNoops = false;
       }
     }
+    if (allNoops) {
+      return {
+        ...prev,
+        events,
+      };
+    }
 
-    if (canUseTailFastPath) {
-      const tailEvents = events.slice(prev.lastTurnStartIdx);
-      const tailTurns = projectStreamTurns(tailEvents, streamId, {
-        ...(sessionId !== undefined ? { sessionId } : {}),
-        ...(options?.skipSyntheticChildLaunches
-          ? { skipSyntheticChildLaunches: true }
-          : {}),
-      });
-      if (tailTurns.length === 1 && tailTurns[0].id === lastTurn.id) {
-        const nextTurns = prev.turns.slice(0, -1);
-        nextTurns.push(tailTurns[0]);
-        return {
-          resetEpoch,
-          streamId,
+    if (monotonic && prev.lastTurnStartIdx >= 0 && prev.turns.length > 0) {
+      const lastTurn = prev.turns[prev.turns.length - 1];
+      const lastTurnId = lastTurn.turnId;
+      let canUseTailFastPath = lastTurnId !== undefined;
+      if (canUseTailFastPath) {
+        for (let i = prev.events.length; i < events.length; i += 1) {
+          const ev = events[i];
+          if (sessionId !== undefined && ev.sessionId !== sessionId) {
+            continue;
+          }
+          if (isTurnProjectionNoop(ev)) {
+            if (ev.streamId === streamId && ev.turnId && ev.turnId !== lastTurnId) {
+              canUseTailFastPath = false;
+              break;
+            }
+            continue;
+          }
+          if (
+            ev.streamId !== streamId ||
+            ev.turnId !== lastTurnId ||
+            ev.payload.kind === "stream" ||
+            ev.payload.kind === "dialog" ||
+            (ev.payload.kind === "message" && ev.payload.role === "user") ||
+            (ev.payload.kind === "turn" && ev.payload.deliveryAttemptId !== undefined) ||
+            (ev.payload.kind === "tool_call" &&
+              ((prev.earlierChildToolCallIds !== null &&
+                prev.earlierChildToolCallIds.has(ev.payload.toolCallId)) ||
+                (prev.earlierChildStreamIds !== null &&
+                  ev.payload.childStreamId !== undefined &&
+                  prev.earlierChildStreamIds.has(ev.payload.childStreamId))))
+          ) {
+            canUseTailFastPath = false;
+            break;
+          }
+        }
+      }
+
+      if (canUseTailFastPath) {
+        const tailEvents = events.slice(prev.lastTurnStartIdx);
+        const tailTurns = projectStreamTurns(tailEvents, streamId, {
           ...(sessionId !== undefined ? { sessionId } : {}),
-          events,
-          turns: nextTurns,
-          lastTurnStartIdx: prev.lastTurnStartIdx,
-          earlierChildToolCallIds: prev.earlierChildToolCallIds,
-          earlierChildStreamIds: prev.earlierChildStreamIds,
-        };
+          ...(options?.skipSyntheticChildLaunches
+            ? { skipSyntheticChildLaunches: true }
+            : {}),
+        });
+        if (tailTurns.length === 1 && tailTurns[0].id === lastTurn.id) {
+          const nextTurns = prev.turns.slice(0, -1);
+          nextTurns.push(tailTurns[0]);
+          return {
+            resetEpoch,
+            streamId,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            events,
+            turns: nextTurns,
+            lastTurnStartIdx: prev.lastTurnStartIdx,
+            earlierChildToolCallIds: prev.earlierChildToolCallIds,
+            earlierChildStreamIds: prev.earlierChildStreamIds,
+          };
+        }
       }
     }
   }
@@ -1578,7 +1650,8 @@ export function projectStreamTurns(
       case "stream":
       case "queue":
       case "session":
-        // Plan/context events are projected via dedicated projections; state events are folded by SessionStore.
+      case "handoff":
+        // Plan/context/handoff events are projected via dedicated projections; state events are folded by SessionStore.
         break;
     }
   }

@@ -11,6 +11,7 @@ export interface SessionEventIndexAppendResult {
   readonly globalDeliveryTouched: boolean;
   readonly sessionEventsTouched: boolean;
   readonly usageTouched: boolean;
+  readonly handoffTouched: boolean;
   readonly childOutcomesTouched: boolean;
   readonly dialogTouched: boolean;
   readonly uncertainTouched: boolean;
@@ -19,6 +20,11 @@ export interface SessionEventIndexAppendResult {
 interface CachedStreamSlice {
   readonly key: string;
   readonly events: readonly StreamEvent[];
+  readonly lastSeq: number;
+  readonly ownLen: number;
+  readonly childLen: number;
+  readonly globalLen: number;
+  readonly sessionLen: number;
 }
 
 function isTurnDeliveryReceipt(
@@ -116,12 +122,14 @@ export class SessionEventIndex {
   private hasStreamlessReceipt = false;
   private sessionEvents: StreamEvent[] = [];
   private usageTurnEvents: StreamEvent[] = [];
+  private handoffEvents: StreamEvent[] = [];
   private childOutcomeEvents: StreamEvent[] = [];
   private dialogEvents: StreamEvent[] = [];
 
   private globalDeliveryVersion = 0;
   private sessionEventsVersion = 0;
   private usageVersion = 0;
+  private handoffVersion = 0;
   private childOutcomesVersion = 0;
   private dialogVersion = 0;
   private uncertainVersion = 0;
@@ -129,6 +137,7 @@ export class SessionEventIndex {
   private readonly relevantCache = new Map<string, CachedStreamSlice>();
   private sessionSnapshot: readonly StreamEvent[] | null = null;
   private usageSnapshot: readonly StreamEvent[] | null = null;
+  private handoffSnapshot: readonly StreamEvent[] | null = null;
   private childOutcomesSnapshot: readonly StreamEvent[] | null = null;
   private dialogSnapshot: readonly StreamEvent[] | null = null;
 
@@ -150,17 +159,20 @@ export class SessionEventIndex {
     this.hasStreamlessReceipt = false;
     this.sessionEvents = [];
     this.usageTurnEvents = [];
+    this.handoffEvents = [];
     this.childOutcomeEvents = [];
     this.dialogEvents = [];
     this.relevantCache.clear();
     this.sessionSnapshot = null;
     this.usageSnapshot = null;
+    this.handoffSnapshot = null;
     this.childOutcomesSnapshot = null;
     this.dialogSnapshot = null;
 
     this.globalDeliveryVersion += 1;
     this.sessionEventsVersion += 1;
     this.usageVersion += 1;
+    this.handoffVersion += 1;
     this.childOutcomesVersion += 1;
     this.dialogVersion += 1;
     this.uncertainVersion += 1;
@@ -181,6 +193,7 @@ export class SessionEventIndex {
       globalDeliveryTouched: false,
       sessionEventsTouched: false,
       usageTouched: false,
+      handoffTouched: false,
       childOutcomesTouched: false,
       dialogTouched: false,
       uncertainTouched: false,
@@ -199,7 +212,6 @@ export class SessionEventIndex {
 
     if (flags.globalDeliveryTouched) {
       this.globalDeliveryVersion += 1;
-      this.relevantCache.clear();
     }
     if (flags.sessionEventsTouched) {
       this.sessionEventsVersion += 1;
@@ -208,6 +220,10 @@ export class SessionEventIndex {
     if (flags.usageTouched) {
       this.usageVersion += 1;
       this.usageSnapshot = null;
+    }
+    if (flags.handoffTouched) {
+      this.handoffVersion += 1;
+      this.handoffSnapshot = null;
     }
     if (flags.childOutcomesTouched) {
       this.childOutcomesVersion += 1;
@@ -220,17 +236,6 @@ export class SessionEventIndex {
     if (flags.uncertainTouched) {
       this.uncertainVersion += 1;
     }
-    for (const streamId of touchedStreamIds) {
-      this.relevantCache.delete(`${streamId}\u00000`);
-      this.relevantCache.delete(`${streamId}\u00001`);
-    }
-    if (flags.sessionEventsTouched) {
-      for (const key of this.relevantCache.keys()) {
-        if (key.endsWith("\u00001")) {
-          this.relevantCache.delete(key);
-        }
-      }
-    }
 
     return {
       appendedCount: flags.appendedCount,
@@ -240,6 +245,7 @@ export class SessionEventIndex {
       globalDeliveryTouched: flags.globalDeliveryTouched,
       sessionEventsTouched: flags.sessionEventsTouched,
       usageTouched: flags.usageTouched,
+      handoffTouched: flags.handoffTouched,
       childOutcomesTouched: flags.childOutcomesTouched,
       dialogTouched: flags.dialogTouched,
       uncertainTouched: flags.uncertainTouched,
@@ -283,6 +289,10 @@ export class SessionEventIndex {
     return this.usageVersion;
   }
 
+  getHandoffVersion(): number {
+    return this.handoffVersion;
+  }
+
   getChildOutcomesVersion(): number {
     return this.childOutcomesVersion;
   }
@@ -309,7 +319,9 @@ export class SessionEventIndex {
     const needsGlobalDelivery =
       this.globalDeliveryEvents.length > 0 &&
       (this.streamsWithDeliveryAttempts.has(streamId) || this.hasStreamlessReceipt);
+    const global = needsGlobalDelivery ? this.globalDeliveryEvents : EMPTY_EVENTS;
     const needsSessionEvents = includeSessionEvents && this.sessionEvents.length > 0;
+    const session = needsSessionEvents ? this.sessionEvents : EMPTY_EVENTS;
 
     const cacheKey = `${streamId}\u0000${includeSessionEvents ? "1" : "0"}`;
     const versionKey = `${this.streamVersions.get(streamId) ?? 0}:${
@@ -321,23 +333,92 @@ export class SessionEventIndex {
     }
 
     if (
+      cached &&
+      own.length >= cached.ownLen &&
+      childLaunches.length >= cached.childLen &&
+      global.length >= cached.globalLen &&
+      session.length >= cached.sessionLen
+    ) {
+      const canAppendTail =
+        (own.length === cached.ownLen || own[cached.ownLen].seq > cached.lastSeq) &&
+        (childLaunches.length === cached.childLen ||
+          childLaunches[cached.childLen].seq > cached.lastSeq) &&
+        (global.length === cached.globalLen ||
+          global[cached.globalLen].seq > cached.lastSeq) &&
+        (session.length === cached.sessionLen ||
+          session[cached.sessionLen].seq > cached.lastSeq);
+
+      if (canAppendTail) {
+        const tails: (readonly StreamEvent[])[] = [];
+        if (own.length > cached.ownLen) tails.push(own.slice(cached.ownLen));
+        if (childLaunches.length > cached.childLen) {
+          tails.push(childLaunches.slice(cached.childLen));
+        }
+        if (global.length > cached.globalLen) tails.push(global.slice(cached.globalLen));
+        if (session.length > cached.sessionLen) {
+          tails.push(session.slice(cached.sessionLen));
+        }
+
+        const snapshot =
+          tails.length === 0
+            ? cached.events
+            : (() => {
+                const mergedTail =
+                  tails.length === 1 ? tails[0] : mergeSortedUniqueBySeq(tails);
+                return cached.events.length === 0
+                  ? mergedTail
+                  : cached.events.concat(mergedTail);
+              })();
+        const lastSeq =
+          snapshot.length > 0 ? snapshot[snapshot.length - 1].seq : -Infinity;
+        this.relevantCache.set(cacheKey, {
+          key: versionKey,
+          events: snapshot,
+          lastSeq,
+          ownLen: own.length,
+          childLen: childLaunches.length,
+          globalLen: global.length,
+          sessionLen: session.length,
+        });
+        return snapshot;
+      }
+    }
+
+    let snapshot: readonly StreamEvent[];
+    if (
       childLaunches.length === 0 &&
       !needsGlobalDelivery &&
       !needsSessionEvents
     ) {
-      const snapshot = own.length === 0 ? EMPTY_EVENTS : own.slice();
-      this.relevantCache.set(cacheKey, { key: versionKey, events: snapshot });
-      return snapshot;
+      snapshot = own.length === 0 ? EMPTY_EVENTS : own.slice();
+    } else {
+      const lists: (readonly StreamEvent[])[] = [own];
+      if (childLaunches.length > 0) lists.push(childLaunches);
+      if (needsGlobalDelivery) lists.push(global);
+      if (needsSessionEvents) lists.push(session);
+
+      const merged = mergeSortedUniqueBySeq(lists);
+      snapshot =
+        merged === EMPTY_EVENTS
+          ? EMPTY_EVENTS
+          : merged === own ||
+              merged === childLaunches ||
+              merged === global ||
+              merged === session
+            ? merged.slice()
+            : merged;
     }
 
-    const lists: (readonly StreamEvent[])[] = [own];
-    if (childLaunches.length > 0) lists.push(childLaunches);
-    if (needsGlobalDelivery) lists.push(this.globalDeliveryEvents);
-    if (needsSessionEvents) lists.push(this.sessionEvents);
-
-    const merged = mergeSortedUniqueBySeq(lists);
-    const snapshot = merged === own ? own.slice() : merged;
-    this.relevantCache.set(cacheKey, { key: versionKey, events: snapshot });
+    const lastSeq = snapshot.length > 0 ? snapshot[snapshot.length - 1].seq : -Infinity;
+    this.relevantCache.set(cacheKey, {
+      key: versionKey,
+      events: snapshot,
+      lastSeq,
+      ownLen: own.length,
+      childLen: childLaunches.length,
+      globalLen: global.length,
+      sessionLen: session.length,
+    });
     return snapshot;
   }
 
@@ -357,6 +438,16 @@ export class SessionEventIndex {
           : this.usageTurnEvents.slice();
     }
     return this.usageSnapshot;
+  }
+
+  getHandoffEvents(): readonly StreamEvent[] {
+    if (this.handoffSnapshot === null) {
+      this.handoffSnapshot =
+        this.handoffEvents.length === 0
+          ? EMPTY_EVENTS
+          : this.handoffEvents.slice();
+    }
+    return this.handoffSnapshot;
   }
 
   getChildOutcomeEvents(): readonly StreamEvent[] {
@@ -400,6 +491,7 @@ export class SessionEventIndex {
         globalDeliveryTouched: boolean;
         sessionEventsTouched: boolean;
         usageTouched: boolean;
+        handoffTouched: boolean;
         childOutcomesTouched: boolean;
         dialogTouched: boolean;
         uncertainTouched: boolean;
@@ -511,10 +603,19 @@ export class SessionEventIndex {
       }
 
       case "context":
-      case "compaction":
-      case "handoff": {
+      case "compaction": {
         this.usageTurnEvents.push(ev);
         if (tracker) tracker.flags.usageTouched = true;
+        break;
+      }
+
+      case "handoff": {
+        this.usageTurnEvents.push(ev);
+        this.handoffEvents.push(ev);
+        if (tracker) {
+          tracker.flags.usageTouched = true;
+          tracker.flags.handoffTouched = true;
+        }
         break;
       }
 

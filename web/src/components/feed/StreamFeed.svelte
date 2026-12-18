@@ -98,6 +98,7 @@
     projectedPlan?: XRayPlan | null;
     streamId: string;
     events: readonly StreamEvent[];
+    handoffEvents?: readonly StreamEvent[];
     getStreamEvents?: (streamId: string) => readonly StreamEvent[];
     streams: readonly Stream[];
     sessionStatus?: Session["status"];
@@ -137,6 +138,7 @@
     projectedPlan,
     streamId,
     events,
+    handoffEvents: indexedHandoffEvents,
     getStreamEvents,
     streams,
     sessionStatus,
@@ -237,8 +239,8 @@
   > = Object.create(null);
 
   const feedRows = $derived.by<FeedRow[]>(() => {
-    const handoffEvents = isRootStream
-      ? events.filter(
+    const rootHandoffEvents = isRootStream
+      ? (indexedHandoffEvents ?? events).filter(
           (ev): ev is StreamEvent & { payload: Extract<StreamEvent["payload"], { kind: "handoff" }> } =>
             ev.streamId === streamId && ev.payload.kind === "handoff",
         )
@@ -255,8 +257,8 @@
     for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
       const turn = turns[turnIndex];
       const turnSeq = turn.firstSeq ?? Number.MAX_SAFE_INTEGER;
-      while (hi < handoffEvents.length && handoffEvents[hi].seq < turnSeq) {
-        const hev = handoffEvents[hi];
+      while (hi < rootHandoffEvents.length && rootHandoffEvents[hi].seq < turnSeq) {
+        const hev = rootHandoffEvents[hi];
         rows.push({
           kind: "handoff",
           id: `handoff:${hev.seq}`,
@@ -293,8 +295,8 @@
       rows.push(row);
     }
 
-    while (hi < handoffEvents.length) {
-      const hev = handoffEvents[hi];
+    while (hi < rootHandoffEvents.length) {
+      const hev = rootHandoffEvents[hi];
       rows.push({
         kind: "handoff",
         id: `handoff:${hev.seq}`,

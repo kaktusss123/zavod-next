@@ -710,4 +710,201 @@ describe("SessionEventIndex", () => {
     expect(idx.getUsageVersion()).toBeGreaterThan(v1);
     expect(idx.getUsageTurnEvents().map((e) => e.seq)).toEqual([1, 2, 3]);
   });
+
+  it("indexes handoff events independently and exposes a stable SessionStore.handoffEvents slice", () => {
+    const idx = new SessionEventIndex();
+    idx.reset(
+      [
+        makeEvent(1, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-1" }),
+        makeEvent(2, "sess-1:root", {
+          kind: "handoff",
+          fromHarness: "codex",
+          toHarness: "agy",
+          strategy: "full",
+        }),
+      ],
+      "sess-1",
+    );
+    expect(idx.getHandoffEvents().map((e) => e.seq)).toEqual([2]);
+    expect(idx.getUsageTurnEvents().map((e) => e.seq)).toEqual([1, 2]);
+    const hv0 = idx.getHandoffVersion();
+
+    const nonHandoff = idx.append([
+      makeEvent(3, "sess-1:root", { kind: "message", role: "assistant", text: "hi", delta: true }, { turnId: "t-1" }),
+    ]);
+    expect(nonHandoff.handoffTouched).toBe(false);
+    expect(idx.getHandoffVersion()).toBe(hv0);
+
+    const withHandoff = idx.append([
+      makeEvent(4, "sess-1:root", {
+        kind: "handoff",
+        fromHarness: "agy",
+        toHarness: "codex",
+        strategy: "delta",
+      }),
+    ]);
+    expect(withHandoff.handoffTouched).toBe(true);
+    expect(withHandoff.usageTouched).toBe(true);
+    expect(idx.getHandoffVersion()).toBeGreaterThan(hv0);
+    expect(idx.getHandoffEvents().map((e) => e.seq)).toEqual([2, 4]);
+
+    // Verify SessionStore exposes handoffEvents and preserves reference across non-handoff appends.
+    const store = new SessionStore({ send: () => true });
+    const subId = store.open("node-1", "sess-1");
+    store.handleFrame({
+      type: "session.snapshot",
+      subId,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 2,
+      state: {
+        session: makeSession(),
+        streams: [makeStream("sess-1:root")],
+        events: [
+          makeEvent(1, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-1" }),
+          makeEvent(2, "sess-1:root", {
+            kind: "handoff",
+            fromHarness: "codex",
+            toHarness: "agy",
+            strategy: "full",
+          }),
+        ],
+        queue: [],
+        dialogs: [],
+        projects: [],
+        sandboxRestartRequired: false,
+      },
+    });
+    const initialHandoffs = store.handoffEvents;
+    expect(initialHandoffs.map((e) => e.seq)).toEqual([2]);
+
+    store.handleFrame({
+      type: "session.events",
+      subId,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        makeEvent(3, "sess-1:root", { kind: "message", role: "assistant", text: "ok", delta: true }, { turnId: "t-1" }),
+      ],
+    });
+    expect(store.handoffEvents).toBe(initialHandoffs);
+
+    store.handleFrame({
+      type: "session.events",
+      subId,
+      nodeId: "node-1",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        makeEvent(4, "sess-1:root", {
+          kind: "handoff",
+          fromHarness: "agy",
+          toHarness: "codex",
+          strategy: "delta",
+        }),
+      ],
+    });
+    expect(store.handoffEvents).not.toBe(initialHandoffs);
+    expect(store.handoffEvents.map((e) => e.seq)).toEqual([2, 4]);
+  });
+
+  it("matches full reset incrementally across monotonic tail appends, duplicate seq overlaps, and non-monotonic visibility transitions", () => {
+    const subA = makeStream("sess-1:sub-a", {
+      parentStreamId: "sess-1:root",
+      parentToolCallId: "tc-sub-a",
+    });
+
+    const timeline: StreamEvent[] = [
+      // Initial root event without delivery attempts yet
+      makeEvent(1, "sess-1:root", { kind: "turn", status: "started" }, { turnId: "t-1" }),
+      // Sibling delivery attempt populates globalDeliveryEvents BEFORE root uses global deliveries
+      makeEvent(
+        2,
+        "sess-1:sub-b",
+        { kind: "message", role: "user", text: "Sub B prompt", deliveryAttemptId: "att-b", inputMode: "send" },
+        { turnId: "sb-1" },
+      ),
+      makeEvent(3, "sess-1:root", { kind: "message", role: "assistant", text: "A", delta: true }, { turnId: "t-1" }),
+      // First delivery attempt on root flips needsGlobalDelivery false -> true while global[0].seq (2) <= cached.lastSeq (3)
+      // AND appears in both own and globalDeliveryEvents (same seq 4) -> forces fallback merge + dedup.
+      makeEvent(
+        4,
+        "sess-1:root",
+        { kind: "message", role: "user", text: "Root prompt", deliveryAttemptId: "att-root", inputMode: "send" },
+        { turnId: "t-2" },
+      ),
+      // Streamless turn receipt (globalDeliveryEvents only)
+      makeEvent(
+        5,
+        "",
+        { kind: "turn", status: "started", deliveryAttemptId: "att-root", deliveryState: "delivered" },
+        { turnId: "t-2" },
+      ),
+      // Root-scoped session event appears in both own and sessionEvents (same seq 6)
+      makeEvent(6, "sess-1:root", { kind: "session", action: "updated", session: makeSession() }),
+      // Streamless session event (sessionEvents only)
+      makeEvent(7, "", { kind: "session", action: "updated", session: makeSession() }),
+      // Child launch event (childStreamEventsByParent only)
+      makeEvent(8, "sess-1:sub-a", { kind: "stream", stream: subA }),
+      // Child own event
+      makeEvent(9, "sess-1:sub-a", { kind: "turn", status: "started" }, { turnId: "sa-1" }),
+      // Root assistant delta (own only)
+      makeEvent(10, "sess-1:root", { kind: "message", role: "assistant", text: "B", delta: true }, { turnId: "t-2" }),
+      // Multi-event batch mixing own + session + global receipt
+      makeEvent(11, "sess-1:root", { kind: "message", role: "assistant", text: "C", delta: true }, { turnId: "t-2" }),
+      makeEvent(12, "", { kind: "queue", action: "paused", queuePaused: true }),
+      makeEvent(13, "sess-1:root", { kind: "session", action: "updated", session: makeSession() }),
+    ];
+
+    const idxIncr = new SessionEventIndex();
+    idxIncr.reset(timeline.slice(0, 1), "sess-1");
+
+    const seen: StreamEvent[] = [timeline[0]];
+    const assertParity = () => {
+      const idxFull = new SessionEventIndex();
+      idxFull.reset(seen, "sess-1");
+      for (const streamId of ["sess-1:root", "sess-1:sub-a", "sess-1:sub-b"]) {
+        for (const includeSession of [false, true]) {
+          expect(idxIncr.getStreamRelevantEvents(streamId, includeSession)).toEqual(
+            idxFull.getStreamRelevantEvents(streamId, includeSession),
+          );
+        }
+      }
+    };
+
+    assertParity();
+
+    // Prime snapshots and verify earlier snapshots are never mutated by subsequent appends.
+    const rootSnapshots: Array<{ len: number; ref: readonly StreamEvent[] }> = [];
+    for (let i = 1; i < 10; i += 1) {
+      const beforeRef = idxIncr.getStreamRelevantEvents("sess-1:root", true);
+      rootSnapshots.push({ len: beforeRef.length, ref: beforeRef });
+      idxIncr.append([timeline[i]]);
+      seen.push(timeline[i]);
+      assertParity();
+    }
+
+    // Append batch + out-of-order/duplicate seq noise (ignored by append)
+    idxIncr.append([timeline[10], timeline[11], timeline[12], timeline[5], timeline[1]]);
+    seen.push(timeline[10], timeline[11], timeline[12]);
+    assertParity();
+
+    // Every previously captured snapshot must remain immutable at its original length.
+    for (const snap of rootSnapshots) {
+      expect(snap.ref).toHaveLength(snap.len);
+    }
+
+    // Also verify reset() starting from session-only events (empty own list) doesn't alias internal sessionEvents.
+    const sessionOnly = new SessionEventIndex();
+    sessionOnly.reset([timeline[6]], "sess-1");
+    const beforeOwn = sessionOnly.getStreamRelevantEvents("sess-1:root", true);
+    expect(beforeOwn.map((e) => e.seq)).toEqual([7]);
+    sessionOnly.append([timeline[9], timeline[12]]);
+    expect(beforeOwn.map((e) => e.seq)).toEqual([7]);
+    expect(sessionOnly.getStreamRelevantEvents("sess-1:root", true).map((e) => e.seq)).toEqual([
+      7, 10, 13,
+    ]);
+  });
 });

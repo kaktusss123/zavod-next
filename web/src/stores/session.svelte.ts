@@ -185,6 +185,7 @@ export class SessionStore {
   private globalDeliveryVersion = $state(0);
   private sessionEventsVersion = $state(0);
   private usageVersion = $state(0);
+  private handoffVersion = $state(0);
   private childOutcomesVersion = $state(0);
   private dialogVersion = $state(0);
   private uncertainVersion = $state(0);
@@ -266,6 +267,12 @@ export class SessionStore {
     void this.indexResetVersion;
     void this.usageVersion;
     return this.eventIndex.getUsageTurnEvents();
+  });
+
+  handoffEvents = $derived.by<readonly StreamEvent[]>(() => {
+    void this.indexResetVersion;
+    void this.handoffVersion;
+    return this.eventIndex.getHandoffEvents();
   });
 
   childOutcomeEvents = $derived.by<readonly StreamEvent[]>(() => {
@@ -1010,6 +1017,7 @@ export class SessionStore {
     this.globalDeliveryVersion = this.eventIndex.getGlobalDeliveryVersion();
     this.sessionEventsVersion = this.eventIndex.getSessionEventsVersion();
     this.usageVersion = this.eventIndex.getUsageVersion();
+    this.handoffVersion = this.eventIndex.getHandoffVersion();
     this.childOutcomesVersion = this.eventIndex.getChildOutcomesVersion();
     this.dialogVersion = this.eventIndex.getDialogVersion();
     this.uncertainVersion = this.eventIndex.getUncertainVersion();
@@ -1041,6 +1049,9 @@ export class SessionStore {
     }
     if (delta.usageTouched) {
       this.usageVersion = this.eventIndex.getUsageVersion();
+    }
+    if (delta.handoffTouched) {
+      this.handoffVersion = this.eventIndex.getHandoffVersion();
     }
     if (delta.childOutcomesTouched) {
       this.childOutcomesVersion = this.eventIndex.getChildOutcomesVersion();

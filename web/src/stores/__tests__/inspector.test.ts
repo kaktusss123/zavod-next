@@ -13,6 +13,7 @@ import type {
 } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
+  buildProjectRootIdentity,
   diffFileKey,
   InspectorStore,
   type ChangesScope,
@@ -1517,6 +1518,214 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
       projects: [],
     });
     expect(inspector.viewer.open).toBe(false);
+    inspector.destroy();
+  });
+
+  it("uses synced nodeEpoch consistently in openFile and refreshOpenFile and never strands loading when root authorization drops in flight", async () => {
+    const firstFile: FileContent = {
+      path: "/repo/a/AGENTS.md",
+      content: "# AGENTS",
+      sizeBytes: 8,
+      binary: false,
+      truncated: false,
+    };
+    const inFlightResolve = deferred<FileContent>();
+    const inFlightReject = deferred<FileContent>();
+    const superseded = deferred<FileContent>();
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockResolvedValueOnce(firstFile)
+      .mockResolvedValueOnce(firstFile)
+      .mockReturnValueOnce(inFlightResolve.promise)
+      .mockReturnValueOnce(inFlightReject.promise)
+      .mockReturnValueOnce(superseded.promise)
+      .mockResolvedValueOnce(firstFile);
+
+    const api = createMockApi({ readSessionFile });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    const projA: ProjectRef = {
+      name: "repo-a",
+      canonicalPath: "/repo/a",
+      kind: "repo",
+      bindingId: "bind-1",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+    openWithSnapshot(session, "node-A", "sess-A", [projA]);
+
+    // Sync active session with a newer live nodeEpoch ("epoch-2") while session cursor still holds "epoch-1".
+    const onRootRevoked = vi.fn();
+    inspector.syncActiveSession("node-A", "sess-A", session.openGeneration, true, {
+      nodeEpoch: "epoch-2",
+      projects: session.projects,
+      onRootRevoked,
+    });
+
+    // Opening with a stale epoch-1 root must be rejected immediately without calling readSessionFile.
+    const staleRoot = buildProjectRootIdentity("node-A", "epoch-1", "sess-A", projA);
+    await inspector.openFile("node-A", "sess-A", "k-stale", "/repo/a/AGENTS.md", null, "AGENTS.md", {
+      root: staleRoot,
+    });
+    expect(inspector.viewer.open).toBe(false);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(readSessionFile).not.toHaveBeenCalled();
+
+    // Opening with an epoch-2 root matching syncedActiveSession succeeds and refreshOpenFile agrees.
+    const liveRoot = buildProjectRootIdentity("node-A", "epoch-2", "sess-A", projA);
+    await inspector.openFile("node-A", "sess-A", "k-live", "/repo/a/AGENTS.md", null, "AGENTS.md", {
+      root: liveRoot,
+    });
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.file?.content).toBe("# AGENTS");
+
+    await inspector.refreshOpenFile();
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(readSessionFile).toHaveBeenCalledTimes(2);
+
+    // If root authorization drops in flight BEFORE syncActiveSession runs (resolve path),
+    // openFile must close the viewer and notify onRootRevoked once without double-firing on later sync.
+    const pendingResolve = inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k-resolve",
+      "/repo/a/AGENTS.md",
+      null,
+      "AGENTS.md",
+      { root: liveRoot },
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(true);
+    session.projects = [];
+    inFlightResolve.resolve(firstFile);
+    await pendingResolve;
+    expect(inspector.viewer.open).toBe(false);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.file).toBeNull();
+    expect(onRootRevoked).toHaveBeenCalledTimes(1);
+    expect(onRootRevoked).toHaveBeenLastCalledWith(liveRoot);
+    inspector.syncActiveSession("node-A", "sess-A", session.openGeneration, true, {
+      nodeEpoch: "epoch-2",
+      projects: session.projects,
+      onRootRevoked,
+    });
+    expect(onRootRevoked).toHaveBeenCalledTimes(1);
+
+    // Same guarantee on the reject path when root authorization drops in flight.
+    session.projects = [projA];
+    const pendingReject = inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k-reject",
+      "/repo/a/AGENTS.md",
+      null,
+      "AGENTS.md",
+      { root: liveRoot },
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(true);
+    session.projects = [];
+    inFlightReject.reject(new Error("403 forbidden"));
+    await pendingReject;
+    expect(inspector.viewer.open).toBe(false);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.error).toBeNull();
+    expect(onRootRevoked).toHaveBeenCalledTimes(2);
+    expect(onRootRevoked).toHaveBeenLastCalledWith(liveRoot);
+    inspector.syncActiveSession("node-A", "sess-A", session.openGeneration, true, {
+      nodeEpoch: "epoch-2",
+      projects: session.projects,
+      onRootRevoked,
+    });
+    expect(onRootRevoked).toHaveBeenCalledTimes(2);
+
+    // Negative control: a superseded request settling after a newer openFile must not close the newer viewer.
+    session.projects = [projA];
+    const pendingOld = inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k-old",
+      "/repo/a/OLD.md",
+      null,
+      "OLD.md",
+      { root: liveRoot },
+    );
+    await inspector.openFile(
+      "node-A",
+      "sess-A",
+      "k-new",
+      "/repo/a/AGENTS.md",
+      null,
+      "AGENTS.md",
+      { root: liveRoot },
+    );
+    superseded.resolve(firstFile);
+    await pendingOld;
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.fileKey).toBe("k-new");
+    expect(onRootRevoked).toHaveBeenCalledTimes(2);
+
+    inspector.destroy();
+  });
+
+  it("drops stale synced epoch when session.history clears sessionCursor before syncActiveSession runs", async () => {
+    const fileContent: FileContent = {
+      path: "/repo/a/AGENTS.md",
+      content: "# AGENTS after reconnect",
+      sizeBytes: 24,
+      binary: false,
+      truncated: false,
+    };
+    const readSessionFile = vi
+      .fn<ZavodApi["readSessionFile"]>()
+      .mockResolvedValue(fileContent);
+    const api = createMockApi({ readSessionFile });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+
+    const projA: ProjectRef = {
+      name: "repo-a",
+      canonicalPath: "/repo/a",
+      kind: "repo",
+      bindingId: "bind-1",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+    openWithSnapshot(session, "node-A", "sess-A", [projA]);
+    inspector.syncActiveSession("node-A", "sess-A", session.openGeneration, true, {
+      nodeEpoch: "epoch-1",
+      projects: session.projects,
+    });
+
+    // Reconnect starts full paged history on epoch-2, clearing sessionCursor ("epoch-1" -> undefined)
+    // before Svelte $effect runs syncActiveSession.
+    const nextSubId = session.resubscribe(true)!;
+    session.handleFrame({
+      type: "session.history",
+      subId: nextSubId,
+      nodeId: "node-A",
+      sessionId: "sess-A",
+      nodeEpoch: "epoch-2",
+      baseSeq: 0,
+      seq: 5,
+      index: 0,
+      done: false,
+      session: makeSession({ id: "sess-A" }),
+    });
+    expect(session.getCursor("node-A", "sess-A")).toBeUndefined();
+
+    // Opening a file with the new epoch-2 root must succeed instead of being rejected by stale epoch-1.
+    const epoch2Root = buildProjectRootIdentity("node-A", "epoch-2", "sess-A", projA);
+    await inspector.openFile("node-A", "sess-A", "k-e2", "/repo/a/AGENTS.md", null, "AGENTS.md", {
+      root: epoch2Root,
+    });
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.file?.content).toBe("# AGENTS after reconnect");
+    expect(readSessionFile).toHaveBeenCalledTimes(1);
+
     inspector.destroy();
   });
 });

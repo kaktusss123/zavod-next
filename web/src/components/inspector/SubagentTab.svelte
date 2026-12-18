@@ -850,6 +850,7 @@
             streamId={subagentSession.rootStream?.id ?? ""}
             projectedTurns={externalTurns}
             events={subagentSession.rootRelevantEvents}
+            handoffEvents={subagentSession.handoffEvents}
             getStreamEvents={(id) => subagentSession.getStreamRelevantEvents(id)}
             streams={subagentSession.streams}
             sessionStatus={subagentSession.session?.status}
