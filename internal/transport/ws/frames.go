@@ -95,6 +95,18 @@ func encodeNodeUpdate(nodeID string, status domain.NodeUpdateStatus) ([]byte, er
 	return json.Marshal(frame)
 }
 
+func encodeNodeProjectClones(nodeID string, jobs []domain.ProjectCloneJob) ([]byte, error) {
+	var frame api.WSServerFrame
+	if err := frame.FromNodeProjectClonesFrame(api.NodeProjectClonesFrame{
+		Type:   api.NodeProjectClonesFrameTypeNodeProjectClones,
+		NodeId: nodeID,
+		Jobs:   convert.ProjectCloneJobsToAPI(jobs),
+	}); err != nil {
+		return nil, err
+	}
+	return json.Marshal(frame)
+}
+
 func encodeNodeCapabilities(nodeID string, caps []domain.Capabilities) ([]byte, error) {
 	apiCaps := make([]api.Capabilities, 0, len(caps))
 	for _, c := range caps {

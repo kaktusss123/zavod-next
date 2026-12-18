@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -238,5 +239,83 @@ func TestHTTPProjectCatalogAndDirectoryListing(t *testing.T) {
 	_ = forbidRes.Body.Close()
 	if forbidRes.StatusCode != http.StatusForbidden {
 		t.Fatalf("secretDir clone status = %d, want 403", forbidRes.StatusCode)
+	}
+
+	// 5. Async observable clone jobs (/projects/clones): start (202), list, complete, dismiss (DELETE).
+	if nodesResp.Nodes[0].SupportsProjectCloneJobs == nil || !*nodesResp.Nodes[0].SupportsProjectCloneJobs {
+		t.Fatalf("Nodes = %+v, want SupportsProjectCloneJobs=true", nodesResp.Nodes)
+	}
+
+	startRaw, _ := json.Marshal(map[string]string{
+		"url":        gitServer.URL + "/cloned-app.git",
+		"targetDir":  "~/repos",
+		"folderName": "cloned-app-async",
+	})
+	startRes, err := http.Post(ts.URL+"/api/nodes/"+localID+"/projects/clones", "application/json", bytes.NewReader(startRaw))
+	if err != nil {
+		t.Fatalf("POST projects/clones: %v", err)
+	}
+	defer func() { _ = startRes.Body.Close() }()
+	if startRes.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST projects/clones status = %d, want 202", startRes.StatusCode)
+	}
+	var started api.ProjectCloneJobResponse
+	if err := json.NewDecoder(startRes.Body).Decode(&started); err != nil {
+		t.Fatalf("decode start clone response: %v", err)
+	}
+	if started.Job.Id == "" || started.Job.FolderName != "cloned-app-async" {
+		t.Fatalf("unexpected started job: %+v", started.Job)
+	}
+
+	var finishedJob *api.ProjectCloneJob
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		listRes, lErr := http.Get(ts.URL + "/api/nodes/" + localID + "/projects/clones")
+		if lErr != nil {
+			t.Fatalf("GET projects/clones: %v", lErr)
+		}
+		var listBody api.ProjectCloneJobsResponse
+		dErr := json.NewDecoder(listRes.Body).Decode(&listBody)
+		_ = listRes.Body.Close()
+		if dErr != nil {
+			t.Fatalf("decode list clones: %v", dErr)
+		}
+		for i := range listBody.Jobs {
+			if listBody.Jobs[i].Id == started.Job.Id && listBody.Jobs[i].State == api.ProjectCloneStateCompleted {
+				j := listBody.Jobs[i]
+				finishedJob = &j
+				break
+			}
+		}
+		if finishedJob != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if finishedJob == nil || finishedJob.Project == nil || finishedJob.Project.Name != "cloned-app-async" {
+		t.Fatalf("expected completed async clone job, got %+v", finishedJob)
+	}
+
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/nodes/"+localID+"/projects/clones/"+started.Job.Id, nil)
+	delRes, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE projects/clones/{id}: %v", err)
+	}
+	_ = delRes.Body.Close()
+	if delRes.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE projects/clones/{id} status = %d, want 200", delRes.StatusCode)
+	}
+
+	listAfterRes, err := http.Get(ts.URL + "/api/nodes/" + localID + "/projects/clones")
+	if err != nil {
+		t.Fatalf("GET projects/clones after delete: %v", err)
+	}
+	defer func() { _ = listAfterRes.Body.Close() }()
+	var listAfter api.ProjectCloneJobsResponse
+	if err := json.NewDecoder(listAfterRes.Body).Decode(&listAfter); err != nil {
+		t.Fatalf("decode list after delete: %v", err)
+	}
+	if len(listAfter.Jobs) != 0 {
+		t.Fatalf("jobs after dismiss = %+v, want empty", listAfter.Jobs)
 	}
 }

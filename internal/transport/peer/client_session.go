@@ -268,6 +268,44 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.CloneProject(ctx, req)
 
+	case MethodStartProjectClone:
+		svc, ok := eng.(domain.ProjectCloneJobService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req domain.CloneProjectRequest
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &req); err != nil {
+				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+			}
+		}
+		return svc.StartProjectClone(ctx, req)
+
+	case MethodListProjectClones:
+		svc, ok := eng.(domain.ProjectCloneJobService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		jobs, err := svc.ListProjectClones(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if jobs == nil {
+			jobs = []domain.ProjectCloneJob{}
+		}
+		return jobs, nil
+
+	case MethodCancelProjectClone:
+		svc, ok := eng.(domain.ProjectCloneJobService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req cancelProjectCloneReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.CancelProjectClone(ctx, req.JobID)
+
 	case MethodSearchSessions:
 		svc, ok := eng.(domain.SessionSearchService)
 		if !ok {
@@ -859,6 +897,13 @@ func (s *localResponder) startShellSub(parentCtx context.Context, wg *sync.WaitG
 			s.runUpdateSub(subCtx, updSvc)
 		}()
 	}
+	if cloneSvc, ok := s.engine.(domain.ProjectCloneJobService); ok {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.runProjectCloneSub(subCtx, cloneSvc)
+		}()
+	}
 	if capSvc, ok := s.engine.(domain.NodeCapabilitiesService); ok {
 		wg.Add(1)
 		go func() {
@@ -927,6 +972,45 @@ func (s *localResponder) runUpdateSub(subCtx context.Context, svc domain.NodeUpd
 				return
 			}
 			if !send(status) {
+				return
+			}
+		}
+	}
+}
+
+func (s *localResponder) runProjectCloneSub(subCtx context.Context, svc domain.ProjectCloneJobService) {
+	sub, err := svc.SubscribeProjectClones(subCtx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	send := func(jobs []domain.ProjectCloneJob) bool {
+		if jobs == nil {
+			jobs = []domain.ProjectCloneJob{}
+		}
+		raw, mErr := marshalPayload(jobs)
+		if mErr != nil {
+			return false
+		}
+		return s.writeEnvelope(subCtx, Envelope{
+			Type:    FrameNodeProjectClones,
+			Payload: raw,
+		}) == nil
+	}
+
+	if !send(sub.Initial()) {
+		return
+	}
+	for {
+		select {
+		case <-subCtx.Done():
+			return
+		case jobs, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			if !send(jobs) {
 				return
 			}
 		}

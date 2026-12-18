@@ -931,6 +931,21 @@ func (e NodeCapabilitiesFrameType) Valid() bool {
 	}
 }
 
+// Defines values for NodeProjectClonesFrameType.
+const (
+	NodeProjectClonesFrameTypeNodeProjectClones NodeProjectClonesFrameType = "node.project_clones"
+)
+
+// Valid indicates whether the value is a known member of the NodeProjectClonesFrameType enum.
+func (e NodeProjectClonesFrameType) Valid() bool {
+	switch e {
+	case NodeProjectClonesFrameTypeNodeProjectClones:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for NodeRole.
 const (
 	NodeRoleHub   NodeRole = "hub"
@@ -1258,6 +1273,66 @@ const (
 func (e PlanEventPayloadKind) Valid() bool {
 	switch e {
 	case PlanEventPayloadKindPlan:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProjectClonePhase.
+const (
+	ProjectClonePhaseCheckout    ProjectClonePhase = "checkout"
+	ProjectClonePhaseCompressing ProjectClonePhase = "compressing"
+	ProjectClonePhaseConnecting  ProjectClonePhase = "connecting"
+	ProjectClonePhaseCounting    ProjectClonePhase = "counting"
+	ProjectClonePhaseEnumerating ProjectClonePhase = "enumerating"
+	ProjectClonePhaseFinalizing  ProjectClonePhase = "finalizing"
+	ProjectClonePhaseReceiving   ProjectClonePhase = "receiving"
+	ProjectClonePhaseResolving   ProjectClonePhase = "resolving"
+)
+
+// Valid indicates whether the value is a known member of the ProjectClonePhase enum.
+func (e ProjectClonePhase) Valid() bool {
+	switch e {
+	case ProjectClonePhaseCheckout:
+		return true
+	case ProjectClonePhaseCompressing:
+		return true
+	case ProjectClonePhaseConnecting:
+		return true
+	case ProjectClonePhaseCounting:
+		return true
+	case ProjectClonePhaseEnumerating:
+		return true
+	case ProjectClonePhaseFinalizing:
+		return true
+	case ProjectClonePhaseReceiving:
+		return true
+	case ProjectClonePhaseResolving:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ProjectCloneState.
+const (
+	ProjectCloneStateCancelled ProjectCloneState = "cancelled"
+	ProjectCloneStateCompleted ProjectCloneState = "completed"
+	ProjectCloneStateFailed    ProjectCloneState = "failed"
+	ProjectCloneStateRunning   ProjectCloneState = "running"
+)
+
+// Valid indicates whether the value is a known member of the ProjectCloneState enum.
+func (e ProjectCloneState) Valid() bool {
+	switch e {
+	case ProjectCloneStateCancelled:
+		return true
+	case ProjectCloneStateCompleted:
+		return true
+	case ProjectCloneStateFailed:
+		return true
+	case ProjectCloneStateRunning:
 		return true
 	default:
 		return false
@@ -3216,6 +3291,9 @@ type NodeInfo struct {
 	// SupportsNodeSettings Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`.
 	SupportsNodeSettings *bool `json:"supportsNodeSettings,omitempty"`
 
+	// SupportsProjectCloneJobs Explicit confirmation from the owning node that it supports observable background git clone jobs (`/api/nodes/{nodeId}/projects/clones`) with live `node.project_clones` WebSocket progress frames. Omission or false indicates an older node that supports only synchronous `POST /api/nodes/{nodeId}/projects/clone`.
+	SupportsProjectCloneJobs *bool `json:"supportsProjectCloneJobs,omitempty"`
+
 	// SupportsProjectDiscovery Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
 	SupportsProjectDiscovery *bool `json:"supportsProjectDiscovery,omitempty"`
 
@@ -3240,6 +3318,16 @@ type NodeInfo struct {
 	// SupportsUpdates Explicit confirmation from the owning node that it supports in-app update status, on-demand checks, and self-updates via `/api/nodes/{nodeId}/update*`.
 	SupportsUpdates *bool `json:"supportsUpdates,omitempty"`
 }
+
+// NodeProjectClonesFrame defines model for NodeProjectClonesFrame.
+type NodeProjectClonesFrame struct {
+	Jobs   []ProjectCloneJob          `json:"jobs"`
+	NodeId string                     `json:"nodeId"`
+	Type   NodeProjectClonesFrameType `json:"type"`
+}
+
+// NodeProjectClonesFrameType defines model for NodeProjectClonesFrame.Type.
+type NodeProjectClonesFrameType string
 
 // NodeQuotasResponse defines model for NodeQuotasResponse.
 type NodeQuotasResponse struct {
@@ -3516,6 +3604,48 @@ type ProjectCatalogResponse struct {
 	Recent     []ProjectCatalogEntry `json:"recent"`
 	Roots      []DirectoryRoot       `json:"roots"`
 }
+
+// ProjectCloneJob defines model for ProjectCloneJob.
+type ProjectCloneJob struct {
+	Destination    string                `json:"destination"`
+	Error          *string               `json:"error,omitempty"`
+	FinishedAt     *time.Time            `json:"finishedAt,omitempty"`
+	FolderName     string                `json:"folderName"`
+	Id             string                `json:"id"`
+	LastActivityAt time.Time             `json:"lastActivityAt"`
+	Progress       *ProjectCloneProgress `json:"progress,omitempty"`
+	Project        *ProjectCatalogEntry  `json:"project,omitempty"`
+	StartedAt      time.Time             `json:"startedAt"`
+	State          ProjectCloneState     `json:"state"`
+	UpdatedAt      time.Time             `json:"updatedAt"`
+	Url            string                `json:"url"`
+}
+
+// ProjectCloneJobResponse defines model for ProjectCloneJobResponse.
+type ProjectCloneJobResponse struct {
+	Job ProjectCloneJob `json:"job"`
+}
+
+// ProjectCloneJobsResponse defines model for ProjectCloneJobsResponse.
+type ProjectCloneJobsResponse struct {
+	Jobs []ProjectCloneJob `json:"jobs"`
+}
+
+// ProjectClonePhase defines model for ProjectClonePhase.
+type ProjectClonePhase string
+
+// ProjectCloneProgress defines model for ProjectCloneProgress.
+type ProjectCloneProgress struct {
+	BytesReceived *string           `json:"bytesReceived,omitempty"`
+	ObjectsDone   *int              `json:"objectsDone,omitempty"`
+	ObjectsTotal  *int              `json:"objectsTotal,omitempty"`
+	Percent       *int              `json:"percent,omitempty"`
+	Phase         ProjectClonePhase `json:"phase"`
+	TransferRate  *string           `json:"transferRate,omitempty"`
+}
+
+// ProjectCloneState defines model for ProjectCloneState.
+type ProjectCloneState string
 
 // ProjectFileMatch defines model for ProjectFileMatch.
 type ProjectFileMatch struct {
@@ -4853,6 +4983,9 @@ type UpdateHarnessLaunchConfigJSONRequestBody = UpdateHarnessLaunchConfigRequest
 
 // CloneProjectJSONRequestBody defines body for CloneProject for application/json ContentType.
 type CloneProjectJSONRequestBody = CloneProjectRequest
+
+// StartProjectCloneJSONRequestBody defines body for StartProjectClone for application/json ContentType.
+type StartProjectCloneJSONRequestBody = CloneProjectRequest
 
 // CreateSessionJSONRequestBody defines body for CreateSession for application/json ContentType.
 type CreateSessionJSONRequestBody = CreateSessionRequest
@@ -6421,6 +6554,40 @@ func (t *WSServerFrame) MergeNodeUpdateFrame(v NodeUpdateFrame) error {
 	return err
 }
 
+// AsNodeProjectClonesFrame returns the union data inside the WSServerFrame as a NodeProjectClonesFrame
+func (t WSServerFrame) AsNodeProjectClonesFrame() (NodeProjectClonesFrame, error) {
+	var body NodeProjectClonesFrame
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromNodeProjectClonesFrame overwrites any union data inside the WSServerFrame as the provided NodeProjectClonesFrame
+func (t *WSServerFrame) FromNodeProjectClonesFrame(v NodeProjectClonesFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"node.project_clones"}`))
+	t.union = b
+	return err
+}
+
+// MergeNodeProjectClonesFrame performs a merge with any union data inside the WSServerFrame, using the provided NodeProjectClonesFrame
+func (t *WSServerFrame) MergeNodeProjectClonesFrame(v NodeProjectClonesFrame) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"type":"node.project_clones"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsNodeCapabilitiesFrame returns the union data inside the WSServerFrame as a NodeCapabilitiesFrame
 func (t WSServerFrame) AsNodeCapabilitiesFrame() (NodeCapabilitiesFrame, error) {
 	var body NodeCapabilitiesFrame
@@ -6675,6 +6842,8 @@ func (t WSServerFrame) ValueByDiscriminator() (any, error) {
 	switch discriminator {
 	case "node.capabilities":
 		return t.AsNodeCapabilitiesFrame()
+	case "node.project_clones":
+		return t.AsNodeProjectClonesFrame()
 	case "node.status":
 		return t.AsNodeStatusFrame()
 	case "node.update":
@@ -6781,6 +6950,15 @@ type ServerInterface interface {
 	// CloneProject Clone a git repository into a directory on the owning node
 	// (POST /api/nodes/{nodeId}/projects/clone)
 	CloneProject(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// ListProjectClones List active and recently finished repository clone jobs on the owning node
+	// (GET /api/nodes/{nodeId}/projects/clones)
+	ListProjectClones(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// StartProjectClone Start an observable background git clone job on the owning node
+	// (POST /api/nodes/{nodeId}/projects/clones)
+	StartProjectClone(w http.ResponseWriter, r *http.Request, nodeId NodeId)
+	// CancelProjectClone Stop a running clone job or dismiss a completed/failed clone card on the owning node
+	// (DELETE /api/nodes/{nodeId}/projects/clones/{jobId})
+	CancelProjectClone(w http.ResponseWriter, r *http.Request, nodeId NodeId, jobId string)
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, params SearchProjectFilesParams)
@@ -7044,6 +7222,24 @@ func (_ Unimplemented) GetProjectBranches(w http.ResponseWriter, r *http.Request
 // CloneProject Clone a git repository into a directory on the owning node
 // (POST /api/nodes/{nodeId}/projects/clone)
 func (_ Unimplemented) CloneProject(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ListProjectClones List active and recently finished repository clone jobs on the owning node
+// (GET /api/nodes/{nodeId}/projects/clones)
+func (_ Unimplemented) ListProjectClones(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// StartProjectClone Start an observable background git clone job on the owning node
+// (POST /api/nodes/{nodeId}/projects/clones)
+func (_ Unimplemented) StartProjectClone(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// CancelProjectClone Stop a running clone job or dismiss a completed/failed clone card on the owning node
+// (DELETE /api/nodes/{nodeId}/projects/clones/{jobId})
+func (_ Unimplemented) CancelProjectClone(w http.ResponseWriter, r *http.Request, nodeId NodeId, jobId string) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -8100,6 +8296,93 @@ func (siw *ServerInterfaceWrapper) CloneProject(w http.ResponseWriter, r *http.R
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CloneProject(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// ListProjectClones operation middleware
+func (siw *ServerInterfaceWrapper) ListProjectClones(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ListProjectClones(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// StartProjectClone operation middleware
+func (siw *ServerInterfaceWrapper) StartProjectClone(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.StartProjectClone(w, r, nodeId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// CancelProjectClone operation middleware
+func (siw *ServerInterfaceWrapper) CancelProjectClone(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "jobId" -------------
+	var jobId string
+
+	err = runtime.BindStyledParameterWithOptions("simple", "jobId", chi.URLParam(r, "jobId"), &jobId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "jobId", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CancelProjectClone(w, r, nodeId, jobId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -10205,6 +10488,15 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/projects/clone", wrapper.CloneProject)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/projects/clones", wrapper.ListProjectClones)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/projects/clones", wrapper.StartProjectClone)
+	})
+	r.Group(func(r chi.Router) {
+		r.Delete(options.BaseURL+"/api/nodes/{nodeId}/projects/clones/{jobId}", wrapper.CancelProjectClone)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/projects/files", wrapper.SearchProjectFiles)
@@ -12503,6 +12795,304 @@ func (response CloneProject502JSONResponse) VisitCloneProjectResponse(w http.Res
 type CloneProject503JSONResponse struct{ NodeOfflineJSONResponse }
 
 func (response CloneProject503JSONResponse) VisitCloneProjectResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectClonesRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+}
+
+type ListProjectClonesResponseObject interface {
+	VisitListProjectClonesResponse(w http.ResponseWriter) error
+}
+
+type ListProjectClones200JSONResponse ProjectCloneJobsResponse
+
+func (response ListProjectClones200JSONResponse) VisitListProjectClonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectClones400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ListProjectClones400JSONResponse) VisitListProjectClonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectClones401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ListProjectClones401JSONResponse) VisitListProjectClonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectClones502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ListProjectClones502JSONResponse) VisitListProjectClonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ListProjectClones503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ListProjectClones503JSONResponse) VisitListProjectClonesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectCloneRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	Body   *StartProjectCloneJSONRequestBody
+}
+
+type StartProjectCloneResponseObject interface {
+	VisitStartProjectCloneResponse(w http.ResponseWriter) error
+}
+
+type StartProjectClone202JSONResponse ProjectCloneJobResponse
+
+func (response StartProjectClone202JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(202)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response StartProjectClone400JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response StartProjectClone401JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response StartProjectClone403JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response StartProjectClone404JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone409JSONResponse struct{ ConflictJSONResponse }
+
+func (response StartProjectClone409JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response StartProjectClone502JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type StartProjectClone503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response StartProjectClone503JSONResponse) VisitStartProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelProjectCloneRequestObject struct {
+	NodeId NodeId `json:"nodeId"`
+	JobId  string `json:"jobId"`
+}
+
+type CancelProjectCloneResponseObject interface {
+	VisitCancelProjectCloneResponse(w http.ResponseWriter) error
+}
+
+type CancelProjectClone200JSONResponse ProjectCloneJobResponse
+
+func (response CancelProjectClone200JSONResponse) VisitCancelProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelProjectClone400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response CancelProjectClone400JSONResponse) VisitCancelProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelProjectClone401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response CancelProjectClone401JSONResponse) VisitCancelProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelProjectClone404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response CancelProjectClone404JSONResponse) VisitCancelProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelProjectClone502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response CancelProjectClone502JSONResponse) VisitCancelProjectCloneResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type CancelProjectClone503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response CancelProjectClone503JSONResponse) VisitCancelProjectCloneResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
@@ -16872,6 +17462,15 @@ type StrictServerInterface interface {
 	// CloneProject Clone a git repository into a directory on the owning node
 	// (POST /api/nodes/{nodeId}/projects/clone)
 	CloneProject(ctx context.Context, request CloneProjectRequestObject) (CloneProjectResponseObject, error)
+	// ListProjectClones List active and recently finished repository clone jobs on the owning node
+	// (GET /api/nodes/{nodeId}/projects/clones)
+	ListProjectClones(ctx context.Context, request ListProjectClonesRequestObject) (ListProjectClonesResponseObject, error)
+	// StartProjectClone Start an observable background git clone job on the owning node
+	// (POST /api/nodes/{nodeId}/projects/clones)
+	StartProjectClone(ctx context.Context, request StartProjectCloneRequestObject) (StartProjectCloneResponseObject, error)
+	// CancelProjectClone Stop a running clone job or dismiss a completed/failed clone card on the owning node
+	// (DELETE /api/nodes/{nodeId}/projects/clones/{jobId})
+	CancelProjectClone(ctx context.Context, request CancelProjectCloneRequestObject) (CancelProjectCloneResponseObject, error)
 	// SearchProjectFiles Search files inside selected project directories on the owning node (for draft @ mentions)
 	// (GET /api/nodes/{nodeId}/projects/files)
 	SearchProjectFiles(ctx context.Context, request SearchProjectFilesRequestObject) (SearchProjectFilesResponseObject, error)
@@ -17715,6 +18314,92 @@ func (sh *strictHandler) CloneProject(w http.ResponseWriter, r *http.Request, no
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(CloneProjectResponseObject); ok {
 		if err := validResponse.VisitCloneProjectResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ListProjectClones operation middleware
+func (sh *strictHandler) ListProjectClones(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request ListProjectClonesRequestObject
+
+	request.NodeId = nodeId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ListProjectClones(ctx, request.(ListProjectClonesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ListProjectClones")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ListProjectClonesResponseObject); ok {
+		if err := validResponse.VisitListProjectClonesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// StartProjectClone operation middleware
+func (sh *strictHandler) StartProjectClone(w http.ResponseWriter, r *http.Request, nodeId NodeId) {
+	var request StartProjectCloneRequestObject
+
+	request.NodeId = nodeId
+
+	var body StartProjectCloneJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.StartProjectClone(ctx, request.(StartProjectCloneRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "StartProjectClone")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(StartProjectCloneResponseObject); ok {
+		if err := validResponse.VisitStartProjectCloneResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// CancelProjectClone operation middleware
+func (sh *strictHandler) CancelProjectClone(w http.ResponseWriter, r *http.Request, nodeId NodeId, jobId string) {
+	var request CancelProjectCloneRequestObject
+
+	request.NodeId = nodeId
+	request.JobId = jobId
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.CancelProjectClone(ctx, request.(CancelProjectCloneRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "CancelProjectClone")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(CancelProjectCloneResponseObject); ok {
+		if err := validResponse.VisitCancelProjectCloneResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

@@ -507,6 +507,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				info.SupportsGuardedDelivery = ri.SupportsGuardedDelivery
 				info.SupportsGuardedResume = ri.SupportsGuardedResume
 				info.SupportsProjectDiscovery = ri.SupportsProjectDiscovery
+				info.SupportsProjectCloneJobs = ri.SupportsProjectCloneJobs
 				info.SupportsServerSnooze = ri.SupportsServerSnooze
 				info.SupportsServerSearch = ri.SupportsServerSearch
 				info.SupportsNodeSettings = ri.SupportsNodeSettings

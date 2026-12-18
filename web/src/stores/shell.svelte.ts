@@ -328,6 +328,7 @@ export class ShellStore {
       }
 
       case "node.update":
+      case "node.project_clones":
       case "session.title_state":
       case "session.history":
       case "session.snapshot":

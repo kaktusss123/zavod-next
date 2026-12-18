@@ -198,6 +198,15 @@ export interface ZavodApi extends AgySharedApi {
     body: Schemas["CloneProjectRequest"],
     options?: { readonly signal?: AbortSignal },
   ): Promise<Schemas["CloneProjectResponse"]>;
+  listProjectClones?(nodeId: string): Promise<Schemas["ProjectCloneJobsResponse"]>;
+  startProjectClone?(
+    nodeId: string,
+    body: Schemas["CloneProjectRequest"],
+  ): Promise<Schemas["ProjectCloneJobResponse"]>;
+  cancelProjectClone?(
+    nodeId: string,
+    jobId: string,
+  ): Promise<Schemas["ProjectCloneJobResponse"]>;
   searchNodeSessions?(
     nodeId: string,
     options: {
@@ -724,6 +733,37 @@ export function createZavodApi(
             params: { path: { nodeId } },
             body,
             ...(options?.signal ? { signal: options.signal } : {}),
+          }),
+        ),
+      );
+    },
+
+    listProjectClones(nodeId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/projects/clones", {
+            params: { path: { nodeId } },
+          }),
+        ),
+      );
+    },
+
+    startProjectClone(nodeId, body) {
+      return run(async () =>
+        unwrap(
+          await client.POST("/api/nodes/{nodeId}/projects/clones", {
+            params: { path: { nodeId } },
+            body,
+          }),
+        ),
+      );
+    },
+
+    cancelProjectClone(nodeId, jobId) {
+      return run(async () =>
+        unwrap(
+          await client.DELETE("/api/nodes/{nodeId}/projects/clones/{jobId}", {
+            params: { path: { nodeId, jobId } },
           }),
         ),
       );

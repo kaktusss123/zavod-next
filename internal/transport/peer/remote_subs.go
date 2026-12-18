@@ -19,6 +19,7 @@ const (
 	HubEventShellSnapshot     HubEventType = "shell.snapshot"
 	HubEventShellDelta        HubEventType = "shell.delta"
 	HubEventNodeUpdate        HubEventType = "node.update"
+	HubEventNodeProjectClones HubEventType = "node.project_clones"
 	HubEventNodeCapabilities  HubEventType = "node.capabilities"
 	HubEventSessionTitleState HubEventType = "session.title_state"
 )
@@ -31,6 +32,7 @@ type HubEvent struct {
 	ShellSnapshot *domain.ShellSnapshot
 	ShellDelta    *domain.ShellDelta
 	UpdateStatus  *domain.NodeUpdateStatus
+	ProjectClones []domain.ProjectCloneJob
 	Capabilities  []domain.Capabilities
 	TitleState    *domain.SessionTitleState
 

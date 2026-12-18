@@ -292,6 +292,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/projects/clones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List active and recently finished repository clone jobs on the owning node */
+        get: operations["listProjectClones"];
+        put?: never;
+        /**
+         * Start an observable background git clone job on the owning node
+         * @description Validates the remote URL and target directory synchronously, then launches a node-owned
+         *     `git clone --progress` job that streams live phase/transfer updates over WebSocket
+         *     (`node.project_clones`) and survives popover dismissal or page reloads.
+         */
+        post: operations["startProjectClone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/nodes/{nodeId}/projects/clones/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Stop a running clone job or dismiss a completed/failed clone card on the owning node */
+        delete: operations["cancelProjectClone"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/projects/files": {
         parameters: {
             query?: never;
@@ -1125,6 +1165,8 @@ export interface components {
             supportsGuardedResume?: boolean;
             /** @description Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry. */
             supportsProjectDiscovery?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports observable background git clone jobs (`/api/nodes/{nodeId}/projects/clones`) with live `node.project_clones` WebSocket progress frames. Omission or false indicates an older node that supports only synchronous `POST /api/nodes/{nodeId}/projects/clone`. */
+            supportsProjectCloneJobs?: boolean;
             /** @description Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze. */
             supportsServerSnooze?: boolean;
             /** @description Explicit confirmation from the owning node that it supports SQLite FTS5 full-text search via `GET /api/nodes/{nodeId}/search`. */
@@ -1196,6 +1238,42 @@ export interface components {
         };
         CloneProjectResponse: {
             project: components["schemas"]["ProjectCatalogEntry"];
+        };
+        /** @enum {string} */
+        ProjectCloneState: "running" | "completed" | "failed" | "cancelled";
+        /** @enum {string} */
+        ProjectClonePhase: "connecting" | "enumerating" | "counting" | "compressing" | "receiving" | "resolving" | "checkout" | "finalizing";
+        ProjectCloneProgress: {
+            phase: components["schemas"]["ProjectClonePhase"];
+            percent?: number;
+            objectsDone?: number;
+            objectsTotal?: number;
+            bytesReceived?: string;
+            transferRate?: string;
+        };
+        ProjectCloneJob: {
+            id: string;
+            url: string;
+            destination: string;
+            folderName: string;
+            state: components["schemas"]["ProjectCloneState"];
+            progress?: components["schemas"]["ProjectCloneProgress"];
+            project?: components["schemas"]["ProjectCatalogEntry"];
+            error?: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            /** Format: date-time */
+            lastActivityAt: string;
+            /** Format: date-time */
+            finishedAt?: string;
+        };
+        ProjectCloneJobsResponse: {
+            jobs: components["schemas"]["ProjectCloneJob"][];
+        };
+        ProjectCloneJobResponse: {
+            job: components["schemas"]["ProjectCloneJob"];
         };
         SessionSearchHit: {
             nodeId: string;
@@ -2608,7 +2686,7 @@ export interface components {
             type: "unsubscribe.session";
             subId: string;
         };
-        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["NodeCapabilitiesFrame"] | components["schemas"]["SessionTitleStateFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
+        WSServerFrame: components["schemas"]["ShellSnapshotFrame"] | components["schemas"]["ShellDeltaFrame"] | components["schemas"]["NodeStatusFrame"] | components["schemas"]["NodeUpdateFrame"] | components["schemas"]["NodeProjectClonesFrame"] | components["schemas"]["NodeCapabilitiesFrame"] | components["schemas"]["SessionTitleStateFrame"] | components["schemas"]["SessionSnapshotFrame"] | components["schemas"]["SessionHistoryFrame"] | components["schemas"]["SessionEventsFrame"] | components["schemas"]["SessionResyncRequiredFrame"] | components["schemas"]["SessionSubscriptionErrorFrame"];
         ShellSnapshotFrame: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -2657,6 +2735,15 @@ export interface components {
             type: "node.update";
             nodeId: string;
             status: components["schemas"]["NodeUpdateStatus"];
+        };
+        NodeProjectClonesFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "node.project_clones";
+            nodeId: string;
+            jobs: components["schemas"]["ProjectCloneJob"][];
         };
         NodeCapabilitiesFrame: {
             /**
@@ -3692,6 +3779,96 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    listProjectClones: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active and recent project clone jobs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCloneJobsResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    startProjectClone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneProjectRequest"];
+            };
+        };
+        responses: {
+            /** @description Repository clone job started */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCloneJobResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    cancelProjectClone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Clone job cancelled or dismissed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectCloneJobResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

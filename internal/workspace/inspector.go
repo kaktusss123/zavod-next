@@ -98,6 +98,27 @@ func WithHomeDir(dir string) Option {
 	}
 }
 
+// WithCloneTimeouts overrides the stall and hard timeouts for async clone jobs (primarily for testing).
+func WithCloneTimeouts(stallTimeout, hardTimeout time.Duration) Option {
+	return func(i *Inspector) {
+		if stallTimeout > 0 {
+			i.cloneStallTimeout = stallTimeout
+		}
+		if hardTimeout > 0 {
+			i.cloneHardTimeout = hardTimeout
+		}
+	}
+}
+
+// WithCloneRetention overrides how long completed or failed clone jobs remain visible (primarily for testing).
+func WithCloneRetention(ttl time.Duration) Option {
+	return func(i *Inspector) {
+		if ttl > 0 {
+			i.cloneRetentionTTL = ttl
+		}
+	}
+}
+
 // Inspector implements domain.WorkspaceInspector with os.OpenRoot containment
 // and strictly read-only git inspection.
 type Inspector struct {
@@ -111,8 +132,12 @@ type Inspector struct {
 	gitTimeout        time.Duration
 	gitBin            string
 	clock             func() time.Time
+	cloneStallTimeout time.Duration
+	cloneHardTimeout  time.Duration
+	cloneRetentionTTL time.Duration
 	cloneMu           sync.Mutex
 	inFlightClones    map[string]struct{}
+	cloneJobs         *cloneJobManager
 	preparingProjects sync.Map
 	branchHistCache   *branchHistoryCache
 	rangeDiffCache    *rangeDiffCache
@@ -129,6 +154,9 @@ func New(dataDir string, opts ...Option) *Inspector {
 		gitTimeout:        DefaultGitTimeout,
 		gitBin:            "git",
 		clock:             func() time.Time { return time.Now().UTC() },
+		cloneStallTimeout: defaultCloneStallTimeout,
+		cloneHardTimeout:  defaultCloneHardTimeout,
+		cloneRetentionTTL: defaultCloneJobRetentionTTL,
 		branchHistCache:   newBranchHistoryCache(),
 		rangeDiffCache:    newRangeDiffCache(),
 	}
@@ -137,7 +165,22 @@ func New(dataDir string, opts ...Option) *Inspector {
 			opt(ins)
 		}
 	}
+	ins.cloneJobs = newCloneJobManager(ins)
 	return ins
+}
+
+// Close cancels active background clone jobs and closes clone job subscriptions.
+func (i *Inspector) Close() error {
+	if i == nil {
+		return nil
+	}
+	i.cloneMu.Lock()
+	mgr := i.cloneJobs
+	i.cloneMu.Unlock()
+	if mgr != nil {
+		mgr.close()
+	}
+	return nil
 }
 
 // mapRootError maps os.Root and filesystem errors to canonical domain errors.

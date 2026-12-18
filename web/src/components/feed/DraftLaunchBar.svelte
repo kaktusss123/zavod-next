@@ -38,6 +38,7 @@
   import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import ProjectCloneTriggerIndicator from "./ProjectCloneTriggerIndicator.svelte";
   import ProjectPickerPopover from "./ProjectPickerPopover.svelte";
   import SessionTaskPopover from "./SessionTaskPopover.svelte";
   import DraftGitOptions from "./DraftGitOptions.svelte";
@@ -119,6 +120,20 @@
   );
 
   const knownProjects = $derived(firstSend.knownProjects.get(effectiveNodeId));
+  const draftProjectClones = $derived(firstSend.knownProjects.clones);
+  const primaryCloneJob = $derived(
+    draftProjectClones
+      ? draftProjectClones.getPrimaryTriggerJob(effectiveNodeId)
+      : null,
+  );
+  const primaryCloneStalled = $derived(
+    primaryCloneJob && draftProjectClones
+      ? draftProjectClones.isStalled(primaryCloneJob, draftProjectClones.nowMs)
+      : false,
+  );
+  const primaryCloneNodeOffline = $derived(
+    draftProjectClones ? draftProjectClones.isNodeOffline(effectiveNodeId) : false,
+  );
 
   // Eagerly load the project catalog for the active online node so recent quick-picks render before opening the popover.
   // Also track supportsProjectDiscovery & nodesLoaded so discovery loads immediately once GET /api/nodes resolves.
@@ -383,18 +398,42 @@
     type="button"
     disabled={projectsDisabled}
     data-testid="draft-projects"
-    aria-label={hasSelected
-      ? `Проекты сессии: ${formatProjectsSummary(selectedEffectivePaths)}`
-      : "Выбрать проекты сессии"}
-    class="inline-flex max-w-full shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {hasSelected
+    aria-label={primaryCloneJob
+      ? primaryCloneJob.state === "failed"
+        ? `Ошибка клонирования ${primaryCloneJob.folderName}`
+        : `Клонирование ${primaryCloneJob.folderName}`
+      : hasSelected
+        ? `Проекты сессии: ${formatProjectsSummary(selectedEffectivePaths)}`
+        : "Выбрать проекты сессии"}
+    class="relative inline-flex max-w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {primaryCloneJob
       ? isPhone
-        ? 'min-h-[44px] min-w-[44px] px-2.5 text-text-muted'
-        : 'h-7 w-7 text-text-muted'
-      : isPhone
-        ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
-        : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
+        ? 'min-h-[44px] border px-2.5 text-text-primary ' +
+          (primaryCloneJob.state === 'failed'
+            ? 'border-status-danger/40 bg-status-danger-soft'
+            : primaryCloneStalled || primaryCloneNodeOffline
+              ? 'border-status-warning/40 bg-[#1e1b16]'
+              : 'border-accent/35 bg-bg-surface')
+        : 'min-h-[1.75rem] border px-2 text-text-primary ' +
+          (primaryCloneJob.state === 'failed'
+            ? 'border-status-danger/40 bg-status-danger-soft'
+            : primaryCloneStalled || primaryCloneNodeOffline
+              ? 'border-status-warning/40 bg-[#1e1b16]'
+              : 'border-accent/35 bg-bg-surface')
+      : hasSelected
+        ? isPhone
+          ? 'min-h-[44px] min-w-[44px] px-2.5 text-text-muted'
+          : 'h-7 w-7 text-text-muted'
+        : isPhone
+          ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
+          : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
   >
-    {#if hasSelected}
+    {#if primaryCloneJob}
+      <ProjectCloneTriggerIndicator
+        job={primaryCloneJob}
+        stalled={primaryCloneStalled}
+        nodeOffline={primaryCloneNodeOffline}
+      />
+    {:else if hasSelected}
       <Icon name="plus" size={13} />
     {:else}
       <Icon name="folder" size={13} class="shrink-0" />
@@ -680,6 +719,7 @@
       nodeDisplayName={selectedNode ? formatNodeDisplayName(selectedNode, nodes) : ""}
       selectedPaths={firstSend.draft.projectPaths}
       catalog={knownProjects}
+      projectClones={draftProjectClones}
       disabled={projectsDisabled}
       disabledReason={projectsDisabledReason}
       {isPhone}

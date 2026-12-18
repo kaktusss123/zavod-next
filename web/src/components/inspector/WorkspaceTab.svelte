@@ -38,6 +38,7 @@
   import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
+  import ProjectCloneTriggerIndicator from "../feed/ProjectCloneTriggerIndicator.svelte";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
@@ -465,6 +466,20 @@
   let activeCatalog = $derived(
     projectCatalog ? projectCatalog.get(session.activeNodeId) : EMPTY_PROJECT_CATALOG,
   );
+  let activeProjectClones = $derived(projectCatalog?.clones);
+  let primaryCloneJob = $derived(
+    activeProjectClones
+      ? activeProjectClones.getPrimaryTriggerJob(session.activeNodeId)
+      : null,
+  );
+  let primaryCloneStalled = $derived(
+    primaryCloneJob && activeProjectClones
+      ? activeProjectClones.isStalled(primaryCloneJob, activeProjectClones.nowMs)
+      : false,
+  );
+  let primaryCloneNodeOffline = $derived(
+    activeProjectClones ? activeProjectClones.isNodeOffline(session.activeNodeId) : false,
+  );
   let error = $derived(workspaceState.mutationError ?? loadError ?? crqRefreshError);
   let hasWorkspaceContent = $derived(
     Boolean(
@@ -773,10 +788,12 @@
     }
     mode="session"
     nodeId={session.activeNodeId}
+    sessionId={session.activeSessionId}
     {nodeDisplayName}
     selectedPaths={selectedProjectPaths}
     pendingPaths={pendingProjectPaths}
     catalog={activeCatalog}
+    projectClones={activeProjectClones}
     mutationError={workspaceState.mutationError}
     disabled={!canWrite}
     disabledReason={mutationDisabledReason}
@@ -796,7 +813,30 @@
       handleToggleProjectPath(path, nextSelected)}
   >
     {#snippet triggerSnippet(triggerProps, bindTrigger)}
-      {#if fromEmpty}
+      {#if primaryCloneJob}
+        <button
+          {...triggerProps}
+          use:attachTriggerRef={bindTrigger}
+          type="button"
+          disabled={!canWrite}
+          data-testid="workspace-attach-toggle"
+          aria-label={primaryCloneJob.state === "failed"
+            ? `Ошибка клонирования ${primaryCloneJob.folderName}`
+            : `Клонирование ${primaryCloneJob.folderName}`}
+          aria-expanded={pickerOpen}
+          class="relative inline-flex h-7 items-center overflow-hidden rounded-[0.375rem] border px-2 text-text-primary transition-colors hover:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {primaryCloneJob.state === 'failed'
+            ? 'border-status-danger/40 bg-status-danger-soft'
+            : primaryCloneStalled || primaryCloneNodeOffline
+              ? 'border-status-warning/40 bg-[#1e1b16]'
+              : 'border-accent/35 bg-bg-surface'}"
+        >
+          <ProjectCloneTriggerIndicator
+            job={primaryCloneJob}
+            stalled={primaryCloneStalled}
+            nodeOffline={primaryCloneNodeOffline}
+          />
+        </button>
+      {:else if fromEmpty}
         <button
           {...triggerProps}
           use:attachTriggerRef={bindTrigger}

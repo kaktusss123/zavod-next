@@ -100,6 +100,7 @@ type client struct {
 	peerShellGen  uint64
 	peerShells    map[string]*peerShellState
 	peerUpdateSeq map[string]uint64
+	peerCloneSeq  map[string]uint64
 
 	wg sync.WaitGroup
 }
@@ -119,6 +120,7 @@ func newClient(h *Handler, conn *websocket.Conn) *client {
 		sessionSubs:   make(map[string]*activeSessionSub),
 		peerShells:    make(map[string]*peerShellState),
 		peerUpdateSeq: make(map[string]uint64),
+		peerCloneSeq:  make(map[string]uint64),
 	}
 }
 

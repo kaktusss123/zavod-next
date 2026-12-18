@@ -90,6 +90,45 @@ func (s *stubTransportServer) CloneProject(context.Context, api.CloneProjectRequ
 	}, nil
 }
 
+func (s *stubTransportServer) ListProjectClones(context.Context, api.ListProjectClonesRequestObject) (api.ListProjectClonesResponseObject, error) {
+	return api.ListProjectClones200JSONResponse{
+		Jobs: []api.ProjectCloneJob{},
+	}, nil
+}
+
+func (s *stubTransportServer) StartProjectClone(context.Context, api.StartProjectCloneRequestObject) (api.StartProjectCloneResponseObject, error) {
+	now := time.Now().UTC()
+	return api.StartProjectClone202JSONResponse{
+		Job: api.ProjectCloneJob{
+			Id:             "clone-1",
+			Url:            "https://github.com/org/demo.git",
+			Destination:    "/repos/demo",
+			FolderName:     "demo",
+			State:          api.ProjectCloneStateRunning,
+			StartedAt:      now,
+			UpdatedAt:      now,
+			LastActivityAt: now,
+		},
+	}, nil
+}
+
+func (s *stubTransportServer) CancelProjectClone(_ context.Context, req api.CancelProjectCloneRequestObject) (api.CancelProjectCloneResponseObject, error) {
+	now := time.Now().UTC()
+	return api.CancelProjectClone200JSONResponse{
+		Job: api.ProjectCloneJob{
+			Id:             req.JobId,
+			Url:            "https://github.com/org/demo.git",
+			Destination:    "/repos/demo",
+			FolderName:     "demo",
+			State:          api.ProjectCloneStateCancelled,
+			StartedAt:      now,
+			UpdatedAt:      now,
+			LastActivityAt: now,
+			FinishedAt:     &now,
+		},
+	}, nil
+}
+
 func (s *stubTransportServer) SearchNodeSessions(_ context.Context, req api.SearchNodeSessionsRequestObject) (api.SearchNodeSessionsResponseObject, error) {
 	return api.SearchNodeSessions200JSONResponse{
 		Query: req.Params.Q,

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,7 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -21,71 +25,65 @@ const (
 	cloneProjectTimeout   = 2 * time.Minute
 	maxCloneOutputBytes   = 32 << 10
 	maxCloneErrorRunes    = 240
+	maxCloneLineBytes     = 1024
 )
 
 var (
 	scpCloneURLPattern = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
 	urlCredsPattern    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@`)
+	ansiEscapePattern  = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	clonePctCountRe    = regexp.MustCompile(`(\d{1,3})%\s*\((\d+)/(\d+)\)(.*)$`)
+	cloneEnumCountRe   = regexp.MustCompile(`:\s*(\d+)\b`)
+	cloneTransferRe    = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?\s*(?:[KMGT]?i?B|bytes))(?:\s*\|\s*([0-9]+(?:\.[0-9]+)?\s*(?:[KMGT]?i?B|bytes)/s))?`)
 )
 
-var _ domain.ProjectCloner = (*Inspector)(nil)
+var (
+	_ domain.ProjectCloner          = (*Inspector)(nil)
+	_ domain.ProjectCloneJobManager = (*Inspector)(nil)
+)
 
-// CloneProject validates the remote URL and target directory, clones into a
-// private sibling staging directory so half-cloned trees are never exposed at
-// the final destination, and atomically publishes the completed repository.
-func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.ProjectCatalogEntry{}, err
-	}
+type clonePlan struct {
+	cloneURL    string
+	redactedURL string
+	targetDir   string
+	folderName  string
+	destPath    string
+}
 
+func (i *Inspector) prepareClonePlan(req domain.CloneProjectRequest) (clonePlan, error) {
 	cloneURL, derivedName, err := ValidateCloneURL(req.URL)
 	if err != nil {
-		return domain.ProjectCatalogEntry{}, err
+		return clonePlan{}, err
 	}
 
 	folderName := derivedName
 	if strings.TrimSpace(req.FolderName) != "" {
 		folderName, err = ValidateCloneFolderName(req.FolderName)
 		if err != nil {
-			return domain.ProjectCatalogEntry{}, err
+			return clonePlan{}, err
 		}
 	}
 
 	targetDir, err := i.resolveCloneTargetDir(req.TargetDir)
 	if err != nil {
-		return domain.ProjectCatalogEntry{}, err
+		return clonePlan{}, err
 	}
 
 	destPath := filepath.Join(targetDir, folderName)
 	if i.isProtectedSecretPath(destPath) {
-		return domain.ProjectCatalogEntry{}, fmt.Errorf("%w: target path is inside protected secret storage", domain.ErrForbidden)
+		return clonePlan{}, fmt.Errorf("%w: target path is inside protected secret storage", domain.ErrForbidden)
 	}
 
-	release, err := i.claimCloneDestination(destPath)
-	if err != nil {
-		return domain.ProjectCatalogEntry{}, err
-	}
-	defer release()
+	return clonePlan{
+		cloneURL:    cloneURL,
+		redactedURL: redactCloneCredentials(cloneURL),
+		targetDir:   targetDir,
+		folderName:  folderName,
+		destPath:    destPath,
+	}, nil
+}
 
-	if err := checkDestinationFree(destPath); err != nil {
-		return domain.ProjectCatalogEntry{}, err
-	}
-
-	stagingDir, err := os.MkdirTemp(targetDir, ".zavod-clone-*")
-	if err != nil {
-		return domain.ProjectCatalogEntry{}, mapRootError(err)
-	}
-	published := false
-	defer func() {
-		if !published {
-			_ = os.RemoveAll(stagingDir)
-		}
-	}()
-
-	if err := i.runGitClone(ctx, cloneURL, stagingDir); err != nil {
-		return domain.ProjectCatalogEntry{}, err
-	}
-
+func publishClonedStagingDir(stagingDir, destPath string) (domain.ProjectCatalogEntry, error) {
 	// Re-check right before rename so an existing empty directory created
 	// externally while cloning is never silently replaced by os.Rename.
 	if err := checkDestinationFree(destPath); err != nil {
@@ -97,7 +95,6 @@ func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectReq
 		}
 		return domain.ProjectCatalogEntry{}, mapRootError(err)
 	}
-	published = true
 
 	canonicalDest, err := filepath.EvalSymlinks(destPath)
 	if err != nil {
@@ -117,6 +114,54 @@ func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectReq
 		Kind:   kind,
 		Exists: true,
 	}, nil
+}
+
+// CloneProject validates the remote URL and target directory, clones into a
+// private sibling staging directory so half-cloned trees are never exposed at
+// the final destination, and atomically publishes the completed repository.
+func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+
+	plan, err := i.prepareClonePlan(req)
+	if err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+
+	release, err := i.claimCloneDestination(plan.destPath)
+	if err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+	defer release()
+
+	if err := checkDestinationFree(plan.destPath); err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+
+	stagingDir, err := os.MkdirTemp(plan.targetDir, ".zavod-clone-*")
+	if err != nil {
+		return domain.ProjectCatalogEntry{}, mapRootError(err)
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(stagingDir)
+		}
+	}()
+
+	if err := i.runGitCloneWithProgress(ctx, plan.cloneURL, stagingDir, cloneRunOptions{
+		hardTimeout: cloneProjectTimeout,
+	}); err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+
+	entry, err := publishClonedStagingDir(stagingDir, plan.destPath)
+	if err != nil {
+		return domain.ProjectCatalogEntry{}, err
+	}
+	published = true
+	return entry, nil
 }
 
 func (i *Inspector) claimCloneDestination(destPath string) (func(), error) {
@@ -344,9 +389,48 @@ func (i *Inspector) ensureDefaultReposDir(homeDir string) (string, error) {
 	return resolved, nil
 }
 
-func (i *Inspector) runGitClone(ctx context.Context, cloneURL, destPath string) error {
-	cloneCtx, cancel := context.WithTimeout(ctx, cloneProjectTimeout)
+type cloneRunOptions struct {
+	stallTimeout time.Duration
+	hardTimeout  time.Duration
+	onActivity   func()
+	onProgress   func(domain.ProjectCloneProgress)
+}
+
+func (i *Inspector) runGitCloneWithProgress(ctx context.Context, cloneURL, destPath string, opts cloneRunOptions) error {
+	hardTimeout := opts.hardTimeout
+	if hardTimeout <= 0 {
+		hardTimeout = cloneProjectTimeout
+	}
+	cloneCtx, cancel := context.WithTimeout(ctx, hardTimeout)
 	defer cancel()
+
+	var (
+		stalled            atomic.Bool
+		lastActivityUnixNs atomic.Int64
+	)
+	lastActivityUnixNs.Store(time.Now().UnixNano())
+
+	if opts.stallTimeout > 0 && opts.stallTimeout < hardTimeout {
+		go func() {
+			timer := time.NewTimer(opts.stallTimeout)
+			defer timer.Stop()
+			for {
+				select {
+				case <-cloneCtx.Done():
+					return
+				case <-timer.C:
+					last := time.Unix(0, lastActivityUnixNs.Load())
+					elapsed := time.Since(last)
+					if elapsed >= opts.stallTimeout {
+						stalled.Store(true)
+						cancel()
+						return
+					}
+					timer.Reset(opts.stallTimeout - elapsed)
+				}
+			}
+		}()
+	}
 
 	gitBin := strings.TrimSpace(i.gitBin)
 	if gitBin == "" {
@@ -360,9 +444,9 @@ func (i *Inspector) runGitClone(ctx context.Context, cloneURL, destPath string) 
 		"-c", "protocol.ssh.allow=always",
 	}
 	if strings.TrimSpace(os.Getenv("GIT_SSH_COMMAND")) == "" {
-		args = append(args, "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15")
+		args = append(args, "-c", "core.sshCommand=ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3")
 	}
-	args = append(args, "clone", "--", cloneURL, destPath)
+	args = append(args, "clone", "--progress", "--", cloneURL, destPath)
 
 	cmd := exec.CommandContext(cloneCtx, gitBin, args...)
 	configureSubprocessGroup(cmd)
@@ -374,26 +458,209 @@ func (i *Inspector) runGitClone(ctx context.Context, cloneURL, destPath string) 
 		"SSH_ASKPASS=",
 		"GCM_INTERACTIVE=never",
 	)
-	outBuf := &limitedWriter{limit: maxCloneOutputBytes}
-	cmd.Stdout = outBuf
-	cmd.Stderr = outBuf
+	writer := newCloneProgressWriter(maxCloneOutputBytes, func() {
+		lastActivityUnixNs.Store(time.Now().UnixNano())
+		if opts.onActivity != nil {
+			opts.onActivity()
+		}
+	}, opts.onProgress)
+	cmd.Stdout = writer
+	cmd.Stderr = writer
 
 	err := cmd.Run()
+	writer.Flush()
 	if err == nil {
 		return nil
 	}
+	if stalled.Load() {
+		return fmt.Errorf("%w: git clone stalled without progress for %s", domain.ErrBadRequest, opts.stallTimeout)
+	}
 	if errors.Is(cloneCtx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("%w: git clone timed out after %s", domain.ErrBadRequest, cloneProjectTimeout)
+		return fmt.Errorf("%w: git clone timed out after %s", domain.ErrBadRequest, hardTimeout)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 
-	detail := summarizeCloneFailure(outBuf.buf.String())
+	detail := summarizeCloneFailure(writer.TailOutput())
 	if detail == "" {
 		detail = err.Error()
 	}
 	return fmt.Errorf("%w: %s", domain.ErrBadRequest, detail)
+}
+
+type cloneProgressWriter struct {
+	mu         sync.Mutex
+	maxTail    int
+	tail       []byte
+	lineBuf    []byte
+	lineOver   bool
+	onActivity func()
+	onProgress func(domain.ProjectCloneProgress)
+}
+
+func newCloneProgressWriter(maxTail int, onActivity func(), onProgress func(domain.ProjectCloneProgress)) *cloneProgressWriter {
+	if maxTail <= 0 {
+		maxTail = maxCloneOutputBytes
+	}
+	return &cloneProgressWriter{
+		maxTail:    maxTail,
+		onActivity: onActivity,
+		onProgress: onProgress,
+	}
+}
+
+func (w *cloneProgressWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	var parsed []domain.ProjectCloneProgress
+	w.mu.Lock()
+	w.appendTailLocked(p)
+	for _, b := range p {
+		if b == '\r' || b == '\n' {
+			if len(w.lineBuf) > 0 {
+				if prog, ok := parseGitCloneProgressLine(string(w.lineBuf)); ok {
+					parsed = append(parsed, prog)
+				}
+				w.lineBuf = w.lineBuf[:0]
+			}
+			w.lineOver = false
+			continue
+		}
+		if w.lineOver {
+			continue
+		}
+		if len(w.lineBuf) >= maxCloneLineBytes {
+			w.lineOver = true
+			continue
+		}
+		w.lineBuf = append(w.lineBuf, b)
+	}
+	w.mu.Unlock()
+
+	if w.onActivity != nil {
+		w.onActivity()
+	}
+	if w.onProgress != nil {
+		for _, prog := range parsed {
+			w.onProgress(prog)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *cloneProgressWriter) Flush() {
+	var prog domain.ProjectCloneProgress
+	var ok bool
+	w.mu.Lock()
+	if len(w.lineBuf) > 0 {
+		prog, ok = parseGitCloneProgressLine(string(w.lineBuf))
+		w.lineBuf = w.lineBuf[:0]
+		w.lineOver = false
+	}
+	w.mu.Unlock()
+	if ok && w.onProgress != nil {
+		w.onProgress(prog)
+	}
+}
+
+func (w *cloneProgressWriter) appendTailLocked(p []byte) {
+	w.tail = append(w.tail, p...)
+	if len(w.tail) > w.maxTail*2 {
+		// Keep the most recent maxTail bytes so final fatal/error lines survive long progress output.
+		copy(w.tail, w.tail[len(w.tail)-w.maxTail:])
+		w.tail = w.tail[:w.maxTail]
+	}
+}
+
+func (w *cloneProgressWriter) TailOutput() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := w.tail
+	if len(out) > w.maxTail {
+		out = out[len(out)-w.maxTail:]
+	}
+	// Normalize carriage returns to newlines so summarizeCloneFailure inspects each logical line.
+	return string(bytes.ReplaceAll(out, []byte{'\r'}, []byte{'\n'}))
+}
+
+func parseGitCloneProgressLine(raw string) (domain.ProjectCloneProgress, bool) {
+	line := ansiEscapePattern.ReplaceAllString(raw, "")
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return domain.ProjectCloneProgress{}, false
+	}
+	lower := strings.ToLower(line)
+	if strings.HasPrefix(lower, "remote:") {
+		line = strings.TrimSpace(line[len("remote:"):])
+		lower = strings.ToLower(line)
+	}
+
+	if strings.HasPrefix(lower, "cloning into ") {
+		return domain.ProjectCloneProgress{
+			Phase: domain.ProjectClonePhaseConnecting,
+		}, true
+	}
+
+	var phase domain.ProjectClonePhase
+	switch {
+	case strings.HasPrefix(lower, "enumerating objects:"):
+		phase = domain.ProjectClonePhaseEnumerating
+		prog := domain.ProjectCloneProgress{Phase: phase}
+		if m := cloneEnumCountRe.FindStringSubmatch(line); m != nil {
+			if done, err := strconv.Atoi(m[1]); err == nil && done >= 0 {
+				prog.ObjectsDone = &done
+			}
+		}
+		return prog, true
+	case strings.HasPrefix(lower, "counting objects:"):
+		phase = domain.ProjectClonePhaseCounting
+	case strings.HasPrefix(lower, "compressing objects:"):
+		phase = domain.ProjectClonePhaseCompressing
+	case strings.HasPrefix(lower, "receiving objects:"):
+		phase = domain.ProjectClonePhaseReceiving
+	case strings.HasPrefix(lower, "resolving deltas:"):
+		phase = domain.ProjectClonePhaseResolving
+	case strings.HasPrefix(lower, "updating files:") || strings.HasPrefix(lower, "checking out files:"):
+		phase = domain.ProjectClonePhaseCheckout
+	default:
+		return domain.ProjectCloneProgress{}, false
+	}
+
+	prog := domain.ProjectCloneProgress{Phase: phase}
+	if m := clonePctCountRe.FindStringSubmatch(line); m != nil {
+		if pct, err := strconv.Atoi(m[1]); err == nil {
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+			prog.Percent = &pct
+		}
+		if done, err := strconv.Atoi(m[2]); err == nil && done >= 0 {
+			prog.ObjectsDone = &done
+		}
+		if total, err := strconv.Atoi(m[3]); err == nil && total >= 0 {
+			prog.ObjectsTotal = &total
+		}
+		rest := strings.TrimSpace(m[4])
+		if rest != "" {
+			if tm := cloneTransferRe.FindStringSubmatch(rest); tm != nil {
+				prog.BytesReceived = normalizeTransferMetric(tm[1])
+				if len(tm) > 2 && strings.TrimSpace(tm[2]) != "" {
+					prog.TransferRate = normalizeTransferMetric(tm[2])
+				}
+			}
+		}
+		return prog, true
+	}
+
+	return prog, true
+}
+
+func normalizeTransferMetric(raw string) string {
+	return strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
 }
 
 func redactCloneCredentials(text string) string {

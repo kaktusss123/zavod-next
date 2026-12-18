@@ -6,10 +6,8 @@ import { ComposerStore } from "./composer.svelte.js";
 import { DialogStore } from "./dialogs.svelte.js";
 import { FirstSendStore, type FirstSendStorage } from "./firstSend.svelte.js";
 import { InspectorStore } from "./inspector.svelte.js";
-import {
-  PreferencesStore,
-  type PreferencesStorage,
-} from "./preferences.svelte.js";
+import { PreferencesStore, type PreferencesStorage } from "./preferences.svelte.js";
+import { ProjectClonesStore } from "./projectClones.svelte.js";
 import { QueueStore } from "./queue.svelte.js";
 import { QuotasStore, type QuotasStoreOptions } from "./quotas.svelte.js";
 import { ReadingStateStore } from "./readingState.svelte.js";
@@ -31,6 +29,7 @@ export interface AppStores {
   intake: CommandIntake;
   firstSend: FirstSendStore;
   projectCatalog: KnownProjectsCatalog;
+  projectClones: ProjectClonesStore;
   inspector: InspectorStore;
   archive: ArchiveStore;
   snooze: SnoozeStore;
@@ -135,10 +134,44 @@ export function createAppStores(options?: {
     ...options?.updatesOptions,
   });
   const quotas = new QuotasStore(api, options?.quotasOptions);
+  const projectClones = new ProjectClonesStore(api, {
+    getNode: (nodeId) => shell.getNode(nodeId),
+    onProjectCloned: (nodeId, project) => {
+      projectCatalog.promoteRecent(nodeId, [project.path], {
+        [project.path]: project.kind,
+      });
+    },
+    onAutoAttach: async (intent, project) => {
+      if (intent.mode === "draft") {
+        if (
+          session.activeSessionId !== null ||
+          firstSend.isLaunchLocked ||
+          firstSend.draft.nodeId !== intent.nodeId
+        ) {
+          return false;
+        }
+        if (!firstSend.draft.projectPaths.includes(project.path)) {
+          firstSend.setProjectPaths([...firstSend.draft.projectPaths, project.path]);
+        }
+        return true;
+      }
+      if (
+        session.activeNodeId !== intent.nodeId ||
+        session.activeSessionId !== intent.sessionId
+      ) {
+        return false;
+      }
+      if (session.projects.some((p) => p.canonicalPath === project.path)) {
+        return true;
+      }
+      return inspector.attachProjectPath(intent.nodeId, intent.sessionId, project.path);
+    },
+  });
   const projectCatalog = new KnownProjectsCatalog(
     api,
     (nodeId) => shell.getNode(nodeId),
     (nodeId) => shell.isNodeAwaitingCatalog(nodeId),
+    projectClones,
   );
   const inspector = new InspectorStore(session, api, {
     onProjectAttached: (nodeId, canonicalPath, kind) => {
@@ -211,6 +244,10 @@ export function createAppStores(options?: {
   const offFrame = ws.onFrame((frame) => {
     if (frame.type === "node.update") {
       updates.handleFrame(frame);
+      return;
+    }
+    if (frame.type === "node.project_clones") {
+      projectClones.handleFrame(frame);
       return;
     }
     const settledHarnesses: string[] = [];
@@ -289,6 +326,7 @@ export function createAppStores(options?: {
     intake,
     firstSend,
     projectCatalog,
+    projectClones,
     inspector,
     archive,
     snooze,
@@ -311,6 +349,7 @@ export function createAppStores(options?: {
       archive.destroy();
       snooze.destroy();
       firstSend.destroy();
+      projectClones.destroy();
       preferences.destroy();
       updates.destroy();
       quotas.destroy();

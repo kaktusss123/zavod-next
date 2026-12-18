@@ -271,6 +271,7 @@ type NodeInfo struct {
 	SupportsGuardedDelivery      bool                `json:",omitempty"`
 	SupportsGuardedResume        bool                `json:",omitempty"`
 	SupportsProjectDiscovery     bool                `json:",omitempty"`
+	SupportsProjectCloneJobs     bool                `json:",omitempty"`
 	SupportsServerSnooze         bool                `json:",omitempty"`
 	SupportsServerSearch         bool                `json:",omitempty"`
 	SupportsNodeSettings         bool                `json:",omitempty"`

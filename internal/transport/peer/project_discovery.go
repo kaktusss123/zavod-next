@@ -96,3 +96,66 @@ func (h *Hub) CloneProject(ctx context.Context, nodeID string, req domain.CloneP
 	}
 	return resp, nil
 }
+
+type cancelProjectCloneReq struct {
+	JobID string `json:"jobId"`
+}
+
+func (h *Hub) getProjectCloneJobsPeer(nodeID string) (*peerConn, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return nil, domain.ErrNodeOffline
+	}
+	if !pc.supportsProjectCloneJobs() {
+		return nil, fmt.Errorf("%w: peer %q does not support async project cloning", domain.ErrUnsupportedCapability, nodeID)
+	}
+	return pc, nil
+}
+
+// StartProjectClone starts an observable background git clone job on an online peer.
+func (h *Hub) StartProjectClone(ctx context.Context, nodeID string, req domain.CloneProjectRequest) (domain.ProjectCloneJob, error) {
+	pc, err := h.getProjectCloneJobsPeer(nodeID)
+	if err != nil {
+		return domain.ProjectCloneJob{}, err
+	}
+	var resp domain.ProjectCloneJob
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodStartProjectClone, req, nil, &resp); err != nil {
+		return domain.ProjectCloneJob{}, err
+	}
+	if resp.ID == "" {
+		return domain.ProjectCloneJob{}, fmt.Errorf("%w: peer returned invalid clone job response", domain.ErrPeerUncertain)
+	}
+	return resp, nil
+}
+
+// ListProjectClones lists active and recent git clone jobs on an online peer.
+func (h *Hub) ListProjectClones(ctx context.Context, nodeID string) ([]domain.ProjectCloneJob, error) {
+	pc, err := h.getProjectCloneJobsPeer(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	var resp []domain.ProjectCloneJob
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodListProjectClones, nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp == nil {
+		resp = []domain.ProjectCloneJob{}
+	}
+	return resp, nil
+}
+
+// CancelProjectClone stops a running clone job or dismisses a finished/failed card on an online peer.
+func (h *Hub) CancelProjectClone(ctx context.Context, nodeID, jobID string) (domain.ProjectCloneJob, error) {
+	pc, err := h.getProjectCloneJobsPeer(nodeID)
+	if err != nil {
+		return domain.ProjectCloneJob{}, err
+	}
+	var resp domain.ProjectCloneJob
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodCancelProjectClone, cancelProjectCloneReq{JobID: jobID}, nil, &resp); err != nil {
+		return domain.ProjectCloneJob{}, err
+	}
+	if resp.ID == "" {
+		return domain.ProjectCloneJob{}, fmt.Errorf("%w: peer returned invalid cancel clone job response", domain.ErrPeerUncertain)
+	}
+	return resp, nil
+}

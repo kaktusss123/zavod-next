@@ -405,6 +405,9 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	}
 
 	e.broker.CloseAll()
+	if closer, ok := e.workspace.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
 	return firstErr
 }
 
@@ -541,6 +544,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsGuardedDelivery:      true,
 		SupportsGuardedResume:        true,
 		SupportsProjectDiscovery:     e.supportsProjectDiscovery(),
+		SupportsProjectCloneJobs:     e.supportsProjectCloneJobs(),
 		SupportsServerSnooze:         e.snoozeWake != nil,
 		SupportsServerSearch:         e.searchStore != nil,
 		SupportsNodeSettings:         e.nodeSettingsStore != nil,
