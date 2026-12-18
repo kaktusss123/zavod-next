@@ -673,11 +673,24 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    .zavod-floating-rail,
+    .zavod-floating-dock {
+      animation: zavod-floating-enter 160ms ease-out both;
+    }
     .zavod-floating-popover {
       animation: zavod-floating-pop-in 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
     }
     .zavod-dock-ring.is-compacting .zavod-dock-ring-arc {
       animation: zavod-ring-compacting 1.4s ease-in-out infinite;
+    }
+  }
+
+  @keyframes zavod-floating-enter {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
     }
   }
 

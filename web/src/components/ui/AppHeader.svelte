@@ -247,11 +247,6 @@
 
   // Align the header column with the feed and composer track. Only add edge
   // clearance when the positioned column would actually overlap a visible edge control.
-  let activeFloatShift = $derived(
-    hasActiveSession && layout.canFloatDetails && layout.rightOpen
-      ? layout.floatingShiftPx
-      : 0,
-  );
   let autoMargin = $derived(
     Math.max(
       0,
@@ -263,10 +258,10 @@
     ),
   );
   let effectiveLeftEdge = $derived(
-    layout.gutter + Math.max(0, autoMargin - activeFloatShift),
+    layout.gutter + Math.max(0, autoMargin - layout.floatingShiftPx),
   );
   let effectiveRightEdge = $derived(
-    layout.gutter + layout.scrollbarWidth + autoMargin + activeFloatShift,
+    layout.gutter + layout.scrollbarWidth + autoMargin + layout.floatingShiftPx,
   );
   let minLeftClearance = $derived(
     showLeftToggle ? (layout.isPhone ? 58 : 46) : 0,
