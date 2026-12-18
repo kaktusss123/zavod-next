@@ -1,11 +1,20 @@
 import type { AttachmentRef, Capabilities, NodeInfo, Schemas } from "../gen/client.js";
 import { ApiError, type ZavodApi } from "../lib/api.js";
+import {
+  validateInlineImageBudget,
+  type InlineImageBudgetItem,
+  type InlineImageBudgetResult,
+} from "../lib/attachmentBudget.js";
 import type {
   IntakeAddress,
   IntakeReceipt,
   NodeIntakeRoute,
 } from "../lib/commandIntakeModel.js";
 import { isNonEmptyString } from "../lib/firstSendApi.js";
+import {
+  isOptimizableImageFile,
+  optimizeImageForUpload,
+} from "../lib/imageOptimize.js";
 import { reduceCoveredProjectPaths } from "../lib/projectPaths.js";
 import {
   createEmptyFirstSendDraft,
@@ -87,6 +96,7 @@ export interface FirstSendStoreOptions {
   readonly knownProjects?: KnownProjectsCatalog;
   readonly lookupReceipt?: (address: IntakeAddress) => Promise<IntakeReceipt | undefined>;
   readonly getRoute?: (nodeId: string) => NodeIntakeRoute;
+  readonly optimizeImage?: (file: File) => Promise<File>;
 }
 
 function getDefaultStorage(): FirstSendStorage | null {
@@ -283,6 +293,8 @@ export class FirstSendStore {
   private readonly storage: FirstSendStorage | null;
   private readonly lookupReceipt?: (address: IntakeAddress) => Promise<IntakeReceipt | undefined>;
   private readonly getRoute?: (nodeId: string) => NodeIntakeRoute;
+  private readonly optimizeImage: (file: File) => Promise<File>;
+  private readonly optimizedFiles = new WeakSet<File>();
   private readonly uploadControllers: Record<string, AbortController> = Object.create(null);
   private restoredAttemptLink: PersistedFirstSendAttemptLink | null = null;
   private attemptEpoch = 0;
@@ -297,6 +309,7 @@ export class FirstSendStore {
       options.storage === undefined ? getDefaultStorage() : options.storage;
     this.lookupReceipt = options.lookupReceipt;
     this.getRoute = options.getRoute;
+    this.optimizeImage = options.optimizeImage ?? optimizeImageForUpload;
     const restored = loadPersistedDraft(this.storage);
     if (restored) {
       this.draft = restored.draft;
@@ -632,11 +645,16 @@ export class FirstSendStore {
   addFiles(newFiles: readonly File[]): void {
     if (this.busy || newFiles.length === 0 || this.isInputFrozen) return;
     this.pendingAttachmentNames = [];
+    if (!this.attempt) this.recoveryNotice = null;
     this.files = [
       ...this.files,
       ...newFiles.map((file) => createPendingFile(this.generateId(), file)),
     ];
     this.persistDraft();
+  }
+
+  clearRecoveryNotice(): void {
+    this.recoveryNotice = null;
   }
 
   clearPendingAttachmentNames(): void {
@@ -678,6 +696,7 @@ export class FirstSendStore {
       return true;
     }
     this.files = this.files.filter((f) => f.attachmentId !== attachmentId);
+    this.recoveryNotice = null;
     this.persistDraft();
     return true;
   }
@@ -693,6 +712,7 @@ export class FirstSendStore {
       restoredName: null,
       issue: null,
     });
+    if (!this.attempt) this.recoveryNotice = null;
     this.persistDraft();
     return true;
   }
@@ -703,6 +723,7 @@ export class FirstSendStore {
     if (!item || !REPLACEABLE_STATUSES.has(item.status)) return false;
     const replacement = createPendingFile(this.generateId(), newFile);
     this.files = this.files.map((f) => (f.attachmentId === attachmentId ? replacement : f));
+    if (!this.attempt) this.recoveryNotice = null;
     this.persistDraft();
     return true;
   }
@@ -777,10 +798,44 @@ export class FirstSendStore {
     if (this.attempt) return this.continueAttempt();
     if (!this.isConnected()) return { kind: "invalid", reason: DISCONNECTED_REASON };
 
-    const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
-    const route = node ? this.getRoute?.(node.nodeId) : undefined;
-    const checked = validateLaunchDraft(this.draft, node, this.files, this.syncRepos, route);
+    let node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
+    let route = node ? this.getRoute?.(node.nodeId) : undefined;
+    let checked = validateLaunchDraft(this.draft, node, this.files, this.syncRepos, route);
     if (!checked.ok) return { kind: "invalid", reason: checked.reason };
+
+    if (this.hasUnoptimizedPendingImages()) {
+      const epoch = this.attemptEpoch;
+      this.activity = "submitting";
+      this.recoveryNotice = null;
+      this.preparationError = null;
+      let precheckFailure: FirstSendActionResult | null = null;
+      try {
+        const stillCurrent = await this.optimizePendingFiles(epoch, false);
+        if (!stillCurrent) return { kind: "aborted" };
+        const budget = this.checkInlineImageBudget();
+        if (!budget.ok) {
+          this.recoveryNotice = budget.message;
+          precheckFailure = { kind: "invalid", reason: budget.message };
+        }
+      } finally {
+        if (epoch === this.attemptEpoch) {
+          this.activity = "idle";
+        }
+      }
+      if (precheckFailure) return precheckFailure;
+
+      if (!this.isConnected()) return { kind: "invalid", reason: DISCONNECTED_REASON };
+      node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
+      route = node ? this.getRoute?.(node.nodeId) : undefined;
+      checked = validateLaunchDraft(this.draft, node, this.files, this.syncRepos, route);
+      if (!checked.ok) return { kind: "invalid", reason: checked.reason };
+    } else {
+      const budget = this.checkInlineImageBudget();
+      if (!budget.ok) {
+        this.recoveryNotice = budget.message;
+        return { kind: "invalid", reason: budget.message };
+      }
+    }
 
     const nodeEpoch =
       route?.kind === "addressed"
@@ -1183,6 +1238,23 @@ export class FirstSendStore {
 
     return this.runActivity(async (epoch) => {
       if (!this.isActive(epoch)) return { kind: "aborted" };
+      if (this.hasUnoptimizedPendingImages()) {
+        const optimized = await this.optimizePendingFiles(epoch, true);
+        if (!optimized || !this.isActive(epoch)) return { kind: "aborted" };
+      }
+      const budget = this.checkInlineImageBudget();
+      if (!budget.ok) {
+        this.attempt = {
+          ...this.attempt!,
+          issue: { code: "payload_too_large", message: budget.message },
+        };
+        this.persistDraft();
+        return {
+          kind: "needs_action",
+          reason: budget.message,
+          sessionId: this.attempt!.sessionId,
+        };
+      }
       if (this.attempt!.sessionId === null) {
         const stop = await this.executeCreateStep(epoch);
         if (stop) return stop;
@@ -1298,6 +1370,72 @@ export class FirstSendStore {
 
   private isActive(epoch: number): boolean {
     return epoch === this.attemptEpoch && this.attempt !== null;
+  }
+
+  private hasUnoptimizedPendingImages(): boolean {
+    return this.files.some(
+      (item) =>
+        item.status !== "removed" &&
+        item.status !== "accepted" &&
+        item.file !== null &&
+        isOptimizableImageFile(item.file) &&
+        !this.optimizedFiles.has(item.file),
+    );
+  }
+
+  private async optimizePendingFiles(
+    epoch: number,
+    requireAttempt: boolean,
+  ): Promise<boolean> {
+    const snapshot = [...this.files];
+    let changed = false;
+    for (const item of snapshot) {
+      if (
+        item.status === "removed" ||
+        item.status === "accepted" ||
+        item.file === null ||
+        !isOptimizableImageFile(item.file) ||
+        this.optimizedFiles.has(item.file)
+      ) {
+        continue;
+      }
+      const original = item.file;
+      const optimized = await this.optimizeImage(original);
+      this.optimizedFiles.add(original);
+      this.optimizedFiles.add(optimized);
+      if (epoch !== this.attemptEpoch || (requireAttempt && this.attempt === null)) {
+        return false;
+      }
+      if (optimized !== original) {
+        this.updateFile(item.attachmentId, { file: optimized });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.persistDraft();
+    }
+    return epoch === this.attemptEpoch && (!requireAttempt || this.attempt !== null);
+  }
+
+  private checkInlineImageBudget(): InlineImageBudgetResult {
+    const items: InlineImageBudgetItem[] = [];
+    for (const item of this.files) {
+      if (item.status === "removed") continue;
+      if (item.ref) {
+        items.push({
+          name: item.ref.name,
+          sizeBytes: item.ref.sizeBytes,
+          mimeType: item.ref.mimeType,
+        });
+      } else if (item.file) {
+        items.push({
+          name: item.file.name || "Вложение",
+          sizeBytes: item.file.size,
+          mimeType: item.file.type || "application/octet-stream",
+        });
+      }
+    }
+    return validateInlineImageBudget(items);
   }
 
   private checkTargetOnline(nodeId: string): string | null {

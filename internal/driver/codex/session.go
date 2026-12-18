@@ -211,7 +211,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	s.metaMu.RUnlock()
 
 	params := newTurnStartParams(s.spec, []userInput{}, threadID, guard.DeliveryAttemptID, modelID)
-	budget, err := newInputFrameBudget("turn/start", params, s.cfg.MaxFrameBytes)
+	budget, err := newInputFrameBudget("turn/start", params, s.cfg.MaxWriteFrameBytes)
 	if err == nil {
 		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
 	}
@@ -301,7 +301,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		Input:               []userInput{},
 		ExpectedTurnID:      expectedTurnID,
 	}
-	budget, err := newInputFrameBudget("turn/steer", params, s.cfg.MaxFrameBytes)
+	budget, err := newInputFrameBudget("turn/steer", params, s.cfg.MaxWriteFrameBytes)
 	if err == nil {
 		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
 	}

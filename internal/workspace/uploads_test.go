@@ -337,3 +337,30 @@ func TestUploadAcceptsMetaJSONFilenameAndRejectsTampering(t *testing.T) {
 		}
 	}
 }
+
+func TestPutUploadInlineImageLimit(t *testing.T) {
+	ctx := context.Background()
+	ins := workspace.New(t.TempDir())
+	sessionDir := mustEnsureSessionDir(t, ins, "sess-image-limit")
+
+	makePNG := func(size int) []byte {
+		buf := make([]byte, size)
+		copy(buf, "\x89PNG\r\n\x1a\n")
+		return buf
+	}
+
+	// Images above the legacy 3 MB limit (4 MiB) and right at 10 MiB succeed.
+	ref4MiB, err := ins.PutUpload(ctx, sessionDir, testUUIDv7A, "retina.png", "image/png", bytes.NewReader(makePNG(4<<20)))
+	if err != nil || ref4MiB.SizeBytes != 4<<20 || ref4MiB.MimeType != "image/png" {
+		t.Fatalf("PutUpload 4 MiB PNG = (%+v, %v)", ref4MiB, err)
+	}
+	ref10MiB, err := ins.PutUpload(ctx, sessionDir, testUUIDv7B, "exact.png", "image/png", bytes.NewReader(makePNG(domain.MaxInlineImageBytes)))
+	if err != nil || ref10MiB.SizeBytes != domain.MaxInlineImageBytes {
+		t.Fatalf("PutUpload 10 MiB PNG = (%+v, %v)", ref10MiB, err)
+	}
+
+	// Single image above 10 MiB fails with ErrPayloadTooLarge.
+	if _, err := ins.PutUpload(ctx, sessionDir, testUUIDv7C, "huge.png", "image/png", bytes.NewReader(makePNG(domain.MaxInlineImageBytes+1))); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("PutUpload >10 MiB PNG err = %v, want ErrPayloadTooLarge", err)
+	}
+}

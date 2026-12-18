@@ -105,7 +105,7 @@ func (s *Session) NativeSessionID() string { return s.nativeID }
 func (s *Session) NeedsRestart() bool { return s.needsRestart.Load() }
 
 func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
-	params, err := buildInput(s.cfg.MaxFrameBytes, "prompt", s.spec.WorkspaceDir, input)
+	params, err := buildInput(s.cfg.MaxWriteFrameBytes, "prompt", s.spec.WorkspaceDir, input)
 	if err != nil {
 		return deliveryOutcome(false, err)
 	}
@@ -140,7 +140,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		return rejection
 	}
 
-	params, err := buildInput(s.cfg.MaxFrameBytes, "steer", s.spec.WorkspaceDir, input)
+	params, err := buildInput(s.cfg.MaxWriteFrameBytes, "steer", s.spec.WorkspaceDir, input)
 	if err != nil {
 		return deliveryOutcome(false, err)
 	}

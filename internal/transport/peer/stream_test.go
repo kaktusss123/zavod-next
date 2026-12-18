@@ -200,15 +200,15 @@ func TestBidirectionalFileStreamsUnlimitedChunksBackpressureAndCancel(t *testing
 		t.Fatalf("early close: %v", err)
 	}
 
-	// 6. Mid-upload error (oversized image > 3 MB) aborts sender mid-stream well before EOF.
-	bigPNG := make([]byte, 10<<20)
+	// 6. Mid-upload error (oversized image > MaxInlineImageBytes) aborts sender mid-stream well before EOF.
+	bigPNG := make([]byte, domain.MaxInlineImageBytes+8<<20)
 	copy(bigPNG, "\x89PNG\r\n\x1a\n")
 	countingSrc := &countingReader{r: bytes.NewReader(bigPNG)}
 	if _, err := nodeA.hub.SaveUpload(ctx, "stream-b", sessB.Session.ID, "huge.png", "image/png", countingSrc); !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatalf("oversized image stream err = %v, want ErrPayloadTooLarge", err)
 	}
-	if countingSrc.n >= 6<<20 {
-		t.Fatalf("oversized image streamed %d bytes before abort; want mid-stream abort < 6 MiB", countingSrc.n)
+	if countingSrc.n >= int64(domain.MaxInlineImageBytes+4<<20) {
+		t.Fatalf("oversized image streamed %d bytes before abort; want mid-stream abort < %d", countingSrc.n, domain.MaxInlineImageBytes+4<<20)
 	}
 
 	// Tunnel stays online and responsive after cancel and upload rejection.

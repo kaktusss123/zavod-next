@@ -4,7 +4,16 @@ import {
   type ValidatedSubmitInputResponse,
   type ZavodApi,
 } from "../lib/api.js";
+import {
+  isInlineImageMime,
+  validateInlineImageBudget,
+  type InlineImageBudgetItem,
+} from "../lib/attachmentBudget.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
+import {
+  isOptimizableImageFile,
+  optimizeImageForUpload,
+} from "../lib/imageOptimize.js";
 import { SecretFilesStore } from "./secretFiles.svelte.js";
 import {
   defaultSessionDraft,
@@ -55,6 +64,8 @@ export class ComposerStore {
   private readonly api: ZavodApi;
   private readonly generateId: () => string;
   private readonly canRepeatCommand?: (nodeId: string, commandId: string) => boolean;
+  private readonly optimizeImage: (file: File) => Promise<File>;
+  private readonly optimizedFiles = new WeakSet<File>();
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private readonly uploadControllers: Record<string, AbortController> = Object.create(null);
   private readonly submissionHost: ComposerSubmissionHost;
@@ -71,11 +82,13 @@ export class ComposerStore {
         result: ClarificationResult,
       ) => void;
       readonly onInputAccepted?: (nodeId: string, sessionId: string) => void;
+      readonly optimizeImage?: (file: File) => Promise<File>;
     },
   ) {
     this.api = api;
     this.generateId = generateId;
     this.canRepeatCommand = options?.canRepeatCommand;
+    this.optimizeImage = options?.optimizeImage ?? optimizeImageForUpload;
     this.secretFiles = new SecretFilesStore(api, generateId);
     this.submissionHost = {
       api: this.api,
@@ -165,12 +178,15 @@ export class ComposerStore {
       (u) => u.localId === localId || u.ref?.id === localId,
     );
     if (!target || target.status === "uploading" || target.reconciling) return;
+    const clearBudgetError =
+      !current.pendingSubmission && current.errorCode === "payload_too_large";
     this.sessionDrafts[key] = {
       ...current,
       uploads: current.uploads.filter(
         (u) => u.localId !== localId && u.ref?.id !== localId,
       ),
       draftEditSeq: current.draftEditSeq + 1,
+      ...(clearBudgetError ? { error: null, errorCode: null } : {}),
     };
   }
 
@@ -379,6 +395,9 @@ export class ComposerStore {
     const initialAttachments = getAcceptedAttachments(initial.uploads).map((att) => ({ ...att }));
     const initialSecretFileIds = [...initial.selectedSecretFileIds];
     if (!initial.text.trim() && initialAttachments.length === 0 && initialSecretFileIds.length === 0) {
+      return null;
+    }
+    if (!this.checkAttachmentsBudgetOrSetError(nodeId, sessionId, initialAttachments)) {
       return null;
     }
 
@@ -606,6 +625,12 @@ export class ComposerStore {
   ): Promise<ValidatedSubmitInputResponse | null> {
     const current = this.getDraft(nodeId, sessionId);
     if (current.submitting) return null;
+    if (
+      params.attachments.length > 0 &&
+      !this.checkAttachmentsBudgetOrSetError(nodeId, sessionId, params.attachments)
+    ) {
+      return null;
+    }
     const expectedTurnId =
       params.mode === "steer" ? params.expectedTurnId?.trim() || undefined : undefined;
     if (params.mode === "steer" && !expectedTurnId) return null;
@@ -682,6 +707,30 @@ export class ComposerStore {
     }
   }
 
+  private checkAttachmentsBudgetOrSetError(
+    nodeId: string,
+    sessionId: string,
+    attachments: readonly PendingSubmission["attachments"][number][],
+  ): boolean {
+    if (attachments.length === 0) return true;
+    const budget = validateInlineImageBudget(
+      attachments.map((att) => ({
+        name: att.name,
+        sizeBytes: att.sizeBytes,
+        mimeType: att.mimeType,
+      })),
+    );
+    if (budget.ok) return true;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const latest = this.sessionDrafts[key] ?? defaultSessionDraft();
+    this.sessionDrafts[key] = {
+      ...latest,
+      error: budget.message,
+      errorCode: "payload_too_large",
+    };
+    return false;
+  }
+
   private async runSingleUpload(
     key: string,
     gen: number,
@@ -692,6 +741,59 @@ export class ComposerStore {
   ): Promise<void> {
     const item = this.findUpload(key, localId);
     if (!item?.file || item.status !== "uploading") return;
+
+    let fileToUpload = item.file;
+    if (isOptimizableImageFile(fileToUpload) && !this.optimizedFiles.has(fileToUpload)) {
+      fileToUpload = await this.optimizeImage(fileToUpload);
+      this.optimizedFiles.add(item.file);
+      this.optimizedFiles.add(fileToUpload);
+      if (this.getSessionGeneration(key) !== gen) return;
+      const latestItem = this.findUpload(key, localId);
+      if (!latestItem || latestItem.status !== "uploading") return;
+      if (fileToUpload !== item.file) {
+        this.patchUpload(key, localId, (u) => ({
+          ...u,
+          file: fileToUpload,
+          name: fileToUpload.name || "Вложение",
+          sizeBytes: fileToUpload.size,
+          mimeType: fileToUpload.type || "application/octet-stream",
+        }));
+      }
+    }
+
+    const mimeType = fileToUpload.type || "application/octet-stream";
+    if (isInlineImageMime(mimeType)) {
+      const uploads = this.sessionDrafts[key]?.uploads ?? [];
+      const projected: InlineImageBudgetItem[] = [];
+      for (const existing of uploads) {
+        if (
+          existing.localId === localId ||
+          (existing.status !== "accepted" && existing.status !== "uncertain")
+        ) {
+          continue;
+        }
+        projected.push({
+          name: existing.ref?.name ?? existing.name,
+          sizeBytes: existing.ref?.sizeBytes ?? existing.sizeBytes,
+          mimeType: existing.ref?.mimeType ?? existing.mimeType,
+        });
+      }
+      projected.push({
+        name: fileToUpload.name || "Вложение",
+        sizeBytes: fileToUpload.size,
+        mimeType,
+      });
+      const budget = validateInlineImageBudget(projected);
+      if (!budget.ok) {
+        this.patchUpload(key, localId, (u) => ({
+          ...u,
+          status: "failed",
+          error: budget.message,
+        }));
+        return;
+      }
+    }
+
     const uploadKey = `${key}\u0000${localId}`;
     this.uploadControllers[uploadKey]?.abort();
     const controller = new AbortController();
@@ -702,7 +804,7 @@ export class ComposerStore {
         nodeId,
         sessionId,
         localId,
-        item.file,
+        fileToUpload,
         prevStatus,
         controller.signal,
       );

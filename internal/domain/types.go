@@ -381,9 +381,12 @@ type Stream struct {
 // default byte cap unless explicitly configured.
 const DefaultMaxUploadBytes int64 = 25 << 20
 
-// MaxInlineImageBytes bounds one image sent over a 4 MiB NDJSON frame.
-// Three million bytes become four million base64 bytes, leaving space for the request.
-const MaxInlineImageBytes = 3_000_000
+// MaxInlineImageBytes bounds a single inline image attachment sent over stdio JSON-RPC.
+const MaxInlineImageBytes = 10 << 20
+
+// MaxTurnInlineImageBytes bounds total raw inline image bytes in one turn so
+// base64-encoded image payloads stay within the 64 MiB outgoing NDJSON frame limit.
+const MaxTurnInlineImageBytes = 48 << 20
 
 type AttachmentRef struct {
 	ID           string

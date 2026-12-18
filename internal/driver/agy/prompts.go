@@ -81,7 +81,7 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	if tr == nil {
 		return writeOutcome(false, transport.ErrTransportClosed)
 	}
-	params, err := buildPrompt(s.cfg.MaxFrameBytes, s.NativeSessionID(), s.spec.WorkspaceDir, input)
+	params, err := buildPrompt(s.cfg.MaxWriteFrameBytes, s.NativeSessionID(), s.spec.WorkspaceDir, input)
 	if err != nil {
 		return writeOutcome(false, err)
 	}
@@ -129,7 +129,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 		return rejection
 	}
 
-	params, err := buildPrompt(s.cfg.MaxFrameBytes, nativeID, s.spec.WorkspaceDir, input)
+	params, err := buildPrompt(s.cfg.MaxWriteFrameBytes, nativeID, s.spec.WorkspaceDir, input)
 	if err != nil {
 		return writeOutcome(false, err)
 	}

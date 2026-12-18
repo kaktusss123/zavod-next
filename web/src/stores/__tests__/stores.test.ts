@@ -1531,13 +1531,15 @@ describe("ComposerStore idempotency & dialog addressing", () => {
 
     composer.setDraftText("work-mac", "sess-1", "Draft with attachments");
     await composer.submitInput("work-mac", "sess-1");
-    expect(composer.getDraft("work-mac", "sess-1")).toMatchObject({
+    const rejected = composer.getDraft("work-mac", "sess-1");
+    expect(rejected).toMatchObject({
       text: "Draft with attachments",
-      error: message,
       errorCode: "payload_too_large",
       outcomeUncertain: false,
       pendingSubmission: null,
     });
+    expect(rejected.error).toContain("10 МБ");
+    expect(rejected.error).toContain("48 МБ");
 
     composer.setDraftText("work-mac", "sess-1", "Shorter draft");
     expect((await composer.submitInput("work-mac", "sess-1"))?.commandId).toBe("cmd-2");
@@ -1598,6 +1600,122 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(draft.uploads[0].error).toContain("Файл превышает допустимый размер");
     expect(draft.uploads[0].error).toContain(message);
     expect(getAcceptedAttachments(draft.uploads)).toEqual([]);
+  });
+
+  it("optimizes images in ComposerStore before upload and fails over-budget images before HTTP PUT", async () => {
+    const uploaded: Array<{ name: string; type: string; size: number }> = [];
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, _s, attachmentId, file) => {
+        uploaded.push({ name: file.name, type: file.type, size: file.size });
+        return {
+          id: attachmentId,
+          name: file.name,
+          relativePath: `uploads/${attachmentId}-${file.name}`,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          createdAt: "2026-12-18T10:00:00Z",
+        };
+      },
+    );
+    const optimizeImage = vi.fn(async (file: File) => {
+      if (file.name === "shrinkable.png") {
+        return new File([new Uint8Array(500 * 1024)], "shrinkable.jpg", {
+          type: "image/jpeg",
+        });
+      }
+      return file;
+    });
+    const composer = new ComposerStore(
+      createMockApi({ putSessionUpload }),
+      undefined,
+      { optimizeImage },
+    );
+
+    // 1) Shrinkable 12 MiB PNG optimizes down to 500 KiB JPEG and uploads cleanly.
+    await composer.uploadFiles("work-mac", "sess-1", [
+      new File([new Uint8Array(12 * 1024 * 1024)], "shrinkable.png", { type: "image/png" }),
+    ]);
+    let draft = composer.getDraft("work-mac", "sess-1");
+    expect(draft.uploads[0]).toMatchObject({
+      status: "accepted",
+      name: "shrinkable.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 500 * 1024,
+    });
+    expect(uploaded).toEqual([
+      { name: "shrinkable.jpg", type: "image/jpeg", size: 500 * 1024 },
+    ]);
+
+    // 2) Unshrinkable 11 MiB PNG fails client-side before putSessionUpload.
+    await composer.uploadFiles("work-mac", "sess-1", [
+      new File([new Uint8Array(11 * 1024 * 1024)], "too-big.png", { type: "image/png" }),
+    ]);
+    draft = composer.getDraft("work-mac", "sess-1");
+    expect(draft.uploads[1]).toMatchObject({ status: "failed", ref: null });
+    expect(draft.uploads[1].error).toContain("too-big.png");
+    expect(draft.uploads[1].error).toContain("10 МБ");
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+
+    // 3) Batch exceeding 48 MiB total uploads images that fit and skips HTTP PUT for the overflow.
+    const putBatch = vi.fn(putSessionUpload);
+    const composerBatch = new ComposerStore(
+      createMockApi({ putSessionUpload: putBatch }),
+      undefined,
+      { optimizeImage: async (f) => f },
+    );
+    const tenMb = new Uint8Array(10 * 1024 * 1024);
+    await composerBatch.uploadFiles("work-mac", "sess-2", [
+      new File([tenMb], "1.png", { type: "image/png" }),
+      new File([tenMb], "2.png", { type: "image/png" }),
+      new File([tenMb], "3.png", { type: "image/png" }),
+      new File([tenMb], "4.png", { type: "image/png" }),
+      new File([tenMb], "5.png", { type: "image/png" }),
+    ]);
+    expect(putBatch).toHaveBeenCalledTimes(4);
+    const batchDraft = composerBatch.getDraft("work-mac", "sess-2");
+    expect(batchDraft.uploads.slice(0, 4).every((u) => u.status === "accepted")).toBe(true);
+    expect(batchDraft.uploads[4].status).toBe("failed");
+    expect(batchDraft.uploads[4].error).toContain("48 МБ");
+  });
+
+  it("enforces inline image budget as defense in depth in ComposerStore.submitInput", async () => {
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const composer = new ComposerStore(createMockApi({ submitInput }));
+    const makeAccepted = (idx: number) => ({
+      localId: `att-${idx}`,
+      file: null,
+      name: `shot-${idx}.png`,
+      sizeBytes: 10 * 1024 * 1024,
+      mimeType: "image/png",
+      status: "accepted" as const,
+      ref: {
+        id: `att-${idx}`,
+        name: `shot-${idx}.png`,
+        relativePath: `uploads/att-${idx}-shot-${idx}.png`,
+        mimeType: "image/png",
+        sizeBytes: 10 * 1024 * 1024,
+        createdAt: "2026-12-18T10:00:00Z",
+      },
+      error: null,
+      reconciling: false,
+    });
+    composer.sessionDrafts["work-mac\u0000sess-depth"] = {
+      ...composer.getDraft("work-mac", "sess-depth"),
+      text: "Five big images",
+      uploads: [1, 2, 3, 4, 5].map(makeAccepted),
+    };
+
+    const res = await composer.submitInput("work-mac", "sess-depth");
+    expect(res).toBeNull();
+    expect(submitInput).not.toHaveBeenCalled();
+    const draft = composer.getDraft("work-mac", "sess-depth");
+    expect(draft.errorCode).toBe("payload_too_large");
+    expect(draft.error).toContain("48 МБ");
+
+    // Removing one image clears the stale budget error.
+    composer.removeUpload("work-mac", "sess-depth", "att-5");
+    expect(composer.getDraft("work-mac", "sess-depth").error).toBeNull();
+    expect(composer.getDraft("work-mac", "sess-depth").errorCode).toBeNull();
   });
 
   it("preserves draft across guarded steer rejection, late edits, address switch, and uncertain retry", async () => {

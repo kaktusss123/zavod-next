@@ -17,7 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
-	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+	"github.com/kaktusss123/zavod-next/internal/driver/codex"
 )
 
 func TestCapabilitiesHonest(t *testing.T) {
@@ -275,7 +275,17 @@ func TestDeliveryOutcomeClassification(t *testing.T) {
 
 	t.Run("NotSentOnPayloadTooLarge", func(t *testing.T) {
 		dir := t.TempDir()
-		d := fakeDriver("standard", nil)
+		const writeLimit = 4096
+		d := codex.New(codex.Config{
+			BinaryPath:         os.Args[0],
+			BaseArgs:           []string{"-test.run=^TestHelperCodexProcess$"},
+			ExtraEnv:           map[string]string{"ZAVOD_CODEX_HELPER_SCENARIO": "standard"},
+			MaxWriteFrameBytes: writeLimit,
+			CloseGrace:         100 * time.Millisecond,
+			InitTimeout:        5 * time.Second,
+			InterruptTimeout:   250 * time.Millisecond,
+			Models:             testCodexModels(),
+		})
 		sess, err := d.Start(context.Background(), domain.LaunchSpec{
 			SessionID: "s-big", LaunchAttemptID: 1, WorkspaceDir: dir,
 		}, nil, newRecordingSink())
@@ -285,7 +295,7 @@ func TestDeliveryOutcomeClassification(t *testing.T) {
 		defer func() { _ = sess.Close(context.Background()) }()
 
 		out := sess.SendInput(context.Background(), domain.TurnInput{
-			Text: strings.Repeat("x", transport.DefaultMaxFrameBytes+64),
+			Text: strings.Repeat("x", writeLimit+64),
 		}, domain.DeliveryGuard{})
 		if out.State != domain.DeliveryStateNotSent || !errors.Is(out.Err, domain.ErrPayloadTooLarge) {
 			t.Fatalf("expected NotSent+ErrPayloadTooLarge, got %+v", out)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -809,6 +810,7 @@ func TestSteerRejectsIdleAndDialog(t *testing.T) {
 
 func TestSteerKeepsUpdatesInOneTurn(t *testing.T) {
 	cfg, log := fakeConfig(t, "normal")
+	cfg.MaxWriteFrameBytes = 4 << 20
 	sink := recordingSink()
 	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink).(*Session)
 	send(t, session, t.Context(), "turn", "steer-primary")
@@ -1855,5 +1857,66 @@ func TestAttachmentBlockAcceptsMetaJSONAndRejectsTraversal(t *testing.T) {
 		if _, err := attachmentBlock(cwd, domain.AttachmentRef{RelativePath: bad, MimeType: "application/json"}); !errors.Is(err, domain.ErrForbidden) {
 			t.Fatalf("attachmentBlock(%q) err = %v, want ErrForbidden", bad, err)
 		}
+	}
+}
+
+func TestAgyDefaultInlineImageLimits(t *testing.T) {
+	drv := New(Config{})
+	spec := domain.LaunchSpec{WorkspaceDir: t.TempDir()}
+
+	// Multi-image > 4 MiB combined raw passes default 64 MiB write limit.
+	add, err := drv.CheckInputSize("compare", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize: %v", err)
+	}
+	for i := range 3 {
+		if err := add(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/shot-%d.png", i),
+			MimeType:     "image/png",
+			SizeBytes:    2 << 20,
+		}); err != nil {
+			t.Fatalf("2 MiB image #%d rejected: %v", i, err)
+		}
+	}
+
+	// Single image > 10 MiB fails ErrPayloadTooLarge.
+	addSingle, err := drv.CheckInputSize("huge", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize single: %v", err)
+	}
+	if err := addSingle(domain.AttachmentRef{
+		RelativePath: "uploads/huge.png",
+		MimeType:     "image/png",
+		SizeBytes:    domain.MaxInlineImageBytes + 1,
+	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("single image >10 MiB err = %v, want ErrPayloadTooLarge", err)
+	}
+
+	// Total raw inline images > 48 MiB fails ErrPayloadTooLarge on the 5th 10 MiB image.
+	addTurn, err := drv.CheckInputSize("five", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize turn: %v", err)
+	}
+	for i := range 4 {
+		if err := addTurn(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/big-%d.png", i),
+			MimeType:     "image/png",
+			SizeBytes:    domain.MaxInlineImageBytes,
+		}); err != nil {
+			t.Fatalf("10 MiB image #%d failed: %v", i, err)
+		}
+	}
+	if err := addTurn(domain.AttachmentRef{
+		RelativePath: "uploads/big-4.png",
+		MimeType:     "image/png",
+		SizeBytes:    domain.MaxInlineImageBytes,
+	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("5th 10 MiB image (>48 MiB total) err = %v, want ErrPayloadTooLarge", err)
+	}
+
+	// Explicit MaxFrameBytes inherits into MaxWriteFrameBytes when MaxWriteFrameBytes is unset.
+	smallDrv := New(Config{MaxFrameBytes: 4096})
+	if smallDrv.cfg.MaxWriteFrameBytes != 4096 {
+		t.Fatalf("MaxWriteFrameBytes = %d, want inherited 4096", smallDrv.cfg.MaxWriteFrameBytes)
 	}
 }

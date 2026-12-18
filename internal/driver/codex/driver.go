@@ -98,6 +98,7 @@ func (d *Driver) transportConfig(launch domain.HarnessLaunchSpec) transport.Conf
 		AllowedEnvPrefixes: []string{"CODEX_", "OPENAI_"},
 		ExtraEnv:           extraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		MaxWriteFrameBytes: d.cfg.MaxWriteFrameBytes,
 		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,
 	}
@@ -153,12 +154,12 @@ func (d *Driver) CheckInputSize(text string, hasAttachments bool, spec domain.La
 	} else {
 		params = newTurnStartParams(spec, items, nativeID, nativeID, nativeID)
 	}
-	budget, err := newInputFrameBudget(method, params, d.cfg.MaxFrameBytes)
+	budget, err := newInputFrameBudget(method, params, d.cfg.MaxWriteFrameBytes)
 	if err != nil {
 		return nil, err
 	}
 	if text != "" || !hasAttachments {
-		if err := budget.add(textUserInput(text), 0); err != nil {
+		if err := budget.add(textUserInput(text), 0, 0); err != nil {
 			return nil, err
 		}
 	}
@@ -167,7 +168,11 @@ func (d *Driver) CheckInputSize(text string, hasAttachments bool, spec domain.La
 		if err != nil || item.Type == "" {
 			return err
 		}
-		return budget.add(item, encodedSize)
+		var rawImageBytes int64
+		if att.IsImage() {
+			rawImageBytes = att.SizeBytes
+		}
+		return budget.add(item, encodedSize, rawImageBytes)
 	}, nil
 }
 

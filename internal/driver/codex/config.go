@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 const (
@@ -41,8 +42,11 @@ type Config struct {
 	// ExtraEnv injects additional environment variables into the scrubbed child env.
 	ExtraEnv map[string]string
 
-	// MaxFrameBytes bounds NDJSON frames on stdin/stdout (defaults to 4 MiB).
+	// MaxFrameBytes bounds incoming stdout NDJSON frames (defaults to 4 MiB).
 	MaxFrameBytes int
+
+	// MaxWriteFrameBytes bounds outgoing stdin NDJSON frames (inherits MaxFrameBytes if set, else 64 MiB).
+	MaxWriteFrameBytes int
 
 	// CloseGrace sets SIGTERM -> SIGKILL grace period (defaults to 500ms).
 	CloseGrace time.Duration
@@ -120,6 +124,7 @@ func (c Config) withDefaults() Config {
 	if c.ClientVersion == "" {
 		c.ClientVersion = defaultClientVersion
 	}
+	c.MaxFrameBytes, c.MaxWriteFrameBytes = transport.ResolveFrameLimits(c.MaxFrameBytes, c.MaxWriteFrameBytes)
 	return c
 }
 

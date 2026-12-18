@@ -1,6 +1,10 @@
 import type { AttachmentRef } from "../gen/client.js";
 import { ApiError, isUncertainWriteError } from "./api.js";
 import {
+  PAYLOAD_TOO_LARGE_INPUT_MESSAGE,
+  PAYLOAD_TOO_LARGE_UPLOAD_MESSAGE,
+} from "./attachmentBudget.js";
+import {
   isNonEmptyString,
   type ValidatedCreateSessionResponse,
   type ValidatedSubmitInputResponse,
@@ -140,8 +144,8 @@ export function classifyFirstSendError(
   } else if (apiErr.code === "payload_too_large") {
     message =
       context === "upload"
-        ? "Файл превышает допустимый размер на машине."
-        : "Сообщение или вложения превышают допустимый размер.";
+        ? PAYLOAD_TOO_LARGE_UPLOAD_MESSAGE
+        : PAYLOAD_TOO_LARGE_INPUT_MESSAGE;
   } else if (apiErr.isNotFound) {
     message =
       context === "upload_reconcile"

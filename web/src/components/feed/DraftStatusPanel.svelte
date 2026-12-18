@@ -322,7 +322,7 @@
         {validationError ?? firstSend.recoveryNotice}
       </span>
     </div>
-    {#if validationError && onClearValidationError}
+    {#if (validationError || (!firstSend.showRecoveryPanel && firstSend.recoveryNotice)) && onClearValidationError}
       <button
         type="button"
         aria-label="Скрыть предупреждение"

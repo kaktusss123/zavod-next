@@ -329,13 +329,14 @@ type serverRequestThreadHint struct {
 }
 
 type inputFrameBudget struct {
-	remaining int
-	hasItems  bool
+	remaining       int
+	hasItems        bool
+	totalImageBytes int64
 }
 
 func newInputFrameBudget(method string, params any, limit int) (inputFrameBudget, error) {
 	if limit <= 0 {
-		limit = transport.DefaultMaxFrameBytes
+		limit = transport.DefaultMaxWriteFrameBytes
 	}
 	size, err := transport.RequestFrameSize(method, params)
 	if err != nil {
@@ -347,7 +348,15 @@ func newInputFrameBudget(method string, params any, limit int) (inputFrameBudget
 	return inputFrameBudget{remaining: limit - size}, nil
 }
 
-func (b *inputFrameBudget) add(item userInput, base64Bytes int) error {
+func (b *inputFrameBudget) add(item userInput, base64Bytes int, rawImageBytes int64) error {
+	if rawImageBytes > 0 {
+		if rawImageBytes > domain.MaxInlineImageBytes {
+			return fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+		}
+		if b.totalImageBytes+rawImageBytes > domain.MaxTurnInlineImageBytes {
+			return fmt.Errorf("%w: total inline image attachments are limited to %d bytes per message", domain.ErrPayloadTooLarge, domain.MaxTurnInlineImageBytes)
+		}
+	}
 	// Account for JSON escaping in text, path and data URL metadata. The
 	// base64 alphabet itself needs no JSON escaping.
 	if len(item.Text) > b.remaining || base64Bytes > b.remaining {
@@ -366,6 +375,7 @@ func (b *inputFrameBudget) add(item userInput, base64Bytes int) error {
 	}
 	b.remaining -= size
 	b.hasItems = true
+	b.totalImageBytes += rawImageBytes
 	return nil
 }
 
@@ -381,7 +391,7 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string, budget inputFr
 	items := make([]userInput, 0)
 	if input.Text != "" || len(input.Attachments) == 0 {
 		item := textUserInput(input.Text)
-		if err := budget.add(item, 0); err != nil {
+		if err := budget.add(item, 0, 0); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -408,7 +418,11 @@ func buildUserInputs(input domain.TurnInput, workspaceDir string, budget inputFr
 		if item.Type == "" {
 			continue
 		}
-		if err := budget.add(item, encodedSize); err != nil {
+		var rawImageBytes int64
+		if att.IsImage() {
+			rawImageBytes = att.SizeBytes
+		}
+		if err := budget.add(item, encodedSize, rawImageBytes); err != nil {
 			return nil, err
 		}
 		if encodedSize != 0 {

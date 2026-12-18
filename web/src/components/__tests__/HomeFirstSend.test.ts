@@ -2074,4 +2074,33 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     await deliverSessionSnapshot(stores, makeSession({ id: "sess-delivered-reload", status: "idle" }));
     expect(host.textContent).not.toContain("Для этой сессии не завершена первая отправка");
   });
+
+  it("shows validation alert and blocks createSession when home draft image exceeds 10 MiB limit", async () => {
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const stores = createTestStores({ createSession });
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    await mountApp(stores);
+
+    stores.firstSend.setText("Inspect oversized screenshot");
+    stores.firstSend.addFiles([
+      new File([new Uint8Array(11 * 1024 * 1024)], "oversized.png", {
+        type: "image/png",
+      }),
+    ]);
+    await flushAll();
+
+    sendButton(host).click();
+    await flushAll();
+
+    expect(createSession).not.toHaveBeenCalled();
+    expect(stores.firstSend.attempt).toBeNull();
+    const alert = host.querySelector<HTMLElement>('[data-testid="draft-validation-alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain("oversized.png");
+    expect(alert?.textContent).toContain("10 МБ");
+
+    alert?.querySelector<HTMLButtonElement>('button[aria-label="Скрыть предупреждение"]')?.click();
+    await flushAll();
+    expect(host.querySelector('[data-testid="draft-validation-alert"]')).toBeNull();
+  });
 });

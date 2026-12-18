@@ -33,10 +33,13 @@ func (d *Driver) CheckInputSize(text string, hasAttachments bool, spec domain.La
 		// Native IDs are bounded at launch. JSON can expand a byte to six.
 		id = strings.Repeat("<", maxSessionIDBytes)
 	}
-	return newPromptBudget(d.cfg.MaxFrameBytes, id, spec.WorkspaceDir, text, hasAttachments)
+	return newPromptBudget(d.cfg.MaxWriteFrameBytes, id, spec.WorkspaceDir, text, hasAttachments)
 }
 
 func newPromptBudget(limit int, id, cwd, text string, hasAttachments bool) (func(domain.AttachmentRef) error, error) {
+	if limit <= 0 {
+		limit = transport.DefaultMaxWriteFrameBytes
+	}
 	params := promptParams{SessionID: id, Prompt: []contentBlock{}}
 	if text != "" || !hasAttachments {
 		params.Prompt = append(params.Prompt, contentBlock{Type: "text", Text: text})
@@ -53,6 +56,7 @@ func newPromptBudget(limit int, id, cwd, text string, hasAttachments bool) (func
 	if err != nil {
 		return nil, err
 	}
+	var totalImageBytes int64
 	return func(attachment domain.AttachmentRef) error {
 		block, err := attachmentBlock(cwd, attachment)
 		if err != nil {
@@ -64,7 +68,10 @@ func newPromptBudget(limit int, id, cwd, text string, hasAttachments bool) (func
 				return fmt.Errorf("%w: image must have nonempty verified data", domain.ErrBadRequest)
 			}
 			if attachment.SizeBytes > domain.MaxInlineImageBytes {
-				return domain.ErrPayloadTooLarge
+				return fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+			}
+			if totalImageBytes+attachment.SizeBytes > domain.MaxTurnInlineImageBytes {
+				return fmt.Errorf("%w: total inline image attachments are limited to %d bytes per message", domain.ErrPayloadTooLarge, domain.MaxTurnInlineImageBytes)
 			}
 			encodedSize = base64.StdEncoding.EncodedLen(int(attachment.SizeBytes)) - 1
 			block.Data = "A"
@@ -73,13 +80,17 @@ func newPromptBudget(limit int, id, cwd, text string, hasAttachments bool) (func
 		if err != nil {
 			return err
 		}
-		size += unitSize - emptySize + encodedSize
+		nextSize := size + unitSize - emptySize + encodedSize
 		if hasBlock {
-			size++
+			nextSize++
 		}
-		hasBlock = true
-		if size > limit {
+		if nextSize > limit {
 			return domain.ErrPayloadTooLarge
+		}
+		size = nextSize
+		hasBlock = true
+		if attachment.IsImage() {
+			totalImageBytes += attachment.SizeBytes
 		}
 		return nil
 	}, nil

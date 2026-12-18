@@ -17,8 +17,10 @@ import (
 )
 
 const (
-	// DefaultMaxFrameBytes is the 4 MiB NDJSON frame limit for reads and writes.
+	// DefaultMaxFrameBytes is the 4 MiB NDJSON frame limit for incoming stdout reads.
 	DefaultMaxFrameBytes = 4 * 1024 * 1024
+	// DefaultMaxWriteFrameBytes is the 64 MiB NDJSON frame limit for outgoing stdin writes.
+	DefaultMaxWriteFrameBytes = 64 * 1024 * 1024
 )
 
 // RPCError represents a JSON-RPC 2.0 error object returned by a server.
@@ -346,7 +348,7 @@ func (t *JsonRpcStdioTransport) CallAsyncGuarded(ctx context.Context, method str
 	if err != nil {
 		return nil, false, fmt.Errorf("marshal request %s: %w", method, err)
 	}
-	if len(raw)+1 > t.maxFrameBytes {
+	if len(raw)+1 > t.writeFrameLimit() {
 		return nil, false, domain.ErrPayloadTooLarge
 	}
 

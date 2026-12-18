@@ -25,6 +25,7 @@ type Config struct {
 	LateResponseTimeout      time.Duration
 	CloseGrace               time.Duration
 	MaxFrameBytes            int
+	MaxWriteFrameBytes       int
 	// Models overrides catalog discovery when non-nil.
 	Models []domain.ModelInfo
 }
@@ -54,8 +55,6 @@ func (c Config) withDefaults() Config {
 	if c.CloseGrace <= 0 {
 		c.CloseGrace = 500 * time.Millisecond
 	}
-	if c.MaxFrameBytes <= 0 {
-		c.MaxFrameBytes = transport.DefaultMaxFrameBytes
-	}
+	c.MaxFrameBytes, c.MaxWriteFrameBytes = transport.ResolveFrameLimits(c.MaxFrameBytes, c.MaxWriteFrameBytes)
 	return c
 }

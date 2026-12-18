@@ -102,7 +102,10 @@ func TestCodexInputBudgetStopsReadingUploadsAtFirstOversize(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 	ws := &countingUploadInspector{Inspector: workspace.New(dir)}
-	drv := codex.New(codex.Config{BinaryPath: filepath.Join(dir, "must-not-spawn")})
+	drv := codex.New(codex.Config{
+		BinaryPath:         filepath.Join(dir, "must-not-spawn"),
+		MaxWriteFrameBytes: 4 << 20,
+	})
 	eng, err := engine.New(engine.Config{Store: st, Workspace: ws, Drivers: map[string]domain.HarnessDriver{"codex": drv}})
 	if err != nil {
 		t.Fatal(err)
@@ -164,4 +167,59 @@ func (w *countingUploadInspector) ResolveUpload(ctx context.Context, sessionDir,
 	ref, data, err := w.Inspector.ResolveUpload(ctx, sessionDir, id, prepare)
 	w.resolvedBytes += len(data)
 	return ref, data, err
+}
+
+func TestCodexDefaultInlineImageLimits(t *testing.T) {
+	drv := codex.New(codex.Config{})
+	spec := domain.LaunchSpec{WorkspaceDir: t.TempDir()}
+
+	// Multi-image > 4 MiB combined raw (3 x 2 MiB = 6 MiB raw, ~8 MiB base64) passes default 64 MiB write limit.
+	add, err := drv.CheckInputSize("compare screenshots", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize envelope: %v", err)
+	}
+	for i := range 3 {
+		if err := add(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/shot-%d.png", i),
+			MimeType:     "image/png",
+			SizeBytes:    2 << 20,
+		}); err != nil {
+			t.Fatalf("2 MiB image #%d rejected under default write limit: %v", i, err)
+		}
+	}
+
+	// Single image > 10 MiB fails ErrPayloadTooLarge.
+	addSingle, err := drv.CheckInputSize("one huge image", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize single: %v", err)
+	}
+	if err := addSingle(domain.AttachmentRef{
+		RelativePath: "uploads/huge.png",
+		MimeType:     "image/png",
+		SizeBytes:    domain.MaxInlineImageBytes + 1,
+	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("single image above 10 MiB err = %v, want ErrPayloadTooLarge", err)
+	}
+
+	// Total raw inline images > 48 MiB (5 x 10 MiB = 50 MiB) fails ErrPayloadTooLarge on the 5th image.
+	addTurn, err := drv.CheckInputSize("five 10 MiB images", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize turn: %v", err)
+	}
+	for i := range 4 {
+		if err := addTurn(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/big-%d.png", i),
+			MimeType:     "image/png",
+			SizeBytes:    domain.MaxInlineImageBytes,
+		}); err != nil {
+			t.Fatalf("10 MiB image #%d failed: %v", i, err)
+		}
+	}
+	if err := addTurn(domain.AttachmentRef{
+		RelativePath: "uploads/big-4.png",
+		MimeType:     "image/png",
+		SizeBytes:    domain.MaxInlineImageBytes,
+	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("5th 10 MiB image (>48 MiB total) err = %v, want ErrPayloadTooLarge", err)
+	}
 }

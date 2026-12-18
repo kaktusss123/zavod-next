@@ -200,6 +200,7 @@ func (d *Driver) startTransportWithLaunchSpec(ctx context.Context, cwd string, w
 		AllowedEnvPrefixes: []string{"AGY_", "ANTIGRAVITY_", "GEMINI_"},
 		ExtraEnv:           extraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		MaxWriteFrameBytes: d.cfg.MaxWriteFrameBytes,
 		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,
 		OnSpawned:          onSpawned,

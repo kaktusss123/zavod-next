@@ -50,6 +50,7 @@ func (d *Driver) CompleteOnce(ctx context.Context, req domain.OneShotRequest) (s
 		AllowedEnvPrefixes: []string{"AGY_", "ANTIGRAVITY_", "GEMINI_"},
 		ExtraEnv:           extraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		MaxWriteFrameBytes: d.cfg.MaxWriteFrameBytes,
 		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,
 		OnNotification: func(method string, raw json.RawMessage) {
