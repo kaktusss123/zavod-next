@@ -26,6 +26,15 @@ func NewNodeRouter(engine domain.EngineService, peers *peer.Hub) *NodeRouter {
 	}
 }
 
+// OwnSchedules never resolves a peer, even when the local node is a hub.
+func (r *NodeRouter) OwnSchedules(ctx context.Context, id string, change *domain.ScheduleChange) (domain.SessionSchedules, error) {
+	svc, ok := r.engine.(domain.OwnScheduleService)
+	if !ok {
+		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	return svc.OwnSchedules(ctx, id, change)
+}
+
 func (r *NodeRouter) localNodeID(ctx context.Context) (string, error) {
 	if r == nil || r.engine == nil {
 		return "", fmt.Errorf("%w: engine is not configured", domain.ErrBadRequest)

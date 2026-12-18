@@ -827,6 +827,13 @@
               </span>
             </div>
 
+            {#if item.scheduleAlert && freshness === "fresh"}
+              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {item.scheduleAlert === 'unavailable' ? 'text-status-danger' : 'text-accent'}">
+                <Icon name="bell" size={12} />
+                {item.scheduleAlert === "unavailable" ? "Сбой проверки" : item.scheduleAlert === "missing" ? "Нет ревью" : "Напоминание"}
+              </span>
+            {/if}
+
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}
               <p class="zavod-card-preview">

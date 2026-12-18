@@ -90,6 +90,7 @@ const (
 	MethodUpdateForgeConfig          = "update_forge_config"
 	MethodLoginForgeHost             = "login_forge_host"
 	MethodLogoutForgeHost            = "logout_forge_host"
+	MethodSessionSchedules           = "session_schedules"
 	MethodRefreshSessionCRQs         = "refresh_session_crqs"
 	MethodSetSessionCRQLink          = "set_session_crq_link"
 	MethodSearchSessionFiles         = "search_session_files"

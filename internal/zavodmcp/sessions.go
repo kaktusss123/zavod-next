@@ -19,17 +19,19 @@ import (
 )
 
 const (
-	defaultMCPSessionListLimit    = 20
-	defaultMCPSessionMessagesTail = 10
-	maxNodeKnownProjects          = 50
-	maxDialogSummaryRunes         = 300
-	maxSubagentDepth              = 3
-	sessionBridgeNodesPath        = "/sessions/nodes"
-	sessionBridgeListPath         = "/sessions/list"
-	sessionBridgeGetPath          = "/sessions/get"
-	sessionBridgeCreatePath       = "/sessions/create"
-	sessionBridgeSendPath         = "/sessions/send"
-	sessionBridgeCtrlPath         = "/sessions/control"
+	defaultMCPSessionListLimit      = 20
+	defaultMCPSessionMessagesTail   = 10
+	maxNodeKnownProjects            = 50
+	maxDialogSummaryRunes           = 300
+	maxSubagentDepth                = 3
+	sessionBridgeSchedulesPath      = "/sessions/schedules"
+	sessionBridgeScheduleChangePath = "/sessions/schedules/change"
+	sessionBridgeNodesPath          = "/sessions/nodes"
+	sessionBridgeListPath           = "/sessions/list"
+	sessionBridgeGetPath            = "/sessions/get"
+	sessionBridgeCreatePath         = "/sessions/create"
+	sessionBridgeSendPath           = "/sessions/send"
+	sessionBridgeCtrlPath           = "/sessions/control"
 )
 
 type sessionEnvelope[T any] struct {
@@ -298,6 +300,8 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
+	addSessionTool[struct{}](server, client, "zavod_schedules", "Read this session's notification rules, recent results, eligible GitHub PRs and seq. Requires operator opt-in. Never starts a model. Keep private results in this session.", sessionBridgeSchedulesPath, readOnly)
+	addSessionTool[domain.ScheduleChange](server, client, "zavod_schedule_change", "Create, edit, pause, resume or cancel this session's notifications. Read zavod_schedules first for expectedSeq and reviewTargets. No permission changes or model calls. A daily check runs once after missed days. An edit preserves pause.", sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
 	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
 	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
@@ -360,6 +364,14 @@ func serveSessionEndpoint[Req, Resp any](
 	writeBridgeJSON(w, resp)
 }
 
+func ownSchedules(ctx context.Context, d sessionDeps, c *domain.ScheduleChange) (domain.SessionSchedules, error) {
+	svc, ok := d.router.(domain.OwnScheduleService)
+	if !ok {
+		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	return svc.OwnSchedules(ctx, d.caller.ID, c)
+}
+
 func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 	router := b.getRouter()
 	if router == nil {
@@ -369,6 +381,14 @@ func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 	subagents := b.getSubagentCoordinator()
 
 	switch r.URL.Path {
+	case sessionBridgeSchedulesPath:
+		serveSessionEndpoint(b, w, r, router, subagents, actionSchedules, true, nil, func(ctx context.Context, d sessionDeps, _ struct{}) (domain.SessionSchedules, error) {
+			return ownSchedules(ctx, d, nil)
+		})
+	case sessionBridgeScheduleChangePath:
+		serveSessionEndpoint(b, w, r, router, subagents, actionSchedules, true, nil, func(ctx context.Context, d sessionDeps, c domain.ScheduleChange) (domain.SessionSchedules, error) {
+			return ownSchedules(ctx, d, &c)
+		})
 	case sessionBridgeNodesPath:
 		serveSessionEndpoint(b, w, r, router, subagents, actionListNodes, true, nil, handleListNodes)
 	case sessionBridgeListPath:

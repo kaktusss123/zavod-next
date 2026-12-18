@@ -1,0 +1,192 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+func scheduleSignals(ctx context.Context, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
+	rows, err := q.ListScheduleSignals(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	signals := make(map[string]db.ListScheduleSignalsRow, len(rows))
+	for _, r := range rows {
+		signals[r.SessionID] = r
+	}
+	return signals, nil
+}
+
+func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleSignalsRow) {
+	if summary.Kind != domain.SessionKindSubagent {
+		summary.ScheduleSeq = &signal.Seq
+		summary.ScheduleAlert = signal.Alert
+	}
+}
+
+func (s *Store) SessionSchedules(ctx context.Context, id string) (domain.SessionSchedules, error) {
+	var state domain.SessionSchedules
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		var err error
+		state, err = readSchedules(ctx, tx, q, id)
+		if err != nil {
+			return err
+		}
+		rows, err := q.ListScheduleResults(ctx, id)
+		if err != nil {
+			return err
+		}
+		state.Results = make([]domain.ScheduleResult, 0, len(rows))
+		for _, raw := range rows {
+			var res domain.ScheduleResult
+			if err := json.Unmarshal([]byte(raw), &res); err != nil {
+				return err
+			}
+			state.Results = append(state.Results, res)
+		}
+		return nil
+	})
+	return state, err
+}
+
+func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (domain.SessionSchedules, error) {
+	var state domain.SessionSchedules
+	session, err := q.GetSessionByID(ctx, id)
+	if err != nil {
+		return state, mapSQLiteErr(err, "read schedule owner")
+	}
+	if session.Kind != string(domain.SessionKindUser) {
+		return state, domain.ErrForbidden
+	}
+	meta, err := q.GetNodeMeta(ctx)
+	if err != nil {
+		return state, err
+	}
+	state.NodeID, state.NodeEpoch, state.SessionID = meta.NodeID, meta.NodeEpoch, id
+	state.Archived = session.ArchivedAt.Valid
+	access, err := q.ScheduleAccess(ctx, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return state, err
+	}
+	state.Seq = access.Seq
+	state.Enabled = access.Enabled != 0 && access.NodeID == meta.NodeID && access.NodeEpoch == meta.NodeEpoch
+	links, err := listSessionChangeRequestsQuery(ctx, tx, id)
+	if err != nil {
+		return state, err
+	}
+	state.ReviewTargets = []string{}
+	for _, link := range links {
+		if link.Provider != domain.ForgeProviderGitHub || link.Host != "github.com" || link.Source != domain.ChangeRequestSourceManual {
+			continue
+		}
+		target := fmt.Sprintf("https://github.com/%s/pull/%d", link.RepoPath, link.Number)
+		if _, _, _, ok := domain.ReviewTarget(target); ok {
+			state.ReviewTargets = append(state.ReviewTargets, target)
+		}
+	}
+	rules, err := q.ListSchedules(ctx, id)
+	if err != nil {
+		return state, err
+	}
+	state.Rules = make([]domain.Schedule, 0, len(rules))
+	for _, r := range rules {
+		item, err := scheduleFromRow(r.ID, id, r.Spec, r.State, r.Alert, r.DueAt, r.Seq)
+		if err != nil {
+			return state, err
+		}
+		state.Rules = append(state.Rules, item)
+	}
+	return state, nil
+}
+
+func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64) (domain.Schedule, error) {
+	r := domain.Schedule{ID: id, SessionID: sid, State: state, Alert: alert, Revision: revision}
+	if due != 0 {
+		at := time.Unix(due, 0).UTC()
+		r.NextAt = &at
+	}
+	err := json.Unmarshal([]byte(spec), &r.Spec)
+	return r, err
+}
+
+func (s *Store) NextSchedule(ctx context.Context) (*domain.Schedule, int64, error) {
+	row, err := db.New(s.readers).NextSchedule(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	r, err := scheduleFromRow(row.ID, row.SessionID, row.Spec, row.State, row.Alert, row.DueAt, row.Seq)
+	if err != nil || r.NextAt == nil {
+		return nil, 0, errors.New("invalid active schedule")
+	}
+	return &r, row.AccessSeq, nil
+}
+
+// The transition sees the current owner, grant and linked objects under
+// the same writer transaction that records the event and command receipt.
+func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.IntakeIdentity,
+	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) (domain.StreamEvent, error) {
+	var event domain.StreamEvent
+	var ruleID string
+	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeSchedule, func(tx *sql.Tx, q *db.Queries) error {
+		state, err := readSchedules(ctx, tx, q, id)
+		if err != nil {
+			return err
+		}
+		change, err := transition(state)
+		if err != nil {
+			return err
+		}
+		// The public journal carries only an invalidation. Reasons and results
+		// are retrieved through the owner's scoped schedule reader.
+		event, err = s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+			Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated,
+		}, s.now())
+		if err != nil {
+			return err
+		}
+		if err := q.RecordScheduleChange(ctx, db.RecordScheduleChangeParams{
+			SessionID: id, NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, Enabled: boolToInt64(change.Enabled), Seq: event.Seq,
+		}); err != nil {
+			return err
+		}
+		if r := change.Rule; r != nil {
+			ruleID = r.ID
+			spec, err := json.Marshal(r.Spec)
+			if err != nil {
+				return err
+			}
+			var due int64
+			if r.NextAt != nil {
+				due = r.NextAt.Unix()
+			}
+			n, err := q.WriteSchedule(ctx, db.WriteScheduleParams{ID: r.ID, SessionID: id, Spec: string(spec), State: r.State, DueAt: due, Alert: r.Alert, Seq: event.Seq})
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				return domain.ErrConflict
+			}
+		}
+		if change.Result != nil {
+			result, err := json.Marshal(change.Result)
+			if err != nil {
+				return err
+			}
+			return q.AddScheduleResult(ctx, db.AddScheduleResultParams{Seq: event.Seq, SessionID: id, Result: string(result)})
+		}
+		return nil
+	}, func() domain.IntakeResult {
+		return domain.IntakeResult{SessionID: id, ResultID: ruleID, Seq: event.Seq}
+	})
+	return event, err
+}

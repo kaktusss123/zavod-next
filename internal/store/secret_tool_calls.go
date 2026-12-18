@@ -60,7 +60,11 @@ func (st secretProjectionState) sanitizeStream(stream domain.Stream) domain.Stre
 }
 
 func hasDirectToolCallSecretMarker(rawPayload json.RawMessage, payload domain.ToolCallEventPayload) bool {
-	return domain.HasSecretMarkerJSON([]byte(payload.RawArguments)) ||
+	// A schedule tool can contain private reasons in both arguments and results.
+	// Carry the same redaction across partial updates of the tool call.
+	return strings.Contains(strings.ToLower(payload.Name), "zavod_schedule") ||
+		strings.Contains(strings.ToLower(payload.Summary), "zavod_schedule") ||
+		domain.HasSecretMarkerJSON([]byte(payload.RawArguments)) ||
 		domain.HasSecretMarkerJSON([]byte(payload.Output)) ||
 		domain.HasSecretMarkerJSON(rawPayload)
 }

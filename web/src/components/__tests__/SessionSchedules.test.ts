@@ -1,0 +1,137 @@
+import { mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import { expect, it, vi } from "vitest";
+import type { Schemas, SessionSummary } from "../../gen/client.js";
+import SessionSchedules from "../feed/SessionSchedules.svelte";
+import { flushAll, makeSession } from "./shellFixtures.js";
+
+const summary: SessionSummary = {
+  ...makeSession(), nodeId: "work", scheduleSeq: 7, queuedCount: 0, pendingDialogsCount: 0,
+};
+
+async function open(online = true, seq: number | null = 7, epoch = "v1") {
+  const view: Schemas["SessionSchedules"] = {
+    nodeId: "work", sessionId: summary.id, nodeEpoch: epoch, seq: 7, enabled: false,
+    archived: false, rules: [], results: [], reviewTargets: [],
+  };
+  const source = writable({ ...summary, scheduleSeq: seq ?? undefined });
+  const current = fromStore(source);
+  const api = {
+    getSessionSchedules: vi.fn(async () => structuredClone(view)),
+    changeSchedule: vi.fn(async () => { view.enabled = true; }),
+  };
+  const component = mount(SessionSchedules, {
+    target: document.body,
+    props: { api, get summary() { return current.current; }, epoch: "v1", owner: "Work", online, compact: true },
+  });
+  await flushAll();
+  expect(api.getSessionSchedules).not.toHaveBeenCalled();
+  document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
+  await flushAll();
+  const dialog = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
+  const refresh = async () => {
+    view.seq++;
+    source.set({ ...summary, scheduleSeq: view.seq });
+    await flushAll();
+  };
+  const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+  return { api, dialog, component, view, refresh, button };
+}
+
+it("requires explicit operator consent and uses the schedule revision from the owner", async () => {
+  const { component, api, dialog } = await open();
+  try {
+    expect(api.getSessionSchedules).toHaveBeenCalledWith("work", summary.id);
+    expect(dialog.textContent).not.toContain("Новое поручение");
+    const grant = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Включить поручения"));
+    grant!.click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, { action: "enable", expectedSeq: 7 });
+    expect(dialog.textContent).toContain("Новое поручение");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it.each([
+  [false, 7, "Нет связи"],
+  [true, null, "поручения недоступны"],
+] as const)("does not read offline or unsupported sessions (%s, %s)", async (online, seq, message) => {
+  const { component, api, dialog } = await open(online, seq);
+  try {
+    expect(dialog.textContent).toContain(message);
+    expect(api.getSessionSchedules).not.toHaveBeenCalled();
+  } finally {
+    await unmount(component);
+  }
+});
+
+it.each([false, true])("keeps input across a check and guards concurrent edits (editing = %s)", async (editing) => {
+  const { component, dialog, api, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    const spec = { reason: "initial", zone: "UTC", at: "08:00", daily: true };
+    view.rules.push({ id: "daily", sessionId: summary.id, revision: 7, state: "active", spec });
+    await refresh();
+    button(editing ? "Изменить" : "Новое поручение").click();
+    await flushAll();
+    const reason = dialog.querySelector<HTMLInputElement>("input[maxlength]")!;
+    reason.value = "local";
+    reason.dispatchEvent(new Event("input", { bubbles: true }));
+    await refresh();
+    expect(reason.value).toBe("local");
+    expect(button("Сохранить").disabled).toBe(false);
+    if (editing) {
+      spec.reason = "remote";
+      view.rules[0].revision++;
+      await refresh();
+      expect(button("Сохранить").disabled).toBe(true);
+      expect(dialog.textContent).toContain("remote");
+      expect(reason.value).toBe("local");
+      expect(api.changeSchedule).not.toHaveBeenCalled();
+      button("Оставить мои правки").click();
+      await flushAll();
+    }
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, expect.objectContaining({
+      expectedSeq: view.seq, action: editing ? "edit" : "create", spec: expect.objectContaining({ reason: "local" }),
+    }));
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("shows active rules before alerts and renders a single history card for a quiet success", async () => {
+  const { component, dialog, view, refresh } = await open();
+  try {
+    view.enabled = true;
+    const spec = { reason: "source failed", at: "2099-01-01T11:00", zone: "UTC", daily: false };
+    view.rules = [
+      { id: "failed", revision: 6, sessionId: summary.id, state: "completed", spec, alert: "unavailable" },
+      { id: "quiet", revision: 5, sessionId: summary.id, state: "completed", spec: { ...spec, reason: "quiet" } },
+      { id: "active", revision: 4, sessionId: summary.id, state: "active", spec: { ...spec, reason: "pending" } },
+    ];
+    const stamp = "2026-01-01T10:00:00Z";
+    view.results = [{ ruleId: "quiet", reason: "quiet", outcome: "reviewed", dueAt: stamp, checkedAt: stamp }];
+    await refresh();
+    const cards = dialog.querySelectorAll("section");
+    expect(cards).toHaveLength(3);
+    expect(cards[0].textContent).toContain("pending");
+    expect(cards[1].textContent).toContain("Не удалось проверить ревью");
+    expect(cards[1].textContent).not.toContain("Выполнено");
+    expect(cards[2].textContent).toContain("Ревью получено");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("rejects a stale owner even when the session ID matches", async () => {
+  const { component, dialog } = await open(true, 7, "old-epoch");
+  try {
+    expect(dialog.textContent).toContain("Не удалось получить состояние");
+    expect(dialog.textContent).not.toContain("Включить поручения");
+  } finally {
+    await unmount(component);
+  }
+});

@@ -2275,6 +2275,7 @@
       snooze={app.snooze}
       firstSend={app.firstSend}
       summary={activeSessionSummary}
+      scheduleApi={app.api}
       signals={sidebarSignals}
       wsConnected={app.ws.status === "connected"}
       summarySynced={activeNodeSummarySynced}

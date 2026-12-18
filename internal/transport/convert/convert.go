@@ -281,6 +281,8 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		kind = &k
 	}
 	return api.SessionSummary{
+		ScheduleSeq:          s.ScheduleSeq,
+		ScheduleAlert:        strPtr(s.ScheduleAlert),
 		Id:                   s.ID,
 		NodeId:               s.NodeID,
 		Title:                s.Title,

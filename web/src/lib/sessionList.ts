@@ -61,6 +61,7 @@ export interface NodeSignalCounts {
 }
 
 export interface SidebarSignalSummary extends NodeSignalCounts {
+  readonly schedules?: readonly SessionSummary[];
   readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
   readonly offlineNodeCount: number;
   readonly awaitingSyncNodeCount: number;
@@ -521,6 +522,7 @@ export function computeSidebarSignals(
   let uncertain = 0;
   let active = 0;
   let archived = 0;
+  const schedules: SessionSummary[] = [];
   let offlineNodeCount = 0;
   let awaitingSyncNodeCount = 0;
 
@@ -552,6 +554,8 @@ export function computeSidebarSignals(
         nArchived += 1;
         continue;
       }
+      // Snooze hides a manual conversation. Its explicit notification still has a deadline.
+      if (liveSignals && item.scheduleAlert) schedules.push(item);
       if (isSnoozed ? isSnoozed(node.nodeId, item.id) : isServerSnoozedSummary(item)) {
         continue;
       }
@@ -587,6 +591,7 @@ export function computeSidebarSignals(
 
   return {
     byNode,
+    ...(schedules.length ? { schedules } : {}),
     waiting,
     running,
     result,

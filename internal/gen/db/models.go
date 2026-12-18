@@ -245,6 +245,30 @@ type SessionResultProjection struct {
 	ResultText         string
 }
 
+type SessionSchedule struct {
+	ID        string
+	SessionID string
+	Spec      string
+	State     string
+	DueAt     int64
+	Alert     string
+	Seq       int64
+}
+
+type SessionScheduleAccess struct {
+	SessionID string
+	NodeID    string
+	NodeEpoch string
+	Enabled   int64
+	Seq       int64
+}
+
+type SessionScheduleResult struct {
+	Seq       int64
+	SessionID string
+	Result    string
+}
+
 type SessionSearchFt struct {
 	SessionID string
 	StreamID  string

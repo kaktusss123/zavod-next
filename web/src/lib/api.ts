@@ -262,6 +262,8 @@ export interface ZavodApi extends AgySharedApi {
     nodeId: string,
     sessionId: string,
   ): Promise<Schemas["RefreshSessionChangeRequestsResponse"]>;
+  getSessionSchedules?(nodeId: string, sessionId: string): Promise<Schemas["SessionSchedules"]>;
+  changeSchedule?(nodeId: string, sessionId: string, body: Schemas["ScheduleChange"]): Promise<unknown>;
   setSessionChangeRequestLink?(
     nodeId: string,
     sessionId: string,
@@ -990,6 +992,20 @@ export function createZavodApi(
           }),
         ),
       );
+    },
+
+    getSessionSchedules(nodeId, sessionId) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/schedules", {
+            params: { path: { nodeId, id: sessionId } },
+          }),
+        ),
+      );
+    },
+
+    changeSchedule(nodeId, sessionId, body) {
+      return run(() => applyCommand(nodeId, { operation: "change_schedule", sessionId, body }));
     },
 
     setSessionChangeRequestLink(nodeId, sessionId, body) {

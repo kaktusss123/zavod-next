@@ -245,6 +245,11 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 			return err
 		}
 		summary.Task = task
+		signals, err := scheduleSignals(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+		applyScheduleSignal(&summary, signals[sessionID])
 		return nil
 	})
 	return summary, err
@@ -278,6 +283,10 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return err
 		}
 
+		signals, err := scheduleSignals(ctx, q, "")
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		items := make([]domain.SessionSummary, 0, len(rows))
 		for _, r := range rows {
@@ -291,6 +300,7 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			if task := tasksBySession[r.ID]; task != nil {
 				summary.Task = task
 			}
+			applyScheduleSignal(&summary, signals[r.ID])
 			items = append(items, summary)
 		}
 

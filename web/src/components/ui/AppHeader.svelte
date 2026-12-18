@@ -6,7 +6,8 @@
     Session,
     SessionSummary,
   } from "../../gen/client.js";
-  import type { AtlassianApi } from "../../lib/api.js";
+  import SessionSchedules from "../feed/SessionSchedules.svelte";
+  import type { AtlassianApi, ZavodApi } from "../../lib/api.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
   import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
@@ -32,6 +33,7 @@
     snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
+    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
     summarySynced: boolean;
@@ -62,6 +64,7 @@
     snooze,
     firstSend,
     summary,
+    scheduleApi,
     signals,
     wsConnected,
     summarySynced,
@@ -195,6 +198,7 @@
 
   const leftToggleDetail = $derived.by(() => {
     const parts: string[] = [];
+    if (signals.schedules) parts.push(`Поручения · ${signals.schedules.length}`);
     if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
     if (signals.error > 0) parts.push(`Ошибки: ${signals.error}`);
     if (signals.result > 0) parts.push(`Есть результат: ${signals.result}`);
@@ -298,7 +302,7 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label="Открыть список сессий"
+          aria-label={signals.schedules ? `Открыть список сессий, сессий с сигналами — ${signals.schedules.length}` : "Открыть список сессий"}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -339,6 +343,11 @@
               ></span>
             {/if}
 
+            {#if signals.schedules}
+              <span data-testid="sidebar-signal-schedules" class="pointer-events-none absolute -bottom-2 -left-2 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-accent text-bg-panel">
+                <Icon name="bell" size={10} />
+              </span>
+            {/if}
             {#if hasOfflineSignal}
               <span
                 data-testid="sidebar-signal-offline"
@@ -474,7 +483,19 @@
   {#if showRightToggle || hasActiveSession}
     <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
       {#if hasActiveSession && session}
-        <div class="inline-flex" use:measureTaskControl>
+        <div class="inline-flex items-center gap-1" use:measureTaskControl>
+          {#if scheduleApi && node && summary && summary.id === session.id && summary.nodeId === node.nodeId && session.kind !== "subagent"}
+            {#key JSON.stringify([node.nodeId, node.nodeEpoch, session.id])}
+              <SessionSchedules
+                api={scheduleApi}
+                {summary}
+                owner={nodeDisplayName ?? node.name}
+                epoch={node.nodeEpoch}
+                online={node.state === "online" && wsConnected && summarySynced}
+                compact={layout.isPhone || layout.centerWidth < 760}
+              />
+            {/key}
+          {/if}
           {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
             {#if session.task}
               <HeaderTaskChip

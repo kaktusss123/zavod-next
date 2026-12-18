@@ -102,6 +102,37 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     vi.restoreAllMocks();
   });
 
+  it("shows schedule signals across 12 sessions including snoozed ones and restores the manual list", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode["node-local"] = Array.from({ length: 12 }, (_, i) =>
+      makeSummary("node-local", "s" + i, { scheduleAlert: i > 9 ? "missing" : undefined }),
+    );
+    stores.snooze.snoozeForever("node-local", "s11", { silent: true });
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const drawer = document.querySelector<HTMLElement>('[data-testid="left-drawer"]')!;
+      const filter = drawer.querySelector<HTMLButtonElement>('[data-testid="sidebar-schedule-filter"]')!;
+      const items = () => [...drawer.querySelectorAll("[data-session-select-btn]")].map((el) => el.textContent);
+      const before = items();
+      expect(before).toHaveLength(11);
+      expect(filter.textContent).toContain("2");
+      filter.click();
+      await flushAll();
+      expect(items()).toHaveLength(2);
+      expect(items().join(" ")).toContain("Task s11");
+      filter.click();
+      await flushAll();
+      expect(items()).toEqual(before);
+      expect(stores.snooze.get("node-local", "s11")?.kind).toBe("forever");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("collapses 10 offline nodes into one summary banner, scrolls the node list, and supports keyboard navigation and Escape focus return", async () => {
     const stores = createTestStores({
       listPeers: vi.fn().mockResolvedValue({

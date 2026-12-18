@@ -1038,6 +1038,29 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/schedules:
+    get:
+      operationId: getSessionSchedules
+      summary: Read the owner's notification rules, manual GitHub links and recent results
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Current rules, pending alerts and the latest 100 results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSchedules'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/crqs/refresh:
     post:
       operationId: refreshSessionChangeRequests
@@ -3265,6 +3288,13 @@ components:
         - createdAt
         - updatedAt
       properties:
+        scheduleSeq:
+          type: integer
+          format: int64
+          description: Present only when the owner supports scoped schedules. Zero until first change.
+        scheduleAlert:
+          type: string
+          description: Most important undismissed schedule notification. No private details.
         id:
           type: string
         nodeId:
@@ -3849,6 +3879,7 @@ components:
         - $ref: '#/components/schemas/RevokePeerInviteCommand'
         - $ref: '#/components/schemas/ConnectPeerCommand'
         - $ref: '#/components/schemas/DisconnectPeerCommand'
+        - $ref: '#/components/schemas/ChangeScheduleCommand'
         - $ref: '#/components/schemas/CreateSecretFileCommand'
         - $ref: '#/components/schemas/UpdateSecretFileCommand'
         - $ref: '#/components/schemas/DeleteSecretFileCommand'
@@ -3872,6 +3903,7 @@ components:
           revoke_peer_invite: '#/components/schemas/RevokePeerInviteCommand'
           connect_peer: '#/components/schemas/ConnectPeerCommand'
           disconnect_peer: '#/components/schemas/DisconnectPeerCommand'
+          change_schedule: '#/components/schemas/ChangeScheduleCommand'
           create_secret_file: '#/components/schemas/CreateSecretFileCommand'
           update_secret_file: '#/components/schemas/UpdateSecretFileCommand'
           delete_secret_file: '#/components/schemas/DeleteSecretFileCommand'
@@ -4092,6 +4124,81 @@ components:
           minLength: 1
         body:
           $ref: '#/components/schemas/DetachCommandProject'
+
+    ChangeScheduleCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation: { type: string, enum: [change_schedule] }
+        sessionId: { type: string, minLength: 1 }
+        body:
+          $ref: '#/components/schemas/ScheduleChange'
+
+    ScheduleChange:
+      type: object
+      additionalProperties: false
+      required: [action, expectedSeq]
+      properties:
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss] }
+        expectedSeq: { type: integer, format: int64, minimum: 0 }
+        ruleId: { type: string }
+        spec:
+          $ref: '#/components/schemas/ScheduleSpec'
+
+    ScheduleSpec:
+      type: object
+      additionalProperties: false
+      required: [at, zone, daily, reason]
+      properties:
+        at:
+          type: string
+          description: Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
+        zone: { type: string, description: IANA time zone }
+        daily: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+        reviewUrl: { type: string, description: Exact manually linked GitHub PR from reviewTargets }
+
+    SessionSchedules:
+      type: object
+      required: [nodeId, nodeEpoch, sessionId, seq, enabled, archived, reviewTargets, rules, results]
+      properties:
+        nodeId: { type: string }
+        nodeEpoch: { type: string }
+        sessionId: { type: string }
+        seq: { type: integer, format: int64 }
+        enabled: { type: boolean }
+        archived: { type: boolean }
+        reviewTargets:
+          type: array
+          items: { type: string }
+        rules:
+          type: array
+          items:
+            type: object
+            required: [id, sessionId, revision, spec, state]
+            properties:
+              revision: { type: integer, format: int64, description: Sequence of the last change to this rule }
+              id: { type: string }
+              sessionId: { type: string }
+              spec:
+                $ref: '#/components/schemas/ScheduleSpec'
+              state: { type: string, enum: [active, paused, completed, cancelled] }
+              nextAt: { type: string, format: date-time }
+              alert: { type: string }
+        results:
+          type: array
+          items:
+            type: object
+            required: [ruleId, reason, dueAt, checkedAt, outcome]
+            properties:
+              ruleId: { type: string }
+              reason: { type: string }
+              reviewUrl: { type: string }
+              head: { type: string }
+              dueAt: { type: string, format: date-time }
+              checkedAt: { type: string, format: date-time }
+              outcome: { type: string, enum: [reminder, missing, reviewed, unavailable] }
 
     CreateSecretFileCommand:
       type: object

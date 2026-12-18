@@ -808,6 +808,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.LogoutForgeHost(ctx, cmd)
 
+	case MethodSessionSchedules:
+		svc, ok := eng.(domain.ScheduleReader)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req sessionIDReq
+		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil || req.SessionID == "" {
+			return nil, domain.ErrBadRequest
+		}
+		return svc.SessionSchedules(ctx, req.SessionID)
+
 	case MethodRefreshSessionCRQs:
 		svc, ok := eng.(domain.ForgeService)
 		if !ok {
