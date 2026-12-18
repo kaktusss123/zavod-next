@@ -71,9 +71,25 @@ func (e *Engine) ListExternalStreamsByParentTarget(
 	return e.subagentWakeStore.ListExternalStreamsByParentTarget(ctx, parentSessionID, targetNodeID, targetSessionID)
 }
 
-// DeliverSubagentWake atomically wakes a parent session when an external subagent
-// finishes: direct async send when the parent is idle, unpaused, and has an empty
-// queue; coalesced queue item otherwise. Duplicate WakeTokens are idempotent.
+// Prepare outside commitPublishMu: checking capabilities may probe a CLI.
+// The captured turn must still own the process when we reserve delivery.
+func (e *Engine) subagentSteerTarget(ctx context.Context, req domain.SubagentWakeRequest) directInputTarget {
+	_, target := e.snapshotDirectInputTarget(req.ParentSessionID)
+	if validateSteerTarget(target, "") != nil {
+		return directInputTarget{}
+	}
+	sess, err := e.store.GetSession(ctx, req.ParentSessionID)
+	if err != nil || e.checkDriverSupportsSteer(ctx, sess.Harness) != nil {
+		return directInputTarget{}
+	}
+	if _, err := e.prepareInput(ctx, sess, domain.InputModeSteer, req.Text, nil); err != nil {
+		return directInputTarget{}
+	}
+	return target
+}
+
+// DeliverSubagentWake starts an idle parent, steers its running turn or
+// coalesces pending wakes. Each path persists the wake token before delivery.
 func (e *Engine) DeliverSubagentWake(
 	ctx context.Context,
 	req domain.SubagentWakeRequest,
@@ -88,6 +104,7 @@ func (e *Engine) DeliverSubagentWake(
 		return domain.SubagentWakeResult{}, domain.ErrUnsupportedCapability
 	}
 
+	target := e.subagentSteerTarget(ctx, req)
 	e.commitPublishMu.Lock()
 	if e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()
@@ -113,9 +130,7 @@ func (e *Engine) DeliverSubagentWake(
 	rt := e.getOrCreateRuntime(req.ParentSessionID)
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(sess)
-	canDirect := !rt.deleted &&
-		rt.status == domain.SessionStatusIdle &&
-		!rt.turnActive &&
+	canDeliver := !rt.deleted &&
 		!rt.launching &&
 		!rt.stopping &&
 		rt.stopDone == nil &&
@@ -123,10 +138,9 @@ func (e *Engine) DeliverSubagentWake(
 		!rt.unconfirmedExit &&
 		!rt.queuePaused &&
 		!driverNeedsRestart(rt.driverSession) &&
-		strings.TrimSpace(sess.PendingHandoffPath) == "" &&
-		queuedCount == 0
+		strings.TrimSpace(sess.PendingHandoffPath) == ""
 
-	if canDirect {
+	if canDeliver && rt.status == domain.SessionStatusIdle && !rt.turnActive && queuedCount == 0 {
 		if !e.admitWorker() {
 			rt.mu.Unlock()
 			e.commitPublishMu.Unlock()
@@ -203,6 +217,11 @@ func (e *Engine) DeliverSubagentWake(
 		return domain.SubagentWakeResult{DeliveredDirect: true}, nil
 	}
 
+	var steerTurnID string
+	if canDeliver && rt.status == domain.SessionStatusRunning && target.turnID != "" &&
+		rt.isCurrentTurnLocked(target.launchID, target.stopGen, target.turnID) {
+		steerTurnID = target.turnID
+	}
 	shouldDispatch := !rt.queuePaused &&
 		!rt.turnActive &&
 		!rt.stopping &&
@@ -216,6 +235,7 @@ func (e *Engine) DeliverSubagentWake(
 		StreamID:        req.StreamID,
 		WakeToken:       req.WakeToken,
 		MessageID:       newID(),
+		SteerTurnID:     steerTurnID,
 		Text:            req.Text,
 	})
 	if err != nil {
@@ -225,6 +245,23 @@ func (e *Engine) DeliverSubagentWake(
 	if qRes.AlreadyDelivered {
 		e.commitPublishMu.Unlock()
 		return domain.SubagentWakeResult{AlreadyDelivered: true}, nil
+	}
+	if lease := qRes.Steer; lease != nil {
+		e.publishQueuedLeaseEvents(lease)
+		e.startIntakeWorkLocked(func(workCtx context.Context) {
+			res, err := e.runSteerDelivery(workCtx, steerDeliveryParams{
+				sessionID: req.ParentSessionID, text: lease.Message.Text,
+				rt: rt, target: target, subagentWake: true,
+			}, lease.AttemptID)
+			if err != nil {
+				e.cfg.Logger.Warn("steer subagent wake", "sessionId", req.ParentSessionID, "err", err)
+			} else if res.DeliveryState == domain.DeliveryStateNotSent {
+				// Turn completion may already have checked the queue while this row was dispatching.
+				e.triggerQueueDispatch(req.ParentSessionID)
+			}
+		})
+		e.commitPublishMu.Unlock()
+		return domain.SubagentWakeResult{DeliveredDirect: true}, nil
 	}
 	if qRes.Event != nil {
 		e.publishSessionAndShell(*qRes.Event)

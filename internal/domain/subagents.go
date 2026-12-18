@@ -20,13 +20,14 @@ type SubagentWakeResult struct {
 	QueuedMessage    *QueuedMessage
 }
 
-// CoalesceSubagentWakeCmd atomically checks stream wake idempotency and either
-// appends to an existing pending subagent_wake queue item or inserts a new one.
+// CoalesceSubagentWakeCmd accepts a wake once. SteerTurnID reserves a fresh
+// queue item for immediate delivery to that turn unless the queue is paused.
 type CoalesceSubagentWakeCmd struct {
 	ParentSessionID string
 	StreamID        string
 	WakeToken       string
 	MessageID       string
+	SteerTurnID     string
 	Text            string
 }
 
@@ -37,6 +38,7 @@ type CoalesceSubagentWakeResult struct {
 	QueuePaused      bool
 	Message          QueuedMessage
 	Event            *StreamEvent
+	Steer            *QueuedDispatchLease
 }
 
 // SubagentWakeStore is the optional Store port used by Engine for external

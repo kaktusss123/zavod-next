@@ -516,7 +516,8 @@ func (c *SubagentCoordinator) watchUntilTerminal(
 		return term, false, nil
 	}
 
-	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, openDialogs)
+	waitingOnQueue := isTerminalChildSessionStatus(init.Snapshot.Session.Status) && hasActiveQueuedMessages(init.Snapshot.Queue)
+	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, openDialogs, waitingOnQueue)
 	if term != nil {
 		return term, false, nil
 	}
@@ -598,6 +599,7 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 	rootStreamID string,
 	curStream *domain.Stream,
 	openDialogs map[string]struct{},
+	waitingOnQueue bool,
 ) (*subagentTerminalEvent, error) {
 	for {
 		select {
@@ -610,6 +612,12 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 				return nil, sub.Err()
 			}
 			switch ev.Kind {
+			case domain.StreamEventKindQueue:
+				// An in-flight nested steer can settle after the child finishes
+				// without starting another turn. Recheck the snapshot in that case.
+				if waitingOnQueue {
+					return nil, nil
+				}
 			case domain.StreamEventKindDialog:
 				var p domain.DialogEventPayload
 				if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Dialog.RequestID != "" {
@@ -688,7 +696,7 @@ func (c *SubagentCoordinator) completeAndWake(
 
 	var finalAssistant string
 	if !term.deleted {
-		finalAssistant = c.fetchFinalAssistantSummary(opCtx, curStream.TargetNodeID, curStream.TargetSessionID)
+		finalAssistant = c.fetchFinalAssistantSummary(opCtx, curStream.TargetNodeID, curStream.TargetSessionID, term.wakeToken)
 	}
 	wakeText := formatSubagentWakeText(*curStream, streamStatus, finalAssistant, term.errDetail, term.deleted)
 
@@ -711,8 +719,11 @@ func (c *SubagentCoordinator) completeAndWake(
 		return false, wakeErr
 	}
 
+	// A repeated terminal token came from a snapshot with no actionable
+	// follow-up. QueuedCount also includes uncertain rows and would loop.
+	fresh := curStream.WakeDeliveredTurnID != term.wakeToken
 	curStream.WakeDeliveredTurnID = term.wakeToken
-	if !term.deleted && !parentMissing && c.hasFollowUpWork(opCtx, curStream, entry) {
+	if fresh && !term.deleted && !parentMissing && c.hasFollowUpWork(opCtx, curStream, entry) {
 		curStream.Status = domain.StreamStatusRunning
 		curStream.FinishedAt = nil
 		curStream.HasPendingDialog = false
@@ -789,12 +800,15 @@ func (c *SubagentCoordinator) hasFollowUpWork(
 	if err != nil {
 		return false
 	}
-	return (detail.QueuedCount > 0 && !detail.Session.QueuePaused) ||
+	// A fast fallback may have started and finished while the previous
+	// summary was being delivered, leaving an idle session and an empty queue.
+	return (detail.Result != nil && detail.Result.TurnID != "" && detail.Result.TurnID != curStream.WakeDeliveredTurnID) ||
+		(detail.QueuedCount > 0 && !detail.Session.QueuePaused) ||
 		detail.Session.Status == domain.SessionStatusRunning ||
 		detail.Session.Status == domain.SessionStatusWaitingInput
 }
 
-func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, nodeID, sessionID string) string {
+func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, nodeID, sessionID, wakeToken string) string {
 	page, err := c.router.ReadSessionMessages(ctx, nodeID, sessionID, domain.ReadSessionMessagesOpts{
 		Tail: subagentSummaryTailLimit,
 	})
@@ -803,7 +817,7 @@ func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, no
 	}
 	for i := len(page.Messages) - 1; i >= 0; i-- {
 		msg := page.Messages[i]
-		if msg.Role != "assistant" {
+		if msg.Role != "assistant" || (msg.TurnID != "" && msg.TurnID != wakeToken) {
 			continue
 		}
 		if text := strings.TrimSpace(msg.Text); text != "" {

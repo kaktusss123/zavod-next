@@ -216,7 +216,7 @@ func TestDeliverSubagentWakeDirectAndCoalesced(t *testing.T) {
 		t.Fatalf("expected AlreadyDelivered=true, got %+v", resDup)
 	}
 
-	// 3. While parent turn is active (busy), wakes must go to coalesced queue.
+	// 3. Without steer support, wakes for an active parent must coalesce in the queue.
 	if err := eng.UpsertExternalStream(ctx, domain.Stream{
 		ID:              "ext:child-2",
 		SessionID:       parent.ID,

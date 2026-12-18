@@ -439,6 +439,11 @@ func (e *Engine) claimQueuedForDispatch(
 	rt.recordedTurnID = turnID
 	rt.mu.Unlock()
 
+	e.publishQueuedLeaseEvents(lease)
+	return lease, stopGen, turnID
+}
+
+func (e *Engine) publishQueuedLeaseEvents(lease *domain.QueuedDispatchLease) {
 	if lease.MessageEvent != nil {
 		if lease.MessageEvent.Seq < lease.Event.Seq {
 			e.publishSessionAndShell(*lease.MessageEvent, lease.Event)
@@ -448,7 +453,6 @@ func (e *Engine) claimQueuedForDispatch(
 	} else if lease.Event.Seq > 0 {
 		e.publishSessionAndShell(lease.Event)
 	}
-	return lease, stopGen, turnID
 }
 
 func (e *Engine) finishAndPublishQueuedDelivery(

@@ -310,12 +310,13 @@ func TestExternalStreamHistoryCoalesceWakeAndDirectIdempotency(t *testing.T) {
 		ParentSessionID: "parent-wake",
 		StreamID:        "ext:child-1",
 		WakeToken:       "turn-a",
+		SteerTurnID:     "active-but-paused",
 		Text:            "First subagent finished",
 	})
 	if err != nil {
 		t.Fatalf("CoalesceSubagentWake 1: %v", err)
 	}
-	if w1.AlreadyDelivered || w1.Coalesced || !w1.QueuePaused || w1.Message.State != domain.QueuedMessageStatePaused || w1.Message.Origin != domain.MessageOriginSubagentWake || w1.Event == nil {
+	if w1.Steer != nil || w1.AlreadyDelivered || w1.Coalesced || !w1.QueuePaused || w1.Message.State != domain.QueuedMessageStatePaused || w1.Message.Origin != domain.MessageOriginSubagentWake || w1.Event == nil {
 		t.Fatalf("unexpected first wake result: %+v", w1)
 	}
 
@@ -599,5 +600,53 @@ func TestPromoteQueuedSubagentWakePreservesOrigin(t *testing.T) {
 	}
 	if len(dialogue) != 0 {
 		t.Fatalf("promoted subagent_wake leaked into ReadSessionDialogue: %+v", dialogue)
+	}
+}
+
+func TestSubagentSteerRecoveryPreservesWakeAndNeverRequeuesUncertain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openTestStore(t)
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{SessionID: "parent", Title: "Parent", Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID: "ext:child", SessionID: "parent", ParentStreamID: "parent:root",
+		Role: domain.StreamRoleSubagent, Title: "Child", Status: domain.StreamStatusRunning,
+		TargetNodeID: "peer", TargetSessionID: "child",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := domain.CoalesceSubagentWakeCmd{
+		ParentSessionID: "parent", StreamID: "ext:child", WakeToken: "child-turn",
+		Text: "child result", SteerTurnID: "active-turn",
+	}
+	res, err := st.CoalesceSubagentWake(ctx, cmd)
+	if err != nil || res.Steer == nil || res.Steer.MessageEvent == nil {
+		t.Fatalf("reserve steer: %+v, %v", res, err)
+	}
+	lease := res.Steer
+	var p domain.MessageEventPayload
+	if err := json.Unmarshal(lease.MessageEvent.PayloadJSON, &p); err != nil {
+		t.Fatal(err)
+	}
+	if lease.MessageEvent.TurnID != cmd.SteerTurnID || p.Origin != domain.MessageOriginSubagentWake ||
+		p.InputMode != domain.InputModeSteer || p.DeliveryAttemptID != lease.AttemptID ||
+		p.QueueMessageID != lease.Message.ID || p.Text != cmd.Text {
+		t.Fatalf("incorrect steer event: %+v", p)
+	}
+	if _, err := st.MarkInflightUncertain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := st.GetQueuedMessage(ctx, "parent", lease.Message.ID)
+	if err != nil || msg.State != domain.QueuedMessageStateUncertain {
+		t.Fatalf("recovered wake: %+v, %v", msg, err)
+	}
+	dup, err := st.CoalesceSubagentWake(ctx, cmd)
+	if err != nil || !dup.AlreadyDelivered || dup.Steer != nil {
+		t.Fatalf("replayed wake: %+v, %v", dup, err)
+	}
+	if dispatch, err := st.ClaimNextQueuedForDispatch(ctx, "parent"); err != nil || dispatch != nil {
+		t.Fatalf("uncertain wake dispatched: %+v, %v", dispatch, err)
 	}
 }

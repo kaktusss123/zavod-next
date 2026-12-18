@@ -111,7 +111,12 @@ func (s *coordTestDriverSession) SendInput(_ context.Context, input domain.TurnI
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
-func (s *coordTestDriverSession) Steer(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+func (s *coordTestDriverSession) Steer(_ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	if guard.BeforeWrite != nil {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+	}
 	s.driver.mu.Lock()
 	fn := s.driver.onSteer
 	s.driver.mu.Unlock()
@@ -207,7 +212,7 @@ func waitCoord(t *testing.T, timeout time.Duration, desc string, cond func() boo
 	t.Fatalf("timed out waiting for: %s", desc)
 }
 
-func TestSubagentCoordinatorLocalPendingDialogWakeCoalesceCascadeAndRewatch(t *testing.T) {
+func TestSubagentCoordinatorLocalPendingDialogWakeSteerCascadeAndRewatch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 
@@ -328,7 +333,23 @@ func TestSubagentCoordinatorLocalPendingDialogWakeCoalesceCascadeAndRewatch(t *t
 	})
 
 	// 2. Parent is now BUSY (its turn from wake #1 hasn't completed yet).
-	// Spawn two more subagents and complete both -> wakes must coalesce into a single queued message!
+	// Both workers should steer this turn, leaving the user's next turn untouched.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "user-next", SessionID: parentID, Mode: domain.InputModeQueue, Text: "next task",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var steers []domain.TurnInput
+	drv.mu.Lock()
+	drv.onSteer = func(id string, input domain.TurnInput) domain.DeliveryOutcome {
+		if id == parentID {
+			mu.Lock()
+			steers = append(steers, input)
+			mu.Unlock()
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	drv.mu.Unlock()
 	child2Res, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 		CommandID: "child2-create", Title: "Worker A", TitleManual: true,
 		Kind: domain.SessionKindSubagent, ParentNodeID: "local-node", ParentSessionID: parentID, SubagentDepth: 1, Harness: "codex",
@@ -366,28 +387,31 @@ func TestSubagentCoordinatorLocalPendingDialogWakeCoalesceCascadeAndRewatch(t *t
 	c3Turn := receivedInputs[child3Res.Session.ID][0].TurnID
 	mu.Unlock()
 	emitCoordAssistantAndComplete(t, drv.sinkFor(child2Res.Session.ID), child2Res.Session.ID, c2Turn, "Worker A done.")
-	waitCoord(t, 2*time.Second, "first busy wake queued", func() bool {
-		snap, err := st.ReadSessionSnapshot(ctx, parentID)
-		return err == nil && len(snap.Queue) == 1 && snap.Queue[0].Origin == domain.MessageOriginSubagentWake
-	})
 	emitCoordAssistantAndComplete(t, drv.sinkFor(child3Res.Session.ID), child3Res.Session.ID, c3Turn, "Worker B done.")
-	waitCoord(t, 2*time.Second, "second busy wake coalesced into single queued message", func() bool {
-		snap, err := st.ReadSessionSnapshot(ctx, parentID)
-		return err == nil && len(snap.Queue) == 1 &&
-			strings.Contains(snap.Queue[0].Text, "Worker A done.") &&
-			strings.Contains(snap.Queue[0].Text, "\n\n---\n\n") &&
-			strings.Contains(snap.Queue[0].Text, "Worker B done.")
-	})
-
-	// Finish parent's turn 1 and turn 2 so parent returns to idle.
-	mu.Lock()
-	parentTurn1 := receivedInputs[parentID][0].TurnID
-	mu.Unlock()
-	emitCoordAssistantAndComplete(t, drv.sinkFor(parentID), parentID, parentTurn1, "Parent ack 1.")
-	waitCoord(t, 2*time.Second, "coalesced wake dispatched to parent", func() bool {
+	waitCoord(t, 2*time.Second, "both workers steered the active parent", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return len(receivedInputs[parentID]) == 2 && strings.Contains(receivedInputs[parentID][1].Text, "Worker B done.")
+		return len(steers) == 2
+	})
+	mu.Lock()
+	parentTurn1 := receivedInputs[parentID][0].TurnID
+	first, second := steers[0], steers[1]
+	mu.Unlock()
+	summaries := first.Text + "\n" + second.Text
+	if first.TurnID != parentTurn1 || second.TurnID != parentTurn1 ||
+		strings.Count(summaries, "Worker A done.") != 1 || strings.Count(summaries, "Worker B done.") != 1 {
+		t.Fatalf("unexpected steers for turn %s: %+v, %+v", parentTurn1, first, second)
+	}
+	waitCoord(t, 2*time.Second, "only user input left in queue", func() bool {
+		snap, err := st.ReadSessionSnapshot(ctx, parentID)
+		return err == nil && len(snap.Queue) == 1 && snap.Queue[0].Text == "next task"
+	})
+
+	emitCoordAssistantAndComplete(t, drv.sinkFor(parentID), parentID, parentTurn1, "Parent ack 1.")
+	waitCoord(t, 2*time.Second, "queued user message dispatched to parent", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(receivedInputs[parentID]) == 2 && receivedInputs[parentID][1].Text == "next task"
 	})
 	mu.Lock()
 	parentTurn2 := receivedInputs[parentID][1].TurnID
@@ -737,6 +761,9 @@ func TestSubagentCoordinatorIgnoresDeliveryTurnEventsInSnapshotAndLiveStream(t *
 	fastMsgRaw, _ := json.Marshal(domain.MessageEventPayload{
 		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Fast turn completed cleanly.",
 	})
+	nextMsgRaw, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Next turn in progress.",
+	})
 	fastDoneRaw, _ := json.Marshal(domain.TurnEventPayload{
 		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
 	})
@@ -750,6 +777,8 @@ func TestSubagentCoordinatorIgnoresDeliveryTurnEventsInSnapshotAndLiveStream(t *
 		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-1", Kind: domain.StreamEventKindMessage, PayloadJSON: fastMsgRaw},
 		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: fastDoneRaw},
 		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: fastEvidenceRaw},
+		// A newer reply must not replace the completed turn's summary.
+		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-2", Kind: domain.StreamEventKindMessage, PayloadJSON: nextMsgRaw},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -962,6 +991,7 @@ type faultySubagentHost struct {
 
 	mu             sync.Mutex
 	failDeliverErr error
+	holdDelivery   <-chan struct{}
 	deliverCalls   int
 	alreadyCount   int
 }
@@ -973,6 +1003,13 @@ func (h *faultySubagentHost) DeliverSubagentWake(ctx context.Context, req domain
 	h.mu.Unlock()
 	if err != nil {
 		return domain.SubagentWakeResult{}, err
+	}
+	if h.holdDelivery != nil {
+		select {
+		case <-h.holdDelivery:
+		case <-ctx.Done():
+			return domain.SubagentWakeResult{}, ctx.Err()
+		}
 	}
 	res, dErr := h.SubagentHostService.DeliverSubagentWake(ctx, req)
 	if dErr == nil && res.AlreadyDelivered {
@@ -1234,4 +1271,139 @@ func TestSubagentCoordinatorQueuedFollowUpRunsAndWakesBothTurns(t *testing.T) {
 		defer mu.Unlock()
 		return len(receivedInputs[parentID]) == 2 && strings.Contains(receivedInputs[parentID][1].Text, "Turn 2 finished.")
 	})
+}
+
+func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
+	for _, state := range []domain.DeliveryState{
+		domain.DeliveryStateDelivered, domain.DeliveryStateNotSent, domain.DeliveryStateUncertain,
+	} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			drv := newCoordTestDriver("codex")
+			st, eng := newCoordNode(t, "local", "Local", domain.NodeRoleLocal, drv)
+			host := &faultySubagentHost{SubagentHostService: eng}
+			resume := make(chan struct{})
+			if state == domain.DeliveryStateNotSent {
+				host.holdDelivery = resume
+			}
+			coord := transport.NewSubagentCoordinator(host, transport.NewNodeRouter(eng, nil), nil, nil)
+			t.Cleanup(func() { _ = coord.Close() })
+			if err := coord.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			// The active parent is itself a worker. Its own watcher must eventually settle.
+			root, err := eng.CreateSession(ctx, domain.CreateSessionCmd{CommandID: "root", Title: "Root", Harness: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Both summaries can join the same running root without racing its startup.
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				CommandID: "start-root", SessionID: root.Session.ID, Mode: domain.InputModeSend, Text: "start worker",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			parent, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+				CommandID: "worker", Title: "Worker", Harness: "codex", Kind: domain.SessionKindSubagent,
+				ParentNodeID: "local", ParentSessionID: root.Session.ID, SubagentDepth: 1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := parent.Session.ID
+			stream, err := coord.RegisterExternalSubagent(ctx, root.Session.ID, "local", id, "Worker", "codex", "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inputs := make(chan domain.TurnInput, 3)
+			steering := make(chan struct{}, 2)
+			release := make(chan struct{})
+			drv.mu.Lock()
+			drv.onSend = func(sessionID string, input domain.TurnInput, _ domain.DriverEventSink) {
+				if sessionID == id {
+					inputs <- input
+				}
+			}
+			drv.onSteer = func(sessionID string, _ domain.TurnInput) domain.DeliveryOutcome {
+				if sessionID == id {
+					steering <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+					return domain.DeliveryOutcome{State: state}
+				}
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			drv.mu.Unlock()
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				CommandID: "start", SessionID: id, Mode: domain.InputModeSend, Text: "delegate",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var turn string
+			select {
+			case input := <-inputs:
+				turn = input.TurnID
+			case <-ctx.Done():
+				t.Fatal("parent did not start")
+			}
+			if _, err := eng.DeliverSubagentWake(ctx, domain.SubagentWakeRequest{ParentSessionID: id, Text: "nested result"}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-steering:
+			case <-ctx.Done():
+				t.Fatal("steer did not start")
+			}
+			emitCoordAssistantAndComplete(t, drv.sinkFor(id), id, turn, "finished while steering")
+			waitCoord(t, 2*time.Second, "outer wake started before steer acknowledgement", func() bool {
+				if state == domain.DeliveryStateNotSent {
+					calls, _ := host.stats()
+					return calls == 1
+				}
+				s, err := st.GetSessionStream(ctx, root.Session.ID, stream)
+				return err == nil && s.WakeDeliveredTurnID == turn
+			})
+			close(release)
+			if state == domain.DeliveryStateNotSent {
+				select {
+				case next := <-inputs:
+					if next.Text != "nested result" || next.TurnID == turn {
+						t.Fatalf("unexpected fallback: %+v", next)
+					}
+					turn = next.TurnID
+					emitCoordAssistantAndComplete(t, drv.sinkFor(id), id, turn, "received fallback")
+					// The fallback already finished when the coordinator checks for more work.
+					close(resume)
+				case <-ctx.Done():
+					t.Fatal("missed queue dispatch after late rejection")
+				}
+			}
+			waitCoord(t, 2*time.Second, "worker stream completed", func() bool {
+				s, err := st.GetSessionStream(ctx, root.Session.ID, stream)
+				return err == nil && s.WakeDeliveredTurnID == turn && s.Status == domain.StreamStatusCompleted
+			})
+			if state == domain.DeliveryStateNotSent {
+				page, err := eng.ReadSessionMessages(ctx, root.Session.ID, domain.ReadSessionMessagesOpts{Tail: 5})
+				if err != nil || len(page.Messages) != 3 ||
+					!strings.Contains(page.Messages[1].Text, "finished while steering") ||
+					!strings.Contains(page.Messages[2].Text, "received fallback") {
+					t.Fatalf("expected both results at root: %+v, %v", page.Messages, err)
+				}
+			}
+			snap, err := st.ReadSessionSnapshot(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state == domain.DeliveryStateUncertain {
+				if len(snap.Queue) != 1 || snap.Queue[0].State != domain.QueuedMessageStateUncertain {
+					t.Fatalf("missing uncertain delivery: %+v", snap.Queue)
+				}
+			} else if len(snap.Queue) != 0 {
+				t.Fatalf("unexpected queue: %+v", snap.Queue)
+			}
+		})
+	}
 }
