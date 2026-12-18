@@ -6,7 +6,8 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
-  import type { Schemas } from "../../gen/client.js";
+  import type { NodeInfo, Schemas } from "../../gen/client.js";
+  import type { ZavodApi } from "../../lib/api.js";
   import type { DiffMode } from "../../lib/diffFiles.js";
   import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
   import {
@@ -14,6 +15,8 @@
     prefetchWorkspaceChanges,
     type InspectorStore,
   } from "../../stores/inspector.svelte.js";
+  import type { ComposerStore } from "../../stores/composer.svelte.js";
+  import type { DialogStore } from "../../stores/dialogs.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import Icon from "../ui/Icon.svelte";
@@ -26,6 +29,11 @@
 
   interface Props {
     session: SessionStore;
+    subagentSession?: SessionStore;
+    dialogStore?: DialogStore;
+    composer?: ComposerStore;
+    api?: ZavodApi;
+    getNode?: (nodeId: string) => NodeInfo | undefined;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
     nodeDisplayName?: string;
@@ -45,6 +53,11 @@
 
   let {
     session,
+    subagentSession,
+    dialogStore,
+    composer,
+    api,
+    getNode,
     inspector,
     projectCatalog,
     nodeDisplayName = "",
@@ -214,6 +227,12 @@
         <SubagentTab
           bind:this={subagentTabRef}
           {session}
+          {subagentSession}
+          {dialogStore}
+          {composer}
+          {api}
+          {getNode}
+          {isPhone}
           {readingState}
           active={visibleTab === "subagent"}
         />

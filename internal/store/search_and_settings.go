@@ -144,6 +144,7 @@ WITH raw_hits AS (
 	JOIN sessions s ON s.id = f.session_id
 	WHERE session_search_fts MATCH ?
 	  AND s.deleted_at IS NULL
+	  AND s.kind <> 'subagent'
 	  AND (? = 1 OR s.archived_at IS NULL)
 	  AND (
 	      f.stream_id = ''

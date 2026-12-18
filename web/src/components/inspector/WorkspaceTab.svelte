@@ -1364,7 +1364,14 @@
                     {item.shortId}
                   </span>
                 </span>
-                {#if duration}
+                {#if item.stream.hasPendingDialog}
+                  <span
+                    data-testid="work-running-agent-pending-dialog"
+                    class="shrink-0 rounded-[0.25rem] bg-[#ffc658]/16 px-1.5 py-[1px] text-[0.6875rem] font-semibold text-[#ffc658]"
+                  >
+                    ждёт подтверждения
+                  </span>
+                {:else if duration}
                   <span class="shrink-0 text-[0.75rem] tabular-nums text-[#8e8e88]">
                     {duration}
                   </span>

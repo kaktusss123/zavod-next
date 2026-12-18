@@ -265,18 +265,37 @@
       {/if}
 
       {#if tool.childStreamId}
+        {@const isExternalSubagent = Boolean(childStream?.targetSessionId)}
+        {@const hasPendingDialog = Boolean(
+          childStream?.hasPendingDialog && childStream.status === "running",
+        )}
         <button
           type="button"
           data-focus-id="tool-subagent:{tool.id}"
-          aria-expanded={showInlineSubagent}
-          onclick={() => toggleSection("subagent")}
-          class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.65625rem] font-medium text-[#e9a43b] ring-1 ring-inset ring-[#e9a43b]/35 hover:bg-[#e9a43b]/10 cursor-pointer"
+          aria-expanded={isExternalSubagent && onInspectSubagent ? undefined : showInlineSubagent}
+          onclick={() => {
+            if (isExternalSubagent && onInspectSubagent) {
+              onInspectSubagent(tool.childStreamId!);
+              return;
+            }
+            toggleSection("subagent");
+          }}
+          class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.65625rem] font-medium cursor-pointer {hasPendingDialog
+            ? 'bg-[#ffc658]/15 text-[#ffc658] ring-1 ring-inset ring-[#ffc658]/45 hover:bg-[#ffc658]/20'
+            : 'text-[#e9a43b] ring-1 ring-inset ring-[#e9a43b]/35 hover:bg-[#e9a43b]/10'}"
         >
           <Network class="h-2.5 w-2.5" />
-          {showInlineSubagent ? "hide subagent" : childStream?.title || "subagent"}
+          {isExternalSubagent && onInspectSubagent
+            ? childStream?.title || "subagent"
+            : showInlineSubagent
+              ? "hide subagent"
+              : childStream?.title || "subagent"}
+          {#if hasPendingDialog}
+            <span aria-label="ждёт подтверждения" class="h-1.5 w-1.5 rounded-full bg-[#ffc658]"></span>
+          {/if}
         </button>
 
-        {#if onInspectSubagent}
+        {#if onInspectSubagent && !isExternalSubagent}
           <Tooltip text="Inspect subagent in right panel" placement="top">
             <button
               type="button"

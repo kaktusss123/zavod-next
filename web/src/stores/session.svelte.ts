@@ -234,6 +234,12 @@ export class SessionStore {
     return this.streams.filter((s) => s.role === "subagent");
   });
 
+  pendingSubagentDialogStreams = $derived.by<Stream[]>(() => {
+    return this.subagentStreams.filter(
+      (s) => s.status === "running" && s.hasPendingDialog === true,
+    );
+  });
+
   openDialogs = $derived.by<Dialog[]>(() => {
     return this.dialogs.filter(
       (d) =>
@@ -949,6 +955,8 @@ export class SessionStore {
       ownerRecord ? ownerRecord.seq : -1
     }:${stream.status}:${stream.title ?? ""}:${stream.startedAt ?? ""}:${
       stream.finishedAt ?? ""
+    }:${stream.hasPendingDialog ? 1 : 0}:${stream.targetNodeId ?? ""}:${
+      stream.targetSessionId ?? ""
     }:${parentStream?.id ?? ""}:${parentStream?.role ?? ""}:${parentStream?.title ?? ""}`;
 
     const cached = this.childSummaryCache[stream.id];

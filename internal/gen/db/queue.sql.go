@@ -28,6 +28,19 @@ func (q *Queries) ClaimQueuedMessageByID(ctx context.Context, arg ClaimQueuedMes
 	return result.RowsAffected()
 }
 
+const countQueuedMessagesBySession = `-- name: CountQueuedMessagesBySession :one
+SELECT CAST(COUNT(*) AS INTEGER) AS queued_count
+FROM queued_messages
+WHERE session_id = ?
+`
+
+func (q *Queries) CountQueuedMessagesBySession(ctx context.Context, sessionID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countQueuedMessagesBySession, sessionID)
+	var queued_count int64
+	err := row.Scan(&queued_count)
+	return queued_count, err
+}
+
 const deleteQueuedMessageByID = `-- name: DeleteQueuedMessageByID :execrows
 DELETE FROM queued_messages
 WHERE id = ? AND session_id = ?
@@ -46,9 +59,38 @@ func (q *Queries) DeleteQueuedMessageByID(ctx context.Context, arg DeleteQueuedM
 	return result.RowsAffected()
 }
 
+const findCoalesceableSubagentWake = `-- name: FindCoalesceableSubagentWake :one
+SELECT id, session_id, position, intake_command_id, version,
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
+FROM queued_messages
+WHERE session_id = ? AND origin = 'subagent_wake' AND state IN ('queued', 'paused')
+ORDER BY position DESC, created_at DESC
+LIMIT 1
+`
+
+func (q *Queries) FindCoalesceableSubagentWake(ctx context.Context, sessionID string) (QueuedMessage, error) {
+	row := q.db.QueryRowContext(ctx, findCoalesceableSubagentWake, sessionID)
+	var i QueuedMessage
+	err := row.Scan(
+		&i.ID,
+		&i.SessionID,
+		&i.Position,
+		&i.IntakeCommandID,
+		&i.Version,
+		&i.Text,
+		&i.AttachmentsJson,
+		&i.State,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.SecretFilesJson,
+		&i.Origin,
+	)
+	return i, err
+}
+
 const getFirstQueuedForDispatch = `-- name: GetFirstQueuedForDispatch :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at, secret_files_json
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
 FROM queued_messages
 WHERE session_id = ? AND state = 'queued'
 ORDER BY position ASC, created_at ASC
@@ -70,6 +112,7 @@ func (q *Queries) GetFirstQueuedForDispatch(ctx context.Context, sessionID strin
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SecretFilesJson,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -89,7 +132,7 @@ func (q *Queries) GetNextQueuePosition(ctx context.Context, sessionID string) (i
 
 const getQueuedMessage = `-- name: GetQueuedMessage :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at, secret_files_json
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
 FROM queued_messages
 WHERE id = ? AND session_id = ?
 `
@@ -114,6 +157,7 @@ func (q *Queries) GetQueuedMessage(ctx context.Context, arg GetQueuedMessagePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.SecretFilesJson,
+		&i.Origin,
 	)
 	return i, err
 }
@@ -121,10 +165,10 @@ func (q *Queries) GetQueuedMessage(ctx context.Context, arg GetQueuedMessagePara
 const insertQueuedMessage = `-- name: InsertQueuedMessage :exec
 INSERT INTO queued_messages (
     id, session_id, position, intake_command_id, version,
-    text, attachments_json, secret_files_json, state, created_at, updated_at
+    text, attachments_json, secret_files_json, origin, state, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?
 )
 `
 
@@ -137,6 +181,7 @@ type InsertQueuedMessageParams struct {
 	Text            string
 	AttachmentsJson string
 	SecretFilesJson string
+	Origin          string
 	State           string
 	CreatedAt       string
 	UpdatedAt       string
@@ -152,6 +197,7 @@ func (q *Queries) InsertQueuedMessage(ctx context.Context, arg InsertQueuedMessa
 		arg.Text,
 		arg.AttachmentsJson,
 		arg.SecretFilesJson,
+		arg.Origin,
 		arg.State,
 		arg.CreatedAt,
 		arg.UpdatedAt,
@@ -161,7 +207,7 @@ func (q *Queries) InsertQueuedMessage(ctx context.Context, arg InsertQueuedMessa
 
 const listQueuedMessagesBySession = `-- name: ListQueuedMessagesBySession :many
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at, secret_files_json
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
 FROM queued_messages
 WHERE session_id = ?
 ORDER BY position ASC, created_at ASC
@@ -188,6 +234,7 @@ func (q *Queries) ListQueuedMessagesBySession(ctx context.Context, sessionID str
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.SecretFilesJson,
+			&i.Origin,
 		); err != nil {
 			return nil, err
 		}

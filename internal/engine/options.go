@@ -21,17 +21,18 @@ import (
 )
 
 const (
-	defaultShellSubBuffer     = 64
-	defaultSessionSubBuffer   = 128
-	defaultEventReplayLimit   = 1000
-	DefaultHarnessIdleTimeout = 15 * time.Minute
-	defaultStopGraceTimeout   = 5 * time.Second
-	defaultKillGraceTimeout   = 500 * time.Millisecond
-	sigkillConfirmTimeout     = 2 * time.Second
-	finalizationTimeout       = 10 * time.Second
-	defaultQuotaCacheTTL      = 5 * time.Minute
-	defaultQuotaErrorCooldown = 45 * time.Second
-	defaultQuotaProbeTimeout  = 15 * time.Second
+	defaultShellSubBuffer      = 64
+	defaultSessionSubBuffer    = 128
+	defaultEventReplayLimit    = 1000
+	DefaultHarnessIdleTimeout  = 15 * time.Minute
+	DefaultSubagentIdleTimeout = 2 * time.Minute
+	defaultStopGraceTimeout    = 5 * time.Second
+	defaultKillGraceTimeout    = 500 * time.Millisecond
+	sigkillConfirmTimeout      = 2 * time.Second
+	finalizationTimeout        = 10 * time.Second
+	defaultQuotaCacheTTL       = 5 * time.Minute
+	defaultQuotaErrorCooldown  = 45 * time.Second
+	defaultQuotaProbeTimeout   = 15 * time.Second
 
 	// shellPublishTimeout caps cooperative GetShellSession reads under commitPublishMu so a
 	// stalled store does not hold up another session's Stop for long while giving cold/-race
@@ -80,6 +81,7 @@ type Config struct {
 	EventReplayLimit        int
 	StopGraceTimeout        time.Duration
 	HarnessIdleTimeout      time.Duration
+	SubagentIdleTimeout     time.Duration
 	QuotaCacheTTL           time.Duration
 	QuotaErrorCooldown      time.Duration
 	QuotaProbeTimeout       time.Duration
@@ -109,6 +111,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.StopGraceTimeout <= 0 {
 		c.StopGraceTimeout = defaultStopGraceTimeout
+	}
+	if c.SubagentIdleTimeout <= 0 {
+		c.SubagentIdleTimeout = DefaultSubagentIdleTimeout
+		if c.HarnessIdleTimeout > 0 && c.HarnessIdleTimeout < c.SubagentIdleTimeout {
+			c.SubagentIdleTimeout = c.HarnessIdleTimeout
+		}
 	}
 	if c.QuotaCacheTTL <= 0 {
 		c.QuotaCacheTTL = defaultQuotaCacheTTL

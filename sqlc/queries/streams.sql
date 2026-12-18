@@ -1,10 +1,12 @@
 -- name: UpsertStream :one
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
-    title, harness, model_id, status, started_at, finished_at
+    title, harness, model_id, status, started_at, finished_at,
+    target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?,
+    ?, ?, ?, ?
 )
 ON CONFLICT(id) DO UPDATE SET
     parent_stream_id = excluded.parent_stream_id,
@@ -14,7 +16,11 @@ ON CONFLICT(id) DO UPDATE SET
     harness = excluded.harness,
     model_id = excluded.model_id,
     status = excluded.status,
-    finished_at = excluded.finished_at
+    finished_at = excluded.finished_at,
+    target_node_id = excluded.target_node_id,
+    target_session_id = excluded.target_session_id,
+    has_pending_dialog = excluded.has_pending_dialog,
+    wake_delivered_turn_id = excluded.wake_delivered_turn_id
 WHERE streams.session_id = excluded.session_id
   AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
     OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
@@ -23,15 +29,48 @@ WHERE streams.session_id = excluded.session_id
     OR streams.harness IS NOT excluded.harness
     OR streams.model_id IS NOT excluded.model_id
     OR streams.status IS NOT excluded.status
-    OR streams.finished_at IS NOT excluded.finished_at)
+    OR streams.finished_at IS NOT excluded.finished_at
+    OR streams.target_node_id IS NOT excluded.target_node_id
+    OR streams.target_session_id IS NOT excluded.target_session_id
+    OR streams.has_pending_dialog IS NOT excluded.has_pending_dialog
+    OR streams.wake_delivered_turn_id IS NOT excluded.wake_delivered_turn_id)
 RETURNING *;
 
 -- name: ListStreamsBySession :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
-       title, harness, model_id, status, started_at, finished_at
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 FROM streams
 WHERE session_id = ?
 ORDER BY started_at ASC, id ASC;
+
+-- name: GetSessionStream :one
+SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+FROM streams
+WHERE session_id = ? AND id = ?;
+
+-- name: ListRunningExternalSubagentStreams :many
+SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+FROM streams
+WHERE role = 'subagent' AND status = 'running' AND target_session_id <> ''
+ORDER BY started_at ASC, id ASC;
+
+-- name: ListExternalStreamsByParentTarget :many
+SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
+       title, harness, model_id, status, started_at, finished_at,
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+FROM streams
+WHERE session_id = ? AND role = 'subagent' AND target_node_id = ? AND target_session_id = ?
+ORDER BY started_at ASC, id ASC;
+
+-- name: UpdateStreamWakeDelivered :execrows
+UPDATE streams
+SET wake_delivered_turn_id = ?
+WHERE session_id = ? AND id = ?;
 
 -- name: GetSubagentStreamStatus :one
 SELECT status
@@ -46,14 +85,16 @@ RETURNING *;
 
 -- name: InterruptSubagentStream :one
 UPDATE streams
-SET status = 'interrupted', finished_at = ?
-WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running' AND target_session_id = ''
 RETURNING *;
 
 -- name: InterruptRunningSubagents :many
 UPDATE streams
-SET status = 'interrupted', finished_at = ?
-WHERE role = 'subagent' AND status = 'running'
+SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
+WHERE role = 'subagent'
+  AND status = 'running'
+  AND (target_node_id = '' OR target_node_id = (SELECT node_id FROM node_meta LIMIT 1))
 RETURNING *;
 
 -- name: InsertStreamEvent :exec

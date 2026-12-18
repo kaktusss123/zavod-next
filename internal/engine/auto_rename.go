@@ -144,7 +144,7 @@ func (e *Engine) maybeScheduleInitialAutoRename(sessionID, expectedTitle string)
 
 	rt := e.getOrCreateRuntime(sessionID)
 	rt.mu.Lock()
-	if rt.deleted || rt.titleManual || rt.autoRenameTriggered || rt.manualRenameInFlight {
+	if rt.deleted || rt.kind == domain.SessionKindSubagent || rt.titleManual || rt.autoRenameTriggered || rt.manualRenameInFlight {
 		rt.mu.Unlock()
 		return
 	}

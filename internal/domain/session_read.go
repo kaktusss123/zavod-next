@@ -21,19 +21,23 @@ const (
 
 // SessionListFilter constrains programmatic session listing queries.
 type SessionListFilter struct {
-	Status          string `json:"status,omitempty"`
-	IncludeArchived bool   `json:"includeArchived,omitempty"`
-	Query           string `json:"query,omitempty"`
-	Limit           int    `json:"limit,omitempty"`
+	Status           string `json:"status,omitempty"`
+	IncludeArchived  bool   `json:"includeArchived,omitempty"`
+	IncludeSubagents bool   `json:"includeSubagents,omitempty"`
+	ParentSessionID  string `json:"parentSessionId,omitempty"`
+	Query            string `json:"query,omitempty"`
+	Limit            int    `json:"limit,omitempty"`
 }
 
 // NormalizeAndValidate trims fields, validates status/limit bounds, and clamps Limit.
 func (f SessionListFilter) NormalizeAndValidate() (SessionListFilter, error) {
 	out := SessionListFilter{
-		Status:          strings.TrimSpace(strings.ToLower(f.Status)),
-		IncludeArchived: f.IncludeArchived,
-		Query:           strings.TrimSpace(f.Query),
-		Limit:           f.Limit,
+		Status:           strings.TrimSpace(strings.ToLower(f.Status)),
+		IncludeArchived:  f.IncludeArchived,
+		IncludeSubagents: f.IncludeSubagents,
+		ParentSessionID:  strings.TrimSpace(f.ParentSessionID),
+		Query:            strings.TrimSpace(f.Query),
+		Limit:            f.Limit,
 	}
 	if out.Status != "" {
 		switch SessionStatus(out.Status) {

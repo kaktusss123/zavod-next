@@ -155,6 +155,10 @@ SELECT
     s.service_tier,
     s.permission_mode,
     s.status,
+    s.kind,
+    s.parent_node_id,
+    s.parent_session_id,
+    s.subagent_depth,
     s.queue_paused,
     s.active_launch_id,
     s.sandbox_restart_required,
@@ -188,6 +192,10 @@ type GetSessionByIDRow struct {
 	ServiceTier            string
 	PermissionMode         string
 	Status                 string
+	Kind                   string
+	ParentNodeID           string
+	ParentSessionID        string
+	SubagentDepth          int64
 	QueuePaused            int64
 	ActiveLaunchID         int64
 	SandboxRestartRequired int64
@@ -214,6 +222,10 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (GetSessionByID
 		&i.ServiceTier,
 		&i.PermissionMode,
 		&i.Status,
+		&i.Kind,
+		&i.ParentNodeID,
+		&i.ParentSessionID,
+		&i.SubagentDepth,
 		&i.QueuePaused,
 		&i.ActiveLaunchID,
 		&i.SandboxRestartRequired,
@@ -329,7 +341,7 @@ func (q *Queries) GetSessionSnooze(ctx context.Context, sessionID string) (GetSe
 }
 
 const getShellSession = `-- name: GetShellSession :one
-SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE id = ?
 `
 
@@ -341,6 +353,8 @@ func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionS
 		&i.Title,
 		&i.Harness,
 		&i.Status,
+		&i.Kind,
+		&i.ParentSessionID,
 		&i.QueuePaused,
 		&i.ArchivedAt,
 		&i.SnoozedUntil,
@@ -418,11 +432,13 @@ const insertSession = `-- name: InsertSession :exec
 INSERT INTO sessions (
     id, title, title_manual, harness, native_session_id, workspace_dir,
     model_id, thinking_level, service_tier, permission_mode, status,
+    kind, parent_node_id, parent_session_id, subagent_depth,
     queue_paused, active_launch_id, sandbox_restart_required,
     archived_at, deleted_at, created_at, updated_at, status_changed_at
 ) VALUES (
     ?, ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
+    ?, ?, ?, ?,
     ?, ?, ?,
     ?, ?, ?, ?, ?
 )
@@ -440,6 +456,10 @@ type InsertSessionParams struct {
 	ServiceTier            string
 	PermissionMode         string
 	Status                 string
+	Kind                   string
+	ParentNodeID           string
+	ParentSessionID        string
+	SubagentDepth          int64
 	QueuePaused            int64
 	ActiveLaunchID         int64
 	SandboxRestartRequired int64
@@ -463,6 +483,10 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.ServiceTier,
 		arg.PermissionMode,
 		arg.Status,
+		arg.Kind,
+		arg.ParentNodeID,
+		arg.ParentSessionID,
+		arg.SubagentDepth,
 		arg.QueuePaused,
 		arg.ActiveLaunchID,
 		arg.SandboxRestartRequired,
@@ -473,6 +497,62 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.StatusChangedAt,
 	)
 	return err
+}
+
+const listAllShellSessions = `-- name: ListAllShellSessions :many
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+ORDER BY updated_at DESC, id ASC
+`
+
+func (q *Queries) ListAllShellSessions(ctx context.Context) ([]ShellSessionSummary, error) {
+	rows, err := q.db.QueryContext(ctx, listAllShellSessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShellSessionSummary{}
+	for rows.Next() {
+		var i ShellSessionSummary
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Harness,
+			&i.Status,
+			&i.Kind,
+			&i.ParentSessionID,
+			&i.QueuePaused,
+			&i.ArchivedAt,
+			&i.SnoozedUntil,
+			&i.SnoozeIndefinite,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StatusChangedAt,
+			&i.HasUncertain,
+			&i.PendingDialogsCount,
+			&i.QueuedCount,
+			&i.ArchiveRevision,
+			&i.HasLiveDialog,
+			&i.HasDispatching,
+			&i.HasQueuedMessage,
+			&i.HasNonRunnableQueue,
+			&i.ProjectCount,
+			&i.FirstProjectName,
+			&i.ResultTurnID,
+			&i.ResultStatus,
+			&i.ResultText,
+			&i.RunningSubagents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listExpiredSnoozeSessionIDs = `-- name: ListExpiredSnoozeSessionIDs :many
@@ -652,7 +732,8 @@ func (q *Queries) ListSessionsNeedingResultProjectionSync(ctx context.Context) (
 }
 
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT id, title, harness, status, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+WHERE kind <> 'subagent'
 ORDER BY updated_at DESC, id ASC
 `
 
@@ -670,6 +751,8 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 			&i.Title,
 			&i.Harness,
 			&i.Status,
+			&i.Kind,
+			&i.ParentSessionID,
 			&i.QueuePaused,
 			&i.ArchivedAt,
 			&i.SnoozedUntil,

@@ -46,6 +46,9 @@ func (e *Engine) HandoffSession(ctx context.Context, cmd domain.HandoffSessionCm
 	if err != nil {
 		return domain.HandoffSessionResult{}, err
 	}
+	if initialSess.Kind == domain.SessionKindSubagent {
+		return domain.HandoffSessionResult{}, fmt.Errorf("%w: subagent sessions cannot be handed off", domain.ErrBadRequest)
+	}
 	if initialSess.Harness == cmd.Harness {
 		return domain.HandoffSessionResult{}, fmt.Errorf("%w: session is already using harness %q", domain.ErrBadRequest, cmd.Harness)
 	}

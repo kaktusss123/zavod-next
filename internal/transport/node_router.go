@@ -348,3 +348,22 @@ func (r *NodeRouter) RestartSession(ctx context.Context, nodeID, sessionID strin
 	}
 	return peers.RestartSession(ctx, targetID, sessionID)
 }
+
+func (r *NodeRouter) SubscribeSession(
+	ctx context.Context,
+	nodeID, sessionID, afterEpoch string,
+	afterSeq int64,
+) (domain.SessionSubscription, error) {
+	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	if isLocal {
+		return r.engine.SubscribeSession(ctx, sessionID, afterEpoch, afterSeq)
+	}
+	peers, err := r.requirePeers()
+	if err != nil {
+		return nil, err
+	}
+	return peers.SubscribeSession(ctx, targetID, sessionID, afterEpoch, afterSeq)
+}

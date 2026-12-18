@@ -4,7 +4,7 @@
   import ShieldAlert from "lucide-svelte/icons/shield-alert";
   import WifiOff from "lucide-svelte/icons/wifi-off";
   import X from "lucide-svelte/icons/x";
-  import type { ResyncReason } from "../../gen/client.js";
+  import type { ResyncReason, Stream } from "../../gen/client.js";
   import Button from "../ui/Button.svelte";
 
   interface Props {
@@ -17,6 +17,8 @@
     integrationRestartRequired?: boolean;
     restarting: boolean;
     restartError: string | null;
+    pendingSubagentDialogs?: readonly Stream[];
+    onOpenSubagentDialog?: (streamId: string) => void;
     onRestart?: () => void;
     onDismissIntegrationRestart?: () => void;
     onResync?: () => void;
@@ -33,6 +35,8 @@
     integrationRestartRequired = false,
     restarting,
     restartError,
+    pendingSubagentDialogs = [],
+    onOpenSubagentDialog,
     onRestart,
     onDismissIntegrationRestart,
     onResync,
@@ -40,9 +44,37 @@
   }: Props = $props();
 </script>
 
-{#if !nodeOnline || hasUncertain || resyncing || sandboxRestartRequired || integrationRestartRequired || restarting || restartError}
+{#if !nodeOnline || hasUncertain || resyncing || sandboxRestartRequired || integrationRestartRequired || restarting || restartError || pendingSubagentDialogs.length > 0}
 <div class="zavod-column-track pt-2">
   <div class="zavod-column-shell space-y-1.5">
+  {#if pendingSubagentDialogs.length > 0}
+    {#each pendingSubagentDialogs as sub (sub.id)}
+      <div
+        role="status"
+        data-testid="subagent-pending-dialog-banner"
+        data-stream-id={sub.id}
+        class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border border-[#ffc658]/30 bg-[#ffc658]/12 px-3 py-1.5 text-[0.8125rem] leading-[1.125rem] text-[#ffdf9f]"
+      >
+        <div class="flex min-w-0 flex-1 basis-52 items-center gap-2">
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-[#ffc658]" />
+          <span class="min-w-0 truncate">
+            Субагент «<strong class="font-medium">{sub.title || sub.id.slice(-8)}</strong>» ждёт подтверждения
+          </span>
+        </div>
+        {#if onOpenSubagentDialog}
+          <Button
+            variant="warning"
+            size="xs"
+            data-testid="subagent-pending-dialog-open-btn"
+            onclick={() => onOpenSubagentDialog(sub.id)}
+          >
+            Открыть →
+          </Button>
+        {/if}
+      </div>
+    {/each}
+  {/if}
+
   {#if !nodeOnline}
     <div
       role="status"

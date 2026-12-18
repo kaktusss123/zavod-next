@@ -6,24 +6,37 @@ WHERE session_id = ?;
 -- name: InsertQueuedMessage :exec
 INSERT INTO queued_messages (
     id, session_id, position, intake_command_id, version,
-    text, attachments_json, secret_files_json, state, created_at, updated_at
+    text, attachments_json, secret_files_json, origin, state, created_at, updated_at
 ) VALUES (
     ?, ?, ?, ?, ?,
-    ?, ?, ?, ?, ?, ?
+    ?, ?, ?, ?, ?, ?, ?
 );
 
 -- name: GetQueuedMessage :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at, secret_files_json
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
 FROM queued_messages
 WHERE id = ? AND session_id = ?;
 
 -- name: ListQueuedMessagesBySession :many
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at, secret_files_json
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
 FROM queued_messages
 WHERE session_id = ?
 ORDER BY position ASC, created_at ASC;
+
+-- name: CountQueuedMessagesBySession :one
+SELECT CAST(COUNT(*) AS INTEGER) AS queued_count
+FROM queued_messages
+WHERE session_id = ?;
+
+-- name: FindCoalesceableSubagentWake :one
+SELECT id, session_id, position, intake_command_id, version,
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
+FROM queued_messages
+WHERE session_id = ? AND origin = 'subagent_wake' AND state IN ('queued', 'paused')
+ORDER BY position DESC, created_at DESC
+LIMIT 1;
 
 -- name: UpdateQueuedMessageText :execrows
 UPDATE queued_messages
@@ -46,7 +59,7 @@ WHERE session_id = ? AND state = 'paused';
 
 -- name: GetFirstQueuedForDispatch :one
 SELECT id, session_id, position, intake_command_id, version,
-       text, attachments_json, state, created_at, updated_at, secret_files_json
+       text, attachments_json, state, created_at, updated_at, secret_files_json, origin
 FROM queued_messages
 WHERE session_id = ? AND state = 'queued'
 ORDER BY position ASC, created_at ASC

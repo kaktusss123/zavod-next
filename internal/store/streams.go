@@ -12,6 +12,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
+var _ domain.SubagentWakeStore = (*Store)(nil)
+
 func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.StreamEvent, error) {
 	var event *domain.StreamEvent
 	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
@@ -55,17 +57,21 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			title = sanitized.Title
 		}
 		row, err := q.UpsertStream(ctx, db.UpsertStreamParams{
-			ID:               streamID,
-			SessionID:        st.SessionID,
-			ParentStreamID:   parentID,
-			ParentToolCallID: st.ParentToolCallID,
-			Role:             string(role),
-			Title:            title,
-			Harness:          st.Harness,
-			ModelID:          st.ModelID,
-			Status:           string(status),
-			StartedAt:        formatTime(startedAt),
-			FinishedAt:       ptrTimeToNull(st.FinishedAt),
+			ID:                  streamID,
+			SessionID:           st.SessionID,
+			ParentStreamID:      parentID,
+			ParentToolCallID:    st.ParentToolCallID,
+			Role:                string(role),
+			Title:               title,
+			Harness:             st.Harness,
+			ModelID:             st.ModelID,
+			Status:              string(status),
+			StartedAt:           formatTime(startedAt),
+			FinishedAt:          ptrTimeToNull(st.FinishedAt),
+			TargetNodeID:        st.TargetNodeID,
+			TargetSessionID:     st.TargetSessionID,
+			HasPendingDialog:    boolToInt64(st.HasPendingDialog),
+			WakeDeliveredTurnID: st.WakeDeliveredTurnID,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -439,6 +445,56 @@ func (s *Store) ReadEventsAfter(
 	return events, hasMore, err
 }
 
+func (s *Store) GetSessionStream(ctx context.Context, sessionID, streamID string) (domain.Stream, error) {
+	row, err := db.New(s.readers).GetSessionStream(ctx, db.GetSessionStreamParams{
+		SessionID: sessionID,
+		ID:        streamID,
+	})
+	if err != nil {
+		return domain.Stream{}, mapSQLiteErr(err, "get session stream")
+	}
+	return streamFromRow(row)
+}
+
+func (s *Store) ListRunningExternalSubagentStreams(ctx context.Context) ([]domain.Stream, error) {
+	rows, err := db.New(s.readers).ListRunningExternalSubagentStreams(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list running external subagent streams: %w", err)
+	}
+	out := make([]domain.Stream, 0, len(rows))
+	for _, r := range rows {
+		st, err := streamFromRow(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (s *Store) ListExternalStreamsByParentTarget(
+	ctx context.Context,
+	parentSessionID, targetNodeID, targetSessionID string,
+) ([]domain.Stream, error) {
+	rows, err := db.New(s.readers).ListExternalStreamsByParentTarget(ctx, db.ListExternalStreamsByParentTargetParams{
+		SessionID:       parentSessionID,
+		TargetNodeID:    targetNodeID,
+		TargetSessionID: targetSessionID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list external streams by parent target: %w", err)
+	}
+	out := make([]domain.Stream, 0, len(rows))
+	for _, r := range rows {
+		st, err := streamFromRow(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
 func streamFromRow(r db.Stream) (domain.Stream, error) {
 	startedAt, err := parseTime(r.StartedAt)
 	if err != nil {
@@ -449,17 +505,21 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 		return domain.Stream{}, fmt.Errorf("parse stream finished_at: %w", err)
 	}
 	return domain.Stream{
-		ID:               r.ID,
-		SessionID:        r.SessionID,
-		ParentStreamID:   r.ParentStreamID,
-		ParentToolCallID: r.ParentToolCallID,
-		Role:             domain.StreamRole(r.Role),
-		Title:            r.Title,
-		Harness:          r.Harness,
-		ModelID:          r.ModelID,
-		Status:           domain.StreamStatus(r.Status),
-		StartedAt:        startedAt,
-		FinishedAt:       finishedAt,
+		ID:                  r.ID,
+		SessionID:           r.SessionID,
+		ParentStreamID:      r.ParentStreamID,
+		ParentToolCallID:    r.ParentToolCallID,
+		Role:                domain.StreamRole(r.Role),
+		Title:               r.Title,
+		Harness:             r.Harness,
+		ModelID:             r.ModelID,
+		Status:              domain.StreamStatus(r.Status),
+		StartedAt:           startedAt,
+		FinishedAt:          finishedAt,
+		TargetNodeID:        r.TargetNodeID,
+		TargetSessionID:     r.TargetSessionID,
+		HasPendingDialog:    r.HasPendingDialog != 0,
+		WakeDeliveredTurnID: r.WakeDeliveredTurnID,
 	}, nil
 }
 

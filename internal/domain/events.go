@@ -117,6 +117,7 @@ type MessageOrigin string
 
 const (
 	MessageOriginUpdateResume MessageOrigin = "update_resume"
+	MessageOriginSubagentWake MessageOrigin = "subagent_wake"
 )
 
 type MessageEventPayload struct {

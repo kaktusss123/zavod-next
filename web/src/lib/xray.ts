@@ -217,8 +217,46 @@ export interface XRayTurn {
   eventMeta?: XRayTurnEventMeta;
 }
 
+const ZAVOD_CONTROL_TOOL_NAMES = new Set([
+  "zavod_list_nodes",
+  "zavod_list_sessions",
+  "zavod_get_session",
+  "zavod_create_session",
+  "zavod_send_message",
+  "zavod_control_session",
+]);
+
+export function normalizeToolName(name: string): string {
+  const lower = name.trim().toLowerCase();
+  return lower
+    .replace(/^mcp__[^_]+__/, "")
+    .replace(/^[a-z0-9_-]+[:/]/, "");
+}
+
+function isZavodBuiltinToolName(normalizedName: string): boolean {
+  return (
+    ZAVOD_CONTROL_TOOL_NAMES.has(normalizedName) ||
+    normalizedName === "zavod_visualize" ||
+    normalizedName.startsWith("zavod_visualize_")
+  );
+}
+
+function resolveToolCategory(
+  name: string,
+  payloadCategory: ToolCallCategory | undefined,
+  childStreamId: string | undefined,
+): ToolCallCategory {
+  if (isZavodBuiltinToolName(normalizeToolName(name))) {
+    return childStreamId ? "subagent" : "other";
+  }
+  return payloadCategory ?? inferToolCategory(name);
+}
+
 export function inferToolCategory(name: string): ToolCallCategory {
-  const lower = name.toLowerCase();
+  const lower = normalizeToolName(name);
+  if (isZavodBuiltinToolName(lower)) {
+    return "other";
+  }
   if (
     lower === "update_steps" ||
     lower === "update_plan" ||
@@ -392,7 +430,7 @@ export function classifySubagentControlTool(
   if (tool.category !== "subagent" && !tool.childStreamId) {
     return null;
   }
-  switch (tool.name.trim().toLowerCase()) {
+  switch (normalizeToolName(tool.name)) {
     case "wait":
     case "waitagent":
     case "wait_agent":
@@ -414,11 +452,15 @@ export function classifySubagentControlTool(
 export function isSubagentLaunchTool(
   tool: { readonly name: string; readonly category?: ToolCallCategory | string; readonly childStreamId?: string },
 ): boolean {
+  const normalized = normalizeToolName(tool.name);
   if (
     classifySubagentControlTool(tool) !== null ||
-    SUBAGENT_NON_LAUNCH_TOOL_NAMES.has(tool.name.trim().toLowerCase())
+    SUBAGENT_NON_LAUNCH_TOOL_NAMES.has(normalized)
   ) {
     return false;
+  }
+  if (isZavodBuiltinToolName(normalized)) {
+    return Boolean(tool.childStreamId);
   }
   return tool.category === "subagent" || Boolean(tool.childStreamId);
 }
@@ -1294,12 +1336,27 @@ export function projectStreamTurns(
         const turn = resolveTurn(launch ? { ...ev, turnId: undefined } : ev);
         const turnTools = getTurnTools(turn);
         const existing = turnTools.get(payload.toolCallId);
-        const category = payload.category ?? inferToolCategory(payload.name);
+        const linkedChildStreamId =
+          payload.childStreamId ?? childByTool.get(payload.toolCallId);
+        const category = resolveToolCategory(
+          payload.name,
+          payload.category,
+          linkedChildStreamId ?? existing?.childStreamId,
+        );
 
         if (existing) {
           const tool = existing;
           tool.name = payload.name || tool.name;
-          tool.category = payload.category ?? tool.category;
+          if (payload.childStreamId !== undefined) {
+            tool.childStreamId = payload.childStreamId;
+          } else if (linkedChildStreamId && !tool.childStreamId) {
+            tool.childStreamId = linkedChildStreamId;
+          }
+          tool.category = resolveToolCategory(
+            tool.name,
+            payload.category ?? tool.category,
+            tool.childStreamId,
+          );
           tool.status = payload.status;
           if (payload.statusReason !== undefined) {
             tool.statusReason = payload.statusReason;

@@ -42,14 +42,26 @@ type SessionRouter interface {
 	RestartSession(ctx context.Context, nodeID, sessionID string) error
 }
 
+// SubagentCoordinator manages parent-child external subagent streams and wake watchers.
+type SubagentCoordinator interface {
+	RegisterExternalSubagent(
+		ctx context.Context,
+		parentSessionID, targetNodeID, targetSessionID, title, harness, parentToolCallID string,
+		hasInitialPrompt bool,
+	) (string, error)
+	MarkSubagentLaunchFailed(ctx context.Context, parentSessionID, streamID string) error
+	RewatchSubagent(ctx context.Context, parentSessionID, targetNodeID, targetSessionID string) (bool, error)
+}
+
 type Bridge struct {
 	Path       string
 	server     *http.Server
 	service    *atlassian.Service
 	getSession func(context.Context, string) (domain.Session, error)
 
-	routerMu sync.RWMutex
-	router   SessionRouter
+	routerMu  sync.RWMutex
+	router    SessionRouter
+	subagents SubagentCoordinator
 }
 
 type request struct {
@@ -127,6 +139,27 @@ func (b *Bridge) getRouter() SessionRouter {
 	r := b.router
 	b.routerMu.RUnlock()
 	return r
+}
+
+// SetSubagentCoordinator attaches (or replaces) the SubagentCoordinator backing
+// kind="subagent" delegation and follow-up re-watching.
+func (b *Bridge) SetSubagentCoordinator(c SubagentCoordinator) {
+	if b == nil {
+		return
+	}
+	b.routerMu.Lock()
+	b.subagents = c
+	b.routerMu.Unlock()
+}
+
+func (b *Bridge) getSubagentCoordinator() SubagentCoordinator {
+	if b == nil {
+		return nil
+	}
+	b.routerMu.RLock()
+	c := b.subagents
+	b.routerMu.RUnlock()
+	return c
 }
 
 func (b *Bridge) Close() {

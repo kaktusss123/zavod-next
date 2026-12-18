@@ -24,8 +24,20 @@
     reconcileActiveSearchMatch,
     searchSessionTurns,
   } from "../../lib/sessionSearch.js";
+  import type { NodeInfo } from "../../gen/client.js";
+  import type { ZavodApi } from "../../lib/api.js";
+  import { isAddressedQuestionDialog } from "../../lib/dialogAnswers.js";
+  import {
+    hasVisibleDialogSurface,
+    isDialogReadyForDecision,
+  } from "../../lib/dialogReconciliation.js";
+  import { sessionAddressKey } from "../../lib/sessionList.js";
+  import { resolveClarificationTarget } from "../../lib/steerTarget.js";
+  import type { ComposerStore } from "../../stores/composer.svelte.js";
+  import type { DialogStore } from "../../stores/dialogs.svelte.js";
   import type { ReadingStateStore } from "../../stores/readingState.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
+  import DialogsPanel from "../feed/DialogsPanel.svelte";
   import StreamFeed from "../feed/StreamFeed.svelte";
   import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -33,6 +45,12 @@
 
   interface Props {
     session: SessionStore;
+    subagentSession?: SessionStore;
+    dialogStore?: DialogStore;
+    composer?: ComposerStore;
+    api?: ZavodApi;
+    getNode?: (nodeId: string) => NodeInfo | undefined;
+    isPhone?: boolean;
     readingState?: ReadingStateStore;
     active?: boolean;
     listOnly?: boolean;
@@ -41,6 +59,12 @@
 
   let {
     session,
+    subagentSession,
+    dialogStore,
+    composer,
+    api,
+    getNode,
+    isPhone = false,
     readingState,
     active = true,
     listOnly = false,
@@ -118,6 +142,9 @@
 
   onDestroy(() => {
     agentActionThrottle.destroy();
+    if (subagentSession?.activeSessionId) {
+      subagentSession.close();
+    }
   });
 
   // Throttle running subagent active action captions to swap at most once every 5s,
@@ -181,6 +208,164 @@
       : null,
   );
 
+  const externalTarget = $derived.by<{ nodeId: string; sessionId: string } | null>(() => {
+    if (!active || !selectedRun?.stream.targetSessionId) return null;
+    const targetNodeId = selectedRun.stream.targetNodeId || session.activeNodeId || "";
+    if (!targetNodeId) return null;
+    return {
+      nodeId: targetNodeId,
+      sessionId: selectedRun.stream.targetSessionId,
+    };
+  });
+
+  const isExternalLive = $derived(Boolean(externalTarget && subagentSession));
+
+  // Subscribe/unsubscribe the dedicated external subagent SessionStore on demand.
+  $effect(() => {
+    const store = subagentSession;
+    const target = externalTarget;
+    if (!store) return;
+    if (!target) {
+      untrack(() => {
+        if (store.activeSessionId) {
+          store.close();
+        }
+      });
+      return;
+    }
+    untrack(() => {
+      if (
+        store.activeNodeId !== target.nodeId ||
+        store.activeSessionId !== target.sessionId
+      ) {
+        store.open(target.nodeId, target.sessionId);
+      }
+    });
+  });
+
+  const externalTargetNode = $derived(
+    externalTarget && getNode ? getNode(externalTarget.nodeId) : undefined,
+  );
+
+  const externalSubagentCapabilities = $derived.by(() => {
+    const harness = subagentSession?.session?.harness;
+    if (!harness || !externalTargetNode) return undefined;
+    return externalTargetNode.capabilities.find((c) => c.harness === harness);
+  });
+
+  let lastReconciledSubagentDialogSnapshot = { key: "", rev: -1 };
+  $effect.pre(() => {
+    const store = subagentSession;
+    const dlgs = dialogStore;
+    if (!store || !dlgs || !externalTarget) return;
+    const nodeId = store.activeNodeId;
+    const sessionId = store.activeSessionId;
+    const subSess = store.session;
+    if (!nodeId || !sessionId || !subSess || subSess.id !== sessionId) return;
+    const key = sessionAddressKey(nodeId, sessionId);
+    const dialogs = store.dialogs;
+    const dialogEvents = store.dialogEvents;
+    const snapRev = store.snapshotRevision;
+    const hasSnapshot = store.snapshotAddressKey === key && snapRev > 0;
+    const isFreshSnapshot =
+      hasSnapshot &&
+      (lastReconciledSubagentDialogSnapshot.key !== key ||
+        lastReconciledSubagentDialogSnapshot.rev !== snapRev);
+    if (isFreshSnapshot) {
+      lastReconciledSubagentDialogSnapshot = { key, rev: snapRev };
+    }
+    const snapshotReady = hasSnapshot && !store.resyncing;
+    const dialogAnswerMode = externalSubagentCapabilities?.dialogAnswerMode;
+    untrack(() => {
+      dlgs.reconcileWithSession(
+        nodeId,
+        sessionId,
+        dialogs,
+        dialogEvents,
+        isFreshSnapshot,
+        snapshotReady,
+        dialogAnswerMode,
+      );
+    });
+  });
+
+  const externalNodeOnline = $derived(
+    externalTargetNode
+      ? externalTargetNode.state === "online"
+      : !(subagentSession?.isOfflineSnapshot ?? false),
+  );
+
+  const externalWriteDisabledReason = $derived(
+    externalNodeOnline ? null : "Узел субагента сейчас не в сети",
+  );
+
+  const externalHasDialogSurface = $derived.by(() => {
+    const store = subagentSession;
+    const dlgs = dialogStore;
+    if (!isExternalLive || !store || !dlgs) return false;
+    const nodeId = store.activeNodeId;
+    const sessionId = store.session?.id;
+    if (!nodeId || !sessionId) return false;
+    return hasVisibleDialogSurface({
+      dialogs: store.dialogs,
+      openDialogs: store.openDialogs,
+      hasVisibleOperations: dlgs.hasVisibleOperations(nodeId, sessionId),
+      getOperation: (requestId) => dlgs.getOperation(nodeId, sessionId, requestId),
+      isNoticeDismissed: (requestId) =>
+        dlgs.isNoticeDismissed(nodeId, sessionId, requestId),
+    });
+  });
+
+  const externalReadyQuestions = $derived.by(() => {
+    const store = subagentSession;
+    const dlgs = dialogStore;
+    if (!externalHasDialogSurface || !store || !dlgs) return [];
+    const nodeId = store.activeNodeId;
+    const sessionId = store.session?.id;
+    if (!nodeId || !sessionId) return [];
+    return store.dialogs.filter(
+      (d) =>
+        isAddressedQuestionDialog(d) &&
+        isDialogReadyForDecision(d, dlgs.getOperation(nodeId, sessionId, d.requestId)),
+    );
+  });
+
+  const externalDeferredWithQuestions = $derived.by(() => {
+    const store = subagentSession;
+    const dlgs = dialogStore;
+    if (!store || !dlgs || externalReadyQuestions.length === 0) return false;
+    const nodeId = store.activeNodeId;
+    const sessionId = store.session?.id;
+    if (!nodeId || !sessionId) return false;
+    return dlgs.isDeferred(nodeId, sessionId);
+  });
+
+  const externalClarificationTarget = $derived(
+    resolveClarificationTarget({
+      session: subagentSession?.session ?? null,
+      capabilities: externalSubagentCapabilities,
+      restarting: subagentSession?.restarting ?? false,
+      activeRootTurnId: subagentSession?.activeRootTurnId ?? null,
+    }),
+  );
+
+  const externalAgySharedApi = $derived(
+    api &&
+      subagentSession?.session?.harness === "agy" &&
+      externalTargetNode?.supportsAgySharedPermissions
+      ? api
+      : undefined,
+  );
+
+  const externalTurns = $derived(
+    isExternalLive &&
+      subagentSession &&
+      externalTarget &&
+      subagentSession.activeSessionId === externalTarget.sessionId
+      ? subagentSession.rootTurns
+      : [],
+  );
+
   const unavailableSummary = $derived(
     active && requestedId && !selectedRun
       ? resolveUnavailableChildSummary(
@@ -219,7 +404,11 @@
 
   const searchMatches = $derived(
     searchOpen && selectedRun && searchQuery
-      ? searchSessionTurns(selectedRun.turns, searchQuery, { includeTools: true })
+      ? searchSessionTurns(
+          isExternalLive ? externalTurns : selectedRun.turns,
+          searchQuery,
+          { includeTools: true },
+        )
       : [],
   );
 
@@ -474,13 +663,23 @@
         </button>
 
         <div class="flex items-center gap-1.5">
-          <span
-            data-testid="subagent-selected-verdict"
-            class="zavod-outcome-k"
-            data-tone={latestTone}
-          >
-            {outcomeBadgeText(latest.label, latest.verdict)}
-          </span>
+          {#if selectedRun.stream.status === "running" && selectedRun.stream.hasPendingDialog}
+            <span
+              data-testid="subagent-selected-pending-dialog"
+              class="zavod-outcome-k"
+              data-tone="warning"
+            >
+              ждёт подтверждения
+            </span>
+          {:else}
+            <span
+              data-testid="subagent-selected-verdict"
+              class="zavod-outcome-k"
+              data-tone={latestTone}
+            >
+              {outcomeBadgeText(latest.label, latest.verdict)}
+            </span>
+          {/if}
 
           <button
             bind:this={searchToggleBtnEl}
@@ -619,7 +818,7 @@
       </div>
     {/if}
 
-    {#if selectedRun.turns.length === 0 && latest.fullReport}
+    {#if !isExternalLive && selectedRun.turns.length === 0 && latest.fullReport}
       <div class="border-b border-[rgba(240,236,224,0.07)] bg-[#111110] px-[0.9375rem] py-2.5 text-[0.75rem]">
         <div class="zavod-rl-sec mb-0 space-y-1.5">
           <div class="zavod-rl-sec-title">Отчёт запуска</div>
@@ -631,35 +830,113 @@
       </div>
     {/if}
 
-    <div class="min-h-0 flex-1 overflow-hidden" style="--zavod-float-shift: 0px;">
-      <StreamFeed
-        nodeId={session.activeNodeId}
-        sessionId={session.activeSessionId}
-        nodeEpoch={session.activeNodeId && session.activeSessionId
-          ? session.getCursor(session.activeNodeId, session.activeSessionId)?.nodeEpoch ?? null
-          : null}
-        loading={session.loading}
-        resyncing={session.resyncing}
-        isOffline={isStale}
-        serverTimeOffsetMs={session.serverTimeOffsetMs}
-        ancestorStreamIds={new Set([selectedRun.stream.id])}
-        {readingState}
-        streamId={selectedRun.stream.id}
-        projectedTurns={selectedRun.turns}
-        events={typeof session.getStreamRelevantEvents === "function"
-          ? session.getStreamRelevantEvents(selectedRun.stream.id)
-          : session.events}
-        getStreamEvents={typeof session.getStreamRelevantEvents === "function"
-          ? (id) => session.getStreamRelevantEvents(id)
-          : undefined}
-        streams={session.streams}
-        searchQuery={searchOpen ? searchQuery : ""}
-        activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}
-        {searchJumpSeq}
-        compact={true}
-        onInspectSubagent={(id) => openRun(id)}
-      />
-    </div>
+    {#if isExternalLive && subagentSession && externalTarget}
+      <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div class="min-h-0 flex-1 overflow-hidden" style="--zavod-float-shift: 0px;">
+          <StreamFeed
+            nodeId={subagentSession.activeNodeId}
+            sessionId={subagentSession.activeSessionId}
+            nodeEpoch={subagentSession.activeNodeId && subagentSession.activeSessionId
+              ? subagentSession.getCursor(
+                  subagentSession.activeNodeId,
+                  subagentSession.activeSessionId,
+                )?.nodeEpoch ?? null
+              : null}
+            loading={subagentSession.loading}
+            resyncing={subagentSession.resyncing}
+            isOffline={!externalNodeOnline}
+            serverTimeOffsetMs={subagentSession.serverTimeOffsetMs}
+            {readingState}
+            streamId={subagentSession.rootStream?.id ?? ""}
+            projectedTurns={externalTurns}
+            events={subagentSession.rootRelevantEvents}
+            getStreamEvents={(id) => subagentSession.getStreamRelevantEvents(id)}
+            streams={subagentSession.streams}
+            sessionStatus={subagentSession.session?.status}
+            searchQuery={searchOpen ? searchQuery : ""}
+            activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}
+            {searchJumpSeq}
+            compact={true}
+          />
+        </div>
+
+        {#if externalDeferredWithQuestions && dialogStore && subagentSession.activeNodeId && subagentSession.session}
+          <div class="shrink-0 border-t border-[rgba(240,236,224,0.08)] bg-[#111110] px-3 py-2">
+            <button
+              type="button"
+              data-testid="subagent-restore-deferred-question"
+              onclick={() => {
+                if (subagentSession.activeNodeId && subagentSession.session) {
+                  dialogStore.setDeferred(
+                    subagentSession.activeNodeId,
+                    subagentSession.session.id,
+                    false,
+                  );
+                }
+              }}
+              class="w-full cursor-pointer rounded-md border border-[#ffc658]/35 bg-[#ffc658]/14 px-2.5 py-1.5 text-center text-[0.75rem] font-medium text-[#ffdf9f] transition-colors hover:bg-[#ffc658]/22"
+            >
+              Показать отложенный вопрос
+            </button>
+          </div>
+        {/if}
+
+        {#if externalHasDialogSurface && dialogStore && composer && subagentSession.activeNodeId && subagentSession.session}
+          <div
+            data-testid="subagent-dialogs-region"
+            class="shrink-0 max-h-[55%] overflow-y-auto overscroll-contain border-t border-[rgba(240,236,224,0.08)] bg-[#111110] py-2"
+            style="--zavod-col-gutter: 12px; --zavod-scrollbar-reserve: 0px; --zavod-float-right-extra: 0px;"
+          >
+            <DialogsPanel
+              nodeId={subagentSession.activeNodeId}
+              sessionId={subagentSession.session.id}
+              agySharedApi={externalAgySharedApi}
+              dialogs={subagentSession.openDialogs}
+              allDialogs={subagentSession.dialogs}
+              readyQuestions={externalReadyQuestions}
+              messageInput={null}
+              {composer}
+              {dialogStore}
+              nodeOnline={externalNodeOnline}
+              writeDisabledReason={externalWriteDisabledReason}
+              clarificationTarget={externalClarificationTarget}
+              {isPhone}
+              focusGeneration={subagentSession.openGeneration}
+            />
+          </div>
+        {/if}
+      </div>
+    {:else}
+      <div class="min-h-0 flex-1 overflow-hidden" style="--zavod-float-shift: 0px;">
+        <StreamFeed
+          nodeId={session.activeNodeId}
+          sessionId={session.activeSessionId}
+          nodeEpoch={session.activeNodeId && session.activeSessionId
+            ? session.getCursor(session.activeNodeId, session.activeSessionId)?.nodeEpoch ?? null
+            : null}
+          loading={session.loading}
+          resyncing={session.resyncing}
+          isOffline={isStale}
+          serverTimeOffsetMs={session.serverTimeOffsetMs}
+          ancestorStreamIds={new Set([selectedRun.stream.id])}
+          {readingState}
+          streamId={selectedRun.stream.id}
+          projectedTurns={selectedRun.turns}
+          events={typeof session.getStreamRelevantEvents === "function"
+            ? session.getStreamRelevantEvents(selectedRun.stream.id)
+            : session.events}
+          getStreamEvents={typeof session.getStreamRelevantEvents === "function"
+            ? (id) => session.getStreamRelevantEvents(id)
+            : undefined}
+          streams={session.streams}
+          searchQuery={searchOpen ? searchQuery : ""}
+          activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}
+          {searchJumpSeq}
+          compact={true}
+          onInspectSubagent={(id) => openRun(id)}
+        />
+      </div>
+    {/if}
   {:else if allRunSummaries.length === 0}
     <div class="zavod-rl-upper pt-1">
       <p class="text-[0.75rem] leading-[1.125rem] text-[#aaa9a2]">Нет запусков</p>
@@ -702,7 +979,15 @@
                       </code>
                     </span>
                   </Tooltip>
-                  {#if duration}
+                  {#if run.stream.hasPendingDialog}
+                    <span
+                      data-testid="agent-row-pending-dialog"
+                      class="zavod-outcome-k shrink-0"
+                      data-tone="warning"
+                    >
+                      ждёт подтверждения
+                    </span>
+                  {:else if duration}
                     <span class="shrink-0 text-[0.75rem] tabular-nums text-[#aaa9a2]">
                       {duration}
                     </span>

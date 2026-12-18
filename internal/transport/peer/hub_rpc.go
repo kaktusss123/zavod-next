@@ -138,6 +138,15 @@ func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.Creat
 			return domain.CreateSessionResult{}, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
 		}
 	}
+	if cmd.Kind == domain.SessionKindSubagent {
+		pc, ok := h.getPeer(nodeID)
+		if !ok {
+			return domain.CreateSessionResult{}, domain.ErrNodeOffline
+		}
+		if !pc.nodeInfoSnapshot().SupportsSubagentSessions {
+			return domain.CreateSessionResult{}, fmt.Errorf("%w: peer %q does not support subagent sessions", domain.ErrUnsupportedCapability, nodeID)
+		}
+	}
 	var res domain.CreateSessionResult
 	method := MethodCreateSession
 	if cmd.RequiresGitPreparation() {
@@ -148,6 +157,9 @@ func (h *Hub) CreateSession(ctx context.Context, nodeID string, cmd domain.Creat
 	err := h.callRPC(ctx, nodeID, method, cmd, &res)
 	if err != nil {
 		return res, err
+	}
+	if cmd.Kind == domain.SessionKindSubagent && res.Session.Kind != domain.SessionKindSubagent {
+		return domain.CreateSessionResult{}, fmt.Errorf("%w: peer did not confirm subagent session kind", domain.ErrUnsupportedCapability)
 	}
 	if wantTask != nil && !res.Session.Task.Equal(wantTask) {
 		return domain.CreateSessionResult{}, fmt.Errorf("%w: peer did not confirm session task", domain.ErrUnsupportedCapability)
