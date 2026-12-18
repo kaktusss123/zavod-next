@@ -761,6 +761,9 @@ func TestSubagentCoordinatorIgnoresDeliveryTurnEventsInSnapshotAndLiveStream(t *
 	fastMsgRaw, _ := json.Marshal(domain.MessageEventPayload{
 		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Fast turn completed cleanly.",
 	})
+	nextMsgRaw, _ := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Next turn in progress.",
+	})
 	fastDoneRaw, _ := json.Marshal(domain.TurnEventPayload{
 		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
 	})
@@ -774,6 +777,8 @@ func TestSubagentCoordinatorIgnoresDeliveryTurnEventsInSnapshotAndLiveStream(t *
 		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-1", Kind: domain.StreamEventKindMessage, PayloadJSON: fastMsgRaw},
 		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: fastDoneRaw},
 		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-1", Kind: domain.StreamEventKindTurn, PayloadJSON: fastEvidenceRaw},
+		// A newer reply must not replace the completed turn's summary.
+		{StreamID: fastChild.Session.ID + ":root", TurnID: "fast-turn-2", Kind: domain.StreamEventKindMessage, PayloadJSON: nextMsgRaw},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1293,6 +1298,12 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Both summaries can join the same running root without racing its startup.
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				CommandID: "start-root", SessionID: root.Session.ID, Mode: domain.InputModeSend, Text: "start worker",
+			}); err != nil {
+				t.Fatal(err)
+			}
 			parent, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 				CommandID: "worker", Title: "Worker", Harness: "codex", Kind: domain.SessionKindSubagent,
 				ParentNodeID: "local", ParentSessionID: root.Session.ID, SubagentDepth: 1,
@@ -1376,9 +1387,9 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 			})
 			if state == domain.DeliveryStateNotSent {
 				page, err := eng.ReadSessionMessages(ctx, root.Session.ID, domain.ReadSessionMessagesOpts{Tail: 5})
-				if err != nil || len(page.Messages) != 2 ||
-					!strings.Contains(page.Messages[0].Text, "finished while steering") ||
-					!strings.Contains(page.Messages[1].Text, "received fallback") {
+				if err != nil || len(page.Messages) != 3 ||
+					!strings.Contains(page.Messages[1].Text, "finished while steering") ||
+					!strings.Contains(page.Messages[2].Text, "received fallback") {
 					t.Fatalf("expected both results at root: %+v, %v", page.Messages, err)
 				}
 			}
