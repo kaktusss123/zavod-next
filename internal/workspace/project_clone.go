@@ -29,9 +29,10 @@ const (
 )
 
 var (
-	scpCloneURLPattern = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
-	urlCredsPattern    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@`)
-	ansiEscapePattern  = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	scpCloneURLPattern   = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
+	urlCredsPattern      = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@`)
+	stagingPathPattern   = regexp.MustCompile(`\.zavod-clone-[A-Za-z0-9._-]+`)
+	ansiEscapePattern    = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 	clonePctCountRe    = regexp.MustCompile(`(\d{1,3})%\s*\((\d+)/(\d+)\)(.*)$`)
 	cloneEnumCountRe   = regexp.MustCompile(`:\s*(\d+)\b`)
 	cloneTransferRe    = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?\s*(?:[KMGT]?i?B|bytes))(?:\s*\|\s*([0-9]+(?:\.[0-9]+)?\s*(?:[KMGT]?i?B|bytes)/s))?`)
@@ -93,7 +94,7 @@ func publishClonedStagingDir(stagingDir, destPath string) (domain.ProjectCatalog
 		if existingErr := checkDestinationFree(destPath); existingErr != nil {
 			return domain.ProjectCatalogEntry{}, existingErr
 		}
-		return domain.ProjectCatalogEntry{}, mapRootError(err)
+		return domain.ProjectCatalogEntry{}, sanitizeCloneError(mapRootError(err), stagingDir, destPath)
 	}
 
 	canonicalDest, err := filepath.EvalSymlinks(destPath)
@@ -141,7 +142,7 @@ func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectReq
 
 	stagingDir, err := os.MkdirTemp(plan.targetDir, ".zavod-clone-*")
 	if err != nil {
-		return domain.ProjectCatalogEntry{}, mapRootError(err)
+		return domain.ProjectCatalogEntry{}, sanitizeCloneError(mapRootError(err), "", plan.destPath)
 	}
 	published := false
 	defer func() {
@@ -151,7 +152,8 @@ func (i *Inspector) CloneProject(ctx context.Context, req domain.CloneProjectReq
 	}()
 
 	if err := i.runGitCloneWithProgress(ctx, plan.cloneURL, stagingDir, cloneRunOptions{
-		hardTimeout: cloneProjectTimeout,
+		hardTimeout:     cloneProjectTimeout,
+		displayDestPath: plan.destPath,
 	}); err != nil {
 		return domain.ProjectCatalogEntry{}, err
 	}
@@ -390,10 +392,11 @@ func (i *Inspector) ensureDefaultReposDir(homeDir string) (string, error) {
 }
 
 type cloneRunOptions struct {
-	stallTimeout time.Duration
-	hardTimeout  time.Duration
-	onActivity   func()
-	onProgress   func(domain.ProjectCloneProgress)
+	stallTimeout    time.Duration
+	hardTimeout     time.Duration
+	displayDestPath string
+	onActivity      func()
+	onProgress      func(domain.ProjectCloneProgress)
 }
 
 func (i *Inspector) runGitCloneWithProgress(ctx context.Context, cloneURL, destPath string, opts cloneRunOptions) error {
@@ -460,6 +463,7 @@ func (i *Inspector) runGitCloneWithProgress(ctx context.Context, cloneURL, destP
 	)
 	writer := newCloneProgressWriter(maxCloneOutputBytes, func() {
 		lastActivityUnixNs.Store(time.Now().UnixNano())
+	}, func() {
 		if opts.onActivity != nil {
 			opts.onActivity()
 		}
@@ -482,31 +486,33 @@ func (i *Inspector) runGitCloneWithProgress(ctx context.Context, cloneURL, destP
 		return ctx.Err()
 	}
 
-	detail := summarizeCloneFailure(writer.TailOutput())
+	detail := summarizeCloneFailure(sanitizeCloneStagingPaths(writer.TailOutput(), destPath, opts.displayDestPath))
 	if detail == "" {
-		detail = err.Error()
+		detail = sanitizeCloneStagingPaths(err.Error(), destPath, opts.displayDestPath)
 	}
 	return fmt.Errorf("%w: %s", domain.ErrBadRequest, detail)
 }
 
 type cloneProgressWriter struct {
-	mu         sync.Mutex
-	maxTail    int
-	tail       []byte
-	lineBuf    []byte
-	lineOver   bool
-	onActivity func()
-	onProgress func(domain.ProjectCloneProgress)
+	mu           sync.Mutex
+	maxTail      int
+	tail         []byte
+	lineBuf      []byte
+	lineOver     bool
+	onTouch      func()
+	onRawActive  func()
+	onProgress   func(domain.ProjectCloneProgress)
 }
 
-func newCloneProgressWriter(maxTail int, onActivity func(), onProgress func(domain.ProjectCloneProgress)) *cloneProgressWriter {
+func newCloneProgressWriter(maxTail int, onTouch func(), onRawActive func(), onProgress func(domain.ProjectCloneProgress)) *cloneProgressWriter {
 	if maxTail <= 0 {
 		maxTail = maxCloneOutputBytes
 	}
 	return &cloneProgressWriter{
-		maxTail:    maxTail,
-		onActivity: onActivity,
-		onProgress: onProgress,
+		maxTail:     maxTail,
+		onTouch:     onTouch,
+		onRawActive: onRawActive,
+		onProgress:  onProgress,
 	}
 }
 
@@ -539,13 +545,17 @@ func (w *cloneProgressWriter) Write(p []byte) (int, error) {
 	}
 	w.mu.Unlock()
 
-	if w.onActivity != nil {
-		w.onActivity()
+	if w.onTouch != nil {
+		w.onTouch()
 	}
-	if w.onProgress != nil {
-		for _, prog := range parsed {
-			w.onProgress(prog)
+	if len(parsed) > 0 {
+		if w.onProgress != nil {
+			for _, prog := range parsed {
+				w.onProgress(prog)
+			}
 		}
+	} else if w.onRawActive != nil {
+		w.onRawActive()
 	}
 	return len(p), nil
 }
@@ -665,6 +675,42 @@ func normalizeTransferMetric(raw string) string {
 
 func redactCloneCredentials(text string) string {
 	return urlCredsPattern.ReplaceAllString(text, "${1}***@")
+}
+
+func sanitizeCloneStagingPaths(text, stagingDir, destPath string) string {
+	out := text
+	replacement := destPath
+	if replacement == "" {
+		replacement = "<destination>"
+	}
+	if stagingDir != "" {
+		out = strings.ReplaceAll(out, stagingDir, replacement)
+	}
+	out = stagingPathPattern.ReplaceAllString(out, filepath.Base(replacement))
+	return redactCloneCredentials(out)
+}
+
+func sanitizeCloneError(err error, stagingDir, destPath string) error {
+	if err == nil {
+		return nil
+	}
+	raw := err.Error()
+	cleaned := sanitizeCloneStagingPaths(raw, stagingDir, destPath)
+	if cleaned == raw {
+		return err
+	}
+	for _, sentinel := range []error{
+		domain.ErrForbidden,
+		domain.ErrNotFound,
+		domain.ErrConflict,
+		domain.ErrBadRequest,
+	} {
+		if errors.Is(err, sentinel) {
+			trimmed := strings.TrimPrefix(cleaned, sentinel.Error()+": ")
+			return fmt.Errorf("%w: %s", sentinel, trimmed)
+		}
+	}
+	return errors.New(cleaned)
 }
 
 func summarizeCloneFailure(rawOutput string) string {

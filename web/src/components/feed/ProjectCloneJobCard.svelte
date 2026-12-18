@@ -18,7 +18,7 @@
     nodeOffline?: boolean;
     cancelling?: boolean;
     isSelected?: boolean;
-    autoAttached?: boolean;
+    isPending?: boolean;
     isPhone?: boolean;
     onStop?: (job: ProjectCloneJob) => void;
     onDismiss?: (job: ProjectCloneJob) => void;
@@ -36,7 +36,7 @@
     nodeOffline = false,
     cancelling = false,
     isSelected = false,
-    autoAttached = false,
+    isPending = false,
     isPhone = false,
     onStop,
     onDismiss,
@@ -56,9 +56,11 @@
   const indeterminate = $derived(isRunning && percent === undefined);
   const phaseLabel = $derived(
     isCompleted
-      ? isSelected || autoAttached
+      ? isSelected
         ? "Клонирован и привязан"
-        : "Клонирован"
+        : isPending
+          ? "Привязка…"
+          : "Клонирован"
       : formatClonePhaseLabel(job.progress?.phase, job.url),
   );
   const telemetryText = $derived(
@@ -132,15 +134,19 @@
           <span>Остановить</span>
         </button>
       {:else if isCompleted}
-        {#if !isSelected && !autoAttached && onAttach}
+        {#if !isSelected && onAttach}
           <button
             type="button"
+            disabled={isPending}
             data-testid="project-clone-attach"
             onclick={() => onAttach?.(attachedPath, job)}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] bg-primary-bg px-2 text-[0.6875rem] font-semibold text-primary-fg transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-[0.375rem] bg-primary-bg px-2 text-[0.6875rem] font-semibold text-primary-fg transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer {isPhone
               ? 'min-h-[44px] px-3'
               : 'h-6'}"
           >
+            {#if isPending}
+              <Icon name="loader-circle" size={11} class="animate-spin" />
+            {/if}
             <span>Привязать</span>
           </button>
         {/if}

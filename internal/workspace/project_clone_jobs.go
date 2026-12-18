@@ -27,13 +27,12 @@ const (
 )
 
 type cloneJobEntry struct {
-	job               domain.ProjectCloneJob
-	cancel            context.CancelFunc
-	done              chan struct{}
-	cancelled         bool
-	cancelResult      domain.ProjectCloneJob
-	lastBroadcastAt   time.Time
-	lastBroadcastType domain.ProjectClonePhase
+	job             domain.ProjectCloneJob
+	cancel          context.CancelFunc
+	done            chan struct{}
+	cancelled       bool
+	cancelResult    domain.ProjectCloneJob
+	lastBroadcastAt time.Time
 }
 
 type cloneJobSub struct {
@@ -179,7 +178,7 @@ func (i *Inspector) StartCloneJob(ctx context.Context, req domain.CloneProjectRe
 	stagingDir, err := os.MkdirTemp(plan.targetDir, ".zavod-clone-*")
 	if err != nil {
 		releaseOnce()
-		return domain.ProjectCloneJob{}, mapRootError(err)
+		return domain.ProjectCloneJob{}, sanitizeCloneError(mapRootError(err), "", plan.destPath)
 	}
 
 	mgr := i.getCloneJobs()
@@ -200,10 +199,9 @@ func (i *Inspector) StartCloneJob(ctx context.Context, req domain.CloneProjectRe
 			UpdatedAt:      now,
 			LastActivityAt: now,
 		},
-		cancel:            cancel,
-		done:              make(chan struct{}),
-		lastBroadcastAt:   now,
-		lastBroadcastType: domain.ProjectClonePhaseConnecting,
+		cancel:          cancel,
+		done:            make(chan struct{}),
+		lastBroadcastAt: now,
 	}
 
 	mgr.mu.Lock()
@@ -364,8 +362,9 @@ func (m *cloneJobManager) runJob(
 
 	stallTimeout, hardTimeout := m.ins.effectiveCloneTimeouts()
 	runErr := m.ins.runGitCloneWithProgress(jobCtx, plan.cloneURL, stagingDir, cloneRunOptions{
-		stallTimeout: stallTimeout,
-		hardTimeout:  hardTimeout,
+		stallTimeout:    stallTimeout,
+		hardTimeout:     hardTimeout,
+		displayDestPath: plan.destPath,
 		onActivity: func() {
 			m.recordActivity(entry)
 		},
@@ -460,7 +459,6 @@ func (m *cloneJobManager) recordProgress(entry *cloneJobEntry, prog domain.Proje
 		return
 	}
 	entry.lastBroadcastAt = now
-	entry.lastBroadcastType = prog.Phase
 	snap := m.snapshotLocked()
 	subs := m.subscribersLocked()
 	m.mu.Unlock()

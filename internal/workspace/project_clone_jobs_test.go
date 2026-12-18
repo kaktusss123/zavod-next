@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -151,7 +152,7 @@ func assertIntPtrEq(t *testing.T, field string, got, want *int) {
 func TestCloneProgressWriter_TailPreservesFatalAfterLargeProgress(t *testing.T) {
 	t.Parallel()
 
-	w := newCloneProgressWriter(4096, nil, nil)
+	w := newCloneProgressWriter(4096, nil, nil, nil)
 	for i := 0; i < 600; i++ {
 		_, _ = fmt.Fprintf(w, "Receiving objects: %2d%% (%d/600), %d.00 KiB | 1.50 MiB/s\r", (i*100)/600, i, i*4)
 	}
@@ -420,5 +421,96 @@ func TestCloneJobManager_StallTimeoutAndRetentionExpiry(t *testing.T) {
 
 	if !strings.Contains(failed.Error, "stalled without progress") {
 		t.Fatalf("failed.Error = %q, want stall timeout message", failed.Error)
+	}
+}
+
+func TestCloneJobManager_SlowSamePhaseProgressNotDroppedAndStagingPathScrubbed(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	reposDir := filepath.Join(root, "repos")
+	if err := os.MkdirAll(reposDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake clock advances 2s on each call so >=1s elapsed triggers the old F4 throttle bug
+	// if onActivity fires before onProgress.
+	var tick atomic.Int64
+	clock := func() time.Time {
+		step := tick.Add(1)
+		return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC).Add(time.Duration(step) * 2 * time.Second)
+	}
+
+	gate := filepath.Join(root, "gate")
+	fakeGit := filepath.Join(root, "slow-progress-git")
+	script := fmt.Sprintf(`#!/bin/sh
+dest=""
+for arg in "$@"; do dest="$arg"; done
+printf "Receiving objects:  10%%%% (10/100), 1.00 MiB | 0.50 MiB/s\r" >&2
+sleep 0.05
+printf "Receiving objects:  42%%%% (42/100), 4.20 MiB | 0.50 MiB/s\r" >&2
+while [ ! -f %q ]; do sleep 0.02; done
+printf "\nfatal: could not create work tree dir '%%s': No space left on device\n" "$dest" >&2
+exit 128
+`, gate)
+	if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ins := New(root, WithHomeDir(root), WithGitBin(fakeGit), WithClock(clock))
+	defer func() { _ = ins.Close() }()
+
+	sub, err := ins.SubscribeCloneJobs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	job, err := ins.StartCloneJob(context.Background(), domain.CloneProjectRequest{
+		URL:       "https://github.com/stablyai/orca.git",
+		TargetDir: reposDir,
+	})
+	if err != nil {
+		t.Fatalf("StartCloneJob: %v", err)
+	}
+
+	var saw42 bool
+	deadline := time.After(5 * time.Second)
+	for !saw42 {
+		select {
+		case snap := <-sub.Events():
+			for _, cur := range snap {
+				if cur.ID == job.ID && cur.Progress != nil && cur.Progress.Percent != nil && *cur.Progress.Percent == 42 {
+					saw42 = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for 42%% same-phase progress update (throttle stolen by onActivity)")
+		}
+	}
+
+	// Release fake git to fail referencing its staging path and verify .zavod-clone-* is scrubbed.
+	if err := os.WriteFile(gate, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var failedErr string
+	deadline = time.After(5 * time.Second)
+	for failedErr == "" {
+		select {
+		case snap := <-sub.Events():
+			for _, cur := range snap {
+				if cur.ID == job.ID && cur.State == domain.ProjectCloneStateFailed {
+					failedErr = cur.Error
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for failed clone error")
+		}
+	}
+	if strings.Contains(failedErr, ".zavod-clone-") {
+		t.Fatalf("failed.Error leaked staging directory path: %q", failedErr)
+	}
+	if !strings.Contains(failedErr, "No space left on device") {
+		t.Fatalf("failed.Error = %q, want preserved git error message", failedErr)
 	}
 }

@@ -379,5 +379,6 @@ func (c *client) stopAllSubscriptions() {
 	}
 	c.peerShells = nil
 	clear(c.peerUpdateSeq)
+	clear(c.peerCloneSeq)
 	c.peerShellMu.Unlock()
 }

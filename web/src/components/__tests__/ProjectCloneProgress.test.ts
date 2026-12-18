@@ -238,4 +238,81 @@ describe("ProjectPickerPopover live clone progress & reopen transparency", () =>
     ).toBe("failed");
     unmount(failedPill);
   });
+
+  it("shows Привязать for a completed job in another session where it is not selected, and surfaces stop errors in list view", async () => {
+    const running = makeRunningJob({ id: "stop-fail-job" });
+    const completed = makeRunningJob({
+      id: "done-job",
+      destination: "/srv/workspace/repos/other",
+      folderName: "other",
+      state: "completed",
+      progress: { phase: "finalizing", percent: 100 },
+      project: { path: "/srv/workspace/repos/other", name: "other", kind: "repo", exists: true },
+      finishedAt: "2026-12-18T12:00:25.000Z",
+    });
+    const cancelMock = vi.fn(async () => {
+      throw new Error("network timeout");
+    });
+
+    const projectClones = new ProjectClonesStore(
+      {
+        listProjectClones: vi.fn(async () => ({ jobs: [running, completed] })),
+        startProjectClone: vi.fn(),
+        cancelProjectClone: cancelMock,
+      } as unknown as ZavodApi,
+      {
+        getNode: () => ({
+          nodeId: "dev-box",
+          name: "dev-box",
+          role: "node",
+          state: "online",
+          supportsProjectDiscovery: true,
+          supportsProjectCloneJobs: true,
+          capabilities: [],
+        }),
+      },
+    );
+    projectClones.handleFrame({
+      type: "node.project_clones",
+      nodeId: "dev-box",
+      jobs: [running, completed],
+    });
+
+    const comp = mount(ProjectPickerPopover, {
+      target,
+      props: {
+        open: false,
+        mode: "session",
+        nodeId: "dev-box",
+        sessionId: "sess-2",
+        nodeDisplayName: "dev-box",
+        selectedPaths: ["/srv/workspace/repos/zavod-next"],
+        catalog: makeCatalog(),
+        projectClones,
+        disabled: false,
+        onLoadCatalog: () => {},
+        onTogglePath: () => {},
+      },
+    });
+    flushSync();
+
+    const trigger = target.querySelector<HTMLButtonElement>('[data-testid="draft-projects"]')!;
+    trigger.click();
+    flushSync();
+
+    // Completed job not in selectedPaths must offer explicit Привязать button.
+    expect(document.querySelector('[data-testid="project-clone-attach"]')).not.toBeNull();
+
+    // Stop failure triggered from Projects list view must render inline action error.
+    document.querySelector<HTMLButtonElement>('[data-testid="project-clone-stop"]')!.click();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(
+        document.querySelector('[data-testid="projects-clone-action-error"]')?.textContent,
+      ).toContain("network timeout");
+    });
+
+    projectClones.destroy();
+    unmount(comp);
+  });
 });

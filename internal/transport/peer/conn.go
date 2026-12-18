@@ -631,6 +631,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	if fresh.SupportsUpdates {
 		pc.info.SupportsUpdates = true
 	}
+	if fresh.SupportsProjectCloneJobs {
+		pc.info.SupportsProjectCloneJobs = true
+	}
 	if fresh.SupportsQuotas {
 		pc.info.SupportsQuotas = true
 	}

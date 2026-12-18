@@ -142,6 +142,7 @@
   let cloneFolderName = $state("");
   let cloneLoading = $state(false);
   let cloneError = $state<FormattedCloneError | null>(null);
+  let cloneActionError = $state<string | null>(null);
   let cloneRequestSeq = 0;
   let cloneAbortController: AbortController | null = null;
   let preferredPopoverSide = $state<"top" | "bottom">("bottom");
@@ -316,6 +317,7 @@
       cloneTargetDir = "";
       cloneFolderName = "";
       cloneError = null;
+      cloneActionError = null;
       userExitedBrowse = false;
       browseIncludeHidden = false;
       activeIndex = 0;
@@ -346,6 +348,7 @@
       cloneTargetDir = "";
       cloneFolderName = "";
       cloneError = null;
+      cloneActionError = null;
       userExitedBrowse = false;
       browseIncludeHidden = false;
       activeIndex = 0;
@@ -693,6 +696,7 @@
 
   async function handleStopCloneJob(job: ProjectCloneJob): Promise<void> {
     if (!nodeId || !projectClones) return;
+    cloneActionError = null;
     try {
       await projectClones.cancelOrDismiss(nodeId, job.id);
       if (open) {
@@ -703,13 +707,16 @@
         );
       }
     } catch (err) {
-      cloneError = formatCloneProjectError(err, job.destination);
+      cloneActionError = formatCloneProjectError(err, job.destination).message;
     }
   }
 
   function handleDismissCloneJob(job: ProjectCloneJob): void {
     if (!nodeId || !projectClones) return;
-    void projectClones.cancelOrDismiss(nodeId, job.id);
+    cloneActionError = null;
+    void projectClones.cancelOrDismiss(nodeId, job.id).catch((err) => {
+      cloneActionError = formatCloneProjectError(err, job.destination).message;
+    });
   }
 
   function handleAttachFromCloneJob(path: string, job: ProjectCloneJob): void {
@@ -1182,17 +1189,39 @@
 {/snippet}
 
 {#snippet cloneJobsStack()}
-  {#if projectClones && cloneJobs.length > 0}
+  {#if projectClones && (cloneJobs.length > 0 || cloneActionError)}
     <div
       data-testid="projects-clone-jobs"
       class="space-y-1.5"
     >
+      {#if cloneActionError}
+        <div
+          role="alert"
+          data-testid="projects-clone-action-error"
+          class="flex items-start justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[0.75rem] leading-snug text-status-danger"
+        >
+          <span class="min-w-0 break-words">{cloneActionError}</span>
+          <button
+            type="button"
+            aria-label="Скрыть ошибку"
+            onclick={() => {
+              cloneActionError = null;
+            }}
+            class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-status-danger/80 hover:bg-bg-active hover:text-status-danger cursor-pointer"
+          >
+            <Icon name="x" size={11} />
+          </button>
+        </div>
+      {/if}
       {#each cloneJobs as job (job.id)}
         {@const elapsedMs = projectClones.getElapsedMs(job, projectClones.nowMs)}
         {@const silentMs = projectClones.getSilentMs(job, projectClones.nowMs)}
         {@const stalled = projectClones.isStalled(job, projectClones.nowMs)}
         {@const jobSelected = Boolean(
           job.project?.path && isPathSelected(job.project.path),
+        )}
+        {@const jobPending = Boolean(
+          job.project?.path && pendingSet.has(job.project.path),
         )}
         <ProjectCloneJobCard
           {job}
@@ -1203,7 +1232,7 @@
           nodeOffline={cloneNodeOffline}
           cancelling={projectClones.isCancelling(job.id)}
           isSelected={jobSelected}
-          autoAttached={projectClones.wasAutoAttached(job.id)}
+          isPending={jobPending}
           {isPhone}
           onStop={handleStopCloneJob}
           onDismiss={handleDismissCloneJob}
@@ -1492,7 +1521,7 @@
       </form>
     {:else}
     <!-- Active & recent clone jobs (always visible on reopen) -->
-    {#if projectClones && cloneJobs.length > 0}
+    {#if projectClones && (cloneJobs.length > 0 || cloneActionError)}
       <div class="shrink-0 max-h-[11.5rem] overflow-y-auto px-3 pb-2">
         {@render cloneJobsStack()}
       </div>

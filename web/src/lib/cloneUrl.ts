@@ -2,6 +2,14 @@ import type { ProjectClonePhase, ProjectCloneProgress } from "../gen/client.js";
 import { ApiError } from "./api.js";
 
 const SCP_PATTERN = /^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$/;
+const URL_CREDS_PATTERN = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/\s]+)@/g;
+
+/**
+ * Scrubs embedded `user:token@` credentials from remote git URLs before display or storage.
+ */
+export function redactCloneUrlCredentials(raw: string): string {
+  return raw.replace(URL_CREDS_PATTERN, "$1***@");
+}
 
 /**
  * Returns true if the user's input looks like a remote git repository URL

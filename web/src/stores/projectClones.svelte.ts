@@ -5,10 +5,11 @@ import type {
   ProjectCloneJob,
   Schemas,
 } from "../gen/client.js";
-import type { ZavodApi } from "../lib/api.js";
+import { ApiError, type ZavodApi } from "../lib/api.js";
 import {
   deriveCloneFolderName,
   formatCloneProjectError,
+  redactCloneUrlCredentials,
   toIsoTimestamp,
 } from "../lib/cloneUrl.js";
 
@@ -65,7 +66,7 @@ export class ProjectClonesStore {
   private readonly jobsByNode = new SvelteMap<string, readonly ProjectCloneJob[]>();
   private readonly legacyJobsByNode = new SvelteMap<string, readonly ProjectCloneJob[]>();
   private readonly cancellingIds = new SvelteSet<string>();
-  private readonly autoAttachedIds = new SvelteSet<string>();
+  private nodeSeq: Record<string, number> = Object.create(null);
   private observations: Record<string, JobObservation> = Object.create(null);
   private attachIntents: Record<string, CloneAttachIntent> = Object.create(null);
   private promotedJobIds: Record<string, true> = Object.create(null);
@@ -111,10 +112,6 @@ export class ProjectClonesStore {
 
   isCancelling(jobId: string): boolean {
     return this.cancellingIds.has(jobId);
-  }
-
-  wasAutoAttached(jobId: string): boolean {
-    return this.autoAttachedIds.has(jobId);
   }
 
   isNodeOffline(nodeId: string | null): boolean {
@@ -163,15 +160,17 @@ export class ProjectClonesStore {
 
   handleFrame(frame: NodeProjectClonesFrame): void {
     if (this.destroyed || frame.type !== "node.project_clones") return;
+    this.bumpNodeSeq(frame.nodeId);
     this.applyNodeJobs(frame.nodeId, frame.jobs ?? []);
   }
 
   async refreshNode(nodeId: string | null): Promise<void> {
     if (this.destroyed || !nodeId || !this.api.listProjectClones) return;
     if (!this.supportsAsyncJobs(nodeId)) return;
+    const startSeq = this.nodeSeq[nodeId] ?? 0;
     try {
       const res = await this.api.listProjectClones(nodeId);
-      if (this.destroyed) return;
+      if (this.destroyed || (this.nodeSeq[nodeId] ?? 0) !== startSeq) return;
       this.applyNodeJobs(nodeId, res.jobs ?? []);
     } catch {
       // Best-effort hydration; WS frames remain authoritative.
@@ -189,8 +188,7 @@ export class ProjectClonesStore {
       if (intent) {
         this.attachIntents[job.id] = intent;
       }
-      this.upsertServerJob(nodeId, job);
-      return job;
+      return this.upsertServerJob(nodeId, job);
     }
     return this.startLegacySyncClone(nodeId, request, intent);
   }
@@ -205,7 +203,6 @@ export class ProjectClonesStore {
     try {
       const res = await this.api.cancelProjectClone(nodeId, jobId);
       delete this.attachIntents[jobId];
-      this.autoAttachedIds.delete(jobId);
       this.removeServerJob(nodeId, jobId);
       return res.job;
     } finally {
@@ -223,10 +220,14 @@ export class ProjectClonesStore {
     this.attachIntents = Object.create(null);
     this.observations = Object.create(null);
     this.promotedJobIds = Object.create(null);
+    this.nodeSeq = Object.create(null);
     this.jobsByNode.clear();
     this.legacyJobsByNode.clear();
     this.cancellingIds.clear();
-    this.autoAttachedIds.clear();
+  }
+
+  private bumpNodeSeq(nodeId: string): void {
+    this.nodeSeq[nodeId] = (this.nodeSeq[nodeId] ?? 0) + 1;
   }
 
   private applyNodeJobs(nodeId: string, jobs: readonly ProjectCloneJob[]): void {
@@ -241,7 +242,6 @@ export class ProjectClonesStore {
       if (!activeIds[old.id]) {
         delete this.observations[old.id];
         delete this.attachIntents[old.id];
-        this.autoAttachedIds.delete(old.id);
       }
     }
     this.jobsByNode.set(nodeId, [...jobs]);
@@ -252,10 +252,30 @@ export class ProjectClonesStore {
     }
   }
 
-  private upsertServerJob(nodeId: string, job: ProjectCloneJob): void {
+  private upsertServerJob(nodeId: string, job: ProjectCloneJob): ProjectCloneJob {
+    this.bumpNodeSeq(nodeId);
+    const current = this.jobsByNode.get(nodeId) ?? EMPTY_JOBS;
+    const existing = current.find((item) => item.id === job.id);
+    if (existing) {
+      const existingTerminal = existing.state !== "running";
+      const existingUpdated = parseTimestampMs(existing.updatedAt);
+      const incomingUpdated = parseTimestampMs(job.updatedAt);
+      const existingIsNewer =
+        existingTerminal ||
+        (job.state === "running" &&
+          existingUpdated !== null &&
+          incomingUpdated !== null &&
+          existingUpdated >= incomingUpdated);
+      if (existingIsNewer) {
+        // A live WS frame already advanced or completed this job before HTTP 202 returned.
+        // Keep the fresher server state and run transition checks for any newly registered intent.
+        this.handleJobTransition(nodeId, existing);
+        return existing;
+      }
+    }
+
     const now = this.nowFn();
     this.recordObservation(job, now);
-    const current = this.jobsByNode.get(nodeId) ?? EMPTY_JOBS;
     const filtered = current.filter(
       (item) =>
         item.id !== job.id &&
@@ -264,9 +284,11 @@ export class ProjectClonesStore {
     this.jobsByNode.set(nodeId, [job, ...filtered]);
     this.reconcileTicker();
     this.handleJobTransition(nodeId, job);
+    return job;
   }
 
   private removeServerJob(nodeId: string, jobId: string): void {
+    this.bumpNodeSeq(nodeId);
     const current = this.jobsByNode.get(nodeId);
     if (!current) return;
     const next = current.filter((item) => item.id !== jobId);
@@ -319,13 +341,7 @@ export class ProjectClonesStore {
       const intent = this.attachIntents[job.id];
       if (intent) {
         delete this.attachIntents[job.id];
-        void Promise.resolve(this.options.onAutoAttach?.(intent, job.project)).then(
-          (attached) => {
-            if (attached && !this.destroyed) {
-              this.autoAttachedIds.add(job.id);
-            }
-          },
-        );
+        void Promise.resolve(this.options.onAutoAttach?.(intent, job.project));
       }
       return;
     }
@@ -360,7 +376,7 @@ export class ProjectClonesStore {
 
     const synthetic: ProjectCloneJob = {
       id,
-      url: request.url.trim(),
+      url: redactCloneUrlCredentials(request.url.trim()),
       destination,
       folderName,
       state: "running",
@@ -404,10 +420,23 @@ export class ProjectClonesStore {
         if (this.destroyed || controller.signal.aborted) return;
         const failIso = toIsoTimestamp(this.nowFn());
         const formatted = formatCloneProjectError(err, destination);
+        const preserveStatusMessage =
+          err instanceof ApiError &&
+          (err.status === 403 ||
+            err.status === 404 ||
+            err.status === 503 ||
+            err.code === "forbidden" ||
+            err.code === "not_found" ||
+            err.code === "node_offline");
+        const errorText = preserveStatusMessage
+          ? formatted.message
+          : err instanceof Error && err.message
+            ? err.message
+            : formatted.message;
         const failed: ProjectCloneJob = {
           ...synthetic,
           state: "failed",
-          error: err instanceof Error && err.message ? err.message : formatted.message,
+          error: errorText,
           updatedAt: failIso,
           finishedAt: failIso,
         };
@@ -433,7 +462,6 @@ export class ProjectClonesStore {
       controller.abort();
     }
     delete this.attachIntents[jobId];
-    this.autoAttachedIds.delete(jobId);
     delete this.observations[jobId];
     const current = this.legacyJobsByNode.get(nodeId) ?? EMPTY_JOBS;
     const found = current.find((item) => item.id === jobId) ?? null;
