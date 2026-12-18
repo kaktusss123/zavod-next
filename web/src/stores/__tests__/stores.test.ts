@@ -2913,4 +2913,145 @@ describe("Pilot session recovery", () => {
     expect(signals[0]!.aborted).toBe(true);
     await expect(pending).resolves.toBeNull();
   });
+
+  it("applies an earlier loadNodes response while a newer request is still in flight without clobbering live peer status", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    const pending: ((catalog: Catalog) => void)[] = [];
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(
+      () => new Promise((resolve) => pending.push(resolve)),
+    );
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+
+    const startup = shell.loadNodes();
+    // Peer comes online over WS before startup GET /api/nodes resolves -> starts a second loadNodes.
+    shell.handleFrame({
+      type: "node.status",
+      nodeId: "peer-1",
+      state: "online",
+      nodeEpoch: "peer-e1",
+    });
+    expect(pending).toHaveLength(2);
+
+    // Startup response returns first (with local metadata ready, peer-1 still offline in that older snapshot).
+    pending[0]!({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "Mac",
+          platform: "darwin/arm64",
+          role: "hub",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          supportsServerSnooze: true,
+          capabilities: [],
+        },
+        {
+          nodeId: "peer-1",
+          name: "Peer 1",
+          role: "node",
+          state: "offline",
+          capabilities: [],
+        },
+      ],
+    });
+    await startup;
+
+    // Earlier response must apply immediately for local node while keeping peer-1 online & unconfirmed.
+    expect(shell.localNodeId).toBe("mac");
+    expect(shell.getNode("mac")).toMatchObject({
+      platform: "darwin/arm64",
+      supportsServerSnooze: true,
+    });
+    expect(shell.isNodeCatalogConfirmed("mac")).toBe(true);
+    expect(shell.getNode("peer-1")).toMatchObject({
+      state: "online",
+      nodeEpoch: "peer-e1",
+    });
+    expect(shell.isNodeCatalogConfirmed("peer-1")).toBe(false);
+    expect(shell.loadingNodes).toBe(true);
+
+    // Second response completes and confirms peer-1.
+    pending[1]!({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "Mac",
+          platform: "darwin/arm64",
+          role: "hub",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          supportsServerSnooze: true,
+          capabilities: [],
+        },
+        {
+          nodeId: "peer-1",
+          name: "Peer 1",
+          role: "node",
+          state: "online",
+          nodeEpoch: "peer-e1",
+          supportsServerSnooze: true,
+          capabilities: [],
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(shell.loadingNodes).toBe(false));
+    expect(shell.getNode("peer-1")?.supportsServerSnooze).toBe(true);
+    expect(shell.isNodeCatalogConfirmed("peer-1")).toBe(true);
+  });
+
+  it("invalidates stale offline catalog and reloads nodes when shell.snapshot brings a peer online without node.status", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    let peerOnline = false;
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(async (): Promise<Catalog> => ({
+      localNodeId: "mac",
+      nodes: [
+        {
+          nodeId: "mac",
+          name: "Mac",
+          role: "hub",
+          state: "online",
+          nodeEpoch: "mac-e1",
+          supportsServerSnooze: true,
+          capabilities: [],
+        },
+        peerOnline
+          ? {
+              nodeId: "peer-1",
+              name: "Peer 1",
+              role: "node",
+              state: "online",
+              nodeEpoch: "peer-e1",
+              supportsServerSnooze: true,
+              capabilities: [],
+            }
+          : {
+              nodeId: "peer-1",
+              name: "Peer 1",
+              role: "node",
+              state: "offline",
+              capabilities: [],
+            },
+      ],
+    }));
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+    expect(shell.isNodeCatalogConfirmed("peer-1")).toBe(true);
+
+    peerOnline = true;
+    shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "peer-1",
+      nodeEpoch: "peer-e1",
+      seq: 3,
+      items: [],
+    });
+    expect(shell.isNodeCatalogConfirmed("peer-1")).toBe(false);
+    expect(shell.isNodeAwaitingCatalog("peer-1")).toBe(true);
+
+    await vi.waitFor(() => expect(listNodes).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(shell.isNodeCatalogConfirmed("peer-1")).toBe(true));
+    expect(shell.getNode("peer-1")?.supportsServerSnooze).toBe(true);
+  });
 });

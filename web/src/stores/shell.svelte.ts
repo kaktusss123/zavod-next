@@ -52,6 +52,7 @@ export class ShellStore {
   private readonly onSessionsRemoved?: SessionsRemovedHandler;
   private readonly onNodesLoaded?: () => void;
   private catalogRequest = 0;
+  private appliedCatalogRequest = 0;
   private liveRevision = 0;
   private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
@@ -93,7 +94,10 @@ export class ShellStore {
       const res = options?.refresh
         ? await this.api.listNodes({ refresh: true })
         : await this.api.listNodes();
-      if (request !== this.catalogRequest) return;
+      if (request < this.appliedCatalogRequest) return;
+      this.appliedCatalogRequest = request;
+      this.authRequired = false;
+      this.error = null;
       this.localNodeId = res.localNodeId;
       const nextNodes: Record<string, NodeInfo> = {};
       const nextCatalogNodes: Record<string, true> = {};
@@ -203,9 +207,13 @@ export class ShellStore {
         ) {
           return;
         }
+        const existing = this.nodes[frame.nodeId];
         const prevEpoch = this.getNodeEpoch(frame.nodeId);
         const epochChanged =
           prevEpoch !== undefined && frame.nodeEpoch !== prevEpoch;
+        const becameOnline = existing !== undefined && existing.state !== "online";
+        const epochAppeared = existing !== undefined && prevEpoch === undefined;
+        const invalidateCatalog = epochChanged || becameOnline || epochAppeared;
         const previous = cursor ? this.sessionsByNode[frame.nodeId] : undefined;
         const removedIds = previous
           ? findRemovedSessionIds(previous, frame.items)
@@ -218,8 +226,8 @@ export class ShellStore {
         this.nodeSnapshotSeq[frame.nodeId] = ++this.nextSnapshotSeq;
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
         this.nodeSummarySynced[frame.nodeId] = true;
-        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch, epochChanged);
-        if (epochChanged) {
+        this.updateLiveNode(frame.nodeId, "online", frame.nodeEpoch, invalidateCatalog);
+        if (invalidateCatalog) {
           void this.loadNodes();
         }
         if (removedIds.length > 0) {

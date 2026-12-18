@@ -627,6 +627,7 @@ export class SnoozeStore {
     Object.create(null);
   private deletedWhileInFlight: Record<string, true> = Object.create(null);
   private localBootstrapEntries: Record<string, SnoozeEntry> = Object.create(null);
+  private serverSourcedKeys: Record<string, true> = Object.create(null);
   private readonly handleWindowResume = (): void => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       return;
@@ -669,10 +670,14 @@ export class SnoozeStore {
   private saveLocalOnlyEntries(): void {
     const out: Record<string, SnoozeEntry> = Object.create(null);
     for (const [key, entry] of Object.entries(this.entries)) {
+      if (Object.hasOwn(this.serverSourcedKeys, key)) {
+        continue;
+      }
       const sepIdx = key.indexOf("\u0000");
       const nodeId = sepIdx >= 0 ? key.slice(0, sepIdx) : "";
-      // Exclude confirmed server-backed nodes once migrated; keep legacy (false),
-      // not-yet-confirmed (undefined), and unconfirmed local bootstrap entries intact.
+      // Exclude confirmed server-backed nodes once migrated and entries hydrated
+      // directly from shell snapshots/deltas; keep legacy (false), local edits
+      // made while catalog is pending (undefined), and unconfirmed bootstrap entries intact.
       if (!nodeId || this.serverSnoozeSupport(nodeId) !== true) {
         out[key] = entry;
       }
@@ -706,12 +711,22 @@ export class SnoozeStore {
     this.errorNotice = null;
   }
 
-  private applyEntryLocal(key: string, entry: SnoozeEntry | null): void {
+  private applyEntryLocal(
+    key: string,
+    entry: SnoozeEntry | null,
+    serverSourced = false,
+  ): void {
     const next: Record<string, SnoozeEntry> = { ...this.entries };
     if (entry === null) {
       delete next[key];
+      delete this.serverSourcedKeys[key];
     } else {
       next[key] = entry;
+      if (serverSourced) {
+        this.serverSourcedKeys[key] = true;
+      } else {
+        delete this.serverSourcedKeys[key];
+      }
     }
     this.entries = next;
     if (!this.persistSnooze || this.supportsServerSnoozeFn) {
@@ -783,6 +798,9 @@ export class SnoozeStore {
             this.applyEntryLocal(key, null);
             continue;
           }
+          if (nextOp.patch.mode !== "none" && Object.hasOwn(this.entries, key)) {
+            this.serverSourcedKeys[key] = true;
+          }
           if (receipt && typeof receipt.seq === "number" && receipt.nodeEpoch) {
             const latest = this.lastServerStateByKey[key];
             if (
@@ -791,7 +809,7 @@ export class SnoozeStore {
             ) {
               delete this.committedBarrierByKey[key];
               if (!sameSnoozeEntry(this.entries[key], latest.entry)) {
-                this.applyEntryLocal(key, latest.entry);
+                this.applyEntryLocal(key, latest.entry, latest.entry !== null);
               }
             } else {
               this.committedBarrierByKey[key] = {
@@ -815,6 +833,7 @@ export class SnoozeStore {
           }
           if (Object.hasOwn(this.localBootstrapEntries, key)) {
             // Keep the unconfirmed entry in localStorage so a reload can retry migration.
+            delete this.serverSourcedKeys[key];
             const nextEntries: Record<string, SnoozeEntry> = { ...this.entries };
             delete nextEntries[key];
             this.entries = nextEntries;
@@ -822,7 +841,7 @@ export class SnoozeStore {
             continue;
           }
           const fallback = this.lastServerStateByKey[key]?.entry ?? null;
-          this.applyEntryLocal(key, fallback);
+          this.applyEntryLocal(key, fallback, fallback !== null);
           if (nextOp.toastId !== null) {
             this.undoTimer.dismiss(nextOp.toastId);
           }
@@ -870,6 +889,9 @@ export class SnoozeStore {
   /**
    * Reconciles snooze entries for a node from an authoritative `shell.snapshot`,
    * enforcing the same `(nodeEpoch, seq)` monotonicity invariant as `ShellStore`.
+   * While node capability confirmation (`GET /api/nodes`) is still pending,
+   * server-emitted snooze entries are applied immediately without writing to
+   * `localStorage` or disturbing unconfirmed legacy/bootstrap entries.
    */
   syncNodeSnapshot(
     nodeId: string,
@@ -878,7 +900,9 @@ export class SnoozeStore {
     items: readonly AutoWakeSessionSnapshot[],
     nowMs = Date.now(),
   ): void {
-    if (!this.isServerBacked(nodeId)) return;
+    const support = this.serverSnoozeSupport(nodeId);
+    if (support === false) return;
+    const confirmed = support === true;
     const prevCursor = this.cursorByNode[nodeId];
     if (prevCursor && prevCursor.nodeEpoch === nodeEpoch && seq < prevCursor.seq) {
       return;
@@ -916,48 +940,68 @@ export class SnoozeStore {
       const prevEntry = this.entries[key];
       const bootstrapEntry = this.localBootstrapEntries[key];
       if (bootstrapEntry !== undefined) {
-        const shouldMigrate =
-          serverEntry === null &&
-          !session.archivedAt &&
-          (bootstrapEntry.kind === "forever" ||
-            (bootstrapEntry.kind === "timed" &&
-              isValidSnoozeTimestamp(bootstrapEntry.untilMs) &&
-              bootstrapEntry.untilMs > nowMs));
-        if (shouldMigrate) {
-          if (!sameSnoozeEntry(prevEntry, bootstrapEntry)) {
-            ensureMutable()[key] = bootstrapEntry;
+        if (confirmed) {
+          const shouldMigrate =
+            serverEntry === null &&
+            !session.archivedAt &&
+            (bootstrapEntry.kind === "forever" ||
+              (bootstrapEntry.kind === "timed" &&
+                isValidSnoozeTimestamp(bootstrapEntry.untilMs) &&
+                bootstrapEntry.untilMs > nowMs));
+          if (shouldMigrate) {
+            if (!sameSnoozeEntry(prevEntry, bootstrapEntry)) {
+              ensureMutable()[key] = bootstrapEntry;
+            }
+            delete this.serverSourcedKeys[key];
+            this.dispatchServerPatch(
+              nodeId,
+              session.id,
+              bootstrapEntry.kind === "forever"
+                ? { mode: "forever" }
+                : { mode: "timed", until: formatIsoMs(bootstrapEntry.untilMs) },
+              null,
+            );
+            continue;
           }
-          this.dispatchServerPatch(
-            nodeId,
-            session.id,
-            bootstrapEntry.kind === "forever"
-              ? { mode: "forever" }
-              : { mode: "timed", until: formatIsoMs(bootstrapEntry.untilMs) },
-            null,
-          );
+          delete this.localBootstrapEntries[key];
+          bootstrapChanged = true;
+        } else if (serverEntry === null) {
+          if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
+          continue;
+        } else {
+          delete this.localBootstrapEntries[key];
+          bootstrapChanged = true;
+        }
+      }
+      if (serverEntry === null) {
+        if (!confirmed && !Object.hasOwn(this.serverSourcedKeys, key)) {
+          if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
           continue;
         }
-        delete this.localBootstrapEntries[key];
-        bootstrapChanged = true;
-      }
-      if (!sameSnoozeEntry(prevEntry, serverEntry)) {
-        const mutable = ensureMutable();
-        if (serverEntry === null) {
-          delete mutable[key];
+        delete this.serverSourcedKeys[key];
+        if (!sameSnoozeEntry(prevEntry, null)) {
+          delete ensureMutable()[key];
           const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
           if (expiredAt !== null) {
             ensureMutableWoken()[key] = expiredAt;
           } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
             delete ensureMutableWoken()[key];
           }
-        } else {
-          mutable[key] = serverEntry;
+        } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+          delete ensureMutableWoken()[key];
+        }
+      } else {
+        this.serverSourcedKeys[key] = true;
+        if (!sameSnoozeEntry(prevEntry, serverEntry)) {
+          ensureMutable()[key] = serverEntry;
           if (Object.hasOwn(this.wokenEntries, key)) {
             delete ensureMutableWoken()[key];
           }
         }
-      } else if (serverEntry === null && session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-        delete ensureMutableWoken()[key];
       }
     }
 
@@ -969,6 +1013,9 @@ export class SnoozeStore {
     }
     for (const key of Object.keys(this.entries)) {
       if (!key.startsWith(prefix) || Object.hasOwn(seenKeys, key)) {
+        continue;
+      }
+      if (!confirmed && !Object.hasOwn(this.serverSourcedKeys, key)) {
         continue;
       }
       if (this.hasPendingLocalMutation(key)) {
@@ -983,12 +1030,15 @@ export class SnoozeStore {
         delete this.localBootstrapEntries[key];
         bootstrapChanged = true;
       }
+      delete this.serverSourcedKeys[key];
       delete ensureMutable()[key];
     }
-    for (const key of Object.keys(this.localBootstrapEntries)) {
-      if (key.startsWith(prefix) && !Object.hasOwn(seenKeys, key) && !this.hasPendingLocalMutation(key)) {
-        delete this.localBootstrapEntries[key];
-        bootstrapChanged = true;
+    if (confirmed) {
+      for (const key of Object.keys(this.localBootstrapEntries)) {
+        if (key.startsWith(prefix) && !Object.hasOwn(seenKeys, key) && !this.hasPendingLocalMutation(key)) {
+          delete this.localBootstrapEntries[key];
+          bootstrapChanged = true;
+        }
       }
     }
     for (const key of Object.keys(this.wokenEntries)) {
@@ -997,23 +1047,27 @@ export class SnoozeStore {
       }
     }
 
+    let drainedDeferred = false;
+    if (confirmed) {
+      for (const key of Object.keys(this.desiredMutationByKey)) {
+        if (key.startsWith(prefix) && !Object.hasOwn(this.activeWorkerByKey, key)) {
+          drainedDeferred = true;
+          void this.drainServerMutations(key);
+        }
+      }
+    }
     if (next !== null) {
       this.entries = next;
-      if (this.supportsServerSnoozeFn) {
+      if (this.supportsServerSnoozeFn && (confirmed || bootstrapChanged)) {
         this.saveLocalOnlyEntries();
       }
       this.scheduleNextExpiry();
-    } else if (bootstrapChanged && this.supportsServerSnoozeFn) {
+    } else if (this.supportsServerSnoozeFn && (bootstrapChanged || drainedDeferred)) {
       this.saveLocalOnlyEntries();
     }
     if (nextWoken !== null) {
       this.wokenEntries = nextWoken;
       saveWokenEntries(nextWoken);
-    }
-    for (const key of Object.keys(this.desiredMutationByKey)) {
-      if (key.startsWith(prefix) && !Object.hasOwn(this.activeWorkerByKey, key)) {
-        void this.drainServerMutations(key);
-      }
     }
   }
 
@@ -1030,7 +1084,9 @@ export class SnoozeStore {
     removedIds: readonly string[],
     nowMs = Date.now(),
   ): void {
-    if (!this.isServerBacked(nodeId)) return;
+    const support = this.serverSnoozeSupport(nodeId);
+    if (support === false) return;
+    const confirmed = support === true;
     const cursor = this.cursorByNode[nodeId];
     if (!cursor || cursor.nodeEpoch !== nodeEpoch || seq <= cursor.seq) {
       return;
@@ -1057,6 +1113,12 @@ export class SnoozeStore {
       const key = sessionAddressKey(nodeId, id);
       delete this.committedBarrierByKey[key];
       delete this.lastServerStateByKey[key];
+      if (!confirmed && !Object.hasOwn(this.serverSourcedKeys, key)) {
+        if (Object.hasOwn(this.wokenEntries, key)) {
+          delete ensureMutableWoken()[key];
+        }
+        continue;
+      }
       if (this.hasPendingLocalMutation(key)) {
         this.deletedWhileInFlight[key] = true;
         delete this.desiredMutationByKey[key];
@@ -1065,6 +1127,7 @@ export class SnoozeStore {
         delete this.localBootstrapEntries[key];
         bootstrapChanged = true;
       }
+      delete this.serverSourcedKeys[key];
       if (Object.hasOwn(this.entries, key)) {
         delete ensureMutable()[key];
       }
@@ -1083,35 +1146,54 @@ export class SnoozeStore {
       const prevEntry = this.entries[key];
       const bootstrapEntry = this.localBootstrapEntries[key];
       if (bootstrapEntry !== undefined) {
-        // Only clear an unconfirmed bootstrap backup from a delta when the server
-        // confirms a non-null snooze, the session is archived, or the timed entry expired.
-        // Do NOT wipe a backup whose migration failed just because an unrelated delta arrived.
-        const expiredBootstrap =
-          bootstrapEntry.kind === "timed" &&
-          (!isValidSnoozeTimestamp(bootstrapEntry.untilMs) || bootstrapEntry.untilMs <= nowMs);
-        if (serverEntry !== null || session.archivedAt || expiredBootstrap) {
+        if (confirmed) {
+          // Only clear an unconfirmed bootstrap backup from a delta when the server
+          // confirms a non-null snooze, the session is archived, or the timed entry expired.
+          // Do NOT wipe a backup whose migration failed just because an unrelated delta arrived.
+          const expiredBootstrap =
+            bootstrapEntry.kind === "timed" &&
+            (!isValidSnoozeTimestamp(bootstrapEntry.untilMs) || bootstrapEntry.untilMs <= nowMs);
+          if (serverEntry !== null || session.archivedAt || expiredBootstrap) {
+            delete this.localBootstrapEntries[key];
+            bootstrapChanged = true;
+          }
+        } else if (serverEntry === null) {
+          if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
+          continue;
+        } else {
           delete this.localBootstrapEntries[key];
           bootstrapChanged = true;
         }
       }
-      if (!sameSnoozeEntry(prevEntry, serverEntry)) {
-        const mutable = ensureMutable();
-        if (serverEntry === null) {
-          delete mutable[key];
+      if (serverEntry === null) {
+        if (!confirmed && !Object.hasOwn(this.serverSourcedKeys, key)) {
+          if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+            delete ensureMutableWoken()[key];
+          }
+          continue;
+        }
+        delete this.serverSourcedKeys[key];
+        if (!sameSnoozeEntry(prevEntry, null)) {
+          delete ensureMutable()[key];
           const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
           if (expiredAt !== null) {
             ensureMutableWoken()[key] = expiredAt;
           } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
             delete ensureMutableWoken()[key];
           }
-        } else {
-          mutable[key] = serverEntry;
+        } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+          delete ensureMutableWoken()[key];
+        }
+      } else {
+        this.serverSourcedKeys[key] = true;
+        if (!sameSnoozeEntry(prevEntry, serverEntry)) {
+          ensureMutable()[key] = serverEntry;
           if (Object.hasOwn(this.wokenEntries, key)) {
             delete ensureMutableWoken()[key];
           }
         }
-      } else if (serverEntry === null && session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-        delete ensureMutableWoken()[key];
       }
     }
 
@@ -1420,6 +1502,7 @@ export class SnoozeStore {
       const key = sessionAddressKey(nodeId, id);
       if (Object.hasOwn(next, key)) {
         delete next[key];
+        delete this.serverSourcedKeys[key];
         entriesChanged = true;
       }
       if (Object.hasOwn(nextWoken, key)) {
@@ -1475,10 +1558,12 @@ export class SnoozeStore {
     for (const [key, entry] of Object.entries(this.entries)) {
       if (entry.kind === "timed") {
         if (!isValidSnoozeTimestamp(entry.untilMs)) {
+          delete this.serverSourcedKeys[key];
           entriesChanged = true;
           continue;
         }
         if (entry.untilMs <= now) {
+          delete this.serverSourcedKeys[key];
           entriesChanged = true;
           nextWoken[key] = entry.untilMs;
           wokenChanged = true;

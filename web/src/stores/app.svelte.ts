@@ -225,13 +225,15 @@ export function createAppStores(options?: {
     if (frame.type === "shell.snapshot") {
       snooze.syncNodeSnapshot(frame.nodeId, frame.nodeEpoch, frame.seq, frame.items);
     } else if (frame.type === "shell.delta") {
-      snooze.syncNodeDelta(
-        frame.nodeId,
-        frame.nodeEpoch,
-        frame.seq,
-        frame.upserts,
-        frame.removedIds,
-      );
+      if (shell.isNodeSummarySynced(frame.nodeId)) {
+        snooze.syncNodeDelta(
+          frame.nodeId,
+          frame.nodeEpoch,
+          frame.seq,
+          frame.upserts,
+          frame.removedIds,
+        );
+      }
       for (const harness of settledHarnesses) {
         quotas.notifyTurnSettled(frame.nodeId, harness, shell.getNode(frame.nodeId));
       }
