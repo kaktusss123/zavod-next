@@ -202,6 +202,91 @@ describe("buildSearchPaletteResults", () => {
     expect(res.items.some((i) => i.kind === "setting")).toBe(true);
   });
 
+  it("uses one session row per address and preserves the first server match alongside local metadata", () => {
+    const hit = {
+      nodeId: "node-mac",
+      sessionId: "sess-active",
+      title: "Server title",
+      harness: "codex",
+      status: "idle" as const,
+      archived: false,
+      seq: 41,
+      role: "assistant",
+      snippet: "Dependency graph",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const result = buildSearchPaletteResults({
+      query: "graph",
+      nodeFilter: "all",
+      nodes,
+      sessionsByNode,
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      serverHits: [hit, { ...hit, seq: 42 }, { ...hit, nodeId: "node-vm", seq: 7 }],
+    });
+
+    expect(result.items.filter((item) => item.kind === "session")).toMatchObject([
+      {
+        nodeId: "node-mac",
+        sessionId: "sess-active",
+        title: "Refactor inspector",
+        offline: false,
+        phraseJump: { targetSeq: 41, query: "graph" },
+      },
+      {
+        nodeId: "node-vm",
+        sessionId: "sess-active",
+        title: "Server title",
+        offline: true,
+        phraseJump: { targetSeq: 7, query: "graph" },
+      },
+    ]);
+  });
+
+  it.each([
+    { query: "graph", area: "assistant", includeTools: false },
+    { query: "plot", area: "tool_output", includeTools: true },
+  ])("prefers a loaded $area match to a server hint for the same address", ({ query, area, includeTools }) => {
+    const rootTurns = [makeTurn("t1", "Input", "Graph complete", "Plot graph")];
+    const result = buildSearchPaletteResults({
+      query,
+      nodeFilter: "node-mac",
+      nodes,
+      sessionsByNode,
+      wsConnected: true,
+      nodeSummarySynced: { "node-mac": true },
+      recentSessionKeys: [],
+      activeSession: {
+        nodeId: "node-mac",
+        sessionId: "sess-active",
+        rootStreamId: "root",
+        rootTurns,
+        projects: [],
+        diffFiles: [],
+      },
+      serverHits: [{
+        nodeId: "node-mac",
+        sessionId: "sess-active",
+        title: "Server title",
+        harness: "codex",
+        status: "idle",
+        archived: false,
+        turnId: "server-turn",
+        seq: 23,
+        role: "user",
+        snippet: query,
+        updatedAt: "2026-01-01T00:00:00Z",
+      }],
+    });
+
+    const local = searchSessionTurns(rootTurns, query, { includeTools })[0]!;
+    const rows = result.items.filter((item) => item.kind === "session");
+    expect(rows.map((row) => row.phraseJump)).toEqual([
+      { query, area, includeTools, matchKey: local.key, snippet: local.snippet },
+    ]);
+  });
+
   it("ranks title matches first, offers phraseJump only on verified open turns, excludes detached files, and lists settings below", () => {
     const activeTurns = [makeTurn("t1", "Find needle here", "Summary phrase alpha inside turn")];
     const res = buildSearchPaletteResults({

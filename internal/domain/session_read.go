@@ -19,7 +19,8 @@ const (
 	MaxDialogueToolErrorRunes   = 1000
 )
 
-// SessionListFilter constrains programmatic session listing queries.
+// SessionListFilter is the shared query for REST and MCP. Its JSON form is
+// also the peer request body. Older nodes may ignore fields they don't know.
 type SessionListFilter struct {
 	Status           string `json:"status,omitempty"`
 	IncludeArchived  bool   `json:"includeArchived,omitempty"`
@@ -77,6 +78,7 @@ type SessionDetail struct {
 }
 
 // ReadSessionMessagesOpts configures projected root-stream dialogue reads.
+// Its JSON form travels in the opts field of the peer request.
 // AfterSeq (forward cursor, including 0 to read from the beginning) and Tail (recent suffix) are mutually exclusive.
 type ReadSessionMessagesOpts struct {
 	AfterSeq     *int64 `json:"afterSeq,omitempty"`
