@@ -2964,3 +2964,69 @@ describe("formatRussianStepCount", () => {
     expect(formatRussianStepCount(121)).toBe("121 шаг");
   });
 });
+
+describe("firstRegisteredAt delivery timestamp", () => {
+  it("records the earliest registered evidence timestamp for direct and turnless receipts", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:00.000Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Primary",
+          inputMode: "send",
+          deliveryAttemptId: "att-main",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:01:00.000Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Steer",
+          inputMode: "steer",
+          deliveryAttemptId: "att-steer",
+          deliveryState: "delivered",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:02:30.000Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer",
+          deliveryEvidence: "registered",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:04:00.000Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-steer",
+          deliveryEvidence: "registered",
+        },
+      },
+    ];
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.userMessages[1].delivery?.firstRegisteredSeq).toBe(3);
+    expect(turn.userMessages[1].delivery?.firstRegisteredAt).toBe("2026-12-08T10:02:30.000Z");
+  });
+});

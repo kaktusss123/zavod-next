@@ -722,7 +722,9 @@ func (t *parentJournalTracker) advance(appDir, nativeID string) (userInputs, che
 					if json.Unmarshal(trimmed, &header) == nil {
 						switch strings.ToUpper(header.Type) {
 						case "USER_INPUT", "USER_MESSAGE":
-							userInputs++
+							if header.Source == "" || strings.EqualFold(header.Source, "USER_EXPLICIT") {
+								userInputs++
+							}
 						case "CHECKPOINT":
 							if t.checkpointBaseline && header.Source == "SYSTEM" && header.Status == "DONE" {
 								checkpoints++

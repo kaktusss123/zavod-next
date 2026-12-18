@@ -27,6 +27,7 @@ export interface XRayDeliveryProjection {
   readonly evidence: readonly DeliveryEvidence[];
   readonly lateEvidence: readonly DeliveryEvidence[];
   readonly firstRegisteredSeq?: number;
+  readonly firstRegisteredAt?: string;
   readonly outcome: XRayDeliveryOutcome;
   readonly isProblem: boolean;
   readonly hasConflict: boolean;
@@ -46,6 +47,7 @@ export interface DeliveryAccumulator {
   readonly errorCodes: string[];
   readonly rejectedErrorCodes: string[];
   firstRegisteredSeq?: number;
+  firstRegisteredAt?: string;
   firstOwnerUncertainSeq?: number;
   hasExplicitConflict: boolean;
 }
@@ -127,6 +129,7 @@ export function recordDeliveryEvidence(
   evidence: DeliveryEvidence,
   seq: number,
   errorCode?: string,
+  createdAt?: string,
 ): void {
   acc.evidenceSet.add(evidence);
   acc.evidenceEntries.push({ evidence, seq });
@@ -135,6 +138,8 @@ export function recordDeliveryEvidence(
     (acc.firstRegisteredSeq === undefined || seq < acc.firstRegisteredSeq)
   ) {
     acc.firstRegisteredSeq = seq;
+    const trimmedAt = createdAt?.trim();
+    acc.firstRegisteredAt = trimmedAt ? trimmedAt : undefined;
   }
   if (evidence === "rejected") {
     pushUniqueCode(acc.rejectedErrorCodes, errorCode);
@@ -157,12 +162,13 @@ export function applyDeliveryReceiptPayload(
   acc: DeliveryAccumulator,
   payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
   seq: number,
+  createdAt?: string,
 ): void {
   if (payload.deliveryState !== undefined) {
     recordDeliveryReceipt(acc, payload.deliveryState, seq, payload.errorCode);
   }
   if (payload.deliveryEvidence !== undefined) {
-    recordDeliveryEvidence(acc, payload.deliveryEvidence, seq, payload.errorCode);
+    recordDeliveryEvidence(acc, payload.deliveryEvidence, seq, payload.errorCode, createdAt);
   }
   if (
     payload.deliveryState === undefined &&
@@ -306,6 +312,9 @@ export function finalizeDeliveryProjection(
     lateEvidence,
     ...(acc.firstRegisteredSeq !== undefined
       ? { firstRegisteredSeq: acc.firstRegisteredSeq }
+      : {}),
+    ...(acc.firstRegisteredAt !== undefined
+      ? { firstRegisteredAt: acc.firstRegisteredAt }
       : {}),
     outcome,
     isProblem,
