@@ -475,3 +475,193 @@ func TestUpdateResumeSkipsSubagentButCountsActivity(t *testing.T) {
 		t.Fatalf("expected NonResumableReasons[subagent]=1, got %+v", act.NonResumableReasons)
 	}
 }
+
+func TestRestartAndHandoffPreserveExternalSubagentStreams(t *testing.T) {
+	ctx := context.Background()
+	st := newHandoffMockStore("node-1", "epoch-1")
+	ws := newHandoffMockWorkspace()
+	var (
+		agyMu     sync.Mutex
+		lastAgyDS *mockDriverSession
+	)
+	agyDrv := &mockDriver{
+		name: "agy",
+		caps: domain.Capabilities{Harness: "agy", Availability: domain.HarnessReady},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, spawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			if err := spawned(domain.RuntimeLease{
+				SessionID:       spec.SessionID,
+				LaunchAttemptID: spec.LaunchAttemptID,
+				PID:             3101,
+				PGID:            3101,
+				StartedAt:       time.Now().UTC(),
+			}); err != nil {
+				return nil, err
+			}
+			ds := newMockDriverSession(3101, "native-"+spec.SessionID, sink)
+			agyMu.Lock()
+			lastAgyDS = ds
+			agyMu.Unlock()
+			return ds, nil
+		},
+	}
+	codexDrv := newBasicMockDriver("codex")
+	codexDrv.caps.Availability = domain.HarnessReady
+
+	eng, err := engine.New(engine.Config{
+		Store:         st,
+		Workspace:     ws,
+		ProcessKiller: &mockKiller{},
+		Drivers: map[string]domain.HarnessDriver{
+			"agy":   agyDrv,
+			"codex": codexDrv,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	parent := createTestSession(t, eng, "agy")
+
+	extStream := domain.Stream{
+		ID:               "ext:child-ext-1",
+		SessionID:        parent.ID,
+		ParentStreamID:   parent.ID + ":root",
+		Role:             domain.StreamRoleSubagent,
+		Title:            "External Worker",
+		Harness:          "codex",
+		Status:           domain.StreamStatusRunning,
+		StartedAt:        time.Now().UTC(),
+		TargetNodeID:     "node-1",
+		TargetSessionID:  "child-ext-1",
+		HasPendingDialog: true,
+	}
+	if err := eng.UpsertExternalStream(ctx, extStream); err != nil {
+		t.Fatalf("UpsertExternalStream external: %v", err)
+	}
+	inproc1 := domain.Stream{
+		ID:             "inproc-1",
+		SessionID:      parent.ID,
+		ParentStreamID: parent.ID + ":root",
+		Role:           domain.StreamRoleSubagent,
+		Title:          "In-process 1",
+		Harness:        "agy",
+		Status:         domain.StreamStatusRunning,
+		StartedAt:      time.Now().UTC(),
+	}
+	if err := eng.UpsertExternalStream(ctx, inproc1); err != nil {
+		t.Fatalf("UpsertExternalStream in-process 1: %v", err)
+	}
+
+	// 1. RestartSession on an idle parent (ds == nil) preserves external stream and interrupts in-process stream.
+	if err := eng.RestartSession(ctx, parent.ID); err != nil {
+		t.Fatalf("RestartSession (idle): %v", err)
+	}
+	gotExt, err := st.GetSessionStream(ctx, parent.ID, extStream.ID)
+	if err != nil {
+		t.Fatalf("GetSessionStream ext after idle restart: %v", err)
+	}
+	if gotExt.Status != domain.StreamStatusRunning || !gotExt.HasPendingDialog || gotExt.FinishedAt != nil {
+		t.Fatalf("external stream after idle restart = %+v, want running + hasPendingDialog=true", gotExt)
+	}
+	gotInproc1, err := st.GetSessionStream(ctx, parent.ID, inproc1.ID)
+	if err != nil {
+		t.Fatalf("GetSessionStream inproc1 after idle restart: %v", err)
+	}
+	if gotInproc1.Status != domain.StreamStatusInterrupted {
+		t.Fatalf("in-process stream 1 after idle restart = %+v, want interrupted", gotInproc1)
+	}
+
+	// 2. Start a live parent driver process (ds != nil), complete the turn so the process
+	// stays alive while idle, add another in-process subagent, and call RestartSession.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "parent-run-before-restart",
+		SessionID: parent.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "work",
+	}); err != nil {
+		t.Fatalf("SubmitInput before restart: %v", err)
+	}
+	agyMu.Lock()
+	dsBeforeRestart := lastAgyDS
+	agyMu.Unlock()
+	emitTurnCompleted(t, dsBeforeRestart.sink, parent.ID)
+	inproc2 := domain.Stream{
+		ID:             "inproc-2",
+		SessionID:      parent.ID,
+		ParentStreamID: parent.ID + ":root",
+		Role:           domain.StreamRoleSubagent,
+		Title:          "In-process 2",
+		Harness:        "agy",
+		Status:         domain.StreamStatusRunning,
+		StartedAt:      time.Now().UTC(),
+	}
+	if err := eng.UpsertExternalStream(ctx, inproc2); err != nil {
+		t.Fatalf("UpsertExternalStream in-process 2: %v", err)
+	}
+	if err := eng.RestartSession(ctx, parent.ID); err != nil {
+		t.Fatalf("RestartSession (active): %v", err)
+	}
+	waitCondition(t, 2*time.Second, "in-process stream 2 interrupted on active restart", func() bool {
+		s, gErr := st.GetSessionStream(ctx, parent.ID, inproc2.ID)
+		return gErr == nil && s.Status == domain.StreamStatusInterrupted
+	})
+	gotExt, err = st.GetSessionStream(ctx, parent.ID, extStream.ID)
+	if err != nil {
+		t.Fatalf("GetSessionStream ext after active restart: %v", err)
+	}
+	if gotExt.Status != domain.StreamStatusRunning || !gotExt.HasPendingDialog || gotExt.FinishedAt != nil {
+		t.Fatalf("external stream after active restart = %+v, want running + hasPendingDialog=true", gotExt)
+	}
+
+	// 3. HandoffSession from agy -> codex with an active driver process also preserves external stream
+	// while still interrupting in-process driver subagents.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "parent-run-before-handoff",
+		SessionID: parent.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "more work",
+	}); err != nil {
+		t.Fatalf("SubmitInput before handoff: %v", err)
+	}
+	inproc3 := domain.Stream{
+		ID:             "inproc-3",
+		SessionID:      parent.ID,
+		ParentStreamID: parent.ID + ":root",
+		Role:           domain.StreamRoleSubagent,
+		Title:          "In-process 3",
+		Harness:        "agy",
+		Status:         domain.StreamStatusRunning,
+		StartedAt:      time.Now().UTC(),
+	}
+	if err := eng.UpsertExternalStream(ctx, inproc3); err != nil {
+		t.Fatalf("UpsertExternalStream in-process 3: %v", err)
+	}
+	handoffRes, err := eng.HandoffSession(ctx, domain.HandoffSessionCmd{
+		SessionID: parent.ID,
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatalf("HandoffSession: %v", err)
+	}
+	if handoffRes.Session.Harness != "codex" {
+		t.Fatalf("handoff harness = %q, want codex", handoffRes.Session.Harness)
+	}
+	gotInproc3, err := st.GetSessionStream(ctx, parent.ID, inproc3.ID)
+	if err != nil {
+		t.Fatalf("GetSessionStream inproc3 after handoff: %v", err)
+	}
+	if gotInproc3.Status != domain.StreamStatusInterrupted {
+		t.Fatalf("in-process stream 3 after handoff = %+v, want interrupted", gotInproc3)
+	}
+	gotExt, err = st.GetSessionStream(ctx, parent.ID, extStream.ID)
+	if err != nil {
+		t.Fatalf("GetSessionStream ext after handoff: %v", err)
+	}
+	if gotExt.Status != domain.StreamStatusRunning || !gotExt.HasPendingDialog || gotExt.FinishedAt != nil {
+		t.Fatalf("external stream after handoff = %+v, want running + hasPendingDialog=true", gotExt)
+	}
+}

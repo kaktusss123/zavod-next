@@ -807,6 +807,9 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 			}
 			return mcpCreateSessionResponse{}, fmt.Errorf("created session %s, failed to send initial prompt: %w", created.Session.ID, sendErr)
 		}
+		if isSubagent && streamID != "" && turnRes.DeliveryState == domain.DeliveryStateNotSent {
+			_ = deps.subagents.MarkSubagentLaunchFailed(ctx, deps.caller.ID, streamID)
+		}
 		dr := toMCPDeliveryResult(turnRes)
 		resp.InitialTurn = &dr
 	}
@@ -862,7 +865,7 @@ func handleSendMessage(ctx context.Context, deps sessionDeps, args sendMessageIn
 		return mcpSendMessageResponse{}, err
 	}
 
-	if deps.subagents != nil {
+	if deps.subagents != nil && res.DeliveryState != domain.DeliveryStateNotSent {
 		_, _ = deps.subagents.RewatchSubagent(ctx, deps.caller.ID, targetNodeID, sessionID)
 	}
 

@@ -477,15 +477,127 @@ func TestExternalStreamHistoryCoalesceWakeAndDirectIdempotency(t *testing.T) {
 		t.Fatalf("ListExternalStreamsByParentTarget = %+v, want ext:child-1", byTarget)
 	}
 
-	// Explicit parent stop (InterruptSessionRunningSubagents) interrupts even remote streams and clears has_pending_dialog.
+	// InterruptSessionRunningSubagents interrupts in-process driver subagents only
+	// and preserves external subagent streams (which survive restart/handoff and
+	// are stopped via SubagentCoordinator on parent stop/delete).
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID:               "inproc-sub-1",
+		SessionID:        "parent-wake",
+		ParentStreamID:   "parent-wake:root",
+		Role:             domain.StreamRoleSubagent,
+		Title:            "In-process subagent",
+		Harness:          "agy",
+		Status:           domain.StreamStatusRunning,
+		HasPendingDialog: true,
+	}); err != nil {
+		t.Fatalf("UpsertStream in-process subagent: %v", err)
+	}
 	if _, err := st.InterruptSessionRunningSubagents(ctx, "parent-wake"); err != nil {
 		t.Fatalf("InterruptSessionRunningSubagents: %v", err)
 	}
-	remoteStopped, err := st.GetSessionStream(ctx, "parent-wake", "ext:child-1")
+	inprocAfter, err := st.GetSessionStream(ctx, "parent-wake", "inproc-sub-1")
 	if err != nil {
-		t.Fatalf("GetSessionStream remote after stop: %v", err)
+		t.Fatalf("GetSessionStream in-process after interrupt: %v", err)
 	}
-	if remoteStopped.Status != domain.StreamStatusInterrupted || remoteStopped.HasPendingDialog || remoteStopped.FinishedAt == nil || remoteStopped.FinishedAt.After(time.Now().Add(time.Minute)) {
-		t.Fatalf("remote stream after parent stop = %+v, want interrupted + hasPendingDialog=false", remoteStopped)
+	if inprocAfter.Status != domain.StreamStatusInterrupted || inprocAfter.HasPendingDialog || inprocAfter.FinishedAt == nil || inprocAfter.FinishedAt.After(time.Now().Add(time.Minute)) {
+		t.Fatalf("in-process stream after InterruptSessionRunningSubagents = %+v, want interrupted + hasPendingDialog=false", inprocAfter)
+	}
+	remotePreserved, err := st.GetSessionStream(ctx, "parent-wake", "ext:child-1")
+	if err != nil {
+		t.Fatalf("GetSessionStream remote after interrupt: %v", err)
+	}
+	if remotePreserved.Status != domain.StreamStatusRunning || !remotePreserved.HasPendingDialog || remotePreserved.FinishedAt != nil {
+		t.Fatalf("external stream after InterruptSessionRunningSubagents = %+v, want still running + hasPendingDialog=true", remotePreserved)
+	}
+}
+
+func TestPromoteQueuedSubagentWakePreservesOrigin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+	meta, err := st.NodeMeta(ctx)
+	if err != nil {
+		t.Fatalf("NodeMeta: %v", err)
+	}
+
+	_, err = st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "parent-promote-wake",
+		Title:     "Parent Promote",
+		Harness:   "agy",
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := st.UpsertStream(ctx, domain.Stream{
+		ID:              "ext:child-promote",
+		SessionID:       "parent-promote-wake",
+		ParentStreamID:  "parent-promote-wake:root",
+		Role:            domain.StreamRoleSubagent,
+		Title:           "Worker",
+		Harness:         "codex",
+		Status:          domain.StreamStatusRunning,
+		TargetNodeID:    meta.NodeID,
+		TargetSessionID: "child-promote",
+	}); err != nil {
+		t.Fatalf("UpsertStream: %v", err)
+	}
+
+	wakeRes, err := st.CoalesceSubagentWake(ctx, domain.CoalesceSubagentWakeCmd{
+		ParentSessionID: "parent-promote-wake",
+		StreamID:        "ext:child-promote",
+		WakeToken:       "child-turn-promote-1",
+		Text:            "[Subagent completed] PromotedSubagentWakeNeedle",
+	})
+	if err != nil {
+		t.Fatalf("CoalesceSubagentWake: %v", err)
+	}
+	if wakeRes.Message.Origin != domain.MessageOriginSubagentWake {
+		t.Fatalf("queued wake origin = %q, want %q", wakeRes.Message.Origin, domain.MessageOriginSubagentWake)
+	}
+
+	lease, err := st.BeginDirectInput(ctx, domain.BeginDirectInputReq{
+		CommandID: "cmd-promote-wake",
+		SessionID: "parent-promote-wake",
+		StreamID:  rootStreamID("parent-promote-wake"),
+		TurnID:    "turn-promoted-wake",
+		Mode:      domain.InputModeSteer,
+		Origin:    "",
+		QueuedMessage: &domain.SteerQueuedMessageRef{
+			ID:      wakeRes.Message.ID,
+			Version: wakeRes.Message.Version,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BeginDirectInput promote queued wake: %v", err)
+	}
+	if lease.Event == nil {
+		t.Fatal("expected emitted message event on promoted wake")
+	}
+
+	var payload domain.MessageEventPayload
+	if err := json.Unmarshal(lease.Event.PayloadJSON, &payload); err != nil {
+		t.Fatalf("unmarshal promoted message payload: %v", err)
+	}
+	if payload.Origin != domain.MessageOriginSubagentWake {
+		t.Fatalf("promoted message origin = %q, want %q", payload.Origin, domain.MessageOriginSubagentWake)
+	}
+	if !strings.Contains(payload.Text, "PromotedSubagentWakeNeedle") {
+		t.Fatalf("promoted message text = %q, want PromotedSubagentWakeNeedle", payload.Text)
+	}
+
+	searchRes, err := st.SearchSessions(ctx, meta.NodeID, "PromotedSubagentWakeNeedle", 10, true)
+	if err != nil {
+		t.Fatalf("SearchSessions: %v", err)
+	}
+	if len(searchRes.Hits) != 0 {
+		t.Fatalf("promoted subagent_wake leaked into FTS5 search: %+v", searchRes.Hits)
+	}
+
+	dialogue, err := st.ReadSessionDialogue(ctx, "parent-promote-wake")
+	if err != nil {
+		t.Fatalf("ReadSessionDialogue: %v", err)
+	}
+	if len(dialogue) != 0 {
+		t.Fatalf("promoted subagent_wake leaked into ReadSessionDialogue: %+v", dialogue)
 	}
 }

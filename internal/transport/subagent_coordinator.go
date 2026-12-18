@@ -32,6 +32,7 @@ type subagentWatcher struct {
 	cancel          context.CancelFunc
 	targetNodeID    string
 	targetSessionID string
+	rewatchPending  bool
 }
 
 // SubagentCoordinator tracks external subagent child sessions (local or on paired peers),
@@ -263,12 +264,16 @@ func (c *SubagentCoordinator) RewatchSubagent(
 	key := subagentWatcherKey{parentSessionID: st.SessionID, streamID: st.ID}
 
 	c.mu.Lock()
-	_, active := c.watchers[key]
-	c.mu.Unlock()
-	if st.Status == domain.StreamStatusRunning && active {
+	if w, active := c.watchers[key]; active && st.Status == domain.StreamStatusRunning {
+		w.rewatchPending = true
+		c.mu.Unlock()
 		return true, nil
 	}
+	c.mu.Unlock()
 
+	if fresh, getErr := c.host.GetSessionStream(ctx, st.SessionID, st.ID); getErr == nil {
+		st = fresh
+	}
 	st.Status = domain.StreamStatusRunning
 	st.FinishedAt = nil
 	st.HasPendingDialog = false
@@ -329,6 +334,9 @@ func (c *SubagentCoordinator) OnParentStopped(parentSessionID string) {
 				if st.SessionID != parentSessionID {
 					continue
 				}
+				if _, alreadyCancelled := targets[st.ID]; !alreadyCancelled {
+					c.cancelWatcher(parentSessionID, st.ID)
+				}
 				targets[st.ID] = stopTarget{
 					streamID:        st.ID,
 					targetNodeID:    st.TargetNodeID,
@@ -348,14 +356,16 @@ func (c *SubagentCoordinator) OnParentStopped(parentSessionID string) {
 				defer stopWG.Done()
 				stopCtx, cancel := context.WithTimeout(rootCtx, subagentCascadeStopTimeout)
 				defer cancel()
-				if stopErr := c.router.StopSession(stopCtx, target.targetNodeID, target.targetSessionID); stopErr != nil &&
-					!errors.Is(stopErr, domain.ErrNotFound) {
-					c.logger.Warn("cascade stop external subagent failed",
-						"parentSessionId", parentSessionID,
-						"targetNodeId", target.targetNodeID,
-						"targetSessionId", target.targetSessionID,
-						"err", stopErr,
-					)
+				if c.router != nil {
+					if stopErr := c.router.StopSession(stopCtx, target.targetNodeID, target.targetSessionID); stopErr != nil &&
+						!errors.Is(stopErr, domain.ErrNotFound) {
+						c.logger.Warn("cascade stop external subagent failed",
+							"parentSessionId", parentSessionID,
+							"targetNodeId", target.targetNodeID,
+							"targetSessionId", target.targetSessionID,
+							"err", stopErr,
+						)
+					}
 				}
 				cur, getErr := c.host.GetSessionStream(stopCtx, parentSessionID, target.streamID)
 				if getErr != nil {
@@ -427,7 +437,7 @@ func (c *SubagentCoordinator) startWatcher(st domain.Stream) {
 			}
 			c.mu.Unlock()
 		}()
-		c.watchStream(watchCtx, st)
+		c.watchStream(watchCtx, key, entry, st)
 	}()
 }
 
@@ -438,67 +448,79 @@ type subagentTerminalEvent struct {
 	deleted    bool
 }
 
-func (c *SubagentCoordinator) watchStream(watchCtx context.Context, st domain.Stream) {
+func (c *SubagentCoordinator) watchStream(
+	watchCtx context.Context,
+	key subagentWatcherKey,
+	entry *subagentWatcher,
+	st domain.Stream,
+) {
 	curStream := st
 	backoff := subagentWatchInitialBackoff
 	rootStreamID := curStream.TargetSessionID + ":root"
 
 	for watchCtx.Err() == nil {
 		onlineCh := c.peerOnlineSignal(curStream.TargetNodeID)
-		sub, err := c.router.SubscribeSession(watchCtx, curStream.TargetNodeID, curStream.TargetSessionID, "", 0)
-		if err != nil {
-			if watchCtx.Err() != nil {
-				return
-			}
-			if errors.Is(err, domain.ErrNotFound) {
-				c.completeAndWake(watchCtx, &curStream, subagentTerminalEvent{
-					turnStatus: domain.TurnStatusInterrupted,
-					wakeToken:  "deleted:" + curStream.TargetSessionID,
-					deleted:    true,
-				})
-				return
-			}
-			backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
-			continue
-		}
-
-		backoff = subagentWatchInitialBackoff
-		init := sub.Initial()
-		if init.Snapshot == nil {
-			sub.Close()
-			backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
-			continue
-		}
-
-		openDialogs, term := inspectSubagentSnapshot(init.Snapshot, rootStreamID, curStream.WakeDeliveredTurnID)
-		c.syncPendingDialog(watchCtx, &curStream, len(openDialogs) > 0)
-		if term != nil {
-			sub.Close()
-			c.completeAndWake(watchCtx, &curStream, *term)
-			return
-		}
-
-		term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, &curStream, openDialogs)
-		sub.Close()
+		term, needBackoff, subErr := c.watchUntilTerminal(watchCtx, rootStreamID, &curStream)
 		if watchCtx.Err() != nil {
 			return
 		}
-		if term != nil {
-			c.completeAndWake(watchCtx, &curStream, *term)
-			return
-		}
-		if errors.Is(subErr, domain.ErrNotFound) {
-			c.completeAndWake(watchCtx, &curStream, subagentTerminalEvent{
+		if term == nil && errors.Is(subErr, domain.ErrNotFound) {
+			term = &subagentTerminalEvent{
 				turnStatus: domain.TurnStatusInterrupted,
 				wakeToken:  "deleted:" + curStream.TargetSessionID,
 				deleted:    true,
-			})
+			}
+		}
+		if term != nil {
+			cont, wakeErr := c.completeAndWake(watchCtx, key, entry, &curStream, *term)
+			if wakeErr != nil {
+				if errors.Is(wakeErr, domain.ErrLaunchSuperseded) {
+					return
+				}
+				backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
+				continue
+			}
+			backoff = subagentWatchInitialBackoff
+			if cont {
+				continue
+			}
 			return
 		}
-		if errors.Is(subErr, domain.ErrNodeOffline) {
+		if needBackoff {
 			backoff = waitReconnectBackoff(watchCtx, onlineCh, backoff)
+			continue
 		}
+		backoff = subagentWatchInitialBackoff
 	}
+}
+
+func (c *SubagentCoordinator) watchUntilTerminal(
+	watchCtx context.Context,
+	rootStreamID string,
+	curStream *domain.Stream,
+) (*subagentTerminalEvent, bool, error) {
+	sub, err := c.router.SubscribeSession(watchCtx, curStream.TargetNodeID, curStream.TargetSessionID, "", 0)
+	if err != nil {
+		return nil, true, err
+	}
+	defer sub.Close()
+
+	init := sub.Initial()
+	if init.Snapshot == nil {
+		return nil, true, nil
+	}
+
+	openDialogs, term := inspectSubagentSnapshot(init.Snapshot, rootStreamID, curStream.WakeDeliveredTurnID)
+	c.syncPendingDialog(watchCtx, curStream, len(openDialogs) > 0)
+	if term != nil {
+		return term, false, nil
+	}
+
+	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, openDialogs)
+	if term != nil {
+		return term, false, nil
+	}
+	return nil, errors.Is(subErr, domain.ErrNodeOffline), subErr
 }
 
 func waitReconnectBackoff(ctx context.Context, onlineCh <-chan struct{}, backoff time.Duration) time.Duration {
@@ -531,6 +553,7 @@ func inspectSubagentSnapshot(
 	}
 
 	var (
+		lastTurnSeq    int64
 		lastTurnToken  string
 		lastTurnStatus domain.TurnStatus
 		lastTurnErr    string
@@ -540,29 +563,33 @@ func inspectSubagentSnapshot(
 			continue
 		}
 		var p domain.TurnEventPayload
-		if json.Unmarshal(ev.PayloadJSON, &p) != nil {
+		if json.Unmarshal(ev.PayloadJSON, &p) != nil || isDeliveryTurnEvent(p) {
 			continue
 		}
 		token := ev.TurnID
 		if token == "" {
 			token = fmt.Sprintf("seq:%d", ev.Seq)
 		}
+		lastTurnSeq = ev.Seq
 		lastTurnToken = token
 		lastTurnStatus = p.Status
 		lastTurnErr = firstNonEmpty(p.ErrorMessage, p.ErrorCode)
 	}
 
-	if isTerminalTurnStatus(lastTurnStatus) &&
-		lastTurnToken != "" &&
-		lastTurnToken != wakeDeliveredTurnID &&
-		isTerminalChildSessionStatus(snap.Session.Status) {
-		return openDialogs, &subagentTerminalEvent{
-			turnStatus: lastTurnStatus,
-			wakeToken:  lastTurnToken,
-			errDetail:  lastTurnErr,
-		}
+	if !isTerminalTurnStatus(lastTurnStatus) ||
+		lastTurnToken == "" ||
+		!isTerminalChildSessionStatus(snap.Session.Status) {
+		return openDialogs, nil
 	}
-	return openDialogs, nil
+	if lastTurnToken == wakeDeliveredTurnID &&
+		(hasActiveQueuedMessages(snap.Queue) || hasPendingTurnAfterSeq(snap.Events, rootStreamID, lastTurnSeq, lastTurnToken)) {
+		return openDialogs, nil
+	}
+	return openDialogs, &subagentTerminalEvent{
+		turnStatus: lastTurnStatus,
+		wakeToken:  lastTurnToken,
+		errDetail:  lastTurnErr,
+	}
 }
 
 func (c *SubagentCoordinator) consumeLiveEvents(
@@ -598,7 +625,7 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 					continue
 				}
 				var p domain.TurnEventPayload
-				if json.Unmarshal(ev.PayloadJSON, &p) != nil {
+				if json.Unmarshal(ev.PayloadJSON, &p) != nil || isDeliveryTurnEvent(p) {
 					continue
 				}
 				if !isTerminalTurnStatus(p.Status) {
@@ -640,11 +667,13 @@ func (c *SubagentCoordinator) syncPendingDialog(ctx context.Context, curStream *
 
 func (c *SubagentCoordinator) completeAndWake(
 	watchCtx context.Context,
+	key subagentWatcherKey,
+	entry *subagentWatcher,
 	curStream *domain.Stream,
 	term subagentTerminalEvent,
-) {
+) (bool, error) {
 	if watchCtx.Err() != nil {
-		return
+		return false, watchCtx.Err()
 	}
 	opCtx, cancel := context.WithTimeout(watchCtx, subagentWakeOpTimeout)
 	defer cancel()
@@ -663,37 +692,106 @@ func (c *SubagentCoordinator) completeAndWake(
 	}
 	wakeText := formatSubagentWakeText(*curStream, streamStatus, finalAssistant, term.errDetail, term.deleted)
 
-	now := time.Now().UTC()
-	curStream.Status = streamStatus
-	curStream.HasPendingDialog = false
-	curStream.FinishedAt = &now
-	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil {
-		if !errors.Is(err, domain.ErrNotFound) {
-			c.logger.Warn("mark external subagent stream terminal failed",
+	// Persist the wake (and wake_delivered_turn_id) BEFORE marking the parent stream terminal
+	// so transient wake failures keep the stream running for retry/startup recovery.
+	_, wakeErr := c.host.DeliverSubagentWake(opCtx, domain.SubagentWakeRequest{
+		ParentSessionID: curStream.SessionID,
+		StreamID:        curStream.ID,
+		WakeToken:       term.wakeToken,
+		Text:            wakeText,
+	})
+	parentMissing := errors.Is(wakeErr, domain.ErrNotFound)
+	if wakeErr != nil && !parentMissing {
+		c.logger.Warn("deliver subagent wake failed",
+			"parentSessionId", curStream.SessionID,
+			"streamId", curStream.ID,
+			"wakeToken", term.wakeToken,
+			"err", wakeErr,
+		)
+		return false, wakeErr
+	}
+
+	curStream.WakeDeliveredTurnID = term.wakeToken
+	if !term.deleted && !parentMissing && c.hasFollowUpWork(opCtx, curStream, entry) {
+		curStream.Status = domain.StreamStatusRunning
+		curStream.FinishedAt = nil
+		curStream.HasPendingDialog = false
+		if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				return false, nil
+			}
+			c.logger.Warn("keep external subagent stream running for follow-up failed",
 				"parentSessionId", curStream.SessionID,
 				"streamId", curStream.ID,
 				"err", err,
 			)
 		}
-		return
+		return true, nil
 	}
 
-	if watchCtx.Err() != nil {
-		return
-	}
-	if _, err := c.host.DeliverSubagentWake(opCtx, domain.SubagentWakeRequest{
-		ParentSessionID: curStream.SessionID,
-		StreamID:        curStream.ID,
-		WakeToken:       term.wakeToken,
-		Text:            wakeText,
-	}); err != nil && !errors.Is(err, domain.ErrNotFound) {
-		c.logger.Warn("deliver subagent wake failed",
+	now := time.Now().UTC()
+	curStream.Status = streamStatus
+	curStream.HasPendingDialog = false
+	curStream.FinishedAt = &now
+	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return false, nil
+		}
+		c.logger.Warn("mark external subagent stream terminal failed",
 			"parentSessionId", curStream.SessionID,
 			"streamId", curStream.ID,
-			"wakeToken", term.wakeToken,
 			"err", err,
 		)
+		return false, err
 	}
+
+	c.mu.Lock()
+	if !term.deleted && !parentMissing && entry != nil && entry.rewatchPending {
+		entry.rewatchPending = false
+		c.mu.Unlock()
+		curStream.Status = domain.StreamStatusRunning
+		curStream.FinishedAt = nil
+		curStream.HasPendingDialog = false
+		if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			c.logger.Warn("re-arm external subagent stream after concurrent rewatch failed",
+				"parentSessionId", curStream.SessionID,
+				"streamId", curStream.ID,
+				"err", err,
+			)
+		}
+		return true, nil
+	}
+	if c.watchers[key] == entry {
+		delete(c.watchers, key)
+	}
+	c.mu.Unlock()
+	return false, nil
+}
+
+func (c *SubagentCoordinator) hasFollowUpWork(
+	ctx context.Context,
+	curStream *domain.Stream,
+	entry *subagentWatcher,
+) bool {
+	c.mu.Lock()
+	rewatch := entry != nil && entry.rewatchPending
+	if rewatch {
+		entry.rewatchPending = false
+	}
+	c.mu.Unlock()
+	if rewatch {
+		return true
+	}
+	if c.router == nil {
+		return false
+	}
+	detail, err := c.router.GetSessionDetail(ctx, curStream.TargetNodeID, curStream.TargetSessionID)
+	if err != nil {
+		return false
+	}
+	return (detail.QueuedCount > 0 && !detail.Session.QueuePaused) ||
+		detail.Session.Status == domain.SessionStatusRunning ||
+		detail.Session.Status == domain.SessionStatusWaitingInput
 }
 
 func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, nodeID, sessionID string) string {
@@ -786,6 +884,60 @@ func isOpenDialogState(state domain.DialogState) bool {
 
 func isSubagentRootStream(streamID, rootStreamID string) bool {
 	return streamID == "" || streamID == "root" || streamID == rootStreamID
+}
+
+func isDeliveryTurnEvent(payload domain.TurnEventPayload) bool {
+	return payload.DeliveryAttemptID != "" ||
+		payload.DeliveryEvidence != "" ||
+		payload.DeliveryState != ""
+}
+
+func hasActiveQueuedMessages(queue []domain.QueuedMessage) bool {
+	for _, q := range queue {
+		if q.State == domain.QueuedMessageStateQueued || q.State == domain.QueuedMessageStateDispatching {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPendingTurnAfterSeq(
+	events []domain.StreamEvent,
+	rootStreamID string,
+	afterSeq int64,
+	lastTurnToken string,
+) bool {
+	pendingAttempts := make(map[string]struct{})
+	hasUnkeyed := false
+	for _, ev := range events {
+		if ev.Seq <= afterSeq || !isSubagentRootStream(ev.StreamID, rootStreamID) {
+			continue
+		}
+		switch ev.Kind {
+		case domain.StreamEventKindMessage:
+			if ev.TurnID == "" || ev.TurnID == lastTurnToken {
+				continue
+			}
+			var p domain.MessageEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) != nil || p.Role != "user" {
+				continue
+			}
+			if p.DeliveryAttemptID != "" {
+				pendingAttempts[p.DeliveryAttemptID] = struct{}{}
+			} else {
+				hasUnkeyed = true
+			}
+		case domain.StreamEventKindTurn:
+			var p domain.TurnEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) != nil || p.DeliveryAttemptID == "" {
+				continue
+			}
+			if p.DeliveryState == domain.DeliveryStateNotSent {
+				delete(pendingAttempts, p.DeliveryAttemptID)
+			}
+		}
+	}
+	return hasUnkeyed || len(pendingAttempts) > 0
 }
 
 func isTerminalTurnStatus(status domain.TurnStatus) bool {

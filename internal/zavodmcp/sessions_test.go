@@ -36,6 +36,7 @@ type mcpFakeDriver struct {
 
 	mu           sync.Mutex
 	holdTurn     bool
+	notSent      bool
 	turnStarted  chan string
 	releaseTurn  chan struct{}
 	steeredTexts []string
@@ -105,9 +106,13 @@ func (s *mcpFakeDriverSession) SendInput(_ context.Context, input domain.TurnInp
 	}
 	s.driver.mu.Lock()
 	hold := s.driver.holdTurn
+	notSent := s.driver.notSent
 	started := s.driver.turnStarted
 	release := s.driver.releaseTurn
 	s.driver.mu.Unlock()
+	if notSent {
+		return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "send_rejected"}
+	}
 
 	go func() {
 		if hold {

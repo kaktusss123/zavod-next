@@ -371,6 +371,146 @@ describe("Hidden subagent sessions, external inspector dialogs, and subagent_wak
     }
   });
 
+  it("reconciles DialogStore immediately on live session.events dialog frames without snapshotRevision change", async () => {
+    const stores = createTestStores();
+    const externalStream: Stream = {
+      id: "ext:sub-live-dlg",
+      sessionId: "sess-parent",
+      parentStreamId: "sess-parent:root",
+      parentToolCallId: "ext:sub-live-dlg",
+      role: "subagent",
+      title: "Live Dialog Worker",
+      harness: "codex",
+      status: "running",
+      startedAt: "2026-12-17T10:00:00Z",
+      targetNodeId: "node-local",
+      targetSessionId: "sub-live-dlg",
+      hasPendingDialog: true,
+    };
+
+    activateSession(stores, [], { id: "sess-parent", title: "Parent Session" });
+    stores.session.streams = [
+      makeRootStream({ id: "sess-parent:root", sessionId: "sess-parent" }),
+      externalStream,
+    ];
+
+    const openSpy = vi.spyOn(stores.subagentSession, "open");
+    // Hold respondDialog pending so DialogStore stays in "submitting" until live WS event resolves it.
+    vi.spyOn(stores.api, "respondDialog").mockImplementation(() => new Promise(() => {}));
+
+    const comp = mount(SubagentTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        subagentSession: stores.subagentSession,
+        dialogStore: stores.dialogs,
+        composer: stores.composer,
+        api: stores.api,
+        getNode: (id: string) => stores.shell.getNode(id),
+        active: true,
+      },
+    });
+
+    try {
+      await flushAll();
+      const rowBtn = host.querySelector<HTMLButtonElement>('[data-testid="agent-row"]');
+      expect(rowBtn).not.toBeNull();
+      rowBtn!.click();
+      await flushAll();
+
+      const activeSubId = openSpy.mock.results[0]?.value as string;
+      const pendingDialog: Dialog = {
+        requestId: "req-live-1",
+        sessionId: "sub-live-dlg",
+        streamId: "sub-live-dlg:root",
+        kind: "approval",
+        state: "pending",
+        schemaJson: {},
+        payloadJson: { title: "Allow command?" },
+        createdAt: "2026-12-17T10:00:05Z",
+      };
+
+      stores.subagentSession.handleFrame({
+        type: "session.snapshot",
+        subId: activeSubId,
+        nodeId: "node-local",
+        sessionId: "sub-live-dlg",
+        nodeEpoch: "epoch-local",
+        seq: 2,
+        state: {
+          session: makeSession({
+            id: "sub-live-dlg",
+            title: "Live Dialog Worker",
+            kind: "subagent",
+            parentNodeId: "node-local",
+            parentSessionId: "sess-parent",
+            subagentDepth: 1,
+            status: "waiting_input",
+          }),
+          streams: [
+            makeRootStream({
+              id: "sub-live-dlg:root",
+              sessionId: "sub-live-dlg",
+              status: "running",
+            }),
+          ],
+          events: [],
+          queue: [],
+          dialogs: [pendingDialog],
+          projects: [],
+          sandboxRestartRequired: false,
+        },
+      });
+      await flushAll();
+
+      // Seed an in-flight dialog operation for the external subagent.
+      void stores.dialogs.submitDialogAnswer("node-local", "sub-live-dlg", "req-live-1", {
+        decision: "accept",
+      });
+      await flushAll();
+
+      const inFlight = stores.dialogs.getOperation("node-local", "sub-live-dlg", "req-live-1");
+      expect(inFlight?.kind).toBe("submitting");
+      const commandId = inFlight && "attempt" in inFlight ? inFlight.attempt.commandId : "";
+      expect(commandId).not.toBe("");
+
+      const prevSnapRev = stores.subagentSession.snapshotRevision;
+
+      // Deliver a live session.events frame resolving the dialog without changing snapshotRevision.
+      stores.subagentSession.handleFrame({
+        type: "session.events",
+        subId: activeSubId,
+        nodeId: "node-local",
+        sessionId: "sub-live-dlg",
+        nodeEpoch: "epoch-local",
+        events: [
+          {
+            seq: 3,
+            sessionId: "sub-live-dlg",
+            streamId: "sub-live-dlg:root",
+            turnId: "turn-1",
+            createdAt: "2026-12-17T10:00:06Z",
+            payload: {
+              kind: "dialog",
+              commandId,
+              dialog: {
+                ...pendingDialog,
+                state: "answered",
+                answerJson: { decision: "accept" },
+              },
+            },
+          },
+        ],
+      });
+      await flushAll();
+
+      expect(stores.subagentSession.snapshotRevision).toBe(prevSnapRev);
+      expect(stores.dialogs.getOperation("node-local", "sub-live-dlg", "req-live-1")).toBeNull();
+    } finally {
+      unmount(comp);
+    }
+  });
+
   it("renders parent StatusBanners pending-dialog alert and opens target subagent on click", async () => {
     const onOpen = vi.fn();
     const pendingStream: Stream = {

@@ -710,6 +710,7 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		return domain.DirectInputLease{Replayed: true, Receipt: r, Attempt: s.attempts[saved.AttemptID]}, nil
 	}
 	text := req.Text
+	effectiveOrigin := req.Origin
 	attachments := req.Attachments
 	var (
 		queueMessageID string
@@ -745,6 +746,9 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		}
 		s.queue[req.SessionID] = append(items[:idx], items[idx+1:]...)
 		text = msg.Text
+		if effectiveOrigin == "" {
+			effectiveOrigin = msg.Origin
+		}
 		attachments = msg.Attachments
 		queueMessageID = msg.ID
 		qEv := s.appendEventLocked(req.SessionID, "", "", domain.StreamEventKindQueue, domain.QueueEventPayload{
@@ -755,7 +759,7 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 		})
 		queueEv = &qEv
 	}
-	if req.QueuedMessage == nil && req.Mode == domain.InputModeSend && req.Origin == "" {
+	if req.QueuedMessage == nil && req.Mode == domain.InputModeSend && effectiveOrigin == "" {
 		sess := s.sessions[req.SessionID]
 		if sess.QueuePaused && len(s.queue[req.SessionID]) == 0 {
 			sess.QueuePaused = false
@@ -780,7 +784,7 @@ func (s *mockStore) BeginDirectInput(_ context.Context, req domain.BeginDirectIn
 	}
 	s.attempts[att.AttemptID] = att
 	ev := s.appendEventLocked(req.SessionID, req.StreamID, req.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-		Kind: domain.StreamEventKindMessage, Role: "user", Text: text, Origin: req.Origin,
+		Kind: domain.StreamEventKindMessage, Role: "user", Text: text, Origin: effectiveOrigin,
 		Attachments: attachments, DeliveryAttemptID: att.AttemptID, DeliveryState: att.State,
 		InputMode: req.Mode, CommandID: req.CommandID, QueueMessageID: queueMessageID,
 	})
@@ -1413,7 +1417,7 @@ func (s *mockStore) InterruptSessionRunningSubagents(_ context.Context, sessionI
 	now := time.Now().UTC()
 	var events []domain.StreamEvent
 	for id, st := range s.streams {
-		if st.SessionID != sessionID || st.Role != domain.StreamRoleSubagent || st.Status != domain.StreamStatusRunning {
+		if st.SessionID != sessionID || st.Role != domain.StreamRoleSubagent || st.Status != domain.StreamStatusRunning || st.TargetSessionID != "" {
 			continue
 		}
 		st.Status = domain.StreamStatusInterrupted

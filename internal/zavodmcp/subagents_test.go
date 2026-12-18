@@ -348,3 +348,131 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 		t.Fatalf("remote inheritProjects=true error = %q, want inheritProjects validation error", inheritErr)
 	}
 }
+
+type spySubagentCoordinator struct {
+	zavodmcp.SubagentCoordinator
+	rewatchCalls int
+}
+
+func (s *spySubagentCoordinator) RewatchSubagent(
+	ctx context.Context,
+	parentSessionID, targetNodeID, targetSessionID string,
+) (bool, error) {
+	s.rewatchCalls++
+	return s.SubagentCoordinator.RewatchSubagent(ctx, parentSessionID, targetNodeID, targetSessionID)
+}
+
+func TestSubagentMCPDeliveryNotSentMarksFailedAndSkipsRewatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	node := newMCPTestNode(t, "local-notsent", "Local NotSent", domain.NodeRoleLocal)
+	if err := node.server.StartSubagents(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	callerRes, err := node.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Orchestrator",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := callerRes.Session
+
+	bridge, err := zavodmcp.Listen(nil, node.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spyCoord := &spySubagentCoordinator{SubagentCoordinator: node.server.Subagents}
+	bridge.SetRouter(node.server.NodeRouter)
+	bridge.SetSubagentCoordinator(spyCoord)
+	t.Cleanup(bridge.Close)
+
+	client := connectMCPClientForSession(t, ctx, caller.WorkspaceDir, bridge.Path)
+
+	// 1. zavod_create_session where initial prompt returns err==nil with DeliveryStateNotSent:
+	// parent external stream must be marked failed (not left running).
+	node.driver.mu.Lock()
+	node.driver.notSent = true
+	node.driver.mu.Unlock()
+
+	var failedCreate struct {
+		StreamID    string `json:"streamId"`
+		InitialTurn *struct {
+			DeliveryState domain.DeliveryState `json:"deliveryState"`
+		} `json:"initialTurn"`
+	}
+	callMCPJSON(t, ctx, client, "zavod_create_session", map[string]any{
+		"kind":    "subagent",
+		"harness": "codex",
+		"prompt":  "initial failing send",
+	}, &failedCreate)
+	if failedCreate.InitialTurn == nil || failedCreate.InitialTurn.DeliveryState != domain.DeliveryStateNotSent {
+		t.Fatalf("expected initialTurn deliveryState=not_sent, got %+v", failedCreate)
+	}
+	failedStream, err := node.store.GetSessionStream(ctx, caller.ID, failedCreate.StreamID)
+	if err != nil {
+		t.Fatalf("GetSessionStream failed launch: %v", err)
+	}
+	if failedStream.Status != domain.StreamStatusFailed || failedStream.FinishedAt == nil {
+		t.Fatalf("parent stream after not_sent initial prompt = %+v, want failed with FinishedAt", failedStream)
+	}
+
+	// 2. Create a healthy subagent, let turn 1 complete, then trigger a not_sent follow-up via zavod_send_message:
+	// RewatchSubagent must NOT be called and the stream must remain completed.
+	node.driver.mu.Lock()
+	node.driver.notSent = false
+	node.driver.mu.Unlock()
+
+	var okCreate struct {
+		StreamID string `json:"streamId"`
+		Session  struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, client, "zavod_create_session", map[string]any{
+		"kind":    "subagent",
+		"harness": "codex",
+		"prompt":  "healthy turn 1",
+	}, &okCreate)
+
+	deadline := time.Now().Add(3 * time.Second)
+	completed := false
+	for time.Now().Before(deadline) {
+		st, gErr := node.store.GetSessionStream(ctx, caller.ID, okCreate.StreamID)
+		if gErr == nil && st.Status == domain.StreamStatusCompleted {
+			completed = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !completed {
+		t.Fatal("healthy subagent stream did not reach completed status")
+	}
+
+	node.driver.mu.Lock()
+	node.driver.notSent = true
+	node.driver.mu.Unlock()
+
+	var sendResp struct {
+		DeliveryState domain.DeliveryState `json:"deliveryState"`
+	}
+	callMCPJSON(t, ctx, client, "zavod_send_message", map[string]any{
+		"sessionId": okCreate.Session.ID,
+		"text":      "follow-up not sent",
+	}, &sendResp)
+	if sendResp.DeliveryState != domain.DeliveryStateNotSent {
+		t.Fatalf("zavod_send_message deliveryState = %q, want %q", sendResp.DeliveryState, domain.DeliveryStateNotSent)
+	}
+	if spyCoord.rewatchCalls != 0 {
+		t.Fatalf("RewatchSubagent called %d times on not_sent follow-up, want 0", spyCoord.rewatchCalls)
+	}
+	streamAfter, err := node.store.GetSessionStream(ctx, caller.ID, okCreate.StreamID)
+	if err != nil {
+		t.Fatalf("GetSessionStream after not_sent follow-up: %v", err)
+	}
+	if streamAfter.Status != domain.StreamStatusCompleted {
+		t.Fatalf("stream status after not_sent follow-up = %q, want completed", streamAfter.Status)
+	}
+}

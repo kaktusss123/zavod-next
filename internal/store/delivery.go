@@ -220,6 +220,7 @@ func (s *Store) BeginDirectInput(
 		now := s.now()
 		nowStr := formatTime(now)
 		text := req.Text
+		effectiveOrigin := req.Origin
 		attachments := req.Attachments
 		secretFiles := req.SecretFiles
 		var (
@@ -235,6 +236,9 @@ func (s *Store) BeginDirectInput(
 				return err
 			}
 			text = promoted.Text
+			if effectiveOrigin == "" {
+				effectiveOrigin = promoted.Origin
+			}
 			attachments = promoted.Attachments
 			secretFiles = promoted.SecretFiles
 			queueMessageID = promoted.ID
@@ -286,7 +290,7 @@ func (s *Store) BeginDirectInput(
 		// explicitly starts a new direct turn with an empty queue, clear that
 		// stale pause so future queued messages and delivery guards behave normally.
 		// Synthetic system turns (update_resume, subagent_wake) never unpause a queue.
-		if queuePaused && req.Mode == domain.InputModeSend && req.Origin == "" {
+		if queuePaused && req.Mode == domain.InputModeSend && effectiveOrigin == "" {
 			queued, err := q.ListQueuedMessagesBySession(ctx, req.SessionID)
 			if err != nil {
 				return fmt.Errorf("check queued messages before clearing empty pause: %w", err)
@@ -316,7 +320,7 @@ func (s *Store) BeginDirectInput(
 			Kind:                domain.StreamEventKindMessage,
 			Role:                "user",
 			Text:                text,
-			Origin:              req.Origin,
+			Origin:              effectiveOrigin,
 			Attachments:         attachments,
 			SecretFiles:         secretFiles,
 			DeliveryAttemptID:   attemptID,

@@ -263,6 +263,8 @@
     const subSess = store.session;
     if (!nodeId || !sessionId || !subSess || subSess.id !== sessionId) return;
     const key = sessionAddressKey(nodeId, sessionId);
+    const dialogs = store.dialogs;
+    const dialogEvents = store.dialogEvents;
     const snapRev = store.snapshotRevision;
     const hasSnapshot = store.snapshotAddressKey === key && snapRev > 0;
     const isFreshSnapshot =
@@ -278,8 +280,8 @@
       dlgs.reconcileWithSession(
         nodeId,
         sessionId,
-        store.dialogs,
-        store.dialogEvents,
+        dialogs,
+        dialogEvents,
         isFreshSnapshot,
         snapshotReady,
         dialogAnswerMode,

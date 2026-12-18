@@ -97,7 +97,7 @@ func (s *Store) InterruptSessionRunningSubagents(ctx context.Context, sessionID 
 		}
 		now := s.now()
 		for _, st := range streams {
-			if st.Role != string(domain.StreamRoleSubagent) || st.Status != string(domain.StreamStatusRunning) {
+			if st.Role != string(domain.StreamRoleSubagent) || st.Status != string(domain.StreamStatusRunning) || st.TargetSessionID != "" {
 				continue
 			}
 			row, err := q.InterruptSubagentStream(ctx, db.InterruptSubagentStreamParams{

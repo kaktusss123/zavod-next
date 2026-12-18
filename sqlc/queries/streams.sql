@@ -86,7 +86,7 @@ RETURNING *;
 -- name: InterruptSubagentStream :one
 UPDATE streams
 SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
-WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running' AND target_session_id = ''
 RETURNING *;
 
 -- name: InterruptRunningSubagents :many

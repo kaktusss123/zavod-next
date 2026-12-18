@@ -414,7 +414,7 @@ func (q *Queries) InterruptRunningSubagents(ctx context.Context, finishedAt sql.
 const interruptSubagentStream = `-- name: InterruptSubagentStream :one
 UPDATE streams
 SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
-WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running'
+WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running' AND target_session_id = ''
 RETURNING id, session_id, parent_stream_id, parent_tool_call_id, role, title, harness, model_id, status, started_at, finished_at, target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
 `
 
