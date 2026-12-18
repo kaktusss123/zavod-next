@@ -613,6 +613,7 @@
           session,
           lastKnownTurnLaunchSettings,
           modeView.params.activeCapability,
+          { liveTurnSettings: sessionNode?.supportsLiveTurnSettings === true },
         )
       : null,
   );

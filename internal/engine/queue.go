@@ -351,11 +351,20 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		return
 	}
 
+	if freshSess, gErr := e.store.GetSession(ctx, rt.sessionID); gErr == nil {
+		sess = freshSess
+	}
+
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        combineHandoffBrief(handoffBrief, formatDriverInputText(lease.Message.Text, resolvedSecrets)),
 		Attachments: resolvedAttachments,
+		Settings: &domain.TurnSettings{
+			ModelID:       sess.ModelID,
+			ThinkingLevel: sess.ThinkingLevel,
+			ServiceTier:   sess.ServiceTier,
+		},
 	}, guard)
 
 	state := normalizeDeliveryState(outcome.State)

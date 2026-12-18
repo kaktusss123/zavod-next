@@ -79,6 +79,7 @@ func equalCatalogResult(a, b catalogResult) bool {
 	for i := range a.models {
 		if a.models[i].ID != b.models[i].ID ||
 			a.models[i].DisplayName != b.models[i].DisplayName ||
+			a.models[i].Provider != b.models[i].Provider ||
 			a.models[i].IsDefault != b.models[i].IsDefault ||
 			!slices.Equal(a.models[i].ThinkingLevels, b.models[i].ThinkingLevels) {
 			return false
@@ -296,7 +297,7 @@ func modelCatalog(items []modelWire, defaultID string) []domain.ModelInfo {
 			defaultIndex = len(models)
 		}
 		models = append(models, domain.ModelInfo{
-			ID: id, DisplayName: name, ThinkingLevels: item.levels(), IsDefault: id == defaultID,
+			ID: id, DisplayName: name, Provider: item.Provider, ThinkingLevels: item.levels(), IsDefault: id == defaultID,
 		})
 	}
 	// The API's model selector uses the first entry as the default.
@@ -306,4 +307,25 @@ func modelCatalog(items []modelWire, defaultID string) []domain.ModelInfo {
 		models[0] = model
 	}
 	return models
+}
+
+// applyDefaultModel aligns IsDefault and the leading default slot with the
+// resolved capability default model (e.g. from ~/.pi/agent/settings.json).
+func applyDefaultModel(models []domain.ModelInfo, defaultID string) {
+	if defaultID == "" || len(models) == 0 {
+		return
+	}
+	defaultIndex := -1
+	for i := range models {
+		isDef := models[i].ID == defaultID
+		models[i].IsDefault = isDef
+		if isDef && defaultIndex < 0 {
+			defaultIndex = i
+		}
+	}
+	if defaultIndex > 0 {
+		model := models[defaultIndex]
+		copy(models[1:defaultIndex+1], models[:defaultIndex])
+		models[0] = model
+	}
 }

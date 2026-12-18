@@ -734,4 +734,297 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     expect(onClearChange).toHaveBeenCalledWith("serviceTier", null);
     unmount(conflictComp);
   });
+
+  it("renders desktop vertical provider column, Variant B 2-line trigger, sticky headers, multi-token search, and filtered-to-zero CTA for multi-provider Pi catalogs", () => {
+    const piCap: Capabilities = {
+      harness: "pi",
+      models: [
+        {
+          id: "openai-codex/gpt-6-astra",
+          displayName: "GPT-6 Astra",
+          provider: "openai-codex",
+          thinkingLevels: ["low", "high"],
+        },
+        {
+          id: "openai/gpt-6-astra",
+          displayName: "GPT-6 Astra",
+          provider: "openai",
+          thinkingLevels: ["low", "high"],
+        },
+        {
+          id: "openrouter/openai/gpt-6-astra",
+          displayName: "GPT-6 Astra",
+          provider: "openrouter",
+          thinkingLevels: ["low", "high"],
+        },
+        {
+          id: "zai/glm-5.3-flash",
+          displayName: "GLM-5.3-Flash",
+          provider: "zai",
+          thinkingLevels: ["medium"],
+        },
+      ],
+      permissionModes: [],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: false,
+      dialogAnswerMode: "written_to_stdin",
+    };
+
+    const onChange = vi.fn();
+    const comp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [piCap],
+          activeCapability: piCap,
+          catalogKnown: true,
+          harness: "pi",
+          modelId: "openai-codex/gpt-6-astra",
+          thinkingLevel: "high",
+          serviceTier: null,
+          permissionMode: null,
+          permissionModeMetadataChanged: false,
+        },
+        onChange,
+      },
+    });
+    flushSync();
+
+    // Variant B compact 2-line desktop trigger shows provider on second line and full context in aria-label
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+    expect(trigger.querySelector('[data-testid="composer-model-provider"]')?.textContent?.trim()).toBe(
+      "openai-codex",
+    );
+    expect(trigger.textContent).toContain("GPT-6 Astra");
+    expect(trigger.textContent).toContain("high");
+    expect(trigger.getAttribute("aria-label")).toContain("openai-codex");
+
+    const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    const providerCol = menu.querySelector<HTMLElement>('[data-testid="composer-provider-column"]')!;
+    expect(providerCol).not.toBeNull();
+    expect(menu.querySelector('[data-testid="composer-provider-toggle"]')).toBeNull();
+
+    // Vertical provider list shows Все + each provider with active-model dot ONLY on openai-codex
+    const providerOptions = Array.from(
+      providerCol.querySelectorAll<HTMLButtonElement>('[data-testid="composer-provider-option"]'),
+    );
+    expect(providerOptions.map((b) => b.dataset.provider)).toEqual([
+      "all",
+      "openai-codex",
+      "openai",
+      "openrouter",
+      "zai",
+    ]);
+    expect(providerOptions[0].getAttribute("aria-pressed")).toBe("true");
+    expect(providerOptions[1].querySelector('[data-active-provider-dot="true"]')).not.toBeNull();
+    expect(providerOptions[2].querySelector('[data-active-provider-dot="true"]')).toBeNull();
+
+    // "Все" view renders sticky provider group headers
+    const headersAll = Array.from(
+      menu.querySelectorAll<HTMLElement>('[data-testid="composer-provider-group-header"]'),
+    );
+    expect(headersAll.map((h) => h.dataset.provider)).toEqual([
+      "openai-codex",
+      "openai",
+      "openrouter",
+      "zai",
+    ]);
+
+    // Selecting a single provider switches to flat list without redundant group headers
+    const openrouterOpt = providerOptions.find((b) => b.dataset.provider === "openrouter")!;
+    openrouterOpt.click();
+    flushSync();
+    expect(openrouterOpt.getAttribute("aria-pressed")).toBe("true");
+    expect(menu.querySelectorAll('[data-testid="composer-provider-group-header"]').length).toBe(0);
+    const visibleModels = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('button[data-model-id]'),
+    );
+    expect(visibleModels.map((b) => b.dataset.modelId)).toEqual([
+      "openrouter/openai/gpt-6-astra",
+    ]);
+
+    // Searching for "glm" while filtered to "openrouter" shows smart CTA "Показать во всех (1)"
+    const search = menu.querySelector<HTMLInputElement>('[data-testid="composer-model-search"]')!;
+    setSearchValue(search, "glm");
+    const showAllBtn = menu.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-provider-show-all"]',
+    )!;
+    expect(showAllBtn).not.toBeNull();
+    expect(showAllBtn.textContent?.trim()).toBe("Показать во всех (1)");
+    showAllBtn.click();
+    flushSync();
+
+    expect(
+      Array.from(menu.querySelectorAll<HTMLButtonElement>("button[data-model-id]")).map(
+        (b) => b.dataset.modelId,
+      ),
+    ).toEqual(["zai/glm-5.3-flash"]);
+
+    // Multi-token search matches provider + model across tokens
+    setSearchValue(search, "openrouter astra");
+    const matched = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>("button[data-model-id]"),
+    );
+    expect(matched.map((b) => b.dataset.modelId)).toEqual(["openrouter/openai/gpt-6-astra"]);
+    matched[0].click();
+    expect(onChange).toHaveBeenCalledWith("modelId", "openrouter/openai/gpt-6-astra");
+
+    // No slop saved confirmation notes exist anywhere in the menu
+    expect(menu.querySelector('[data-testid="composer-model-saved-note"]')).toBeNull();
+    expect(menu.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
+    expect(menu.querySelector('[data-testid="composer-speed-saved-note"]')).toBeNull();
+
+    unmount(comp);
+  });
+
+  it("handles phone inline provider switcher, single-provider Pi without filter column, legacy Pi fallback, and 0-provider harnesses", () => {
+    const legacyPiCap: Capabilities = {
+      harness: "pi",
+      models: [
+        { id: "openai-codex/gpt-6-astra", displayName: "GPT-6 Astra", thinkingLevels: ["high"] },
+        { id: "openrouter/openai/gpt-6-astra", displayName: "GPT-6 Astra", thinkingLevels: ["high"] },
+      ],
+      permissionModes: [],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: false,
+      dialogAnswerMode: "written_to_stdin",
+    };
+
+    // 1. Phone layout uses inline vertical provider switcher (no desktop aside) and shows provider on trigger Line 2
+    const phoneComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        isPhone: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [legacyPiCap],
+          activeCapability: legacyPiCap,
+          catalogKnown: true,
+          harness: "pi",
+          modelId: "openai-codex/gpt-6-astra",
+          thinkingLevel: "high",
+          serviceTier: null,
+          permissionMode: null,
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+
+    const phoneTrigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+    expect(
+      phoneTrigger.querySelector('[data-testid="composer-model-provider"]')?.textContent?.trim(),
+    ).toBe("openai-codex");
+
+    const phoneMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    expect(phoneMenu.querySelector('[data-testid="composer-provider-column"]')).toBeNull();
+    const toggle = phoneMenu.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-provider-toggle"]',
+    )!;
+    expect(toggle).not.toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    toggle.click();
+    flushSync();
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const inlineList = phoneMenu.querySelector<HTMLElement>(
+      '[data-testid="composer-provider-inline-list"]',
+    )!;
+    expect(inlineList).not.toBeNull();
+    const openrouterInline = inlineList.querySelector<HTMLButtonElement>(
+      '[data-provider="openrouter"]',
+    )!;
+    openrouterInline.click();
+    flushSync();
+
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("openrouter");
+    expect(
+      Array.from(phoneMenu.querySelectorAll<HTMLButtonElement>("button[data-model-id]")).map(
+        (b) => b.dataset.modelId,
+      ),
+    ).toEqual(["openrouter/openai/gpt-6-astra"]);
+    unmount(phoneComp);
+
+    // 2. Single-provider Pi shows provider in trigger without unnecessary provider filter column
+    const singlePiCap: Capabilities = {
+      ...legacyPiCap,
+      models: [
+        { id: "openai-codex/gpt-6-astra", displayName: "GPT-6 Astra", provider: "openai-codex" },
+        { id: "openai-codex/gpt-5.4", displayName: "GPT-5.4", provider: "openai-codex" },
+      ],
+    };
+    const singleComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [singlePiCap],
+          activeCapability: singlePiCap,
+          catalogKnown: true,
+          harness: "pi",
+          modelId: "openai-codex/gpt-6-astra",
+          thinkingLevel: null,
+          serviceTier: null,
+          permissionMode: null,
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+    expect(
+      host.querySelector('[data-testid="composer-model-provider"]')?.textContent?.trim(),
+    ).toBe("openai-codex");
+    const singleMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+    expect(singleMenu.querySelector('[data-testid="composer-provider-column"]')).toBeNull();
+    expect(singleMenu.querySelector('[data-testid="composer-provider-group-header"]')).toBeNull();
+    unmount(singleComp);
+
+    // 3. Zero-provider harness (codex) has neither trigger provider line nor provider column
+    const codexCap: Capabilities = {
+      harness: "codex",
+      models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["high"] }],
+      permissionModes: ["on-request"],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: true,
+      dialogAnswerMode: "protocol_acked",
+    };
+    const codexComp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        open: true,
+        mode: "session",
+        params: {
+          capabilitiesList: [codexCap],
+          activeCapability: codexCap,
+          catalogKnown: true,
+          harness: "codex",
+          modelId: "gpt-5.4",
+          thinkingLevel: "high",
+          serviceTier: null,
+          permissionMode: "on-request",
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    flushSync();
+    expect(host.querySelector('[data-testid="composer-model-provider"]')).toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="composer-provider-column"]'),
+    ).toBeNull();
+    unmount(codexComp);
+  });
 });

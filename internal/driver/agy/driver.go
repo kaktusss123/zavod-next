@@ -341,6 +341,8 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	modeUseConfigOption := len(metadata.Modes.AvailableModes) == 0 && opts.mode.ID != ""
 	s.mu.Lock()
 	s.nativeID = nativeID
+	s.modelConfigID = opts.model.ID
+	s.thoughtConfigID = opts.thought.ID
 	s.modeUseConfigOption = modeUseConfigOption
 	s.modeConfigID = opts.mode.ID
 	s.autoApproveBase = autoApproveBase(metadata.nativeModes(opts))
@@ -351,17 +353,21 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	if err != nil {
 		return catalog{}, err
 	}
-	if s.sink == nil {
-		return openedCatalog, nil
-	}
-	if err := s.sink.OnStreamUpsert(ctx, domain.Stream{
-		ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
-		Title: "Main", Harness: HarnessName, ModelID: model,
-		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
-	}); err != nil {
+	if err := s.emitRootStream(ctx, model); err != nil {
 		return catalog{}, err
 	}
 	return openedCatalog, nil
+}
+
+func (s *Session) emitRootStream(ctx context.Context, modelID string) error {
+	if s.sink == nil {
+		return nil
+	}
+	return s.sink.OnStreamUpsert(ctx, domain.Stream{
+		ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
+		Title: "Main", Harness: HarnessName, ModelID: modelID,
+		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
+	})
 }
 
 func (s *Session) setConfigOption(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, id, fallbackID, value string, target setterTarget, label string) (sessionOptions, error) {
@@ -491,7 +497,18 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		if _, err := s.setConfigOption(ctx, tr, nativeID, opts.thought.ID, "thought_level", requested, setterTargetThought, "thought level"); err != nil {
 			return "", err
 		}
+		thought = requested
 	}
+	s.mu.Lock()
+	if opts.model.ID != "" {
+		s.modelConfigID = opts.model.ID
+	}
+	if opts.thought.ID != "" {
+		s.thoughtConfigID = opts.thought.ID
+	}
+	s.activeModelID = strings.TrimSpace(model)
+	s.activeThinkingLevel = strings.TrimSpace(thought)
+	s.mu.Unlock()
 
 	if err := s.SetPermissionMode(ctx, s.spec.PermissionMode); err != nil {
 		return "", err

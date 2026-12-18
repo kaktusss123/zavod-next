@@ -75,6 +75,7 @@ func (d *Driver) RefreshCapabilities(ctx context.Context) (domain.Capabilities, 
 
 func (d *Driver) buildCapabilities(cat catalogResult) domain.Capabilities {
 	defaultModelID, defaultThinkingLevel := resolveCapabilityDefaults(cat, d.readUserSettings())
+	applyDefaultModel(cat.models, defaultModelID)
 	return domain.Capabilities{
 		Availability:         cat.availability,
 		Harness:              HarnessName,
@@ -210,6 +211,7 @@ func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID str
 	}
 	s.nativeID = state.SessionFile
 	model := state.Model.modelID()
+	thinking := strings.TrimSpace(state.ThinkingLevel)
 	var contextLimit int64
 	if state.Model.ContextWindow != nil && *state.Model.ContextWindow > 0 {
 		contextLimit = *state.Model.ContextWindow
@@ -226,14 +228,22 @@ func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID str
 		} else if model != s.spec.ModelID {
 			contextLimit = 0
 		}
+		if model != s.spec.ModelID {
+			thinking = ""
+		}
 		model = s.spec.ModelID
 	}
-	s.contextLimit = contextLimit
 	if level := s.spec.ThinkingLevel; level != "" {
 		if err := s.rpc.request(ctx, "set_thinking_level", map[string]any{"level": level}, nil); err != nil {
 			return err
 		}
+		thinking = level
 	}
+	s.mu.Lock()
+	s.activeModelID = model
+	s.activeThinkingLevel = thinking
+	s.contextLimit = contextLimit
+	s.mu.Unlock()
 	if s.sink == nil {
 		return nil
 	}

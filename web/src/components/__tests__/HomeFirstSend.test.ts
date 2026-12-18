@@ -1397,11 +1397,8 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     const reopenedModelMenu = await openMenu("composer-model", "composer-model-menu");
     expect(reopenedModelMenu.querySelector('[data-testid="composer-model-saved-note"]')).toBeNull();
-    const thinkingNote = reopenedModelMenu.querySelector(
-      '[data-testid="composer-thinking-saved-note"]',
-    );
-    expect(thinkingNote?.textContent).toContain("Глубина «high» сохранена в настройках сессии.");
-    expect(thinkingNote?.textContent).not.toContain("применил");
+    expect(reopenedModelMenu.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
+    expect(findButtonByText(reopenedModelMenu, "high").getAttribute("aria-pressed")).toBe("true");
     expect(findButtonByText(reopenedModelMenu, "o3", false).textContent).toContain("отклонено");
     await closeMenu(reopenedModelMenu);
 
@@ -1545,9 +1542,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
       1,
     );
     const menuOnReturn = await openMenu("composer-model", "composer-model-menu");
-    expect(
-      menuOnReturn.querySelector('[data-testid="composer-thinking-saved-note"]')?.textContent,
-    ).toContain("Глубина «high» сохранена в настройках сессии.");
+    expect(menuOnReturn.querySelector('[data-testid="composer-thinking-saved-note"]')).toBeNull();
     expect(findButtonByText(menuOnReturn, "high").getAttribute("aria-pressed")).toBe("true");
     await closeMenu(menuOnReturn);
 

@@ -12,13 +12,19 @@ import (
 func TestSessionHandoffConversions(t *testing.T) {
 	t.Parallel()
 
-	nodeAPI := NodeInfoToAPI(domain.NodeInfo{NodeID: "n1", SupportsSessionHandoff: true})
+	nodeAPI := NodeInfoToAPI(domain.NodeInfo{NodeID: "n1", SupportsSessionHandoff: true, SupportsLiveTurnSettings: true})
 	if nodeAPI.SupportsSessionHandoff == nil || !*nodeAPI.SupportsSessionHandoff {
 		t.Fatalf("NodeInfoToAPI supportsSessionHandoff = %v, want true", nodeAPI.SupportsSessionHandoff)
 	}
-	legacyAPI := NodeInfoToAPI(domain.NodeInfo{NodeID: "n2", SupportsSessionHandoff: false})
+	if nodeAPI.SupportsLiveTurnSettings == nil || !*nodeAPI.SupportsLiveTurnSettings {
+		t.Fatalf("NodeInfoToAPI supportsLiveTurnSettings = %v, want true", nodeAPI.SupportsLiveTurnSettings)
+	}
+	legacyAPI := NodeInfoToAPI(domain.NodeInfo{NodeID: "n2", SupportsSessionHandoff: false, SupportsLiveTurnSettings: false})
 	if legacyAPI.SupportsSessionHandoff != nil {
 		t.Fatalf("NodeInfoToAPI legacy supportsSessionHandoff = %v, want nil", legacyAPI.SupportsSessionHandoff)
+	}
+	if legacyAPI.SupportsLiveTurnSettings != nil {
+		t.Fatalf("NodeInfoToAPI legacy supportsLiveTurnSettings = %v, want nil", legacyAPI.SupportsLiveTurnSettings)
 	}
 
 	resAPI := HandoffSessionResultToAPI(domain.HandoffSessionResult{

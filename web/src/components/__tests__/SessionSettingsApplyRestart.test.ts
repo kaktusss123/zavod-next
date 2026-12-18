@@ -341,4 +341,91 @@ describe("Session launch comparison and apply-by-restart confirmation", () => {
       unmount(component);
     }
   });
+
+  it("hides restart footer for model/thinking/serviceTier changes on nodes supporting live turn settings, while keeping it for permissionMode divergence", async () => {
+    const stores = createTestStores();
+    stores.shell.nodes["node-local"] = {
+      ...stores.shell.nodes["node-local"],
+      supportsLiveTurnSettings: true,
+      capabilities: [
+        {
+          ...stores.shell.nodes["node-local"].capabilities[0],
+          models: [
+            { id: "qa-model", displayName: "QA Model", thinkingLevels: ["medium", "high"] },
+            { id: "next-model", displayName: "Next Model", thinkingLevels: ["medium", "high"] },
+          ],
+        },
+      ],
+    };
+
+    activateSession(
+      stores,
+      [
+        {
+          seq: 1,
+          sessionId: "sess-live",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: {
+            kind: "turn",
+            status: "completed",
+            runtimeSettings: {
+              scope: "thread",
+              launch: {
+                harness: "codex",
+                modelId: "qa-model",
+                thinkingLevel: "medium",
+                permissionMode: "workspace-write",
+              },
+            },
+          },
+        },
+      ],
+      {
+        id: "sess-live",
+        status: "idle",
+        modelId: "next-model",
+        thinkingLevel: "high",
+        permissionMode: "workspace-write",
+      },
+    );
+
+    const component = mount(App, {
+      target: host,
+      props: {
+        stores,
+        layout: new LayoutStore({ viewportWidth: 1365, storage: null }),
+        autoStart: false,
+      },
+    });
+
+    try {
+      await flushAll();
+      const modelTrigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+      modelTrigger.click();
+      await flushAll();
+
+      // Model & thinking changed on live-turn-settings node -> no restart prompt!
+      expect(
+        document.body.querySelector('[data-testid="session-runtime-settings-section"]'),
+      ).toBeNull();
+
+      // Permission mode diverges -> restart footer still appears for access mode only
+      stores.session.session = {
+        ...stores.session.session!,
+        permissionMode: "full-access",
+      };
+      await flushAll();
+      const section = document.body.querySelector<HTMLElement>(
+        '[data-testid="session-runtime-settings-section"]',
+      )!;
+      expect(section).not.toBeNull();
+      expect(section.textContent).toContain("Доступ");
+      expect(section.textContent).not.toContain("Модель");
+      expect(section.textContent).not.toContain("Глубина");
+    } finally {
+      unmount(component);
+    }
+  });
 });

@@ -544,6 +544,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsSessionReadAPI:       e.sessionReadStore != nil,
 		SupportsSessionHandoff:       e.supportsSessionHandoff(),
 		SupportsSubagentSessions:     true,
+		SupportsLiveTurnSettings:     true,
 		AutoRenameEnabled:            e.isAutoRenameReady(),
 	}, nil
 }

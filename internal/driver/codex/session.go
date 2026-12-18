@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -210,7 +211,17 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	modelID := s.modelID
 	s.metaMu.RUnlock()
 
-	params := newTurnStartParams(s.spec, []userInput{}, threadID, guard.DeliveryAttemptID, modelID)
+	turnSpec := s.spec
+	effectiveModel := modelID
+	if input.Settings != nil {
+		if m := strings.TrimSpace(input.Settings.ModelID); m != "" {
+			effectiveModel = m
+		}
+		turnSpec.ThinkingLevel = strings.TrimSpace(input.Settings.ThinkingLevel)
+		turnSpec.ServiceTier = strings.TrimSpace(input.Settings.ServiceTier)
+	}
+
+	params := newTurnStartParams(turnSpec, []userInput{}, threadID, guard.DeliveryAttemptID, effectiveModel)
 	budget, err := newInputFrameBudget("turn/start", params, s.cfg.MaxWriteFrameBytes)
 	if err == nil {
 		params.Input, err = buildUserInputs(input, s.spec.WorkspaceDir, budget)
@@ -250,9 +261,18 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		binding:   binding,
 		attemptID: guard.DeliveryAttemptID,
 	}
-	return tracker.waitAndResolve(ctx, binding.done, pending, func(res transport.CallResult, late bool) domain.DeliveryOutcome {
+	outcome := tracker.waitAndResolve(ctx, binding.done, pending, func(res transport.CallResult, late bool) domain.DeliveryOutcome {
 		return s.resolveStartCall(target, res, late)
 	})
+	if outcome.State == domain.DeliveryStateDelivered && effectiveModel != "" && effectiveModel != modelID {
+		s.metaMu.Lock()
+		s.modelID = effectiveModel
+		s.metaMu.Unlock()
+		upsertCtx, cancelUpsert := context.WithTimeout(context.Background(), 5*time.Second)
+		s.emitRootStream(upsertCtx, effectiveModel)
+		cancelUpsert()
+	}
+	return outcome
 }
 
 // Steer injects additional user input into the currently active Codex turn via turn/steer.

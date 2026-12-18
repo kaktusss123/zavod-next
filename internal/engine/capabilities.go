@@ -252,6 +252,7 @@ func cloneCapabilitiesSlice(caps []domain.Capabilities) []domain.Capabilities {
 			models[j] = domain.ModelInfo{
 				ID:                 m.ID,
 				DisplayName:        m.DisplayName,
+				Provider:           m.Provider,
 				ThinkingLevels:     slices.Clone(m.ThinkingLevels),
 				ServiceTiers:       slices.Clone(m.ServiceTiers),
 				DefaultServiceTier: m.DefaultServiceTier,
@@ -291,6 +292,7 @@ func capabilitiesSliceEqual(a, b []domain.Capabilities) bool {
 			am, bm := a[i].Models[j], b[i].Models[j]
 			if am.ID != bm.ID ||
 				am.DisplayName != bm.DisplayName ||
+				am.Provider != bm.Provider ||
 				am.IsDefault != bm.IsDefault ||
 				am.DefaultServiceTier != bm.DefaultServiceTier ||
 				!slices.Equal(am.ThinkingLevels, bm.ThinkingLevels) ||

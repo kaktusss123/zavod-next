@@ -339,10 +339,14 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	if kind == "agent_start" {
 		turn.messageUsageRecorded = false
 		if first {
+			rs := domain.NewLaunchRuntimeSettings(s.spec)
+			if turn.sent != nil {
+				rs.Sent = turn.sent
+			}
 			s.emit(turn.id, domain.StreamEventKindTurn, domain.TurnEventPayload{
 				Kind:            domain.StreamEventKindTurn,
 				Status:          domain.TurnStatusStarted,
-				RuntimeSettings: domain.NewLaunchRuntimeSettings(s.spec),
+				RuntimeSettings: rs,
 			})
 		}
 		return nil
@@ -479,7 +483,10 @@ func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 		}
 	}
 	turn.message = messageState{}
-	if ctxEv := turn.recordUsage(message, s.contextLimit); ctxEv != nil {
+	s.mu.Lock()
+	contextLimit := s.contextLimit
+	s.mu.Unlock()
+	if ctxEv := turn.recordUsage(message, contextLimit); ctxEv != nil {
 		s.emit(turn.id, domain.StreamEventKindContext, *ctxEv)
 	}
 	turn.recordObserved(message)
@@ -559,6 +566,9 @@ func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []
 	payload := result.payload()
 	payload.Usage = turn.usage
 	rs := domain.NewLaunchRuntimeSettings(s.spec)
+	if turn.sent != nil {
+		rs.Sent = turn.sent
+	}
 	if turn.observed != nil {
 		rs.Observed = turn.observed
 		rs.Scope = domain.RuntimeSettingsScopeResponse

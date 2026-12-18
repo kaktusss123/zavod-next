@@ -626,6 +626,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	if fresh.SupportsSubagentSessions {
 		pc.info.SupportsSubagentSessions = true
 	}
+	if fresh.SupportsLiveTurnSettings {
+		pc.info.SupportsLiveTurnSettings = true
+	}
 	pc.info.AutoRenameEnabled = fresh.AutoRenameEnabled
 	pc.info.State = domain.NodeStateOnline
 	pc.info.LastSeenAt = &now

@@ -96,6 +96,18 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	switch update.Type {
 	case "config_option_update":
 		opts := parseConfigOptions(update.ConfigOptions)
+		if opts.model.ID != "" {
+			s.modelConfigID = opts.model.ID
+		}
+		if opts.thought.ID != "" {
+			s.thoughtConfigID = opts.thought.ID
+		}
+		if v := strings.TrimSpace(opts.model.CurrentValue); v != "" {
+			s.activeModelID = v
+		}
+		if v := strings.TrimSpace(opts.thought.CurrentValue); v != "" {
+			s.activeThinkingLevel = v
+		}
 		if modeOpts := flattenOptions(opts.mode.Options); len(modeOpts) > 0 {
 			modes := make([]string, 0, len(modeOpts))
 			for _, opt := range modeOpts {

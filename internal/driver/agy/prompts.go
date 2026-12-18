@@ -105,6 +105,10 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	}
 	s.turn = turn
 	nativeID := s.nativeID
+	modelConfigID := s.modelConfigID
+	thoughtConfigID := s.thoughtConfigID
+	curModel := s.activeModelID
+	curThinking := s.activeThinkingLevel
 	writer := s.registerPromptLocked(ctx, turn)
 	s.mu.Unlock()
 
@@ -113,7 +117,106 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	}
 	s.eventMu.Unlock()
 
+	if input.Settings != nil {
+		if outcome, failed := s.applyTurnSettings(tr, turn, writer, nativeID, input.Settings, modelConfigID, thoughtConfigID, curModel, curThinking, guard); failed {
+			return outcome
+		}
+	}
+
 	return s.sendPrompt(tr, turn, writer, params, guard, true)
+}
+
+func (s *Session) applyTurnSettings(
+	tr *transport.JsonRpcStdioTransport,
+	turn *activeTurn,
+	writer *promptWrite,
+	nativeID string,
+	settings *domain.TurnSettings,
+	modelConfigID, thoughtConfigID, curModel, curThinking string,
+	guard domain.DeliveryGuard,
+) (domain.DeliveryOutcome, bool) {
+	wantModel := strings.TrimSpace(settings.ModelID)
+	wantThinking := strings.TrimSpace(settings.ThinkingLevel)
+	needModel := wantModel != "" && wantModel != curModel
+	needThinking := wantThinking != "" && (wantThinking != curThinking || needModel)
+	if !needModel && !needThinking {
+		return domain.DeliveryOutcome{}, false
+	}
+
+	abortBeforePrompt := func(err error) (domain.DeliveryOutcome, bool) {
+		writer.cancel()
+		s.mu.Lock()
+		stoppingOrClosed := s.closed || turn.stopping
+		s.mu.Unlock()
+		s.finishPrompt(turn, writer, true, "", nil, transport.CallResult{})
+		if stoppingOrClosed && errors.Is(err, context.Canceled) {
+			err = domain.ErrLaunchSuperseded
+		}
+		return writeOutcome(false, err), true
+	}
+
+	checkAuthorized := func() error {
+		s.mu.Lock()
+		if s.closed || turn.stopping || s.turn != turn {
+			s.mu.Unlock()
+			return domain.ErrLaunchSuperseded
+		}
+		s.mu.Unlock()
+		if guard.BeforeWrite != nil {
+			return guard.BeforeWrite()
+		}
+		return nil
+	}
+
+	if needModel {
+		if err := checkAuthorized(); err != nil {
+			return abortBeforePrompt(err)
+		}
+		updatedOpts, err := s.setConfigOption(writer.ctx, tr, nativeID, modelConfigID, "model", wantModel, setterTargetModel, "model")
+		if err != nil {
+			var rpcErr *transport.RPCError
+			if !errors.As(err, &rpcErr) {
+				s.mu.Lock()
+				s.activeModelID = ""
+				s.activeThinkingLevel = ""
+				s.mu.Unlock()
+			}
+			return abortBeforePrompt(err)
+		}
+		curThinking = strings.TrimSpace(updatedOpts.thought.CurrentValue)
+		s.mu.Lock()
+		s.activeModelID = wantModel
+		s.activeThinkingLevel = curThinking
+		if updatedOpts.thought.ID != "" {
+			thoughtConfigID = updatedOpts.thought.ID
+			s.thoughtConfigID = updatedOpts.thought.ID
+		}
+		s.mu.Unlock()
+		upsertCtx, cancelUpsert := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.emitRootStream(upsertCtx, wantModel)
+		cancelUpsert()
+		needThinking = wantThinking != "" && wantThinking != curThinking
+	}
+
+	if needThinking {
+		if err := checkAuthorized(); err != nil {
+			return abortBeforePrompt(err)
+		}
+		if _, err := s.setConfigOption(writer.ctx, tr, nativeID, thoughtConfigID, "thought_level", wantThinking, setterTargetThought, "thought level"); err != nil {
+			var rpcErr *transport.RPCError
+			if !errors.As(err, &rpcErr) {
+				s.mu.Lock()
+				s.activeThinkingLevel = ""
+				s.mu.Unlock()
+			}
+			return abortBeforePrompt(err)
+		}
+		s.mu.Lock()
+		s.activeThinkingLevel = wantThinking
+		s.mu.Unlock()
+	}
+
+	return domain.DeliveryOutcome{}, false
 }
 
 func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
