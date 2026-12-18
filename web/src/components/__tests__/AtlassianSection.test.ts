@@ -308,7 +308,7 @@ describe("Atlassian connections", () => {
     cleanup = async () => { await unmount(component); prefs.destroy(); };
     await settle();
     expect(status).toHaveBeenCalledWith("home");
-    field('[data-testid="settings-node-tab-work"]').click();
+    field('[data-testid="settings-node-scope-work"]').click();
     await settle();
     expect(status).toHaveBeenCalledWith("work");
     click("Подключить");
@@ -317,7 +317,7 @@ describe("Atlassian connections", () => {
     await settle();
     expect(document.body.textContent).not.toContain("Test reader");
     expect(field('[data-setting-field="nodes.atlassian"] input[type="password"]').value).toBe("work-draft");
-    field('[data-testid="settings-node-tab-home"]').click();
+    field('[data-testid="settings-node-scope-home"]').click();
     await settle();
     expect(document.body.textContent).toContain("Test reader");
     expect(document.querySelector('[data-setting-field="nodes.atlassian"] input[type="password"]')).toBeNull();

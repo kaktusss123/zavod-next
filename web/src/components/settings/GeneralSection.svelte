@@ -1,13 +1,15 @@
 <script lang="ts">
   import {
+    DEFAULT_NOTIFICATION_EVENTS,
     getBrowserNotificationPermission,
     requestBrowserNotificationPermission,
+    type NotificationEvents,
   } from "../../lib/backgroundNotifications.js";
-
-  type NotificationPermissionState = NotificationPermission | "unsupported";
   import {
     DEFAULT_BUSY_SUBMIT_PREFERENCE,
     formatLocalPreferenceValue,
+    isDefaultNotificationEvents,
+    serializeNotificationEvents,
     type BusySubmitPreference,
     type PreferencesStore,
     type SinglePreferenceUndoSpec,
@@ -18,11 +20,17 @@
   import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import Switch from "../ui/Switch.svelte";
   import SettingsResetPreview from "./SettingsResetPreview.svelte";
+  import SettingsRow from "./SettingsRow.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import type { PendingResetPreview } from "./types.js";
+
+  type NotificationPermissionState = NotificationPermission | "unsupported";
 
   interface Props {
     preferences: PreferencesStore;
+    localNodeName?: string;
     isPhone?: boolean;
+    highlightedField?: string | null;
     pendingReset: PendingResetPreview | null;
     onRequestReset: (preview: PendingResetPreview) => void;
     onConfirmReset: () => void;
@@ -32,7 +40,9 @@
 
   let {
     preferences,
+    localNodeName = "",
     isPhone = false,
+    highlightedField = null,
     pendingReset,
     onRequestReset,
     onConfirmReset,
@@ -50,8 +60,20 @@
     { value: "queue", label: "Поставить в очередь", testId: "pref-busy-queue" },
   ];
 
+  const eventChips: readonly {
+    readonly key: keyof NotificationEvents;
+    readonly label: string;
+  }[] = [
+    { key: "waitingInput", label: "Ждёт ответа" },
+    { key: "error", label: "Ошибка" },
+    { key: "turnCompleted", label: "Ход завершён" },
+  ];
+
   const modifiedBusy = $derived(
     preferences.busySubmitMode !== DEFAULT_BUSY_SUBMIT_PREFERENCE,
+  );
+  const modifiedEvents = $derived(
+    !isDefaultNotificationEvents(preferences.notificationEvents),
   );
   const deliveryModified = $derived(
     preferences.getModifiedFieldsForSection("delivery"),
@@ -114,6 +136,24 @@
     }
   }
 
+  function handleEventsChange(next: NotificationEvents): void {
+    const prev = { ...preferences.notificationEvents };
+    if (
+      prev.waitingInput === next.waitingInput &&
+      prev.error === next.error &&
+      prev.turnCompleted === next.turnCompleted
+    ) {
+      return;
+    }
+    preferences.setNotificationEvents(next);
+    const saved = { ...preferences.notificationEvents };
+    onNotifySingleChange(
+      "Сохранено",
+      `О чём сообщать: ${formatLocalPreferenceValue("notificationEvents", serializeNotificationEvents(saved))}`,
+      { field: "notificationEvents", previousValue: prev, expectedValue: saved },
+    );
+  }
+
   function handleSoundToggle(next: boolean): void {
     const prev = preferences.notificationsSound;
     if (prev === next) return;
@@ -140,7 +180,7 @@
     onRequestReset({
       sectionId: "delivery",
       target: "delivery",
-      title: "Сбросить «Отправка и уведомления»?",
+      title: "Сбросить «Ввод и уведомления»?",
       changes,
     });
   }
@@ -149,11 +189,11 @@
 <div class="space-y-6" data-testid="settings-section-delivery">
   <div class="flex flex-wrap items-start justify-between gap-3">
     <div>
-      <h2 class="text-base font-semibold tracking-[-0.015em] text-text-primary">
-        Отправка и уведомления
+      <h2 class="text-base font-semibold tracking-[-0.015em] text-text-primary [text-wrap:balance]">
+        Ввод и уведомления
       </h2>
-      <p class="mt-1 text-[0.8125rem] text-text-muted">
-        Поведение отправки во время активного хода и фоновые уведомления браузера.
+      <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
+        Общие для всех браузеров, открытых через {localNodeName || "локальный узел"}.
       </p>
     </div>
     {#if deliveryModified.length > 0 && !showingDeliveryReset}
@@ -177,66 +217,49 @@
     />
   {/if}
 
-  <section class="space-y-2.5">
-    <div class="flex items-center justify-between gap-2">
-      <h3 class="text-[0.8125rem] font-medium text-text-secondary">Отправка</h3>
-      {#if modifiedBusy}
-        <button
-          type="button"
-          aria-label="Сбросить отправку по умолчанию"
-          title="Сбросить по умолчанию"
-          onclick={() => handleBusyChange(DEFAULT_BUSY_SUBMIT_PREFERENCE)}
-          class="inline-flex h-6 w-6 items-center justify-center rounded text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
-        >
-          <Icon name="rotate-ccw" size={12} />
-        </button>
-      {/if}
-    </div>
+  <SettingsSection title="Когда агент уже отвечает">
+    <SettingsRow
+      title="Enter во время работы"
+      description={busyShortcutHint}
+      fieldId="busySubmitMode"
+      highlighted={highlightedField === "busySubmitMode"}
+      modified={modifiedBusy}
+      resetLabel="Сбросить отправку по умолчанию"
+      resetTestId="pref-busy-reset"
+      onReset={() => handleBusyChange(DEFAULT_BUSY_SUBMIT_PREFERENCE)}
+      {isPhone}
+    >
+      {#snippet control()}
+        <SegmentedControl
+          options={busyOptions}
+          value={preferences.busySubmitMode}
+          ariaLabel="Отправка во время работы"
+          testId="pref-busy-submit-mode"
+          {isPhone}
+          onChange={handleBusyChange}
+        />
+      {/snippet}
+    </SettingsRow>
+  </SettingsSection>
 
-    <div class="rounded-lg border border-border-subtle bg-bg-surface">
-      <div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-        <div class="min-w-0 flex-1">
-          <div class="text-[0.8125rem] font-medium text-text-primary">
-            Когда агент уже отвечает
-          </div>
-          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
-            {busyShortcutHint}
-          </p>
-        </div>
-        <div class="shrink-0">
-          <SegmentedControl
-            options={busyOptions}
-            value={preferences.busySubmitMode}
-            ariaLabel="Отправка во время работы"
-            testId="pref-busy-submit-mode"
-            {isPhone}
-            onChange={handleBusyChange}
-          />
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="space-y-2.5">
-    <h3 class="text-[0.8125rem] font-medium text-text-secondary">
-      Уведомления в фоне
-    </h3>
-
-    <div class="divide-y divide-border-subtle rounded-lg border border-border-subtle bg-bg-surface">
-      <div class="flex items-center justify-between gap-4 px-4 py-3.5">
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="text-[0.8125rem] font-medium text-text-primary">
-              Системные уведомления
-            </span>
-            {#if preferences.notificationsEnabled}
-              <Badge tone={permissionTone}>{permissionLabel}</Badge>
-            {/if}
-          </div>
-          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
-            Когда вкладка свёрнута, а агент ждёт ответа или остановился с ошибкой.
-          </p>
-        </div>
+  <SettingsSection title="Уведомления в фоне">
+    <SettingsRow
+      title="Системные уведомления"
+      description="Когда вкладка свёрнута и в задаче наступило выбранное событие."
+      fieldId="notificationsEnabled"
+      highlighted={highlightedField === "notificationsEnabled"}
+      modified={preferences.notificationsEnabled}
+      resetLabel="Сбросить системные уведомления по умолчанию"
+      resetTestId="pref-notifications-enabled-reset"
+      onReset={() => void handleNotificationsToggle(false)}
+      {isPhone}
+    >
+      {#snippet badge()}
+        {#if preferences.notificationsEnabled}
+          <Badge tone={permissionTone}>{permissionLabel}</Badge>
+        {/if}
+      {/snippet}
+      {#snippet control()}
         <Switch
           checked={preferences.notificationsEnabled}
           ariaLabel="Системные уведомления в фоне"
@@ -244,38 +267,84 @@
           {isPhone}
           onChange={(next) => void handleNotificationsToggle(next)}
         />
+      {/snippet}
+    </SettingsRow>
+
+    {#if preferences.notificationsEnabled && permissionState !== "granted" && permissionState !== "unsupported"}
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-status-warning-soft/35 px-4 py-2.5 text-xs">
+        <span class="text-text-secondary">
+          {permissionState === "denied"
+            ? "Браузер заблокировал уведомления для этого адреса — разрешите их в настройках сайта."
+            : "Чтобы получать уведомления в фоне, подтвердите запрос браузера."}
+        </span>
+        {#if permissionState === "default"}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={requestingPermission}
+            data-testid="settings-notifications-request-btn"
+            onclick={() => void handleRequestPermission()}
+          >
+            Разрешить
+          </Button>
+        {/if}
       </div>
+    {/if}
 
-      {#if preferences.notificationsEnabled && permissionState !== "granted" && permissionState !== "unsupported"}
-        <div class="flex flex-wrap items-center justify-between gap-2 bg-status-warning-soft/35 px-4 py-2.5 text-xs">
-          <span class="text-text-secondary">
-            {permissionState === "denied"
-              ? "Браузер заблокировал уведомления для этого адреса — разрешите их в настройках сайта."
-              : "Чтобы получать уведомления в фоне, подтвердите запрос браузера."}
-          </span>
-          {#if permissionState === "default"}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={requestingPermission}
-              data-testid="settings-notifications-request-btn"
-              onclick={() => void handleRequestPermission()}
+    <SettingsRow
+      title="О чём сообщать"
+      description="Системные уведомления и звук."
+      fieldId="notificationEvents"
+      highlighted={highlightedField === "notificationEvents"}
+      modified={modifiedEvents}
+      resetLabel="Сбросить события уведомлений по умолчанию"
+      resetTestId="pref-notification-events-reset"
+      onReset={() => handleEventsChange({ ...DEFAULT_NOTIFICATION_EVENTS })}
+      {isPhone}
+    >
+      {#snippet control()}
+        <div
+          role="group"
+          aria-label="О чём сообщать"
+          data-testid="pref-notification-events"
+          class="flex flex-wrap items-center gap-1.5"
+        >
+          {#each eventChips as chip (chip.key)}
+            {@const active = preferences.notificationEvents[chip.key]}
+            <button
+              type="button"
+              data-testid="pref-notif-event-{chip.key}"
+              aria-pressed={active}
+              onclick={() =>
+                handleEventsChange({
+                  ...preferences.notificationEvents,
+                  [chip.key]: !active,
+                })}
+              class="inline-flex items-center rounded-full border px-3 py-1 text-xs transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring {isPhone
+                ? 'min-h-[44px]'
+                : 'min-h-[28px]'} {active
+                ? 'border-card-active-border/70 bg-bg-elevated font-medium text-text-primary'
+                : 'border-border-subtle bg-bg-field text-text-muted hover:border-border-default hover:text-text-primary'}"
             >
-              Разрешить
-            </Button>
-          {/if}
+              {chip.label}
+            </button>
+          {/each}
         </div>
-      {/if}
+      {/snippet}
+    </SettingsRow>
 
-      <div class="flex items-center justify-between gap-4 px-4 py-3.5">
-        <div class="min-w-0 flex-1">
-          <div class="text-[0.8125rem] font-medium text-text-primary">
-            Тихий звуковой сигнал
-          </div>
-          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
-            Короткий мягкий тон при ожидании ответа в фоновой вкладке. Работает независимо от системных уведомлений.
-          </p>
-        </div>
+    <SettingsRow
+      title="Тихий звуковой сигнал"
+      description="Короткий мягкий тон в фоновой вкладке. Работает и без системных уведомлений."
+      fieldId="notificationsSound"
+      highlighted={highlightedField === "notificationsSound"}
+      modified={preferences.notificationsSound}
+      resetLabel="Сбросить звук уведомлений по умолчанию"
+      resetTestId="pref-notifications-sound-reset"
+      onReset={() => handleSoundToggle(false)}
+      {isPhone}
+    >
+      {#snippet control()}
         <Switch
           checked={preferences.notificationsSound}
           ariaLabel="Тихий звуковой сигнал уведомлений"
@@ -283,7 +352,7 @@
           {isPhone}
           onChange={handleSoundToggle}
         />
-      </div>
-    </div>
-  </section>
+      {/snippet}
+    </SettingsRow>
+  </SettingsSection>
 </div>

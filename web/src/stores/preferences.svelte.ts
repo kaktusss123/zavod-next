@@ -76,12 +76,47 @@ export function normalizeNotificationEvents(
   };
 }
 
-function isDefaultNotificationEvents(events: NotificationEvents): boolean {
+export function isDefaultNotificationEvents(events: NotificationEvents): boolean {
   return (
     events.waitingInput === DEFAULT_NOTIFICATION_EVENTS.waitingInput &&
     events.error === DEFAULT_NOTIFICATION_EVENTS.error &&
     events.turnCompleted === DEFAULT_NOTIFICATION_EVENTS.turnCompleted
   );
+}
+
+export function notificationEventsEqual(
+  a: NotificationEvents,
+  b: NotificationEvents,
+): boolean {
+  return (
+    a.waitingInput === b.waitingInput &&
+    a.error === b.error &&
+    a.turnCompleted === b.turnCompleted
+  );
+}
+
+export function serializeNotificationEvents(events: NotificationEvents): string {
+  const normalized = normalizeNotificationEvents(events);
+  return JSON.stringify({
+    waitingInput: normalized.waitingInput,
+    error: normalized.error,
+    turnCompleted: normalized.turnCompleted,
+  });
+}
+
+export function parseNotificationEvents(
+  raw: string | null | undefined,
+): NotificationEvents {
+  if (!raw) return { ...DEFAULT_NOTIFICATION_EVENTS };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ...DEFAULT_NOTIFICATION_EVENTS };
+    }
+    return normalizeNotificationEvents(parsed as Partial<NotificationEvents>);
+  } catch {
+    return { ...DEFAULT_NOTIFICATION_EVENTS };
+  }
 }
 
 /** Returns undefined (automatic selection) when no harness is configured. */
@@ -195,6 +230,11 @@ export type SinglePreferenceUndoSpec =
       readonly field: "notificationsEnabled";
       readonly previousValue: boolean;
       readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "notificationEvents";
+      readonly previousValue: NotificationEvents;
+      readonly expectedValue: NotificationEvents;
     }
   | {
       readonly field: "notificationsSound";
@@ -484,6 +524,14 @@ export function formatLocalPreferenceValue(
   }
   if (field === "notificationsEnabled" || field === "notificationsSound") {
     return value === "true" ? "Включены" : "Выключены";
+  }
+  if (field === "notificationEvents") {
+    const parsed = parseNotificationEvents(value);
+    const active: string[] = [];
+    if (parsed.waitingInput) active.push("Ждёт ответа");
+    if (parsed.error) active.push("Ошибка");
+    if (parsed.turnCompleted) active.push("Ход завершён");
+    return active.length > 0 ? active.join(", ") : "Ничего";
   }
   if (field === "permissionRules") {
     const parsed = parsePermissionRules(value);
@@ -831,7 +879,7 @@ export class PreferencesStore {
     });
   }
 
-  private markDirtyIfLoading(field: LocalPreferenceFieldId | "notificationEvents"): void {
+  private markDirtyIfLoading(field: LocalPreferenceFieldId): void {
     if (!this.suppressServerSave && this.serverLoadInFlight) {
       this.dirtyDuringLoad[field] = true;
     }
@@ -1423,6 +1471,14 @@ export class PreferencesStore {
           nextValue: "false",
         });
       }
+      if (!isDefaultNotificationEvents(this.notificationEvents)) {
+        changes.push({
+          field: "notificationEvents",
+          label: "О чём сообщать",
+          previousValue: serializeNotificationEvents(this.notificationEvents),
+          nextValue: serializeNotificationEvents(DEFAULT_NOTIFICATION_EVENTS),
+        });
+      }
       if (this.notificationsSound) {
         changes.push({
           field: "notificationsSound",
@@ -1509,6 +1565,8 @@ export class PreferencesStore {
         this.setFeedColumnWidth(DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE);
       } else if (change.field === "notificationsEnabled") {
         this.setNotificationsEnabled(false);
+      } else if (change.field === "notificationEvents") {
+        this.setNotificationEvents({ ...DEFAULT_NOTIFICATION_EVENTS });
       } else if (change.field === "notificationsSound") {
         this.setNotificationsSound(false);
       } else if (change.field === "harnessDefaultModes") {
@@ -1574,6 +1632,13 @@ export class PreferencesStore {
         spec.previousValue,
       );
       return { restored: ok, conflict: !ok };
+    }
+    if (spec.field === "notificationEvents") {
+      if (!notificationEventsEqual(this.notificationEvents, spec.expectedValue)) {
+        return { restored: false, conflict: true };
+      }
+      this.setNotificationEvents(spec.previousValue);
+      return { restored: true, conflict: false };
     }
     if (spec.field === "notificationsSound") {
       const ok = this.tryRestoreBooleanPreference(
@@ -1723,6 +1788,15 @@ export class PreferencesStore {
             parseBooleanPreference(change.previousValue, false),
           )
         ) {
+          restored.push(change.field);
+        } else {
+          skippedConcurrent.push(change.field);
+        }
+      } else if (change.field === "notificationEvents") {
+        const expected = parseNotificationEvents(change.nextValue);
+        const previous = parseNotificationEvents(change.previousValue);
+        if (notificationEventsEqual(this.notificationEvents, expected)) {
+          this.setNotificationEvents(previous);
           restored.push(change.field);
         } else {
           skippedConcurrent.push(change.field);

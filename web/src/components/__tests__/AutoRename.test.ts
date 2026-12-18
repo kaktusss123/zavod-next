@@ -1528,7 +1528,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     ]) {
       expect(
         findSettingsMatches(q, false).some(
-          (field) => field.id === "nodes.autoRename" && field.sectionId === "nodes",
+          (field) => field.id === "nodes.autoRename" && field.sectionId === "agents",
         ),
       ).toBe(true);
     }
@@ -1802,10 +1802,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       props: {
         open: true,
         preferences: prefs,
-        initialSectionId: "nodes",
-        initialFieldId: "node:node-remote",
+        initialSectionId: "agents",
         localNodeId: localNode.nodeId,
-        activeNode: localNode,
+        activeNode: remoteNode,
         nodes: [localNode, remoteNode, offlineNode, legacyNode],
         onLoadNodeSettings,
         onSaveNodeSettings,
@@ -1819,12 +1818,6 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
 
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
       expect(onLoadNodeSettings).toHaveBeenCalledWith("node-remote");
-
-      // Navigate to the remote node's "Узел" sub-screen where AutoRename lives.
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-node"]')!
-        .click();
-      await flushMicrotasks();
 
       const toggle = document.querySelector<HTMLButtonElement>(
         '[data-testid="auto-rename-toggle"]',
@@ -1874,7 +1867,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
 
       // Switch to offline node -> renders offline notice without firing load.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-offline"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-offline"]')!
         .click();
       await flushMicrotasks();
       expect(
@@ -1884,7 +1877,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
 
       // Switch to legacy node -> renders unsupported notice without firing load.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-legacy"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-legacy"]')!
         .click();
       await flushMicrotasks();
       expect(
@@ -2075,15 +2068,10 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
 
     try {
       await flushMicrotasks();
-      // Loaded v1 on Access tab.
+      // Loaded v1 on Агенты page.
       expect(onLoadNodeSettings).toHaveBeenCalledTimes(1);
 
-      // Switch to Node sub-screen (node-remote) and enable auto-rename -> PUT expectedVersion=1 -> v2.
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-node"]')!
-        .click();
-      await flushMicrotasks();
-
+      // Enable auto-rename -> PUT expectedVersion=1 -> v2.
       const toggle = document.querySelector<HTMLButtonElement>(
         '[data-testid="auto-rename-toggle"]',
       )!;
@@ -2093,9 +2081,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(remoteVersion).toBe(2);
       expect(remoteSettings.autoRename?.enabled).toBe(true);
 
-      // Switch back to Harnesses sub-screen and add a permission rule -> must send expectedVersion=2 (not stale 1).
+      // Expand codex row and add a permission rule -> must send expectedVersion=2 (not stale 1).
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-harnesses"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
         .click();
       await flushMicrotasks();
 
@@ -2115,11 +2103,7 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       expect(remoteSettings.permissionRules?.codex?.allow).toContain("npm test*");
       expect(remoteSettings.autoRename?.enabled).toBe(true);
 
-      // Switch back to Node sub-screen and toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-remote-node"]')!
-        .click();
-      await flushMicrotasks();
+      // Toggle auto-rename off -> must send expectedVersion=3 and preserve the new rule.
       document
         .querySelector<HTMLButtonElement>('[data-testid="auto-rename-toggle"]')!
         .click();

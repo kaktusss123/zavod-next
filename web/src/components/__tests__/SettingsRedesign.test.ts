@@ -145,12 +145,7 @@ describe("Settings redesign contracts", () => {
       expect(document.body.textContent).not.toContain("Открытая сессия");
       expect(document.body.textContent).not.toContain("Should Never Show In Settings");
 
-      // Switch to codex tab first (session harness was agy, so agy tab opens by default).
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-codex"]')!
-        .click();
-      await flushMicrotasks();
-
+      // Both codex and agy expose ComposerAccessMenu directly in the accordion rows without expanding.
       const codexTrigger = document.querySelector<HTMLButtonElement>(
         '[data-testid="pref-access-mode-codex"]',
       )!;
@@ -176,12 +171,7 @@ describe("Settings redesign contracts", () => {
       await flushMicrotasks();
       expect(prefs.harnessDefaultModes.codex).toBe("read-only");
 
-      // Switch to adjacent agy tab: must reuse the exact same ComposerAccessMenu contract.
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
-
+      // Adjacent agy row reuses the exact same ComposerAccessMenu contract directly in the row.
       const agyTrigger = document.querySelector<HTMLButtonElement>(
         '[data-testid="pref-access-mode-agy"]',
       )!;
@@ -400,9 +390,13 @@ describe("Settings redesign contracts", () => {
         },
       });
 
-      // Switch to offline node -> identity controls are read-only.
+      // Return to node list and open offline node -> identity controls are read-only.
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-offline"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-back-btn"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-row-node-offline"]')!
         .click();
       await flushMicrotasks();
 
@@ -420,9 +414,9 @@ describe("Settings redesign contracts", () => {
     }
   });
 
-  it("embeds Updates and Peers directly inside SettingsModal Network zone, resolves outbound hubNodeId/id, formats CLI pin, and routes catalog fields cleanly", async () => {
+  it("manages peers inside Nodes section, resolves outbound hubNodeId/id, formats CLI pin, routes updates deep-link without nested modals, and routes catalog fields cleanly", async () => {
     expect(SETTINGS_FIELDS.find((f) => f.id === "actionGroupDefault")?.sectionId).toBe("display");
-    expect(SETTINGS_FIELDS.find((f) => f.id === "nodes.connections")?.sectionId).toBe("peers");
+    expect(SETTINGS_FIELDS.find((f) => f.id === "nodes.connections")?.sectionId).toBe("nodes");
     expect(SETTINGS_FIELDS.some((f) => f.id.startsWith("session."))).toBe(false);
     expect(findSettingsMatches("среды", true).some((f) => f.id === "harnessDefaultModes")).toBe(
       true,
@@ -482,6 +476,27 @@ describe("Settings redesign contracts", () => {
     } as unknown as ZavodApi;
     const updates = new UpdatesStore(fakeApi);
 
+    // Deep-link "updates" closes Settings and invokes onOpenUpdates (no nested modals).
+    const updatesOnClose = vi.fn();
+    const onOpenUpdates = vi.fn();
+    const updatesProbe = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "updates",
+        localNodeId: node.nodeId,
+        activeNode: node,
+        nodes: [node, remoteHub],
+        onOpenUpdates,
+        onClose: updatesOnClose,
+      },
+    });
+    await flushMicrotasks();
+    expect(updatesOnClose).toHaveBeenCalledTimes(1);
+    expect(onOpenUpdates).toHaveBeenCalledTimes(1);
+    await unmount(updatesProbe);
+
     const comp = mount(SettingsModal, {
       target: host,
       props: {
@@ -489,7 +504,7 @@ describe("Settings redesign contracts", () => {
         api: fakeApi,
         updates,
         preferences: prefs,
-        initialSectionId: "updates",
+        initialSectionId: "peers",
         localNodeId: node.nodeId,
         activeNode: node,
         nodes: [node, remoteHub],
@@ -499,33 +514,30 @@ describe("Settings redesign contracts", () => {
 
     try {
       await flushMicrotasks();
-      expect(document.querySelector('[data-testid="settings-section-updates"]')).not.toBeNull();
-
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-peers"]')!
-        .click();
-      await flushMicrotasks();
-
-      expect(document.querySelector('[data-testid="settings-section-peers"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="settings-section-nodes"]')).not.toBeNull();
       expect(listPeers).toHaveBeenCalledTimes(1);
       // Outbound peer resolves remote hub display name (not local node).
       expect(document.body.textContent).toContain("EU Production");
       expect(document.body.textContent).toContain("worker-eu");
 
-      // Disconnect outbound peer passes peer.id ("out-entry-7"), NOT local nodeId.
-      const disconnectBtn = Array.from(document.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Отключить",
-      )!;
-      disconnectBtn.click();
+      // Open remoteHub detail to disconnect outbound peer with peer.id ("out-entry-7"), NOT local nodeId.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-row-hub-remote-99"]')!
+        .click();
       await flushMicrotasks();
-      const confirmDisconnect = Array.from(document.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Подтвердить отключение",
-      )!;
-      confirmDisconnect.click();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-disconnect-btn"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-remove-confirm-btn"]')!
+        .click();
+      await flushMicrotasks();
       await flushMicrotasks();
       expect(removePeer).toHaveBeenCalledWith("out-entry-7", "outbound", "bind-out-7");
+      expect(document.querySelector('[data-testid="settings-node-detail"]')).toBeNull();
 
-      // Revoke inbound peer passes peer.peerId + bindingId.
+      // Back on list: revoke unmatched inbound peer passes peer.peerId + bindingId.
       const revokeBtn = Array.from(document.querySelectorAll("button")).find(
         (b) => b.textContent?.trim() === "Отозвать доступ",
       )!;
@@ -538,11 +550,14 @@ describe("Settings redesign contracts", () => {
       await flushMicrotasks();
       expect(removePeer).toHaveBeenCalledWith("peer-12345678", "inbound", "bind-in-1");
 
-      // Direct TLS invite CLI command includes BOTH --name and --pin in the right positions.
-      const inviteToggle = Array.from(document.querySelectorAll("button")).find(
-        (b) => b.textContent?.trim() === "Пригласить узел",
-      )!;
-      inviteToggle.click();
+      // Open connect/invite panel and generate direct TLS invite CLI command with --name and --pin.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-nodes-connect-btn"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-peers-invite-tab"]')!
+        .click();
       await flushMicrotasks();
       const inviteNameInput = document.querySelector<HTMLInputElement>("#zvs-inv-name")!;
       inviteNameInput.value = "laptop-2";
@@ -689,19 +704,28 @@ describe("Settings redesign contracts", () => {
     try {
       await flushMicrotasks();
 
-      const localTab = document.querySelector<HTMLButtonElement>(
-        '[data-testid="settings-node-tab-sc-mac-02104"]',
+      // Switching to remotePeerAlsoLocalRole via NodeScopeBar must load its remote NodeSettings, not treat it as local.
+      const remoteChip = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-scope-agent-dev"]',
       )!;
-      const remoteTab = document.querySelector<HTMLButtonElement>(
-        '[data-testid="settings-node-tab-agent-dev"]',
-      )!;
-      expect(localTab.textContent).toContain("этот");
-      expect(remoteTab.textContent).not.toContain("этот");
-
-      // Switching to remotePeerAlsoLocalRole must load its remote NodeSettings, not treat it as local.
-      remoteTab.click();
+      expect(remoteChip).not.toBeNull();
+      remoteChip.click();
       await flushMicrotasks();
       expect(onLoadNodeSettings).toHaveBeenCalledWith("agent-dev");
+
+      // In Узлы list, only localMac is labeled "Этот узел" even though agent-dev also has role='local'.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-nodes"]')!
+        .click();
+      await flushMicrotasks();
+      const localRow = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-row-sc-mac-02104"]',
+      )!;
+      const remoteRow = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-row-agent-dev"]',
+      )!;
+      expect(localRow.textContent).toContain("Этот узел");
+      expect(remoteRow.textContent).not.toContain("Этот узел");
     } finally {
       await unmount(comp);
       prefs.destroy();
@@ -728,7 +752,7 @@ describe("Settings redesign contracts", () => {
       props: {
         open: true,
         preferences: prefs,
-        initialSectionId: "nodes",
+        initialSectionId: "agents",
         localNodeId: localNode.nodeId,
         activeNode: remoteNode,
         nodes: [localNode, remoteNode],
@@ -760,11 +784,11 @@ describe("Settings redesign contracts", () => {
       prefs.serverSyncLoaded = true;
       prefs.serverSyncConflict = true;
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-local"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-local"]')!
         .click();
       await flushMicrotasks();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-local-harnesses"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
         .click();
       await flushMicrotasks();
       const codexTrigger = document.querySelector<HTMLButtonElement>(

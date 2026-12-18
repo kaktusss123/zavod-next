@@ -90,6 +90,7 @@ import Pause from "lucide-svelte/icons/pause";
 import Pencil from "lucide-svelte/icons/pencil";
 import PencilLine from "lucide-svelte/icons/pencil-line";
 import Play from "lucide-svelte/icons/play";
+import Plug from "lucide-svelte/icons/plug";
 import Plus from "lucide-svelte/icons/plus";
 import Rabbit from "lucide-svelte/icons/rabbit";
 import RefreshCw from "lucide-svelte/icons/refresh-cw";
@@ -224,6 +225,7 @@ export const ICON_REGISTRY = {
   pencil: Pencil,
   "pencil-line": PencilLine,
   play: Play,
+  plug: Plug,
   plus: Plus,
   rabbit: Rabbit,
   "refresh-cw": RefreshCw,

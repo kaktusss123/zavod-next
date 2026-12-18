@@ -137,7 +137,7 @@
   let feedPreviewTarget = $state<AttachmentPreviewTarget | null>(null);
   let changeRequestEdit = $state.raw<ChangeRequestEdit | null>(null);
   let feedPreviewTriggerEl: HTMLElement | null = null;
-  let settingsInitialSection = $state<SettingsSectionId>("delivery");
+  let settingsInitialSection = $state<SettingsSectionId>("agents");
   let settingsInitialField = $state<string | null>(null);
   let jiraLoginNodeId = $state<string | null>(null);
   let integrationRestartSessionKey = $state<string | null>(null);
@@ -328,7 +328,7 @@
 
   function openSettingsModal(
     triggerEl?: HTMLElement | null,
-    sectionId: SettingsSectionId = "delivery",
+    sectionId: SettingsSectionId = "agents",
     fieldId: string | null = null,
     pushHistory = false,
   ): void {
@@ -467,7 +467,7 @@
       if (settingsModalOpen) {
         settingsModalOpen = false;
       } else {
-        openSettingsModal(undefined, "delivery", null, true);
+        openSettingsModal(undefined, "agents", null, true);
       }
       return;
     }
@@ -3020,7 +3020,6 @@
     settingsModalOpen = false;
     navigation.returnToSearch();
   }}
-  onOpenPeers={() => openPeersModal("canvas", null)}
   onOpenUpdates={() => openUpdatesModal("canvas", null)}
   updates={app.updates}
   onRefreshNodes={(opts) => app.shell.loadNodes(opts)}

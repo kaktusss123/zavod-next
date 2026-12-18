@@ -213,11 +213,15 @@ describe("agy Shared permissions", () => {
     await click('button[type="submit"]');
     await click('[aria-label="Удалить command(go vet)"]');
     expect(api.updateAgySharedPermissions).toHaveBeenCalledTimes(1);
-    await click("li button:last-child");
+    await click('[data-testid="agy-shared-confirm-remove"]');
     expect(api.updateAgySharedPermissions).toHaveBeenLastCalledWith("peer", {
       expectedVersion: "v2", allow: [], ask: ["command(git push)"], deny: ["command(git clean)"],
     });
-    await click('[role="group"] button:nth-child(2)');
+    await click('[data-testid="agy-shared-kind-select"]');
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="agy-shared-kind-select-opt-ask"]')!
+      .click();
+    await flushAll();
     await type('[aria-label="Правило Ask"]', "command(git add)");
     await click('button[type="submit"]');
     expect(onSaved).toHaveBeenCalledTimes(3);

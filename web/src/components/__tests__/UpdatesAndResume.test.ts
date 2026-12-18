@@ -485,7 +485,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
     }
   });
 
-  it("shows the Updates card in Settings -> Nodes and supports force-checking and opening UpdatesModal", async () => {
+  it("shows update status in Settings -> Node detail and closes Settings before opening UpdatesModal (no nested modals)", async () => {
     const checkNodeUpdate = vi.fn(async () =>
       makeUpdateStatus({
         state: "idle",
@@ -524,7 +524,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       await flushAll();
 
       const card = document.body.querySelector<HTMLElement>(
-        '[data-testid="settings-node-updates-card"]',
+        '[data-testid="settings-node-state-card"]',
       )!;
       expect(card).not.toBeNull();
       expect(card.textContent).toContain("Актуальная версия");
@@ -556,7 +556,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       expect(card.textContent).toContain("Проверка обновлений…");
       expect(card.textContent).not.toContain("Ошибка проверки обновлений");
 
-      // Restore idle state before clicking check button
+      // Restore idle state and click "Центр обновлений →": closes Settings then opens UpdatesModal cleanly
       stores.updates.handleFrame({
         type: "node.update",
         nodeId: node.nodeId,
@@ -564,20 +564,14 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       });
       await flushAll();
 
-      const checkBtn = card.querySelector<HTMLButtonElement>(
-        '[data-testid="settings-check-updates-btn"]',
-      )!;
-      checkBtn.click();
-      await flushAll();
-      expect(checkNodeUpdate).toHaveBeenCalledWith("node-local");
-
       const openBtn = card.querySelector<HTMLButtonElement>(
         '[data-testid="settings-open-updates-btn"]',
       )!;
+      expect(openBtn).not.toBeNull();
       openBtn.click();
       await flushAll();
-      expect(document.querySelector('[data-testid="settings-section-updates"]')).not.toBeNull();
-      expect(onClose).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onOpenUpdates).toHaveBeenCalledTimes(1);
     } finally {
       unmount(component);
     }

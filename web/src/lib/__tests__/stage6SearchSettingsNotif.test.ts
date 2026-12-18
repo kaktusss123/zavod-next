@@ -728,6 +728,12 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
       });
       await tick();
 
+      // Expand codex row to inspect its rules editor on the failed remote node.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
+        .click();
+      await tick();
+
       // Local rule must NEVER be rendered for remote target.
       expect(document.body.textContent).not.toContain("local-only-rule*");
 
@@ -975,6 +981,10 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
       await vi.waitFor(() => {
         expect(onLoadRemote).toHaveBeenCalledWith("node-remote-startup");
       });
+      await tick();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
+        .click();
       await tick();
       expect(document.body.textContent).not.toContain("local-startup-rule*");
       expect(document.body.textContent).toContain("remote-only*");
