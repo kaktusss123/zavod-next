@@ -3028,5 +3028,39 @@ describe("firstRegisteredAt delivery timestamp", () => {
     const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
     expect(turn.userMessages[1].delivery?.firstRegisteredSeq).toBe(3);
     expect(turn.userMessages[1].delivery?.firstRegisteredAt).toBe("2026-12-08T10:02:30.000Z");
+
+    // Turnless attempt message whose turnId arrives only on the registered receipt.
+    const turnlessEvents: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        createdAt: "2026-12-08T10:00:00.000Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          text: "Turnless steer",
+          inputMode: "steer",
+          deliveryAttemptId: "att-turnless",
+          deliveryState: "dispatching",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-12-08T10:03:15.000Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-turnless",
+          deliveryEvidence: "registered",
+        },
+      },
+    ];
+    const [turnlessTurn] = projectStreamTurns(turnlessEvents, "root", { sessionId: "s1" });
+    expect(turnlessTurn.userMessages[0].delivery?.firstRegisteredSeq).toBe(2);
+    expect(turnlessTurn.userMessages[0].delivery?.firstRegisteredAt).toBe("2026-12-08T10:03:15.000Z");
   });
 });

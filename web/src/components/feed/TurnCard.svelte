@@ -185,14 +185,9 @@
     turn: XRayTurn,
     partition: FoldPartition,
     span: FoldSpan,
-    allEvents: readonly StreamEvent[] | undefined,
-    streamId?: string,
+    eventBounds: { readonly earliestMs: number | null; readonly completedMs: number | null },
   ): number | null {
-    const { earliestMs, completedMs } = resolveTurnEventBounds(
-      turn,
-      allEvents,
-      streamId,
-    );
+    const { earliestMs, completedMs } = eventBounds;
     let startMs: number | null = null;
     let endMs: number | null = null;
 
@@ -606,14 +601,17 @@
   const foldSpanLabels = $derived.by<Record<string, string>>(() => {
     const out: Record<string, string> = {};
     if (!foldPartition) return out;
-    const eventsForBounds = turn.eventMeta !== undefined ? undefined : allEvents;
+    const eventBounds = resolveTurnEventBounds(
+      turn,
+      turn.eventMeta !== undefined ? undefined : allEvents,
+      streamAddress?.streamId,
+    );
     for (const span of foldPartition.spans) {
       const durationSec = computeFoldSpanDurationSeconds(
         turn,
         foldPartition,
         span,
-        eventsForBounds,
-        streamAddress?.streamId,
+        eventBounds,
       );
       out[span.id] = formatWorkDurationLabel(durationSec);
     }
