@@ -64,3 +64,50 @@ func TestNodeInfoAndSettingsAutoRenameConversion(t *testing.T) {
 		t.Fatalf("roundTrip = %+v, want %+v", roundTrip, in.Settings)
 	}
 }
+
+func TestNodeInfoAndSettingsAppearanceAndDefaultsConversion(t *testing.T) {
+	defaults := &domain.NewSessionDefaults{Harness: "codex", ModelID: "gpt-5.4", ThinkingLevel: "high"}
+	wireInfo := NodeInfoToAPI(domain.NodeInfo{
+		NodeID:             "n1",
+		Name:               "Node 1",
+		Color:              "violet",
+		NewSessionDefaults: defaults,
+	})
+	if wireInfo.Color == nil || *wireInfo.Color != "violet" {
+		t.Fatalf("NodeInfo.Color = %v, want violet", wireInfo.Color)
+	}
+	if d := wireInfo.NewSessionDefaults; d == nil || d.Harness != "codex" ||
+		d.ModelId == nil || *d.ModelId != "gpt-5.4" || d.ThinkingLevel == nil || *d.ThinkingLevel != "high" {
+		t.Fatalf("NodeInfo.NewSessionDefaults = %+v", wireInfo.NewSessionDefaults)
+	}
+	bare := NodeInfoToAPI(domain.NodeInfo{NodeID: "n2", Name: "Node 2"})
+	if bare.Color != nil || bare.NewSessionDefaults != nil {
+		t.Fatalf("bare NodeInfo color/defaults = (%v, %v), want omitted", bare.Color, bare.NewSessionDefaults)
+	}
+
+	events := &domain.NotificationEvents{WaitingInput: false, Error: true, TurnCompleted: true}
+	in := domain.NodeSettingsState{Version: 2, Settings: domain.NodeSettings{
+		NodeIcon:           "rocket",
+		NodeColor:          "amber",
+		NotificationEvents: events,
+		NewSessionDefaults: defaults,
+	}}
+	wire := NodeSettingsStateToAPI(in)
+	if wire.Settings.NodeColor == nil || *wire.Settings.NodeColor != "amber" ||
+		wire.Settings.NotificationEvents == nil || !wire.Settings.NotificationEvents.TurnCompleted ||
+		wire.Settings.NewSessionDefaults == nil {
+		t.Fatalf("wire settings = %+v", wire.Settings)
+	}
+	roundTrip := NodeSettingsFromAPI(wire.Settings)
+	if roundTrip.NodeIcon != "rocket" || roundTrip.NodeColor != "amber" ||
+		roundTrip.NotificationEvents == nil || *roundTrip.NotificationEvents != *events ||
+		roundTrip.NewSessionDefaults == nil || *roundTrip.NewSessionDefaults != *defaults {
+		t.Fatalf("roundTrip = %+v", roundTrip)
+	}
+
+	omitted := NodeSettingsFromAPI(NodeSettingsStateToAPI(domain.NodeSettingsState{}).Settings)
+	if omitted.NewSessionDefaults != nil || omitted.NodeColor != "" ||
+		omitted.NotificationEvents == nil || *omitted.NotificationEvents != domain.DefaultNotificationEvents() {
+		t.Fatalf("omitted fields = %+v, want automatic defaults, neutral color, default events", omitted)
+	}
+}

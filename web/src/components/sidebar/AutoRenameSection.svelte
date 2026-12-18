@@ -519,7 +519,7 @@
 
 <section class="space-y-2.5">
   <h3 id="auto-rename-title" class="text-[0.8125rem] font-medium text-text-secondary">
-    Автопереименование сессий
+    Названия сессий
   </h3>
   <div
     class="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-bg-surface {highlighted
@@ -589,7 +589,7 @@
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-[0.8125rem] font-medium text-text-primary">
-              Автоматическое переименование
+              Автогенерация названий
             </span>
             {#if showActiveBadge}
               <span data-testid="auto-rename-active-badge">
@@ -598,12 +598,12 @@
             {/if}
           </div>
           <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
-            Задаёт короткое название новой сессии по первому сообщению и включает кнопку «Перегенерировать название» в шапке.
+            Агент придумывает короткое название новой сессии
           </p>
         </div>
         <Switch
           checked={currentEnabled}
-          ariaLabel="Автоматическое переименование сессий"
+          ariaLabel="Автогенерация названий"
           testId="auto-rename-toggle"
           disabled={!canEdit || saving}
           {isPhone}

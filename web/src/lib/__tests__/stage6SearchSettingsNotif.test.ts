@@ -251,6 +251,64 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
     );
     expect(events).toEqual([]);
   });
+
+  it("fires turn_completed on a new completed result turnId only when enabled", () => {
+    const tracker = new BackgroundNotificationTracker();
+    const hidden = { isDocumentHidden: true, enabled: true, isSnoozed: () => false };
+    const allOn = { waitingInput: true, error: true, turnCompleted: true };
+    const completed = (turnId: string) =>
+      makeSummary({ id: "s1", status: "idle", result: { turnId, status: "completed", text: "done" } });
+
+    // Initial load with an already completed turn never fires.
+    expect(tracker.evaluate([completed("t1")], { ...hidden, events: allOn })).toEqual([]);
+    // Same turnId again: no new completion.
+    expect(tracker.evaluate([completed("t1")], { ...hidden, events: allOn })).toEqual([]);
+
+    const fired = tracker.evaluate([completed("t2")], { ...hidden, events: allOn });
+    expect(fired).toHaveLength(1);
+    expect(fired[0]).toMatchObject({ kind: "turn_completed", sessionId: "s1" });
+
+    // Default events (turnCompleted off) suppress the alert but advance the baseline.
+    expect(tracker.evaluate([completed("t3")], hidden)).toEqual([]);
+    expect(tracker.evaluate([completed("t3")], { ...hidden, events: allOn })).toEqual([]);
+
+    // A failed turn is not a completion, and a visible tab never alerts.
+    expect(
+      tracker.evaluate(
+        [makeSummary({ id: "s1", status: "idle", result: { turnId: "t4", status: "failed", text: "" } })],
+        { ...hidden, events: allOn },
+      ),
+    ).toEqual([]);
+    expect(
+      tracker.evaluate([completed("t5")], { ...hidden, isDocumentHidden: false, events: allOn }),
+    ).toEqual([]);
+  });
+
+  it("filters each event kind by notificationEvents and falls back to the next enabled kind", () => {
+    const tracker = new BackgroundNotificationTracker();
+    const hidden = { isDocumentHidden: true, enabled: true, isSnoozed: () => false };
+    tracker.evaluate(
+      [
+        makeSummary({ id: "err", status: "running" }),
+        makeSummary({ id: "wait", status: "running" }),
+        makeSummary({ id: "done-wait", status: "running" }),
+      ],
+      hidden,
+    );
+    const events = tracker.evaluate(
+      [
+        makeSummary({ id: "err", status: "error" }),
+        makeSummary({ id: "wait", status: "waiting_input" }),
+        makeSummary({
+          id: "done-wait",
+          status: "waiting_input",
+          result: { turnId: "t1", status: "completed", text: "" },
+        }),
+      ],
+      { ...hidden, events: { waitingInput: false, error: false, turnCompleted: true } },
+    );
+    expect(events.map((e) => [e.sessionId, e.kind])).toEqual([["done-wait", "turn_completed"]]);
+  });
 });
 
 describe("Stage 6 — PreferencesStore server sync, feed width, and permission rules", () => {
@@ -336,6 +394,55 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     await prefs.reloadNodeSettings();
     expect(prefs.serverSyncConflict).toBe(false);
     expect(prefs.serverSyncError).toBeNull();
+  });
+
+  it("hydrates and preserves nodeColor, notificationEvents and newSessionDefaults across saves", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    let serverVersion = 1;
+    let serverSettings: Schemas["NodeSettings"] = {
+      nodeIcon: "rocket",
+      nodeColor: "violet",
+      notificationEvents: { waitingInput: false, error: true, turnCompleted: true },
+      newSessionDefaults: { harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" },
+    };
+    const api: NodeSettingsSyncApi = {
+      getNodeSettings: vi.fn(async () => ({ version: serverVersion, settings: serverSettings })),
+      updateNodeSettings: vi.fn(async (_nodeId, body) => {
+        serverVersion += 1;
+        serverSettings = body.settings;
+        return { version: serverVersion, settings: serverSettings };
+      }),
+    };
+
+    expect(await prefs.loadNodeSettings("node-local", api)).toBe(true);
+    expect(prefs.nodeIcon).toBe("rocket");
+    expect(prefs.nodeColor).toBe("violet");
+    expect(prefs.notificationEvents).toEqual({ waitingInput: false, error: true, turnCompleted: true });
+    expect(prefs.newSessionDefaults).toEqual({ harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" });
+
+    // An unrelated edit must keep the new fields in the full-replacement payload.
+    prefs.setFeedColumnWidth("wide");
+    await vi.waitFor(() => expect(serverVersion).toBe(2));
+    expect(serverSettings).toMatchObject({
+      nodeIcon: "rocket",
+      nodeColor: "violet",
+      notificationEvents: { waitingInput: false, error: true, turnCompleted: true },
+      newSessionDefaults: { harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" },
+    });
+
+    expect(await prefs.setNodeIdentity({ color: "amber" })).toEqual({ ok: true });
+    expect(serverSettings.nodeColor).toBe("amber");
+    expect(serverSettings.nodeIcon).toBe("rocket");
+
+    expect(await prefs.setNewSessionDefaults({ harness: " PI " })).toEqual({ ok: true });
+    expect(serverSettings.newSessionDefaults).toEqual({ harness: "pi" });
+    expect(await prefs.setNewSessionDefaults(null)).toEqual({ ok: true });
+    expect(serverSettings.newSessionDefaults).toBeUndefined();
+
+    // Back to defaults: the field is omitted, which the server reads as defaults.
+    prefs.setNotificationEvents({ waitingInput: true, turnCompleted: false });
+    await vi.waitFor(() => expect(serverSettings.notificationEvents).toBeUndefined());
+    expect(prefs.notificationEvents).toEqual({ waitingInput: true, error: true, turnCompleted: false });
   });
 
   it("preserves user edits made while initial loadNodeSettings GET is in flight and persists them", async () => {
@@ -621,6 +728,12 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
       });
       await tick();
 
+      // Expand codex row to inspect its rules editor on the failed remote node.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
+        .click();
+      await tick();
+
       // Local rule must NEVER be rendered for remote target.
       expect(document.body.textContent).not.toContain("local-only-rule*");
 
@@ -868,6 +981,10 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
       await vi.waitFor(() => {
         expect(onLoadRemote).toHaveBeenCalledWith("node-remote-startup");
       });
+      await tick();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
+        .click();
       await tick();
       expect(document.body.textContent).not.toContain("local-startup-rule*");
       expect(document.body.textContent).toContain("remote-only*");

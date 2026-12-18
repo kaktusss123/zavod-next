@@ -263,7 +263,10 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       await flushAll();
       expect(prefs.harnessDefaultModes).toEqual({ agy: "zavod-auto-approve" });
       expect(modesTrigger.textContent?.trim()).toBe("Автоподтверждение");
-      expect(document.body.textContent).toContain("Ask");
+      // Elevated mode surfaces AX warning dot on Агенты nav item.
+      expect(
+        document.querySelector('[data-testid="settings-section-tab-agents-warning-dot"]'),
+      ).not.toBeNull();
     } finally {
       await unmount(comp);
     }
@@ -298,6 +301,10 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       },
     });
     try {
+      await flushAll();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-agy"]')!
+        .click();
       await flushAll();
       expect(getAgySharedPermissions).toHaveBeenCalledWith("local");
       expect(document.querySelector('[data-testid="settings-permission-rule-input"]')).toBeNull();

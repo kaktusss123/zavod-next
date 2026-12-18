@@ -14,6 +14,7 @@ import { LayoutStore } from "../../stores/layout.svelte.js";
 import { UpdatesStore } from "../../stores/updates.svelte.js";
 import SessionHeader from "../feed/SessionHeader.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
+import CommandPalette from "../search/CommandPalette.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import UpdatesModal from "../sidebar/UpdatesModal.svelte";
 import {
@@ -485,7 +486,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
     }
   });
 
-  it("shows the Updates card in Settings -> Nodes and supports force-checking and opening UpdatesModal", async () => {
+  it("shows update status in Settings -> Node detail and closes Settings before opening UpdatesModal (no nested modals)", async () => {
     const checkNodeUpdate = vi.fn(async () =>
       makeUpdateStatus({
         state: "idle",
@@ -524,7 +525,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       await flushAll();
 
       const card = document.body.querySelector<HTMLElement>(
-        '[data-testid="settings-node-updates-card"]',
+        '[data-testid="settings-node-state-card"]',
       )!;
       expect(card).not.toBeNull();
       expect(card.textContent).toContain("Актуальная версия");
@@ -556,7 +557,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       expect(card.textContent).toContain("Проверка обновлений…");
       expect(card.textContent).not.toContain("Ошибка проверки обновлений");
 
-      // Restore idle state before clicking check button
+      // Restore idle state and click "Центр обновлений →": closes Settings then opens UpdatesModal cleanly
       stores.updates.handleFrame({
         type: "node.update",
         nodeId: node.nodeId,
@@ -564,20 +565,14 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       });
       await flushAll();
 
-      const checkBtn = card.querySelector<HTMLButtonElement>(
-        '[data-testid="settings-check-updates-btn"]',
-      )!;
-      checkBtn.click();
-      await flushAll();
-      expect(checkNodeUpdate).toHaveBeenCalledWith("node-local");
-
       const openBtn = card.querySelector<HTMLButtonElement>(
         '[data-testid="settings-open-updates-btn"]',
       )!;
+      expect(openBtn).not.toBeNull();
       openBtn.click();
       await flushAll();
-      expect(document.querySelector('[data-testid="settings-section-updates"]')).not.toBeNull();
-      expect(onClose).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onOpenUpdates).toHaveBeenCalledTimes(1);
     } finally {
       unmount(component);
     }
@@ -1260,6 +1255,161 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
     } finally {
       updates.destroy();
       unmount(component);
+    }
+  });
+
+  it("propagates nodeColor to NodeIcon in UpdatesModal and CommandPalette while dimming offline nodes", async () => {
+    const api = createMockApi();
+    const updates = new UpdatesStore(api, {
+      getLocalNodeId: () => "node-on",
+      fetchHealth: vi.fn(),
+      reload: vi.fn(),
+    });
+    const nodes: NodeInfo[] = [
+      {
+        nodeId: "node-on",
+        name: "Online Box",
+        role: "local",
+        state: "online",
+        icon: "rocket",
+        color: "cyan",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+      {
+        nodeId: "node-off",
+        name: "Offline Box",
+        role: "node",
+        state: "offline",
+        icon: "cpu",
+        color: "violet",
+        supportsUpdates: true,
+        capabilities: [],
+      },
+    ];
+
+    const updComp = mount(UpdatesModal, {
+      target: host,
+      props: {
+        open: true,
+        updates,
+        nodes,
+        localNodeId: "node-on",
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      const onlineIcon = document.body.querySelector<SVGElement>(
+        '[data-testid="update-node-row-node-on"] svg[data-icon="rocket"]',
+      )!;
+      expect(onlineIcon).not.toBeNull();
+      expect(onlineIcon.getAttribute("stroke")).toBe("var(--zavod-node-cyan)");
+      expect(onlineIcon.getAttribute("class")).not.toContain("opacity-50");
+
+      const offlineIcon = document.body.querySelector<SVGElement>(
+        '[data-testid="update-node-row-node-off"] svg[data-icon="cpu"]',
+      )!;
+      expect(offlineIcon).not.toBeNull();
+      expect(offlineIcon.getAttribute("stroke")).toBe("currentColor");
+      expect(offlineIcon.getAttribute("class")).toContain("opacity-50");
+    } finally {
+      updates.destroy();
+      unmount(updComp);
+    }
+
+    const paletteResult = buildSearchPaletteResults({
+      query: "",
+      nodeFilter: "all",
+      nodes,
+      localNodeId: "node-on",
+      sessionsByNode: {
+        "node-on": [
+          {
+            id: "sess-on",
+            nodeId: "node-on",
+            title: "Online session",
+            harness: "codex",
+            status: "idle",
+            queuePaused: false,
+            hasUncertain: false,
+            pendingDialogsCount: 0,
+            queuedCount: 0,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-02T00:00:00Z",
+          },
+        ],
+        "node-off": [
+          {
+            id: "sess-off",
+            nodeId: "node-off",
+            title: "Offline session",
+            harness: "codex",
+            status: "idle",
+            queuePaused: false,
+            hasUncertain: false,
+            pendingDialogsCount: 0,
+            queuedCount: 0,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-on": true, "node-off": false },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+
+    const palComp = mount(CommandPalette, {
+      target: host,
+      props: {
+        open: true,
+        query: "",
+        selectedIndex: 0,
+        result: paletteResult,
+        onQueryChange: vi.fn(),
+        onSelectedIndexChange: vi.fn(),
+        onClearNodeFilter: vi.fn(),
+        onSelectItem: vi.fn(),
+        onJumpToPhrase: vi.fn(),
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+
+      // Session rows: online gets cyan stroke; offline falls back to currentColor + opacity-50.
+      const sessOnlineIcon = document.body.querySelector<SVGElement>(
+        '[data-palette-kind="session"] svg[data-icon="rocket"]',
+      )!;
+      expect(sessOnlineIcon).not.toBeNull();
+      expect(sessOnlineIcon.getAttribute("stroke")).toBe("var(--zavod-node-cyan)");
+      expect(sessOnlineIcon.getAttribute("class")).not.toContain("opacity-50");
+
+      const sessOfflineIcon = document.body.querySelector<SVGElement>(
+        '[data-palette-kind="session"] svg[data-icon="cpu"]',
+      )!;
+      expect(sessOfflineIcon).not.toBeNull();
+      expect(sessOfflineIcon.getAttribute("stroke")).toBe("currentColor");
+      expect(sessOfflineIcon.getAttribute("class")).toContain("opacity-50");
+
+      // Setting node rows: online gets cyan stroke; offline falls back to currentColor + opacity-50.
+      const setOnlineIcon = document.body.querySelector<SVGElement>(
+        '[data-palette-kind="setting"] svg[data-icon="rocket"]',
+      )!;
+      expect(setOnlineIcon).not.toBeNull();
+      expect(setOnlineIcon.getAttribute("stroke")).toBe("var(--zavod-node-cyan)");
+      expect(setOnlineIcon.getAttribute("class")).not.toContain("opacity-50");
+
+      const setOfflineIcon = document.body.querySelector<SVGElement>(
+        '[data-palette-kind="setting"] svg[data-icon="cpu"]',
+      )!;
+      expect(setOfflineIcon).not.toBeNull();
+      expect(setOfflineIcon.getAttribute("stroke")).toBe("currentColor");
+      expect(setOfflineIcon.getAttribute("class")).toContain("opacity-50");
+    } finally {
+      unmount(palComp);
     }
   });
 });

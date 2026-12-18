@@ -57,6 +57,65 @@ const CAP_CODEX: Capabilities = {
 };
 
 describe("firstSendTarget helpers", () => {
+  it("applies node new-session defaults only to an empty or unavailable draft selection", () => {
+    const capPi: Capabilities = {
+      ...CAP_CODEX,
+      harness: "pi",
+      models: [
+        { id: "haiku", displayName: "Haiku", thinkingLevels: ["off", "low"] },
+        { id: "sonnet", displayName: "Sonnet", thinkingLevels: ["off", "high"] },
+      ],
+    };
+    const caps = [{ ...CAP_CODEX, availability: "ready" as const }, capPi];
+    const defaults = { harness: "pi", modelId: "sonnet", thinkingLevel: "high" };
+    const empty = { ...createEmptyFirstSendDraft(), nodeId: "office" };
+
+    for (const result of [
+      reconcileDraftWithCapabilities(empty, caps, undefined, defaults),
+      populateMissingDraftCapabilities(empty, caps, undefined, defaults),
+    ]) {
+      expect([result.harness, result.modelId, result.thinkingLevel]).toEqual(["pi", "sonnet", "high"]);
+    }
+
+    // An unavailable draft harness falls back to the defaults.
+    const gone = reconcileDraftWithCapabilities({ ...empty, harness: "agy" }, caps, undefined, defaults);
+    expect([gone.harness, gone.modelId]).toEqual(["pi", "sonnet"]);
+
+    // Explicit harness, model and thinking level are never replaced.
+    const explicitHarness = reconcileDraftWithCapabilities({ ...empty, harness: "codex" }, caps, undefined, defaults);
+    expect([explicitHarness.harness, explicitHarness.modelId]).toEqual(["codex", "gpt-5.4"]);
+    const explicitModel = reconcileDraftWithCapabilities(
+      { ...empty, harness: "pi", modelId: "haiku", thinkingLevel: "low" },
+      caps,
+      undefined,
+      defaults,
+    );
+    expect([explicitModel.modelId, explicitModel.thinkingLevel]).toEqual(["haiku", "low"]);
+    const explicitLevel = populateMissingDraftCapabilities(
+      { ...empty, harness: "pi", thinkingLevel: "off" },
+      caps,
+      undefined,
+      defaults,
+    );
+    expect([explicitLevel.modelId, explicitLevel.thinkingLevel]).toEqual(["sonnet", "off"]);
+
+    // Defaults that are not launchable or not advertised are ignored.
+    const broken = reconcileDraftWithCapabilities(
+      empty,
+      [caps[0]!, { ...capPi, availability: "missing" }],
+      undefined,
+      defaults,
+    );
+    expect(broken.harness).toBe("codex");
+    const unknownModel = reconcileDraftWithCapabilities(
+      empty,
+      caps,
+      undefined,
+      { harness: "pi", modelId: "retired", thinkingLevel: "ultra" },
+    );
+    expect([unknownModel.harness, unknownModel.modelId, unknownModel.thinkingLevel]).toEqual(["pi", "haiku", "off"]);
+  });
+
   it("prefers ready harnesses and keeps an explicit selection through probe failures", () => {
     const node = makeNode("office", "Office");
     const draft = { ...createEmptyFirstSendDraft(), nodeId: node.nodeId, text: "hello" };

@@ -29,12 +29,12 @@ async function settle() {
 function mountSettings() {
   component = mount(SettingsModal, {
     target,
-    props: { open: true, preferences, nodes: [local, remote], initialSectionId: "nodes", onClose: vi.fn() },
+    props: { open: true, preferences, nodes: [local, remote], initialSectionId: "devices", onClose: vi.fn() },
   });
 }
 
 function selectNode(id: string) {
-  document.querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-' + id + '"]')!.click();
+  document.querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-' + id + '"]')!.click();
 }
 
 function listed(pending: boolean) {

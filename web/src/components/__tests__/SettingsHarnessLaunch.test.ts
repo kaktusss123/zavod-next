@@ -134,10 +134,20 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     vi.restoreAllMocks();
   });
 
+  async function ensureHarnessExpanded(harness: string) {
+    const toggle = document.querySelector<HTMLButtonElement>(
+      `[data-testid="settings-harness-toggle-${harness}"]`,
+    )!;
+    if (toggle.getAttribute("aria-expanded") !== "true") {
+      toggle.click();
+      await flushMicrotasks();
+    }
+  }
+
   it("exposes nodes.harnessLaunch in settings catalog for proxy/env/wrapper search queries", () => {
     expect(
       findSettingsMatches("прокси", false).some(
-        (f) => f.id === "nodes.harnessLaunch" && f.sectionId === "nodes",
+        (f) => f.id === "nodes.harnessLaunch" && f.sectionId === "agents",
       ),
     ).toBe(true);
     expect(
@@ -199,19 +209,18 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       expect(onLoad).toHaveBeenCalledTimes(1);
       expect(onLoad).toHaveBeenCalledWith("node-local");
 
+      const codexRow = document.querySelector<HTMLElement>(
+        '[data-testid="settings-harness-row-codex"]',
+      )!;
+      expect(codexRow.textContent).toContain("/opt/bin/codex · env: 1");
+
+      await ensureHarnessExpanded("agy");
       const section = document.querySelector<HTMLElement>(
         '[data-setting-field="nodes.harnessLaunch"]',
       )!;
       expect(section).not.toBeNull();
-      expect(section.textContent).toContain("/opt/bin/codex · env: 1");
       // Honest UI: no misleading "настроено" chip on default entries.
       expect(section.textContent).not.toContain("настроено");
-
-      // Switch to agy tab on the unified Harnesses screen (launch section is already expanded for nodes.harnessLaunch).
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
       expect(section.textContent).toContain("стандартный запуск (agy)");
 
       const agyCmd = document.querySelector<HTMLInputElement>(
@@ -340,10 +349,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     try {
       await flushMicrotasks();
 
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
+      await ensureHarnessExpanded("agy");
 
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
@@ -441,10 +447,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       expect(
         document.querySelector('[data-testid="harness-launch-offline-notice"]'),
       ).not.toBeNull();
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
+      await ensureHarnessExpanded("agy");
       const saveBtn = document.querySelector<HTMLButtonElement>(
         '[data-testid="harness-launch-save-agy"]',
       )!;
@@ -501,7 +504,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
 
       // Switch to node-b before node-a resolves; node-b fails first
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-b"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-b"]')!
         .click();
       await flushMicrotasks();
 
@@ -531,16 +534,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       );
       await flushMicrotasks();
 
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
-      if (!document.querySelector('[data-testid="harness-launch-command-agy"]')) {
-        document
-          .querySelector<HTMLButtonElement>('[data-testid="harness-launch-toggle-agy"]')!
-          .click();
-        await flushMicrotasks();
-      }
+      await ensureHarnessExpanded("agy");
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
       )!;
@@ -592,7 +586,7 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
 
       // Switch to node-b while its GET is still pending: node-a entries and editable rows must vanish immediately
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-b"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-b"]')!
         .click();
       await flushMicrotasks();
 
@@ -688,11 +682,8 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
       expect(onLoad).toHaveBeenCalledTimes(1);
 
-      // Select agy tab, edit, and save (which triggers onRefreshNodes -> fresh NodeInfo object)
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
+      // Expand agy row, edit, and save (which triggers onRefreshNodes -> fresh NodeInfo object)
+      await ensureHarnessExpanded("agy");
 
       const agyCmd = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
@@ -777,11 +768,8 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
     try {
       await flushMicrotasks();
 
-      // Save v1 on agy tab
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
+      // Save v1 on agy row
+      await ensureHarnessExpanded("agy");
       const cmdInput1 = document.querySelector<HTMLInputElement>(
         '[data-testid="harness-launch-command-agy"]',
       )!;
@@ -817,19 +805,16 @@ describe("SettingsModal -> Nodes Harness Launch Config UI", () => {
       await flushMicrotasks();
       expect(document.body.textContent).toContain("v2-agy");
 
-      // Navigate away to Node overview and back to Harnesses (remounts NodeHarnessesSection)
+      // Navigate away to Node detail and back to Agents (remounts AgentsSection)
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-node-sub-node-a-node"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-nodes"]')!
         .click();
       await flushMicrotasks();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-session"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-agents"]')!
         .click();
       await flushMicrotasks();
-      document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-access-tab-agy"]')!
-        .click();
-      await flushMicrotasks();
+      await ensureHarnessExpanded("agy");
 
       expect(document.body.textContent).toContain("v2-agy");
       expect(document.body.textContent).not.toContain("v0-agy");

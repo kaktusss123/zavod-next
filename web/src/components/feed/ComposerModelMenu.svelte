@@ -51,6 +51,7 @@
     popoverZIndexVar?: string;
     triggerTestId?: string;
     menuTestId?: string;
+    emptyLabel?: string;
     onRequestApplyRestart?: (triggerEl?: HTMLElement | null) => void;
     onSelectHarness?: (harness: string) => void;
     onChange: (
@@ -78,6 +79,7 @@
     popoverZIndexVar = "--zavod-z-menu",
     triggerTestId = "composer-model",
     menuTestId = "composer-model-menu",
+    emptyLabel = "Модель",
     onRequestApplyRestart,
     onSelectHarness,
     onChange,
@@ -225,7 +227,7 @@
     if (fallbackModel) return fallbackModel.displayName;
     if (activeCapability && models.length === 0) return "По умолчанию";
     if (harness) return harness;
-    return "Модель";
+    return emptyLabel;
   });
 
   const showExecutorRail = $derived(

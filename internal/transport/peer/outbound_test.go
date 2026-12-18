@@ -589,6 +589,8 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 			SupportsSessionTask:          true,
 			SupportsLiveTurnSettings:     true,
 			AutoRenameEnabled:            true,
+			Color:                        "cyan",
+			NewSessionDefaults:           &domain.NewSessionDefaults{Harness: "agy", ModelID: "gemini-3-pro"},
 			Capabilities:                 []domain.Capabilities{{Harness: "agy"}},
 		},
 	}
@@ -626,6 +628,8 @@ func TestListOfflineNodeInfosPreservesAllCapabilityFlags(t *testing.T) {
 		!info.SupportsSessionTask ||
 		!info.SupportsLiveTurnSettings ||
 		!info.AutoRenameEnabled ||
+		info.Color != "cyan" ||
+		info.NewSessionDefaults == nil || info.NewSessionDefaults.Harness != "agy" ||
 		len(info.Capabilities) != 1 {
 		t.Fatalf("ListOfflineNodeInfos dropped metadata/flags: %+v", info)
 	}

@@ -193,7 +193,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(document.querySelector('[data-setting-field="nodes.atlassian"]')?.textContent).toContain("Узел недоступен");
     expect(document.querySelector('[data-setting-field="nodes.atlassian"] button')).toBeNull();
     expect(atlassian.status.mock.calls.map(args => args[0])).toEqual(["work", "work"]);
-    document.querySelector<HTMLButtonElement>('[data-testid="settings-node-tab-node-local"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-local"]')!.click();
     await flushAll();
     expect(atlassian.status.mock.calls.at(-1)?.[0]).toBe("node-local");
     expect(textarea.value).toBe("Keep this draft");

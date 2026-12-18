@@ -3134,6 +3134,13 @@ type ModelInfo struct {
 	ThinkingLevels []string            `json:"thinkingLevels,omitempty"`
 }
 
+// NewSessionDefaults Preferred harness and model for new sessions on the node. Omitted means automatic selection.
+type NewSessionDefaults struct {
+	Harness       string  `json:"harness"`
+	ModelId       *string `json:"modelId,omitempty"`
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+}
+
 // NodeCapabilitiesFrame defines model for NodeCapabilitiesFrame.
 type NodeCapabilitiesFrame struct {
 	Capabilities []Capabilities            `json:"capabilities"`
@@ -3167,6 +3174,9 @@ type NodeInfo struct {
 	AutoRenameEnabled *bool          `json:"autoRenameEnabled,omitempty"`
 	Capabilities      []Capabilities `json:"capabilities"`
 
+	// Color Optional node color palette id (blue, cyan, green, lime, amber, orange, red, pink, violet). Empty or omitted means neutral.
+	Color *string `json:"color,omitempty"`
+
 	// DisplayName Optional node-level custom display name. Empty or omitted falls back to name.
 	DisplayName *string `json:"displayName,omitempty"`
 
@@ -3174,8 +3184,11 @@ type NodeInfo struct {
 	Icon       *string    `json:"icon,omitempty"`
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 	Name       string     `json:"name"`
-	NodeEpoch  *string    `json:"nodeEpoch,omitempty"`
-	NodeId     string     `json:"nodeId"`
+
+	// NewSessionDefaults Preferred harness and model for new sessions on the node. Omitted means automatic selection.
+	NewSessionDefaults *NewSessionDefaults `json:"newSessionDefaults,omitempty"`
+	NodeEpoch          *string             `json:"nodeEpoch,omitempty"`
+	NodeId             string              `json:"nodeId"`
 
 	// Platform Operating system and architecture (GOOS/GOARCH) reported by the node.
 	Platform *string   `json:"platform,omitempty"`
@@ -3239,13 +3252,22 @@ type NodeRole string
 
 // NodeSettings defines model for NodeSettings.
 type NodeSettings struct {
-	ActionGroupDefault   *NodeSettingsActionGroupDefault   `json:"actionGroupDefault,omitempty"`
-	AutoRename           *AutoRenameSettings               `json:"autoRename,omitempty"`
-	BusySubmitMode       *NodeSettingsBusySubmitMode       `json:"busySubmitMode,omitempty"`
-	FeedColumnWidth      *NodeSettingsFeedColumnWidth      `json:"feedColumnWidth,omitempty"`
-	HarnessDefaultModes  map[string]string                 `json:"harnessDefaultModes,omitempty"`
-	NodeDisplayName      *string                           `json:"nodeDisplayName,omitempty"`
-	NodeIcon             *string                           `json:"nodeIcon,omitempty"`
+	ActionGroupDefault  *NodeSettingsActionGroupDefault `json:"actionGroupDefault,omitempty"`
+	AutoRename          *AutoRenameSettings             `json:"autoRename,omitempty"`
+	BusySubmitMode      *NodeSettingsBusySubmitMode     `json:"busySubmitMode,omitempty"`
+	FeedColumnWidth     *NodeSettingsFeedColumnWidth    `json:"feedColumnWidth,omitempty"`
+	HarnessDefaultModes map[string]string               `json:"harnessDefaultModes,omitempty"`
+
+	// NewSessionDefaults Preferred harness and model for new sessions on the node. Omitted means automatic selection.
+	NewSessionDefaults *NewSessionDefaults `json:"newSessionDefaults,omitempty"`
+
+	// NodeColor Node color palette id (blue, cyan, green, lime, amber, orange, red, pink, violet); empty means neutral.
+	NodeColor       *string `json:"nodeColor,omitempty"`
+	NodeDisplayName *string `json:"nodeDisplayName,omitempty"`
+	NodeIcon        *string `json:"nodeIcon,omitempty"`
+
+	// NotificationEvents Background session events that notify the user. Omitted means waitingInput and error enabled, turnCompleted disabled.
+	NotificationEvents   *NotificationEvents               `json:"notificationEvents,omitempty"`
 	NotificationsEnabled *bool                             `json:"notificationsEnabled,omitempty"`
 	NotificationsSound   *bool                             `json:"notificationsSound,omitempty"`
 	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
@@ -3310,6 +3332,13 @@ type NodeUpdateStatus struct {
 	NoStableReleases *bool           `json:"noStableReleases,omitempty"`
 	Progress         *UpdateProgress `json:"progress,omitempty"`
 	State            UpdateState     `json:"state"`
+}
+
+// NotificationEvents Background session events that notify the user. Omitted means waitingInput and error enabled, turnCompleted disabled.
+type NotificationEvents struct {
+	Error         bool `json:"error"`
+	TurnCompleted bool `json:"turnCompleted"`
+	WaitingInput  bool `json:"waitingInput"`
 }
 
 // PatchSessionCommand defines model for PatchSessionCommand.

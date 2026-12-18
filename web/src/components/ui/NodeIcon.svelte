@@ -1,18 +1,26 @@
 <script lang="ts">
-  import { getNodeLucideIcon, type NodeIconId } from "../../lib/nodeIcons.js";
+  import {
+    getNodeLucideIcon,
+    nodeColorCssVar,
+    type NodeColorId,
+    type NodeIconId,
+  } from "../../lib/nodeIcons.js";
   import Icon from "./Icon.svelte";
 
   interface Props {
     icon: NodeIconId;
+    /** Node palette color; empty or omitted keeps the inherited (neutral) color. */
+    color?: NodeColorId | "";
     size?: number;
     dim?: boolean;
     class?: string;
   }
 
-  let { icon, size = 14, dim = false, class: className = "" }: Props = $props();
+  let { icon, color = "", size = 14, dim = false, class: className = "" }: Props = $props();
 
   const lucide = $derived(getNodeLucideIcon(icon));
   const sizeRem = $derived(`${size / 16}rem`);
+  const colorValue = $derived(nodeColorCssVar(color));
 </script>
 
 {#if icon === "apple"}
@@ -23,6 +31,7 @@
     fill="currentColor"
     style:width={sizeRem}
     style:height={sizeRem}
+    style:color={colorValue}
     class="inline-block shrink-0 align-middle {dim ? 'opacity-50' : ''} {className}"
   >
     <path
@@ -33,6 +42,7 @@
   <Icon
     name={lucide}
     {size}
+    color={colorValue}
     class="shrink-0 {dim ? 'opacity-50' : ''} {className}"
   />
 {/if}

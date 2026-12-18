@@ -1012,6 +1012,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       props: {
         open: true,
         preferences: prefs,
+        initialSectionId: "delivery",
         onClose: vi.fn(),
       },
     });
@@ -1306,7 +1307,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
     }
   });
 
-  it("keeps selected node active in SettingsModal Узлы rail without snapping back to Общие", async () => {
+  it("keeps selected scope node active across node-scoped pages without snapping back", async () => {
     const storage = createMemoryStorage();
     const prefs = new PreferencesStore({ storage });
     const localNode: NodeInfo = {
@@ -1341,36 +1342,48 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       const modal = document.querySelector<HTMLElement>('[data-testid="settings-modal"]')!;
       expect(modal).not.toBeNull();
 
-      // Switch to the second (non-default) node in the Узлы rail.
+      // Open Агенты and switch scope chip to the second (non-default) node.
+      modal
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-agents"]')!
+        .click();
+      await flushAll();
+
       const remoteBtn = modal.querySelector<HTMLButtonElement>(
-        '[data-testid="settings-node-tab-node-remote"]',
+        '[data-testid="settings-node-scope-node-remote"]',
       )!;
       expect(remoteBtn).not.toBeNull();
       remoteBtn.click();
       await flushAll();
 
-      expect(remoteBtn.getAttribute("aria-expanded")).toBe("true");
+      expect(remoteBtn.getAttribute("aria-pressed")).toBe("true");
       expect(
         modal
-          .querySelector('[data-testid="settings-node-sub-node-remote-harnesses"]')
+          .querySelector('[data-testid="settings-section-tab-agents"]')
           ?.getAttribute("aria-current"),
       ).toBe("page");
       const title = modal.querySelector<HTMLElement>("[data-dialog-title]")!;
       expect(title.textContent).toContain("agent-dev");
-      expect(title.textContent).not.toContain("Общие");
+      expect(title.textContent).not.toContain("Ввод");
 
-      // Switch to the first node and verify it also stays on nodes view.
+      // Navigating to Интеграции preserves the selected scope node.
+      modal
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-integrations"]')!
+        .click();
+      await flushAll();
+      expect(title.textContent).toContain("agent-dev");
+      expect(
+        modal
+          .querySelector('[data-testid="settings-node-scope-node-remote"]')
+          ?.getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      // Switch to the first node and verify it stays active.
       const localBtn = modal.querySelector<HTMLButtonElement>(
-        '[data-testid="settings-node-tab-node-local"]',
+        '[data-testid="settings-node-scope-node-local"]',
       )!;
       localBtn.click();
       await flushAll();
-      expect(localBtn.getAttribute("aria-expanded")).toBe("true");
-      expect(
-        modal
-          .querySelector('[data-testid="settings-node-sub-node-local-harnesses"]')
-          ?.getAttribute("aria-current"),
-      ).toBe("page");
+      expect(localBtn.getAttribute("aria-pressed")).toBe("true");
       expect(title.textContent).toContain("Mac Studio");
     } finally {
       await unmount(mounted);

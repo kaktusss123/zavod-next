@@ -229,6 +229,10 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
       )!;
       expect(modal).not.toBeNull();
       expect(modal.querySelector("aside")).toBeNull();
+      modal
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-delivery"]')!
+        .click();
+      await flushAll();
       expect(modal.textContent).toContain("Когда агент уже отвечает");
       expect(modal.textContent).toContain("⌘/Ctrl+Enter");
       const steerRadio = modal.querySelector<HTMLButtonElement>(

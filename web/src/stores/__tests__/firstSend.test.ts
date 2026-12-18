@@ -168,6 +168,7 @@ function createStore(opts: {
     isConnected: opts.isConnected,
     generateId: () => `id-${++seq}`,
     storage: null,
+    getNewSessionDefaults: (id) => nodes[id]?.newSessionDefaults,
   });
   return { store, nodes };
 }
@@ -205,6 +206,38 @@ function removeSessionFromShell(app: AppStores, nodeId: string, sessionId: strin
 }
 
 describe("FirstSendStore: happy path, guards, node switch, and known projects", () => {
+  it("applies the target node's new-session defaults on node switch unless the user chose explicitly", () => {
+    const piCap = {
+      harness: "pi",
+      models: [
+        { id: "haiku", displayName: "Haiku", thinkingLevels: ["off", "low"] },
+        { id: "sonnet", displayName: "Sonnet", thinkingLevels: ["off", "high"] },
+      ],
+    };
+    const local = makeNode("local");
+    const remote = makeNode("remote", {
+      role: "node",
+      capabilities: [makeCap(), makeCap(piCap)],
+      newSessionDefaults: { harness: "pi", modelId: "sonnet", thinkingLevel: "high" },
+    });
+    const { store } = createStore({ nodes: { local, remote } });
+
+    store.setNodeId("local");
+    expect(store.draft.harness).toBe("codex");
+    store.setNodeId("remote");
+    expect([store.draft.harness, store.draft.modelId, store.draft.thinkingLevel]).toEqual([
+      "pi",
+      "sonnet",
+      "high",
+    ]);
+
+    // An explicit choice survives switching away and back.
+    store.setHarness("codex");
+    store.setNodeId("local");
+    store.setNodeId("remote");
+    expect([store.draft.harness, store.draft.modelId]).toEqual(["codex", "gpt-5.4"]);
+  });
+
   it("restores an explicit agy approval choice but never carries it to another node", () => {
     const agy = makeCap({
       harness: "agy",

@@ -69,8 +69,10 @@ func (h *Hub) listPeerCatalogs(ctx context.Context, refresh bool) ([]domain.Node
 					nodes[i].Capabilities = updated.Capabilities
 				}
 				nodes[i].AutoRenameEnabled = updated.AutoRenameEnabled
+				nodes[i].NewSessionDefaults = updated.NewSessionDefaults
 				nodes[i].DisplayName = updated.DisplayName
 				nodes[i].Icon = updated.Icon
+				nodes[i].Color = updated.Color
 				if updated.Platform != "" {
 					nodes[i].Platform = updated.Platform
 				}

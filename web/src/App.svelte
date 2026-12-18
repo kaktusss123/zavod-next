@@ -137,7 +137,7 @@
   let feedPreviewTarget = $state<AttachmentPreviewTarget | null>(null);
   let changeRequestEdit = $state.raw<ChangeRequestEdit | null>(null);
   let feedPreviewTriggerEl: HTMLElement | null = null;
-  let settingsInitialSection = $state<SettingsSectionId>("delivery");
+  let settingsInitialSection = $state<SettingsSectionId>("agents");
   let settingsInitialField = $state<string | null>(null);
   let jiraLoginNodeId = $state<string | null>(null);
   let integrationRestartSessionKey = $state<string | null>(null);
@@ -328,7 +328,7 @@
 
   function openSettingsModal(
     triggerEl?: HTMLElement | null,
-    sectionId: SettingsSectionId = "delivery",
+    sectionId: SettingsSectionId = "agents",
     fieldId: string | null = null,
     pushHistory = false,
   ): void {
@@ -467,7 +467,7 @@
       if (settingsModalOpen) {
         settingsModalOpen = false;
       } else {
-        openSettingsModal(undefined, "delivery", null, true);
+        openSettingsModal(undefined, "agents", null, true);
       }
       return;
     }
@@ -1856,11 +1856,13 @@
   });
 
   // Dispatch background browser notifications and subtle sound when a session
-  // enters attention/error while the tab is hidden. Play at most one chime per batch.
+  // enters attention/error or completes a turn while the tab is hidden, for the
+  // event kinds enabled in node settings. Play at most one chime per batch.
   $effect(() => {
     const byNode = app.shell.sessionsByNode;
     const enabled = app.preferences.notificationsEnabled;
     const sound = app.preferences.notificationsSound;
+    const notificationEvents = app.preferences.notificationEvents;
     const allSessions: SessionSummary[] = [];
     for (const sessions of Object.values(byNode)) {
       for (const s of sessions) {
@@ -1873,6 +1875,7 @@
         enabled,
         isSnoozed: (nodeId, sessionId) =>
           app.snooze.get(nodeId, sessionId) !== null,
+        events: notificationEvents,
       });
       if (events.length === 0) return;
       const soundIndex = sound
@@ -3017,7 +3020,6 @@
     settingsModalOpen = false;
     navigation.returnToSearch();
   }}
-  onOpenPeers={() => openPeersModal("canvas", null)}
   onOpenUpdates={() => openUpdatesModal("canvas", null)}
   updates={app.updates}
   onRefreshNodes={(opts) => app.shell.loadNodes(opts)}
