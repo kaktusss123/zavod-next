@@ -5,8 +5,10 @@ import type { DiffFile } from "./diffFiles.js";
 import type { IconName } from "./icons.js";
 import {
   isLocalNode as checkIsLocalNode,
+  normalizeNodeColorId,
   resolveLocalNodeId,
   resolveNodeIcon,
+  type NodeColorId,
   type NodeIconId,
 } from "./nodeIcons.js";
 import { searchSessionTurns, type SessionSearchArea } from "./sessionSearch.js";
@@ -112,6 +114,7 @@ export type PaletteItem =
       readonly tone: SessionTone;
       readonly isLocalNode: boolean;
       readonly nodeIcon?: NodeIconId;
+      readonly nodeColor?: NodeColorId | "";
       readonly nodeLabel: string;
       readonly projectLabel: string | null;
       readonly matchReason: string | null;
@@ -151,6 +154,8 @@ export type PaletteItem =
       readonly fieldId: string;
       readonly icon: IconName;
       readonly nodeIcon?: NodeIconId;
+      readonly nodeColor?: NodeColorId | "";
+      readonly nodeOffline?: boolean;
       readonly label: string;
       readonly description: string;
       readonly scopeLabel: string;
@@ -393,6 +398,7 @@ export function buildSearchPaletteResults(
             : isLocalNode
               ? "laptop"
               : "server",
+          nodeColor: normalizeNodeColorId(node?.color),
           nodeLabel,
           projectLabel,
           matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
@@ -505,6 +511,7 @@ export function buildSearchPaletteResults(
             : isLocalNode
               ? "laptop"
               : "server",
+          nodeColor: normalizeNodeColorId(node?.color),
           nodeLabel,
           projectLabel,
           matchReason,
@@ -561,6 +568,7 @@ export function buildSearchPaletteResults(
             : isLocalNode
               ? "laptop"
               : "server",
+          nodeColor: normalizeNodeColorId(node?.color),
           nodeLabel,
           projectLabel: null,
           matchReason:
@@ -741,6 +749,8 @@ export function buildSearchPaletteResults(
         fieldId: `node:${node.nodeId}`,
         icon: checkIsLocalNode(node, effectiveLocalNodeId) ? "laptop" : "server",
         nodeIcon: resolveNodeIcon(node, effectiveLocalNodeId),
+        nodeColor: normalizeNodeColorId(node.color),
+        nodeOffline: node.state !== "online",
         label,
         description: node.state === "online" ? "Узел в сети" : "Узел недоступен",
         scopeLabel: "Узел",

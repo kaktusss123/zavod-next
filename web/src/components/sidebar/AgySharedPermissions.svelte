@@ -240,7 +240,7 @@
                     removing = { kind: listKind, index };
                   }}
                   class="inline-flex shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:text-status-danger disabled:opacity-40 cursor-pointer {isPhone
-                    ? 'min-h-[36px] min-w-[32px]'
+                    ? 'min-h-[44px] min-w-[44px]'
                     : 'h-4 w-4'}"
                 >
                   <Icon name="x" size={11} />

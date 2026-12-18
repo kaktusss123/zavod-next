@@ -56,6 +56,7 @@
   let ruleDraft = $state("");
   let ruleError = $state<string | null>(null);
   let legacyOpen = $state(true);
+  let lastScopeKey = "";
 
   const effectiveRuleKind = $derived<"allow" | "deny">(denyOnly ? "deny" : ruleKind);
   const visibleGroups = $derived<readonly ("allow" | "deny")[]>(
@@ -65,6 +66,17 @@
     { value: "allow", label: "Разрешать" },
     { value: "deny", label: "Запрещать" },
   ];
+
+  $effect(() => {
+    const scopeKey = `${nodeId}\u0000${harness}`;
+    untrack(() => {
+      if (scopeKey !== lastScopeKey) {
+        lastScopeKey = scopeKey;
+        ruleDraft = "";
+        ruleError = null;
+      }
+    });
+  });
 
   $effect(() => {
     if (denyOnly) {
@@ -97,8 +109,9 @@
       ruleError = "Достигнут лимит 100 правил в списке.";
       return;
     }
+    const targetScopeKey = `${nodeId}\u0000${harness}`;
     const ok = await onAddRule(targetKind, pattern);
-    if (ok) {
+    if (ok && targetScopeKey === `${nodeId}\u0000${harness}`) {
       ruleDraft = "";
     }
   }
@@ -226,7 +239,7 @@
                   aria-label="Удалить правило {pattern}"
                   onclick={() => void onRemoveRule(harness, groupKind, pattern)}
                   class="inline-flex shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:text-status-danger disabled:opacity-40 cursor-pointer {isPhone
-                    ? 'min-h-[36px] min-w-[32px]'
+                    ? 'min-h-[44px] min-w-[44px]'
                     : 'h-4 w-4'}"
                 >
                   <Icon name="x" size={11} />

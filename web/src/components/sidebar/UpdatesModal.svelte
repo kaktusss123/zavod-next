@@ -19,6 +19,7 @@
   } from "../../lib/updates.js";
   import {
     isLocalNode as checkIsLocalNode,
+    normalizeNodeColorId,
     resolveLocalNodeId,
     resolveNodeIcon,
   } from "../../lib/nodeIcons.js";
@@ -363,6 +364,7 @@
                         ></span>
                         <NodeIcon
                           icon={resolveNodeIcon(node, effectiveLocalNodeId)}
+                          color={isOnline ? normalizeNodeColorId(node.color) : ""}
                           size={14}
                           dim={!isOnline}
                           class="text-text-secondary"

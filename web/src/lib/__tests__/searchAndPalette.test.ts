@@ -495,4 +495,96 @@ describe("buildSearchPaletteResults", () => {
     expect(localSetting?.kind === "setting" && localSetting.icon).toBe("laptop");
     expect(remoteSetting?.kind === "setting" && remoteSetting.icon).toBe("server");
   });
+
+  it("threads normalized nodeColor and offline state onto session and node-setting palette items", () => {
+    const coloredNodes: NodeInfo[] = [
+      {
+        nodeId: "node-online",
+        name: "cyan-box",
+        role: "local",
+        state: "online",
+        icon: "rocket",
+        color: "cyan",
+        capabilities: [],
+      },
+      {
+        nodeId: "node-offline",
+        name: "violet-box",
+        role: "node",
+        state: "offline",
+        icon: "cpu",
+        color: "violet",
+        capabilities: [],
+      },
+    ];
+    const recentRes = buildSearchPaletteResults({
+      query: "",
+      nodeFilter: "all",
+      nodes: coloredNodes,
+      localNodeId: "node-online",
+      sessionsByNode: {
+        "node-online": [makeSummary({ id: "s-on", nodeId: "node-online", title: "Alpha" })],
+        "node-offline": [makeSummary({ id: "s-off", nodeId: "node-offline", title: "Beta" })],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-online": true, "node-offline": false },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+    const onSess = recentRes.items.find((i) => i.kind === "session" && i.sessionId === "s-on");
+    const offSess = recentRes.items.find((i) => i.kind === "session" && i.sessionId === "s-off");
+    expect(onSess).toMatchObject({ kind: "session", nodeColor: "cyan", offline: false });
+    expect(offSess).toMatchObject({ kind: "session", nodeColor: "violet", offline: true });
+
+    const searchRes = buildSearchPaletteResults({
+      query: "gamma",
+      nodeFilter: "all",
+      nodes: coloredNodes,
+      localNodeId: "node-online",
+      sessionsByNode: {
+        "node-online": [makeSummary({ id: "s-on", nodeId: "node-online", title: "Gamma local" })],
+      },
+      wsConnected: true,
+      nodeSummarySynced: { "node-online": true },
+      recentSessionKeys: [],
+      serverHits: [
+        {
+          nodeId: "node-offline",
+          sessionId: "s-fts",
+          title: "Gamma server",
+          harness: "codex",
+          status: "idle",
+          archived: false,
+          seq: 1,
+          role: "title",
+          snippet: "Gamma server",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    expect(
+      searchRes.items.find((i) => i.kind === "session" && i.sessionId === "s-on"),
+    ).toMatchObject({ nodeColor: "cyan" });
+    expect(
+      searchRes.items.find((i) => i.kind === "session" && i.sessionId === "s-fts"),
+    ).toMatchObject({ nodeColor: "violet", offline: true });
+
+    const settingRes = buildSearchPaletteResults({
+      query: "Подключение",
+      nodeFilter: "all",
+      nodes: coloredNodes,
+      localNodeId: "node-online",
+      sessionsByNode: {},
+      wsConnected: true,
+      nodeSummarySynced: { "node-online": true },
+      recentSessionKeys: [],
+      activeSession: null,
+    });
+    expect(
+      settingRes.items.find((i) => i.kind === "setting" && i.fieldId === "node:node-online"),
+    ).toMatchObject({ nodeColor: "cyan", nodeOffline: false });
+    expect(
+      settingRes.items.find((i) => i.kind === "setting" && i.fieldId === "node:node-offline"),
+    ).toMatchObject({ nodeColor: "violet", nodeOffline: true });
+  });
 });

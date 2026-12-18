@@ -169,6 +169,15 @@
                           <Icon name="check" size={13} class="shrink-0" />
                         {/if}
                       </button>
+                    {:else}
+                      <div
+                        data-testid="settings-node-switcher-empty"
+                        class="px-2 py-3 text-center text-xs text-text-muted"
+                      >
+                        {pickerSearch.trim()
+                          ? `По запросу «${pickerSearch.trim()}» узлы не найдены`
+                          : "Нет доступных узлов"}
+                      </div>
                     {/each}
                   </div>
                 </div>

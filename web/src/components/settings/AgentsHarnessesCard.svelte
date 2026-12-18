@@ -151,13 +151,18 @@
 
   const legacyAgyRules = $derived(extractLegacyAgyRules(effectiveRulesMap));
 
-  function pickDefaultExpandHarness(): string {
+  function pickDefaultExpandHarness(requireRules = false): string {
+    const accepts = (h: string): boolean => !requireRules || h !== "pi";
     const sessHarness =
       session && sessionIsOnThisNode ? session.harness.toLowerCase() : "";
-    if (sessHarness && harnessIds.includes(sessHarness)) return sessHarness;
-    const firstCap = (node.capabilities ?? [])[0]?.harness.toLowerCase();
-    if (firstCap && harnessIds.includes(firstCap)) return firstCap;
-    return harnessIds[0] ?? "codex";
+    if (sessHarness && harnessIds.includes(sessHarness) && accepts(sessHarness)) {
+      return sessHarness;
+    }
+    for (const cap of node.capabilities ?? []) {
+      const capId = cap.harness.toLowerCase();
+      if (harnessIds.includes(capId) && accepts(capId)) return capId;
+    }
+    return harnessIds.find(accepts) ?? harnessIds[0] ?? "codex";
   }
 
   function toggleHarness(harness: string): void {
@@ -185,7 +190,9 @@
           highlightedField === "nodes.harnessLaunch" ||
           highlightedField === "permissionRules"
         ) {
-          expandedHarness = pickDefaultExpandHarness();
+          expandedHarness = pickDefaultExpandHarness(
+            highlightedField === "permissionRules",
+          );
         } else if (expandedHarness && !harnessIds.includes(expandedHarness)) {
           expandedHarness = null;
         }
@@ -195,18 +202,19 @@
   });
 
   $effect(() => {
-    if (
-      highlightedField === "nodes.harnessLaunch" ||
-      highlightedField === "permissionRules"
-    ) {
-      untrack(() => {
-        if (!expandedHarness) {
-          const target = pickDefaultExpandHarness();
+    const field = highlightedField;
+    if (field !== "nodes.harnessLaunch" && field !== "permissionRules") return;
+    const requireRules = field === "permissionRules";
+    untrack(() => {
+      if (!expandedHarness || (requireRules && expandedHarness === "pi")) {
+        const target = pickDefaultExpandHarness(requireRules);
+        if (target !== expandedHarness) {
+          launch.stashDraft(expandedHarness);
           expandedHarness = target;
           launch.syncDraftFor(target);
         }
-      });
-    }
+      }
+    });
   });
 
   let lastExternalSyncSeq = untrack(() => externalLaunchSync?.seq ?? 0);

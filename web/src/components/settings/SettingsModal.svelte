@@ -266,6 +266,36 @@
     }
   });
 
+  $effect(() => {
+    if (!open || orderedNodes.length === 0) return;
+    const currentRoute = route;
+    const needsRouteNode =
+      (currentRoute.page === "agents" ||
+        currentRoute.page === "integrations" ||
+        currentRoute.page === "devices") &&
+      currentRoute.nodeId === null;
+    const needsScope = scopeNodeId === null;
+    if (!needsRouteNode && !needsScope) return;
+    const defaultId = resolveDefaultScopeNodeId(
+      orderedNodes,
+      activeSessionNodeId,
+      effectiveLocalNodeId,
+    );
+    if (!defaultId) return;
+    untrack(() => {
+      if (scopeNodeId === null) scopeNodeId = defaultId;
+      if (
+        (route.page === "agents" ||
+          route.page === "integrations" ||
+          route.page === "devices") &&
+        route.nodeId === null
+      ) {
+        route = { page: route.page, nodeId: defaultId };
+        scrollToField(highlightedField);
+      }
+    });
+  });
+
   $effect(() => () => {
     undo.destroy();
   });
@@ -388,58 +418,58 @@
                   onNotifySingleChange={(t, d, s) => undo.notifySingleChange(t, d, s)}
                 />
               {:else if route.page === "agents"}
-                {#if currentNode}
-                  <AgentsSection
-                    node={currentNode}
-                    nodes={orderedNodes}
-                    isLocal={currentNodeIsLocal}
-                    localNodeId={effectiveLocalNodeId}
-                    {activeSessionNodeId}
-                    nodeDisplayName={currentNodeName}
-                    {preferences}
-                    {session}
-                    sessionIsOnThisNode={Boolean(session && activeNode?.nodeId === currentNode.nodeId)}
-                    {isPhone}
-                    {highlightedField}
-                    {agySharedApi}
-                    {onRestartAgy}
-                    remoteSettings={currentRemoteEntry.state}
-                    remoteLoading={currentRemoteEntry.loading}
-                    remoteError={currentRemoteEntry.error}
-                    onSelectScopeNode={handleSelectScopeNode}
-                    onRetryRemoteLoad={() => {
-                      void remoteSettings
-                        .load(currentNode.nodeId, true)
-                        .then(() => onRefreshNodes?.());
-                    }}
-                    onRemoteSettingsUpdated={(id, updated) =>
-                      remoteSettings.setUpdated(id, updated)}
-                    {onLoadNodeSettings}
-                    {onSaveNodeSettings}
-                    onSaveRemoteSettings={(updater) =>
-                      remoteSettings.save(currentNode.nodeId, updater)}
-                    onSaveNewSessionDefaults={(next) =>
-                      remoteSettings.saveNewSessionDefaults(currentNode, next)}
-                    pendingReset={undo.pendingReset}
-                    onRequestReset={(p) => undo.requestReset(p)}
-                    onConfirmReset={() => undo.confirmReset()}
-                    onCancelReset={() => undo.cancelReset()}
-                    onNotifySingleChange={(t, d, s) => undo.notifySingleChange(t, d, s)}
-                    {onLoadHarnessLaunchConfig}
-                    {onSaveHarnessLaunchConfig}
-                    {onRefreshNodes}
-                    externalLaunchSync={undo.launchSync}
-                    onLaunchSaved={(info) =>
-                      undo.notifyLaunchSaved({
-                        ...info,
-                        nodeDisplayName: currentNodeName,
-                      })}
-                  />
-                {:else}
-                  <div class="rounded-lg border border-border-subtle bg-bg-surface px-4 py-4 text-xs text-text-muted">
-                    Нет доступных узлов для настройки агентов.
-                  </div>
-                {/if}
+                <AgentsSection
+                  node={currentNode}
+                  nodes={orderedNodes}
+                  selectedNodeId={route.nodeId}
+                  isLocal={currentNodeIsLocal}
+                  localNodeId={effectiveLocalNodeId}
+                  {activeSessionNodeId}
+                  nodeDisplayName={currentNodeName}
+                  {preferences}
+                  {session}
+                  sessionIsOnThisNode={Boolean(
+                    session && currentNode && activeNode?.nodeId === currentNode.nodeId,
+                  )}
+                  {isPhone}
+                  {highlightedField}
+                  {agySharedApi}
+                  {onRestartAgy}
+                  remoteSettings={currentRemoteEntry.state}
+                  remoteLoading={currentRemoteEntry.loading}
+                  remoteError={currentRemoteEntry.error}
+                  onSelectScopeNode={handleSelectScopeNode}
+                  onRetryRemoteLoad={() => {
+                    if (!currentNode) return;
+                    void remoteSettings
+                      .load(currentNode.nodeId, true)
+                      .then(() => onRefreshNodes?.());
+                  }}
+                  onRemoteSettingsUpdated={(id, updated) =>
+                    remoteSettings.setUpdated(id, updated)}
+                  {onLoadNodeSettings}
+                  {onSaveNodeSettings}
+                  onSaveRemoteSettings={(updater) =>
+                    currentNode
+                      ? remoteSettings.save(currentNode.nodeId, updater)
+                      : Promise.resolve(false)}
+                  onSaveNewSessionDefaults={(next) =>
+                    remoteSettings.saveNewSessionDefaults(currentNode, next)}
+                  pendingReset={undo.pendingReset}
+                  onRequestReset={(p) => undo.requestReset(p)}
+                  onConfirmReset={() => undo.confirmReset()}
+                  onCancelReset={() => undo.cancelReset()}
+                  onNotifySingleChange={(t, d, s) => undo.notifySingleChange(t, d, s)}
+                  {onLoadHarnessLaunchConfig}
+                  {onSaveHarnessLaunchConfig}
+                  {onRefreshNodes}
+                  externalLaunchSync={undo.launchSync}
+                  onLaunchSaved={(info) =>
+                    undo.notifyLaunchSaved({
+                      ...info,
+                      nodeDisplayName: currentNodeName,
+                    })}
+                />
               {:else if route.page === "integrations"}
                 <NodeIntegrationsSection
                   node={currentNode}

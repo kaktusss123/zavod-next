@@ -560,7 +560,9 @@
                           <span class="nodeZ" aria-hidden="true">
                             <NodeIcon
                               icon={item.nodeIcon ?? (item.isLocalNode ? "laptop" : "server")}
+                              color={item.offline ? "" : (item.nodeColor ?? "")}
                               size={13}
+                              dim={item.offline}
                             />
                           </span>
                           <span class="palIdL">
@@ -740,7 +742,12 @@
                   >
                     <span class="palOptIconL" aria-hidden="true">
                       {#if item.nodeIcon}
-                        <NodeIcon icon={item.nodeIcon} size={15} />
+                        <NodeIcon
+                          icon={item.nodeIcon}
+                          color={item.nodeOffline ? "" : (item.nodeColor ?? "")}
+                          size={15}
+                          dim={Boolean(item.nodeOffline)}
+                        />
                       {:else}
                         <Icon name={item.icon} size={15} />
                       {/if}

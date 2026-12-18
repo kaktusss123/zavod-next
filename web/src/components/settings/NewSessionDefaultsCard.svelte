@@ -50,13 +50,21 @@
   let saveError = $state<string | null>(null);
   let refreshingModels = $state(false);
   let lastNodeId = "";
+  let saveSeq = 0;
+  let destroyed = false;
+
+  $effect(() => () => {
+    destroyed = true;
+  });
 
   $effect(() => {
     const id = node.nodeId;
     untrack(() => {
       if (id !== lastNodeId) {
         lastNodeId = id;
+        saveSeq += 1;
         modelMenuOpen = false;
+        saving = false;
         saveError = null;
       }
     });
@@ -82,7 +90,9 @@
     isLocal
       ? preferences.newSessionDefaults
       : normalizeNewSessionDefaults(
-          remoteSettings?.settings.newSessionDefaults ?? node.newSessionDefaults,
+          remoteSettings !== null
+            ? remoteSettings.settings?.newSessionDefaults
+            : node.newSessionDefaults,
         ),
   );
   const currentHarness = $derived(currentDefaults?.harness ?? null);
@@ -137,17 +147,29 @@
 
   async function persist(next: Schemas["NewSessionDefaults"] | null): Promise<boolean> {
     if (!canEdit) return false;
+    const targetNodeId = node.nodeId;
+    const seq = ++saveSeq;
     saving = true;
     saveError = null;
     try {
       const res = await onSaveDefaults(next);
+      if (destroyed || seq !== saveSeq || targetNodeId !== node?.nodeId) return false;
       if (!res.ok) {
         saveError = res.error ?? "Не удалось сохранить умолчания новой сессии.";
         return false;
       }
       return true;
+    } catch (err) {
+      if (destroyed || seq !== saveSeq || targetNodeId !== node?.nodeId) return false;
+      saveError =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось сохранить умолчания новой сессии.";
+      return false;
     } finally {
-      saving = false;
+      if (!destroyed && seq === saveSeq && targetNodeId === node?.nodeId) {
+        saving = false;
+      }
     }
   }
 
@@ -196,7 +218,7 @@
     try {
       await onRefreshNodes(options);
     } finally {
-      refreshingModels = false;
+      if (!destroyed) refreshingModels = false;
     }
   }
 </script>
@@ -264,7 +286,7 @@
       <div
         role="status"
         data-testid="new-session-defaults-hint"
-        class="flex items-start gap-2 rounded-md border border-status-warning/35 bg-status-warning-soft/35 px-3 py-2 text-xs text-[#efb17e]"
+        class="flex items-start gap-2 rounded-md border border-status-warning/35 bg-status-warning-soft/35 px-3 py-2 text-xs text-status-warning"
       >
         <Icon name="triangle-alert" size={13} class="mt-0.5 shrink-0" />
         <span>{availabilityHint}</span>

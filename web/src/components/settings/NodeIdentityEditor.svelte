@@ -305,7 +305,7 @@
     <div
       role="radiogroup"
       aria-label="Цвет узла"
-      class="flex flex-wrap items-center gap-2"
+      class="flex flex-wrap items-center {isPhone ? 'gap-1' : 'gap-2'}"
     >
       <button
         type="button"
@@ -316,10 +316,16 @@
         disabled={readOnly}
         data-testid="settings-node-color-neutral"
         onclick={() => handlePickColor("")}
-        class="inline-flex items-center justify-center rounded-full border border-border-strong bg-text-muted/35 transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
-          ? 'h-9 w-9'
-          : 'h-6 w-6'} {savedColor === '' ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
+        class="inline-flex items-center justify-center rounded-full transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+          ? 'h-11 w-11'
+          : 'h-6 w-6'}"
       >
+        <span
+          aria-hidden="true"
+          class="inline-block rounded-full border border-border-strong bg-text-muted/35 {isPhone
+            ? 'h-7 w-7'
+            : 'h-6 w-6'} {savedColor === '' ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
+        ></span>
         <span class="sr-only">Нейтральный</span>
       </button>
       {#each NODE_COLOR_OPTIONS as opt (opt.id)}
@@ -332,12 +338,18 @@
           title={opt.label}
           disabled={readOnly}
           data-testid="settings-node-color-{opt.id}"
-          style:background-color={nodeColorCssVar(opt.id)}
           onclick={() => handlePickColor(opt.id)}
-          class="rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,0.16)] transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
-            ? 'h-9 w-9'
-            : 'h-6 w-6'} {selected ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
+          class="inline-flex items-center justify-center rounded-full transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+            ? 'h-11 w-11'
+            : 'h-6 w-6'}"
         >
+          <span
+            aria-hidden="true"
+            style:background-color={nodeColorCssVar(opt.id)}
+            class="inline-block rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,0.16)] {isPhone
+              ? 'h-7 w-7'
+              : 'h-6 w-6'} {selected ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
+          ></span>
           <span class="sr-only">{opt.label}</span>
         </button>
       {/each}

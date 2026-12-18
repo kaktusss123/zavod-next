@@ -8,7 +8,12 @@ import {
   PreferencesStore,
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
+import PeerInviteForm from "../settings/PeerInviteForm.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
+import {
+  createReactiveNodesState,
+  createReactivePeersDataState,
+} from "./settingsRedesignState.svelte.js";
 
 function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -792,6 +797,718 @@ describe("Settings redesign v2 contracts", () => {
 
       expect(document.querySelector('[data-testid="settings-nav-rail"]')).toBeNull();
       expect(document.querySelector('[data-testid="settings-section-display"]')).not.toBeNull();
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("expands a non-pi harness and mounts permissionRules anchor when pi is first or already expanded", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const baseNode = makeRichNode();
+    const piFirstNode = makeRichNode({
+      capabilities: [
+        baseNode.capabilities[2]!, // pi first
+        baseNode.capabilities[0]!, // codex
+        baseNode.capabilities[1]!, // agy
+      ],
+    });
+    prefs.serverSyncLoaded = true;
+    prefs.serverSyncNodeId = piFirstNode.nodeId;
+
+    // Case 1: Deep link directly to permissionRules when pi is first capability.
+    const comp1 = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        initialSectionId: "agents",
+        initialFieldId: "permissionRules",
+        localNodeId: piFirstNode.nodeId,
+        activeNode: piFirstNode,
+        nodes: [piFirstNode],
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushMicrotasks();
+      expect(document.querySelector('[data-setting-field="permissionRules"]')).not.toBeNull();
+      expect(
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-pi"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("false");
+    } finally {
+      await unmount(comp1);
+    }
+
+    // Case 2: User manually expands pi, then searches permissionRules in the rail.
+    const comp2 = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        localNodeId: piFirstNode.nodeId,
+        activeNode: piFirstNode,
+        nodes: [piFirstNode],
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-pi"]')!
+        .click();
+      await flushMicrotasks();
+      expect(document.querySelector('[data-setting-field="permissionRules"]')).toBeNull();
+
+      const searchInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-rail-search"]',
+      )!;
+      searchInput.value = "правила команд";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+
+      const hit = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-search-hit-permissionRules"]',
+      )!;
+      expect(hit).not.toBeNull();
+      hit.click();
+      await flushMicrotasks();
+
+      expect(document.querySelector('[data-setting-field="permissionRules"]')).not.toBeNull();
+      expect(
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("true");
+    } finally {
+      await unmount(comp2);
+      prefs.destroy();
+    }
+  });
+
+  it("renders OrphanPeersCard in single-node mode and allows removing an outbound peer with empty hubNodeId", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const node = makeRichNode();
+    prefs.serverSyncLoaded = true;
+    prefs.serverSyncNodeId = node.nodeId;
+
+    let outboundPeers = [
+      {
+        id: "peer-out-1",
+        bindingId: "bind-out-1",
+        name: "broken-hub",
+        hubUrl: "https://broken-hub.example.com",
+        hubNodeId: "",
+        state: "offline",
+      },
+    ];
+    const listPeers = vi.fn(async () => ({
+      localNode: { nodeId: node.nodeId, name: node.name },
+      outbound: outboundPeers,
+      inbound: [],
+    }));
+    const removePeer = vi.fn(async () => {
+      outboundPeers = [];
+    });
+    const fakeApi = {
+      listPeers,
+      connectPeer: vi.fn(),
+      createPeerInvite: vi.fn(),
+      removePeer,
+    } as unknown as ZavodApi;
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        api: fakeApi,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        localNodeId: node.nodeId,
+        activeNode: node,
+        nodes: [node],
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      const orphanSection = document.querySelector<HTMLElement>(
+        '[data-testid="settings-orphan-peers-section"]',
+      );
+      expect(orphanSection).not.toBeNull();
+      expect(orphanSection!.textContent).toContain("broken-hub");
+
+      const disconnectBtn = Array.from(
+        orphanSection!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.trim() === "Отключить")!;
+      expect(disconnectBtn).not.toBeUndefined();
+      disconnectBtn.click();
+      await flushMicrotasks();
+
+      const confirmBtn = Array.from(
+        orphanSection!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((b) => b.textContent?.trim() === "Подтвердить отключение")!;
+      expect(confirmBtn).not.toBeUndefined();
+      confirmBtn.click();
+      await flushMicrotasks();
+
+      expect(removePeer).toHaveBeenCalledWith("peer-out-1", "outbound", "bind-out-1");
+      expect(document.querySelector('[data-testid="settings-orphan-peers-section"]')).toBeNull();
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("resets NodeDetailView confirmation state when switching directly between two node detail pages via search", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const nodeA = makeRichNode({
+      nodeId: "node-a",
+      name: "box-a",
+      displayName: "Alpha Box",
+      role: "node",
+    });
+    const nodeB = makeRichNode({
+      nodeId: "node-b",
+      name: "box-b",
+      displayName: "Beta Box",
+      role: "node",
+    });
+    const localNode = makeRichNode({
+      nodeId: "node-local",
+      name: "mac-local",
+      displayName: "Mac Local",
+      role: "local",
+    });
+
+    const fakeApi = {
+      listPeers: vi.fn().mockResolvedValue({
+        localNode: { nodeId: localNode.nodeId, name: localNode.name },
+        outbound: [
+          {
+            id: "out-a",
+            bindingId: "bind-a",
+            name: "box-a",
+            hubUrl: "https://a.example.com",
+            hubNodeId: "node-a",
+            state: "online",
+          },
+          {
+            id: "out-b",
+            bindingId: "bind-b",
+            name: "box-b",
+            hubUrl: "https://b.example.com",
+            hubNodeId: "node-b",
+            state: "online",
+          },
+        ],
+        inbound: [],
+      }),
+      connectPeer: vi.fn(),
+      createPeerInvite: vi.fn(),
+      removePeer: vi.fn(),
+    } as unknown as ZavodApi;
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        api: fakeApi,
+        preferences: prefs,
+        initialSectionId: "nodes",
+        initialFieldId: "node:node-a",
+        localNodeId: localNode.nodeId,
+        activeNode: localNode,
+        nodes: [localNode, nodeA, nodeB],
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      // Open remove confirmation on Alpha Box.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-disconnect-btn"]')!
+        .click();
+      await flushMicrotasks();
+      expect(document.querySelector('[data-testid="settings-node-remove-confirm"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-testid="settings-node-remove-confirm"]')?.textContent,
+      ).toContain("Alpha Box");
+
+      // Jump directly to Beta Box detail via rail search (nodes.identity · Beta Box).
+      const searchInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-rail-search"]',
+      )!;
+      searchInput.value = "цвет Beta Box";
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+
+      const betaHit = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-search-hit-nodes.identity-node-b"]',
+      )!;
+      expect(betaHit).not.toBeNull();
+      betaHit.click();
+      await flushMicrotasks();
+
+      // Beta Box detail page must NOT inherit Alpha Box's confirmRemove dialog.
+      expect(document.querySelector('[data-testid="settings-node-detail"]')).not.toBeNull();
+      expect(
+        document.querySelector<HTMLInputElement>('[data-testid="settings-node-name-input"]')?.value,
+      ).toBe("Beta Box");
+      expect(document.querySelector('[data-testid="settings-node-remove-confirm"]')).toBeNull();
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("keeps 'Автоматически' after clearing remote NewSessionDefaults even with stale node prop and isolates in-flight save errors on node switch", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    await prefs.loadNodeSettings("node-local", {
+      getNodeSettings: vi.fn().mockResolvedValue({ version: 1, settings: {} }),
+      updateNodeSettings: vi.fn().mockResolvedValue({ version: 2, settings: {} }),
+    });
+
+    const localNode = makeRichNode();
+    const remoteNode = makeRichNode({
+      nodeId: "node-remote",
+      name: "remote-box",
+      displayName: "Remote Box",
+      role: "node",
+      newSessionDefaults: {
+        harness: "agy",
+        modelId: "claude-sonnet-4-6",
+        thinkingLevel: "low",
+      },
+    });
+
+    let remoteVersion = 4;
+    let rejectDeferredSave: ((err: Error) => void) | null = null;
+    let saveCallCount = 0;
+    const onLoadNodeSettings = vi.fn().mockResolvedValue({
+      version: remoteVersion,
+      settings: {
+        newSessionDefaults: {
+          harness: "agy",
+          modelId: "claude-sonnet-4-6",
+          thinkingLevel: "low",
+        },
+      },
+    });
+    const onSaveNodeSettings = vi.fn(
+      async (
+        _id: string,
+        body: Schemas["UpdateNodeSettingsRequest"],
+      ): Promise<Schemas["NodeSettingsResponse"]> => {
+        saveCallCount += 1;
+        if (saveCallCount === 1) {
+          remoteVersion += 1;
+          return { version: remoteVersion, settings: body.settings };
+        }
+        return new Promise((_resolve, reject) => {
+          rejectDeferredSave = reject;
+        });
+      },
+    );
+
+    // Intentionally omit onRefreshNodes so remoteNode.newSessionDefaults stays stale.
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        localNodeId: localNode.nodeId,
+        activeNode: remoteNode,
+        nodes: [localNode, remoteNode],
+        onLoadNodeSettings,
+        onSaveNodeSettings,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="new-session-defaults-trigger"]',
+      )!;
+      expect(trigger.textContent).not.toContain("Автоматически");
+
+      // Clear remote defaults to Автоматически.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="new-session-defaults-auto-btn"]')!
+        .click();
+      await flushMicrotasks();
+
+      expect(trigger.textContent).toContain("Автоматически");
+      expect(
+        document.querySelector('[data-testid="new-session-defaults-auto-btn"]'),
+      ).toBeNull();
+
+      // Trigger a second remote save that stays in flight, switch to local node, then reject it.
+      trigger.click();
+      await flushMicrotasks();
+      const codexBtn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="new-session-defaults-menu"] button',
+        ),
+      ).find((b) => b.textContent?.toLowerCase().includes("codex"))!;
+      codexBtn.click();
+      await flushMicrotasks();
+      expect(rejectDeferredSave).not.toBeNull();
+
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-local"]')!
+        .click();
+      await flushMicrotasks();
+
+      rejectDeferredSave!(new Error("Remote write timed out"));
+      await flushMicrotasks();
+
+      // Local node must stay clean and editable (no leaked saveError or stuck saving).
+      const section = document.querySelector<HTMLElement>(
+        '[data-testid="new-session-defaults-section"]',
+      )!;
+      expect(section.querySelector('[role="alert"]')).toBeNull();
+      const localTrigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="new-session-defaults-trigger"]',
+      )!;
+      expect(localTrigger.disabled).toBe(false);
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("resolves agents nodeId when nodes populate after modal open and keeps NodeScopeBar visible when selected node disappears", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const localNode = makeRichNode();
+    const remoteNode = makeRichNode({
+      nodeId: "node-remote",
+      name: "remote-box",
+      displayName: "Remote Box",
+      role: "node",
+    });
+    const nodesState = createReactiveNodesState([]);
+
+    const modalProps = {
+      open: true,
+      preferences: prefs,
+      localNodeId: localNode.nodeId,
+      get nodes() {
+        return nodesState.nodes;
+      },
+      onClose: vi.fn(),
+    };
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: modalProps,
+    });
+
+    try {
+      await flushMicrotasks();
+      // Initially no nodes -> empty state without crashing.
+      expect(document.querySelector('[data-testid="settings-node-scope-bar"]')).toBeNull();
+
+      // Populate nodes after modal is already open -> agents route resolves automatically.
+      nodesState.nodes = [localNode, remoteNode];
+      await flushMicrotasks();
+
+      expect(document.querySelector('[data-testid="settings-section-agents"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-testid="new-session-defaults-section"]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[data-testid="settings-node-scope-bar"]')).not.toBeNull();
+
+      // Select remote node, then remove it so only localNode remains.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-remote"]')!
+        .click();
+      await flushMicrotasks();
+      nodesState.nodes = [localNode];
+      await flushMicrotasks();
+
+      // Missing selected node on agents must still show NodeScopeBar so user can pick localNode.
+      expect(document.querySelector('[data-testid="settings-section-agents"]')).not.toBeNull();
+      const scopeChip = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-scope-node-local"]',
+      );
+      expect(scopeChip).not.toBeNull();
+      scopeChip!.click();
+      await flushMicrotasks();
+
+      expect(
+        document.querySelector('[data-testid="new-session-defaults-section"]'),
+      ).not.toBeNull();
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
+
+  it("populates PeerInviteForm from late peersData arrival unless the user already edited the URL", async () => {
+    const fakeApi = {
+      createPeerInvite: vi.fn(),
+    } as unknown as ZavodApi;
+
+    // Case 1: Untouched form receives late peersData with direct listener -> enables direct & fills direct URL.
+    const state1 = createReactivePeersDataState(null);
+    const comp1 = mount(PeerInviteForm, {
+      target: host,
+      props: {
+        api: fakeApi,
+        localLabel: "Mac Studio",
+        get peersData() {
+          return state1.peersData;
+        },
+      },
+    });
+    try {
+      await flushMicrotasks();
+      const urlInput = host.querySelector<HTMLInputElement>("#zvs-inv-addr")!;
+      expect(urlInput.value).toBe(window.location.origin);
+
+      state1.peersData = {
+        localNode: { nodeId: "node-local", name: "mac", role: "local" },
+        publicUrl: "https://public.example.com",
+        direct: { url: "https://10.0.0.5:9443", pin: "sha256:abcdef" },
+        outbound: [],
+        inbound: [],
+      };
+      await flushMicrotasks();
+
+      expect(urlInput.value).toBe("https://10.0.0.5:9443");
+      const directSwitch = host.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Прямое подключение по ключу"]',
+      );
+      expect(directSwitch?.getAttribute("aria-checked")).toBe("true");
+    } finally {
+      await unmount(comp1);
+    }
+
+    // Case 2: Untouched form receives late peersData with publicUrl only -> fills publicUrl.
+    const state2 = createReactivePeersDataState(null);
+    const comp2 = mount(PeerInviteForm, {
+      target: host,
+      props: {
+        api: fakeApi,
+        localLabel: "Mac Studio",
+        get peersData() {
+          return state2.peersData;
+        },
+      },
+    });
+    try {
+      await flushMicrotasks();
+      const urlInput = host.querySelector<HTMLInputElement>("#zvs-inv-addr")!;
+      state2.peersData = {
+        localNode: { nodeId: "node-local", name: "mac", role: "local" },
+        publicUrl: "https://hub.example.com",
+        outbound: [],
+        inbound: [],
+      };
+      await flushMicrotasks();
+      expect(urlInput.value).toBe("https://hub.example.com");
+    } finally {
+      await unmount(comp2);
+    }
+
+    // Case 3: User edits URL before peersData arrives -> late peersData must NOT clobber manual input.
+    const state3 = createReactivePeersDataState(null);
+    const comp3 = mount(PeerInviteForm, {
+      target: host,
+      props: {
+        api: fakeApi,
+        localLabel: "Mac Studio",
+        get peersData() {
+          return state3.peersData;
+        },
+      },
+    });
+    try {
+      await flushMicrotasks();
+      const urlInput = host.querySelector<HTMLInputElement>("#zvs-inv-addr")!;
+      urlInput.value = "https://custom.internal:8443";
+      urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+
+      state3.peersData = {
+        localNode: { nodeId: "node-local", name: "mac", role: "local" },
+        publicUrl: "https://public.example.com",
+        direct: { url: "https://10.0.0.5:9443", pin: "sha256:abcdef" },
+        outbound: [],
+        inbound: [],
+      };
+      await flushMicrotasks();
+
+      expect(urlInput.value).toBe("https://custom.internal:8443");
+      const directSwitch = host.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Прямое подключение по ключу"]',
+      );
+      expect(directSwitch?.getAttribute("aria-checked")).toBe("false");
+    } finally {
+      await unmount(comp3);
+    }
+  });
+
+  it("resets HarnessRulesEditor draft/error on node switch, shows empty-filter notice in >=7-node popover, and enforces 44px isPhone touch targets", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    prefs.addPermissionRule("codex", "allow", "git status*");
+    prefs.setReadingFontSize(18);
+    const nodes: NodeInfo[] = Array.from({ length: 7 }, (_, i) =>
+      makeRichNode({
+        nodeId: i === 0 ? "node-local" : `node-${i}`,
+        name: i === 0 ? "mac-local" : `worker-${i}`,
+        displayName: i === 0 ? "Mac Studio" : `Worker ${i}`,
+        role: i === 0 ? "local" : "node",
+      }),
+    );
+    prefs.serverSyncLoaded = true;
+    prefs.serverSyncNodeId = "node-local";
+
+    const getAgySharedPermissions = vi.fn().mockResolvedValue({
+      version: "v1",
+      allow: ["command(go test)"],
+      ask: [],
+      deny: [],
+    });
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        isPhone: true,
+        preferences: prefs,
+        localNodeId: "node-local",
+        activeNode: nodes[0],
+        nodes,
+        agySharedApi: {
+          getAgySharedPermissions,
+          updateAgySharedPermissions: vi.fn(),
+        },
+        onLoadNodeSettings: vi.fn().mockResolvedValue({ version: 1, settings: {} }),
+        onSaveNodeSettings: vi.fn().mockResolvedValue({ version: 2, settings: {} }),
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+
+      // Expand codex, enter duplicate rule to trigger ruleError, verify 44px chip remove target.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-codex"]')!
+        .click();
+      await flushMicrotasks();
+
+      const chipRemoveBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-rule-chip-allow"] button',
+      )!;
+      expect(chipRemoveBtn.className).toContain("min-h-[44px]");
+      expect(chipRemoveBtn.className).toContain("min-w-[44px]");
+
+      const ruleInput = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-permission-rule-input"]',
+      )!;
+      ruleInput.value = "git status*";
+      ruleInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-permission-rule-add-btn"]')!
+        .click();
+      await flushMicrotasks();
+      expect(
+        document.querySelector('[data-testid="settings-permission-rules"] [role="alert"]'),
+      ).not.toBeNull();
+
+      // Open >=7-node switcher popover, test empty filter notice, then switch to Worker 1 -> draft/error reset.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-switcher-btn"]')!
+        .click();
+      await flushMicrotasks();
+
+      const popoverSearch = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Поиск узла"]',
+      )!;
+      popoverSearch.value = "does-not-exist";
+      popoverSearch.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      const emptyEl = document.querySelector('[data-testid="settings-node-switcher-empty"]');
+      expect(emptyEl).not.toBeNull();
+      expect(emptyEl?.textContent).toContain("does-not-exist");
+
+      popoverSearch.value = "Worker 1";
+      popoverSearch.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-scope-node-1"]')!
+        .click();
+      await flushMicrotasks();
+
+      const ruleInputAfterSwitch = document.querySelector<HTMLInputElement>(
+        '[data-testid="settings-permission-rule-input"]',
+      )!;
+      expect(ruleInputAfterSwitch.value).toBe("");
+      expect(
+        document.querySelector('[data-testid="settings-permission-rules"] [role="alert"]'),
+      ).toBeNull();
+
+      // Check AgySharedPermissions chip remove 44px target on phone.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-harness-toggle-agy"]')!
+        .click();
+      await flushMicrotasks();
+      const agyRemoveBtn = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Удалить command(go test)"]',
+      )!;
+      expect(agyRemoveBtn.className).toContain("min-h-[44px]");
+      expect(agyRemoveBtn.className).toContain("min-w-[44px]");
+
+      // Check SettingsRow reset button 44px target on Display page.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-mobile-back-btn"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-display"]')!
+        .click();
+      await flushMicrotasks();
+      const rowResetBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="pref-reading-font-size-reset"]',
+      )!;
+      expect(rowResetBtn.className).toContain("h-11");
+      expect(rowResetBtn.className).toContain("w-11");
+
+      // Check NodeIdentityEditor color swatch 44px target on Nodes detail page.
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-mobile-back-btn"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-section-tab-nodes"]')!
+        .click();
+      await flushMicrotasks();
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="settings-node-row-node-local"]')!
+        .click();
+      await flushMicrotasks();
+      const neutralSwatch = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-color-neutral"]',
+      )!;
+      const cyanSwatch = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-node-color-cyan"]',
+      )!;
+      expect(neutralSwatch.className).toContain("h-11");
+      expect(neutralSwatch.className).toContain("w-11");
+      expect(cyanSwatch.className).toContain("h-11");
+      expect(cyanSwatch.className).toContain("w-11");
     } finally {
       await unmount(comp);
       prefs.destroy();

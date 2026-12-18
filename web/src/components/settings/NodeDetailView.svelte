@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import type { NodeInfo } from "../../gen/client.js";
   import type {
     InboundPeerInfo,
@@ -78,6 +79,35 @@
   let confirmRemove = $state<"outbound" | "inbound" | null>(null);
   let removing = $state(false);
   let removeError = $state<string | null>(null);
+  let copyTimer: number | null = null;
+  let lastNodeId = "";
+  let destroyed = false;
+
+  $effect(() => () => {
+    destroyed = true;
+    if (copyTimer !== null) {
+      window.clearTimeout(copyTimer);
+      copyTimer = null;
+    }
+  });
+
+  $effect(() => {
+    const id = node.nodeId;
+    untrack(() => {
+      if (id !== lastNodeId) {
+        lastNodeId = id;
+        copiedNodeId = false;
+        showConnectPanel = false;
+        confirmRemove = null;
+        removing = false;
+        removeError = null;
+        if (copyTimer !== null) {
+          window.clearTimeout(copyTimer);
+          copyTimer = null;
+        }
+      }
+    });
+  });
 
   const isOnline = $derived(node.state === "online");
   const updateStatus = $derived(updates?.statusByNode[node.nodeId]);
@@ -115,11 +145,17 @@
   );
 
   async function copyNodeId(): Promise<void> {
+    const targetNodeId = node.nodeId;
     try {
-      await navigator.clipboard?.writeText(node.nodeId);
+      await navigator.clipboard?.writeText(targetNodeId);
+      if (destroyed || targetNodeId !== node?.nodeId) return;
       copiedNodeId = true;
-      window.setTimeout(() => {
-        copiedNodeId = false;
+      if (copyTimer !== null) window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
+        copyTimer = null;
+        if (!destroyed && targetNodeId === node?.nodeId) {
+          copiedNodeId = false;
+        }
       }, 1500);
     } catch {
       // Clipboard unavailable
@@ -128,26 +164,33 @@
 
   async function executeRemove(): Promise<void> {
     if (!api || !confirmRemove || removing) return;
+    const targetNodeId = node.nodeId;
+    const kind = confirmRemove;
     removing = true;
     removeError = null;
     try {
-      if (confirmRemove === "outbound" && outboundPeer) {
+      if (kind === "outbound" && outboundPeer) {
         const targetId =
           outboundPeer.id || outboundPeer.hubNodeId || outboundPeer.peerId || "";
         await api.removePeer(targetId, "outbound", outboundPeer.bindingId);
-      } else if (confirmRemove === "inbound" && inboundPeer) {
+      } else if (kind === "inbound" && inboundPeer) {
         await api.removePeer(inboundPeer.peerId, "inbound", inboundPeer.bindingId);
       }
+      if (destroyed || targetNodeId !== node?.nodeId) return;
       confirmRemove = null;
       await onPeersChanged();
+      if (destroyed || targetNodeId !== node?.nodeId) return;
       onBackToList?.();
     } catch (err) {
+      if (destroyed || targetNodeId !== node?.nodeId) return;
       removeError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось разорвать подключение.";
     } finally {
-      removing = false;
+      if (!destroyed && targetNodeId === node?.nodeId) {
+        removing = false;
+      }
     }
   }
 </script>

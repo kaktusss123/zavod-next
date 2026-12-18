@@ -19,8 +19,9 @@
   type UpdateHarnessLaunchRequest = Schemas["UpdateHarnessLaunchConfigRequest"];
 
   interface Props {
-    node: NodeInfo;
+    node: NodeInfo | null;
     nodes: readonly NodeInfo[];
+    selectedNodeId: string | null;
     isLocal: boolean;
     localNodeId?: string | null;
     activeSessionNodeId?: string | null;
@@ -74,6 +75,7 @@
   let {
     node,
     nodes,
+    selectedNodeId,
     isLocal,
     localNodeId = null,
     activeSessionNodeId = null,
@@ -107,11 +109,11 @@
     onLaunchSaved,
   }: Props = $props();
 
-  const isOnline = $derived(node.state === "online");
-  const supportsSettings = $derived(node.supportsNodeSettings === true);
+  const isOnline = $derived(node?.state === "online");
+  const supportsSettings = $derived(node?.supportsNodeSettings === true);
   const remoteReady = $derived(isLocal || remoteSettings !== null);
   const sessionModified = $derived(
-    isLocal ? preferences.getModifiedFieldsForSection("session") : [],
+    node && isLocal ? preferences.getModifiedFieldsForSection("session") : [],
   );
   const showingSessionReset = $derived(pendingReset?.target === "session");
 </script>
@@ -124,10 +126,14 @@
           Агенты
         </h2>
         <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
-          Новые сессии на {nodeDisplayName} стартуют с этими настройками. Открытые сессии их не меняют.
+          {#if node}
+            Новые сессии на {nodeDisplayName} стартуют с этими настройками. Открытые сессии их не меняют.
+          {:else}
+            Новые сессии стартуют с этими настройками. Открытые сессии их не меняют.
+          {/if}
         </p>
       </div>
-      {#if isLocal && sessionModified.length > 0 && !showingSessionReset}
+      {#if node && isLocal && sessionModified.length > 0 && !showingSessionReset}
         <Button
           variant="ghost"
           size="sm"
@@ -150,102 +156,111 @@
     </div>
     <NodeScopeBar
       {nodes}
-      selectedNodeId={node.nodeId}
+      {selectedNodeId}
       {activeSessionNodeId}
       {localNodeId}
       {preferences}
       {isPhone}
+      forceShowWhenMissing={!node}
       onSelectNode={onSelectScopeNode}
     />
   </div>
 
-  {#if showingSessionReset && pendingReset}
-    <SettingsResetPreview
-      preview={pendingReset}
-      onConfirm={onConfirmReset}
-      onCancel={onCancelReset}
+  {#if !node}
+    <div class="rounded-lg border border-border-subtle bg-bg-surface px-4 py-4 text-xs text-text-muted">
+      {nodes.length > 0
+        ? "Узел недоступен. Выберите другой узел выше."
+        : "Нет доступных узлов для настройки агентов."}
+    </div>
+  {:else}
+    {#if showingSessionReset && pendingReset}
+      <SettingsResetPreview
+        preview={pendingReset}
+        onConfirm={onConfirmReset}
+        onCancel={onCancelReset}
+      />
+    {/if}
+
+    {#if !isOnline}
+      <div
+        role="status"
+        data-testid="harness-launch-offline-notice"
+        class="rounded-lg border border-status-warning/35 bg-status-warning-soft/45 px-3.5 py-2.5 text-xs text-text-primary"
+      >
+        Узел сейчас не в сети — настройки сред открыты только для просмотра.
+      </div>
+    {:else if !isLocal && !supportsSettings}
+      <div
+        role="status"
+        class="rounded-lg border border-border-default bg-bg-surface px-3.5 py-2.5 text-xs text-text-secondary"
+      >
+        Эта версия узла не поддерживает серверные настройки сред. Обновите узел, чтобы редактировать их.
+      </div>
+    {:else if !isLocal && remoteError}
+      <div
+        role="alert"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-danger/35 bg-status-danger-soft/50 px-3.5 py-2.5 text-xs text-status-danger"
+      >
+        <span>{remoteError}</span>
+        <Button variant="secondary" size="xs" onclick={onRetryRemoteLoad}>
+          Повторить
+        </Button>
+      </div>
+    {:else if !isLocal && remoteLoading && !remoteReady}
+      <div class="text-xs text-text-muted">Загрузка настроек узла…</div>
+    {/if}
+
+    <AgentsHarnessesCard
+      {node}
+      {isLocal}
+      {nodeDisplayName}
+      {preferences}
+      {session}
+      {sessionIsOnThisNode}
+      {isPhone}
+      {highlightedField}
+      {agySharedApi}
+      {onRestartAgy}
+      {remoteSettings}
+      {remoteLoading}
+      {onSaveRemoteSettings}
+      {onNotifySingleChange}
+      {onLoadHarnessLaunchConfig}
+      {onSaveHarnessLaunchConfig}
+      {onRefreshNodes}
+      {externalLaunchSync}
+      {onLaunchSaved}
     />
-  {/if}
 
-  {#if !isOnline}
-    <div
-      role="status"
-      data-testid="harness-launch-offline-notice"
-      class="rounded-lg border border-status-warning/35 bg-status-warning-soft/45 px-3.5 py-2.5 text-xs text-text-primary"
-    >
-      Узел сейчас не в сети — настройки сред открыты только для просмотра.
-    </div>
-  {:else if !isLocal && !supportsSettings}
-    <div
-      role="status"
-      class="rounded-lg border border-border-default bg-bg-surface px-3.5 py-2.5 text-xs text-text-secondary"
-    >
-      Эта версия узла не поддерживает серверные настройки сред. Обновите узел, чтобы редактировать их.
-    </div>
-  {:else if !isLocal && remoteError}
-    <div
-      role="alert"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-danger/35 bg-status-danger-soft/50 px-3.5 py-2.5 text-xs text-status-danger"
-    >
-      <span>{remoteError}</span>
-      <Button variant="secondary" size="xs" onclick={onRetryRemoteLoad}>
-        Повторить
-      </Button>
-    </div>
-  {:else if !isLocal && remoteLoading && !remoteReady}
-    <div class="text-xs text-text-muted">Загрузка настроек узла…</div>
-  {/if}
-
-  <AgentsHarnessesCard
-    {node}
-    {isLocal}
-    {nodeDisplayName}
-    {preferences}
-    {session}
-    {sessionIsOnThisNode}
-    {isPhone}
-    {highlightedField}
-    {agySharedApi}
-    {onRestartAgy}
-    {remoteSettings}
-    {remoteLoading}
-    {onSaveRemoteSettings}
-    {onNotifySingleChange}
-    {onLoadHarnessLaunchConfig}
-    {onSaveHarnessLaunchConfig}
-    {onRefreshNodes}
-    {externalLaunchSync}
-    {onLaunchSaved}
-  />
-
-  <NewSessionDefaultsCard
-    {node}
-    {isLocal}
-    {preferences}
-    {isPhone}
-    highlighted={highlightedField === "nodes.newSessionDefaults"}
-    {remoteSettings}
-    {remoteLoading}
-    {remoteError}
-    onSaveDefaults={onSaveNewSessionDefaults}
-    {onRefreshNodes}
-  />
-
-  {#key node.nodeId}
-    <AutoRenameSection
+    <NewSessionDefaultsCard
       {node}
       {isLocal}
       {preferences}
       {isPhone}
-      highlighted={highlightedField === "nodes.autoRename"}
-      externalRemoteSettings={isLocal ? undefined : remoteSettings}
-      externalRemoteLoading={!isLocal && remoteLoading}
-      externalRemoteError={!isLocal ? remoteError : null}
-      onReloadRemoteSettings={!isLocal ? onRetryRemoteLoad : undefined}
-      {onRemoteSettingsUpdated}
-      {onLoadNodeSettings}
-      {onSaveNodeSettings}
+      highlighted={highlightedField === "nodes.newSessionDefaults"}
+      {remoteSettings}
+      {remoteLoading}
+      {remoteError}
+      onSaveDefaults={onSaveNewSessionDefaults}
       {onRefreshNodes}
     />
-  {/key}
+
+    {#key node.nodeId}
+      <AutoRenameSection
+        {node}
+        {isLocal}
+        {preferences}
+        {isPhone}
+        highlighted={highlightedField === "nodes.autoRename"}
+        externalRemoteSettings={isLocal ? undefined : remoteSettings}
+        externalRemoteLoading={!isLocal && remoteLoading}
+        externalRemoteError={!isLocal ? remoteError : null}
+        onReloadRemoteSettings={!isLocal ? onRetryRemoteLoad : undefined}
+        {onRemoteSettingsUpdated}
+        {onLoadNodeSettings}
+        {onSaveNodeSettings}
+        {onRefreshNodes}
+      />
+    {/key}
+  {/if}
 </div>

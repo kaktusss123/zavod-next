@@ -26,7 +26,7 @@
 
   let inviteUseDirect = $state(false);
   let inviteName = $state("");
-  let inviteUrl = $state("");
+  let inviteUrl = $state(typeof window !== "undefined" ? window.location.origin : "");
   let inviteError = $state<string | null>(null);
   let generatingInvite = $state(false);
   let generatedInvite = $state<CreatePeerInviteResponse | null>(null);
@@ -34,7 +34,8 @@
   let generatedCli = $state("");
   let cliOpen = $state(false);
   let copiedKind = $state<"code" | "cli" | null>(null);
-  let initializedUrl = false;
+  let initializedFromPeers = false;
+  let userEdited = false;
 
   const hasDirectListener = $derived(Boolean(peersData?.direct));
   const inviteAddrKind = $derived(inviteAddressKind(inviteUrl));
@@ -48,12 +49,14 @@
 
   $effect(() => {
     const data = peersData;
+    if (!data) return;
     untrack(() => {
-      if (!initializedUrl) {
-        initializedUrl = true;
-        inviteUseDirect = Boolean(data?.direct);
-        inviteUrl = defaultInviteUrl(data, inviteUseDirect);
-      }
+      if (initializedFromPeers) return;
+      initializedFromPeers = true;
+      if (userEdited) return;
+      const useDirect = Boolean(data.direct);
+      inviteUseDirect = useDirect;
+      inviteUrl = defaultInviteUrl(data, useDirect);
     });
   });
 
@@ -126,6 +129,7 @@
         ariaLabel="Прямое подключение по ключу"
         {isPhone}
         onChange={(next) => {
+          userEdited = true;
           inviteUseDirect = next;
           inviteUrl = defaultInviteUrl(peersData, next);
           generatedInvite = null;
@@ -157,6 +161,9 @@
         id="zvs-inv-addr"
         type="text"
         bind:value={inviteUrl}
+        oninput={() => {
+          userEdited = true;
+        }}
         class="w-full rounded-md border border-border-default bg-bg-field px-2.5 py-1.5 font-mono text-xs text-text-primary focus:border-accent focus:outline-none {isPhone
           ? 'min-h-[44px] text-base'
           : ''}"

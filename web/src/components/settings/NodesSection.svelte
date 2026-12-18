@@ -186,29 +186,31 @@
 
 <div class="space-y-6" data-testid="settings-section-nodes">
   {#if detailNode}
-    <NodeDetailView
-      node={detailNode}
-      allNodes={nodes}
-      isLocal={nodeIsLocal(detailNode, localNodeId)}
-      {isSingleNode}
-      {localNodeId}
-      {localLabel}
-      {preferences}
-      {updates}
-      {api}
-      {peersData}
-      outboundPeer={outboundFor(detailNode)}
-      inboundPeer={inboundFor(detailNode)}
-      {isPhone}
-      {highlightedField}
-      canSaveToNode={getCanSaveToNode(detailNode)}
-      identitySyncNotice={getIdentitySyncNotice(detailNode)}
-      onBackToList={isSingleNode ? undefined : onBackToList}
-      onReloadNodeSettings={() => onReloadNodeSettings(detailNode)}
-      onSaveNodeIdentity={(next) => onSaveNodeIdentity(detailNode, next)}
-      {onOpenUpdates}
-      onPeersChanged={handlePeersChanged}
-    />
+    {#key detailNode.nodeId}
+      <NodeDetailView
+        node={detailNode}
+        allNodes={nodes}
+        isLocal={nodeIsLocal(detailNode, localNodeId)}
+        {isSingleNode}
+        {localNodeId}
+        {localLabel}
+        {preferences}
+        {updates}
+        {api}
+        {peersData}
+        outboundPeer={outboundFor(detailNode)}
+        inboundPeer={inboundFor(detailNode)}
+        {isPhone}
+        {highlightedField}
+        canSaveToNode={getCanSaveToNode(detailNode)}
+        identitySyncNotice={getIdentitySyncNotice(detailNode)}
+        onBackToList={isSingleNode ? undefined : onBackToList}
+        onReloadNodeSettings={() => onReloadNodeSettings(detailNode)}
+        onSaveNodeIdentity={(next) => onSaveNodeIdentity(detailNode, next)}
+        {onOpenUpdates}
+        onPeersChanged={handlePeersChanged}
+      />
+    {/key}
   {:else}
     <div class="flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1">
@@ -331,14 +333,14 @@
         {/each}
       </div>
     {/if}
+  {/if}
 
-    {#if api && (unmatchedOutbound.length > 0 || unmatchedInbound.length > 0)}
-      <OrphanPeersCard
-        {api}
-        outbound={unmatchedOutbound}
-        inbound={unmatchedInbound}
-        onPeersChanged={handlePeersChanged}
-      />
-    {/if}
+  {#if (!detailNode || isSingleNode) && api && (unmatchedOutbound.length > 0 || unmatchedInbound.length > 0)}
+    <OrphanPeersCard
+      {api}
+      outbound={unmatchedOutbound}
+      inbound={unmatchedInbound}
+      onPeersChanged={handlePeersChanged}
+    />
   {/if}
 </div>
