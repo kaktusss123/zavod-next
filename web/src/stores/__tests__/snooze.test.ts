@@ -1194,7 +1194,7 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     app.destroy();
   });
 
-  it("treats overdue timed undo while node catalog is pending as woken instead of queueing a past timed PATCH", () => {
+  it("treats overdue timed undo while node catalog is pending as woken instead of queueing a past timed PATCH", async () => {
     vi.useFakeTimers();
     const start = new Date(2026, 11, 10, 12, 0, 0).getTime();
     const untilMs = start + 2_000;
@@ -1232,7 +1232,8 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
       [{ nodeId: "local", id: "s-overdue", status: "idle" }],
       untilMs + 500,
     );
-    expect(sentOps.every((op) => op.mode !== "timed")).toBe(true);
+    await Promise.resolve();
+    expect(sentOps).toEqual([{ sessionId: "s-overdue", mode: "none" }]);
     store.destroy();
   });
 });

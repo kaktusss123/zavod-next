@@ -213,8 +213,7 @@ export class ShellStore {
         const epochChanged =
           prevEpoch !== undefined && frame.nodeEpoch !== prevEpoch;
         const becameOnline = existing !== undefined && existing.state !== "online";
-        const epochAppeared = existing !== undefined && prevEpoch === undefined;
-        const invalidateCatalog = epochChanged || becameOnline || epochAppeared;
+        const invalidateCatalog = epochChanged || becameOnline;
         const previous = cursor ? this.sessionsByNode[frame.nodeId] : undefined;
         const removedIds = previous
           ? findRemovedSessionIds(previous, frame.items)
