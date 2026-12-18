@@ -103,7 +103,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	var latePending map[string]bool
 	curModel, curThought, curMode := "flash", "low", "default"
 	sc := bufio.NewScanner(os.Stdin)
-	sc.Buffer(make([]byte, 4096), transport.DefaultMaxFrameBytes)
+	sc.Buffer(make([]byte, 4096), transport.DefaultMaxWriteFrameBytes)
 	for sc.Scan() {
 		if _, err := log.Write(append(slices.Clone(sc.Bytes()), '\n')); err != nil {
 			t.Fatal(err)

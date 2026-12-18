@@ -44,7 +44,8 @@ type Config struct {
 	Env                []string // If nil, ScrubEnv(os.Environ(), AllowedEnvPrefixes, ExtraEnv) is used.
 	AllowedEnvPrefixes []string
 	ExtraEnv           map[string]string
-	MaxFrameBytes      int
+	MaxFrameBytes      int                        // Incoming stdout NDJSON frame limit (defaults to 4 MiB).
+	MaxWriteFrameBytes int                        // Outgoing stdin NDJSON frame limit (inherits MaxFrameBytes if set, else 68 MiB).
 	CloseOnFrameError  bool                       // Discard the connection after an unreadable incoming frame.
 	AbortPartialFrame  func(prefix []byte) []byte // Optional protocol-specific abort marker.
 	CloseGrace         time.Duration
@@ -72,17 +73,18 @@ type closeAttempt struct {
 
 // Stdio supervises a child process exchanging bounded NDJSON frames.
 type Stdio struct {
-	cmd           *exec.Cmd
-	stdin         *os.File
-	stdinRaw      syscall.RawConn
-	stdout        io.ReadCloser
-	stderr        io.ReadCloser
-	watchdog      *procWatchdog
-	signalGroup   func(int, syscall.Signal) error
-	pid           int
-	pgid          int
-	maxFrameBytes int
-	closeGrace    time.Duration
+	cmd                *exec.Cmd
+	stdin              *os.File
+	stdinRaw           syscall.RawConn
+	stdout             io.ReadCloser
+	stderr             io.ReadCloser
+	watchdog           *procWatchdog
+	signalGroup        func(int, syscall.Signal) error
+	pid                int
+	pgid               int
+	maxFrameBytes      int
+	maxWriteFrameBytes int
+	closeGrace         time.Duration
 
 	onFrame           func([]byte) error
 	onStopping        func(error)
@@ -110,6 +112,25 @@ type Stdio struct {
 	closeRequests chan *closeAttempt
 }
 
+// ResolveFrameLimits returns the effective stdout read and stdin write NDJSON
+// frame bounds. When maxWrite is unset and maxRead is explicitly positive,
+// maxWrite inherits maxRead so explicit small limits bound both directions.
+func ResolveFrameLimits(maxRead, maxWrite int) (readLimit, writeLimit int) {
+	readLimit = maxRead
+	writeLimit = maxWrite
+	if writeLimit <= 0 {
+		if readLimit > 0 {
+			writeLimit = readLimit
+		} else {
+			writeLimit = DefaultMaxWriteFrameBytes
+		}
+	}
+	if readLimit <= 0 {
+		readLimit = DefaultMaxFrameBytes
+	}
+	return readLimit, writeLimit
+}
+
 // StartStdio spawns a process and dispatches incoming NDJSON records to onFrame.
 // On ErrCloseFailed it returns the transport so callers can retry termination.
 func StartStdio(ctx context.Context, cfg Config, onFrame func([]byte) error) (*Stdio, error) {
@@ -124,10 +145,7 @@ func startStdio(ctx context.Context, cfg Config, onFrame func([]byte) error, onS
 		return nil, fmt.Errorf("transport binary path is required")
 	}
 
-	maxFrame := cfg.MaxFrameBytes
-	if maxFrame <= 0 {
-		maxFrame = DefaultMaxFrameBytes
-	}
+	maxFrame, maxWriteFrame := ResolveFrameLimits(cfg.MaxFrameBytes, cfg.MaxWriteFrameBytes)
 	closeGrace := cfg.CloseGrace
 	if closeGrace <= 0 {
 		closeGrace = defaultCloseGrace
@@ -209,29 +227,30 @@ func startStdio(ctx context.Context, cfg Config, onFrame func([]byte) error, onS
 	writeSem <- struct{}{}
 
 	t := &Stdio{
-		cmd:               cmd,
-		stdin:             stdin,
-		stdinRaw:          stdinRaw,
-		stdout:            stdout,
-		stderr:            stderr,
-		watchdog:          watchdog,
-		signalGroup:       signalGroup,
-		pid:               pid,
-		pgid:              pgid,
-		maxFrameBytes:     maxFrame,
-		closeGrace:        closeGrace,
-		onFrame:           onFrame,
-		onStopping:        onStopping,
-		onFrameError:      cfg.OnFrameError,
-		closeOnFrameError: cfg.CloseOnFrameError,
-		abortPartialFrame: cfg.AbortPartialFrame,
-		onStderr:          cfg.OnStderr,
-		onExit:            cfg.OnExit,
-		writeSem:          writeSem,
-		closeCh:           make(chan struct{}),
-		doneCh:            make(chan struct{}),
-		closeRequests:     make(chan *closeAttempt, 1),
-		groupDone:         make(chan struct{}),
+		cmd:                cmd,
+		stdin:              stdin,
+		stdinRaw:           stdinRaw,
+		stdout:             stdout,
+		stderr:             stderr,
+		watchdog:           watchdog,
+		signalGroup:        signalGroup,
+		pid:                pid,
+		pgid:               pgid,
+		maxFrameBytes:      maxFrame,
+		maxWriteFrameBytes: maxWriteFrame,
+		closeGrace:         closeGrace,
+		onFrame:            onFrame,
+		onStopping:         onStopping,
+		onFrameError:       cfg.OnFrameError,
+		closeOnFrameError:  cfg.CloseOnFrameError,
+		abortPartialFrame:  cfg.AbortPartialFrame,
+		onStderr:           cfg.OnStderr,
+		onExit:             cfg.OnExit,
+		writeSem:           writeSem,
+		closeCh:            make(chan struct{}),
+		doneCh:             make(chan struct{}),
+		closeRequests:      make(chan *closeAttempt, 1),
+		groupDone:          make(chan struct{}),
 	}
 
 	// Run OnSpawned before the read loops can accept protocol messages.
@@ -347,6 +366,16 @@ func (t *Stdio) ProcessStartError() error {
 	return fmt.Errorf("start CLI: %s", message)
 }
 
+func (t *Stdio) writeFrameLimit() int {
+	if t.maxWriteFrameBytes > 0 {
+		return t.maxWriteFrameBytes
+	}
+	if t.maxFrameBytes > 0 {
+		return t.maxFrameBytes
+	}
+	return DefaultMaxWriteFrameBytes
+}
+
 // WriteFrame writes a single NDJSON frame to stdin while holding the write semaphore.
 // If beforeWrite returns an error, zero bytes are written and (false, err) is returned.
 func (t *Stdio) WriteFrame(ctx context.Context, frame []byte, beforeWrite func() error) (bool, error) {
@@ -362,7 +391,7 @@ func (t *Stdio) WriteFrameGuarded(ctx context.Context, frame []byte, guard domai
 	if bytes.IndexByte(trimmed, '\n') >= 0 {
 		return false, fmt.Errorf("frame contains embedded newline")
 	}
-	if len(trimmed)+1 > t.maxFrameBytes {
+	if len(trimmed)+1 > t.writeFrameLimit() {
 		return false, domain.ErrPayloadTooLarge
 	}
 	if err := ctx.Err(); err != nil {

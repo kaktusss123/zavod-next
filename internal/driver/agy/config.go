@@ -28,6 +28,7 @@ type Config struct {
 	InterruptTimeout         time.Duration
 	CloseGrace               time.Duration
 	MaxFrameBytes            int
+	MaxWriteFrameBytes       int
 	// Models, when non-nil, overrides discovery and is safe to use without agy.
 	Models []domain.ModelInfo
 	// EnableJournalObserver defaults to true when nil.
@@ -59,9 +60,7 @@ func (c Config) withDefaults() Config {
 	if c.CloseGrace <= 0 {
 		c.CloseGrace = 500 * time.Millisecond
 	}
-	if c.MaxFrameBytes <= 0 {
-		c.MaxFrameBytes = transport.DefaultMaxFrameBytes
-	}
+	c.MaxFrameBytes, c.MaxWriteFrameBytes = transport.ResolveFrameLimits(c.MaxFrameBytes, c.MaxWriteFrameBytes)
 	return c
 }
 

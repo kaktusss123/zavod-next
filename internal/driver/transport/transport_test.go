@@ -535,7 +535,7 @@ func TestOwnerSIGKILLBetweenSpawnAndLeaseKillsChild(t *testing.T) {
 	t.Fatalf("child PID %d survived owner SIGKILL", childPID)
 }
 
-func TestFrameExceeding4MiBRejectedOnWriteAndRead(t *testing.T) {
+func TestFrameExceeding4MiBRejectedOnReadAndSplitWriteLimit(t *testing.T) {
 	frameErrCh := make(chan error, 4)
 
 	cfg := helperConfig("oversized_stdout", nil)
@@ -571,14 +571,87 @@ func TestFrameExceeding4MiBRejectedOnWriteAndRead(t *testing.T) {
 		t.Fatalf("expected valid call after oversized incoming frame to succeed, got %v", res.Err)
 	}
 
-	// 3) Outgoing frame > 4 MiB must be rejected with ErrPayloadTooLarge and 0 bytes written.
-	huge := bytes.Repeat([]byte("x"), transport.DefaultMaxFrameBytes+16)
+	// 3) Outgoing frame > 4 MiB (5 MiB) succeeds under the default 68 MiB write limit.
+	largeCtx, largeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer largeCancel()
+	largeRes := tr.Call(largeCtx, "large_ping", map[string]string{
+		"blob": strings.Repeat("a", transport.DefaultMaxFrameBytes+512*1024),
+	}, nil)
+	if largeRes.Err != nil {
+		t.Fatalf("expected >4 MiB outgoing frame to succeed under default write limit, got %v", largeRes.Err)
+	}
+
+	// 4) Outgoing frame > 68 MiB must be rejected with ErrPayloadTooLarge and 0 bytes written.
+	huge := bytes.Repeat([]byte("x"), transport.DefaultMaxWriteFrameBytes+16)
 	written, err := tr.WriteFrame(context.Background(), huge, nil)
 	if written {
 		t.Fatalf("expected written=false for oversized outgoing frame")
 	}
 	if !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatalf("expected ErrPayloadTooLarge for outgoing frame, got %v", err)
+	}
+}
+
+func TestFrameLimitsResolveAndInherit(t *testing.T) {
+	cases := []struct {
+		name      string
+		maxRead   int
+		maxWrite  int
+		wantRead  int
+		wantWrite int
+	}{
+		{"defaults", 0, 0, transport.DefaultMaxFrameBytes, transport.DefaultMaxWriteFrameBytes},
+		{"explicit_read_inherits_write", 4096, 0, 4096, 4096},
+		{"explicit_write_only", 0, 8192, transport.DefaultMaxFrameBytes, 8192},
+		{"explicit_split", 2048, 16384, 2048, 16384},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRead, gotWrite := transport.ResolveFrameLimits(tc.maxRead, tc.maxWrite)
+			if gotRead != tc.wantRead || gotWrite != tc.wantWrite {
+				t.Fatalf("ResolveFrameLimits(%d, %d) = (%d, %d), want (%d, %d)",
+					tc.maxRead, tc.maxWrite, gotRead, gotWrite, tc.wantRead, tc.wantWrite)
+			}
+		})
+	}
+
+	// Explicit MaxFrameBytes without MaxWriteFrameBytes bounds writes too.
+	cfgInherit := helperConfig("echo_rpc", nil)
+	cfgInherit.MaxFrameBytes = 4096
+	trInherit, err := transport.Start(context.Background(), cfgInherit)
+	if err != nil {
+		t.Fatalf("Start inherit transport failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = trInherit.Close(ctx)
+	}()
+	written, err := trInherit.WriteFrame(context.Background(), bytes.Repeat([]byte("x"), 4096), nil)
+	if written || !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("inherited write limit: written=%v err=%v, want false + ErrPayloadTooLarge", written, err)
+	}
+
+	// Explicit split allows write above read limit up to MaxWriteFrameBytes.
+	cfgSplit := helperConfig("echo_rpc", nil)
+	cfgSplit.MaxFrameBytes = 2048
+	cfgSplit.MaxWriteFrameBytes = 16384
+	trSplit, err := transport.Start(context.Background(), cfgSplit)
+	if err != nil {
+		t.Fatalf("Start split transport failed: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = trSplit.Close(ctx)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if res := trSplit.Call(ctx, "split_ok", map[string]string{"pad": strings.Repeat("b", 4096)}, nil); res.Err != nil {
+		t.Fatalf("write within MaxWriteFrameBytes failed: %v", res.Err)
+	}
+	if res := trSplit.Call(ctx, "split_too_big", map[string]string{"pad": strings.Repeat("b", 16384)}, nil); res.Written || !errors.Is(res.Err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("write above MaxWriteFrameBytes = %+v, want Written=false + ErrPayloadTooLarge", res)
 	}
 }
 

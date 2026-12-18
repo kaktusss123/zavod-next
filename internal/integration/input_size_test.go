@@ -39,7 +39,7 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 	if _, err := upload(domain.MaxInlineImageBytes + 1); !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatalf("upload immediately above image limit: %v", err)
 	}
-	const legacySize = 3_902_793
+	const legacySize = domain.MaxInlineImageBytes + 1_000_000
 	if _, err := upload(legacySize); !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatalf("upload of %d-byte image: %v", legacySize, err)
 	}
@@ -47,12 +47,24 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload exactly at image limit: %v", err)
 	}
-	second, err := upload(200_000)
+	exactTurnTail, err := upload(8 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overByOneTail, err := upload((8 << 20) + 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiShotA, err := upload(3 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiShotB, err := upload(3 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Simulate the metadata and immutable blob left by the former 16 MiB upload cap.
+	// Simulate metadata and immutable blob left by an older higher upload cap.
 	legacy := domain.AttachmentRef{
 		ID: "legacy-picture", Name: "legacy.png", RelativePath: "uploads/legacy-picture.png",
 		MimeType: "image/png", SizeBytes: legacySize, CreatedAt: time.Now().UTC(),
@@ -70,14 +82,21 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 	}
 
 	inputURL := fmt.Sprintf("%s/api/nodes/local/sessions/%s/input", baseURL, sess.ID)
+	overTurnImages := []api.AttachmentRef{
+		{Id: boundary.ID},
+		{Id: boundary.ID},
+		{Id: boundary.ID},
+		{Id: boundary.ID},
+		{Id: overByOneTail.ID},
+	}
 	for _, mode := range []api.InputMode{api.InputModeSend, api.InputModeQueue, api.InputModeSteer} {
 		for _, tc := range []struct {
 			name string
 			ids  []api.AttachmentRef
 			want string
 		}{
-			{"legacy", []api.AttachmentRef{{Id: legacy.ID}}, "image attachments are limited to 3000000 bytes"},
-			{"aggregate", []api.AttachmentRef{{Id: boundary.ID}, {Id: second.ID}}, "message and attachments exceed the Codex request size limit"},
+			{"legacy", []api.AttachmentRef{{Id: legacy.ID}}, fmt.Sprintf("image attachments are limited to %d bytes", domain.MaxInlineImageBytes)},
+			{"aggregate", overTurnImages, fmt.Sprintf("total inline image attachments are limited to %d bytes per message", domain.MaxTurnInlineImageBytes)},
 		} {
 			command := string(mode) + "-" + tc.name
 			status, body := httpJSON(t, http.MethodPost, inputURL, command, api.SubmitInputRequest{
@@ -117,16 +136,23 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
-		CommandID: "queued-boundary", SessionID: sess.ID, Mode: domain.InputModeQueue,
-		Text: "Original text", Attachments: []domain.AttachmentRef{{ID: boundary.ID}},
+		CommandID: "queued-exact-48mib", SessionID: sess.ID, Mode: domain.InputModeQueue,
+		Text: strings.Repeat("b", 56<<10) + "\nOriginal text",
+		Attachments: []domain.AttachmentRef{
+			{ID: boundary.ID},
+			{ID: boundary.ID},
+			{ID: boundary.ID},
+			{ID: boundary.ID},
+			{ID: exactTurnTail.ID},
+		},
 	})
 	if err != nil || receipt.QueuedMessage == nil {
-		t.Fatalf("enqueue at limit: %+v, %v", receipt, err)
+		t.Fatalf("enqueue exact 48 MiB + 56 KiB brief: %+v, %v", receipt, err)
 	}
 	msgID := receipt.QueuedMessage.ID
 	status, body := httpJSON(t, http.MethodPatch,
 		fmt.Sprintf("%s/api/nodes/local/sessions/%s/queue/%s", baseURL, sess.ID, msgID), "",
-		api.UpdateQueuedMessageRequest{Text: strings.Repeat("<", 50_000)})
+		api.UpdateQueuedMessageRequest{Text: strings.Repeat("<", 700_000)})
 	if status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized queue patch: status=%d, body=%s", status, body)
 	}
@@ -158,12 +184,34 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status, body = httpJSON(t, http.MethodPost, inputURL, "at-boundary", api.SubmitInputRequest{
-		Mode: api.InputModeSend, Text: "Describe the image", Attachments: []api.AttachmentRef{{Id: boundary.ID}},
+	// Multi-image turn exceeding 4 MiB total raw (2 x 3 MiB = 6 MiB raw, ~8 MiB base64) delivers cleanly.
+	status, body = httpJSON(t, http.MethodPost, inputURL, "multi-over-4mib", api.SubmitInputRequest{
+		Mode: api.InputModeSend, Text: "Compare both screenshots", Attachments: []api.AttachmentRef{{Id: multiShotA.ID}, {Id: multiShotB.ID}},
+	})
+	var multiSent api.SubmitInputResponse
+	if err := json.Unmarshal(body, &multiSent); err != nil || status != http.StatusOK || multiSent.DeliveryState == nil || *multiSent.DeliveryState != api.DeliveryStateDelivered {
+		t.Fatalf("multi-image >4 MiB not delivered: status=%d body=%s, err=%v", status, body, err)
+	}
+	waitUntil(t, 5*time.Second, "multi-image turn idle", func() bool {
+		cur, err := st.GetSession(ctx, sess.ID)
+		return err == nil && cur.Status == domain.SessionStatusIdle
+	})
+
+	// Exact 48 MiB raw image set (4 x 10 MiB + 8 MiB) plus 56 KiB brief + text delivers cleanly under the 68 MiB write limit.
+	status, body = httpJSON(t, http.MethodPost, inputURL, "exact-48mib", api.SubmitInputRequest{
+		Mode: api.InputModeSend,
+		Text: strings.Repeat("b", 56<<10) + "\nDescribe all five images",
+		Attachments: []api.AttachmentRef{
+			{Id: boundary.ID},
+			{Id: boundary.ID},
+			{Id: boundary.ID},
+			{Id: boundary.ID},
+			{Id: exactTurnTail.ID},
+		},
 	})
 	var sent api.SubmitInputResponse
 	if err := json.Unmarshal(body, &sent); err != nil || status != http.StatusOK || sent.DeliveryState == nil || *sent.DeliveryState != api.DeliveryStateDelivered {
-		t.Fatalf("image at size limit not delivered: status=%d body=%s, err=%v", status, body, err)
+		t.Fatalf("exact 48 MiB image set not delivered: status=%d body=%s, err=%v", status, body, err)
 	}
 
 	if leases, err := st.ListStaleLeases(ctx); err != nil || len(leases) != 1 {

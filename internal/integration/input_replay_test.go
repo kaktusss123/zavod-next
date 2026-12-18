@@ -94,7 +94,7 @@ func TestLegacyInputReplayUsesSavedAttachmentsAndDeliveryState(t *testing.T) {
 	// message event and in the original queue receipt, even after an edit.
 	ref := domain.AttachmentRef{
 		ID: "old-upload", Name: "old.png", RelativePath: "uploads/old.png",
-		MimeType: "image/png", SizeBytes: 3_900_000, CreatedAt: time.Now().UTC(),
+		MimeType: "image/png", SizeBytes: domain.MaxInlineImageBytes + 900_000, CreatedAt: time.Now().UTC(),
 	}
 	attachments := []domain.AttachmentRef{ref}
 	send := domain.SubmitInputCmd{

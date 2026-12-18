@@ -97,6 +97,7 @@ func (d *Driver) transportConfig(cwd string, args ...string) transport.Config {
 		Dir:                cwd,
 		ExtraEnv:           extraEnv,
 		MaxFrameBytes:      d.cfg.MaxFrameBytes,
+		MaxWriteFrameBytes: d.cfg.MaxWriteFrameBytes,
 		CloseOnFrameError:  true,
 		CloseGrace:         d.cfg.CloseGrace,
 		AllowedEnvPrefixes: []string{"PI_", "OPENCODE_API_KEY"},

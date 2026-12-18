@@ -1899,4 +1899,149 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     expect(sparseStore.files[0].restoredName).toBeUndefined();
     expect(sparseStore.files[1].restoredName).toBe("confirmed.txt");
   });
+
+  it("fails fast before POST /sessions when inline images exceed budget and clears notice on removal", async () => {
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-1" });
+    const createSession = vi.fn(mockCreateSession("must-not-create"));
+    const putSessionUpload = vi.fn(mockPutUpload());
+    const store = new FirstSendStore({
+      api: makeMockApi({ createSession, putSessionUpload, submitInput: mockSubmitInput() }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: null,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-1" }),
+      optimizeImage: async (file) => file,
+    });
+    store.setNodeId("work-mac");
+    store.setText("Analyze huge screenshot");
+
+    const hugeImage = new File([new Uint8Array(11 * 1024 * 1024)], "huge.png", {
+      type: "image/png",
+    });
+    store.addFiles([hugeImage]);
+
+    const res = await store.submit();
+    expect(res.kind).toBe("invalid");
+    if (res.kind === "invalid") {
+      expect(res.reason).toContain("huge.png");
+      expect(res.reason).toContain("10 МБ");
+    }
+    expect(store.attempt).toBeNull();
+    expect(store.activity).toBe("idle");
+    expect(store.recoveryNotice).toBeNull();
+    expect(createSession).not.toHaveBeenCalled();
+    expect(putSessionUpload).not.toHaveBeenCalled();
+
+    // Removing the offending file leaves draft clean without stale notices.
+    expect(store.removeFile(store.files[0].attachmentId)).toBe(true);
+    expect(store.recoveryNotice).toBeNull();
+
+    // Total > 48 MiB across 5 images also fails fast without creating a session.
+    const tenMb = new Uint8Array(10 * 1024 * 1024);
+    store.addFiles([
+      new File([tenMb], "1.png", { type: "image/png" }),
+      new File([tenMb], "2.png", { type: "image/png" }),
+      new File([tenMb], "3.png", { type: "image/png" }),
+      new File([tenMb], "4.png", { type: "image/png" }),
+      new File([tenMb], "5.png", { type: "image/png" }),
+    ]);
+    const totalRes = await store.submit();
+    expect(totalRes.kind).toBe("invalid");
+    if (totalRes.kind === "invalid") {
+      expect(totalRes.reason).toContain("50.0 МБ");
+      expect(totalRes.reason).toContain("48 МБ");
+    }
+    expect(store.attempt).toBeNull();
+    expect(store.activity).toBe("idle");
+    expect(createSession).not.toHaveBeenCalled();
+  });
+
+  it("optimizes oversized PNGs before budget check and uploads the compressed JPEG with preserved attachmentId", async () => {
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-1" });
+    const createSession = vi.fn(mockCreateSession("sess-opt"));
+    const uploadedFiles: Array<{ id: string; name: string; type: string; size: number }> = [];
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, _s, attachmentId, file) => {
+        uploadedFiles.push({
+          id: attachmentId,
+          name: file.name,
+          type: file.type,
+          size: file.size,
+        });
+        return makeRef(attachmentId, file.name);
+      },
+    );
+    const optimizeImage = vi.fn(async (file: File) => {
+      if (file.type === "image/png") {
+        return new File([new Uint8Array(300 * 1024)], "retina.jpg", {
+          type: "image/jpeg",
+        });
+      }
+      return file;
+    });
+    const store = new FirstSendStore({
+      api: makeMockApi({ createSession, putSessionUpload, submitInput: mockSubmitInput() }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: null,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-1" }),
+      optimizeImage,
+    });
+    store.setNodeId("work-mac");
+    store.setText("Check retina capture");
+    store.addFiles([
+      new File([new Uint8Array(12 * 1024 * 1024)], "retina.png", { type: "image/png" }),
+    ]);
+    const originalId = store.files[0].attachmentId;
+
+    const res = await store.submit();
+    expect(res.kind).toBe("completed");
+    expect(optimizeImage).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(uploadedFiles).toEqual([
+      {
+        id: originalId,
+        name: "retina.jpg",
+        type: "image/jpeg",
+        size: 300 * 1024,
+      },
+    ]);
+  });
+
+  it("re-checks newly added files during continueAttempt before uploading", async () => {
+    const node = makeNode("work-mac", { nodeEpoch: "epoch-1" });
+    const putSessionUpload = vi.fn(mockPutUpload());
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "Retry later"));
+    const store = new FirstSendStore({
+      api: makeMockApi({
+        createSession: mockCreateSession("sess-cont-budget"),
+        putSessionUpload,
+        submitInput,
+      }),
+      getNode: (id) => (id === "work-mac" ? node : undefined),
+      storage: null,
+      getRoute: () => ({ kind: "addressed", nodeEpoch: "epoch-1" }),
+      optimizeImage: async (file) => file,
+    });
+    store.setNodeId("work-mac");
+    store.setText("Initial");
+    expect((await store.submit()).kind).toBe("needs_action");
+    expect(store.attempt?.sessionId).toBe("sess-cont-budget");
+
+    store.addFiles([
+      new File([new Uint8Array(11 * 1024 * 1024)], "late-huge.png", { type: "image/png" }),
+    ]);
+    const res = await store.continueAttempt();
+    expect(res.kind).toBe("needs_action");
+    if (res.kind === "needs_action") {
+      expect(res.reason).toContain("late-huge.png");
+      expect(res.reason).toContain("10 МБ");
+    }
+    expect(store.attempt?.issue?.code).toBe("payload_too_large");
+    expect(putSessionUpload).not.toHaveBeenCalled();
+
+    // Removing the oversized file clears the stale payload_too_large issue on the attempt.
+    expect(store.removeFile(store.files[0].attachmentId)).toBe(true);
+    expect(store.attempt?.issue).toBeNull();
+  });
 });

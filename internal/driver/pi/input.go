@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
 type imageInput struct {
@@ -23,10 +24,13 @@ func (d *Driver) CheckInputSize(text string, _ bool, spec domain.LaunchSpec, mod
 	if mode == domain.InputModeSteer {
 		command = "steer"
 	}
-	return inputBudget(d.cfg.MaxFrameBytes, command, spec.WorkspaceDir, text)
+	return inputBudget(d.cfg.MaxWriteFrameBytes, command, spec.WorkspaceDir, text)
 }
 
 func inputBudget(limit int, command, cwd, message string) (func(domain.AttachmentRef) error, error) {
+	if limit <= 0 {
+		limit = transport.DefaultMaxWriteFrameBytes
+	}
 	id := strconv.FormatUint(math.MaxUint64, 10)
 	empty, err := encodeFrame(id, command, map[string]any{"message": message})
 	if err != nil {
@@ -37,38 +41,49 @@ func inputBudget(limit int, command, cwd, message string) (func(domain.Attachmen
 		return nil, domain.ErrPayloadTooLarge
 	}
 	hasImage := false
+	var totalImageBytes int64
 	return func(attachment domain.AttachmentRef) error {
 		file, err := attachmentPath(cwd, attachment.RelativePath)
 		if err != nil {
 			return err
 		}
+		nextSize := size
+		nextHasImage := hasImage
 		if attachment.IsImage() {
 			if attachment.SizeBytes <= 0 {
 				return invalidInput("image must have nonempty verified data")
 			}
 			if attachment.SizeBytes > domain.MaxInlineImageBytes {
-				return domain.ErrPayloadTooLarge
+				return fmt.Errorf("%w: image attachments are limited to %d bytes", domain.ErrPayloadTooLarge, domain.MaxInlineImageBytes)
+			}
+			if totalImageBytes+attachment.SizeBytes > domain.MaxTurnInlineImageBytes {
+				return fmt.Errorf("%w: total inline image attachments are limited to %d bytes per message", domain.ErrPayloadTooLarge, domain.MaxTurnInlineImageBytes)
 			}
 			unit, err := json.Marshal(imageInput{Type: "image", MIMEType: attachment.MimeType})
 			if err != nil {
 				return err
 			}
-			size += len(unit) + base64.StdEncoding.EncodedLen(int(attachment.SizeBytes))
-			if hasImage {
-				size++ // separator between images
+			nextSize += len(unit) + base64.StdEncoding.EncodedLen(int(attachment.SizeBytes))
+			if nextHasImage {
+				nextSize++ // separator between images
 			} else {
-				size += len(`,"images":[]`)
+				nextSize += len(`,"images":[]`)
 			}
-			hasImage = true
+			nextHasImage = true
 		} else {
 			suffix, err := json.Marshal("\nAttached file: " + file)
 			if err != nil {
 				return err
 			}
-			size += len(suffix) - 2 // the surrounding string quotes are already counted
+			nextSize += len(suffix) - 2 // the surrounding string quotes are already counted
 		}
-		if size > limit {
+		if nextSize > limit {
 			return domain.ErrPayloadTooLarge
+		}
+		size = nextSize
+		hasImage = nextHasImage
+		if attachment.IsImage() {
+			totalImageBytes += attachment.SizeBytes
 		}
 		return nil
 	}, nil

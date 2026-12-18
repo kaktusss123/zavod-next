@@ -1374,7 +1374,10 @@
         {nodesLoading}
         {nodesError}
         {validationError}
-        onClearValidationError={() => (validationError = null)}
+        onClearValidationError={() => {
+          validationError = null;
+          firstSend.clearRecoveryNotice();
+        }}
         onContinue={() => void actionRunner.runDraftContinue(getActionContext())}
         onOpenSession={(nId, sId) => onOpenSession?.(nId, sId)}
         onRetryNodes={onRetryNodes ? () => void onRetryNodes({ refresh: true }) : undefined}
@@ -1635,6 +1638,9 @@
           onPreviewFile={(item: FirstSendFile, idx: number, triggerEl: HTMLElement | null) => {
             previewTriggerEl = triggerEl;
             previewTarget = buildDraftFilePreviewTarget(item, idx);
+          }}
+          onFilesChanged={() => {
+            validationError = null;
           }}
         />
       {:else if mode === "session" && nodeId && activeSessionId}

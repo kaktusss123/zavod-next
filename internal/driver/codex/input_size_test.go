@@ -102,7 +102,10 @@ func TestCodexInputBudgetStopsReadingUploadsAtFirstOversize(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 	ws := &countingUploadInspector{Inspector: workspace.New(dir)}
-	drv := codex.New(codex.Config{BinaryPath: filepath.Join(dir, "must-not-spawn")})
+	drv := codex.New(codex.Config{
+		BinaryPath:         filepath.Join(dir, "must-not-spawn"),
+		MaxWriteFrameBytes: 4 << 20,
+	})
 	eng, err := engine.New(engine.Config{Store: st, Workspace: ws, Drivers: map[string]domain.HarnessDriver{"codex": drv}})
 	if err != nil {
 		t.Fatal(err)
@@ -164,4 +167,69 @@ func (w *countingUploadInspector) ResolveUpload(ctx context.Context, sessionDir,
 	ref, data, err := w.Inspector.ResolveUpload(ctx, sessionDir, id, prepare)
 	w.resolvedBytes += len(data)
 	return ref, data, err
+}
+
+func TestCodexDefaultInlineImageLimits(t *testing.T) {
+	drv := codex.New(codex.Config{})
+	spec := domain.LaunchSpec{WorkspaceDir: t.TempDir()}
+
+	// Multi-image > 4 MiB combined raw (3 x 2 MiB = 6 MiB raw, ~8 MiB base64) passes default 64 MiB write limit.
+	add, err := drv.CheckInputSize("compare screenshots", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize envelope: %v", err)
+	}
+	for i := range 3 {
+		if err := add(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/shot-%d.png", i),
+			MimeType:     "image/png",
+			SizeBytes:    2 << 20,
+		}); err != nil {
+			t.Fatalf("2 MiB image #%d rejected under default write limit: %v", i, err)
+		}
+	}
+
+	// Single image > 10 MiB fails ErrPayloadTooLarge.
+	addSingle, err := drv.CheckInputSize("one huge image", true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize single: %v", err)
+	}
+	if err := addSingle(domain.AttachmentRef{
+		RelativePath: "uploads/huge.png",
+		MimeType:     "image/png",
+		SizeBytes:    domain.MaxInlineImageBytes + 1,
+	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("single image above 10 MiB err = %v, want ErrPayloadTooLarge", err)
+	}
+
+	// Exact 48 MiB raw inline images (4 x 10 MiB + 8 MiB) plus user text and a 56 KiB brief fit under the 68 MiB write limit.
+	promptWithBrief := strings.Repeat("b", 56<<10) + "\nCompare all five screenshots"
+	addExactTurn, err := drv.CheckInputSize(promptWithBrief, true, spec, domain.InputModeSend)
+	if err != nil {
+		t.Fatalf("CheckInputSize exact 48 MiB turn: %v", err)
+	}
+	for i := range 4 {
+		if err := addExactTurn(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/exact-%d.png", i),
+			MimeType:     "image/png",
+			SizeBytes:    domain.MaxInlineImageBytes,
+		}); err != nil {
+			t.Fatalf("10 MiB image #%d failed: %v", i, err)
+		}
+	}
+	if err := addExactTurn(domain.AttachmentRef{
+		RelativePath: "uploads/exact-4.png",
+		MimeType:     "image/png",
+		SizeBytes:    8 << 20,
+	}); err != nil {
+		t.Fatalf("exact 48 MiB total with text+brief rejected: %v", err)
+	}
+
+	// 48 MiB + 1 byte fails ErrPayloadTooLarge.
+	if err := addExactTurn(domain.AttachmentRef{
+		RelativePath: "uploads/overflow-1b.png",
+		MimeType:     "image/png",
+		SizeBytes:    1,
+	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
+		t.Fatalf("48 MiB + 1 byte err = %v, want ErrPayloadTooLarge", err)
+	}
 }

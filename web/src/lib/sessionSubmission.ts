@@ -11,6 +11,7 @@ import {
   type ValidatedSubmitInputResponse,
   type ZavodApi,
 } from "./api.js";
+import { PAYLOAD_TOO_LARGE_INPUT_MESSAGE } from "./attachmentBudget.js";
 import {
   isRestartRequiredError,
   RESTART_REQUIRED_ACTION_MESSAGE,
@@ -278,7 +279,7 @@ export function normalizeSubmissionError(err: unknown): NormalizedSubmitError {
   if (err instanceof ApiError) {
     if (err.code === "payload_too_large") {
       return {
-        message: err.message,
+        message: PAYLOAD_TOO_LARGE_INPUT_MESSAGE,
         code: err.code,
         isUncertain: false,
       };
