@@ -138,6 +138,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		Name:                         n.Name,
 		DisplayName:                  strPtr(n.DisplayName),
 		Icon:                         strPtr(n.Icon),
+		Color:                        strPtr(n.Color),
 		Platform:                     strPtr(n.Platform),
 		Role:                         api.NodeRole(n.Role),
 		State:                        api.NodeState(n.State),
@@ -159,6 +160,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsSubagentSessions:     boolPtr(n.SupportsSubagentSessions),
 		SupportsLiveTurnSettings:     boolPtr(n.SupportsLiveTurnSettings),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
+		NewSessionDefaults:           newSessionDefaultsToAPI(n.NewSessionDefaults),
 		Capabilities:                 caps,
 	}
 }

@@ -46,7 +46,7 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
-  import { defaultNodeIcon, normalizeNodeIconId } from "../../lib/nodeIcons.js";
+  import { normalizeNodeColorId, resolveNodeIconWithLocality } from "../../lib/nodeIcons.js";
   import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -104,6 +104,9 @@
     onRestore,
     onDismissError,
   }: Props = $props();
+
+  const nodeIconId = $derived(resolveNodeIconWithLocality(node, isLocalNode));
+  const nodeColor = $derived(normalizeNodeColorId(node?.color));
 
   let snoozeMenuOpen = $state(false);
   let crqPopoverOpen = $state(false);
@@ -499,7 +502,8 @@
   <div class="zavod-card-tooltip-node">
     <span class="inline-flex min-w-0 items-center gap-1.5">
       <NodeIcon
-        icon={normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocalNode)}
+        icon={nodeIconId}
+        color={nodeColor}
         size={14}
         class="shrink-0 text-[#a1a69f]"
       />
@@ -690,7 +694,8 @@
                     : 'zavod-card-node-icon'}"
                 >
                   <NodeIcon
-                    icon={normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocalNode)}
+                    icon={nodeIconId}
+                    color={freshness === "offline" ? "" : nodeColor}
                     size={12}
                   />
                 </span>

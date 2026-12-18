@@ -92,7 +92,7 @@ func TestValidateAndNormalizeNodeSettingsAutoRename(t *testing.T) {
 			{ReadingFontSize: -1},
 			{NodeDisplayName: "bad\nname"},
 			{NodeDisplayName: strings.Repeat("a", 81)},
-			{NodeIcon: "rocket"},
+			{NodeIcon: "spaceship"},
 		}
 		for _, tc := range invalid {
 			if _, err := ValidateAndNormalizeNodeSettings(tc); !errors.Is(err, ErrBadRequest) {

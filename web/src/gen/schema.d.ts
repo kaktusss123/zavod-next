@@ -1106,6 +1106,8 @@ export interface components {
             displayName?: string;
             /** @description Optional node-level curated icon identifier. Empty or omitted uses platform default. */
             icon?: string;
+            /** @description Optional node color palette id (blue, cyan, green, lime, amber, orange, red, pink, violet). Empty or omitted means neutral. */
+            color?: string;
             /** @description Operating system and architecture (GOOS/GOARCH) reported by the node. */
             platform?: string;
             role: components["schemas"]["NodeRole"];
@@ -1145,6 +1147,7 @@ export interface components {
             supportsLiveTurnSettings?: boolean;
             /** @description Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node. */
             autoRenameEnabled?: boolean;
+            newSessionDefaults?: components["schemas"]["NewSessionDefaults"];
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -1235,6 +1238,18 @@ export interface components {
             modelId?: string;
             thinkingLevel?: string;
         };
+        /** @description Background session events that notify the user. Omitted means waitingInput and error enabled, turnCompleted disabled. */
+        NotificationEvents: {
+            waitingInput: boolean;
+            error: boolean;
+            turnCompleted: boolean;
+        };
+        /** @description Preferred harness and model for new sessions on the node. Omitted means automatic selection. */
+        NewSessionDefaults: {
+            harness: string;
+            modelId?: string;
+            thinkingLevel?: string;
+        };
         NodeSettings: {
             /** @enum {string} */
             feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
@@ -1243,6 +1258,8 @@ export interface components {
             readingFontSize?: number;
             nodeDisplayName?: string;
             nodeIcon?: string;
+            /** @description Node color palette id (blue, cyan, green, lime, amber, orange, red, pink, violet); empty means neutral. */
+            nodeColor?: string;
             /** @enum {string} */
             busySubmitMode?: "steer" | "queue";
             /** @enum {string} */
@@ -1252,10 +1269,12 @@ export interface components {
             };
             notificationsEnabled?: boolean;
             notificationsSound?: boolean;
+            notificationEvents?: components["schemas"]["NotificationEvents"];
             permissionRules?: {
                 [key: string]: components["schemas"]["HarnessPermissionRules"];
             };
             autoRename?: components["schemas"]["AutoRenameSettings"];
+            newSessionDefaults?: components["schemas"]["NewSessionDefaults"];
         };
         NodeSettingsResponse: {
             /** Format: int64 */

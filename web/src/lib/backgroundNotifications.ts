@@ -1,7 +1,17 @@
-import type { SessionSummary } from "../gen/client.js";
+import type { Schemas, SessionSummary } from "../gen/client.js";
 import { sessionAddressKey } from "./sessionList.js";
 
-export type NotificationEventKind = "waiting_input" | "error";
+export type NotificationEventKind = "waiting_input" | "error" | "turn_completed";
+
+/** Per-kind enablement persisted in `NodeSettings.notificationEvents`. */
+export type NotificationEvents = Schemas["NotificationEvents"];
+
+/** Applied when node settings omit `notificationEvents` (matches the server default). */
+export const DEFAULT_NOTIFICATION_EVENTS: Readonly<NotificationEvents> = {
+  waitingInput: true,
+  error: true,
+  turnCompleted: false,
+};
 
 export interface BackgroundAlertEvent {
   readonly nodeId: string;
@@ -14,6 +24,7 @@ export interface BackgroundAlertEvent {
 interface SessionAlertBaseline {
   readonly status: SessionSummary["status"];
   readonly pendingDialogsCount: number;
+  readonly resultTurnId: string | null;
 }
 
 export function getBrowserNotificationPermission(): NotificationPermission | "unsupported" {
@@ -73,8 +84,12 @@ export function playSubtleNotificationChime(kind: NotificationEventKind): void {
 
 /**
  * Tracks session status baselines and emits background alerts strictly on
- * transitions into amber (`waiting_input` / new pending dialog) or red (`error`),
- * skipping archived/snoozed sessions and never firing on initial load.
+ * transitions into amber (`waiting_input` / new pending dialog), red (`error`)
+ * or a newly confirmed completed root turn (`result.turnId` change with
+ * `result.status === "completed"`), skipping archived/snoozed sessions, kinds
+ * disabled in `events`, and never firing on initial load. At most one alert
+ * per session is emitted per evaluation, in priority order error, waiting,
+ * turn completed.
  */
 export class BackgroundNotificationTracker {
   private readonly baselines = new Map<string, SessionAlertBaseline>();
@@ -85,19 +100,23 @@ export class BackgroundNotificationTracker {
       readonly enabled: boolean;
       readonly isDocumentHidden: boolean;
       readonly isSnoozed: (nodeId: string, sessionId: string) => boolean;
+      readonly events?: Readonly<NotificationEvents>;
     },
   ): readonly BackgroundAlertEvent[] {
     const seen = new Set<string>();
     const alerts: BackgroundAlertEvent[] = [];
+    const events = options.events ?? DEFAULT_NOTIFICATION_EVENTS;
 
     for (const s of sessions) {
       const key = sessionAddressKey(s.nodeId, s.id);
       seen.add(key);
       const pendingDialogs = s.pendingDialogsCount ?? 0;
       const prev = this.baselines.get(key);
+      const resultTurnId = s.result?.turnId ?? null;
       this.baselines.set(key, {
         status: s.status,
         pendingDialogsCount: pendingDialogs,
+        resultTurnId,
       });
 
       if (!prev || !options.enabled || !options.isDocumentHidden) {
@@ -115,8 +134,12 @@ export class BackgroundNotificationTracker {
       const enteredWaiting =
         isWaiting &&
         (!wasWaiting || pendingDialogs > prev.pendingDialogsCount);
+      const turnCompleted =
+        s.result?.status === "completed" &&
+        resultTurnId !== null &&
+        resultTurnId !== prev.resultTurnId;
 
-      if (enteredError) {
+      if (enteredError && events.error) {
         alerts.push({
           nodeId: s.nodeId,
           sessionId: s.id,
@@ -124,7 +147,7 @@ export class BackgroundNotificationTracker {
           kind: "error",
           body: "Ошибка в задаче — требуется проверка",
         });
-      } else if (enteredWaiting) {
+      } else if (enteredWaiting && events.waitingInput) {
         alerts.push({
           nodeId: s.nodeId,
           sessionId: s.id,
@@ -134,6 +157,14 @@ export class BackgroundNotificationTracker {
             pendingDialogs > 0
               ? "Агент ждёт разрешения или ответа"
               : "Агент ждёт вашего ввода",
+        });
+      } else if (turnCompleted && events.turnCompleted) {
+        alerts.push({
+          nodeId: s.nodeId,
+          sessionId: s.id,
+          title,
+          kind: "turn_completed",
+          body: "Агент завершил ход",
         });
       }
     }

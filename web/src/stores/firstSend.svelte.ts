@@ -36,6 +36,7 @@ import {
   type FirstSendDraft,
   type FirstSendFile,
   type FirstSendHandoff,
+  type NewSessionDefaults,
   type PersistedFirstSendAttemptLink,
   type TextSelection,
 } from "../lib/firstSendState.js";
@@ -92,6 +93,8 @@ export interface FirstSendStoreOptions {
   readonly isConnected?: () => boolean;
   readonly generateId?: () => string;
   readonly getPreferredPermissionModes?: () => Readonly<Record<string, string>>;
+  /** Per-node preferred harness/model for new sessions (`NodeInfo.newSessionDefaults`). */
+  readonly getNewSessionDefaults?: (nodeId: string) => NewSessionDefaults | undefined;
   readonly storage?: FirstSendStorage | null;
   readonly knownProjects?: KnownProjectsCatalog;
   readonly lookupReceipt?: (address: IntakeAddress) => Promise<IntakeReceipt | undefined>;
@@ -231,6 +234,7 @@ function loadPersistedDraft(
       permissionModeKind,
       inheritedPermissionPreference: rawDraft.inheritedPermissionPreference === null ||
         typeof rawDraft.inheritedPermissionPreference === "string" ? rawDraft.inheritedPermissionPreference : undefined,
+      ...(rawDraft.launchChoiceExplicit === true ? { launchChoiceExplicit: true } : {}),
       title: typeof rawDraft.title === "string" ? rawDraft.title : "",
       task: readOptionalTask(rawDraft.task),
     };
@@ -290,6 +294,7 @@ export class FirstSendStore {
   private readonly isConnected: () => boolean;
   private readonly generateId: () => string;
   private readonly getPreferredPermissionModes: () => Readonly<Record<string, string>>;
+  private readonly getNewSessionDefaults: (nodeId: string) => NewSessionDefaults | undefined;
   private readonly storage: FirstSendStorage | null;
   private readonly lookupReceipt?: (address: IntakeAddress) => Promise<IntakeReceipt | undefined>;
   private readonly getRoute?: (nodeId: string) => NodeIntakeRoute;
@@ -305,6 +310,7 @@ export class FirstSendStore {
     this.isConnected = options.isConnected ?? (() => true);
     this.generateId = options.generateId ?? uuidv7;
     this.getPreferredPermissionModes = options.getPreferredPermissionModes ?? (() => ({}));
+    this.getNewSessionDefaults = options.getNewSessionDefaults ?? (() => undefined);
     this.storage =
       options.storage === undefined ? getDefaultStorage() : options.storage;
     this.lookupReceipt = options.lookupReceipt;
@@ -436,18 +442,26 @@ export class FirstSendStore {
     this.knownProjects.cancel(this.draft.nodeId);
     this.preparationError = null;
     const node = nodeId ? this.getNode(nodeId) : undefined;
+    const defaults = nodeId ? this.getNewSessionDefaults(nodeId) : undefined;
+    // A launch selection carried over from another node was not chosen for
+    // this one: let the target node's new-session defaults decide instead.
+    const resetLaunch = defaults !== undefined && !this.draft.launchChoiceExplicit;
     const base: FirstSendDraft = {
       ...this.draft,
       nodeId,
       projectPaths: [],
       worktreeBranch: "",
       baseByProject: {},
+      ...(resetLaunch
+        ? { harness: null, modelId: null, thinkingLevel: null, serviceTier: null }
+        : {}),
     };
     this.draft = node
       ? reconcileDraftWithCapabilities(
           base,
           node.capabilities,
           this.getPreferredPermissionModes(),
+          defaults,
         )
       : {
           ...base,
@@ -539,13 +553,15 @@ export class FirstSendStore {
     this.draft =
       node && harness
         ? reconcileDraftWithCapabilities(
-            { ...this.draft, harness },
+            { ...this.draft, harness, launchChoiceExplicit: true },
             node.capabilities,
             this.getPreferredPermissionModes(),
+            this.getNewSessionDefaults(node.nodeId),
           )
         : {
             ...this.draft,
             harness,
+            launchChoiceExplicit: true,
             modelId: null,
             thinkingLevel: null,
             serviceTier: null,
@@ -563,6 +579,7 @@ export class FirstSendStore {
         modelId: null,
         thinkingLevel: null,
         serviceTier: null,
+        launchChoiceExplicit: true,
       };
       this.persistDraft();
       return;
@@ -572,6 +589,7 @@ export class FirstSendStore {
     if (!cap || !model) return;
     this.draft = {
       ...this.draft,
+      launchChoiceExplicit: true,
       modelId: model.id,
       thinkingLevel: resolveThinkingLevelForModel(cap, model, this.draft.thinkingLevel),
       serviceTier: resolveServiceTierForModel(cap, model, this.draft.serviceTier),
@@ -589,7 +607,7 @@ export class FirstSendStore {
     ) {
       return;
     }
-    this.draft = { ...this.draft, thinkingLevel };
+    this.draft = { ...this.draft, thinkingLevel, launchChoiceExplicit: true };
     this.persistDraft();
   }
 
@@ -603,7 +621,7 @@ export class FirstSendStore {
     ) {
       return;
     }
-    this.draft = { ...this.draft, serviceTier };
+    this.draft = { ...this.draft, serviceTier, launchChoiceExplicit: true };
     this.persistDraft();
   }
 
@@ -635,6 +653,7 @@ export class FirstSendStore {
       this.draft,
       capabilities,
       this.getPreferredPermissionModes(),
+      this.getNewSessionDefaults(nodeId),
     );
     if (next !== this.draft) {
       this.draft = next;
@@ -1535,6 +1554,7 @@ export class FirstSendStore {
             base,
             node.capabilities,
             this.getPreferredPermissionModes(),
+            this.getNewSessionDefaults(node.nodeId),
           )
         : base;
       this.files = [];

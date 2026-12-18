@@ -496,6 +496,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				}
 				info.DisplayName = ri.DisplayName
 				info.Icon = ri.Icon
+				info.Color = ri.Color
 				info.Platform = ri.Platform
 				if ri.Role != "" {
 					info.Role = ri.Role
@@ -518,6 +519,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				info.SupportsSubagentSessions = ri.SupportsSubagentSessions
 				info.SupportsLiveTurnSettings = ri.SupportsLiveTurnSettings
 				info.AutoRenameEnabled = ri.AutoRenameEnabled
+				info.NewSessionDefaults = ri.NewSessionDefaults
 				if len(ri.Capabilities) > 0 {
 					info.Capabilities = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}

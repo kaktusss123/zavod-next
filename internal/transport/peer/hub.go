@@ -251,6 +251,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 			info.NodeEpoch = prev.NodeEpoch
 			info.DisplayName = prev.DisplayName
 			info.Icon = prev.Icon
+			info.Color = prev.Color
 			info.Platform = prev.Platform
 			info.SupportsCommandIntake = prev.SupportsCommandIntake
 			info.SupportsFirstSendRecovery = prev.SupportsFirstSendRecovery
@@ -269,6 +270,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 			info.SupportsSubagentSessions = prev.SupportsSubagentSessions
 			info.SupportsLiveTurnSettings = prev.SupportsLiveTurnSettings
 			info.AutoRenameEnabled = prev.AutoRenameEnabled
+			info.NewSessionDefaults = prev.NewSessionDefaults
 			if len(prev.Capabilities) > 0 {
 				info.Capabilities = prev.Capabilities
 			}
@@ -306,6 +308,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				info.DisplayName = prev.DisplayName
 				info.Icon = prev.Icon
+				info.Color = prev.Color
 				if prev.Platform != "" && info.Platform == "" {
 					info.Platform = prev.Platform
 				}
@@ -368,6 +371,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 					info.SupportsSessionHandoff = true
 				}
 				info.AutoRenameEnabled = prev.AutoRenameEnabled
+				info.NewSessionDefaults = prev.NewSessionDefaults
 			}
 			if info.Role == "" {
 				info.Role = domain.NodeRoleHub

@@ -150,6 +150,7 @@ export function createAppStores(options?: {
     getNode: (nodeId) => shell.getNode(nodeId),
     isConnected: () => ws.status === "connected",
     getPreferredPermissionModes: () => preferences.harnessDefaultModes,
+    getNewSessionDefaults: (nodeId) => shell.getNode(nodeId)?.newSessionDefaults,
     ...(options && "firstSendStorage" in options
       ? { storage: options.firstSendStorage }
       : {}),

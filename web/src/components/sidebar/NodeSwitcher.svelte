@@ -10,7 +10,7 @@
     formatSyncAge,
     type SidebarSignalSummary,
   } from "../../lib/sessionList.js";
-  import { resolveNodeIcon } from "../../lib/nodeIcons.js";
+  import { normalizeNodeColorId, resolveNodeIcon } from "../../lib/nodeIcons.js";
   import Icon from "../ui/Icon.svelte";
   import NodeIcon from "../ui/NodeIcon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
@@ -350,6 +350,7 @@
                   </span>
                   <NodeIcon
                     icon={resolveNodeIcon(node, localNodeId)}
+                    color={node.state === "offline" ? "" : normalizeNodeColorId(node.color)}
                     size={12}
                     class={node.state === "offline"
                       ? "text-status-warning"

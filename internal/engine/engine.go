@@ -519,6 +519,12 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 	e.nodeSettingsMu.RLock()
 	displayName := e.nodeSettings.NodeDisplayName
 	icon := e.nodeSettings.NodeIcon
+	color := e.nodeSettings.NodeColor
+	var newSessionDefaults *domain.NewSessionDefaults
+	if d := e.nodeSettings.NewSessionDefaults; d != nil {
+		copied := *d
+		newSessionDefaults = &copied
+	}
 	e.nodeSettingsMu.RUnlock()
 	return domain.NodeInfo{
 		SupportsCommandIntake:        e.supportsIntake(),
@@ -526,6 +532,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		Name:                         e.nodeName(meta),
 		DisplayName:                  displayName,
 		Icon:                         icon,
+		Color:                        color,
 		Platform:                     runtime.GOOS + "/" + runtime.GOARCH,
 		Role:                         e.cfg.NodeRole,
 		State:                        domain.NodeStateOnline,
@@ -546,6 +553,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsSubagentSessions:     true,
 		SupportsLiveTurnSettings:     true,
 		AutoRenameEnabled:            e.isAutoRenameReady(),
+		NewSessionDefaults:           newSessionDefaults,
 	}, nil
 }
 

@@ -67,6 +67,9 @@ export interface FirstSendDraft {
   readonly permissionModeKind: PermissionModeKind | null;
   // Undefined for a manual choice. Null denotes the node's default.
   readonly inheritedPermissionPreference?: string | null;
+  // True once the user picked harness, model, thinking level or service tier;
+  // node new-session defaults then no longer replace the launch selection.
+  readonly launchChoiceExplicit?: boolean;
   readonly title: string;
   readonly task: Schemas["SessionTask"] | null;
 }
@@ -583,6 +586,40 @@ function defaultHarness(capabilities: readonly Capabilities[]): Capabilities {
     capabilities.find((cap) => !launchProblem(cap)) ?? capabilities[0];
 }
 
+export type NewSessionDefaults = Schemas["NewSessionDefaults"];
+
+/** The node's preferred harness when it is advertised and launchable. */
+function defaultsHarness(
+  capabilities: readonly Capabilities[],
+  defaults: NewSessionDefaults | undefined,
+): Capabilities | undefined {
+  if (!defaults?.harness) return undefined;
+  return capabilities.find((cap) => cap.harness === defaults.harness && !launchProblem(cap));
+}
+
+/**
+ * Model and thinking level for a draft without a valid model choice: the
+ * node's new-session defaults apply only to their own harness and only when
+ * valid for its advertised models; an explicit draft thinking level wins.
+ */
+function resolveDraftModel(
+  cap: Capabilities,
+  draft: Pick<FirstSendDraft, "modelId" | "thinkingLevel">,
+  defaults: NewSessionDefaults | undefined,
+): { model: Capabilities["models"][number] | null; thinkingLevel: string | null } {
+  const chosen = cap.models.find((entry) => entry.id === draft.modelId);
+  if (chosen) {
+    return { model: chosen, thinkingLevel: resolveThinkingLevelForModel(cap, chosen, draft.thinkingLevel) };
+  }
+  const applyDefaults = defaults?.harness === cap.harness;
+  const model =
+    (applyDefaults && defaults?.modelId
+      ? cap.models.find((entry) => entry.id === defaults.modelId)
+      : undefined) ?? pickDefaultModel(cap);
+  const level = draft.thinkingLevel ?? (applyDefaults ? (defaults?.thinkingLevel ?? null) : null);
+  return { model, thinkingLevel: resolveThinkingLevelForModel(cap, model, level) };
+}
+
 /**
  * Reconciles launch parameters against advertised node capabilities using
  * metadata only (no harness-name branching) and never defaults to elevated or
@@ -592,6 +629,7 @@ export function reconcileDraftWithCapabilities(
   draft: FirstSendDraft,
   capabilities: readonly Capabilities[],
   preferredPermissionModes?: Readonly<Record<string, string>>,
+  newSessionDefaults?: NewSessionDefaults,
 ): FirstSendDraft {
   if (capabilities.length === 0) {
     return {
@@ -606,11 +644,9 @@ export function reconcileDraftWithCapabilities(
   }
   const cap =
     capabilities.find((entry) => entry.harness === draft.harness) ??
+    defaultsHarness(capabilities, newSessionDefaults) ??
     defaultHarness(capabilities);
-  const model =
-    cap.models.find((entry) => entry.id === draft.modelId) ??
-    pickDefaultModel(cap);
-  const thinkingLevel = resolveThinkingLevelForModel(cap, model, draft.thinkingLevel);
+  const { model, thinkingLevel } = resolveDraftModel(cap, draft, newSessionDefaults);
   const serviceTier = resolveServiceTierForModel(cap, model, draft.serviceTier);
   let permissionMode: string | null;
   let permissionModeKind: PermissionModeKind | null;
@@ -648,21 +684,25 @@ export function populateMissingDraftCapabilities(
   draft: FirstSendDraft,
   capabilities: readonly Capabilities[],
   preferredPermissionModes?: Readonly<Record<string, string>>,
+  newSessionDefaults?: NewSessionDefaults,
 ): FirstSendDraft {
   if (capabilities.length === 0) return draft;
-  const harness = draft.harness ?? defaultHarness(capabilities).harness;
+  const harness =
+    draft.harness ??
+    (defaultsHarness(capabilities, newSessionDefaults) ?? defaultHarness(capabilities)).harness;
   const cap = capabilities.find((entry) => entry.harness === harness);
   if (!cap) return draft;
 
-  const modelId =
+  const fromDefaults =
     draft.modelId === null && cap.models.length > 0
-      ? (pickDefaultModel(cap)?.id ?? null)
-      : draft.modelId;
+      ? resolveDraftModel(cap, draft, newSessionDefaults)
+      : null;
+  const modelId = fromDefaults ? (fromDefaults.model?.id ?? null) : draft.modelId;
   const selectedModel =
     modelId !== null ? (cap.models.find((entry) => entry.id === modelId) ?? null) : null;
   const thinkingLevel =
     draft.thinkingLevel === null
-      ? resolveThinkingLevelForModel(cap, selectedModel, null)
+      ? (fromDefaults?.thinkingLevel ?? resolveThinkingLevelForModel(cap, selectedModel, null))
       : draft.thinkingLevel;
   const serviceTier =
     draft.serviceTier === null

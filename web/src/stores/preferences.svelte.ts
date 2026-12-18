@@ -1,6 +1,15 @@
 import type { NodeInfo, Schemas } from "../gen/client.js";
 import { ApiError } from "../lib/api.js";
-import { normalizeNodeIconId, type NodeIconId } from "../lib/nodeIcons.js";
+import {
+  DEFAULT_NOTIFICATION_EVENTS,
+  type NotificationEvents,
+} from "../lib/backgroundNotifications.js";
+import {
+  normalizeNodeColorId,
+  normalizeNodeIconId,
+  type NodeColorId,
+  type NodeIconId,
+} from "../lib/nodeIcons.js";
 import type { LocalPreferenceFieldId } from "../lib/settingsCatalog.js";
 
 export type BusySubmitPreference = "steer" | "queue";
@@ -48,6 +57,55 @@ export function normalizeAutoRenameSettings(
     ...(modelId ? { modelId } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
   };
+}
+
+export function normalizeNotificationEvents(
+  raw: Partial<NotificationEvents> | null | undefined,
+): NotificationEvents {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_NOTIFICATION_EVENTS };
+  return {
+    waitingInput:
+      typeof raw.waitingInput === "boolean"
+        ? raw.waitingInput
+        : DEFAULT_NOTIFICATION_EVENTS.waitingInput,
+    error: typeof raw.error === "boolean" ? raw.error : DEFAULT_NOTIFICATION_EVENTS.error,
+    turnCompleted:
+      typeof raw.turnCompleted === "boolean"
+        ? raw.turnCompleted
+        : DEFAULT_NOTIFICATION_EVENTS.turnCompleted,
+  };
+}
+
+function isDefaultNotificationEvents(events: NotificationEvents): boolean {
+  return (
+    events.waitingInput === DEFAULT_NOTIFICATION_EVENTS.waitingInput &&
+    events.error === DEFAULT_NOTIFICATION_EVENTS.error &&
+    events.turnCompleted === DEFAULT_NOTIFICATION_EVENTS.turnCompleted
+  );
+}
+
+/** Returns undefined (automatic selection) when no harness is configured. */
+export function normalizeNewSessionDefaults(
+  raw: Schemas["NewSessionDefaults"] | null | undefined,
+): Schemas["NewSessionDefaults"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const harness =
+    typeof raw.harness === "string" ? raw.harness.trim().toLowerCase() : "";
+  if (!harness) return undefined;
+  const modelId = typeof raw.modelId === "string" ? raw.modelId.trim() : "";
+  const thinkingLevel =
+    typeof raw.thinkingLevel === "string" ? raw.thinkingLevel.trim() : "";
+  return {
+    harness,
+    ...(modelId ? { modelId } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
+}
+
+function cloneNewSessionDefaults(
+  value: Schemas["NewSessionDefaults"] | undefined,
+): Schemas["NewSessionDefaults"] | undefined {
+  return value ? { ...value } : undefined;
 }
 
 export interface NodeSettingsSyncApi {
@@ -469,6 +527,11 @@ export class PreferencesStore {
   autoRename = $state<Schemas["AutoRenameSettings"] | undefined>(undefined);
   nodeDisplayName = $state<string>("");
   nodeIcon = $state<NodeIconId | "">("");
+  nodeColor = $state<NodeColorId | "">("");
+  notificationEvents = $state<NotificationEvents>({
+    ...DEFAULT_NOTIFICATION_EVENTS,
+  });
+  newSessionDefaults = $state<Schemas["NewSessionDefaults"] | undefined>(undefined);
   nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
@@ -486,7 +549,11 @@ export class PreferencesStore {
   private autoRenameEditSeq = 0;
   private lastSyncedNodeDisplayName = "";
   private lastSyncedNodeIcon: NodeIconId | "" = "";
+  private lastSyncedNodeColor: NodeColorId | "" = "";
   private nodeIdentityEditSeq = 0;
+  private lastSyncedNewSessionDefaults: Schemas["NewSessionDefaults"] | undefined =
+    undefined;
+  private newSessionDefaultsEditSeq = 0;
   private activeLoadPromise: Promise<boolean> | null = null;
   private activeSavePromise: Promise<void> | null = null;
   private activeSaveEpoch: number | null = null;
@@ -635,6 +702,11 @@ export class PreferencesStore {
         this.nodeIcon = "";
         this.lastSyncedNodeDisplayName = "";
         this.lastSyncedNodeIcon = "";
+        this.nodeColor = "";
+        this.lastSyncedNodeColor = "";
+        this.newSessionDefaultsEditSeq += 1;
+        this.newSessionDefaults = undefined;
+        this.lastSyncedNewSessionDefaults = undefined;
       } finally {
         this.suppressServerSave = false;
       }
@@ -682,6 +754,13 @@ export class PreferencesStore {
             this.nodeIcon = "";
             this.lastSyncedNodeDisplayName = "";
             this.lastSyncedNodeIcon = "";
+            this.nodeColor = "";
+            this.lastSyncedNodeColor = "";
+          }
+          if (!dirtyKeys.newSessionDefaults) {
+            this.newSessionDefaultsEditSeq += 1;
+            this.newSessionDefaults = undefined;
+            this.lastSyncedNewSessionDefaults = undefined;
           }
           if (!dirtyKeys.permissionRules) {
             this.suppressServerSave = true;
@@ -752,7 +831,7 @@ export class PreferencesStore {
     });
   }
 
-  private markDirtyIfLoading(field: LocalPreferenceFieldId): void {
+  private markDirtyIfLoading(field: LocalPreferenceFieldId | "notificationEvents"): void {
     if (!this.suppressServerSave && this.serverLoadInFlight) {
       this.dirtyDuringLoad[field] = true;
     }
@@ -774,12 +853,19 @@ export class PreferencesStore {
       readingFontSize: this.readingFontSize,
       ...(this.nodeDisplayName ? { nodeDisplayName: this.nodeDisplayName } : {}),
       ...(this.nodeIcon ? { nodeIcon: this.nodeIcon } : {}),
+      ...(this.nodeColor ? { nodeColor: this.nodeColor } : {}),
       feedColumnWidth: this.feedColumnWidth,
       notificationsEnabled: this.notificationsEnabled,
       notificationsSound: this.notificationsSound,
+      ...(isDefaultNotificationEvents(this.notificationEvents)
+        ? {}
+        : { notificationEvents: { ...this.notificationEvents } }),
       harnessDefaultModes: { ...this.harnessDefaultModes },
       permissionRules,
       ...(this.autoRename ? { autoRename: { ...this.autoRename } } : {}),
+      ...(this.newSessionDefaults
+        ? { newSessionDefaults: { ...this.newSessionDefaults } }
+        : {}),
     };
   }
 
@@ -808,12 +894,15 @@ export class PreferencesStore {
           ? settings.nodeDisplayName.trim()
           : "";
       const nextNodeIcon = normalizeNodeIconId(settings.nodeIcon);
+      const nextNodeColor = normalizeNodeColorId(settings.nodeColor);
       this.lastSyncedNodeDisplayName = nextDisplayName;
       this.lastSyncedNodeIcon = nextNodeIcon;
+      this.lastSyncedNodeColor = nextNodeColor;
       if (!skipFields.nodeIdentity) {
         this.nodeIdentityEditSeq += 1;
         this.nodeDisplayName = nextDisplayName;
         this.nodeIcon = nextNodeIcon;
+        this.nodeColor = nextNodeColor;
       }
       if (settings.feedColumnWidth && !skipFields.feedColumnWidth) {
         this.setFeedColumnWidth(parseFeedColumnWidth(settings.feedColumnWidth));
@@ -823,6 +912,9 @@ export class PreferencesStore {
       }
       if (!skipFields.notificationsSound) {
         this.setNotificationsSound(Boolean(settings.notificationsSound));
+      }
+      if (!skipFields.notificationEvents) {
+        this.setNotificationEvents(normalizeNotificationEvents(settings.notificationEvents));
       }
       if (!skipFields.harnessDefaultModes) {
         this.setHarnessDefaultModes(settings.harnessDefaultModes ?? {});
@@ -837,6 +929,12 @@ export class PreferencesStore {
       if (!skipFields.autoRename) {
         this.autoRenameEditSeq += 1;
         this.autoRename = cloneAutoRename(normalizedAutoRename);
+      }
+      const normalizedDefaults = normalizeNewSessionDefaults(settings.newSessionDefaults);
+      this.lastSyncedNewSessionDefaults = normalizedDefaults;
+      if (!skipFields.newSessionDefaults) {
+        this.newSessionDefaultsEditSeq += 1;
+        this.newSessionDefaults = cloneNewSessionDefaults(normalizedDefaults);
       }
     } finally {
       this.suppressServerSave = false;
@@ -908,6 +1006,12 @@ export class PreferencesStore {
         this.lastSyncedNodeIcon = normalizeNodeIconId(
           res.settings?.nodeIcon ?? settings.nodeIcon,
         );
+        this.lastSyncedNodeColor = normalizeNodeColorId(
+          res.settings?.nodeColor ?? settings.nodeColor,
+        );
+        this.lastSyncedNewSessionDefaults = normalizeNewSessionDefaults(
+          res.settings?.newSessionDefaults ?? settings.newSessionDefaults,
+        );
         this.serverSyncConflict = false;
         this.serverSyncError = null;
       } while (
@@ -940,14 +1044,15 @@ export class PreferencesStore {
   }
 
   /**
-   * Updates the owning local node's auto-rename settings through the same
-   * serialized CAS save loop as other node settings so concurrent preference
-   * writes never race `serverSyncVersion` or wipe `autoRename`.
+   * Runs one optimistic node-settings edit through the serialized CAS save
+   * loop shared by all node settings, so concurrent preference writes never
+   * race `serverSyncVersion` or wipe each other's fields. `apply` sets the
+   * optimistic state and returns a rollback used when the save fails.
    */
-  async setAutoRename(
-    next: Schemas["AutoRenameSettings"] | null | undefined,
+  private async saveServerEdit(
+    apply: () => () => void,
+    failureMessage: string,
   ): Promise<AutoRenameSaveResult> {
-    const normalized = normalizeAutoRenameSettings(next);
     const initialNodeId = this.serverSyncNodeId;
     let lastAwaitedLoad: Promise<boolean> | null = null;
     let lastLoadOk = true;
@@ -989,21 +1094,16 @@ export class PreferencesStore {
     }
 
     const epoch = this.serverSyncEpoch;
-    const editSeq = ++this.autoRenameEditSeq;
-    this.autoRename = cloneAutoRename(normalized);
+    const rollback = apply();
     this.serverSyncError = null;
 
     const savePromise = this.enqueueServerSave();
     if (!savePromise) {
-      if (this.autoRenameEditSeq === editSeq) {
-        this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
-      }
+      rollback();
       return {
         ok: false,
         conflict: this.serverSyncConflict,
-        error:
-          this.serverSyncError ??
-          "Не удалось сохранить настройки автопереименования.",
+        error: this.serverSyncError ?? failureMessage,
       };
     }
     await savePromise;
@@ -1012,103 +1112,83 @@ export class PreferencesStore {
       return { ok: false, error: "Настройки узла были перезагружены." };
     }
     if (this.serverSyncConflict || this.serverSyncError) {
-      if (this.autoRenameEditSeq === editSeq) {
-        this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
-      }
+      rollback();
       return {
         ok: false,
         conflict: this.serverSyncConflict,
-        error:
-          this.serverSyncError ??
-          "Не удалось сохранить настройки автопереименования.",
+        error: this.serverSyncError ?? failureMessage,
       };
     }
     return { ok: true };
   }
 
-  async setNodeIdentity(next: {
+  /** Updates the owning local node's auto-rename settings. */
+  setAutoRename(
+    next: Schemas["AutoRenameSettings"] | null | undefined,
+  ): Promise<AutoRenameSaveResult> {
+    const normalized = normalizeAutoRenameSettings(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.autoRenameEditSeq;
+      this.autoRename = cloneAutoRename(normalized);
+      return () => {
+        if (this.autoRenameEditSeq === editSeq) {
+          this.autoRename = cloneAutoRename(this.lastSyncedAutoRename);
+        }
+      };
+    }, "Не удалось сохранить настройки автопереименования.");
+  }
+
+  /** Updates the owning local node's preferred harness/model for new sessions. */
+  setNewSessionDefaults(
+    next: Schemas["NewSessionDefaults"] | null | undefined,
+  ): Promise<AutoRenameSaveResult> {
+    const normalized = normalizeNewSessionDefaults(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.newSessionDefaultsEditSeq;
+      this.newSessionDefaults = cloneNewSessionDefaults(normalized);
+      return () => {
+        if (this.newSessionDefaultsEditSeq === editSeq) {
+          this.newSessionDefaults = cloneNewSessionDefaults(
+            this.lastSyncedNewSessionDefaults,
+          );
+        }
+      };
+    }, "Не удалось сохранить умолчания новой сессии.");
+  }
+
+  setNodeIdentity(next: {
     readonly displayName?: string;
     readonly icon?: NodeIconId | "";
+    readonly color?: NodeColorId | "";
   }): Promise<AutoRenameSaveResult> {
-    const initialNodeId = this.serverSyncNodeId;
-    let lastAwaitedLoad: Promise<boolean> | null = null;
-    let lastLoadOk = true;
-    while (
-      this.activeLoadPromise &&
-      this.activeLoadPromise !== lastAwaitedLoad
-    ) {
-      lastAwaitedLoad = this.activeLoadPromise;
-      lastLoadOk = await lastAwaitedLoad;
-      if (initialNodeId !== null && this.serverSyncNodeId !== initialNodeId) {
-        return { ok: false, error: "Настройки узла были перезагружены." };
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.nodeIdentityEditSeq;
+      if (next.displayName !== undefined) {
+        this.nodeDisplayName = next.displayName.trim();
       }
-    }
-    if (!lastLoadOk) {
-      return {
-        ok: false,
-        error: this.serverSyncError ?? "Не удалось загрузить настройки узла.",
-      };
-    }
-    if (
-      !this.serverSyncLoaded ||
-      this.serverLoadInFlight ||
-      !this.serverSyncNodeId ||
-      !this.serverSyncApi?.updateNodeSettings
-    ) {
-      return {
-        ok: false,
-        error: this.serverSyncError ?? "Настройки узла ещё не загружены.",
-      };
-    }
-    if (this.serverSyncConflict) {
-      return {
-        ok: false,
-        conflict: true,
-        error:
-          this.serverSyncError ??
-          "Настройки на узле изменены в другом браузере. Обновите их с узла, чтобы продолжить синхронизацию.",
-      };
-    }
-
-    const epoch = this.serverSyncEpoch;
-    const editSeq = ++this.nodeIdentityEditSeq;
-    const nextDisplayName =
-      next.displayName !== undefined ? next.displayName.trim() : this.nodeDisplayName;
-    const nextIcon =
-      next.icon !== undefined ? normalizeNodeIconId(next.icon) : this.nodeIcon;
-    this.nodeDisplayName = nextDisplayName;
-    this.nodeIcon = nextIcon;
-    this.serverSyncError = null;
-
-    const savePromise = this.enqueueServerSave();
-    if (!savePromise) {
-      if (this.nodeIdentityEditSeq === editSeq) {
-        this.nodeDisplayName = this.lastSyncedNodeDisplayName;
-        this.nodeIcon = this.lastSyncedNodeIcon;
+      if (next.icon !== undefined) {
+        this.nodeIcon = normalizeNodeIconId(next.icon);
       }
-      return {
-        ok: false,
-        conflict: this.serverSyncConflict,
-        error: this.serverSyncError ?? "Не удалось сохранить имя и иконку узла.",
-      };
-    }
-    await savePromise;
-
-    if (epoch !== this.serverSyncEpoch) {
-      return { ok: false, error: "Настройки узла были перезагружены." };
-    }
-    if (this.serverSyncConflict || this.serverSyncError) {
-      if (this.nodeIdentityEditSeq === editSeq) {
-        this.nodeDisplayName = this.lastSyncedNodeDisplayName;
-        this.nodeIcon = this.lastSyncedNodeIcon;
+      if (next.color !== undefined) {
+        this.nodeColor = normalizeNodeColorId(next.color);
       }
-      return {
-        ok: false,
-        conflict: this.serverSyncConflict,
-        error: this.serverSyncError ?? "Не удалось сохранить имя и иконку узла.",
+      return () => {
+        if (this.nodeIdentityEditSeq === editSeq) {
+          this.nodeDisplayName = this.lastSyncedNodeDisplayName;
+          this.nodeIcon = this.lastSyncedNodeIcon;
+          this.nodeColor = this.lastSyncedNodeColor;
+        }
       };
-    }
-    return { ok: true };
+    }, "Не удалось сохранить имя и иконку узла.");
+  }
+
+  setNotificationEvents(next: Partial<NotificationEvents>): void {
+    this.notificationEvents = normalizeNotificationEvents({
+      ...this.notificationEvents,
+      ...next,
+    });
+    this.markDirtyIfLoading("notificationEvents");
+    this.scheduleServerSave();
   }
 
   setBusySubmitMode(next: BusySubmitPreference): void {

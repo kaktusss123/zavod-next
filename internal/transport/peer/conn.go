@@ -605,6 +605,7 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	}
 	pc.info.DisplayName = fresh.DisplayName
 	pc.info.Icon = fresh.Icon
+	pc.info.Color = fresh.Color
 	if fresh.Platform != "" {
 		pc.info.Platform = fresh.Platform
 	}
@@ -630,6 +631,7 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 		pc.info.SupportsLiveTurnSettings = true
 	}
 	pc.info.AutoRenameEnabled = fresh.AutoRenameEnabled
+	pc.info.NewSessionDefaults = fresh.NewSessionDefaults
 	pc.info.State = domain.NodeStateOnline
 	pc.info.LastSeenAt = &now
 	return pc.info

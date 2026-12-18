@@ -260,28 +260,30 @@ type NodeInfo struct {
 	Name                         string
 	DisplayName                  string `json:",omitempty"`
 	Icon                         string `json:",omitempty"`
+	Color                        string `json:",omitempty"`
 	Platform                     string `json:",omitempty"`
 	Role                         NodeRole
 	State                        NodeState
 	NodeEpoch                    string
 	LastSeenAt                   *time.Time
-	SupportsCommandIntake        bool `json:",omitempty"`
-	SupportsFirstSendRecovery    bool `json:",omitempty"`
-	SupportsGuardedDelivery      bool `json:",omitempty"`
-	SupportsGuardedResume        bool `json:",omitempty"`
-	SupportsProjectDiscovery     bool `json:",omitempty"`
-	SupportsServerSnooze         bool `json:",omitempty"`
-	SupportsServerSearch         bool `json:",omitempty"`
-	SupportsNodeSettings         bool `json:",omitempty"`
-	SupportsAgySharedPermissions bool `json:",omitempty"`
-	SupportsUpdates              bool `json:",omitempty"`
-	SupportsQuotas               bool `json:",omitempty"`
-	SupportsSessionTask          bool `json:",omitempty"`
-	SupportsSessionReadAPI       bool `json:",omitempty"`
-	SupportsSessionHandoff       bool `json:",omitempty"`
-	SupportsSubagentSessions     bool `json:",omitempty"`
-	SupportsLiveTurnSettings     bool `json:",omitempty"`
-	AutoRenameEnabled            bool `json:",omitempty"`
+	SupportsCommandIntake        bool                `json:",omitempty"`
+	SupportsFirstSendRecovery    bool                `json:",omitempty"`
+	SupportsGuardedDelivery      bool                `json:",omitempty"`
+	SupportsGuardedResume        bool                `json:",omitempty"`
+	SupportsProjectDiscovery     bool                `json:",omitempty"`
+	SupportsServerSnooze         bool                `json:",omitempty"`
+	SupportsServerSearch         bool                `json:",omitempty"`
+	SupportsNodeSettings         bool                `json:",omitempty"`
+	SupportsAgySharedPermissions bool                `json:",omitempty"`
+	SupportsUpdates              bool                `json:",omitempty"`
+	SupportsQuotas               bool                `json:",omitempty"`
+	SupportsSessionTask          bool                `json:",omitempty"`
+	SupportsSessionReadAPI       bool                `json:",omitempty"`
+	SupportsSessionHandoff       bool                `json:",omitempty"`
+	SupportsSubagentSessions     bool                `json:",omitempty"`
+	SupportsLiveTurnSettings     bool                `json:",omitempty"`
+	AutoRenameEnabled            bool                `json:",omitempty"`
+	NewSessionDefaults           *NewSessionDefaults `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
 

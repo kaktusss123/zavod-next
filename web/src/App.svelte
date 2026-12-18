@@ -1856,11 +1856,13 @@
   });
 
   // Dispatch background browser notifications and subtle sound when a session
-  // enters attention/error while the tab is hidden. Play at most one chime per batch.
+  // enters attention/error or completes a turn while the tab is hidden, for the
+  // event kinds enabled in node settings. Play at most one chime per batch.
   $effect(() => {
     const byNode = app.shell.sessionsByNode;
     const enabled = app.preferences.notificationsEnabled;
     const sound = app.preferences.notificationsSound;
+    const notificationEvents = app.preferences.notificationEvents;
     const allSessions: SessionSummary[] = [];
     for (const sessions of Object.values(byNode)) {
       for (const s of sessions) {
@@ -1873,6 +1875,7 @@
         enabled,
         isSnoozed: (nodeId, sessionId) =>
           app.snooze.get(nodeId, sessionId) !== null,
+        events: notificationEvents,
       });
       if (events.length === 0) return;
       const soundIndex = sound

@@ -255,6 +255,34 @@ func TestEngineNodeIdentityAutoRenameEnabled(t *testing.T) {
 	}
 }
 
+func TestEngineNodeIdentityColorAndNewSessionDefaults(t *testing.T) {
+	ctx := t.Context()
+	st := newAutoRenameMockStore("node-1", "epoch-1")
+	eng := newAutoRenameTestEngine(t, st, func(context.Context, domain.OneShotRequest) (string, error) {
+		return "Unused", nil
+	})
+
+	if id, err := eng.NodeIdentity(ctx); err != nil || id.Color != "" || id.NewSessionDefaults != nil {
+		t.Fatalf("default identity = (%q, %+v, %v), want neutral color and automatic defaults", id.Color, id.NewSessionDefaults, err)
+	}
+	if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+		Settings: domain.NodeSettings{
+			NodeColor:          "Pink",
+			NewSessionDefaults: &domain.NewSessionDefaults{Harness: "codex", ModelID: "gpt-5.4", ThinkingLevel: "high"},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateNodeSettings: %v", err)
+	}
+	id, err := eng.NodeIdentity(ctx)
+	if err != nil {
+		t.Fatalf("NodeIdentity: %v", err)
+	}
+	want := domain.NewSessionDefaults{Harness: "codex", ModelID: "gpt-5.4", ThinkingLevel: "high"}
+	if id.Color != "pink" || id.NewSessionDefaults == nil || *id.NewSessionDefaults != want {
+		t.Fatalf("identity = (%q, %+v), want pink and %+v", id.Color, id.NewSessionDefaults, want)
+	}
+}
+
 func TestEngineInitialAutoRenameLifecycle(t *testing.T) {
 	ctx := t.Context()
 	st := newAutoRenameMockStore("node-1", "epoch-1")

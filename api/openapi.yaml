@@ -2503,6 +2503,9 @@ components:
         icon:
           type: string
           description: Optional node-level curated icon identifier. Empty or omitted uses platform default.
+        color:
+          type: string
+          description: Optional node color palette id (blue, cyan, green, lime, amber, orange, red, pink, violet). Empty or omitted means neutral.
         platform:
           type: string
           description: Operating system and architecture (GOOS/GOARCH) reported by the node.
@@ -2563,6 +2566,8 @@ components:
         autoRenameEnabled:
           type: boolean
           description: Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
+        newSessionDefaults:
+          $ref: '#/components/schemas/NewSessionDefaults'
         capabilities:
           type: array
           items:
@@ -2778,6 +2783,33 @@ components:
         thinkingLevel:
           type: string
 
+    NotificationEvents:
+      type: object
+      description: Background session events that notify the user. Omitted means waitingInput and error enabled, turnCompleted disabled.
+      required: [waitingInput, error, turnCompleted]
+      properties:
+        waitingInput:
+          type: boolean
+        error:
+          type: boolean
+        turnCompleted:
+          type: boolean
+
+    NewSessionDefaults:
+      type: object
+      description: Preferred harness and model for new sessions on the node. Omitted means automatic selection.
+      required: [harness]
+      properties:
+        harness:
+          type: string
+          maxLength: 32
+        modelId:
+          type: string
+          maxLength: 200
+        thinkingLevel:
+          type: string
+          maxLength: 32
+
     NodeSettings:
       type: object
       properties:
@@ -2797,6 +2829,10 @@ components:
         nodeIcon:
           type: string
           maxLength: 32
+        nodeColor:
+          type: string
+          maxLength: 16
+          description: Node color palette id (blue, cyan, green, lime, amber, orange, red, pink, violet); empty means neutral.
         busySubmitMode:
           type: string
           enum: [steer, queue]
@@ -2811,12 +2847,16 @@ components:
           type: boolean
         notificationsSound:
           type: boolean
+        notificationEvents:
+          $ref: '#/components/schemas/NotificationEvents'
         permissionRules:
           type: object
           additionalProperties:
             $ref: '#/components/schemas/HarnessPermissionRules'
         autoRename:
           $ref: '#/components/schemas/AutoRenameSettings'
+        newSessionDefaults:
+          $ref: '#/components/schemas/NewSessionDefaults'
 
     NodeSettingsResponse:
       type: object

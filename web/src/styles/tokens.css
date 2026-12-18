@@ -87,6 +87,17 @@
   /* Keyboard focus ring */
   --zavod-focus-ring: var(--lamp-run);
 
+  /* Node identity palette (NodeSettings.nodeColor; neutral uses current text color) */
+  --zavod-node-blue: #6fa8f2;
+  --zavod-node-cyan: #56c6d4;
+  --zavod-node-green: #5fcf8e;
+  --zavod-node-lime: #a8d35f;
+  --zavod-node-amber: #e3b34a;
+  --zavod-node-orange: #ec8f52;
+  --zavod-node-red: #ec6f6a;
+  --zavod-node-pink: #e984b8;
+  --zavod-node-violet: #a990ef;
+
   /* Diff colors */
   --zavod-diff-add-bg: #173329;
   --zavod-diff-add-text: #a2e5bd;

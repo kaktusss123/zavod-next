@@ -74,6 +74,15 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 	}
 	nodeDisplayName := strPtr(st.Settings.NodeDisplayName)
 	nodeIcon := strPtr(st.Settings.NodeIcon)
+	nodeColor := strPtr(st.Settings.NodeColor)
+	var notificationEvents *api.NotificationEvents
+	if ev := st.Settings.NotificationEvents; ev != nil {
+		notificationEvents = &api.NotificationEvents{
+			WaitingInput:  ev.WaitingInput,
+			Error:         ev.Error,
+			TurnCompleted: ev.TurnCompleted,
+		}
+	}
 	var busyMode *api.NodeSettingsBusySubmitMode
 	if st.Settings.BusySubmitMode != "" {
 		v := api.NodeSettingsBusySubmitMode(st.Settings.BusySubmitMode)
@@ -102,13 +111,16 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 			ReadingFontSize:      readingFontSize,
 			NodeDisplayName:      nodeDisplayName,
 			NodeIcon:             nodeIcon,
+			NodeColor:            nodeColor,
 			BusySubmitMode:       busyMode,
 			ActionGroupDefault:   groupDefault,
 			HarnessDefaultModes:  modes,
 			NotificationsEnabled: &notifEnabled,
 			NotificationsSound:   &notifSound,
+			NotificationEvents:   notificationEvents,
 			PermissionRules:      rules,
 			AutoRename:           autoRename,
+			NewSessionDefaults:   newSessionDefaultsToAPI(st.Settings.NewSessionDefaults),
 		},
 	}
 }
@@ -131,6 +143,9 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 	if in.NodeIcon != nil {
 		out.NodeIcon = *in.NodeIcon
 	}
+	if in.NodeColor != nil {
+		out.NodeColor = *in.NodeColor
+	}
 	if in.BusySubmitMode != nil {
 		out.BusySubmitMode = string(*in.BusySubmitMode)
 	}
@@ -142,6 +157,22 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 	}
 	if in.NotificationsSound != nil {
 		out.NotificationsSound = *in.NotificationsSound
+	}
+	if in.NotificationEvents != nil {
+		out.NotificationEvents = &domain.NotificationEvents{
+			WaitingInput:  in.NotificationEvents.WaitingInput,
+			Error:         in.NotificationEvents.Error,
+			TurnCompleted: in.NotificationEvents.TurnCompleted,
+		}
+	}
+	if in.NewSessionDefaults != nil {
+		out.NewSessionDefaults = &domain.NewSessionDefaults{Harness: in.NewSessionDefaults.Harness}
+		if in.NewSessionDefaults.ModelId != nil {
+			out.NewSessionDefaults.ModelID = *in.NewSessionDefaults.ModelId
+		}
+		if in.NewSessionDefaults.ThinkingLevel != nil {
+			out.NewSessionDefaults.ThinkingLevel = *in.NewSessionDefaults.ThinkingLevel
+		}
 	}
 	if len(in.HarnessDefaultModes) > 0 {
 		out.HarnessDefaultModes = make(map[string]string, len(in.HarnessDefaultModes))
@@ -173,4 +204,15 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 		}
 	}
 	return out
+}
+
+func newSessionDefaultsToAPI(d *domain.NewSessionDefaults) *api.NewSessionDefaults {
+	if d == nil {
+		return nil
+	}
+	return &api.NewSessionDefaults{
+		Harness:       d.Harness,
+		ModelId:       strPtr(d.ModelID),
+		ThinkingLevel: strPtr(d.ThinkingLevel),
+	}
 }

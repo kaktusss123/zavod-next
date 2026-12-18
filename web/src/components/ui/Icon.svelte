@@ -9,6 +9,8 @@
     rotate?: 0 | 90 | 180 | 270;
     class?: string;
     decorative?: boolean;
+    /** CSS stroke color; defaults to currentColor. */
+    color?: string | null;
   }
 
   let {
@@ -19,6 +21,7 @@
     rotate = 0,
     class: className = "",
     decorative = true,
+    color = null,
   }: Props = $props();
 
   let IconComponent = $derived(getIconComponent(name));
@@ -38,6 +41,7 @@
 <IconComponent
   size={sizeRem}
   {strokeWidth}
+  color={color ?? "currentColor"}
   fill={filled ? "currentColor" : "none"}
   aria-hidden={decorative ? "true" : undefined}
   focusable="false"
