@@ -663,10 +663,6 @@ export class SnoozeStore {
     return this.supportsServerSnoozeFn ? this.supportsServerSnoozeFn(nodeId) : true;
   }
 
-  private isServerBacked(nodeId: string): boolean {
-    return this.serverSnoozeSupport(nodeId) === true;
-  }
-
   private saveLocalOnlyEntries(): void {
     const out: Record<string, SnoozeEntry> = Object.create(null);
     for (const [key, entry] of Object.entries(this.entries)) {
