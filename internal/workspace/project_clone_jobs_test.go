@@ -537,3 +537,74 @@ exit 128
 		t.Fatalf("failed.Error = %q, want preserved git error message", failedErr)
 	}
 }
+
+func TestCloneJobSub_MonotonicSeqDropsOutOfOrderSnapshots(t *testing.T) {
+	t.Parallel()
+
+	sub := &cloneJobSub{
+		ch:      make(chan []domain.ProjectCloneJob, cloneSubBufSize),
+		lastSeq: 2,
+	}
+
+	newer := []domain.ProjectCloneJob{{ID: "j1", State: domain.ProjectCloneStateCompleted}}
+	stale := []domain.ProjectCloneJob{{ID: "j1", State: domain.ProjectCloneStateRunning}}
+
+	// Seq <= initial lastSeq is ignored.
+	sub.sendLatest(2, stale)
+	select {
+	case got := <-sub.ch:
+		t.Fatalf("expected seq 2 to be ignored, got %+v", got)
+	default:
+	}
+
+	// Higher seq delivers, then lower seq is dropped so stale state cannot overwrite terminal state.
+	sub.sendLatest(5, newer)
+	sub.sendLatest(4, stale)
+
+	got := <-sub.ch
+	if len(got) != 1 || got[0].State != domain.ProjectCloneStateCompleted {
+		t.Fatalf("got = %+v, want completed snapshot from seq 5", got)
+	}
+}
+
+func TestRunGitCloneWithProgress_ForcesCLocaleEnvironment(t *testing.T) {
+	t.Setenv("LANG", "ru_RU.UTF-8")
+	t.Setenv("LANGUAGE", "ru_RU:ru")
+
+	root := t.TempDir()
+	reposDir := filepath.Join(root, "repos")
+	if err := os.MkdirAll(reposDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	envOut := filepath.Join(root, "git-locale.txt")
+	fakeGit := filepath.Join(root, "locale-git")
+	script := fmt.Sprintf(`#!/bin/sh
+dest=""
+for arg in "$@"; do dest="$arg"; done
+printf "LC_ALL=%%s\nLANGUAGE=%%s\n" "${LC_ALL:-}" "${LANGUAGE:-}" > %q
+mkdir -p "$dest/.git"
+`, envOut)
+	if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ins := New(root, WithHomeDir(root), WithGitBin(fakeGit))
+	defer func() { _ = ins.Close() }()
+
+	if _, err := ins.CloneProject(context.Background(), domain.CloneProjectRequest{
+		URL:       "https://github.com/stablyai/orca.git",
+		TargetDir: reposDir,
+	}); err != nil {
+		t.Fatalf("CloneProject: %v", err)
+	}
+
+	raw, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatalf("read locale output: %v", err)
+	}
+	got := string(raw)
+	if !strings.Contains(got, "LC_ALL=C\n") || !strings.Contains(got, "LANGUAGE=C\n") {
+		t.Fatalf("git subprocess env = %q, want LC_ALL=C and LANGUAGE=C", got)
+	}
+}

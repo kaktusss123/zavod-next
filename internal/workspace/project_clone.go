@@ -455,6 +455,8 @@ func (i *Inspector) runGitCloneWithProgress(ctx context.Context, cloneURL, destP
 	configureSubprocessGroup(cmd)
 	cmd.Env = append(
 		os.Environ(),
+		"LC_ALL=C",
+		"LANGUAGE=C",
 		"GIT_ALLOW_PROTOCOL=http:https:ssh",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_ASKPASS=",

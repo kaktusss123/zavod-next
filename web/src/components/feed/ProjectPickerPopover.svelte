@@ -736,22 +736,33 @@
   async function handleRetryCloneJob(job: ProjectCloneJob): Promise<void> {
     if (!nodeId || !projectClones || cloneLoading) return;
     const reqNodeId = nodeId;
+    const seq = ++cloneRequestSeq;
     const targetDir = parentDirectoryOfPath(job.destination);
     const req: Schemas["CloneProjectRequest"] = {
       url: job.url,
       ...(targetDir ? { targetDir } : {}),
       ...(job.folderName ? { folderName: job.folderName } : {}),
     };
+    cloneLoading = true;
+    cloneActionError = null;
     try {
       await projectClones.startClone(
         reqNodeId,
         req,
         currentCloneAttachIntent(reqNodeId),
       );
+      if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) {
+        return;
+      }
+      cloneLoading = false;
       cloneMode = false;
       cloneError = null;
     } catch (err) {
-      enterCloneMode(job.url, targetDir, job.folderName);
+      if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) {
+        return;
+      }
+      cloneLoading = false;
+      enterCloneMode(job.url, targetDir, customFolderForJob(job));
       cloneError = formatCloneProjectError(err, job.destination);
     }
   }

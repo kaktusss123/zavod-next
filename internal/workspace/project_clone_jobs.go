@@ -41,8 +41,9 @@ type cloneJobSub struct {
 	initial []domain.ProjectCloneJob
 	ch      chan []domain.ProjectCloneJob
 
-	mu     sync.Mutex
-	closed bool
+	mu      sync.Mutex
+	lastSeq uint64
+	closed  bool
 }
 
 func (s *cloneJobSub) Initial() []domain.ProjectCloneJob {
@@ -57,12 +58,13 @@ func (s *cloneJobSub) Close() {
 	s.mgr.unsubscribe(s)
 }
 
-func (s *cloneJobSub) sendLatest(jobs []domain.ProjectCloneJob) {
+func (s *cloneJobSub) sendLatest(seq uint64, jobs []domain.ProjectCloneJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || seq <= s.lastSeq {
 		return
 	}
+	s.lastSeq = seq
 	snap := cloneProjectCloneJobs(jobs)
 	select {
 	case s.ch <- snap:
@@ -97,6 +99,7 @@ type cloneJobManager struct {
 	order      []string
 	subs       map[uint64]*cloneJobSub
 	nextSubID  uint64
+	snapSeq    uint64
 	pruneTimer *time.Timer
 }
 
@@ -217,11 +220,10 @@ func (i *Inspector) StartCloneJob(ctx context.Context, req domain.CloneProjectRe
 	mgr.jobs[entry.job.ID] = entry
 	mgr.order = append([]string{entry.job.ID}, mgr.order...)
 	initialJob := cloneProjectCloneJob(entry.job)
-	snap := mgr.snapshotLocked()
-	subs := mgr.subscribersLocked()
+	seq, snap, subs := mgr.prepareBroadcastLocked()
 	mgr.mu.Unlock()
 
-	broadcastCloneSnapshot(subs, snap)
+	broadcastCloneSnapshot(subs, seq, snap)
 
 	go mgr.runJob(jobCtx, entry, plan, stagingDir, releaseOnce)
 	return initialJob, nil
@@ -237,15 +239,20 @@ func (i *Inspector) ListCloneJobs(ctx context.Context) ([]domain.ProjectCloneJob
 
 	mgr.mu.Lock()
 	pruned := mgr.pruneExpiredLocked(now)
-	snap := mgr.snapshotLocked()
-	var subs []*cloneJobSub
+	var (
+		seq  uint64
+		snap []domain.ProjectCloneJob
+		subs []*cloneJobSub
+	)
 	if pruned {
-		subs = mgr.subscribersLocked()
+		seq, snap, subs = mgr.prepareBroadcastLocked()
+	} else {
+		snap = mgr.snapshotLocked()
 	}
 	mgr.mu.Unlock()
 
 	if pruned {
-		broadcastCloneSnapshot(subs, snap)
+		broadcastCloneSnapshot(subs, seq, snap)
 	}
 	return snap, nil
 }
@@ -276,16 +283,21 @@ func (i *Inspector) CancelCloneJob(ctx context.Context, jobID string) (domain.Pr
 		dismissed := cloneProjectCloneJob(entry.job)
 		mgr.removeJobLocked(trimmedID)
 		mgr.schedulePruneLocked(now)
-		snap := mgr.snapshotLocked()
-		subs := mgr.subscribersLocked()
+		seq, snap, subs := mgr.prepareBroadcastLocked()
 		mgr.mu.Unlock()
-		broadcastCloneSnapshot(subs, snap)
+		broadcastCloneSnapshot(subs, seq, snap)
 		return dismissed, nil
 	}
 
 	entry.cancelled = true
 	cancelFn := entry.cancel
 	doneCh := entry.done
+	fallback := cloneProjectCloneJob(entry.job)
+	fallback.State = domain.ProjectCloneStateCancelled
+	fallback.Error = ""
+	fallback.UpdatedAt = now
+	finishedAt := now
+	fallback.FinishedAt = &finishedAt
 	mgr.mu.Unlock()
 
 	if cancelFn != nil {
@@ -302,17 +314,11 @@ func (i *Inspector) CancelCloneJob(ctx context.Context, jobID string) (domain.Pr
 		if res.ID != "" {
 			return res, nil
 		}
-		return domain.ProjectCloneJob{
-			ID:    trimmedID,
-			State: domain.ProjectCloneStateCancelled,
-		}, nil
+		return fallback, nil
 	case <-ctx.Done():
 		return domain.ProjectCloneJob{}, ctx.Err()
 	case <-waitTimer.C:
-		return domain.ProjectCloneJob{
-			ID:    trimmedID,
-			State: domain.ProjectCloneStateCancelled,
-		}, nil
+		return fallback, nil
 	}
 }
 
@@ -337,6 +343,7 @@ func (i *Inspector) SubscribeCloneJobs(ctx context.Context) (domain.ProjectClone
 		id:      mgr.nextSubID,
 		initial: initial,
 		ch:      make(chan []domain.ProjectCloneJob, cloneSubBufSize),
+		lastSeq: mgr.snapSeq,
 	}
 	mgr.subs[sub.id] = sub
 	mgr.mu.Unlock()
@@ -429,11 +436,10 @@ func (m *cloneJobManager) recordActivity(entry *cloneJobEntry) {
 	}
 	entry.job.UpdatedAt = now
 	entry.lastBroadcastAt = now
-	snap := m.snapshotLocked()
-	subs := m.subscribersLocked()
+	seq, snap, subs := m.prepareBroadcastLocked()
 	m.mu.Unlock()
 
-	broadcastCloneSnapshot(subs, snap)
+	broadcastCloneSnapshot(subs, seq, snap)
 }
 
 func (m *cloneJobManager) recordProgress(entry *cloneJobEntry, prog domain.ProjectCloneProgress) {
@@ -459,11 +465,10 @@ func (m *cloneJobManager) recordProgress(entry *cloneJobEntry, prog domain.Proje
 		return
 	}
 	entry.lastBroadcastAt = now
-	snap := m.snapshotLocked()
-	subs := m.subscribersLocked()
+	seq, snap, subs := m.prepareBroadcastLocked()
 	m.mu.Unlock()
 
-	broadcastCloneSnapshot(subs, snap)
+	broadcastCloneSnapshot(subs, seq, snap)
 }
 
 func (m *cloneJobManager) finishCompleted(entry *cloneJobEntry, project domain.ProjectCatalogEntry) {
@@ -484,11 +489,10 @@ func (m *cloneJobManager) finishCompleted(entry *cloneJobEntry, project domain.P
 	entry.cancelResult = cloneProjectCloneJob(entry.job)
 	m.pruneExpiredLocked(now)
 	m.schedulePruneLocked(now)
-	snap := m.snapshotLocked()
-	subs := m.subscribersLocked()
+	seq, snap, subs := m.prepareBroadcastLocked()
 	m.mu.Unlock()
 
-	broadcastCloneSnapshot(subs, snap)
+	broadcastCloneSnapshot(subs, seq, snap)
 }
 
 func (m *cloneJobManager) finishFailed(entry *cloneJobEntry, errMsg string) {
@@ -506,11 +510,10 @@ func (m *cloneJobManager) finishFailed(entry *cloneJobEntry, errMsg string) {
 	entry.job.FinishedAt = &finished
 	m.pruneExpiredLocked(now)
 	m.schedulePruneLocked(now)
-	snap := m.snapshotLocked()
-	subs := m.subscribersLocked()
+	seq, snap, subs := m.prepareBroadcastLocked()
 	m.mu.Unlock()
 
-	broadcastCloneSnapshot(subs, snap)
+	broadcastCloneSnapshot(subs, seq, snap)
 }
 
 func (m *cloneJobManager) finishCancelled(entry *cloneJobEntry) {
@@ -526,11 +529,10 @@ func (m *cloneJobManager) finishCancelled(entry *cloneJobEntry) {
 	m.removeJobLocked(entry.job.ID)
 	m.pruneExpiredLocked(now)
 	m.schedulePruneLocked(now)
-	snap := m.snapshotLocked()
-	subs := m.subscribersLocked()
+	seq, snap, subs := m.prepareBroadcastLocked()
 	m.mu.Unlock()
 
-	broadcastCloneSnapshot(subs, snap)
+	broadcastCloneSnapshot(subs, seq, snap)
 }
 
 func (m *cloneJobManager) unsubscribe(sub *cloneJobSub) {
@@ -670,17 +672,24 @@ func (m *cloneJobManager) schedulePruneLocked(now time.Time) {
 		}
 		pruned := m.pruneExpiredLocked(curNow)
 		m.schedulePruneLocked(curNow)
-		var snap []domain.ProjectCloneJob
-		var subs []*cloneJobSub
+		var (
+			seq  uint64
+			snap []domain.ProjectCloneJob
+			subs []*cloneJobSub
+		)
 		if pruned {
-			snap = m.snapshotLocked()
-			subs = m.subscribersLocked()
+			seq, snap, subs = m.prepareBroadcastLocked()
 		}
 		m.mu.Unlock()
 		if pruned {
-			broadcastCloneSnapshot(subs, snap)
+			broadcastCloneSnapshot(subs, seq, snap)
 		}
 	})
+}
+
+func (m *cloneJobManager) prepareBroadcastLocked() (uint64, []domain.ProjectCloneJob, []*cloneJobSub) {
+	m.snapSeq++
+	return m.snapSeq, m.snapshotLocked(), m.subscribersLocked()
 }
 
 func (m *cloneJobManager) snapshotLocked() []domain.ProjectCloneJob {
@@ -701,9 +710,9 @@ func (m *cloneJobManager) subscribersLocked() []*cloneJobSub {
 	return subs
 }
 
-func broadcastCloneSnapshot(subs []*cloneJobSub, snap []domain.ProjectCloneJob) {
+func broadcastCloneSnapshot(subs []*cloneJobSub, seq uint64, snap []domain.ProjectCloneJob) {
 	for _, sub := range subs {
-		sub.sendLatest(snap)
+		sub.sendLatest(seq, snap)
 	}
 }
 
