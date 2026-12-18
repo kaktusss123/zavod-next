@@ -166,6 +166,7 @@ export class ShellStore {
       this.onNodesLoaded?.();
     } catch (err) {
       if (request === this.catalogRequest) {
+        this.appliedCatalogRequest = Math.max(this.appliedCatalogRequest, request);
         this.authRequired = err instanceof ApiError && err.status === 401;
         this.error = err instanceof Error ? err.message : "Failed to load nodes";
       }

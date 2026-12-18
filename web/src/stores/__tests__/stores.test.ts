@@ -3054,4 +3054,48 @@ describe("Pilot session recovery", () => {
     await vi.waitFor(() => expect(shell.isNodeCatalogConfirmed("peer-1")).toBe(true));
     expect(shell.getNode("peer-1")?.supportsServerSnooze).toBe(true);
   });
+
+  it("prevents an earlier loadNodes response from clearing authRequired or error after a newer request fails", async () => {
+    type Catalog = Schemas["ListNodesResponse"];
+    const pending: Array<{
+      resolve: (catalog: Catalog) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    const listNodes = vi.fn<ZavodApi["listNodes"]>(
+      () =>
+        new Promise((resolve, reject) => {
+          pending.push({ resolve, reject });
+        }),
+    );
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+
+    const first = shell.loadNodes();
+    const second = shell.loadNodes();
+    expect(pending).toHaveLength(2);
+
+    pending[1]!.reject(new ApiError(401, "unauthorized", "Unauthorized"));
+    await second;
+    expect(shell.authRequired).toBe(true);
+    expect(shell.error).toBe("Unauthorized");
+
+    pending[0]!
+      .resolve({
+        localNodeId: "mac",
+        nodes: [
+          {
+            nodeId: "mac",
+            name: "Mac",
+            role: "hub",
+            state: "online",
+            nodeEpoch: "mac-e1",
+            capabilities: [],
+          },
+        ],
+      });
+    await first;
+    expect(shell.authRequired).toBe(true);
+    expect(shell.error).toBe("Unauthorized");
+    expect(shell.localNodeId).toBeNull();
+    expect(shell.getNode("mac")).toBeUndefined();
+  });
 });

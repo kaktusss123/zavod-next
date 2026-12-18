@@ -1047,27 +1047,30 @@ export class SnoozeStore {
       }
     }
 
-    let drainedDeferred = false;
-    if (confirmed) {
-      for (const key of Object.keys(this.desiredMutationByKey)) {
-        if (key.startsWith(prefix) && !Object.hasOwn(this.activeWorkerByKey, key)) {
-          drainedDeferred = true;
-          void this.drainServerMutations(key);
-        }
-      }
-    }
     if (next !== null) {
       this.entries = next;
       if (this.supportsServerSnoozeFn && (confirmed || bootstrapChanged)) {
         this.saveLocalOnlyEntries();
       }
       this.scheduleNextExpiry();
-    } else if (this.supportsServerSnoozeFn && (bootstrapChanged || drainedDeferred)) {
+    } else if (bootstrapChanged && this.supportsServerSnoozeFn) {
       this.saveLocalOnlyEntries();
     }
     if (nextWoken !== null) {
       this.wokenEntries = nextWoken;
       saveWokenEntries(nextWoken);
+    }
+    if (confirmed) {
+      let drainedDeferred = false;
+      for (const key of Object.keys(this.desiredMutationByKey)) {
+        if (key.startsWith(prefix) && !Object.hasOwn(this.activeWorkerByKey, key)) {
+          drainedDeferred = true;
+          void this.drainServerMutations(key);
+        }
+      }
+      if (drainedDeferred && next === null && !bootstrapChanged && this.supportsServerSnoozeFn) {
+        this.saveLocalOnlyEntries();
+      }
     }
   }
 
@@ -1430,7 +1433,7 @@ export class SnoozeStore {
       this.snoozeForever(nodeId, sessionId, { silent: true });
     } else if (previous.untilMs > Date.now()) {
       this.snoozeTimed(nodeId, sessionId, previous.untilMs, { silent: true });
-    } else if (!this.isServerBacked(nodeId)) {
+    } else if (this.serverSnoozeSupport(nodeId) === false) {
       this.snoozeTimed(nodeId, sessionId, previous.untilMs, { silent: true });
     } else {
       this.unsnooze(nodeId, sessionId, { silent: true });

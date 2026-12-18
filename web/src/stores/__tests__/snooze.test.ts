@@ -1104,7 +1104,36 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     expect(app.snooze.get("peer-1", "sess-peer", now)).toEqual({ kind: "forever" });
     expect(window.localStorage.getItem("zavod:snoozed:v1")).toBeNull();
 
-    // 3. After reconnect resets nodeSummarySynced, an unsynced shell.delta must be ignored by both shell and snooze.
+    // 3. Online catalog resolves -> peer-1 is confirmed server-backed and snooze stays active.
+    pendingCatalogs.shift()!({
+      localNodeId: "hub",
+      nodes: [
+        {
+          nodeId: "hub",
+          name: "Hub",
+          role: "hub",
+          state: "online",
+          nodeEpoch: "hub-e1",
+          supportsServerSnooze: true,
+          capabilities: [],
+        },
+        {
+          nodeId: "peer-1",
+          name: "Peer 1",
+          role: "node",
+          state: "online",
+          nodeEpoch: "peer-e1",
+          supportsServerSnooze: true,
+          capabilities: [],
+        },
+      ],
+    });
+    await vi.waitFor(() => expect(app.shell.isNodeCatalogConfirmed("peer-1")).toBe(true));
+    expect(app.snooze.get("peer-1", "sess-peer", now)).toEqual({ kind: "forever" });
+
+    // 4. After reconnect resets nodeSummarySynced on a confirmed server-backed node,
+    // an unsynced shell.delta (seq=11) must be ignored by both shell and snooze so
+    // snooze.cursorByNode does not advance past shell.shellCursor (seq=10).
     app.shell.handleConnectionOpen();
     FakeWS.latest!.onmessage?.({
       data: JSON.stringify({
@@ -1132,34 +1161,78 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     });
     expect(app.snooze.get("peer-1", "sess-peer", now)).toEqual({ kind: "forever" });
 
-    // 4. Online catalog resolves -> snooze remains active cleanly.
-    pendingCatalogs.shift()!({
-      localNodeId: "hub",
-      nodes: [
-        {
-          nodeId: "hub",
-          name: "Hub",
-          role: "hub",
-          state: "online",
-          nodeEpoch: "hub-e1",
-          supportsServerSnooze: true,
-          capabilities: [],
-        },
-        {
-          nodeId: "peer-1",
-          name: "Peer 1",
-          role: "node",
-          state: "online",
-          nodeEpoch: "peer-e1",
-          supportsServerSnooze: true,
-          capabilities: [],
-        },
-      ],
+    // A subsequent baseline snapshot at seq=10 must still be accepted (proving cursor stayed at 10, not 11).
+    const laterIso = new Date(now + 1_800_000).toISOString();
+    FakeWS.latest!.onmessage?.({
+      data: JSON.stringify({
+        type: "shell.snapshot",
+        nodeId: "peer-1",
+        nodeEpoch: "peer-e1",
+        seq: 10,
+        items: [
+          {
+            id: "sess-peer",
+            nodeId: "peer-1",
+            title: "Peer task",
+            harness: "codex",
+            status: "idle",
+            queuePaused: false,
+            hasUncertain: false,
+            pendingDialogsCount: 0,
+            queuedCount: 0,
+            snoozedUntil: laterIso,
+            createdAt: new Date(now).toISOString(),
+            updatedAt: new Date(now).toISOString(),
+          },
+        ],
+      }),
     });
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(app.shell.isNodeCatalogConfirmed("peer-1")).toBe(true);
-    expect(app.snooze.get("peer-1", "sess-peer", now)).toEqual({ kind: "forever" });
+    expect(app.snooze.get("peer-1", "sess-peer", now)).toEqual({
+      kind: "timed",
+      untilMs: Date.parse(laterIso),
+    });
     app.destroy();
+  });
+
+  it("treats overdue timed undo while node catalog is pending as woken instead of queueing a past timed PATCH", () => {
+    vi.useFakeTimers();
+    const start = new Date(2026, 11, 10, 12, 0, 0).getTime();
+    const untilMs = start + 2_000;
+    vi.setSystemTime(start);
+
+    let support: boolean | undefined = undefined;
+    const sentOps: Array<{ sessionId: string; mode: string }> = [];
+    const store = new SnoozeStore({
+      supportsServerSnooze: () => support,
+      persistSnooze: async (_nodeId, sessionId, patch) => {
+        sentOps.push({ sessionId, mode: patch.mode });
+        return { seq: 11, nodeEpoch: "ep-1" };
+      },
+    });
+
+    store.syncNodeSnapshot(
+      "local",
+      "ep-1",
+      10,
+      [{ nodeId: "local", id: "s-overdue", status: "idle", snoozedUntil: new Date(untilMs).toISOString() }],
+      start,
+    );
+    store.unsnooze("local", "s-overdue");
+    vi.setSystemTime(untilMs + 500);
+    store.undoLast();
+
+    expect(store.get("local", "s-overdue", untilMs + 500)).toBeNull();
+    expect(store.getWokenAt("local", "s-overdue", untilMs + 500)).toBe(untilMs);
+
+    support = true;
+    store.syncNodeSnapshot(
+      "local",
+      "ep-1",
+      10,
+      [{ nodeId: "local", id: "s-overdue", status: "idle" }],
+      untilMs + 500,
+    );
+    expect(sentOps.every((op) => op.mode !== "timed")).toBe(true);
+    store.destroy();
   });
 });
