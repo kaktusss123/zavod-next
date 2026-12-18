@@ -17,6 +17,20 @@ type quotaFetch struct {
 	err    error
 }
 
+// A caller waits for its probe, even if a configuration change has replaced
+// the cache. Closing done publishes the result to all callers of this probe.
+func (f *quotaFetch) wait(ctx context.Context) (domain.NodeQuotas, error) {
+	select {
+	case <-f.done:
+		if f.err != nil {
+			return domain.NodeQuotas{}, f.err
+		}
+		return f.result.Clone(), nil
+	case <-ctx.Done():
+		return domain.NodeQuotas{}, ctx.Err()
+	}
+}
+
 type quotaCache struct {
 	mu         sync.Mutex
 	generation uint64
@@ -42,15 +56,7 @@ func (e *Engine) GetNodeQuotas(ctx context.Context, force bool) (domain.NodeQuot
 	}
 	if fetch := e.quotaCache.inflight; fetch != nil {
 		e.quotaCache.mu.Unlock()
-		select {
-		case <-fetch.done:
-			if fetch.err != nil {
-				return domain.NodeQuotas{}, fetch.err
-			}
-			return fetch.result.Clone(), nil
-		case <-ctx.Done():
-			return domain.NodeQuotas{}, ctx.Err()
-		}
+		return fetch.wait(ctx)
 	}
 
 	if !e.admitWorker() {
@@ -87,15 +93,7 @@ func (e *Engine) GetNodeQuotas(ctx context.Context, force bool) (domain.NodeQuot
 		e.quotaCache.mu.Unlock()
 	}()
 
-	select {
-	case <-fetch.done:
-		if fetch.err != nil {
-			return domain.NodeQuotas{}, fetch.err
-		}
-		return fetch.result.Clone(), nil
-	case <-ctx.Done():
-		return domain.NodeQuotas{}, ctx.Err()
-	}
+	return fetch.wait(ctx)
 }
 
 func (e *Engine) probeAllQuotas(ctx context.Context) (domain.NodeQuotas, error) {

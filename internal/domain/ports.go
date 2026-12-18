@@ -249,7 +249,7 @@ type DriverSession interface {
 	Steer(ctx context.Context, input TurnInput, guard DeliveryGuard) DeliveryOutcome
 	RespondDialog(ctx context.Context, requestID string, answer []byte, guard DeliveryGuard) DeliveryOutcome
 	StopTurn(ctx context.Context) error // must never block on SendInput
-	Close(ctx context.Context) error    // SIGTERM -> grace -> SIGKILL by PGID, idempotent
+	Close(ctx context.Context) error    // Idempotent. Release this session without stopping other owners.
 }
 
 // LivePermissionModeSession is optionally implemented by DriverSessions that
@@ -271,9 +271,9 @@ type LiveCapabilitiesDriver interface {
 type HarnessDriver interface {
 	Name() string
 	Capabilities(ctx context.Context) (Capabilities, error)
-	// Start spawns the CLI process and invokes onSpawned immediately after exec.Cmd.Start()
-	// BEFORE opening any native CLI session. If onSpawned returns an error, the driver kills
-	// the process immediately and returns ErrLaunchSuperseded (or the callback error).
+	// Start calls onSpawned after starting or joining a process and before
+	// opening the native session. If registration fails, release this launch
+	// and return the error. A shared process must survive for other sessions.
 	Start(ctx context.Context, spec LaunchSpec, onSpawned func(RuntimeLease) error, sink DriverEventSink) (DriverSession, error)
 }
 

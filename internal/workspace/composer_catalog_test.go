@@ -10,6 +10,35 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestSearchProjectFilesPrefersLiteralPrefixOverSeparateWords(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"Release Notes.md", "Release  Notes.md", "Notes Release.md"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ins := New(t.TempDir())
+	project, err := ins.CanonicalizeProject(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ query, first string }{
+		{"release notes", "Release Notes.md"},
+		{"  RELEASE  NOTES  ", "Release  Notes.md"},
+		{"notes release", "Notes Release.md"},
+	} {
+		got, err := ins.SearchProjectFiles(t.Context(), []domain.ProjectRef{project}, tc.query, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Files) != 3 {
+			t.Errorf("query %q: got %d matches, want 3", tc.query, len(got.Files))
+		} else if got.Files[0].Path != tc.first {
+			t.Errorf("query %q: first match = %q, want %q", tc.query, got.Files[0].Path, tc.first)
+		}
+	}
+}
+
 func TestSearchProjectFilesGitAndPlainDir(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -64,6 +93,12 @@ func TestSearchProjectFilesGitAndPlainDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(plainDir, "docs", "design.md"), []byte("# Design\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(plainDir, ".hidden"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plainDir, ".hidden", "config"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	ins := New(tmp)
 	gitProj, err := ins.CanonicalizeProject(repoDir)
@@ -101,10 +136,19 @@ func TestSearchProjectFilesGitAndPlainDir(t *testing.T) {
 		"alpha-repo/debug.log",
 		"alpha-repo/src/deleted.go",
 		"notes-dir/node_modules/pkg/index.js",
+		"notes-dir/.hidden/config",
 	} {
 		if gotPaths[forbidden] {
 			t.Errorf("ignored/skipped file %q must not appear in SearchProjectFiles", forbidden)
 		}
+	}
+
+	plain := []domain.ProjectRef{plainProj}
+	if got, err := ins.SearchProjectFiles(ctx, plain, "config", 10); err != nil || len(got.Files) != 0 {
+		t.Errorf("implicit hidden path: got %+v, %v", got.Files, err)
+	}
+	if got, err := ins.SearchProjectFiles(ctx, plain, ".hidden/config", 10); err != nil || len(got.Files) != 1 || got.Files[0].Path != ".hidden/config" {
+		t.Errorf("explicit hidden path: got %+v, %v", got.Files, err)
 	}
 
 	// Substring & fuzzy search ranks Composer.svelte first.

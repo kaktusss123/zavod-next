@@ -3,9 +3,11 @@ package engine_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -303,6 +305,106 @@ func TestGetNodeQuotasErrorCooldownAndInvalidation(t *testing.T) {
 	if agyDrv.calls.Load() != 4 {
 		t.Fatalf("calls after turn completion = %d, want 4", agyDrv.calls.Load())
 	}
+}
+
+func newQuotaTestEngine(t *testing.T, drv *stubQuotaDriver) *engine.Engine {
+	t.Helper()
+	eng, err := engine.New(engine.Config{
+		Store:   newMockStore("node-1", "ep-1"),
+		Drivers: map[string]domain.HarnessDriver{drv.name: drv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	return eng
+}
+
+func TestGetNodeQuotasCancelingFirstCallerKeepsSharedProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		drv := &stubQuotaDriver{
+			name: "pi",
+			fetchFn: func(ctx context.Context) (domain.HarnessQuota, error) {
+				select {
+				case <-release:
+					return domain.HarnessQuota{Status: domain.QuotaStatusOK}, nil
+				case <-ctx.Done():
+					return domain.HarnessQuota{}, ctx.Err()
+				}
+			},
+		}
+		eng := newQuotaTestEngine(t, drv)
+		first, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := eng.GetNodeQuotas(first, false)
+			done <- err
+		}()
+		synctest.Wait()
+		go func() {
+			got, err := eng.GetNodeQuotas(t.Context(), false)
+			if err != nil || len(got.Harnesses) != 1 || got.Harnesses[0].Status != domain.QuotaStatusOK {
+				t.Errorf("second caller got (%+v, %v), want one successful quota", got, err)
+			}
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("first caller got %v, want context.Canceled", err)
+			}
+		default:
+			t.Error("first caller still waiting for the probe")
+		}
+		close(release)
+		synctest.Wait()
+		if got := drv.calls.Load(); got != 1 {
+			t.Errorf("probes = %d, want 1", got)
+		}
+	})
+}
+
+func TestGetNodeQuotasInvalidationSeparatesOutstandingAndNewRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		drv := &stubQuotaDriver{name: "pi"}
+		drv.fetchFn = func(ctx context.Context) (domain.HarnessQuota, error) {
+			q := domain.HarnessQuota{Status: domain.QuotaStatusOK, PlanType: "current"}
+			if drv.calls.Load() == 1 {
+				q.PlanType = "previous"
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return domain.HarnessQuota{}, ctx.Err()
+				}
+			}
+			return q, nil
+		}
+		eng := newQuotaTestEngine(t, drv)
+		checkPlan := func(want string) {
+			t.Helper()
+			got, err := eng.GetNodeQuotas(t.Context(), false)
+			if err != nil || len(got.Harnesses) != 1 || got.Harnesses[0].PlanType != want {
+				t.Errorf("GetNodeQuotas = (%+v, %v), want plan %q", got, err, want)
+			}
+		}
+		go func() { checkPlan("previous") }()
+		synctest.Wait()
+		if _, err := eng.SetHarnessLaunchConfig(t.Context(), domain.NodeHarnessLaunchConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		checkPlan("current")
+		close(release)
+		synctest.Wait()
+		checkPlan("current")
+		if got := drv.calls.Load(); got != 2 {
+			t.Errorf("probes = %d, want one per configuration", got)
+		}
+	})
 }
 
 func TestGetNodeQuotasIsolatesHangingDriverTimeoutAndCachesCooldown(t *testing.T) {

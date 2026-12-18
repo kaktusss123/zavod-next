@@ -156,7 +156,7 @@ zavod-next auth link|revoke          # одноразовые ссылки вх�
 
 ## Сборка из исходников
 
-Понадобятся Go `1.27+` и Node.js с `npm`. Интерфейс встраивается в бинарник через `go:embed`, SQLite работает без CGO (`modernc.org/sqlite`).
+Понадобятся Go `1.27+` и Node.js с `npm`. В [CI](.github/workflows/ci.yml) используется Node.js 24. Интерфейс встраивается в бинарник через `go:embed`, SQLite работает без CGO (`modernc.org/sqlite`).
 
 ```sh
 git clone https://github.com/kaktusss123/zavod-next.git
@@ -172,6 +172,7 @@ make build
 
 | Документ | Содержание |
 | --- | --- |
+| [AGENTS.md](AGENTS.md) | Карта модулей, слои архитектуры, ключевые инварианты и команды проверок |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | Установка службы `systemd` на Linux, настройка HTTPS и прокси, CLI-подключение узлов и скрипт обновления |
 | [docs/SPEC.md](docs/SPEC.md) | Архитектурная спецификация, топология, инварианты доставки и модель данных SQLite |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Матрица REST и WS операций, слои Clean Architecture и Go-порты |
