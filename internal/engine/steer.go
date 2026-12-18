@@ -20,6 +20,7 @@ type steerDeliveryParams struct {
 	rt            *sessionRuntime
 	target        directInputTarget
 	finishIntake  func()
+	subagentWake  bool
 }
 
 // SteerSession delivers a turn-guarded steer directly or by atomically promoting
@@ -234,6 +235,9 @@ func (e *Engine) runSteerDelivery(ctx context.Context, p steerDeliveryParams, at
 
 	guard := e.deliveryGuard(p.rt, launchID, attemptID, func() error {
 		if !p.rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
+			return domain.ErrLaunchSuperseded
+		}
+		if p.subagentWake && (p.rt.queuePaused || p.rt.status != domain.SessionStatusRunning) {
 			return domain.ErrLaunchSuperseded
 		}
 		if driverNeedsRestart(p.rt.driverSession) {

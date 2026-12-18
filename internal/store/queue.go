@@ -539,83 +539,93 @@ func (s *Store) ClaimNextQueuedForDispatch(
 		msg.State = domain.QueuedMessageStateDispatching
 		msg.UpdatedAt = now
 
-		attemptID := uuid.NewString()
-		turnID := uuid.NewString()
-		if err := q.InsertDeliveryAttempt(ctx, db.InsertDeliveryAttemptParams{
-			AttemptID:     attemptID,
-			SessionID:     sessionID,
-			SourceKind:    string(domain.DeliverySourceQueue),
-			SourceID:      msg.ID,
-			SourceVersion: msg.Version,
-			State:         string(domain.DeliveryStateDispatching),
-			ErrorCode:     "",
-			CreatedAt:     nowStr,
-		}); err != nil {
-			return mapSQLiteErr(err, "insert queue delivery attempt")
-		}
-
-		restored, err := restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
-		if err != nil {
-			return err
-		}
-		if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
-			return err
-		}
-
-		queueEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-			Kind:                domain.StreamEventKindQueue,
-			Action:              domain.QueueActionDispatched,
-			QueuePaused:         false,
-			Message:             &msg,
-			MessageID:           msg.ID,
-			RestoredFromArchive: restored,
-		}, now)
-		if err != nil {
-			return err
-		}
-
-		msgEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
-			Kind:              domain.StreamEventKindMessage,
-			Role:              "user",
-			Text:              msg.Text,
-			Origin:            msg.Origin,
-			Attachments:       msg.Attachments,
-			SecretFiles:       msg.SecretFiles,
-			DeliveryAttemptID: attemptID,
-			DeliveryState:     domain.DeliveryStateDispatching,
-			InputMode:         domain.InputModeQueue,
-			CommandID:         msg.IntakeCommandID,
-			QueueMessageID:    msg.ID,
-			SavedSettings:     savedSettings,
-		}, now)
-		if err != nil {
-			return err
-		}
-
-		if !restored {
-			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-				UpdatedAt: nowStr,
-				ID:        sessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "touch session updated_at")
-			}
-		}
-
-		intake, err := bindQueuedCommandAttemptTx(ctx, q, msg, attemptID)
-		if err != nil {
-			return err
-		}
-		lease = &domain.QueuedDispatchLease{
-			Intake:       intake,
-			Message:      msg,
-			AttemptID:    attemptID,
-			TurnID:       turnID,
-			Event:        queueEv,
-			MessageEvent: &msgEv,
-		}
-		return nil
+		lease, err = s.beginQueuedDeliveryTx(ctx, q, msg, savedSettings, uuid.NewString(), domain.InputModeQueue)
+		return err
 	})
 	return lease, err
+}
+
+// The queue row stays dispatching until FinishDelivery settles the attempt.
+// A steer joins an existing turn, while normal dispatch starts a new one.
+func (s *Store) beginQueuedDeliveryTx(
+	ctx context.Context, q *db.Queries, msg domain.QueuedMessage,
+	savedSettings *domain.ExecutionSettings, turnID string, mode domain.InputMode,
+) (*domain.QueuedDispatchLease, error) {
+	sessionID, now := msg.SessionID, msg.UpdatedAt
+	nowStr := formatTime(now)
+	attemptID := uuid.NewString()
+	if err := q.InsertDeliveryAttempt(ctx, db.InsertDeliveryAttemptParams{
+		AttemptID:     attemptID,
+		SessionID:     sessionID,
+		SourceKind:    string(domain.DeliverySourceQueue),
+		SourceID:      msg.ID,
+		SourceVersion: msg.Version,
+		State:         string(domain.DeliveryStateDispatching),
+		ErrorCode:     "",
+		CreatedAt:     nowStr,
+	}); err != nil {
+		return nil, mapSQLiteErr(err, "insert queue delivery attempt")
+	}
+
+	restored, err := restoreSessionFromArchiveTx(ctx, q, sessionID, nowStr)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
+		return nil, err
+	}
+
+	queueEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+		Kind:                domain.StreamEventKindQueue,
+		Action:              domain.QueueActionDispatched,
+		QueuePaused:         false,
+		Message:             &msg,
+		MessageID:           msg.ID,
+		RestoredFromArchive: restored,
+	}, now)
+	if err != nil {
+		return nil, err
+	}
+
+	msgEv, err := s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), turnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+		Kind:              domain.StreamEventKindMessage,
+		Role:              "user",
+		Text:              msg.Text,
+		Origin:            msg.Origin,
+		Attachments:       msg.Attachments,
+		SecretFiles:       msg.SecretFiles,
+		DeliveryAttemptID: attemptID,
+		DeliveryState:     domain.DeliveryStateDispatching,
+		InputMode:         mode,
+		CommandID:         msg.IntakeCommandID,
+		QueueMessageID:    msg.ID,
+		SavedSettings:     savedSettings,
+	}, now)
+	if err != nil {
+		return nil, err
+	}
+
+	if !restored {
+		if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
+			UpdatedAt: nowStr,
+			ID:        sessionID,
+		}); err != nil {
+			return nil, mapSQLiteErr(err, "touch session updated_at")
+		}
+	}
+
+	intake, err := bindQueuedCommandAttemptTx(ctx, q, msg, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	return &domain.QueuedDispatchLease{
+		Intake:       intake,
+		Message:      msg,
+		AttemptID:    attemptID,
+		TurnID:       turnID,
+		Event:        queueEv,
+		MessageEvent: &msgEv,
+	}, nil
 }
 
 func (s *Store) CountQueuedMessages(ctx context.Context, sessionID string) (int, error) {
@@ -639,11 +649,10 @@ func (s *Store) CoalesceSubagentWake(
 
 	var res domain.CoalesceSubagentWakeResult
 	err := s.withWriterTx(ctx, func(q *db.Queries) error {
-		queuePausedInt, err := q.GetSessionQueuePaused(ctx, cmd.ParentSessionID)
+		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, cmd.ParentSessionID)
 		if err != nil {
-			return mapSQLiteErr(err, "coalesce subagent wake session lookup")
+			return err
 		}
-		queuePaused := queuePausedInt != 0
 
 		if cmd.StreamID != "" && cmd.WakeToken != "" {
 			stRow, err := q.GetSessionStream(ctx, db.GetSessionStreamParams{
@@ -671,12 +680,15 @@ func (s *Store) CoalesceSubagentWake(
 			restored  bool
 		)
 
-		existing, err := q.FindCoalesceableSubagentWake(ctx, cmd.ParentSessionID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("find coalesceable subagent wake: %w", err)
+		steer := cmd.SteerTurnID != "" && !queuePaused
+		var existing db.QueuedMessage
+		if !steer {
+			existing, err = q.FindCoalesceableSubagentWake(ctx, cmd.ParentSessionID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("find coalesceable subagent wake: %w", err)
+			}
 		}
-
-		if err == nil {
+		if existing.ID != "" {
 			coalesced = true
 			mergedText := existing.Text + "\n\n---\n\n" + cmd.Text
 			affected, uErr := q.UpdateQueuedMessageText(ctx, db.UpdateQueuedMessageTextParams{
@@ -703,26 +715,6 @@ func (s *Store) CoalesceSubagentWake(
 			if err != nil {
 				return err
 			}
-			if !queuePaused && msg.State == domain.QueuedMessageStateQueued {
-				restored, err = restoreSessionFromArchiveTx(ctx, q, cmd.ParentSessionID, nowStr)
-				if err != nil {
-					return err
-				}
-				if _, err := clearSessionSnoozeTx(ctx, q, cmd.ParentSessionID, nowStr); err != nil {
-					return err
-				}
-			}
-			ev, err = s.appendEventTx(ctx, q, cmd.ParentSessionID, rootStreamID(cmd.ParentSessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-				Kind:                domain.StreamEventKindQueue,
-				Action:              domain.QueueActionUpdated,
-				QueuePaused:         queuePaused,
-				Message:             &msg,
-				MessageID:           msg.ID,
-				RestoredFromArchive: restored,
-			}, now)
-			if err != nil {
-				return err
-			}
 		} else {
 			pos, pErr := q.GetNextQueuePosition(ctx, cmd.ParentSessionID)
 			if pErr != nil {
@@ -735,6 +727,8 @@ func (s *Store) CoalesceSubagentWake(
 			initialState := domain.QueuedMessageStateQueued
 			if queuePaused {
 				initialState = domain.QueuedMessageStatePaused
+			} else if steer {
+				initialState = domain.QueuedMessageStateDispatching
 			}
 			if iErr := q.InsertQueuedMessage(ctx, db.InsertQueuedMessageParams{
 				ID:              msgID,
@@ -764,26 +758,6 @@ func (s *Store) CoalesceSubagentWake(
 				CreatedAt:   now,
 				UpdatedAt:   now,
 			}
-			if !queuePaused {
-				restored, err = restoreSessionFromArchiveTx(ctx, q, cmd.ParentSessionID, nowStr)
-				if err != nil {
-					return err
-				}
-				if _, err := clearSessionSnoozeTx(ctx, q, cmd.ParentSessionID, nowStr); err != nil {
-					return err
-				}
-			}
-			ev, err = s.appendEventTx(ctx, q, cmd.ParentSessionID, rootStreamID(cmd.ParentSessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
-				Kind:                domain.StreamEventKindQueue,
-				Action:              domain.QueueActionEnqueued,
-				QueuePaused:         queuePaused,
-				Message:             &msg,
-				MessageID:           msg.ID,
-				RestoredFromArchive: restored,
-			}, now)
-			if err != nil {
-				return err
-			}
 		}
 
 		if cmd.StreamID != "" && cmd.WakeToken != "" {
@@ -794,6 +768,40 @@ func (s *Store) CoalesceSubagentWake(
 			}); err != nil {
 				return mapSQLiteErr(err, "mark stream wake delivered")
 			}
+		}
+
+		if steer {
+			lease, err := s.beginQueuedDeliveryTx(ctx, q, msg, savedSettings, cmd.SteerTurnID, domain.InputModeSteer)
+			if err != nil {
+				return err
+			}
+			res = domain.CoalesceSubagentWakeResult{Steer: lease}
+			return nil
+		}
+
+		if !queuePaused && msg.State == domain.QueuedMessageStateQueued {
+			restored, err = restoreSessionFromArchiveTx(ctx, q, cmd.ParentSessionID, nowStr)
+			if err != nil {
+				return err
+			}
+			if _, err := clearSessionSnoozeTx(ctx, q, cmd.ParentSessionID, nowStr); err != nil {
+				return err
+			}
+		}
+		action := domain.QueueActionEnqueued
+		if coalesced {
+			action = domain.QueueActionUpdated
+		}
+		ev, err = s.appendEventTx(ctx, q, cmd.ParentSessionID, rootStreamID(cmd.ParentSessionID), "", domain.StreamEventKindQueue, domain.QueueEventPayload{
+			Kind:                domain.StreamEventKindQueue,
+			Action:              action,
+			QueuePaused:         queuePaused,
+			Message:             &msg,
+			MessageID:           msg.ID,
+			RestoredFromArchive: restored,
+		}, now)
+		if err != nil {
+			return err
 		}
 
 		if !restored {

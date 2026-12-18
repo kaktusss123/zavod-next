@@ -136,7 +136,23 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 		t.Fatalf("zavod_list_nodes missing supportsSubagentSessions=true: %+v", listNodesResp)
 	}
 
-	// 2. Spawn local subagent with initial prompt -> inherits caller project by default, auto-wakes parent!
+	// Keep the caller's turn open while the delegated worker runs to completion.
+	release := make(chan struct{})
+	defer close(release)
+	node.driver.mu.Lock()
+	node.driver.holdTurn = true
+	node.driver.releaseTurn = release
+	node.driver.mu.Unlock()
+	if _, err := node.engine.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "parent-turn", SessionID: caller.ID, Mode: domain.InputModeSend, Text: "delegate",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	node.driver.mu.Lock()
+	node.driver.holdTurn = false
+	node.driver.mu.Unlock()
+
+	// 2. Spawn a local subagent with inherited projects and an initial prompt.
 	var createResp struct {
 		NodeID          string `json:"nodeId"`
 		Kind            string `json:"kind"`
@@ -187,26 +203,19 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 		t.Fatalf("expected subagent to inherit 1 project locally, got %+v", getResp.Projects)
 	}
 
-	// Verify parent receives automatic wake message from subagent completion!
+	// The summary must reach the driver before the caller finishes its turn.
 	deadline := time.Now().Add(3 * time.Second)
-	woke1 := false
-	for time.Now().Before(deadline) {
-		page, err := node.engine.ReadSessionMessages(ctx, caller.ID, domain.ReadSessionMessagesOpts{Tail: 10})
-		if err == nil {
-			for _, m := range page.Messages {
-				if m.Role == "user" && strings.Contains(m.Text, "echo:inspect repo") {
-					woke1 = true
-					break
-				}
-			}
-		}
-		if woke1 {
+	for {
+		node.driver.mu.Lock()
+		steered := len(node.driver.steeredTexts) == 1 && strings.Contains(node.driver.steeredTexts[0], "echo:inspect repo")
+		node.driver.mu.Unlock()
+		if steered {
 			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("subagent result did not steer the active caller")
+		}
 		time.Sleep(20 * time.Millisecond)
-	}
-	if !woke1 {
-		t.Fatal("parent session did not receive automatic wake after subagent initial turn completed")
 	}
 
 	// 3. zavod_send_message follow-up re-arms watcher and wakes parent again!

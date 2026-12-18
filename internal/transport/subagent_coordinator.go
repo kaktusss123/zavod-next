@@ -516,7 +516,8 @@ func (c *SubagentCoordinator) watchUntilTerminal(
 		return term, false, nil
 	}
 
-	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, openDialogs)
+	waitingOnQueue := isTerminalChildSessionStatus(init.Snapshot.Session.Status) && hasActiveQueuedMessages(init.Snapshot.Queue)
+	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, openDialogs, waitingOnQueue)
 	if term != nil {
 		return term, false, nil
 	}
@@ -598,6 +599,7 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 	rootStreamID string,
 	curStream *domain.Stream,
 	openDialogs map[string]struct{},
+	waitingOnQueue bool,
 ) (*subagentTerminalEvent, error) {
 	for {
 		select {
@@ -610,6 +612,12 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 				return nil, sub.Err()
 			}
 			switch ev.Kind {
+			case domain.StreamEventKindQueue:
+				// An in-flight nested steer can settle after the child finishes
+				// without starting another turn. Recheck the snapshot in that case.
+				if waitingOnQueue {
+					return nil, nil
+				}
 			case domain.StreamEventKindDialog:
 				var p domain.DialogEventPayload
 				if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Dialog.RequestID != "" {
@@ -711,8 +719,11 @@ func (c *SubagentCoordinator) completeAndWake(
 		return false, wakeErr
 	}
 
+	// A repeated terminal token came from a snapshot with no actionable
+	// follow-up. QueuedCount also includes uncertain rows and would loop.
+	fresh := curStream.WakeDeliveredTurnID != term.wakeToken
 	curStream.WakeDeliveredTurnID = term.wakeToken
-	if !term.deleted && !parentMissing && c.hasFollowUpWork(opCtx, curStream, entry) {
+	if fresh && !term.deleted && !parentMissing && c.hasFollowUpWork(opCtx, curStream, entry) {
 		curStream.Status = domain.StreamStatusRunning
 		curStream.FinishedAt = nil
 		curStream.HasPendingDialog = false
