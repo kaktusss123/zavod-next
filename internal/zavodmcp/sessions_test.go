@@ -1093,7 +1093,7 @@ func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
 		return res.Content[0].(*mcp.TextContent).Text
 	}
 
-	// D1: zavod_list_nodes filters (nodeId, harness, includeModels).
+	// 1. zavod_list_nodes filters (nodeId, harness, includeModels).
 	type parsedNodes struct {
 		LocalNodeID string `json:"localNodeId"`
 		Nodes       []struct {
@@ -1143,13 +1143,35 @@ func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
 		t.Fatalf("unknown harness should return empty harnesses array: %s", missingHarnessRaw)
 	}
 
+	// Filter to remote node -> returns only remote node and skips local ListProjectPaths.
+	tracker.mu.Lock()
+	tracker.projectNodes = nil
+	tracker.mu.Unlock()
+	remoteOnlyNodesRaw := callOK("zavod_list_nodes", map[string]any{"nodeId": "remote-worker"})
+	gotNodes.Nodes = nil
+	if err := json.Unmarshal([]byte(remoteOnlyNodesRaw), &gotNodes); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotNodes.Nodes) != 1 || gotNodes.Nodes[0].NodeID != "remote-worker" {
+		t.Fatalf("nodeId=remote-worker filter = %s", remoteOnlyNodesRaw)
+	}
+	if strings.Contains(remoteOnlyNodesRaw, `"models"`) {
+		t.Fatalf("nodeId=remote-worker without harness/includeModels should omit models: %s", remoteOnlyNodesRaw)
+	}
+	tracker.mu.Lock()
+	queriedNodes = slices.Clone(tracker.projectNodes)
+	tracker.mu.Unlock()
+	if !slices.Equal(queriedNodes, []string{"remote-worker"}) {
+		t.Fatalf("nodeId=remote-worker queried ListProjectPaths for %v, want [remote-worker]", queriedNodes)
+	}
+
 	// Unknown nodeId returns not found error.
 	missingNodeErr := callErr("zavod_list_nodes", map[string]any{"nodeId": "no-such-node"})
 	if !strings.Contains(strings.ToLower(missingNodeErr), "not found") {
 		t.Fatalf("unknown nodeId err = %q, want not found", missingNodeErr)
 	}
 
-	// D2: zavod_list_sessions default limit=20 and includePreview=false vs true (camelCase).
+	// 2. zavod_list_sessions default limit=20 and includePreview=false vs true (camelCase).
 	for i := range 22 {
 		created, cErr := eng.CreateSession(ctx, domain.CreateSessionCmd{
 			Title:   fmt.Sprintf("Listed Session %02d", i),
@@ -1217,8 +1239,12 @@ func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
 	if !sawPreview {
 		t.Fatalf("includePreview=true missing camelCase resultPreview: %s", previewListRaw)
 	}
+	negLimitErr := callErr("zavod_list_sessions", map[string]any{"limit": -1})
+	if !strings.Contains(strings.ToLower(negLimitErr), "limit") {
+		t.Fatalf("negative limit err = %q, want limit validation error", negLimitErr)
+	}
 
-	// D3: zavod_get_session default tail=10, compact metadata, and includeToolOutputs gating.
+	// 3. zavod_get_session default tail=10, compact metadata, and includeToolOutputs gating.
 	diagCreated, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 		Title:        "Dialogue Session",
 		Harness:      "codex",
@@ -1328,5 +1354,32 @@ func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
 	}
 	if strings.Contains(toolsOutputRaw, secretSentinel) || !strings.Contains(toolsOutputRaw, `"redacted":true`) {
 		t.Fatalf("includeToolOutputs=true failed secret redaction: %s", toolsOutputRaw)
+	}
+
+	// Passing limit without afterSeq or tail preserves limit-only tail fallback instead of forcing tail=10.
+	limitOnlyRaw := callOK("zavod_get_session", map[string]any{
+		"sessionId": diagCreated.Session.ID,
+		"limit":     12,
+	})
+	var limitOnly struct {
+		HasMore  bool `json:"hasMore"`
+		Messages []struct {
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(limitOnlyRaw), &limitOnly); err != nil {
+		t.Fatal(err)
+	}
+	if len(limitOnly.Messages) != 12 || limitOnly.HasMore || limitOnly.Messages[0].Text != "reply-01" || limitOnly.Messages[11].Text != "reply-12" {
+		t.Fatalf("zavod_get_session(limit=12) = len %d hasMore=%v", len(limitOnly.Messages), limitOnly.HasMore)
+	}
+
+	// Negative tail is still rejected by domain validation.
+	negTailErr := callErr("zavod_get_session", map[string]any{
+		"sessionId": diagCreated.Session.ID,
+		"tail":      -1,
+	})
+	if !strings.Contains(strings.ToLower(negTailErr), "tail") {
+		t.Fatalf("negative tail err = %q, want tail validation error", negTailErr)
 	}
 }

@@ -638,7 +638,7 @@ func handleGetSession(ctx context.Context, deps sessionDeps, args getSessionInpu
 	router := deps.router
 	sessionID := strings.TrimSpace(args.SessionID)
 	tail := args.Tail
-	if args.AfterSeq == nil && tail == 0 {
+	if args.AfterSeq == nil && tail == 0 && args.Limit == 0 {
 		tail = defaultMCPSessionMessagesTail
 	}
 	includeTools := args.IncludeTools || args.IncludeToolOutputs
