@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -123,5 +124,40 @@ func TestCodexLiveTurnSettingsAppliedOnNextTurn(t *testing.T) {
 	}
 	if _, hasTier := turnStarts[2]["serviceTier"]; hasTier {
 		t.Fatalf("turn 3 unexpectedly sent serviceTier: %v", turnStarts[2])
+	}
+
+	// Verify root stream upserts track live model transitions and turn events record Sent settings.
+	sink.mu.Lock()
+	var rootModels []string
+	for _, st := range sink.streams {
+		if st.ID == "root" && st.ModelID != "" {
+			rootModels = append(rootModels, st.ModelID)
+		}
+	}
+	sentByTurn := make(map[string]*domain.ExecutionSettings)
+	for _, ev := range sink.events {
+		if ev.Kind != domain.StreamEventKindTurn || ev.StreamID != "root" {
+			continue
+		}
+		var p domain.TurnEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &p); err == nil && p.DeliveryAttemptID == "" && p.RuntimeSettings != nil && p.RuntimeSettings.Sent != nil {
+			sentByTurn[ev.TurnID] = p.RuntimeSettings.Sent
+		}
+	}
+	sink.mu.Unlock()
+
+	wantRootModels := []string{"gpt-6.2-sol", "gpt-6.3-astra", "gpt-5.4-mini"}
+	if !reflect.DeepEqual(rootModels, wantRootModels) {
+		t.Fatalf("root stream upserts = %v, want %v", rootModels, wantRootModels)
+	}
+	wantSent := map[string]*domain.ExecutionSettings{
+		"local-1": {ModelID: "gpt-6.2-sol", ThinkingLevel: "medium", ServiceTier: "default"},
+		"local-2": {ModelID: "gpt-6.3-astra", ThinkingLevel: "high", ServiceTier: "ultrafast"},
+		"local-3": {ModelID: "gpt-5.4-mini", ThinkingLevel: "low"},
+	}
+	for turnID, want := range wantSent {
+		if got := sentByTurn[turnID]; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s RuntimeSettings.Sent = %+v, want %+v", turnID, got, want)
+		}
 	}
 }

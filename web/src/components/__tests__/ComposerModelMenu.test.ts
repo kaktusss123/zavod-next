@@ -864,6 +864,21 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
       ),
     ).toEqual(["zai/glm-5.3-flash"]);
 
+    // Arrow/Home/End keyboard navigation moves focus inside the desktop provider column
+    providerOptions[0].focus();
+    providerOptions[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement).toBe(providerOptions[1]);
+    providerOptions[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(document.activeElement).toBe(providerOptions[providerOptions.length - 1]);
+    providerOptions[providerOptions.length - 1].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+    );
+    expect(document.activeElement).toBe(providerOptions[providerOptions.length - 2]);
+    providerOptions[providerOptions.length - 2].dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+    );
+    expect(document.activeElement).toBe(providerOptions[0]);
+
     // Multi-token search matches provider + model across tokens
     setSearchValue(search, "openrouter astra");
     const matched = Array.from(
@@ -872,6 +887,18 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     expect(matched.map((b) => b.dataset.modelId)).toEqual(["openrouter/openai/gpt-6-astra"]);
     matched[0].click();
     expect(onChange).toHaveBeenCalledWith("modelId", "openrouter/openai/gpt-6-astra");
+
+    // Search matching zero models across all providers renders "Сбросить поиск" CTA and restores list
+    setSearchValue(search, "nonexistent-model-xyz");
+    const resetSearchBtn = menu.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-model-search-reset"]',
+    )!;
+    expect(resetSearchBtn).not.toBeNull();
+    expect(resetSearchBtn.textContent?.trim()).toBe("Сбросить поиск");
+    resetSearchBtn.click();
+    flushSync();
+    expect(search.value).toBe("");
+    expect(menu.querySelectorAll("button[data-model-id]").length).toBe(4);
 
     // No slop saved confirmation notes exist anywhere in the menu
     expect(menu.querySelector('[data-testid="composer-model-saved-note"]')).toBeNull();

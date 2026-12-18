@@ -41,7 +41,7 @@ func TestAgyLiveTurnSettingsAppliedBeforePrompt(t *testing.T) {
 		"session/prompt",
 	)
 
-	// Rejected guard before live switch returns not_sent without mutating ACP config or leaking s.turn.
+	// Rejected guard (BeforeWrite and WithWriteAttempt) before live switch returns not_sent without mutating ACP config or leaking s.turn.
 	guardErr := errors.New("not authorized")
 	rejected := s.SendInput(t.Context(), domain.TurnInput{
 		TurnID:   "t-guard-reject",
@@ -52,6 +52,24 @@ func TestAgyLiveTurnSettingsAppliedBeforePrompt(t *testing.T) {
 	})
 	if rejected.State != domain.DeliveryStateNotSent {
 		t.Fatalf("guard-rejected live switch = %+v, want not_sent", rejected)
+	}
+
+	attemptCalled := false
+	attemptRejected := s.SendInput(t.Context(), domain.TurnInput{
+		TurnID:   "t-attempt-reject",
+		Text:     "continue",
+		Settings: &domain.TurnSettings{ModelID: "flash", ThinkingLevel: "high"},
+	}, domain.DeliveryGuard{
+		WithWriteAttempt: func(write func()) error {
+			attemptCalled = true
+			return domain.ErrLaunchSuperseded
+		},
+	})
+	if !attemptCalled {
+		t.Fatalf("expected live setConfigOption to invoke WithWriteAttempt")
+	}
+	if attemptRejected.State != domain.DeliveryStateNotSent || attemptRejected.ErrorCode != "launch_superseded" {
+		t.Fatalf("WithWriteAttempt-rejected live switch = %+v, want not_sent/launch_superseded", attemptRejected)
 	}
 
 	// Turn 2 switches model and thinking level live before session/prompt.
@@ -72,7 +90,17 @@ func TestAgyLiveTurnSettingsAppliedBeforePrompt(t *testing.T) {
 		t.Fatalf("t2 observed runtimeSettings = %+v, want flash/high", completed2.RuntimeSettings)
 	}
 
-	// Turn 3 with unchanged new settings sends zero extra set_config_option RPCs.
+	// RPC rejection on live session/set_config_option aborts before session/prompt and leaves session reusable.
+	rpcRejected := s.SendInput(t.Context(), domain.TurnInput{
+		TurnID:   "t-rpc-reject",
+		Text:     "continue",
+		Settings: &domain.TurnSettings{ModelID: "rejected-model", ThinkingLevel: "high"},
+	}, domain.DeliveryGuard{})
+	if rpcRejected.State != domain.DeliveryStateNotSent {
+		t.Fatalf("RPC-rejected live switch = %+v, want not_sent", rpcRejected)
+	}
+
+	// Turn 3 with unchanged active settings (flash/high) sends zero extra set_config_option RPCs.
 	if got := s.SendInput(t.Context(), domain.TurnInput{
 		TurnID:   "t3",
 		Text:     "continue",
@@ -95,7 +123,8 @@ func TestAgyLiveTurnSettingsAppliedBeforePrompt(t *testing.T) {
 		"session/set_config_option", // t2 model=flash
 		"session/set_config_option", // t2 thought_level=high
 		"session/prompt",            // t2
-		"session/prompt",            // t3 (unchanged)
+		"session/set_config_option", // t-rpc-reject model=rejected-model (rejected by RPC)
+		"session/prompt",            // t3 (flash/high unchanged)
 	)
 	for idx, want := range map[int]map[string]string{
 		6: {"sessionId": "native-1", "configId": "model", "value": "flash"},

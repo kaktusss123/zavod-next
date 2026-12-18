@@ -113,6 +113,7 @@ func fakePi() int {
 	reader.Buffer(make([]byte, 4096), 4<<20)
 	var handledPrompt fakeRequest
 	getStateCalls := 0
+	setModelCalls := 0
 	steerCalls := 0
 	for reader.Scan() {
 		var req fakeRequest
@@ -206,6 +207,7 @@ func fakePi() int {
 					"thinkingLevelMap": map[string]any{"xhigh": nil, "max": nil}},
 			}}, "")
 		case "set_model":
+			setModelCalls++
 			failure := ""
 			if behavior == "reject-model" {
 				failure = "model rejected"
@@ -215,8 +217,15 @@ func fakePi() int {
 				data = map[string]any{"provider": req.Provider, "id": req.ModelID, "contextWindow": 128000}
 			}
 			respond(req, data, failure)
+			if behavior == "exit-after-live-set-model" && setModelCalls >= 2 {
+				return 1
+			}
 		case "set_thinking_level":
-			respond(req, nil, "")
+			failure := ""
+			if behavior == "reject-thinking-high" && req.Level == "high" {
+				failure = "thinking level rejected"
+			}
+			respond(req, nil, failure)
 		case "steer":
 			steerCalls++
 			if behavior == "two-identical-steers-pending" {

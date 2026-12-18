@@ -464,6 +464,61 @@
 
 </script>
 
+{#snippet providerOptions(variant: "desktop" | "phone")}
+  {@const itemClass =
+    variant === "phone"
+      ? "rounded-[0.375rem] px-2.5 py-1.5 hover:bg-[#2a2a2a] min-h-[44px]"
+      : "rounded-[0.4375rem] px-2 py-[0.3125rem] hover:bg-[#303030] min-h-[2rem]"}
+  {@const countClass = variant === "phone" ? "text-[0.75rem]" : "text-[0.71875rem]"}
+  <button
+    type="button"
+    data-testid="composer-provider-option"
+    data-provider="all"
+    aria-pressed={effectiveSelectedProvider === null}
+    onclick={() => selectProvider(null)}
+    onkeydown={variant === "desktop" ? handleProviderKeydown : undefined}
+    class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {itemClass} {effectiveSelectedProvider === null
+      ? 'bg-[#252525] font-medium text-white'
+      : 'bg-transparent font-normal text-[#d8d8d4]'}"
+  >
+    <span class="min-w-0 truncate">Все</span>
+    <span class="shrink-0 tabular-nums text-[#8e8e88] {countClass}">
+      {searchMatchedModels.length}
+    </span>
+  </button>
+  {#each providers as provider (provider)}
+    {@const active = effectiveSelectedProvider === provider}
+    {@const hasActiveModel = activeModelProvider === provider}
+    {@const count = providerMatchCounts[provider] ?? 0}
+    {@const dimmed = modelSearch.trim().length > 0 && count === 0 && !active}
+    <button
+      type="button"
+      data-testid="composer-provider-option"
+      data-provider={provider}
+      aria-pressed={active}
+      onclick={() => selectProvider(provider)}
+      onkeydown={variant === "desktop" ? handleProviderKeydown : undefined}
+      class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {itemClass} {active
+        ? 'bg-[#252525] font-medium text-white'
+        : 'bg-transparent font-normal text-[#d8d8d4]'} {dimmed ? 'opacity-45' : ''}"
+    >
+      <span class="flex min-w-0 items-center gap-1.5">
+        {#if hasActiveModel}
+          <span
+            aria-hidden="true"
+            data-active-provider-dot="true"
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
+          ></span>
+        {/if}
+        <span class="min-w-0 truncate">{provider}</span>
+      </span>
+      <span class="shrink-0 tabular-nums text-[#8e8e88] {countClass}">
+        {count}
+      </span>
+    </button>
+  {/each}
+{/snippet}
+
 {#snippet modelRow(model: Capabilities["models"][number])}
   {@const active = model.id === modelId}
   {@const attempted = modelIssue?.attemptedValue === model.id && !active}
@@ -796,53 +851,7 @@
                   bind:this={providerListEl}
                   class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain"
                 >
-                  <button
-                    type="button"
-                    data-testid="composer-provider-option"
-                    data-provider="all"
-                    aria-pressed={effectiveSelectedProvider === null}
-                    onclick={() => selectProvider(null)}
-                    onkeydown={handleProviderKeydown}
-                    class="flex min-h-[2rem] w-full items-center justify-between gap-2 rounded-[0.4375rem] px-2 py-[0.3125rem] text-left text-[0.8125rem] leading-tight transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {effectiveSelectedProvider === null
-                      ? 'bg-[#252525] font-medium text-white'
-                      : 'bg-transparent font-normal text-[#d8d8d4]'}"
-                  >
-                    <span class="min-w-0 truncate">Все</span>
-                    <span class="shrink-0 tabular-nums text-[0.71875rem] text-[#8e8e88]">
-                      {searchMatchedModels.length}
-                    </span>
-                  </button>
-                  {#each providers as provider (provider)}
-                    {@const active = effectiveSelectedProvider === provider}
-                    {@const hasActiveModel = activeModelProvider === provider}
-                    {@const count = providerMatchCounts[provider] ?? 0}
-                    {@const dimmed = modelSearch.trim().length > 0 && count === 0 && !active}
-                    <button
-                      type="button"
-                      data-testid="composer-provider-option"
-                      data-provider={provider}
-                      aria-pressed={active}
-                      onclick={() => selectProvider(provider)}
-                      onkeydown={handleProviderKeydown}
-                      class="flex min-h-[2rem] w-full items-center justify-between gap-2 rounded-[0.4375rem] px-2 py-[0.3125rem] text-left text-[0.8125rem] leading-tight transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {active
-                        ? 'bg-[#252525] font-medium text-white'
-                        : 'bg-transparent font-normal text-[#d8d8d4]'} {dimmed ? 'opacity-45' : ''}"
-                    >
-                      <span class="flex min-w-0 items-center gap-1.5">
-                        {#if hasActiveModel}
-                          <span
-                            aria-hidden="true"
-                            data-active-provider-dot="true"
-                            class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
-                          ></span>
-                        {/if}
-                        <span class="min-w-0 truncate">{provider}</span>
-                      </span>
-                      <span class="shrink-0 tabular-nums text-[0.71875rem] text-[#8e8e88]">
-                        {count}
-                      </span>
-                    </button>
-                  {/each}
+                  {@render providerOptions("desktop")}
                 </div>
               </aside>
             {/if}
@@ -1013,55 +1022,7 @@
                           data-testid="composer-provider-inline-list"
                           class="mt-1 flex max-h-[12rem] flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-[0.4375rem] border border-[#2d2d2d] bg-[#181818] p-1"
                         >
-                          <button
-                            type="button"
-                            data-testid="composer-provider-option"
-                            data-provider="all"
-                            aria-pressed={effectiveSelectedProvider === null}
-                            onclick={() => selectProvider(null)}
-                            class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.8125rem] transition-colors hover:bg-[#2a2a2a] cursor-pointer {isPhone
-                              ? 'min-h-[44px]'
-                              : 'min-h-[2rem]'} {effectiveSelectedProvider === null
-                              ? 'bg-[#252525] font-medium text-white'
-                              : 'text-[#d8d8d4]'}"
-                          >
-                            <span class="truncate">Все</span>
-                            <span class="shrink-0 tabular-nums text-[0.75rem] text-[#8e8e88]">
-                              {searchMatchedModels.length}
-                            </span>
-                          </button>
-                          {#each providers as provider (provider)}
-                            {@const active = effectiveSelectedProvider === provider}
-                            {@const hasActiveModel = activeModelProvider === provider}
-                            {@const count = providerMatchCounts[provider] ?? 0}
-                            {@const dimmed = modelSearch.trim().length > 0 && count === 0 && !active}
-                            <button
-                              type="button"
-                              data-testid="composer-provider-option"
-                              data-provider={provider}
-                              aria-pressed={active}
-                              onclick={() => selectProvider(provider)}
-                              class="flex w-full items-center justify-between gap-2 rounded-[0.375rem] px-2.5 py-1.5 text-left text-[0.8125rem] transition-colors hover:bg-[#2a2a2a] cursor-pointer {isPhone
-                                ? 'min-h-[44px]'
-                                : 'min-h-[2rem]'} {active
-                                ? 'bg-[#252525] font-medium text-white'
-                                : 'text-[#d8d8d4]'} {dimmed ? 'opacity-45' : ''}"
-                            >
-                              <span class="flex min-w-0 items-center gap-1.5">
-                                {#if hasActiveModel}
-                                  <span
-                                    aria-hidden="true"
-                                    data-active-provider-dot="true"
-                                    class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
-                                  ></span>
-                                {/if}
-                                <span class="min-w-0 truncate">{provider}</span>
-                              </span>
-                              <span class="shrink-0 tabular-nums text-[0.75rem] text-[#8e8e88]">
-                                {count}
-                              </span>
-                            </button>
-                          {/each}
+                          {@render providerOptions("phone")}
                         </div>
                       {/if}
                     </div>

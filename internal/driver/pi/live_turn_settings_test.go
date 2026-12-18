@@ -208,4 +208,186 @@ func TestLiveTurnSettingsSwitchAndFailure(t *testing.T) {
 			t.Fatalf("marshal terminal: %v", err)
 		}
 	})
+
+	t.Run("resets activeThinkingLevel when set_model succeeds and set_thinking_level is rejected", func(t *testing.T) {
+		cfg, trace := fakeConfig(t, "reject-thinking-high")
+		sink := newTestSink()
+		spec := launchSpec(t)
+		spec.Harness = HarnessName
+		spec.ModelID = "example/mapped"
+		spec.ThinkingLevel = "low"
+		s := startSession(t, New(cfg), spec, sink)
+
+		// Turn 1: set_model succeeds to other/base, then set_thinking_level("high") is rejected.
+		rej := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t-reject-thinking",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "other/base", ThinkingLevel: "high"},
+		}, domain.DeliveryGuard{})
+		if rej.State != domain.DeliveryStateNotSent || rej.ErrorCode != "pi_command_rejected" {
+			t.Fatalf("rejected set_thinking_level outcome = %+v, want not_sent/pi_command_rejected", rej)
+		}
+		if got := countCommands(readTrace(t, trace), "prompt"); got != 0 {
+			t.Fatalf("prompt count after rejected set_thinking_level = %d, want 0", got)
+		}
+
+		// Turn 2: return to previous thinking level ("low") on the already-switched model ("other/base").
+		// set_model must NOT be re-sent, while set_thinking_level("low") MUST be re-sent because
+		// activeThinkingLevel was cleared after the model switch.
+		ok := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t-restore-low",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "other/base", ThinkingLevel: "low"},
+		}, domain.DeliveryGuard{})
+		if ok.State != domain.DeliveryStateDelivered {
+			t.Fatalf("turn after rejected set_thinking_level = %+v, want delivered", ok)
+		}
+		_ = waitTurnStarted(t, sink, "t-restore-low")
+		_, term := collectTurnUntilTerminal(t, sink, "t-restore-low")
+		if term.Status != domain.TurnStatusCompleted {
+			t.Fatalf("turn status = %q, want completed", term.Status)
+		}
+		if got := countCommands(readTrace(t, trace), "set_model"); got != 2 {
+			t.Fatalf("set_model count = %d, want 2 (startup + turn 1)", got)
+		}
+		if got := countCommands(readTrace(t, trace), "set_thinking_level"); got != 3 {
+			t.Fatalf("set_thinking_level count = %d, want 3 (startup low + rejected high + re-applied low)", got)
+		}
+	})
+
+	t.Run("revoked delivery guard blocks live setter writes before stdin and keeps session reusable", func(t *testing.T) {
+		cfg, trace := fakeConfig(t, "context-window")
+		sink := newTestSink()
+		spec := launchSpec(t)
+		spec.Harness = HarnessName
+		spec.ModelID = "example/mapped"
+		spec.ThinkingLevel = "low"
+		s := startSession(t, New(cfg), spec, sink)
+
+		// BeforeWrite revocation prevents set_model from reaching stdin.
+		out1 := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t-before-write",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "other/base", ThinkingLevel: "high"},
+		}, domain.DeliveryGuard{
+			BeforeWrite: func() error { return domain.ErrQueuePaused },
+		})
+		if out1.State != domain.DeliveryStateNotSent || out1.ErrorCode != "queue_paused" {
+			t.Fatalf("BeforeWrite revoked outcome = %+v, want not_sent/queue_paused", out1)
+		}
+
+		// WithWriteAttempt revocation prevents set_model syscall from running.
+		attemptCalled := false
+		out2 := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t-with-attempt",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "other/base", ThinkingLevel: "high"},
+		}, domain.DeliveryGuard{
+			WithWriteAttempt: func(write func()) error {
+				attemptCalled = true
+				return domain.ErrLaunchSuperseded
+			},
+		})
+		if !attemptCalled {
+			t.Fatalf("expected setterGuard to invoke WithWriteAttempt")
+		}
+		if out2.State != domain.DeliveryStateNotSent || out2.ErrorCode != "launch_superseded" {
+			t.Fatalf("WithWriteAttempt revoked outcome = %+v, want not_sent/launch_superseded", out2)
+		}
+		if got := countCommands(readTrace(t, trace), "set_model"); got != 1 {
+			t.Fatalf("set_model count after revoked guards = %d, want 1 (startup only)", got)
+		}
+		if got := countCommands(readTrace(t, trace), "prompt"); got != 0 {
+			t.Fatalf("prompt count after revoked guards = %d, want 0", got)
+		}
+
+		// Session remains usable for a subsequent authorized turn.
+		ok := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t-after-revoke",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "other/base", ThinkingLevel: "high"},
+		}, domain.DeliveryGuard{})
+		if ok.State != domain.DeliveryStateDelivered {
+			t.Fatalf("turn after revoked guards = %+v, want delivered", ok)
+		}
+		_ = waitTurnStarted(t, sink, "t-after-revoke")
+		_, _ = collectTurnUntilTerminal(t, sink, "t-after-revoke")
+	})
+
+	t.Run("process exit immediately after live set_model response settles without data race", func(t *testing.T) {
+		// Deterministic interleaving: hold applyTurnSettings in OnStreamUpsert until onExit
+		// detaches and finishes the turn, verifying applyTurnSettings detects detachment and
+		// aborts with not_sent without writing turn.sent or calling prompt.
+		cfg, trace := fakeConfig(t, "exit-after-live-set-model")
+		baseSink := newTestSink()
+		exitObserved := make(chan struct{})
+		detSink := &hookedStreamSink{
+			testSink: baseSink,
+			onStream: func(st domain.Stream) {
+				if st.ModelID == "other/base" {
+					<-exitObserved
+				}
+			},
+			onExit: func() { close(exitObserved) },
+		}
+		spec := launchSpec(t)
+		spec.Harness = HarnessName
+		spec.ModelID = "example/mapped"
+		spec.ThinkingLevel = "low"
+		s := startSession(t, New(cfg), spec, detSink)
+
+		out := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t-exit-det",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "other/base"},
+		}, domain.DeliveryGuard{})
+		if out.State != domain.DeliveryStateNotSent {
+			t.Fatalf("deterministic exit during applyTurnSettings outcome = %+v, want not_sent", out)
+		}
+		if got := countCommands(readTrace(t, trace), "prompt"); got != 0 {
+			t.Fatalf("prompt count after exit during applyTurnSettings = %d, want 0", got)
+		}
+
+		// Unsynchronized interleavings under -race: outcome may be not_sent (exit won before
+		// prompt write) or uncertain/transport_closed (prompt wrote before pipe closed), never delivered.
+		for i := range 3 {
+			cfg, _ := fakeConfig(t, "exit-after-live-set-model")
+			sink := newTestSink()
+			spec := launchSpec(t)
+			spec.Harness = HarnessName
+			spec.ModelID = "example/mapped"
+			spec.ThinkingLevel = "low"
+			s := startSession(t, New(cfg), spec, sink)
+
+			out := s.SendInput(t.Context(), domain.TurnInput{
+				TurnID:   "t-exit-race",
+				Text:     "ordinary",
+				Settings: &domain.TurnSettings{ModelID: "other/base"},
+			}, domain.DeliveryGuard{})
+			if out.State == domain.DeliveryStateDelivered {
+				t.Fatalf("iter %d: exit during applyTurnSettings unexpectedly delivered: %+v", i, out)
+			}
+			_ = receive(t, sink.exits)
+		}
+	})
+}
+
+type hookedStreamSink struct {
+	*testSink
+	onStream func(domain.Stream)
+	onExit   func()
+}
+
+func (s *hookedStreamSink) OnStreamUpsert(_ context.Context, st domain.Stream) error {
+	if s.onStream != nil {
+		s.onStream(st)
+	}
+	return nil
+}
+
+func (s *hookedStreamSink) OnProcessExit(ctx context.Context, launchAttemptID int64, err error) {
+	if s.onExit != nil {
+		s.onExit()
+	}
+	s.testSink.OnProcessExit(ctx, launchAttemptID, err)
 }

@@ -155,27 +155,39 @@ func (s *Session) applyTurnSettings(
 		return writeOutcome(false, err), true
 	}
 
-	checkAuthorized := func() error {
-		s.mu.Lock()
-		if s.closed || turn.stopping || s.turn != turn {
+	withAttempt := guard.WithWriteAttempt
+	setterGuard := domain.DeliveryGuard{
+		BeforeWrite: func() error {
+			s.mu.Lock()
+			if s.closed || turn.stopping || s.turn != turn {
+				s.mu.Unlock()
+				return domain.ErrLaunchSuperseded
+			}
 			s.mu.Unlock()
-			return domain.ErrLaunchSuperseded
-		}
-		s.mu.Unlock()
-		if guard.BeforeWrite != nil {
-			return guard.BeforeWrite()
-		}
-		return nil
+			if guard.BeforeWrite != nil {
+				return guard.BeforeWrite()
+			}
+			return nil
+		},
+		WithWriteAttempt: func(write func()) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if s.closed || turn.stopping || s.turn != turn {
+				return domain.ErrLaunchSuperseded
+			}
+			if withAttempt != nil {
+				return withAttempt(write)
+			}
+			write()
+			return nil
+		},
 	}
 
 	if needModel {
-		if err := checkAuthorized(); err != nil {
-			return abortBeforePrompt(err)
-		}
-		updatedOpts, err := s.setConfigOption(writer.ctx, tr, nativeID, modelConfigID, "model", wantModel, setterTargetModel, "model")
+		updatedOpts, written, err := s.setConfigOption(writer.ctx, tr, nativeID, modelConfigID, "model", wantModel, setterTargetModel, "model", setterGuard)
 		if err != nil {
 			var rpcErr *transport.RPCError
-			if !errors.As(err, &rpcErr) {
+			if written && !errors.As(err, &rpcErr) {
 				s.mu.Lock()
 				s.activeModelID = ""
 				s.activeThinkingLevel = ""
@@ -199,12 +211,9 @@ func (s *Session) applyTurnSettings(
 	}
 
 	if needThinking {
-		if err := checkAuthorized(); err != nil {
-			return abortBeforePrompt(err)
-		}
-		if _, err := s.setConfigOption(writer.ctx, tr, nativeID, thoughtConfigID, "thought_level", wantThinking, setterTargetThought, "thought level"); err != nil {
+		if _, written, err := s.setConfigOption(writer.ctx, tr, nativeID, thoughtConfigID, "thought_level", wantThinking, setterTargetThought, "thought level", setterGuard); err != nil {
 			var rpcErr *transport.RPCError
-			if !errors.As(err, &rpcErr) {
+			if written && !errors.As(err, &rpcErr) {
 				s.mu.Lock()
 				s.activeThinkingLevel = ""
 				s.mu.Unlock()

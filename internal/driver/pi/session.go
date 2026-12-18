@@ -32,6 +32,7 @@ type activeTurn struct {
 	settleDone chan struct{}
 	writes     map[*turnWrite]struct{}
 	steers     []*steerAttempt
+	sent       *domain.ExecutionSettings // guarded by Session.mu
 
 	// Only the stdout reader updates observations until settling starts.
 	// onExit runs after the stdout reader drains.
@@ -41,7 +42,6 @@ type activeTurn struct {
 	hasEmittedCtx        bool
 	lastContextUsed      int64
 	lastContextLimit     int64
-	sent                 *domain.ExecutionSettings
 	observed             *domain.ExecutionSettings
 	observedAmbiguous    bool
 	result               turnResult
@@ -191,7 +191,7 @@ func (s *Session) applyTurnSettings(
 		delete(turn.writes, writer)
 		stoppingOrClosed := s.closed || turn.stopping
 		needsRestart := s.needsRestart.Load()
-		if s.turn == turn && !turn.ref.started {
+		if s.turn == turn && !turn.ref.started && !turn.settling {
 			s.turn = nil
 		}
 		s.mu.Unlock()
@@ -204,22 +204,37 @@ func (s *Session) applyTurnSettings(
 		return deliveryOutcome(false, err), true
 	}
 
+	checkTurnWritableLocked := func() error {
+		switch {
+		case s.needsRestart.Load():
+			return fmt.Errorf("%w: process_restart_required", domain.ErrConflict)
+		case s.closed || s.turn != turn || turn.stopping || turn.settling:
+			return domain.ErrLaunchSuperseded
+		default:
+			return nil
+		}
+	}
+	withAttempt := guard.WithWriteAttempt
 	setterGuard := domain.DeliveryGuard{
 		BeforeWrite: func() error {
 			s.mu.Lock()
-			switch {
-			case s.needsRestart.Load():
-				s.mu.Unlock()
-				return fmt.Errorf("%w: process_restart_required", domain.ErrConflict)
-			case s.closed || s.turn != turn || turn.stopping:
-				s.mu.Unlock()
-				return domain.ErrLaunchSuperseded
-			}
+			err := checkTurnWritableLocked()
 			s.mu.Unlock()
+			if err != nil {
+				return err
+			}
 			if guard.BeforeWrite != nil {
 				return guard.BeforeWrite()
 			}
 			return nil
+		},
+		WithWriteAttempt: func(write func()) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if err := checkTurnWritableLocked(); err != nil {
+				return err
+			}
+			return withWriteAttempt(withAttempt, write)
 		},
 	}
 
@@ -246,9 +261,7 @@ func (s *Session) applyTurnSettings(
 		s.mu.Lock()
 		s.activeModelID = wantModel
 		s.contextLimit = contextLimit
-		if !needThinking {
-			s.activeThinkingLevel = ""
-		}
+		s.activeThinkingLevel = ""
 		s.mu.Unlock()
 		sent.ModelID = wantModel
 		if s.sink != nil {
@@ -281,6 +294,17 @@ func (s *Session) applyTurnSettings(
 
 	s.mu.Lock()
 	delete(turn.writes, writer)
+	if s.closed || s.turn != turn || turn.stopping || turn.settling || s.needsRestart.Load() {
+		needsRestart := s.needsRestart.Load()
+		if s.turn == turn && !turn.ref.started && !turn.settling {
+			s.turn = nil
+		}
+		s.mu.Unlock()
+		if needsRestart {
+			return conflict("process_restart_required"), true
+		}
+		return deliveryOutcome(false, domain.ErrLaunchSuperseded), true
+	}
 	if sent != (domain.ExecutionSettings{}) {
 		sent.Harness = HarnessName
 		turn.sent = &sent
