@@ -1052,9 +1052,6 @@
   let showFloatingDetails = $derived(
     hasActiveSession && layout.canFloatDetails && layout.desktopRightOpen,
   );
-  let activeFloatShiftPx = $derived(
-    showFloatingDetails ? layout.floatingShiftPx : 0,
-  );
   let effectiveSubagentDrawerOpen = $derived(
     hasActiveSession && layout.canFloatDetails && subagentDrawerOpen,
   );
@@ -2215,7 +2212,7 @@
     : layout.canFloatDetails
       ? "floating"
       : "side"}
-  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px; --zavod-float-shift: {activeFloatShiftPx}px; --zavod-float-right-extra: {activeFloatShiftPx * 2}px;{visualViewportHeight !== null
+  style="--zavod-col-width: {layout.columnWidth}px; --zavod-col-gutter: {layout.gutter}px; --zavod-scrollbar-reserve: {layout.scrollbarWidth}px; --zavod-float-shift: {layout.floatingShiftPx}px; --zavod-float-right-extra: {layout.floatingShiftPx * 2}px;{visualViewportHeight !== null
     ? ` --zavod-viewport-height: ${visualViewportHeight}px;`
     : ''}"
   class="relative flex h-[var(--zavod-viewport-height,100dvh)] w-screen max-w-full overflow-hidden bg-bg-canvas text-text-primary {layout.isResizing
@@ -2465,7 +2462,7 @@
                 }}
                 hidePlanStrip={hasDialogSurface || showFloatingDetails}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
-                layoutShiftPx={activeFloatShiftPx}
+                layoutShiftPx={layout.floatingShiftPx}
                 isPhone={layout.isPhone}
                 defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
                 searchQuery={localSearchOpen ? localSearchQuery : ""}

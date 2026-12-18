@@ -1042,4 +1042,82 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       unmount(component);
     }
   });
+
+  it("keeps the floating column axis steady across draft, first send, session activation, session switching, and return to draft", async () => {
+    const stores = createTestStores();
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+    const layout = new LayoutStore({ viewportWidth: 1440, scrollbarWidth: 0, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const shell = host.querySelector<HTMLElement>('[data-testid="app-shell"]')!;
+
+      // Empty draft at 1440px: right floating track is reserved on the shell axis, no floating cards rendered
+      expect(host.querySelector('[data-testid="floating-details"]')).toBeNull();
+      expect(host.querySelector('[data-testid="details-toggle-btn"]')).toBeNull();
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("140px");
+      expect(shell.style.getPropertyValue("--zavod-float-right-extra")).toBe("280px");
+
+      // Optimistic first send in flight: horizontal axis does not move
+      stores.firstSend.setText("Launch new session");
+      stores.firstSend.activity = "submitting";
+      await flushAll();
+      expect(host.querySelector('[data-testid="optimistic-first-send-feed"]')).not.toBeNull();
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("140px");
+      expect(shell.style.getPropertyValue("--zavod-float-right-extra")).toBe("280px");
+
+      // Session snapshot arrives: floating details appear in the reserved track with zero column shift
+      stores.firstSend.activity = "idle";
+      activateSession(stores, [
+        {
+          seq: 1,
+          sessionId: "sess-1",
+          streamId: "stream-root",
+          turnId: "turn-1",
+          createdAt: "2026-12-10T10:00:01Z",
+          payload: { kind: "message", role: "user", text: "Launch new session" },
+        },
+      ]);
+      await flushAll();
+      expect(host.querySelector('[data-testid="floating-details"]')).not.toBeNull();
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("140px");
+      expect(shell.style.getPropertyValue("--zavod-float-right-extra")).toBe("280px");
+
+      // Switching to another session (session === null while loading): axis stays locked at 140px
+      stores.session.open("node-local", "sess-2");
+      await flushAll();
+      expect(stores.session.session).toBeNull();
+      expect(host.querySelector('[data-testid="floating-details"]')).toBeNull();
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("140px");
+      expect(shell.style.getPropertyValue("--zavod-float-right-extra")).toBe("280px");
+
+      // Returning to draft: axis stays locked at 140px
+      stores.session.close();
+      await flushAll();
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("140px");
+
+      // Header left-edge clearance respects layout.floatingShiftPx on draft too when sidebar is collapsed
+      layout.setViewportWidth(1204);
+      stores.preferences.setFeedColumnWidth("wide");
+      layout.closeLeft();
+      await flushAll();
+      const headerTrack = host.querySelector<HTMLElement>(
+        '[data-testid="center-header"] .zavod-column-track',
+      )!;
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("140px");
+      expect(headerTrack.style.paddingLeft).toBe("46px");
+
+      // Only explicit Zen mode releases the horizontal shift
+      layout.closeRight();
+      await flushAll();
+      expect(shell.style.getPropertyValue("--zavod-float-shift")).toBe("0px");
+      expect(shell.style.getPropertyValue("--zavod-float-right-extra")).toBe("0px");
+    } finally {
+      unmount(component);
+    }
+  });
 });
