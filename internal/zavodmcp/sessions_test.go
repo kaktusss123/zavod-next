@@ -343,7 +343,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		return res.Content[0].(*mcp.TextContent).Text
 	}
 
-	// 2. zavod_list_nodes lists local + remote peer with harnesses, models, permission modes, and knownProjects.
+	// 2. zavod_list_nodes lists local + remote peer with compact harnesses (models omitted by default), modelCount, and knownProjects.
 	nodesRaw := callOK("zavod_list_nodes", map[string]any{})
 	var nodesResp struct {
 		LocalNodeID string `json:"localNodeId"`
@@ -352,8 +352,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 			State         string   `json:"state"`
 			KnownProjects []string `json:"knownProjects"`
 			Harnesses     []struct {
-				Harness string `json:"harness"`
-				Models  []struct {
+				Harness    string `json:"harness"`
+				ModelCount int    `json:"modelCount"`
+				Models     []struct {
 					ID             string   `json:"id"`
 					ThinkingLevels []string `json:"thinkingLevels"`
 				} `json:"models"`
@@ -366,17 +367,31 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	if nodesResp.LocalNodeID != "local-hub" || len(nodesResp.Nodes) != 2 {
 		t.Fatalf("zavod_list_nodes = %s", nodesRaw)
 	}
+	if strings.Contains(nodesRaw, `"models"`) {
+		t.Fatalf("default zavod_list_nodes should omit models array: %s", nodesRaw)
+	}
 	var sawLocalProj bool
 	for _, n := range nodesResp.Nodes {
 		if n.NodeID == "local-hub" && len(n.KnownProjects) > 0 {
 			sawLocalProj = true
 		}
-		if len(n.Harnesses) == 0 || len(n.Harnesses[0].Models) == 0 {
-			t.Fatalf("node %s missing harness models: %+v", n.NodeID, n)
+		if len(n.Harnesses) == 0 || n.Harnesses[0].ModelCount != 1 || len(n.Harnesses[0].Models) != 0 {
+			t.Fatalf("node %s unexpected compact harness summary: %+v", n.NodeID, n)
 		}
 	}
 	if !sawLocalProj {
 		t.Fatalf("expected knownProjects on local node: %s", nodesRaw)
+	}
+
+	nodesWithModelsRaw := callOK("zavod_list_nodes", map[string]any{"includeModels": true})
+	nodesResp.Nodes = nil
+	if err := json.Unmarshal([]byte(nodesWithModelsRaw), &nodesResp); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range nodesResp.Nodes {
+		if len(n.Harnesses) == 0 || len(n.Harnesses[0].Models) != 1 || n.Harnesses[0].Models[0].ID != "gpt-5.4" {
+			t.Fatalf("node %s missing harness models when includeModels=true: %+v", n.NodeID, n)
+		}
 	}
 
 	// 3. zavod_create_session with optional prompt on local node AND on remote peer.
@@ -964,5 +979,354 @@ func TestSessionMCPAfterSeqZeroSteerPartialCreateAndLegacyWarnings(t *testing.T)
 	}
 	if _, err := hubNode.store.GetSession(ctx, createdID); err != nil {
 		t.Fatalf("reported created session %q not found in store: %v", createdID, err)
+	}
+}
+
+type trackingProjectPathsRouter struct {
+	zavodmcp.SessionRouter
+	mu           sync.Mutex
+	projectNodes []string
+}
+
+func (r *trackingProjectPathsRouter) ListProjectPaths(ctx context.Context, nodeID string) ([]string, error) {
+	r.mu.Lock()
+	r.projectNodes = append(r.projectNodes, nodeID)
+	r.mu.Unlock()
+	return r.SessionRouter.ListProjectPaths(ctx, nodeID)
+}
+
+func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// Build local hub with two harnesses (codex + pi) and a paired remote peer.
+	dataDir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"), store.WithNodeID("local-hub"), store.WithNodeEpoch("ep-local"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	codexDrv := &mcpFakeDriver{name: "codex"}
+	piDrv := &mcpFakeDriver{name: "pi"}
+	eng, err := engine.New(engine.Config{
+		DataDir:   dataDir,
+		NodeName:  "Local Hub",
+		NodeRole:  domain.NodeRoleHub,
+		Store:     st,
+		Workspace: workspace.New(dataDir),
+		Drivers: map[string]domain.HarnessDriver{
+			"codex": codexDrv,
+			"pi":    piDrv,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+	srv, err := transport.NewServer(transport.Config{Engine: eng, AuthStore: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	httpSrv := httptest.NewServer(srv)
+	t.Cleanup(httpSrv.Close)
+	hubNode := &mcpTestNode{dataDir: dataDir, driver: codexDrv, store: st, engine: eng, server: srv, httpSrv: httpSrv}
+
+	remoteNode := newMCPTestNode(t, "remote-worker", "Remote Worker", domain.NodeRoleNode)
+	connectPeerForMCPTest(t, ctx, hubNode, remoteNode, "remote-worker", "Remote Worker")
+
+	projDir := filepath.Join(t.TempDir(), "compact-repo")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	callerCreated, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:        "Compact Caller",
+		Harness:      "codex",
+		ProjectPaths: []string{projDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tracker := &trackingProjectPathsRouter{SessionRouter: srv.NodeRouter}
+	bridge, err := zavodmcp.Listen(nil, st.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.SetRouter(tracker)
+	t.Cleanup(bridge.Close)
+
+	a, b := mcp.NewInMemoryTransports()
+	srvConn, err := zavodmcp.SessionServer(ctx, callerCreated.Session.WorkspaceDir, bridge.Path).Connect(ctx, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srvConn.Close() }()
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "test-agent", Version: "1"}, nil).Connect(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	callOK := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("CallTool(%s) failed: res=%+v err=%v", name, res, err)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	callErr := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			return err.Error()
+		}
+		if !res.IsError || len(res.Content) == 0 {
+			t.Fatalf("CallTool(%s) unexpectedly succeeded: %+v", name, res)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+
+	// D1: zavod_list_nodes filters (nodeId, harness, includeModels).
+	type parsedNodes struct {
+		LocalNodeID string `json:"localNodeId"`
+		Nodes       []struct {
+			NodeID    string `json:"nodeId"`
+			Harnesses []struct {
+				Harness    string `json:"harness"`
+				ModelCount int    `json:"modelCount"`
+				Models     []struct {
+					ID string `json:"id"`
+				} `json:"models"`
+			} `json:"harnesses"`
+		} `json:"nodes"`
+	}
+
+	// Filter to local node + pi harness -> implies includeModels=true and skips remote ListProjectPaths.
+	tracker.mu.Lock()
+	tracker.projectNodes = nil
+	tracker.mu.Unlock()
+	localPiRaw := callOK("zavod_list_nodes", map[string]any{"nodeId": "local", "harness": "pi"})
+	var gotNodes parsedNodes
+	if err := json.Unmarshal([]byte(localPiRaw), &gotNodes); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotNodes.Nodes) != 1 || gotNodes.Nodes[0].NodeID != "local-hub" {
+		t.Fatalf("nodeId=local filter = %s", localPiRaw)
+	}
+	if len(gotNodes.Nodes[0].Harnesses) != 1 || gotNodes.Nodes[0].Harnesses[0].Harness != "pi" ||
+		gotNodes.Nodes[0].Harnesses[0].ModelCount != 1 || len(gotNodes.Nodes[0].Harnesses[0].Models) != 1 {
+		t.Fatalf("harness=pi should filter and include models: %s", localPiRaw)
+	}
+	tracker.mu.Lock()
+	queriedNodes := slices.Clone(tracker.projectNodes)
+	tracker.mu.Unlock()
+	if !slices.Equal(queriedNodes, []string{"local-hub"}) {
+		t.Fatalf("nodeId=local queried ListProjectPaths for %v, want [local-hub]", queriedNodes)
+	}
+
+	// Explicit includeModels=false overrides harness filter default.
+	noModelsRaw := callOK("zavod_list_nodes", map[string]any{"nodeId": "local", "harness": "codex", "includeModels": false})
+	if strings.Contains(noModelsRaw, `"models"`) {
+		t.Fatalf("explicit includeModels=false still returned models: %s", noModelsRaw)
+	}
+
+	// Nonexistent harness returns empty harnesses array (not null).
+	missingHarnessRaw := callOK("zavod_list_nodes", map[string]any{"nodeId": "local", "harness": "nonexistent"})
+	if !strings.Contains(missingHarnessRaw, `"harnesses":[]`) {
+		t.Fatalf("unknown harness should return empty harnesses array: %s", missingHarnessRaw)
+	}
+
+	// Unknown nodeId returns not found error.
+	missingNodeErr := callErr("zavod_list_nodes", map[string]any{"nodeId": "no-such-node"})
+	if !strings.Contains(strings.ToLower(missingNodeErr), "not found") {
+		t.Fatalf("unknown nodeId err = %q, want not found", missingNodeErr)
+	}
+
+	// D2: zavod_list_sessions default limit=20 and includePreview=false vs true (camelCase).
+	for i := range 22 {
+		created, cErr := eng.CreateSession(ctx, domain.CreateSessionCmd{
+			Title:   fmt.Sprintf("Listed Session %02d", i),
+			Harness: "codex",
+		})
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		if i == 21 {
+			// Populate a completed assistant result preview on the newest session.
+			msgRaw, _ := json.Marshal(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Final preview answer text",
+			})
+			turnRaw, _ := json.Marshal(domain.TurnEventPayload{
+				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+			})
+			if _, aErr := st.AppendEvents(ctx, created.Session.ID, []domain.NewStreamEvent{
+				{StreamID: "root", TurnID: "t-prev", Kind: domain.StreamEventKindMessage, PayloadJSON: msgRaw},
+				{StreamID: "root", TurnID: "t-prev", Kind: domain.StreamEventKindTurn, PayloadJSON: turnRaw},
+			}); aErr != nil {
+				t.Fatal(aErr)
+			}
+		}
+	}
+
+	defaultListRaw := callOK("zavod_list_sessions", map[string]any{})
+	var listParsed struct {
+		Sessions []struct {
+			ID            string `json:"id"`
+			ResultPreview *struct {
+				TurnID string `json:"turnId"`
+				Status string `json:"status"`
+				Text   string `json:"text"`
+			} `json:"resultPreview"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal([]byte(defaultListRaw), &listParsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listParsed.Sessions) != 20 {
+		t.Fatalf("default zavod_list_sessions returned %d sessions, want 20", len(listParsed.Sessions))
+	}
+	if strings.Contains(defaultListRaw, `"resultPreview"`) {
+		t.Fatalf("default zavod_list_sessions should omit resultPreview: %s", defaultListRaw)
+	}
+
+	previewListRaw := callOK("zavod_list_sessions", map[string]any{"limit": 25, "includePreview": true})
+	listParsed.Sessions = nil
+	if err := json.Unmarshal([]byte(previewListRaw), &listParsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listParsed.Sessions) != 23 {
+		t.Fatalf("zavod_list_sessions(limit=25) returned %d sessions, want 23", len(listParsed.Sessions))
+	}
+	if strings.Contains(previewListRaw, `"TurnID"`) || strings.Contains(previewListRaw, `"Text"`) {
+		t.Fatalf("resultPreview leaked PascalCase JSON keys: %s", previewListRaw)
+	}
+	var sawPreview bool
+	for _, s := range listParsed.Sessions {
+		if s.ResultPreview != nil && s.ResultPreview.TurnID == "t-prev" && s.ResultPreview.Status == "completed" && strings.Contains(s.ResultPreview.Text, "Final preview answer text") {
+			sawPreview = true
+			break
+		}
+	}
+	if !sawPreview {
+		t.Fatalf("includePreview=true missing camelCase resultPreview: %s", previewListRaw)
+	}
+
+	// D3: zavod_get_session default tail=10, compact metadata, and includeToolOutputs gating.
+	diagCreated, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:        "Dialogue Session",
+		Harness:      "codex",
+		ProjectPaths: []string{projDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []domain.NewStreamEvent
+	for i := 1; i <= 12; i++ {
+		msgRaw, _ := json.Marshal(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", Text: fmt.Sprintf("reply-%02d", i),
+		})
+		events = append(events, domain.NewStreamEvent{
+			StreamID: "root", TurnID: fmt.Sprintf("tr-%02d", i), Kind: domain.StreamEventKindMessage, PayloadJSON: msgRaw,
+		})
+	}
+	normalToolRaw, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:            domain.StreamEventKindToolCall,
+		ToolCallID:      "tc-public",
+		Name:            "run_command",
+		Status:          domain.ToolCallStatusCompleted,
+		Summary:         "go test ./...",
+		Output:          "PUBLIC_TOOL_STDOUT_PAYLOAD",
+		OutputTruncated: true,
+		Error:           "exit status 1",
+	})
+	const secretSentinel = "SECRET_TOOL_OUTPUT_NEVER_LEAK"
+	secretToolRaw, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:       domain.StreamEventKindToolCall,
+		ToolCallID: "tc-secret",
+		Name:       "run_command",
+		Status:     domain.ToolCallStatusCompleted,
+		Output:     secretSentinel,
+	})
+	turnDoneRaw, _ := json.Marshal(domain.TurnEventPayload{
+		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+	})
+	events = append(events,
+		domain.NewStreamEvent{StreamID: "root", TurnID: "tr-11", Kind: domain.StreamEventKindToolCall, PayloadJSON: normalToolRaw},
+		domain.NewStreamEvent{StreamID: "root", TurnID: "tr-11", Kind: domain.StreamEventKindToolCall, PayloadJSON: secretToolRaw, SecretToolCallID: "tc-secret"},
+		domain.NewStreamEvent{StreamID: "root", TurnID: "tr-12", Kind: domain.StreamEventKindTurn, PayloadJSON: turnDoneRaw},
+	)
+	if _, err := st.AppendEvents(ctx, diagCreated.Session.ID, events); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default tail=10, compact projects, no archive, no duplicate result when messages non-empty.
+	defGetRaw := callOK("zavod_get_session", map[string]any{"sessionId": diagCreated.Session.ID})
+	var defGet struct {
+		Projects []struct {
+			Name string `json:"name"`
+			Path string `json:"path"`
+			Kind string `json:"kind"`
+		} `json:"projects"`
+		HasMore      bool  `json:"hasMore"`
+		NextAfterSeq int64 `json:"nextAfterSeq"`
+		Messages     []struct {
+			Text string `json:"text"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(defGetRaw), &defGet); err != nil {
+		t.Fatal(err)
+	}
+	if len(defGet.Messages) != 10 || !defGet.HasMore || defGet.Messages[0].Text != "reply-03" || defGet.Messages[9].Text != "reply-12" {
+		t.Fatalf("default zavod_get_session tail=10 mismatch: len=%d hasMore=%v msgs=%+v", len(defGet.Messages), defGet.HasMore, defGet.Messages)
+	}
+	if len(defGet.Projects) != 1 || defGet.Projects[0].Name != "compact-repo" || defGet.Projects[0].Path == "" {
+		t.Fatalf("unexpected compact projects: %+v", defGet.Projects)
+	}
+	for _, forbiddenKey := range []string{`"BindingID"`, `"CanonicalPath"`, `"AgentKitTaskRef"`, `"archive"`, `"result"`} {
+		if strings.Contains(defGetRaw, forbiddenKey) {
+			t.Fatalf("zavod_get_session unexpectedly contained %s: %s", forbiddenKey, defGetRaw)
+		}
+	}
+
+	// When messages is empty (polling past lastSeq), result preview is included in camelCase.
+	caughtUpRaw := callOK("zavod_get_session", map[string]any{
+		"sessionId": diagCreated.Session.ID,
+		"afterSeq":  defGet.NextAfterSeq,
+	})
+	if !strings.Contains(caughtUpRaw, `"result":{"turnId":"tr-12","status":"completed","text":"reply-12"}`) {
+		t.Fatalf("empty-page zavod_get_session missing camelCase result fallback: %s", caughtUpRaw)
+	}
+
+	// includeTools=true omits tool output & outputTruncated while preserving summary/error/redacted.
+	toolsSummaryRaw := callOK("zavod_get_session", map[string]any{
+		"sessionId":    diagCreated.Session.ID,
+		"tail":         5,
+		"includeTools": true,
+	})
+	if strings.Contains(toolsSummaryRaw, "PUBLIC_TOOL_STDOUT_PAYLOAD") || strings.Contains(toolsSummaryRaw, `"outputTruncated"`) {
+		t.Fatalf("includeTools=true without includeToolOutputs should strip output/outputTruncated: %s", toolsSummaryRaw)
+	}
+	if !strings.Contains(toolsSummaryRaw, `"summary":"go test ./..."`) || !strings.Contains(toolsSummaryRaw, `"error":"exit status 1"`) || !strings.Contains(toolsSummaryRaw, `"redacted":true`) {
+		t.Fatalf("includeTools=true missing expected summary/error/redacted fields: %s", toolsSummaryRaw)
+	}
+
+	// includeToolOutputs=true implies includeTools=true, includes public output, keeps secret redacted.
+	toolsOutputRaw := callOK("zavod_get_session", map[string]any{
+		"sessionId":          diagCreated.Session.ID,
+		"tail":               5,
+		"includeToolOutputs": true,
+	})
+	if !strings.Contains(toolsOutputRaw, "PUBLIC_TOOL_STDOUT_PAYLOAD") || !strings.Contains(toolsOutputRaw, `"outputTruncated":true`) {
+		t.Fatalf("includeToolOutputs=true missing tool output or outputTruncated: %s", toolsOutputRaw)
+	}
+	if strings.Contains(toolsOutputRaw, secretSentinel) || !strings.Contains(toolsOutputRaw, `"redacted":true`) {
+		t.Fatalf("includeToolOutputs=true failed secret redaction: %s", toolsOutputRaw)
 	}
 }
