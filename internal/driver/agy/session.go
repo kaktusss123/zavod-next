@@ -28,6 +28,10 @@ type Session struct {
 	mu                  sync.Mutex
 	eventMu             sync.Mutex // orders ACP updates with delivery evidence and terminal events
 	nativeID            string
+	modelConfigID       string
+	thoughtConfigID     string
+	activeModelID       string
+	activeThinkingLevel string
 	modeUseConfigOption bool
 	modeConfigID        string
 	autoApproveBase     string

@@ -1061,6 +1061,8 @@ export interface components {
         ModelInfo: {
             id: string;
             displayName: string;
+            /** @description Optional provider identifier for multi-provider harnesses such as Pi. */
+            provider?: string;
             thinkingLevels?: string[];
             serviceTiers?: components["schemas"]["ServiceTierOption"][];
             defaultServiceTier?: string;
@@ -1139,6 +1141,8 @@ export interface components {
             supportsSessionHandoff?: boolean;
             /** @description Explicit confirmation from the owning node that it supports hidden subagent sessions (`kind=subagent`) and external subagent stream metadata. */
             supportsSubagentSessions?: boolean;
+            /** @description Explicit confirmation from the owning node that saved model, thinking level, and service tier changes apply automatically on the next turn without restarting the live harness process. */
+            supportsLiveTurnSettings?: boolean;
             /** @description Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node. */
             autoRenameEnabled?: boolean;
             capabilities: components["schemas"]["Capabilities"][];

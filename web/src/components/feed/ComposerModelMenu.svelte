@@ -16,6 +16,13 @@
   } from "../../lib/firstSendState.js";
   import { mergeFloatingStyle } from "../../lib/floating.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import {
+    countModelsByProvider,
+    extractProviderOrder,
+    groupModelsByProvider,
+    matchesModelSearch,
+    resolveModelProvider,
+  } from "../../lib/modelProvider.js";
   import type { ProcessRestartAvailability } from "../../lib/queuePresentation.js";
   import type { SessionLaunchComparison } from "../../lib/sessionRuntimeSettings.js";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
@@ -79,8 +86,12 @@
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let modelSearchEl = $state<HTMLInputElement | null>(null);
   let menuContentEl = $state<HTMLElement | null>(null);
+  let modelListEl = $state<HTMLDivElement | null>(null);
+  let providerListEl = $state<HTMLDivElement | null>(null);
   let skipCloseFocusRestore = false;
   let modelSearch = $state("");
+  let selectedProvider = $state<string | null>(null);
+  let phoneProviderExpanded = $state(false);
   let trackedSearchHarness: string | null = null;
 
   const capabilitiesList = $derived(params.capabilitiesList);
@@ -113,27 +124,15 @@
       ? (models.find((m) => m.id === activeCapability?.defaultModelId) ?? models[0])
       : null,
   );
-  const modelSavedText = $derived.by(() => {
-    const saved = modelState.saved;
-    if (!saved || saved.value !== modelId) return null;
-    const name = models.find((m) => m.id === saved.value)?.displayName ?? saved.value;
-    return `Модель «${name}» сохранена в настройках сессии.`;
+  const activeModelProvider = $derived.by(() => {
+    if (selectedModel) return resolveModelProvider(selectedModel, harness);
+    if (modelId) return resolveModelProvider(modelId, harness);
+    if (fallbackModel) return resolveModelProvider(fallbackModel, harness);
+    return null;
   });
-  const thinkingSavedText = $derived(
-    thinkingState.saved && thinkingState.saved.value === thinkingLevel
-      ? `Глубина «${thinkingState.saved.value}» сохранена в настройках сессии.`
-      : null,
+  const activeModelFullId = $derived(
+    selectedModel?.id ?? modelId ?? fallbackModel?.id ?? null,
   );
-  const serviceTierSavedText = $derived.by(() => {
-    const saved = serviceTierState.saved;
-    if (!saved || saved.value !== serviceTier) return null;
-    const label = formatServiceTierLabel(
-      saved.value,
-      selectedModel ?? fallbackModel,
-      activeCapability,
-    );
-    return `Скорость «${label}» сохранена в настройках сессии.`;
-  });
   const thinkingLevels = $derived<readonly string[]>(
     getAllowedThinkingLevels(activeCapability, selectedModel ?? fallbackModel),
   );
@@ -262,15 +261,43 @@
         )
       : null,
   );
+  const providers = $derived(extractProviderOrder(models, harness));
+  const hasMultiProviders = $derived(providers.length >= 2);
+  const showProviderColumn = $derived(!isPhone && hasMultiProviders && models.length > 0);
+  const effectiveSelectedProvider = $derived(
+    selectedProvider && providers.includes(selectedProvider) ? selectedProvider : null,
+  );
+  const searchMatchedModels = $derived.by(() =>
+    models.filter((m) => matchesModelSearch(m, modelSearch, harness)),
+  );
+  const providerMatchCounts = $derived(
+    countModelsByProvider(searchMatchedModels, harness),
+  );
   const filteredModels = $derived.by(() => {
-    const needle = modelSearch.trim().toLowerCase();
-    if (!needle) return models;
-    return models.filter(
-      (m) =>
-        m.displayName.toLowerCase().includes(needle) ||
-        m.id.toLowerCase().includes(needle),
+    if (!effectiveSelectedProvider) return searchMatchedModels;
+    return searchMatchedModels.filter(
+      (m) => resolveModelProvider(m, harness) === effectiveSelectedProvider,
     );
   });
+  const groupedModels = $derived.by(() =>
+    hasMultiProviders && effectiveSelectedProvider === null
+      ? groupModelsByProvider(filteredModels, harness)
+      : null,
+  );
+  const currentProviderMatchCount = $derived(
+    effectiveSelectedProvider
+      ? (providerMatchCounts[effectiveSelectedProvider] ?? 0)
+      : searchMatchedModels.length,
+  );
+  const popoverWidthClass = $derived(
+    showProviderColumn
+      ? showExecutorRail
+        ? "w-[min(35.5rem,calc(100vw-16px))]"
+        : "w-[min(32rem,calc(100vw-16px))]"
+      : showExecutorRail
+        ? "w-[min(27.625rem,calc(100vw-16px))]"
+        : "w-[min(23.25rem,calc(100vw-16px))]",
+  );
   const hasRuntimeSection = $derived(
     mode === "session" &&
       Boolean(
@@ -291,7 +318,22 @@
     if (!isOpen || currentHarness !== trackedSearchHarness) {
       trackedSearchHarness = currentHarness;
       modelSearch = "";
+      selectedProvider = null;
+      phoneProviderExpanded = false;
     }
+  });
+
+  $effect(() => {
+    if (!open) return;
+    const listEl = modelListEl;
+    if (!listEl) return;
+    const raf = requestAnimationFrame(() => {
+      const activeBtn = listEl.querySelector<HTMLElement>('[data-active-model="true"]');
+      if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+        activeBtn.scrollIntoView({ block: "nearest" });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
   });
 
   $effect(() => {
@@ -309,6 +351,7 @@
     [
       "Модель и рассуждение",
       harness ?? "",
+      activeModelProvider ?? "",
       modelLabel,
       thinkingLevel ?? "",
       activeSpeedBadge ?? "",
@@ -317,6 +360,39 @@
       .filter(Boolean)
       .join(": "),
   );
+
+  function selectProvider(provider: string | null): void {
+    selectedProvider = provider;
+    phoneProviderExpanded = false;
+  }
+
+  function handleProviderKeydown(event: KeyboardEvent): void {
+    if (!providerListEl) return;
+    const buttons = Array.from(
+      providerListEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    );
+    if (buttons.length === 0) return;
+    const currentIdx = buttons.indexOf(event.currentTarget as HTMLButtonElement);
+    let nextIdx = -1;
+    switch (event.key) {
+      case "ArrowDown":
+        nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % buttons.length;
+        break;
+      case "ArrowUp":
+        nextIdx = currentIdx <= 0 ? buttons.length - 1 : currentIdx - 1;
+        break;
+      case "Home":
+        nextIdx = 0;
+        break;
+      case "End":
+        nextIdx = buttons.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    buttons[nextIdx]?.focus();
+  }
 
   async function handleModelClick(
     targetModel: Capabilities["models"][number],
@@ -388,16 +464,109 @@
 
 </script>
 
+{#snippet providerOptions(variant: "desktop" | "phone")}
+  {@const itemClass =
+    variant === "phone"
+      ? "rounded-[0.375rem] px-2.5 py-1.5 hover:bg-[#2a2a2a] min-h-[44px]"
+      : "rounded-[0.4375rem] px-2 py-[0.3125rem] hover:bg-[#303030] min-h-[2rem]"}
+  {@const countClass = variant === "phone" ? "text-[0.75rem]" : "text-[0.71875rem]"}
+  <button
+    type="button"
+    data-testid="composer-provider-option"
+    data-provider="all"
+    aria-pressed={effectiveSelectedProvider === null}
+    onclick={() => selectProvider(null)}
+    onkeydown={variant === "desktop" ? handleProviderKeydown : undefined}
+    class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {itemClass} {effectiveSelectedProvider === null
+      ? 'bg-[#252525] font-medium text-white'
+      : 'bg-transparent font-normal text-[#d8d8d4]'}"
+  >
+    <span class="min-w-0 truncate">Все</span>
+    <span class="shrink-0 tabular-nums text-[#8e8e88] {countClass}">
+      {searchMatchedModels.length}
+    </span>
+  </button>
+  {#each providers as provider (provider)}
+    {@const active = effectiveSelectedProvider === provider}
+    {@const hasActiveModel = activeModelProvider === provider}
+    {@const count = providerMatchCounts[provider] ?? 0}
+    {@const dimmed = modelSearch.trim().length > 0 && count === 0 && !active}
+    <button
+      type="button"
+      data-testid="composer-provider-option"
+      data-provider={provider}
+      aria-pressed={active}
+      onclick={() => selectProvider(provider)}
+      onkeydown={variant === "desktop" ? handleProviderKeydown : undefined}
+      class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {itemClass} {active
+        ? 'bg-[#252525] font-medium text-white'
+        : 'bg-transparent font-normal text-[#d8d8d4]'} {dimmed ? 'opacity-45' : ''}"
+    >
+      <span class="flex min-w-0 items-center gap-1.5">
+        {#if hasActiveModel}
+          <span
+            aria-hidden="true"
+            data-active-provider-dot="true"
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
+          ></span>
+        {/if}
+        <span class="min-w-0 truncate">{provider}</span>
+      </span>
+      <span class="shrink-0 tabular-nums text-[#8e8e88] {countClass}">
+        {count}
+      </span>
+    </button>
+  {/each}
+{/snippet}
+
+{#snippet modelRow(model: Capabilities["models"][number])}
+  {@const active = model.id === modelId}
+  {@const attempted = modelIssue?.attemptedValue === model.id && !active}
+  {@const attemptedUncertain = modelIssue?.uncertain ?? false}
+  <button
+    type="button"
+    data-model-id={model.id}
+    data-active-model={active ? "true" : undefined}
+    aria-pressed={active}
+    disabled={disabled || modelSaving}
+    onclick={() => void handleModelClick(model)}
+    class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+      ? 'min-h-[44px]'
+      : 'min-h-[2.0625rem]'} {active
+      ? 'bg-[#252525] text-white'
+      : attempted
+        ? attemptedUncertain
+          ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-[#e5e5e5]'
+          : 'border border-status-danger/35 bg-status-danger-soft/40 text-[#e5e5e5]'
+        : 'bg-transparent text-[#e5e5e5]'}"
+  >
+    <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
+    {#if active}
+      <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
+    {:else if attempted}
+      <span
+        class="shrink-0 text-[0.625rem] {attemptedUncertain
+          ? 'text-status-uncertain'
+          : 'text-status-danger'}"
+      >
+        {attemptedUncertain ? "исход неизвестен" : "отклонено"}
+      </span>
+    {/if}
+  </button>
+{/snippet}
+
 {#if activeCapability || harness || capabilitiesList.length > 0}
   <Tooltip
-    text="Среда, модель и рассуждение"
+    text={activeModelProvider && !errorSummary && !notice && !hasConflict && !effectiveDisabledReason
+      ? (activeModelFullId ?? modelLabel)
+      : "Среда, модель и рассуждение"}
     detail={errorSummary ?? notice ??
       (disabled && effectiveDisabledReason
         ? effectiveDisabledReason
         : hasConflict
           ? "Выбранная модель или глубина больше недоступны на этой машине"
           : effectiveDisabledReason)}
-    disabled={open || (!effectiveDisabledReason && !errorSummary && !hasConflict)}
+    disabled={open || (!effectiveDisabledReason && !errorSummary && !hasConflict && !activeModelProvider)}
     placement="top"
   >
     <Popover.Root bind:open>
@@ -412,7 +581,9 @@
             aria-label={triggerAriaLabel}
             class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] text-[0.875rem] leading-[1.125rem] font-medium text-[#d2d2d2] transition-colors hover:bg-[#202020] hover:text-white data-[state=open]:bg-[#202020] data-[state=open]:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
-              : 'min-h-[1.75rem] px-2 py-[0.3125rem]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
+              : activeModelProvider
+                ? 'min-h-[2rem] px-2 py-[0.1875rem]'
+                : 'min-h-[1.75rem] px-2 py-[0.3125rem]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
           >
             {#if notice}
               <span class="text-[#efb17e]" role="img" aria-label={notice}>!</span>
@@ -430,8 +601,19 @@
                 <span class="max-w-full truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
                   {modelLabel}
                 </span>
-                {#if thinkingLevel || activeSpeedBadge}
+                {#if activeModelProvider || thinkingLevel || activeSpeedBadge}
                   <span class="flex max-w-full items-center gap-1 truncate text-[0.6875rem] font-normal">
+                    {#if activeModelProvider}
+                      <span
+                        data-testid="composer-model-provider"
+                        class="truncate text-[#8e8e88]"
+                      >
+                        {activeModelProvider}
+                      </span>
+                      {#if thinkingLevel}
+                        <span aria-hidden="true" class="shrink-0 text-[#666660]">·</span>
+                      {/if}
+                    {/if}
                     {#if thinkingLevel}
                       <span class="truncate {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
                         {thinkingLevel}
@@ -449,6 +631,35 @@
                     {/if}
                   </span>
                 {/if}
+              </span>
+            {:else if activeModelProvider}
+              <span class="flex min-w-0 flex-col items-start text-left">
+                <span class="flex min-w-0 max-w-full items-baseline gap-1.5 leading-[1.1]">
+                  <span class="max-w-[11.25rem] truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
+                    {modelLabel}
+                  </span>
+                  {#if thinkingLevel}
+                    <span class="shrink-0 text-[0.75rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                      {thinkingLevel}
+                    </span>
+                  {/if}
+                  {#if activeSpeedBadge}
+                    <span
+                      data-testid="composer-speed-badge"
+                      class="shrink-0 rounded px-1 py-px text-[0.625rem] leading-none font-medium {serviceTierUnavailable
+                        ? 'bg-[#efb17e]/15 text-[#efb17e]'
+                        : 'bg-[#2a2a2a] text-[#e0e0e0]'}"
+                    >
+                      {activeSpeedBadge}
+                    </span>
+                  {/if}
+                </span>
+                <span
+                  data-testid="composer-model-provider"
+                  class="max-w-[11.25rem] truncate text-[0.6875rem] leading-[1.15] font-normal text-[#8e8e88]"
+                >
+                  {activeModelProvider}
+                </span>
               </span>
             {:else}
               <span class="max-w-[11.25rem] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
@@ -522,9 +733,7 @@
                   props.style,
                   `var(${popoverZIndexVar})`,
                 )}
-                class="flex {showExecutorRail
-                  ? 'w-[min(27.625rem,calc(100vw-16px))]'
-                  : 'w-[min(23.25rem,calc(100vw-16px))]'} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+                class="flex {popoverWidthClass} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
               >
           {#if hasConflict}
             <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
@@ -593,6 +802,7 @@
           <div
             class="model-picker-grid grid min-h-0 flex-1"
             data-has-rail={showExecutorRail ? "true" : "false"}
+            data-has-providers={showProviderColumn ? "true" : "false"}
             data-has-depth={showRightColumn ? "true" : "false"}
             data-phone={isPhone ? "true" : "false"}
           >
@@ -628,22 +838,32 @@
               </aside>
             {/if}
 
+            {#if showProviderColumn}
+              <aside
+                aria-label="Провайдер"
+                data-testid="composer-provider-column"
+                class="model-picker-providers flex min-h-0 flex-col border-r border-[#303030] p-[0.4375rem]"
+              >
+                <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                  Провайдер
+                </div>
+                <div
+                  bind:this={providerListEl}
+                  class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain"
+                >
+                  {@render providerOptions("desktop")}
+                </div>
+              </aside>
+            {/if}
+
             <section
               aria-label="Модель"
-              class="flex min-h-0 flex-col overflow-y-auto overscroll-contain p-[0.4375rem]"
+              class="flex min-h-0 flex-col overflow-hidden p-[0.4375rem]"
             >
               {#if notice}
-                <div role="status" class="px-2.5 py-2 text-xs leading-snug text-[#efb17e]">{notice}</div>
+                <div role="status" class="shrink-0 px-2.5 py-2 text-xs leading-snug text-[#efb17e]">{notice}</div>
               {/if}
               {#if activeCapability && (models.length > 0 || !modelUnavailable)}
-                {#if modelSavedText}
-                  <div
-                    data-testid="composer-model-saved-note"
-                    class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
-                  >
-                    {modelSavedText}
-                  </div>
-                {/if}
                 {#if models.length === 0}
                   <div
                     data-testid="composer-model-catalog-empty"
@@ -732,8 +952,8 @@
                       bind:this={modelSearchEl}
                       type="search"
                       data-testid="composer-model-search"
-                      placeholder="Поиск моделей"
-                      aria-label="Поиск моделей"
+                      placeholder={hasMultiProviders ? "Поиск модели или провайдера" : "Поиск моделей"}
+                      aria-label={hasMultiProviders ? "Поиск модели или провайдера" : "Поиск моделей"}
                       bind:value={modelSearch}
                       class="h-[1.9375rem] min-w-0 flex-1 rounded-[0.4375rem] border-0 bg-[#1d1d1d] px-2 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
                     />
@@ -764,51 +984,129 @@
                       </Tooltip>
                     {/if}
                   </div>
-                  {#if filteredModels.length === 0}
-                    <div
-                      data-testid="composer-model-empty"
-                      class="px-2 py-2 text-[0.78125rem] text-[#999999]"
-                    >
-                      Модель не найдена
-                    </div>
-                  {:else}
-                    <div class="flex flex-col gap-0.5">
-                      {#each filteredModels as model (model.id)}
-                        {@const active = model.id === modelId}
-                        {@const attempted =
-                          modelIssue?.attemptedValue === model.id && !active}
-                        {@const attemptedUncertain = modelIssue?.uncertain ?? false}
-                        <button
-                          type="button"
-                          aria-pressed={active}
-                          disabled={disabled || modelSaving}
-                          onclick={() => void handleModelClick(model)}
-                          class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
-                            ? 'min-h-[44px]'
-                            : 'min-h-[2.0625rem]'} {active
-                            ? 'bg-[#252525] text-white'
-                            : attempted
-                              ? attemptedUncertain
-                                ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-[#e5e5e5]'
-                                : 'border border-status-danger/35 bg-status-danger-soft/40 text-[#e5e5e5]'
-                              : 'bg-transparent text-[#e5e5e5]'}"
-                        >
-                          <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
-                          {#if active}
-                            <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
-                          {:else if attempted}
+                  {#if isPhone && hasMultiProviders}
+                    <div class="mb-1 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="composer-provider-toggle"
+                        aria-expanded={phoneProviderExpanded}
+                        onclick={() => (phoneProviderExpanded = !phoneProviderExpanded)}
+                        class="flex w-full items-center justify-between gap-2 rounded-[0.4375rem] border border-[#2d2d2d] bg-[#1b1b1b] px-2.5 py-1.5 text-left text-[0.8125rem] text-[#e5e5e5] transition-colors hover:bg-[#242424] cursor-pointer {isPhone
+                          ? 'min-h-[44px]'
+                          : 'min-h-[2rem]'}"
+                      >
+                        <span class="flex min-w-0 items-center gap-1.5">
+                          <span class="shrink-0 text-[#999992]">Провайдер:</span>
+                          {#if effectiveSelectedProvider && activeModelProvider === effectiveSelectedProvider}
                             <span
-                              class="shrink-0 text-[0.625rem] {attemptedUncertain
-                                ? 'text-status-uncertain'
-                                : 'text-status-danger'}"
-                            >
-                              {attemptedUncertain ? "исход неизвестен" : "отклонено"}
-                            </span>
+                              aria-hidden="true"
+                              data-active-provider-dot="true"
+                              class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
+                            ></span>
                           {/if}
-                        </button>
-                      {/each}
+                          <span class="min-w-0 truncate font-medium text-white">
+                            {effectiveSelectedProvider ?? "Все"}
+                          </span>
+                          <span class="shrink-0 tabular-nums text-[0.75rem] text-[#8e8e88]">
+                            ({currentProviderMatchCount})
+                          </span>
+                        </span>
+                        <Icon
+                          name="chevron-down"
+                          size={14}
+                          class="shrink-0 text-[#999992] transition-transform duration-150 {phoneProviderExpanded ? 'rotate-180' : ''}"
+                        />
+                      </button>
+                      {#if phoneProviderExpanded}
+                        <div
+                          data-testid="composer-provider-inline-list"
+                          class="mt-1 flex max-h-[12rem] flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-[0.4375rem] border border-[#2d2d2d] bg-[#181818] p-1"
+                        >
+                          {@render providerOptions("phone")}
+                        </div>
+                      {/if}
                     </div>
                   {/if}
+                  <div
+                    bind:this={modelListEl}
+                    class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                  >
+                    {#if filteredModels.length === 0}
+                      {#if effectiveSelectedProvider && searchMatchedModels.length > 0}
+                        <div
+                          data-testid="composer-model-empty"
+                          class="flex flex-col items-start gap-2 px-2 py-2.5 text-[0.78125rem] text-[#999999]"
+                        >
+                          <span>В «{effectiveSelectedProvider}» ничего не найдено</span>
+                          <button
+                            type="button"
+                            data-testid="composer-provider-show-all"
+                            onclick={() => selectProvider(null)}
+                            class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.75rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] cursor-pointer {isPhone
+                              ? 'min-h-[44px] px-3'
+                              : ''}"
+                          >
+                            Показать во всех ({searchMatchedModels.length})
+                          </button>
+                        </div>
+                      {:else}
+                        <div class="flex flex-col items-start gap-2 px-2 py-2 text-[0.78125rem] text-[#999999]">
+                          <span data-testid="composer-model-empty">Модель не найдена</span>
+                          {#if modelSearch.trim().length > 0}
+                            <button
+                              type="button"
+                              data-testid="composer-model-search-reset"
+                              onclick={() => {
+                                modelSearch = "";
+                                modelSearchEl?.focus();
+                              }}
+                              class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.75rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] cursor-pointer {isPhone
+                                ? 'min-h-[44px] px-3'
+                                : ''}"
+                            >
+                              Сбросить поиск
+                            </button>
+                          {/if}
+                        </div>
+                      {/if}
+                    {:else if groupedModels}
+                      <div class="flex flex-col gap-1.5">
+                        {#each groupedModels as group (group.provider ?? "__ungrouped__")}
+                          <div class="flex flex-col gap-0.5">
+                            {#if group.provider}
+                              <div
+                                data-testid="composer-provider-group-header"
+                                data-provider={group.provider}
+                                class="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-[#252525] bg-[#151515]/95 px-2 py-1 text-[0.71875rem] font-medium tracking-[0.02em] text-[#999992] backdrop-blur-xs"
+                              >
+                                <span class="flex min-w-0 items-center gap-1.5">
+                                  {#if activeModelProvider === group.provider}
+                                    <span
+                                      aria-hidden="true"
+                                      class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
+                                    ></span>
+                                  {/if}
+                                  <span class="min-w-0 truncate">{group.provider}</span>
+                                </span>
+                                <span class="shrink-0 tabular-nums text-[#787872]">
+                                  {group.models.length}
+                                </span>
+                              </div>
+                            {/if}
+                            {#each group.models as model (model.id)}
+                              {@render modelRow(model)}
+                            {/each}
+                          </div>
+                        {/each}
+                      </div>
+                    {:else}
+                      <div class="flex flex-col gap-0.5">
+                        {#each filteredModels as model (model.id)}
+                          {@render modelRow(model)}
+                        {/each}
+                      </div>
+                    {/if}
+                  </div>
                 {/if}
               {:else if mode === "session" && !activeCapability}
                 <div class="flex flex-col gap-2 rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
@@ -855,14 +1153,6 @@
                     <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
                       Глубина
                     </div>
-                    {#if thinkingSavedText}
-                      <div
-                        data-testid="composer-thinking-saved-note"
-                        class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[#cccccc]"
-                      >
-                        {thinkingSavedText}
-                      </div>
-                    {/if}
                     <div class="flex flex-col gap-0.5">
                       {#each thinkingLevels as level (level)}
                         {@const active = level === thinkingLevel}
@@ -915,14 +1205,6 @@
                         </span>
                       {/if}
                     </div>
-                    {#if serviceTierSavedText}
-                      <div
-                        data-testid="composer-speed-saved-note"
-                        class="mb-1.5 rounded-[0.4375rem] border border-[#303030] bg-[#1d1d1d] px-2 py-1 text-[0.71875rem] leading-snug text-[#cccccc]"
-                      >
-                        {serviceTierSavedText}
-                      </div>
-                    {/if}
                     <SegmentedControl
                       options={serviceTierSegmentedOptions}
                       value={serviceTier}
@@ -991,20 +1273,36 @@
 {/if}
 
 <style>
-  .model-picker-grid[data-has-rail="true"][data-has-depth="true"] {
+  .model-picker-grid[data-phone="false"][data-has-rail="true"][data-has-providers="false"][data-has-depth="true"] {
     grid-template-columns: 3.25rem minmax(0, 1.55fr) minmax(7rem, 1fr);
   }
 
-  .model-picker-grid[data-has-rail="true"][data-has-depth="false"] {
+  .model-picker-grid[data-phone="false"][data-has-rail="true"][data-has-providers="false"][data-has-depth="false"] {
     grid-template-columns: 3.25rem minmax(0, 1fr);
   }
 
-  .model-picker-grid[data-has-rail="false"][data-has-depth="true"] {
+  .model-picker-grid[data-phone="false"][data-has-rail="false"][data-has-providers="false"][data-has-depth="true"] {
     grid-template-columns: minmax(0, 1.55fr) minmax(7rem, 1fr);
   }
 
-  .model-picker-grid[data-has-rail="false"][data-has-depth="false"] {
+  .model-picker-grid[data-phone="false"][data-has-rail="false"][data-has-providers="false"][data-has-depth="false"] {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .model-picker-grid[data-phone="false"][data-has-rail="true"][data-has-providers="true"][data-has-depth="true"] {
+    grid-template-columns: 3.25rem 10.5rem minmax(0, 1.55fr) minmax(7rem, 1fr);
+  }
+
+  .model-picker-grid[data-phone="false"][data-has-rail="true"][data-has-providers="true"][data-has-depth="false"] {
+    grid-template-columns: 3.25rem 10.5rem minmax(0, 1fr);
+  }
+
+  .model-picker-grid[data-phone="false"][data-has-rail="false"][data-has-providers="true"][data-has-depth="true"] {
+    grid-template-columns: 10.5rem minmax(0, 1.55fr) minmax(7rem, 1fr);
+  }
+
+  .model-picker-grid[data-phone="false"][data-has-rail="false"][data-has-providers="true"][data-has-depth="false"] {
+    grid-template-columns: 10.5rem minmax(0, 1fr);
   }
 
   .model-picker-grid[data-phone="true"][data-has-depth="true"] {
@@ -1024,13 +1322,11 @@
   }
 
   @media (max-width: 620px) {
-    .model-picker-grid[data-has-rail="true"][data-has-depth="true"],
-    .model-picker-grid[data-has-rail="false"][data-has-depth="true"] {
+    .model-picker-grid[data-phone][data-has-rail][data-has-providers][data-has-depth="true"] {
       grid-template-columns: minmax(0, 1.25fr) minmax(6.25rem, 1fr);
     }
 
-    .model-picker-grid[data-has-rail="true"][data-has-depth="false"],
-    .model-picker-grid[data-has-rail="false"][data-has-depth="false"] {
+    .model-picker-grid[data-phone][data-has-rail][data-has-providers][data-has-depth="false"] {
       grid-template-columns: minmax(0, 1fr);
     }
 
@@ -1038,6 +1334,13 @@
       grid-column: 1 / -1;
       flex-direction: row;
       flex-wrap: wrap;
+      border-right: 0;
+      border-bottom: 1px solid #303030;
+    }
+
+    .model-picker-grid > .model-picker-providers {
+      grid-column: 1 / -1;
+      max-height: 8.5rem;
       border-right: 0;
       border-bottom: 1px solid #303030;
     }

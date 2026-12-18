@@ -498,12 +498,22 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return nil
 	})
 
+	turnSess := work.session
+	if freshSess, gErr := e.store.GetSession(ctx, cmd.SessionID); gErr == nil {
+		turnSess = freshSess
+	}
+
 	// A possibly delivered start continues to own the turn until a terminal event or process exit.
 	releaseTurn = false
 	outcome := ds.SendInput(ctx, domain.TurnInput{
 		TurnID:      turnID,
 		Text:        combineHandoffBrief(work.handoffBrief, formatDriverInputText(cmd.Text, resolvedSecrets)),
 		Attachments: cmd.Attachments,
+		Settings: &domain.TurnSettings{
+			ModelID:       turnSess.ModelID,
+			ThinkingLevel: turnSess.ThinkingLevel,
+			ServiceTier:   turnSess.ServiceTier,
+		},
 	}, guard)
 
 	state := normalizeDeliveryState(outcome.State)

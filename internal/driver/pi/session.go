@@ -1,9 +1,12 @@
 package pi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +32,7 @@ type activeTurn struct {
 	settleDone chan struct{}
 	writes     map[*turnWrite]struct{}
 	steers     []*steerAttempt
+	sent       *domain.ExecutionSettings // guarded by Session.mu
 
 	// Only the stdout reader updates observations until settling starts.
 	// onExit runs after the stdout reader drains.
@@ -57,7 +61,6 @@ type Session struct {
 	ready        chan struct{}
 	rpc          *rpcClient
 	nativeID     string
-	contextLimit int64
 	needsRestart atomic.Bool
 
 	// settleCtx unblocks post-turn RPC/steer waits on Close or process exit.
@@ -69,6 +72,9 @@ type Session struct {
 
 	// mu never guards a blocking write or a callback to the engine.
 	mu                  sync.Mutex
+	contextLimit        int64
+	activeModelID       string
+	activeThinkingLevel string
 	turn                *activeTurn
 	compactionTurnID    *string
 	dialogs             map[string]*pendingDialog
@@ -109,6 +115,14 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 	if err != nil {
 		return deliveryOutcome(false, err)
 	}
+	if input.Settings != nil {
+		if wantModel := strings.TrimSpace(input.Settings.ModelID); wantModel != "" {
+			provider, modelID, ok := strings.Cut(wantModel, "/")
+			if !ok || provider == "" || modelID == "" {
+				return deliveryOutcome(false, fmt.Errorf("%w: Pi model must be provider/model", domain.ErrBadRequest))
+			}
+		}
+	}
 
 	s.mu.Lock()
 	switch {
@@ -127,8 +141,176 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 		tools: make(map[string]domain.ToolCallEventPayload),
 	}
 	s.turn = turn
+	curModel := s.activeModelID
+	curThinking := s.activeThinkingLevel
 	s.mu.Unlock()
+
+	if input.Settings != nil {
+		if outcome, failed := s.applyTurnSettings(ctx, turn, input.Settings, curModel, curThinking, guard); failed {
+			return outcome
+		}
+	}
 	return s.send(ctx, turn, "prompt", params, guard)
+}
+
+func (s *Session) applyTurnSettings(
+	ctx context.Context,
+	turn *activeTurn,
+	settings *domain.TurnSettings,
+	curModel, curThinking string,
+	guard domain.DeliveryGuard,
+) (domain.DeliveryOutcome, bool) {
+	wantModel := strings.TrimSpace(settings.ModelID)
+	wantThinking := strings.TrimSpace(settings.ThinkingLevel)
+	needModel := wantModel != "" && wantModel != curModel
+	needThinking := wantThinking != "" && (wantThinking != curThinking || needModel)
+	if !needModel && !needThinking {
+		return domain.DeliveryOutcome{}, false
+	}
+
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	writer := &turnWrite{cancel: cancel}
+	s.mu.Lock()
+	if s.closed || s.turn != turn || turn.stopping || s.needsRestart.Load() {
+		needsRestart := s.needsRestart.Load()
+		if s.turn == turn {
+			s.turn = nil
+		}
+		s.mu.Unlock()
+		if needsRestart {
+			return conflict("process_restart_required"), true
+		}
+		return deliveryOutcome(false, domain.ErrLaunchSuperseded), true
+	}
+	turn.writes[writer] = struct{}{}
+	s.mu.Unlock()
+
+	detachOnFail := func(err error) (domain.DeliveryOutcome, bool) {
+		s.mu.Lock()
+		delete(turn.writes, writer)
+		stoppingOrClosed := s.closed || turn.stopping
+		needsRestart := s.needsRestart.Load()
+		if s.turn == turn && !turn.ref.started && !turn.settling {
+			s.turn = nil
+		}
+		s.mu.Unlock()
+		if needsRestart {
+			return conflict("process_restart_required"), true
+		}
+		if stoppingOrClosed && errors.Is(err, context.Canceled) {
+			return deliveryOutcome(false, domain.ErrLaunchSuperseded), true
+		}
+		return deliveryOutcome(false, err), true
+	}
+
+	checkTurnWritableLocked := func() error {
+		switch {
+		case s.needsRestart.Load():
+			return fmt.Errorf("%w: process_restart_required", domain.ErrConflict)
+		case s.closed || s.turn != turn || turn.stopping || turn.settling:
+			return domain.ErrLaunchSuperseded
+		default:
+			return nil
+		}
+	}
+	withAttempt := guard.WithWriteAttempt
+	setterGuard := domain.DeliveryGuard{
+		BeforeWrite: func() error {
+			s.mu.Lock()
+			err := checkTurnWritableLocked()
+			s.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			if guard.BeforeWrite != nil {
+				return guard.BeforeWrite()
+			}
+			return nil
+		},
+		WithWriteAttempt: func(write func()) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if err := checkTurnWritableLocked(); err != nil {
+				return err
+			}
+			return withWriteAttempt(withAttempt, write)
+		},
+	}
+
+	var sent domain.ExecutionSettings
+	if needModel {
+		provider, modelID, _ := strings.Cut(wantModel, "/")
+		res := s.rpc.call(callCtx, callCtx, "set_model", map[string]any{"provider": provider, "modelId": modelID}, setterGuard, nil)
+		if res.err != nil {
+			var rejected *commandError
+			if res.written && !errors.As(res.err, &rejected) {
+				s.mu.Lock()
+				s.activeModelID = ""
+				s.activeThinkingLevel = ""
+				s.mu.Unlock()
+			}
+			return detachOnFail(res.err)
+		}
+		var selected modelWire
+		var contextLimit int64
+		if trimmed := bytes.TrimSpace(res.data); len(trimmed) > 0 && json.Unmarshal(trimmed, &selected) == nil &&
+			selected.ContextWindow != nil && *selected.ContextWindow > 0 {
+			contextLimit = *selected.ContextWindow
+		}
+		s.mu.Lock()
+		s.activeModelID = wantModel
+		s.contextLimit = contextLimit
+		s.activeThinkingLevel = ""
+		s.mu.Unlock()
+		sent.ModelID = wantModel
+		if s.sink != nil {
+			upsertCtx, cancelUpsert := context.WithTimeout(context.Background(), eventTimeout)
+			_ = s.sink.OnStreamUpsert(upsertCtx, domain.Stream{
+				ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
+				Title: "Main", Harness: HarnessName, ModelID: wantModel,
+				Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
+			})
+			cancelUpsert()
+		}
+	}
+
+	if needThinking {
+		res := s.rpc.call(callCtx, callCtx, "set_thinking_level", map[string]any{"level": wantThinking}, setterGuard, nil)
+		if res.err != nil {
+			var rejected *commandError
+			if res.written && !errors.As(res.err, &rejected) {
+				s.mu.Lock()
+				s.activeThinkingLevel = ""
+				s.mu.Unlock()
+			}
+			return detachOnFail(res.err)
+		}
+		s.mu.Lock()
+		s.activeThinkingLevel = wantThinking
+		s.mu.Unlock()
+		sent.ThinkingLevel = wantThinking
+	}
+
+	s.mu.Lock()
+	delete(turn.writes, writer)
+	if s.closed || s.turn != turn || turn.stopping || turn.settling || s.needsRestart.Load() {
+		needsRestart := s.needsRestart.Load()
+		if s.turn == turn && !turn.ref.started && !turn.settling {
+			s.turn = nil
+		}
+		s.mu.Unlock()
+		if needsRestart {
+			return conflict("process_restart_required"), true
+		}
+		return deliveryOutcome(false, domain.ErrLaunchSuperseded), true
+	}
+	if sent != (domain.ExecutionSettings{}) {
+		sent.Harness = HarnessName
+		turn.sent = &sent
+	}
+	s.mu.Unlock()
+	return domain.DeliveryOutcome{}, false
 }
 
 func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {

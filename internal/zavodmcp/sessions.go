@@ -71,7 +71,7 @@ type createSessionInput struct {
 	Kind             string   `json:"kind,omitempty" jsonschema:"Session kind: 'standard' (default, visible in sidebar) or 'subagent' (hidden child session that automatically wakes this parent session on completion)."`
 	Harness          string   `json:"harness" jsonschema:"Harness name (e.g. codex, agy, pi). Call zavod_list_nodes to see available harnesses."`
 	Title            string   `json:"title,omitempty" jsonschema:"Optional session title."`
-	ModelID          string   `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness."`
+	ModelID          string   `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness (exact id from zavod_list_nodes, e.g. 'provider/model' for Pi)."`
 	ThinkingLevel    string   `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking level supported by the model."`
 	ServiceTier      string   `json:"serviceTier,omitempty" jsonschema:"Optional service tier supported by the model."`
 	PermissionMode   string   `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness."`
@@ -95,7 +95,7 @@ type controlSessionInput struct {
 	SessionID      string  `json:"sessionId" jsonschema:"Target session ID."`
 	Action         string  `json:"action" jsonschema:"Control action: 'stop', 'restart', 'archive', 'unarchive', or 'patch'."`
 	Title          *string `json:"title,omitempty" jsonschema:"New session title (only valid with action='patch')."`
-	ModelID        *string `json:"modelId,omitempty" jsonschema:"New model ID (only valid with action='patch')."`
+	ModelID        *string `json:"modelId,omitempty" jsonschema:"New model ID (only valid with action='patch'; exact id from zavod_list_nodes, applied on the next turn)."`
 	ThinkingLevel  *string `json:"thinkingLevel,omitempty" jsonschema:"New thinking level (only valid with action='patch')."`
 	ServiceTier    *string `json:"serviceTier,omitempty" jsonschema:"New service tier (only valid with action='patch')."`
 	PermissionMode *string `json:"permissionMode,omitempty" jsonschema:"New permission mode (only valid with action='patch')."`
@@ -104,6 +104,7 @@ type controlSessionInput struct {
 type mcpModelSummary struct {
 	ID                 string                     `json:"id"`
 	DisplayName        string                     `json:"displayName,omitempty"`
+	Provider           string                     `json:"provider,omitempty"`
 	ThinkingLevels     []string                   `json:"thinkingLevels,omitempty"`
 	ServiceTiers       []domain.ServiceTierOption `json:"serviceTiers,omitempty"`
 	DefaultServiceTier string                     `json:"defaultServiceTier,omitempty"`
@@ -297,7 +298,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
-	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
+	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
 	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
 	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
 	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node. Use kind='subagent' (with an initial prompt) for delegated work hidden from the main sidebar: ZAVOD automatically wakes your session with the subagent's summary when its turn finishes, so do not poll zavod_get_session in a loop.", sessionBridgeCreatePath, mutating)
@@ -477,6 +478,7 @@ func compactHarnesses(caps []domain.Capabilities, harnessFilter string, includeM
 				models = append(models, mcpModelSummary{
 					ID:                 m.ID,
 					DisplayName:        m.DisplayName,
+					Provider:           m.Provider,
 					ThinkingLevels:     slices.Clone(m.ThinkingLevels),
 					ServiceTiers:       slices.Clone(m.ServiceTiers),
 					DefaultServiceTier: m.DefaultServiceTier,

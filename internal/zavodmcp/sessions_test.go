@@ -60,6 +60,7 @@ func (d *mcpFakeDriver) Capabilities(context.Context) (domain.Capabilities, erro
 		Models: []domain.ModelInfo{{
 			ID:                 "gpt-5.4",
 			DisplayName:        "GPT-5.4",
+			Provider:           "openai-codex",
 			ThinkingLevels:     []string{"low", "medium", "high"},
 			ServiceTiers:       []domain.ServiceTierOption{{ID: "fast", Name: "Fast"}},
 			DefaultServiceTier: "fast",
@@ -356,6 +357,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 				ModelCount int    `json:"modelCount"`
 				Models     []struct {
 					ID             string   `json:"id"`
+					Provider       string   `json:"provider"`
 					ThinkingLevels []string `json:"thinkingLevels"`
 				} `json:"models"`
 			} `json:"harnesses"`
@@ -391,6 +393,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	for _, n := range nodesResp.Nodes {
 		if len(n.Harnesses) == 0 || len(n.Harnesses[0].Models) != 1 || n.Harnesses[0].Models[0].ID != "gpt-5.4" {
 			t.Fatalf("node %s missing harness models when includeModels=true: %+v", n.NodeID, n)
+		}
+		if n.Harnesses[0].Models[0].Provider != "openai-codex" {
+			t.Fatalf("node %s model provider = %q, want openai-codex", n.NodeID, n.Harnesses[0].Models[0].Provider)
 		}
 	}
 

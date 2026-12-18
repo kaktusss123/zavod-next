@@ -13,13 +13,16 @@ func TestPeerSupportsSubagentSessionsCapability(t *testing.T) {
 		pc := newPeerConn(nil, "peer-sub", "cred", nil, domain.NodeInfo{
 			NodeID:                   "peer-sub",
 			SupportsSubagentSessions: false,
+			SupportsLiveTurnSettings: false,
 		})
 		updated := pc.updateNodeInfo(domain.NodeInfo{
 			NodeID:                   "peer-sub",
 			SupportsSubagentSessions: true,
+			SupportsLiveTurnSettings: true,
 		})
-		if !updated.SupportsSubagentSessions || !pc.nodeInfoSnapshot().SupportsSubagentSessions {
-			t.Fatalf("updateNodeInfo did not propagate SupportsSubagentSessions: %+v", updated)
+		if !updated.SupportsSubagentSessions || !pc.nodeInfoSnapshot().SupportsSubagentSessions ||
+			!updated.SupportsLiveTurnSettings || !pc.nodeInfoSnapshot().SupportsLiveTurnSettings {
+			t.Fatalf("updateNodeInfo did not propagate capabilities: %+v", updated)
 		}
 	})
 

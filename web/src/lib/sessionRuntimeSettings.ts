@@ -81,26 +81,36 @@ function formatSavedServiceTierDisplay(
   return label !== tierId ? `${label} (${tierId})` : tierId;
 }
 
+export interface CompareSavedWithLaunchOptions {
+  readonly liveTurnSettings?: boolean;
+}
+
 /**
  * Compares the session's saved settings directly against the last known root
  * turn's launch settings. Both sides use the same server contract strings;
  * missing fields on either side are omitted rather than guessed.
+ *
+ * When `options.liveTurnSettings` is true, model, thinking level, and service
+ * tier apply live on the next turn without restarting the harness process, so
+ * only permission mode divergence is reported as requiring a process restart.
  */
 export function compareSavedWithLaunch(
   session: Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode">,
   launch: ExecutionSettings | null,
   capabilities?: Capabilities,
+  options?: CompareSavedWithLaunchOptions,
 ): SessionLaunchComparison {
   if (!launch) {
     return { hasLaunch: false, comparedCount: 0, differences: [] };
   }
 
+  const liveTurnSettings = options?.liveTurnSettings === true;
   let comparedCount = 0;
   const differences: SessionLaunchFieldDiff[] = [];
 
   const savedModel = presentString(session.modelId);
   const launchModel = presentString(launch.modelId);
-  if (savedModel && launchModel) {
+  if (!liveTurnSettings && savedModel && launchModel) {
     comparedCount += 1;
     if (savedModel !== launchModel) {
       differences.push({
@@ -114,7 +124,7 @@ export function compareSavedWithLaunch(
 
   const savedThinking = presentString(session.thinkingLevel);
   const launchThinking = presentString(launch.thinkingLevel);
-  if (savedThinking && launchThinking) {
+  if (!liveTurnSettings && savedThinking && launchThinking) {
     comparedCount += 1;
     if (savedThinking !== launchThinking) {
       differences.push({
@@ -128,7 +138,7 @@ export function compareSavedWithLaunch(
 
   const savedServiceTier = presentString(session.serviceTier);
   const launchServiceTier = presentString(launch.serviceTier);
-  if (savedServiceTier && launchServiceTier) {
+  if (!liveTurnSettings && savedServiceTier && launchServiceTier) {
     comparedCount += 1;
     if (savedServiceTier !== launchServiceTier) {
       differences.push({

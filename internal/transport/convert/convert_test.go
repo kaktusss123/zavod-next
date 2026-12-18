@@ -508,6 +508,7 @@ func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 			{
 				ID:                 "gpt-6.2-sol",
 				DisplayName:        "GPT-6.2-Sol",
+				Provider:           "openai-codex",
 				ThinkingLevels:     []string{"medium", "high"},
 				DefaultServiceTier: "default",
 				ServiceTiers: []domain.ServiceTierOption{
@@ -524,6 +525,7 @@ func TestCapabilitiesPermissionModeKindsConversion(t *testing.T) {
 		t.Fatalf("unexpected converted capability defaults: %+v", withDefaults)
 	}
 	if len(withDefaults.Models) != 1 || len(withDefaults.Models[0].ServiceTiers) != 2 ||
+		withDefaults.Models[0].Provider == nil || *withDefaults.Models[0].Provider != "openai-codex" ||
 		withDefaults.Models[0].DefaultServiceTier == nil || *withDefaults.Models[0].DefaultServiceTier != "default" ||
 		withDefaults.Models[0].ServiceTiers[0].Id != "priority" ||
 		withDefaults.Models[0].ServiceTiers[0].Name != "Fast" ||

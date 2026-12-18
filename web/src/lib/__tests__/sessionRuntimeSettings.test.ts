@@ -194,6 +194,48 @@ describe("sessionRuntimeSettings", () => {
     expect(omitted.comparedCount).toBe(3);
     expect(omitted.differences).toEqual([]);
 
+    // Nodes supporting live turn settings ignore model/thinking/serviceTier divergence
+    // and only flag permissionMode as requiring a process restart.
+    const liveOnlyModelChange = compareSavedWithLaunch(
+      {
+        modelId: "openai/gpt-6-astra",
+        thinkingLevel: "high",
+        serviceTier: "ultrafast",
+        permissionMode: "on-request",
+      },
+      {
+        harness: "codex",
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "low",
+        serviceTier: "default",
+        permissionMode: "on-request",
+      },
+      caps,
+      { liveTurnSettings: true },
+    );
+    expect(liveOnlyModelChange.hasLaunch).toBe(true);
+    expect(liveOnlyModelChange.comparedCount).toBe(1);
+    expect(liveOnlyModelChange.differences).toEqual([]);
+
+    const liveWithPermissionChange = compareSavedWithLaunch(
+      {
+        modelId: "openai/gpt-6-astra",
+        thinkingLevel: "high",
+        serviceTier: "ultrafast",
+        permissionMode: "full-access",
+      },
+      {
+        harness: "codex",
+        modelId: "gpt-6.2-sol",
+        thinkingLevel: "low",
+        serviceTier: "default",
+        permissionMode: "on-request",
+      },
+      caps,
+      { liveTurnSettings: true },
+    );
+    expect(liveWithPermissionChange.differences.map((d) => d.field)).toEqual(["permissionMode"]);
+
     const withTier = captureSavedSessionSettings("node-1", {
       id: "s1",
       harness: "codex",

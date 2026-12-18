@@ -260,16 +260,21 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 }
 
 func call(ctx context.Context, tr *transport.JsonRpcStdioTransport, method string, params, result any) error {
-	res := tr.Call(ctx, method, params, nil)
+	_, err := callGuarded(ctx, tr, method, params, result, domain.DeliveryGuard{})
+	return err
+}
+
+func callGuarded(ctx context.Context, tr *transport.JsonRpcStdioTransport, method string, params, result any, guard domain.DeliveryGuard) (bool, error) {
+	res := tr.CallGuarded(ctx, method, params, guard)
 	if res.Err != nil {
-		return fmt.Errorf("agy %s: %w", method, res.Err)
+		return res.Written, fmt.Errorf("agy %s: %w", method, res.Err)
 	}
 	if result != nil {
 		if err := json.Unmarshal(res.Result, result); err != nil {
-			return fmt.Errorf("decode agy %s response: %w", method, err)
+			return res.Written, fmt.Errorf("decode agy %s response: %w", method, err)
 		}
 	}
-	return nil
+	return res.Written, nil
 }
 
 func initialize(ctx context.Context, tr *transport.JsonRpcStdioTransport) (bool, error) {
@@ -341,6 +346,8 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	modeUseConfigOption := len(metadata.Modes.AvailableModes) == 0 && opts.mode.ID != ""
 	s.mu.Lock()
 	s.nativeID = nativeID
+	s.modelConfigID = opts.model.ID
+	s.thoughtConfigID = opts.thought.ID
 	s.modeUseConfigOption = modeUseConfigOption
 	s.modeConfigID = opts.mode.ID
 	s.autoApproveBase = autoApproveBase(metadata.nativeModes(opts))
@@ -351,38 +358,43 @@ func (s *Session) open(ctx context.Context, tr *transport.JsonRpcStdioTransport)
 	if err != nil {
 		return catalog{}, err
 	}
-	if s.sink == nil {
-		return openedCatalog, nil
-	}
-	if err := s.sink.OnStreamUpsert(ctx, domain.Stream{
-		ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
-		Title: "Main", Harness: HarnessName, ModelID: model,
-		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
-	}); err != nil {
+	if err := s.emitRootStream(ctx, model); err != nil {
 		return catalog{}, err
 	}
 	return openedCatalog, nil
 }
 
-func (s *Session) setConfigOption(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, id, fallbackID, value string, target setterTarget, label string) (sessionOptions, error) {
+func (s *Session) emitRootStream(ctx context.Context, modelID string) error {
+	if s.sink == nil {
+		return nil
+	}
+	return s.sink.OnStreamUpsert(ctx, domain.Stream{
+		ID: "root", SessionID: s.spec.SessionID, Role: domain.StreamRoleRoot,
+		Title: "Main", Harness: HarnessName, ModelID: modelID,
+		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
+	})
+}
+
+func (s *Session) setConfigOption(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, id, fallbackID, value string, target setterTarget, label string, guard domain.DeliveryGuard) (sessionOptions, bool, error) {
 	if id == "" {
 		id = fallbackID
 	}
 	beforeSeq := s.observedVersion()
 	var updated sessionMetadata
 	params := map[string]string{"sessionId": nativeID, "configId": id, "value": value}
-	if err := call(ctx, tr, "session/set_config_option", params, &updated); err != nil {
-		return sessionOptions{}, err
+	written, err := callGuarded(ctx, tr, "session/set_config_option", params, &updated, guard)
+	if err != nil {
+		return sessionOptions{}, written, err
 	}
 	updatedOpts := updated.options()
 	current := updatedOpts.valueFor(target)
 	mode := strings.TrimSpace(updated.Modes.CurrentModeID)
 	if (current != "" && current != value) || (target == setterTargetMode && mode != "" && mode != value) {
-		return sessionOptions{}, fmt.Errorf("agy did not apply %s %q", label, value)
+		return sessionOptions{}, written, fmt.Errorf("agy did not apply %s %q", label, value)
 	}
 	returned, hasSnapshot := observedFromMetadata(updated, updatedOpts)
 	s.reconcileObservedSetter(beforeSeq, returned, hasSnapshot, target, value)
-	return updatedOpts, nil
+	return updatedOpts, written, nil
 }
 
 func (s *Session) applyMode(ctx context.Context, tr *transport.JsonRpcStdioTransport, nativeID, mode string, useConfigOption bool, modeConfigID string) error {
@@ -395,7 +407,7 @@ func (s *Session) applyMode(ctx context.Context, tr *transport.JsonRpcStdioTrans
 		s.reconcileObservedSetter(beforeSeq, nil, false, setterTargetMode, mode)
 		return nil
 	}
-	_, err := s.setConfigOption(ctx, tr, nativeID, modeConfigID, "mode", mode, setterTargetMode, "permission mode")
+	_, _, err := s.setConfigOption(ctx, tr, nativeID, modeConfigID, "mode", mode, setterTargetMode, "permission mode", domain.DeliveryGuard{})
 	return err
 }
 
@@ -477,7 +489,7 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		}
 	}
 	if requested := s.spec.ModelID; requested != "" && model != requested {
-		updatedOpts, err := s.setConfigOption(ctx, tr, nativeID, opts.model.ID, "model", requested, setterTargetModel, "model")
+		updatedOpts, _, err := s.setConfigOption(ctx, tr, nativeID, opts.model.ID, "model", requested, setterTargetModel, "model", domain.DeliveryGuard{})
 		if err != nil {
 			return "", err
 		}
@@ -488,10 +500,21 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 		}
 	}
 	if requested := s.spec.ThinkingLevel; requested != "" && thought != requested {
-		if _, err := s.setConfigOption(ctx, tr, nativeID, opts.thought.ID, "thought_level", requested, setterTargetThought, "thought level"); err != nil {
+		if _, _, err := s.setConfigOption(ctx, tr, nativeID, opts.thought.ID, "thought_level", requested, setterTargetThought, "thought level", domain.DeliveryGuard{}); err != nil {
 			return "", err
 		}
+		thought = requested
 	}
+	s.mu.Lock()
+	if opts.model.ID != "" {
+		s.modelConfigID = opts.model.ID
+	}
+	if opts.thought.ID != "" {
+		s.thoughtConfigID = opts.thought.ID
+	}
+	s.activeModelID = strings.TrimSpace(model)
+	s.activeThinkingLevel = strings.TrimSpace(thought)
+	s.mu.Unlock()
 
 	if err := s.SetPermissionMode(ctx, s.spec.PermissionMode); err != nil {
 		return "", err

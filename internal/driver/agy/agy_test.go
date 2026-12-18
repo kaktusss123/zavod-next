@@ -190,6 +190,10 @@ func runACPHelper(t *testing.T, mode string) int {
 				if err := json.Unmarshal(inbound.Params, &params); err != nil {
 					t.Fatal(err)
 				}
+				if params.Value == "rejected-model" {
+					fail(inbound.ID, -32602, "Unsupported model")
+					continue
+				}
 				switch params.ConfigID {
 				case "model":
 					curModel, curThought = params.Value, "low"

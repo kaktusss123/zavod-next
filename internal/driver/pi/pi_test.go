@@ -179,11 +179,11 @@ func TestCapabilitiesCatalogTTLAndConcurrentProbe(t *testing.T) {
 			t.Fatalf("unexpected capabilities %+v", got)
 		}
 		want := []domain.ModelInfo{
-			{ID: "example/mapped", DisplayName: "example/mapped", IsDefault: true,
+			{ID: "example/mapped", DisplayName: "example/mapped", Provider: "example", IsDefault: true,
 				ThinkingLevels: []string{"minimal", "medium", "high", "xhigh", "max"}},
-			{ID: "example/plain", DisplayName: "Plain"},
-			{ID: "other/base", DisplayName: "other/base", ThinkingLevels: []string{"off", "minimal", "low", "medium", "high"}},
-			{ID: "other/strict", DisplayName: "other/strict", ThinkingLevels: []string{"off", "minimal", "low", "medium", "high"}},
+			{ID: "example/plain", DisplayName: "Plain", Provider: "example"},
+			{ID: "other/base", DisplayName: "other/base", Provider: "other", ThinkingLevels: []string{"off", "minimal", "low", "medium", "high"}},
+			{ID: "other/strict", DisplayName: "other/strict", Provider: "other", ThinkingLevels: []string{"off", "minimal", "low", "medium", "high"}},
 		}
 		if !reflect.DeepEqual(got.Models, want) {
 			t.Fatalf("models: got %+v, want %+v", got.Models, want)
@@ -640,6 +640,14 @@ func TestCapabilitiesDefaultsFromSettingsAndState(t *testing.T) {
 		}
 		if caps.DefaultModelID != "other/base" || caps.DefaultThinkingLevel != "low" {
 			t.Fatalf("unexpected defaults from settings.json: model=%q thinking=%q", caps.DefaultModelID, caps.DefaultThinkingLevel)
+		}
+		if len(caps.Models) == 0 || caps.Models[0].ID != "other/base" || !caps.Models[0].IsDefault || caps.Models[0].Provider != "other" {
+			t.Fatalf("settings.json default not aligned to leading IsDefault model: %+v", caps.Models)
+		}
+		for i := 1; i < len(caps.Models); i++ {
+			if caps.Models[i].IsDefault {
+				t.Fatalf("stale IsDefault on non-default model %+v", caps.Models[i])
+			}
 		}
 	})
 

@@ -85,6 +85,7 @@ func CapabilitiesToAPI(c domain.Capabilities) api.Capabilities {
 		models = append(models, api.ModelInfo{
 			Id:                 m.ID,
 			DisplayName:        m.DisplayName,
+			Provider:           strPtr(m.Provider),
 			ThinkingLevels:     levels,
 			ServiceTiers:       tiers,
 			DefaultServiceTier: strPtr(m.DefaultServiceTier),
@@ -156,6 +157,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsSessionReadApi:       boolPtr(n.SupportsSessionReadAPI),
 		SupportsSessionHandoff:       boolPtr(n.SupportsSessionHandoff),
 		SupportsSubagentSessions:     boolPtr(n.SupportsSubagentSessions),
+		SupportsLiveTurnSettings:     boolPtr(n.SupportsLiveTurnSettings),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
 		Capabilities:                 caps,
 	}

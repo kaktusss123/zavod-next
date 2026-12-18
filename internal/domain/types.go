@@ -197,6 +197,7 @@ type ServiceTierOption struct {
 type ModelInfo struct {
 	ID                 string
 	DisplayName        string
+	Provider           string `json:",omitempty"`
 	ThinkingLevels     []string
 	ServiceTiers       []ServiceTierOption `json:",omitempty"`
 	DefaultServiceTier string              `json:",omitempty"`
@@ -279,6 +280,7 @@ type NodeInfo struct {
 	SupportsSessionReadAPI       bool `json:",omitempty"`
 	SupportsSessionHandoff       bool `json:",omitempty"`
 	SupportsSubagentSessions     bool `json:",omitempty"`
+	SupportsLiveTurnSettings     bool `json:",omitempty"`
 	AutoRenameEnabled            bool `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
@@ -633,10 +635,17 @@ type FileContent struct {
 	Content   string
 }
 
+type TurnSettings struct {
+	ModelID       string
+	ThinkingLevel string
+	ServiceTier   string
+}
+
 type TurnInput struct {
 	TurnID      string
 	Text        string
 	Attachments []AttachmentRef
+	Settings    *TurnSettings
 }
 
 type DeliveryOutcome struct {

@@ -3124,11 +3124,14 @@ type MessagePhase string
 
 // ModelInfo defines model for ModelInfo.
 type ModelInfo struct {
-	DefaultServiceTier *string             `json:"defaultServiceTier,omitempty"`
-	DisplayName        string              `json:"displayName"`
-	Id                 string              `json:"id"`
-	ServiceTiers       []ServiceTierOption `json:"serviceTiers,omitempty"`
-	ThinkingLevels     []string            `json:"thinkingLevels,omitempty"`
+	DefaultServiceTier *string `json:"defaultServiceTier,omitempty"`
+	DisplayName        string  `json:"displayName"`
+	Id                 string  `json:"id"`
+
+	// Provider Optional provider identifier for multi-provider harnesses such as Pi.
+	Provider       *string             `json:"provider,omitempty"`
+	ServiceTiers   []ServiceTierOption `json:"serviceTiers,omitempty"`
+	ThinkingLevels []string            `json:"thinkingLevels,omitempty"`
 }
 
 // NodeCapabilitiesFrame defines model for NodeCapabilitiesFrame.
@@ -3193,6 +3196,9 @@ type NodeInfo struct {
 
 	// SupportsGuardedResume Explicit confirmation from the owning node that it supports guarded queue resume (`POST /api/nodes/{nodeId}/sessions/{id}/queue/resume-guarded`). Omission or false indicates an older node that does not guarantee this operation.
 	SupportsGuardedResume *bool `json:"supportsGuardedResume,omitempty"`
+
+	// SupportsLiveTurnSettings Explicit confirmation from the owning node that saved model, thinking level, and service tier changes apply automatically on the next turn without restarting the live harness process.
+	SupportsLiveTurnSettings *bool `json:"supportsLiveTurnSettings,omitempty"`
 
 	// SupportsNodeSettings Explicit confirmation from the owning node that it supports versioned node settings and harness permission rules via `GET|PUT /api/nodes/{nodeId}/settings`.
 	SupportsNodeSettings *bool `json:"supportsNodeSettings,omitempty"`
