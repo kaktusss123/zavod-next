@@ -30,6 +30,7 @@
   import {
     formatRussianStepCount,
     type XRayActionGroup,
+    type XRayMessage,
     type XRayToolCall,
     type XRayTurn,
     type XRayTurnSegment,
@@ -54,11 +55,23 @@
 
   const OPEN_DIALOG_STATES = new Set(["pending", "answering", "uncertain"]);
 
+  interface FoldSpan {
+    readonly id: string;
+    readonly startIndex: number;
+    readonly endIndex: number;
+    readonly segments: readonly XRayTurnSegment[];
+    readonly isFirstInTurn: boolean;
+    readonly touchesFinalAnswer: boolean;
+    readonly precedingUser: XRayMessage | null;
+    readonly followingUser: XRayMessage | null;
+  }
+
   interface FoldPartition {
     readonly segments: readonly XRayTurnSegment[];
-    readonly workStartIndex: number;
     readonly finalAssistantIndex: number;
-    readonly priorWorkSegments: readonly XRayTurnSegment[];
+    readonly spans: readonly FoldSpan[];
+    readonly spanByStartIndex: Readonly<Record<number, FoldSpan>>;
+    readonly spanBySegmentIndex: Readonly<Record<number, FoldSpan>>;
   }
 
   function parseTimestampMs(ts?: string): number | null {
@@ -100,13 +113,82 @@
     return false;
   }
 
-  function computeTurnDurationSeconds(
+  function recordSegmentTimestamps(
+    seg: XRayTurnSegment,
+    recordStart: (ts?: string) => void,
+    recordEnd: (ts?: string) => void,
+    includeEnd: boolean,
+  ): void {
+    if (seg.kind === "user_message" || seg.kind === "assistant_message") {
+      recordStart(seg.message.createdAt);
+      if (includeEnd) recordEnd(seg.message.createdAt);
+    } else if (seg.kind === "action_group") {
+      for (const act of seg.actions) {
+        recordStart(act.createdAt);
+        if (act.kind === "tool_call") {
+          recordStart(act.startedAt);
+          if (includeEnd) recordEnd(act.startedAt);
+        }
+        if (includeEnd) recordEnd(act.createdAt);
+      }
+    } else if (seg.kind === "dialog_series") {
+      for (const entry of seg.entries) {
+        recordStart(entry.createdAt);
+        if (includeEnd) {
+          recordEnd(entry.createdAt);
+          recordEnd(entry.resolvedAt);
+        }
+      }
+    } else if (seg.kind === "compaction") {
+      recordStart(seg.createdAt);
+      if (includeEnd) {
+        recordEnd(seg.createdAt);
+      }
+    }
+  }
+
+  function resolveTurnEventBounds(
     turn: XRayTurn,
     allEvents: readonly StreamEvent[] | undefined,
-    workStartIndex: number,
     streamId?: string,
+  ): { earliestMs: number | null; completedMs: number | null } {
+    if (turn.eventMeta !== undefined) {
+      return {
+        earliestMs: turn.eventMeta.earliestEventAtMs,
+        completedMs: turn.eventMeta.completedEventAtMs,
+      };
+    }
+    let earliestMs: number | null = null;
+    let completedMs: number | null = null;
+    if (turn.turnId && allEvents && allEvents.length > 0) {
+      for (const ev of allEvents) {
+        if (ev.turnId !== turn.turnId) continue;
+        if (streamId && ev.streamId !== streamId) continue;
+        const ms = parseTimestampMs(ev.createdAt);
+        if (ms !== null) {
+          if (earliestMs === null || ms < earliestMs) earliestMs = ms;
+          if (
+            ev.payload.kind === "turn" &&
+            ev.payload.status === "completed" &&
+            !ev.payload.deliveryAttemptId &&
+            (completedMs === null || ms > completedMs)
+          ) {
+            completedMs = ms;
+          }
+        }
+      }
+    }
+    return { earliestMs, completedMs };
+  }
+
+  function computeFoldSpanDurationSeconds(
+    turn: XRayTurn,
+    partition: FoldPartition,
+    span: FoldSpan,
+    eventBounds: { readonly earliestMs: number | null; readonly completedMs: number | null },
   ): number | null {
-    let startMs = parseTimestampMs(turn.startedAt);
+    const { earliestMs, completedMs } = eventBounds;
+    let startMs: number | null = null;
     let endMs: number | null = null;
 
     const recordStartMs = (ms: number | null) => {
@@ -122,53 +204,33 @@
     const recordStart = (ts?: string) => recordStartMs(parseTimestampMs(ts));
     const recordEnd = (ts?: string) => recordEndMs(parseTimestampMs(ts));
 
-    if (turn.eventMeta !== undefined) {
-      recordStartMs(turn.eventMeta.earliestEventAtMs);
-      recordEndMs(turn.eventMeta.completedEventAtMs);
-    } else if (turn.turnId && allEvents && allEvents.length > 0) {
-      for (const ev of allEvents) {
-        if (ev.turnId !== turn.turnId) continue;
-        if (streamId && ev.streamId !== streamId) continue;
-        recordStart(ev.createdAt);
-        if (
-          ev.payload.kind === "turn" &&
-          ev.payload.status === "completed" &&
-          !ev.payload.deliveryAttemptId
-        ) {
-          recordEnd(ev.createdAt);
-        }
+    if (span.isFirstInTurn) {
+      recordStart(turn.startedAt);
+      recordStartMs(earliestMs);
+      for (let i = 0; i < span.startIndex; i += 1) {
+        recordSegmentTimestamps(partition.segments[i], recordStart, recordEnd, false);
       }
+      for (const seg of span.segments) {
+        recordSegmentTimestamps(seg, recordStart, recordEnd, false);
+      }
+    } else {
+      startMs = parseTimestampMs(span.precedingUser?.delivery?.firstRegisteredAt);
+      if (startMs === null) return null;
     }
 
-    for (let i = 0; i < turn.segments.length; i += 1) {
-      const seg = turn.segments[i];
-      const isWorkOrAfter = i >= workStartIndex;
-      if (seg.kind === "user_message" || seg.kind === "assistant_message") {
-        recordStart(seg.message.createdAt);
-        if (isWorkOrAfter) recordEnd(seg.message.createdAt);
-      } else if (seg.kind === "action_group") {
-        for (const act of seg.actions) {
-          recordStart(act.createdAt);
-          if (act.kind === "tool_call") {
-            recordStart(act.startedAt);
-            if (isWorkOrAfter) recordEnd(act.startedAt);
-          }
-          if (isWorkOrAfter) recordEnd(act.createdAt);
-        }
-      } else if (seg.kind === "dialog_series") {
-        for (const entry of seg.entries) {
-          recordStart(entry.createdAt);
-          if (isWorkOrAfter) {
-            recordEnd(entry.createdAt);
-            recordEnd(entry.resolvedAt);
-          }
-        }
-      } else if (seg.kind === "compaction") {
-        recordStart(seg.createdAt);
-        if (isWorkOrAfter) {
-          recordEnd(seg.createdAt);
+    if (span.touchesFinalAnswer) {
+      recordEndMs(completedMs);
+      for (let i = span.startIndex; i <= partition.finalAssistantIndex; i += 1) {
+        recordSegmentTimestamps(partition.segments[i], () => {}, recordEnd, true);
+      }
+      if (span.isFirstInTurn) {
+        for (let i = partition.finalAssistantIndex; i < partition.segments.length; i += 1) {
+          recordSegmentTimestamps(partition.segments[i], recordStart, recordEnd, true);
         }
       }
+    } else {
+      endMs = parseTimestampMs(span.followingUser?.delivery?.firstRegisteredAt);
+      if (endMs === null) return null;
     }
 
     if (startMs === null || endMs === null || endMs < startMs) return null;
@@ -296,11 +358,11 @@
   let displayedSeriesTool = $state<ActiveSeriesToolRef | null>(null);
 
   let articleEl = $state<HTMLElement | null>(null);
-  let foldUserOverride = $state<boolean | null>(null);
-  let autoCollapseBlocked = $state(false);
+  let foldUserOverrides = $state<Record<string, boolean>>({});
+  let autoCollapseBlockedSpans = $state<Record<string, boolean>>({});
   let lastFoldTurnId: string | null = null;
   let prevCanFoldWork = false;
-  let prevHasExplicitlyExpandedPriorGroup = false;
+  let prevExpandedPriorBySpan: Record<string, boolean> = {};
 
   onDestroy(() => {
     clipboard.destroy();
@@ -374,34 +436,81 @@
       ];
       finalAssistantIndex += completed.length;
     }
-    const workStartIndex = segments.findIndex((s) => s.kind !== "user_message");
-    if (workStartIndex < 0 || workStartIndex >= finalAssistantIndex) return null;
+    const spans: FoldSpan[] = [];
+    const spanByStartIndex = Object.create(null) as Record<number, FoldSpan>;
+    const spanBySegmentIndex = Object.create(null) as Record<number, FoldSpan>;
 
-    const priorWorkSegments = segments.slice(workStartIndex, finalAssistantIndex);
-    const hasPriorWork = priorWorkSegments.some(
-      (seg) => seg.kind === "action_group" || seg.kind === "assistant_message" || seg.kind === "compaction",
-    );
-    if (!hasPriorWork) return null;
+    let i = 0;
+    let sawSteerBefore = false;
+    while (i < finalAssistantIndex) {
+      const seg = segments[i];
+      if (seg.kind === "user_message") {
+        if (seg.message.inputMode === "steer") {
+          sawSteerBefore = true;
+        }
+        i += 1;
+        continue;
+      }
+      const runStart = i;
+      while (i < finalAssistantIndex && segments[i].kind !== "user_message") {
+        i += 1;
+      }
+      const runEnd = i;
+      const runSegments = segments.slice(runStart, runEnd);
+      const hasWork = runSegments.some(
+        (s) => s.kind === "action_group" || s.kind === "assistant_message" || s.kind === "compaction",
+      );
+      if (!hasWork) continue;
+
+      const prevSeg = runStart > 0 ? segments[runStart - 1] : null;
+      const nextSeg = runEnd < finalAssistantIndex ? segments[runEnd] : null;
+      const span: FoldSpan = {
+        id: runSegments[0].id,
+        startIndex: runStart,
+        endIndex: runEnd,
+        segments: runSegments,
+        isFirstInTurn: spans.length === 0 && !sawSteerBefore,
+        touchesFinalAnswer: runEnd === finalAssistantIndex,
+        precedingUser: prevSeg?.kind === "user_message" ? prevSeg.message : null,
+        followingUser: nextSeg?.kind === "user_message" ? nextSeg.message : null,
+      };
+      spans.push(span);
+      spanByStartIndex[runStart] = span;
+      for (let idx = runStart; idx < runEnd; idx += 1) {
+        spanBySegmentIndex[idx] = span;
+      }
+    }
+
+    if (spans.length === 0) return null;
 
     return {
       segments,
-      workStartIndex,
       finalAssistantIndex,
-      priorWorkSegments,
+      spans,
+      spanByStartIndex,
+      spanBySegmentIndex,
     };
   });
 
-  const hasExplicitlyExpandedPriorGroup = $derived.by(() => {
-    if (!foldPartition) return false;
-    for (const seg of foldPartition.priorWorkSegments) {
-      if (seg.kind !== "action_group") continue;
-      const override =
-        readingState && streamAddress
-          ? readingState.getGroupOverride(streamAddress, seg.id)
-          : localGroupOverrides[seg.id];
-      if (override === true) return true;
+  const expandedPriorBySpan = $derived.by<Record<string, boolean>>(() => {
+    const out: Record<string, boolean> = {};
+    if (!foldPartition) return out;
+    for (const span of foldPartition.spans) {
+      let hasExpanded = false;
+      for (const seg of span.segments) {
+        if (seg.kind !== "action_group") continue;
+        const override =
+          readingState && streamAddress
+            ? readingState.getGroupOverride(streamAddress, seg.id)
+            : localGroupOverrides[seg.id];
+        if (override === true) {
+          hasExpanded = true;
+          break;
+        }
+      }
+      out[span.id] = hasExpanded;
     }
-    return false;
+    return out;
   });
 
   // Preserve active focus/selection inside prior work segments when a live turn
@@ -410,67 +519,127 @@
     const currentTurnId = turn.id;
     const partition = foldPartition;
     const canFold = partition !== null;
-    const expandedPrior = hasExplicitlyExpandedPriorGroup;
+    const expandedBySpan = expandedPriorBySpan;
 
     if (lastFoldTurnId !== currentTurnId) {
       lastFoldTurnId = currentTurnId;
-      foldUserOverride = null;
-      autoCollapseBlocked = false;
+      foldUserOverrides = {};
+      autoCollapseBlockedSpans = {};
       prevCanFoldWork = canFold;
-      prevHasExplicitlyExpandedPriorGroup = expandedPrior;
+      prevExpandedPriorBySpan = { ...expandedBySpan };
       return;
     }
 
-    if (
-      expandedPrior &&
-      !prevHasExplicitlyExpandedPriorGroup &&
-      foldUserOverride === false
-    ) {
-      foldUserOverride = null;
+    if (partition) {
+      let nextOverrides: Record<string, boolean> | null = null;
+      for (const span of partition.spans) {
+        if (
+          expandedBySpan[span.id] &&
+          !prevExpandedPriorBySpan[span.id] &&
+          foldUserOverrides[span.id] === false
+        ) {
+          nextOverrides ??= { ...foldUserOverrides };
+          delete nextOverrides[span.id];
+        }
+      }
+      if (nextOverrides) {
+        foldUserOverrides = nextOverrides;
+      }
     }
 
     if (canFold && !prevCanFoldWork) {
-      const blocked = untrack(() => {
-        if (expandedPrior) return true;
-        if (!articleEl) return false;
-        const priorIds = new Set(partition.priorWorkSegments.map((s) => s.id));
-        return hasFocusOrSelectionInSegments(articleEl, priorIds);
+      const blockedSpans = untrack(() => {
+        const next: Record<string, boolean> = {};
+        for (const span of partition.spans) {
+          if (expandedBySpan[span.id]) {
+            next[span.id] = true;
+            continue;
+          }
+          if (!articleEl) continue;
+          const priorIds = new Set(span.segments.map((s) => s.id));
+          if (hasFocusOrSelectionInSegments(articleEl, priorIds)) {
+            next[span.id] = true;
+          }
+        }
+        return next;
       });
-      if (blocked) {
-        autoCollapseBlocked = true;
+      if (Object.keys(blockedSpans).length > 0) {
+        autoCollapseBlockedSpans = blockedSpans;
       }
     } else if (!canFold) {
-      autoCollapseBlocked = false;
+      autoCollapseBlockedSpans = {};
     }
 
     prevCanFoldWork = canFold;
-    prevHasExplicitlyExpandedPriorGroup = expandedPrior;
+    prevExpandedPriorBySpan = { ...expandedBySpan };
   });
 
-  const isFoldExpanded = $derived.by(() => {
-    if (!foldPartition) return true;
+  function isSpanExpanded(span: FoldSpan): boolean {
     if (forceUnfold) return true;
-    if (foldUserOverride !== null) return foldUserOverride;
+    const override = foldUserOverrides[span.id];
+    if (override !== undefined) return override;
     if (defaultActionGroupExpanded) return true;
-    if (hasExplicitlyExpandedPriorGroup) return true;
-    if (autoCollapseBlocked) return true;
+    if (expandedPriorBySpan[span.id]) return true;
+    if (autoCollapseBlockedSpans[span.id]) return true;
     return false;
-  });
+  }
 
-  // Avoid stacking two separators when the last visible work item is a compaction.
-  const showFoldDivider = $derived(
-    !isFoldExpanded || foldPartition?.priorWorkSegments.at(-1)?.kind !== "compaction",
+  const hasAnyExpandedFoldSpan = $derived(
+    foldPartition !== null && foldPartition.spans.some((span) => isSpanExpanded(span)),
   );
 
-  const workDurationLabel = $derived.by(() => {
-    if (!foldPartition) return "";
-    const durationSec = computeTurnDurationSeconds(
+  // Avoid stacking two separators when the last visible work item is a compaction,
+  // and omit the divider when a steer sits directly before the final answer.
+  const lastFoldSpan = $derived(foldPartition?.spans.at(-1) ?? null);
+  const showFoldDivider = $derived(
+    lastFoldSpan !== null &&
+      lastFoldSpan.touchesFinalAnswer &&
+      (!isSpanExpanded(lastFoldSpan) ||
+        lastFoldSpan.segments.at(-1)?.kind !== "compaction"),
+  );
+
+  const foldSpanLabels = $derived.by<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    if (!foldPartition) return out;
+    const eventBounds = resolveTurnEventBounds(
       turn,
       turn.eventMeta !== undefined ? undefined : allEvents,
-      foldPartition.workStartIndex,
       streamAddress?.streamId,
     );
-    return formatWorkDurationLabel(durationSec);
+    for (const span of foldPartition.spans) {
+      const durationSec = computeFoldSpanDurationSeconds(
+        turn,
+        foldPartition,
+        span,
+        eventBounds,
+      );
+      out[span.id] = formatWorkDurationLabel(durationSec);
+    }
+    return out;
+  });
+
+  const expandedSpanGridRows = $derived.by<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    if (!foldPartition || !hasAnyExpandedFoldSpan) return out;
+    let row = standaloneSettings ? 2 : 1;
+    for (let segIndex = 0; segIndex < foldPartition.segments.length; segIndex += 1) {
+      const startingSpan = foldPartition.spanByStartIndex[segIndex];
+      if (startingSpan) {
+        if (isSpanExpanded(startingSpan)) {
+          out[startingSpan.id] = `${row} / span ${startingSpan.segments.length}`;
+        } else {
+          row += 1;
+        }
+      }
+      if (showFoldDivider && segIndex === foldPartition.finalAssistantIndex) {
+        row += 1;
+      }
+      const containingSpan = foldPartition.spanBySegmentIndex[segIndex];
+      if (!containingSpan || isSpanExpanded(containingSpan)) {
+        row += 1;
+      }
+    }
+    return out;
   });
 
   // Both sticky buttons sit at the top of their own container in normal flow.
@@ -485,12 +654,15 @@
     if (delta < 0) scroll.scrollTop = Math.max(0, scroll.scrollTop + delta);
   }
 
-  function toggleWorkFold(button: HTMLElement): void {
-    const next = !isFoldExpanded;
-    foldUserOverride = next;
+  function toggleWorkFold(span: FoldSpan, button: HTMLElement): void {
+    const next = !isSpanExpanded(span);
+    foldUserOverrides = {
+      ...foldUserOverrides,
+      [span.id]: next,
+    };
     onFoldToggle?.(next);
     // A plan jump releases the fold on click, but an active search still keeps it open.
-    if (!isFoldExpanded) anchorBeforeCollapse(button);
+    if (!isSpanExpanded(span)) anchorBeforeCollapse(button);
   }
 
   // Group labels can wrap. Tool jumps and inline streams share the space below the header.
@@ -514,6 +686,15 @@
       if (seg.kind === "assistant_message") {
         // An assistant message already follows earlier action groups; only a later
         // action group can be the current live series.
+        return null;
+      }
+      if (
+        seg.kind === "user_message" &&
+        seg.message.inputMode === "steer" &&
+        seg.message.delivery?.firstRegisteredSeq !== undefined
+      ) {
+        // A registered steer opens a new response phase; completed work above
+        // it should not stay highlighted as the active series.
         return null;
       }
       if (seg.kind === "action_group") {
@@ -713,7 +894,7 @@
 
 <article
   bind:this={articleEl}
-  class:expanded-work={foldPartition !== null && isFoldExpanded}
+  class:expanded-work={hasAnyExpandedFoldSpan}
   class="{compact
     ? 'zavod-turn-compact space-y-2 ' + (isFirstTurn ? 'pb-2' : 'pt-3 pb-2')
     : 'space-y-[0.75rem] ' + (isFirstTurn ? 'pb-[0.75rem]' : 'pt-[1.375rem] pb-[0.75rem]')}"
@@ -730,20 +911,24 @@
 
   <!-- Recreate compaction rows on folding so keyed reordering never detaches an answer iframe. -->
   {#each foldPartition?.segments ?? turn.segments as segment, segIndex (segment.kind === "compaction" && foldPartition ? `work-${segment.id}` : segment.id)}
-    {#if foldPartition && segIndex === foldPartition.workStartIndex}
-      <!-- Span only the work rows without reparenting focused controls or answer frames. -->
+    {@const startingFoldSpan = foldPartition?.spanByStartIndex[segIndex] ?? null}
+    {#if startingFoldSpan}
+      {@const spanExpanded = isSpanExpanded(startingFoldSpan)}
+      <!-- Span only this work phase's rows without reparenting focused controls or answer frames. -->
       <div
         class="fold-track"
-        style:grid-row={`${segIndex + (standaloneSettings ? 2 : 1)} / span ${foldPartition.priorWorkSegments.length}`}
+        class:is-expanded={spanExpanded}
+        style:grid-row={spanExpanded ? expandedSpanGridRows[startingFoldSpan.id] : undefined}
       >
         <button
           type="button"
           data-testid="turn-summary-fold"
-          aria-expanded={isFoldExpanded}
-          onclick={(e) => toggleWorkFold(e.currentTarget)}
+          data-fold-span-id={startingFoldSpan.id}
+          aria-expanded={spanExpanded}
+          onclick={(e) => toggleWorkFold(startingFoldSpan, e.currentTarget)}
           class="fold-btn"
         >
-          {workDurationLabel}
+          {foldSpanLabels[startingFoldSpan.id]}
         </button>
       </div>
     {/if}
@@ -754,15 +939,13 @@
         class="fold-divider"
       ></div>
     {/if}
-    {@const isPriorWorkSegment =
-      foldPartition !== null &&
-      segment.kind !== "user_message" &&
-      segIndex >= foldPartition.workStartIndex &&
-      segIndex < foldPartition.finalAssistantIndex}
-    {#if !isPriorWorkSegment || isFoldExpanded}
+    {@const containingFoldSpan = foldPartition?.spanBySegmentIndex[segIndex] ?? null}
+    {@const isPriorWorkSegment = containingFoldSpan !== null}
+    {#if !containingFoldSpan || isSpanExpanded(containingFoldSpan)}
     <div
       class="min-w-0 {isPriorWorkSegment ? 'fold-work-seg' : ''}"
       data-fold-work-segment={isPriorWorkSegment ? "true" : undefined}
+      data-fold-work-span={containingFoldSpan?.id}
     >
     {#if segment.kind === "user_message"}
       {@const isPrimary = segment.message.id === primaryUserMessageId}
@@ -1426,7 +1609,7 @@
     padding-top: 0.5rem;
   }
 
-  .zavod-turn-compact .fold-work-seg + .fold-divider {
+  .zavod-turn-compact .fold-work-seg + :not(.fold-work-seg) {
     margin-top: 0.5rem;
   }
 
@@ -1518,14 +1701,14 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .expanded-work > .fold-track {
+  .expanded-work > .fold-track.is-expanded {
     position: absolute;
     inset: 0;
     margin: 0;
     pointer-events: none;
   }
 
-  .expanded-work > .fold-track + .fold-work-seg {
+  .expanded-work > .fold-track.is-expanded + .fold-work-seg {
     margin-block-start: calc(var(--fold-height) + var(--fold-gap));
   }
 
@@ -1573,7 +1756,7 @@
     background-color: rgba(240, 236, 224, 0.09);
   }
 
-  .fold-work-seg + .fold-divider {
+  .fold-work-seg + :not(.fold-work-seg) {
     margin-top: 0.75rem;
   }
 

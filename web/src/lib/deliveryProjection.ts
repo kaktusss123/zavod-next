@@ -75,6 +75,7 @@ type TurnPayload = Extract<StreamEvent["payload"], { kind: "turn" }>;
 interface PendingTurnlessReceipt {
   readonly evTurnId?: string;
   readonly seq: number;
+  readonly createdAt?: string;
   readonly payload: TurnPayload;
 }
 
@@ -317,9 +318,10 @@ function applyReceiptToAttempt(
   payload: TurnPayload,
   seq: number,
   evTurnId?: string,
+  createdAt?: string,
 ): void {
   if (!draft.acc) return;
-  applyDeliveryReceiptPayload(draft.acc, payload, seq);
+  applyDeliveryReceiptPayload(draft.acc, payload, seq, createdAt);
   if (
     evTurnId &&
     payload.runtimeSettings &&
@@ -355,11 +357,11 @@ function attachStreamReceipts(
       if (!match.pendingReceipts) {
         match.pendingReceipts = [];
       }
-      match.pendingReceipts.push({ evTurnId, seq: ev.seq, payload });
+      match.pendingReceipts.push({ evTurnId, seq: ev.seq, createdAt: ev.createdAt, payload });
       continue;
     }
 
-    applyReceiptToAttempt(match, payload, ev.seq, evTurnId);
+    applyReceiptToAttempt(match, payload, ev.seq, evTurnId, ev.createdAt);
   }
 }
 
@@ -383,7 +385,7 @@ function resolvePendingTurnlessReceipts(draft: AttemptCandidate): void {
     draft.turnId = receiptTurnIds.values().next().value;
   }
   for (const entry of draft.pendingReceipts) {
-    applyReceiptToAttempt(draft, entry.payload, entry.seq, entry.evTurnId);
+    applyReceiptToAttempt(draft, entry.payload, entry.seq, entry.evTurnId, entry.createdAt);
   }
 }
 

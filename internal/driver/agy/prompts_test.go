@@ -1208,6 +1208,25 @@ func TestParentJournalDelaysSteerRegistrationUntilUserInputAppears(t *testing.T)
 			t.Fatalf("advance over 16MiB = (%d, %d, %v), want (0, 0, false)", count3, checkpoints3, active3)
 		}
 	})
+
+	t.Run("non_explicit_user_input_sources_are_ignored", func(t *testing.T) {
+		appDir := t.TempDir()
+		journalPath := writeJournal(t, appDir, "")
+		var tracker parentJournalTracker
+		tracker.baseline(appDir, "native-1")
+
+		appendJournal(t, journalPath,
+			`{"type":"USER_INPUT","source":"SYSTEM","content":"background task finished"}`+"\n"+
+				`{"type":"USER_INPUT","source":"SUBAGENT","content":"child reply"}`+"\n"+
+				`{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"actual steer"}`+"\n"+
+				`{"type":"USER_MESSAGE","content":"legacy steer without source"}`+"\n",
+		)
+
+		count, checkpoints, active := tracker.advance(appDir, "native-1")
+		if !active || count != 2 || checkpoints != 0 {
+			t.Fatalf("advance with mixed sources = (%d, %d, %v), want (2, 0, true)", count, checkpoints, active)
+		}
+	})
 }
 
 func TestSteerWithoutJournalNeverFabricatesRegisteredOnFailureOrSuccess(t *testing.T) {

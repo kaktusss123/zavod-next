@@ -1314,13 +1314,180 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     const [turn] = projectStreamTurns(events, "sess-1:root");
     const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
     flushSync();
-    const fold = target.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]')!;
-    expect(fold.getAttribute("aria-expanded")).toBe("false");
-    const steerBubble = target.querySelector('[data-delivery-attempt-id="att-steer"]');
+    const folds = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]'));
+    expect(folds).toHaveLength(2);
+    expect(folds.every((btn) => btn.getAttribute("aria-expanded") === "false")).toBe(true);
+    const steerBubble = target.querySelector('[data-delivery-attempt-id="att-steer"]')!;
     expect(steerBubble).not.toBeNull();
-    expect(steerBubble?.textContent).toContain("Also remind me about ask");
-    expect(steerBubble?.closest("[data-fold-work-segment]")).toBeNull();
+    expect(steerBubble.textContent).toContain("Also remind me about ask");
+    expect(steerBubble.closest("[data-fold-work-segment]")).toBeNull();
+    expect(Boolean(folds[0].compareDocumentPosition(steerBubble) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(steerBubble.compareDocumentPosition(folds[1]) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(target.textContent).toContain("All done, and about ask...");
     unmount(card);
+  });
+
+  it("folds work phases independently around multiple registered steers with registration-bounded durations and clean expanded grid tracks", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Start full send", inputMode: "send", deliveryAttemptId: "att-main", deliveryState: "delivered" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-1", category: "bash", name: "run_command", status: "completed", summary: "tests" }, { createdAt: "2026-12-08T10:01:00.000Z" }),
+      makeEvent(4, { kind: "message", role: "assistant", text: "Waiting on test run", messageId: "m-1" }, { createdAt: "2026-12-08T10:05:00.000Z" }),
+      // Steer 1 sent at 10:06, registered at 10:10 -> phase 1 must report 10 min (not 6 min).
+      makeEvent(5, { kind: "message", role: "user", text: "Is it stuck?", inputMode: "steer", deliveryAttemptId: "att-s1", deliveryState: "dispatching" }, { createdAt: "2026-12-08T10:06:00.000Z" }),
+      makeEvent(6, { kind: "turn", status: "started", deliveryAttemptId: "att-s1", deliveryEvidence: "registered" }, { createdAt: "2026-12-08T10:10:00.000Z" }),
+      makeEvent(7, { kind: "tool_call", toolCallId: "tc-2", category: "bash", name: "manage_task", status: "completed", summary: "kill hung test" }, { createdAt: "2026-12-08T10:10:15.000Z" }),
+      makeEvent(8, { kind: "message", role: "assistant", text: "Yes, T37 hung on stdin", messageId: "m-2" }, { createdAt: "2026-12-08T10:11:00.000Z" }),
+      // Steer 2 sent at 10:13, registered at 10:15 -> phase 2 must report 5 min.
+      makeEvent(9, { kind: "message", role: "user", text: "Then run update", inputMode: "steer", deliveryAttemptId: "att-s2", deliveryState: "dispatching" }, { createdAt: "2026-12-08T10:13:00.000Z" }),
+      makeEvent(10, { kind: "turn", status: "started", deliveryAttemptId: "att-s2", deliveryEvidence: "registered" }, { createdAt: "2026-12-08T10:15:00.000Z" }),
+      makeEvent(11, { kind: "tool_call", toolCallId: "tc-3", category: "bash", name: "run_command", status: "completed", summary: "update" }, { createdAt: "2026-12-08T10:15:30.000Z" }),
+      makeEvent(12, { kind: "message", role: "assistant", text: "All done and updated", messageId: "m-final" }, { createdAt: "2026-12-08T10:16:10.000Z" }),
+      makeEvent(13, { kind: "turn", status: "completed" }, { createdAt: "2026-12-08T10:16:10.000Z" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const card = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    flushSync();
+
+    const folds = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]'));
+    expect(folds.map((btn) => btn.textContent?.trim())).toEqual([
+      "Работа заняла 10 мин",
+      "Работа заняла 5 мин",
+      "Работа заняла 1 мин 10 с",
+    ]);
+
+    const mainMsg = target.querySelector<HTMLElement>('[data-delivery-attempt-id="att-main"]')!;
+    const steer1 = target.querySelector<HTMLElement>('[data-delivery-attempt-id="att-s1"]')!;
+    const steer2 = target.querySelector<HTMLElement>('[data-delivery-attempt-id="att-s2"]')!;
+    const divider = target.querySelector<HTMLElement>('[data-testid="turn-fold-divider"]')!;
+    const finalMsg = target.querySelector<HTMLElement>('[data-segment-kind="assistant_message"]')!;
+    const orderedNodes = [mainMsg, folds[0], steer1, folds[1], steer2, folds[2], divider, finalMsg];
+    for (let i = 0; i < orderedNodes.length - 1; i += 1) {
+      expect(
+        Boolean(orderedNodes[i].compareDocumentPosition(orderedNodes[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+    }
+
+    // Intermediate commentary and actions are hidden while collapsed.
+    expect(target.textContent).not.toContain("Waiting on test run");
+    expect(target.textContent).not.toContain("Yes, T37 hung on stdin");
+    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(0);
+
+    // Expanding only the middle span reveals phase 2 without expanding phases 1 or 3.
+    folds[1].click();
+    flushSync();
+    expect(folds.map((btn) => btn.getAttribute("aria-expanded"))).toEqual(["false", "true", "false"]);
+    expect(target.textContent).toContain("Yes, T37 hung on stdin");
+    expect(target.textContent).not.toContain("Waiting on test run");
+    expect(target.querySelectorAll('[data-fold-work-segment="true"]')).toHaveLength(2);
+
+    const tracks = Array.from(target.querySelectorAll<HTMLElement>(".fold-track"));
+    expect(tracks.map((tr) => tr.classList.contains("is-expanded"))).toEqual([false, true, false]);
+    // Rows before span 2: User0 (1), collapsed fold 0 (2), Steer1 (3) -> span 2 starts at row 4, length 2.
+    expect(tracks[1].style.gridRow).toBe("4 / span 2");
+    expect(tracks[0].style.gridRow).toBe("");
+    expect(tracks[2].style.gridRow).toBe("");
+
+    // Expanding span 3 as well computes its grid row past span 2's 2 work rows + Steer2.
+    folds[2].click();
+    flushSync();
+    expect(tracks.map((tr) => tr.classList.contains("is-expanded"))).toEqual([false, true, true]);
+    // Row 4..5 = span 2 work, row 6 = Steer2 -> span 3 starts at row 7, length 1.
+    expect(tracks[2].style.gridRow).toBe("7 / span 1");
+
+    unmount(card);
+  });
+
+  it("handles consecutive steers, trailing steers before final answer, and unregistered steer boundaries honestly", () => {
+    // 1. Consecutive steers with no work between them + steer directly before answer -> no empty fold, no orphan divider.
+    const events1: StreamEvent[] = [
+      makeEvent(1, { kind: "message", role: "user", text: "Task", inputMode: "send", deliveryAttemptId: "att-m", deliveryState: "delivered" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read", status: "completed" }, { createdAt: "2026-12-08T10:00:10.000Z" }),
+      makeEvent(3, { kind: "message", role: "user", text: "Note 1", inputMode: "steer", deliveryAttemptId: "att-1", deliveryState: "delivered" }, { createdAt: "2026-12-08T10:00:20.000Z" }),
+      makeEvent(4, { kind: "turn", status: "started", deliveryAttemptId: "att-1", deliveryEvidence: "registered" }, { createdAt: "2026-12-08T10:00:30.000Z" }),
+      makeEvent(5, { kind: "message", role: "user", text: "Note 2", inputMode: "steer", deliveryAttemptId: "att-2", deliveryState: "delivered" }, { createdAt: "2026-12-08T10:00:35.000Z" }),
+      makeEvent(6, { kind: "turn", status: "started", deliveryAttemptId: "att-2", deliveryEvidence: "registered" }, { createdAt: "2026-12-08T10:00:40.000Z" }),
+      makeEvent(7, { kind: "message", role: "assistant", text: "Done", messageId: "m-final" }, { createdAt: "2026-12-08T10:00:50.000Z" }),
+      makeEvent(8, { kind: "turn", status: "completed" }, { createdAt: "2026-12-08T10:00:50.000Z" }),
+    ];
+    const [turn1] = projectStreamTurns(events1, "sess-1:root", { sessionId: "sess-1" });
+    const card1 = mount(TurnCard, { target, props: { turn: turn1, streams: [makeStream()], allEvents: events1 } });
+    flushSync();
+    const folds1 = target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]');
+    expect(folds1).toHaveLength(1);
+    expect(folds1[0].textContent?.trim()).toBe("Работа заняла 30 с");
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
+    unmount(card1);
+
+    // 2. Unregistered steer boundary -> adjacent spans omit unverified duration and show fallback label.
+    const events2: StreamEvent[] = [
+      makeEvent(1, { kind: "message", role: "user", text: "Task", inputMode: "send", deliveryAttemptId: "att-m", deliveryState: "delivered" }, { createdAt: "2026-12-08T10:00:00.000Z" }),
+      makeEvent(2, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read", status: "completed" }, { createdAt: "2026-12-08T10:00:10.000Z" }),
+      makeEvent(3, { kind: "message", role: "assistant", text: "Mid", messageId: "m-1" }, { createdAt: "2026-12-08T10:01:00.000Z" }),
+      makeEvent(4, { kind: "message", role: "user", text: "Unregistered steer", inputMode: "steer", deliveryAttemptId: "att-u", deliveryState: "delivered" }, { createdAt: "2026-12-08T10:02:00.000Z" }),
+      makeEvent(5, { kind: "tool_call", toolCallId: "tc-2", category: "edit", name: "edit", status: "completed" }, { createdAt: "2026-12-08T10:03:00.000Z" }),
+      makeEvent(6, { kind: "message", role: "assistant", text: "Done", messageId: "m-final" }, { createdAt: "2026-12-08T10:04:00.000Z" }),
+      makeEvent(7, { kind: "turn", status: "completed" }, { createdAt: "2026-12-08T10:04:00.000Z" }),
+    ];
+    const [turn2] = projectStreamTurns(events2, "sess-1:root", { sessionId: "sess-1" });
+    const card2 = mount(TurnCard, { target, props: { turn: turn2, streams: [makeStream()], allEvents: events2 } });
+    flushSync();
+    const folds2 = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]'));
+    expect(folds2.map((btn) => btn.textContent?.trim())).toEqual([
+      "Подробности работы",
+      "Подробности работы",
+    ]);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).not.toBeNull();
+    unmount(card2);
+  });
+
+  it("stops live active-series highlight at a registered steer while keeping it for pending steers", () => {
+    const baseEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Start", inputMode: "send", deliveryAttemptId: "att-m", deliveryState: "delivered" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read_file", status: "completed", summary: "a.ts" }),
+      makeEvent(4, { kind: "message", role: "user", text: "Check b.ts too", inputMode: "steer", deliveryAttemptId: "att-s", deliveryState: "delivered" }),
+    ];
+
+    // Pending (unregistered) steer sits at bottom: earlier action group stays active.
+    const [pendingTurn] = projectStreamTurns(baseEvents, "sess-1:root", { sessionId: "sess-1" });
+    const pendingCard = mount(TurnCard, {
+      target,
+      props: { turn: pendingTurn, streams: [makeStream()], allEvents: baseEvents, isActiveTurn: true },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="active-tool-series"]')).not.toBeNull();
+    unmount(pendingCard);
+
+    // Once registered, completed pre-steer group no longer shows stale active-series caption above the steer.
+    const regEvents: StreamEvent[] = [
+      ...baseEvents,
+      makeEvent(5, { kind: "turn", status: "started", deliveryAttemptId: "att-s", deliveryEvidence: "registered" }),
+    ];
+    const [regTurn] = projectStreamTurns(regEvents, "sess-1:root", { sessionId: "sess-1" });
+    const regCard = mount(TurnCard, {
+      target,
+      props: { turn: regTurn, streams: [makeStream()], allEvents: regEvents, isActiveTurn: true },
+    });
+    flushSync();
+    expect(target.querySelector('[data-testid="active-tool-series"]')).toBeNull();
+    unmount(regCard);
+
+    // New post-steer tool call immediately becomes the active series below the steer.
+    const postEvents: StreamEvent[] = [
+      ...regEvents,
+      makeEvent(6, { kind: "tool_call", toolCallId: "tc-2", category: "read", name: "read_file", status: "running", summary: "b.ts" }),
+    ];
+    const [postTurn] = projectStreamTurns(postEvents, "sess-1:root", { sessionId: "sess-1" });
+    const postCard = mount(TurnCard, {
+      target,
+      props: { turn: postTurn, streams: [makeStream()], allEvents: postEvents, isActiveTurn: true },
+    });
+    flushSync();
+    const activeSeries = target.querySelector<HTMLElement>('[data-testid="active-tool-series"]')!;
+    const steerBubble = target.querySelector<HTMLElement>('[data-delivery-attempt-id="att-s"]')!;
+    expect(activeSeries).not.toBeNull();
+    expect(Boolean(steerBubble.compareDocumentPosition(activeSeries) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    unmount(postCard);
   });
 });
