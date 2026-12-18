@@ -376,12 +376,13 @@ export class InspectorStore {
   private viewerTriggerEl: HTMLElement | null = null;
   private viewerTriggerFileKey: string | null = null;
   private viewerTriggerFilePath: string | null = null;
-  private syncedActiveEpoch: {
+  private syncedActiveSession: {
     readonly nodeId: string;
     readonly sessionId: string;
     readonly openGeneration: number;
-    readonly nodeEpoch: string;
+    readonly nodeEpoch: string | null;
     readonly cursorEpoch: string | null;
+    readonly onRootRevoked?: (root: FileRootIdentity) => void;
   } | null = null;
   private workspaceMutationToken: Record<string, symbol> = {};
   private workspaceScrollTopBySession: Record<string, number> = {};
@@ -673,13 +674,14 @@ export class InspectorStore {
     openGeneration = this.session.openGeneration,
   ): string | null {
     const cursorEpoch = this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
-    const synced = this.syncedActiveEpoch;
+    const synced = this.syncedActiveSession;
     if (
       synced &&
       synced.nodeId === nodeId &&
       synced.sessionId === sessionId &&
       synced.openGeneration === openGeneration &&
-      (cursorEpoch === synced.cursorEpoch || cursorEpoch === null)
+      synced.nodeEpoch !== null &&
+      cursorEpoch === synced.cursorEpoch
     ) {
       return synced.nodeEpoch;
     }
@@ -838,7 +840,7 @@ export class InspectorStore {
       preferCode: Boolean(options?.preferCode),
     };
 
-    const isCurrent = (): boolean =>
+    const isSameSessionAndViewer = (): boolean =>
       request === this.viewerRequestSeq &&
       this.viewer.open &&
       this.viewer.nodeId === nodeId &&
@@ -847,6 +849,10 @@ export class InspectorStore {
       this.session.activeNodeId === nodeId &&
       this.session.activeSessionId === sessionId &&
       this.session.openGeneration === generation &&
+      this.session.session !== null;
+
+    const isCurrent = (): boolean =>
+      isSameSessionAndViewer() &&
       isFileRootStillAuthorized(
         root,
         this.session,
@@ -854,9 +860,24 @@ export class InspectorStore {
       );
 
     const closeIfStillPending = (): void => {
-      if (request === this.viewerRequestSeq && this.viewer.open) {
-        this.closeFile({ clearFocusTarget: true });
-      }
+      if (request !== this.viewerRequestSeq || !this.viewer.open) return;
+      const rootRevoked =
+        isSameSessionAndViewer() &&
+        !isFileRootStillAuthorized(
+          root,
+          this.session,
+          this.getActiveNodeEpoch(nodeId, sessionId, generation),
+        );
+      const onRootRevoked =
+        rootRevoked &&
+        this.syncedActiveSession &&
+        this.syncedActiveSession.nodeId === nodeId &&
+        this.syncedActiveSession.sessionId === sessionId &&
+        this.syncedActiveSession.openGeneration === generation
+          ? this.syncedActiveSession.onRootRevoked
+          : undefined;
+      this.closeFile({ clearFocusTarget: true });
+      onRootRevoked?.(root);
     };
 
     try {
@@ -981,9 +1002,16 @@ export class InspectorStore {
     const cursorEpoch =
       nodeId && sessionId ? (this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null) : null;
     const liveEpoch = options?.nodeEpoch ?? cursorEpoch;
-    this.syncedActiveEpoch =
-      nodeId && sessionId && hasSession && liveEpoch !== null
-        ? { nodeId, sessionId, openGeneration, nodeEpoch: liveEpoch, cursorEpoch }
+    this.syncedActiveSession =
+      nodeId && sessionId && hasSession
+        ? {
+            nodeId,
+            sessionId,
+            openGeneration,
+            nodeEpoch: liveEpoch,
+            cursorEpoch,
+            ...(options?.onRootRevoked ? { onRootRevoked: options.onRootRevoked } : {}),
+          }
         : null;
 
     this.changes.syncActiveSession(
@@ -1064,11 +1092,11 @@ export class InspectorStore {
       this.workspaceBySession = nextWorkspace;
     }
     if (
-      this.syncedActiveEpoch &&
-      this.syncedActiveEpoch.nodeId === nodeId &&
-      sessionIds.includes(this.syncedActiveEpoch.sessionId)
+      this.syncedActiveSession &&
+      this.syncedActiveSession.nodeId === nodeId &&
+      sessionIds.includes(this.syncedActiveSession.sessionId)
     ) {
-      this.syncedActiveEpoch = null;
+      this.syncedActiveSession = null;
     }
     if (
       this.viewer.open &&
@@ -1082,7 +1110,7 @@ export class InspectorStore {
   }
 
   destroy(): void {
-    this.syncedActiveEpoch = null;
+    this.syncedActiveSession = null;
     this.workspaceMutationToken = {};
     this.workspaceScrollTopBySession = {};
     this.viewerScrollTop = 0;

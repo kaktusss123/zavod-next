@@ -2791,6 +2791,46 @@ describe("projectStreamTurns (Inline X-Ray)", () => {
     expect(turn.userMessages).toHaveLength(1);
     expect(turn.userMessages[0].text).toBe("Hello world");
   });
+
+  it("treats empty sessionId option as unscoped in projectStreamTurnsIncremental matching projectStreamTurns", () => {
+    const base: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:01Z",
+        payload: { kind: "message", role: "user", text: "Hello" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:02Z",
+        payload: { kind: "turn", status: "started" },
+      },
+    ];
+
+    const state1 = projectStreamTurnsIncremental(null, base, "root", 1, { sessionId: "" });
+    expect(state1.turns).toEqual(projectStreamTurns(base, "root", { sessionId: "" }));
+
+    // Appending an assistant delta with { sessionId: "" } must project it (never drop as foreign).
+    const withDelta: StreamEvent[] = [
+      ...base,
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-01-01T00:00:03Z",
+        payload: { kind: "message", role: "assistant", text: "World", delta: true },
+      },
+    ];
+    const state2 = projectStreamTurnsIncremental(state1, withDelta, "root", 1, { sessionId: "" });
+    expect(state2.turns).toEqual(projectStreamTurns(withDelta, "root", { sessionId: "" }));
+    expect(state2.turns[0].assistantMessages[0]?.text).toBe("World");
+  });
 });
 
 describe("formatToolSummary", () => {

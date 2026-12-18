@@ -734,7 +734,7 @@ export function projectStreamTurnsIncremental(
   resetEpoch: number,
   options?: ProjectStreamTurnsOptions,
 ): IncrementalTurnsState {
-  const sessionId = options?.sessionId;
+  const sessionId = options?.sessionId || undefined;
   const matchesPrevBase =
     prev !== null &&
     prev.resetEpoch === resetEpoch &&

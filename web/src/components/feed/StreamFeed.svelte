@@ -239,9 +239,8 @@
   > = Object.create(null);
 
   const feedRows = $derived.by<FeedRow[]>(() => {
-    const handoffSource = indexedHandoffEvents ?? events;
     const rootHandoffEvents = isRootStream
-      ? handoffSource.filter(
+      ? (indexedHandoffEvents ?? events).filter(
           (ev): ev is StreamEvent & { payload: Extract<StreamEvent["payload"], { kind: "handoff" }> } =>
             ev.streamId === streamId && ev.payload.kind === "handoff",
         )
