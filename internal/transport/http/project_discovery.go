@@ -18,6 +18,12 @@ type projectClonePeerRouter interface {
 	CloneProject(ctx context.Context, nodeID string, req domain.CloneProjectRequest) (domain.ProjectCatalogEntry, error)
 }
 
+type projectCloneJobsPeerRouter interface {
+	StartProjectClone(ctx context.Context, nodeID string, req domain.CloneProjectRequest) (domain.ProjectCloneJob, error)
+	ListProjectClones(ctx context.Context, nodeID string) ([]domain.ProjectCloneJob, error)
+	CancelProjectClone(ctx context.Context, nodeID, jobID string) (domain.ProjectCloneJob, error)
+}
+
 type projectBranchPeerRouter interface {
 	ProjectBranches(ctx context.Context, nodeID, path string) (domain.ProjectBranches, error)
 }
@@ -155,6 +161,119 @@ func (s *Server) CloneProject(
 	return api.CloneProject200JSONResponse{
 		Project: convert.ProjectCatalogEntryToAPI(entry),
 	}, nil
+}
+
+func (s *Server) ListProjectClones(
+	ctx context.Context,
+	req api.ListProjectClonesRequestObject,
+) (api.ListProjectClonesResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var jobs []domain.ProjectCloneJob
+	if isLocal {
+		svc, ok := s.engine.(domain.ProjectCloneJobService)
+		if !ok {
+			return nil, fmt.Errorf("%w: async project cloning is not supported", domain.ErrUnsupportedCapability)
+		}
+		jobs, err = svc.ListProjectClones(ctx)
+	} else {
+		peers, pErr := s.requireProjectCloneJobsPeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		jobs, err = peers.ListProjectClones(ctx, req.NodeId)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.ListProjectClones200JSONResponse{
+		Jobs: convert.ProjectCloneJobsToAPI(jobs),
+	}, nil
+}
+
+func (s *Server) StartProjectClone(
+	ctx context.Context,
+	req api.StartProjectCloneRequestObject,
+) (api.StartProjectCloneResponseObject, error) {
+	if req.Body == nil {
+		return nil, fmt.Errorf("%w: request body is required", domain.ErrBadRequest)
+	}
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	cloneReq := domain.CloneProjectRequest{
+		URL:        req.Body.Url,
+		TargetDir:  derefStr(req.Body.TargetDir),
+		FolderName: derefStr(req.Body.FolderName),
+	}
+
+	var job domain.ProjectCloneJob
+	if isLocal {
+		svc, ok := s.engine.(domain.ProjectCloneJobService)
+		if !ok {
+			return nil, fmt.Errorf("%w: async project cloning is not supported", domain.ErrUnsupportedCapability)
+		}
+		job, err = svc.StartProjectClone(ctx, cloneReq)
+	} else {
+		peers, pErr := s.requireProjectCloneJobsPeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		job, err = peers.StartProjectClone(ctx, req.NodeId, cloneReq)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.StartProjectClone202JSONResponse{
+		Job: convert.ProjectCloneJobToAPI(job),
+	}, nil
+}
+
+func (s *Server) CancelProjectClone(
+	ctx context.Context,
+	req api.CancelProjectCloneRequestObject,
+) (api.CancelProjectCloneResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var job domain.ProjectCloneJob
+	if isLocal {
+		svc, ok := s.engine.(domain.ProjectCloneJobService)
+		if !ok {
+			return nil, fmt.Errorf("%w: async project cloning is not supported", domain.ErrUnsupportedCapability)
+		}
+		job, err = svc.CancelProjectClone(ctx, req.JobId)
+	} else {
+		peers, pErr := s.requireProjectCloneJobsPeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		job, err = peers.CancelProjectClone(ctx, req.NodeId, req.JobId)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.CancelProjectClone200JSONResponse{
+		Job: convert.ProjectCloneJobToAPI(job),
+	}, nil
+}
+
+func (s *Server) requireProjectCloneJobsPeers() (projectCloneJobsPeerRouter, error) {
+	if s.peers == nil {
+		return nil, domain.ErrNodeOffline
+	}
+	peers, ok := s.peers.(projectCloneJobsPeerRouter)
+	if !ok {
+		return nil, fmt.Errorf("%w: peer router does not support async project cloning", domain.ErrUnsupportedCapability)
+	}
+	return peers, nil
 }
 
 func (s *Server) requireProjectDiscoveryPeers() (projectDiscoveryPeerRouter, error) {

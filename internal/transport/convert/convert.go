@@ -149,6 +149,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsGuardedDelivery:      boolPtr(n.SupportsGuardedDelivery),
 		SupportsGuardedResume:        boolPtr(n.SupportsGuardedResume),
 		SupportsProjectDiscovery:     boolPtr(n.SupportsProjectDiscovery),
+		SupportsProjectCloneJobs:     boolPtr(n.SupportsProjectCloneJobs),
 		SupportsServerSnooze:         boolPtr(n.SupportsServerSnooze),
 		SupportsServerSearch:         boolPtr(n.SupportsServerSearch),
 		SupportsNodeSettings:         boolPtr(n.SupportsNodeSettings),

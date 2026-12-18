@@ -9,11 +9,19 @@ import (
 
 const defaultRecentProjectCatalogLimit = 50
 
-var _ domain.ProjectDiscoveryService = (*Engine)(nil)
-var _ domain.ProjectCloneService = (*Engine)(nil)
+var (
+	_ domain.ProjectDiscoveryService = (*Engine)(nil)
+	_ domain.ProjectCloneService     = (*Engine)(nil)
+	_ domain.ProjectCloneJobService  = (*Engine)(nil)
+)
 
 func (e *Engine) supportsProjectDiscovery() bool {
 	_, ok := e.workspace.(domain.ProjectDiscoverer)
+	return ok
+}
+
+func (e *Engine) supportsProjectCloneJobs() bool {
+	_, ok := e.workspace.(domain.ProjectCloneJobManager)
 	return ok
 }
 
@@ -77,4 +85,40 @@ func (e *Engine) CloneProject(ctx context.Context, req domain.CloneProjectReques
 		return domain.ProjectCatalogEntry{}, fmt.Errorf("%w: project cloning is not configured", domain.ErrUnsupportedCapability)
 	}
 	return cloner.CloneProject(ctx, req)
+}
+
+// StartProjectClone starts an observable background git clone job on the local node.
+func (e *Engine) StartProjectClone(ctx context.Context, req domain.CloneProjectRequest) (domain.ProjectCloneJob, error) {
+	mgr, ok := e.workspace.(domain.ProjectCloneJobManager)
+	if !ok {
+		return domain.ProjectCloneJob{}, fmt.Errorf("%w: async project cloning is not configured", domain.ErrUnsupportedCapability)
+	}
+	return mgr.StartCloneJob(ctx, req)
+}
+
+// ListProjectClones lists active and recently finished clone jobs on the local node.
+func (e *Engine) ListProjectClones(ctx context.Context) ([]domain.ProjectCloneJob, error) {
+	mgr, ok := e.workspace.(domain.ProjectCloneJobManager)
+	if !ok {
+		return nil, fmt.Errorf("%w: async project cloning is not configured", domain.ErrUnsupportedCapability)
+	}
+	return mgr.ListCloneJobs(ctx)
+}
+
+// CancelProjectClone stops a running clone job or dismisses a finished/failed card on the local node.
+func (e *Engine) CancelProjectClone(ctx context.Context, jobID string) (domain.ProjectCloneJob, error) {
+	mgr, ok := e.workspace.(domain.ProjectCloneJobManager)
+	if !ok {
+		return domain.ProjectCloneJob{}, fmt.Errorf("%w: async project cloning is not configured", domain.ErrUnsupportedCapability)
+	}
+	return mgr.CancelCloneJob(ctx, jobID)
+}
+
+// SubscribeProjectClones streams live node clone job snapshots.
+func (e *Engine) SubscribeProjectClones(ctx context.Context) (domain.ProjectCloneSubscription, error) {
+	mgr, ok := e.workspace.(domain.ProjectCloneJobManager)
+	if !ok {
+		return nil, fmt.Errorf("%w: async project cloning is not configured", domain.ErrUnsupportedCapability)
+	}
+	return mgr.SubscribeCloneJobs(ctx)
 }

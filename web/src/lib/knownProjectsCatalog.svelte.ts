@@ -1,5 +1,6 @@
 import { SvelteMap } from "svelte/reactivity";
 import type { NodeInfo, Schemas } from "../gen/client.js";
+import type { ProjectClonesStore } from "../stores/projectClones.svelte.js";
 import type { ZavodApi } from "./api.js";
 import { classifyFirstSendError } from "./firstSendTransitions.js";
 import { deduplicatePaths } from "./firstSendState.js";
@@ -61,15 +62,18 @@ export class KnownProjectsCatalog {
   private readonly api: ZavodApi;
   private readonly getNode: (nodeId: string) => NodeInfo | undefined;
   private readonly isNodeAwaitingCatalog?: (nodeId: string) => boolean;
+  readonly clones?: ProjectClonesStore;
 
   constructor(
     api: ZavodApi,
     getNode: (nodeId: string) => NodeInfo | undefined,
     isNodeAwaitingCatalog?: (nodeId: string) => boolean,
+    clones?: ProjectClonesStore,
   ) {
     this.api = api;
     this.getNode = getNode;
     this.isNodeAwaitingCatalog = isNodeAwaitingCatalog;
+    this.clones = clones;
   }
 
   get(nodeId: string | null): KnownProjectsEntry {

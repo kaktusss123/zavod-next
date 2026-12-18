@@ -68,6 +68,8 @@ export function describeServerFrame(frame: WSServerFrame): string {
       return `${frame.nodeId}:${frame.state}`;
     case "node.update":
       return `${frame.nodeId}:${frame.status.state}:${frame.status.channel}`;
+    case "node.project_clones":
+      return `${frame.nodeId}:${frame.jobs.length}`;
     case "node.capabilities":
       return `${frame.nodeId}:${frame.capabilities.length}`;
     case "session.title_state":

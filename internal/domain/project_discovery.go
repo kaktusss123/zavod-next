@@ -86,3 +86,76 @@ type ProjectCloner interface {
 type ProjectCloneService interface {
 	CloneProject(ctx context.Context, req CloneProjectRequest) (ProjectCatalogEntry, error)
 }
+
+// ProjectCloneState represents the lifecycle state of an observable node clone job.
+type ProjectCloneState string
+
+const (
+	ProjectCloneStateRunning   ProjectCloneState = "running"
+	ProjectCloneStateCompleted ProjectCloneState = "completed"
+	ProjectCloneStateFailed    ProjectCloneState = "failed"
+	ProjectCloneStateCancelled ProjectCloneState = "cancelled"
+)
+
+// ProjectClonePhase represents the coarse git clone stage parsed from `git clone --progress`.
+type ProjectClonePhase string
+
+const (
+	ProjectClonePhaseConnecting  ProjectClonePhase = "connecting"
+	ProjectClonePhaseEnumerating ProjectClonePhase = "enumerating"
+	ProjectClonePhaseCounting    ProjectClonePhase = "counting"
+	ProjectClonePhaseCompressing ProjectClonePhase = "compressing"
+	ProjectClonePhaseReceiving   ProjectClonePhase = "receiving"
+	ProjectClonePhaseResolving   ProjectClonePhase = "resolving"
+	ProjectClonePhaseCheckout    ProjectClonePhase = "checkout"
+	ProjectClonePhaseFinalizing  ProjectClonePhase = "finalizing"
+)
+
+// ProjectCloneProgress holds structured progress telemetry parsed from git stderr.
+type ProjectCloneProgress struct {
+	Phase         ProjectClonePhase `json:"phase"`
+	Percent       *int              `json:"percent,omitempty"`
+	ObjectsDone   *int              `json:"objectsDone,omitempty"`
+	ObjectsTotal  *int              `json:"objectsTotal,omitempty"`
+	BytesReceived string            `json:"bytesReceived,omitempty"`
+	TransferRate  string            `json:"transferRate,omitempty"`
+}
+
+// ProjectCloneJob describes an observable node-owned git clone job.
+type ProjectCloneJob struct {
+	ID             string                `json:"id"`
+	URL            string                `json:"url"`
+	Destination    string                `json:"destination"`
+	FolderName     string                `json:"folderName"`
+	State          ProjectCloneState     `json:"state"`
+	Progress       *ProjectCloneProgress `json:"progress,omitempty"`
+	Project        *ProjectCatalogEntry  `json:"project,omitempty"`
+	Error          string                `json:"error,omitempty"`
+	StartedAt      time.Time             `json:"startedAt"`
+	UpdatedAt      time.Time             `json:"updatedAt"`
+	LastActivityAt time.Time             `json:"lastActivityAt"`
+	FinishedAt     *time.Time            `json:"finishedAt,omitempty"`
+}
+
+// ProjectCloneSubscription delivers live node clone-job snapshots to subscribers.
+type ProjectCloneSubscription interface {
+	Initial() []ProjectCloneJob
+	Events() <-chan []ProjectCloneJob
+	Close()
+}
+
+// ProjectCloneJobManager is an optional WorkspaceInspector capability for async observable clone jobs.
+type ProjectCloneJobManager interface {
+	StartCloneJob(ctx context.Context, req CloneProjectRequest) (ProjectCloneJob, error)
+	ListCloneJobs(ctx context.Context) ([]ProjectCloneJob, error)
+	CancelCloneJob(ctx context.Context, jobID string) (ProjectCloneJob, error)
+	SubscribeCloneJobs(ctx context.Context) (ProjectCloneSubscription, error)
+}
+
+// ProjectCloneJobService is an optional EngineService capability for async observable clone jobs.
+type ProjectCloneJobService interface {
+	StartProjectClone(ctx context.Context, req CloneProjectRequest) (ProjectCloneJob, error)
+	ListProjectClones(ctx context.Context) ([]ProjectCloneJob, error)
+	CancelProjectClone(ctx context.Context, jobID string) (ProjectCloneJob, error)
+	SubscribeProjectClones(ctx context.Context) (ProjectCloneSubscription, error)
+}

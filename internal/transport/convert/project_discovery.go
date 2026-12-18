@@ -1,6 +1,8 @@
 package convert
 
 import (
+	"time"
+
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 )
@@ -72,4 +74,62 @@ func DirectoryListingToAPI(l domain.DirectoryListing) api.DirectoryListingRespon
 		Entries:     entries,
 		Truncated:   l.Truncated,
 	}
+}
+
+// ProjectCloneJobToAPI converts a domain.ProjectCloneJob to the OpenAPI wire schema.
+func ProjectCloneJobToAPI(job domain.ProjectCloneJob) api.ProjectCloneJob {
+	var progress *api.ProjectCloneProgress
+	if job.Progress != nil {
+		p := api.ProjectCloneProgress{
+			Phase:         api.ProjectClonePhase(job.Progress.Phase),
+			BytesReceived: strPtr(job.Progress.BytesReceived),
+			TransferRate:  strPtr(job.Progress.TransferRate),
+		}
+		if job.Progress.Percent != nil {
+			v := *job.Progress.Percent
+			p.Percent = &v
+		}
+		if job.Progress.ObjectsDone != nil {
+			v := *job.Progress.ObjectsDone
+			p.ObjectsDone = &v
+		}
+		if job.Progress.ObjectsTotal != nil {
+			v := *job.Progress.ObjectsTotal
+			p.ObjectsTotal = &v
+		}
+		progress = &p
+	}
+	var project *api.ProjectCatalogEntry
+	if job.Project != nil {
+		converted := ProjectCatalogEntryToAPI(*job.Project)
+		project = &converted
+	}
+	var finishedAt *time.Time
+	if job.FinishedAt != nil {
+		t := job.FinishedAt.UTC()
+		finishedAt = &t
+	}
+	return api.ProjectCloneJob{
+		Id:             job.ID,
+		Url:            job.URL,
+		Destination:    job.Destination,
+		FolderName:     job.FolderName,
+		State:          api.ProjectCloneState(job.State),
+		Progress:       progress,
+		Project:        project,
+		Error:          strPtr(job.Error),
+		StartedAt:      job.StartedAt.UTC(),
+		UpdatedAt:      job.UpdatedAt.UTC(),
+		LastActivityAt: job.LastActivityAt.UTC(),
+		FinishedAt:     finishedAt,
+	}
+}
+
+// ProjectCloneJobsToAPI converts a slice of domain.ProjectCloneJob to the OpenAPI wire slice.
+func ProjectCloneJobsToAPI(jobs []domain.ProjectCloneJob) []api.ProjectCloneJob {
+	out := make([]api.ProjectCloneJob, 0, len(jobs))
+	for _, job := range jobs {
+		out = append(out, ProjectCloneJobToAPI(job))
+	}
+	return out
 }

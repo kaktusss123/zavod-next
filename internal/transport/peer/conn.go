@@ -160,6 +160,10 @@ func (pc *peerConn) supportsProjectDiscovery() bool {
 	return pc.nodeInfoSnapshot().SupportsProjectDiscovery
 }
 
+func (pc *peerConn) supportsProjectCloneJobs() bool {
+	return pc.nodeInfoSnapshot().SupportsProjectCloneJobs
+}
+
 func (pc *peerConn) registerPendingRPC(reqID string, ch chan rpcResult) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
@@ -448,6 +452,21 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 			UpdateStatus: &status,
 		})
 
+	case FrameNodeProjectClones:
+		var jobs []domain.ProjectCloneJob
+		if err := json.Unmarshal(env.Payload, &jobs); err != nil {
+			return
+		}
+		if jobs == nil {
+			jobs = []domain.ProjectCloneJob{}
+		}
+		pc.hub.broadcastPeerEvent(pc, HubEvent{
+			Type:          HubEventNodeProjectClones,
+			NodeID:        pc.peerID,
+			NodeEpoch:     pc.nodeInfoSnapshot().NodeEpoch,
+			ProjectClones: jobs,
+		})
+
 	case FrameNodeCapabilities:
 		var caps []domain.Capabilities
 		if err := json.Unmarshal(env.Payload, &caps); err != nil {
@@ -611,6 +630,9 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	}
 	if fresh.SupportsUpdates {
 		pc.info.SupportsUpdates = true
+	}
+	if fresh.SupportsProjectCloneJobs {
+		pc.info.SupportsProjectCloneJobs = true
 	}
 	if fresh.SupportsQuotas {
 		pc.info.SupportsQuotas = true

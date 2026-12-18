@@ -543,6 +543,94 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/projects/clones:
+    get:
+      operationId: listProjectClones
+      summary: List active and recently finished repository clone jobs on the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      responses:
+        '200':
+          description: Active and recent project clone jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectCloneJobsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+    post:
+      operationId: startProjectClone
+      summary: Start an observable background git clone job on the owning node
+      description: |
+        Validates the remote URL and target directory synchronously, then launches a node-owned
+        `git clone --progress` job that streams live phase/transfer updates over WebSocket
+        (`node.project_clones`) and survives popover dismissal or page reloads.
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloneProjectRequest'
+      responses:
+        '202':
+          description: Repository clone job started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectCloneJobResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
+  /api/nodes/{nodeId}/projects/clones/{jobId}:
+    delete:
+      operationId: cancelProjectClone
+      summary: Stop a running clone job or dismiss a completed/failed clone card on the owning node
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Clone job cancelled or dismissed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectCloneJobResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/projects/files:
     get:
       operationId: searchProjectFiles
@@ -2533,6 +2621,9 @@ components:
         supportsProjectDiscovery:
           type: boolean
           description: Explicit confirmation from the owning node that it supports project catalog discovery and read-only directory listing (`GET /api/nodes/{nodeId}/project-catalog` and `GET /api/nodes/{nodeId}/fs/dirs`). Omission or false indicates an older node that supports only `known-projects` and manual path entry.
+        supportsProjectCloneJobs:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports observable background git clone jobs (`/api/nodes/{nodeId}/projects/clones`) with live `node.project_clones` WebSocket progress frames. Omission or false indicates an older node that supports only synchronous `POST /api/nodes/{nodeId}/projects/clone`.
         supportsServerSnooze:
           type: boolean
           description: Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
@@ -2678,6 +2769,84 @@ components:
       properties:
         project:
           $ref: '#/components/schemas/ProjectCatalogEntry'
+
+    ProjectCloneState:
+      type: string
+      enum: [running, completed, failed, cancelled]
+
+    ProjectClonePhase:
+      type: string
+      enum: [connecting, enumerating, counting, compressing, receiving, resolving, checkout, finalizing]
+
+    ProjectCloneProgress:
+      type: object
+      required: [phase]
+      properties:
+        phase:
+          $ref: '#/components/schemas/ProjectClonePhase'
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+        objectsDone:
+          type: integer
+          minimum: 0
+        objectsTotal:
+          type: integer
+          minimum: 0
+        bytesReceived:
+          type: string
+        transferRate:
+          type: string
+
+    ProjectCloneJob:
+      type: object
+      required: [id, url, destination, folderName, state, startedAt, updatedAt, lastActivityAt]
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+        destination:
+          type: string
+        folderName:
+          type: string
+        state:
+          $ref: '#/components/schemas/ProjectCloneState'
+        progress:
+          $ref: '#/components/schemas/ProjectCloneProgress'
+        project:
+          $ref: '#/components/schemas/ProjectCatalogEntry'
+        error:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        lastActivityAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: string
+          format: date-time
+
+    ProjectCloneJobsResponse:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectCloneJob'
+
+    ProjectCloneJobResponse:
+      type: object
+      required: [job]
+      properties:
+        job:
+          $ref: '#/components/schemas/ProjectCloneJob'
 
     SessionSearchHit:
       type: object
@@ -5393,6 +5562,7 @@ components:
         - $ref: '#/components/schemas/ShellDeltaFrame'
         - $ref: '#/components/schemas/NodeStatusFrame'
         - $ref: '#/components/schemas/NodeUpdateFrame'
+        - $ref: '#/components/schemas/NodeProjectClonesFrame'
         - $ref: '#/components/schemas/NodeCapabilitiesFrame'
         - $ref: '#/components/schemas/SessionTitleStateFrame'
         - $ref: '#/components/schemas/SessionSnapshotFrame'
@@ -5407,6 +5577,7 @@ components:
           shell.delta: '#/components/schemas/ShellDeltaFrame'
           node.status: '#/components/schemas/NodeStatusFrame'
           node.update: '#/components/schemas/NodeUpdateFrame'
+          node.project_clones: '#/components/schemas/NodeProjectClonesFrame'
           node.capabilities: '#/components/schemas/NodeCapabilitiesFrame'
           session.title_state: '#/components/schemas/SessionTitleStateFrame'
           session.snapshot: '#/components/schemas/SessionSnapshotFrame'
@@ -5486,6 +5657,20 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/NodeUpdateStatus'
+
+    NodeProjectClonesFrame:
+      type: object
+      required: [type, nodeId, jobs]
+      properties:
+        type:
+          type: string
+          enum: [node.project_clones]
+        nodeId:
+          type: string
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectCloneJob'
 
     NodeCapabilitiesFrame:
       type: object

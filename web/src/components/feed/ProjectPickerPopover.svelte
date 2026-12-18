@@ -1,14 +1,19 @@
 <script lang="ts">
   import { Dialog, Popover } from "bits-ui";
   import { tick, untrack, type Snippet } from "svelte";
-  import type { Schemas } from "../../gen/client.js";
+  import type { ProjectCloneJob, Schemas } from "../../gen/client.js";
   import { ApiError } from "../../lib/api.js";
   import {
     deriveCloneFolderName,
     formatCloneProjectError,
     isLikelyGitCloneUrl,
+    parentDirectoryOfPath,
     type FormattedCloneError,
   } from "../../lib/cloneUrl.js";
+  import type {
+    CloneAttachIntent,
+    ProjectClonesStore,
+  } from "../../stores/projectClones.svelte.js";
   type ProjectKind = Schemas["ProjectKind"];
   import {
     formatProjectBasenameDisplay,
@@ -35,15 +40,18 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import ProjectCloneJobCard from "./ProjectCloneJobCard.svelte";
 
   interface Props {
     open?: boolean;
     mode?: "draft" | "session";
     nodeId: string | null;
+    sessionId?: string | null;
     nodeDisplayName: string;
     selectedPaths: readonly string[];
     pendingPaths?: readonly string[];
     catalog: KnownProjectsEntry;
+    projectClones?: ProjectClonesStore;
     mutationError?: string | null;
     disabled: boolean;
     disabledReason?: string;
@@ -76,10 +84,12 @@
     open = $bindable(false),
     mode = "draft",
     nodeId,
+    sessionId = null,
     nodeDisplayName,
     selectedPaths,
     pendingPaths = [],
     catalog,
+    projectClones,
     mutationError = null,
     disabled,
     disabledReason,
@@ -132,6 +142,7 @@
   let cloneFolderName = $state("");
   let cloneLoading = $state(false);
   let cloneError = $state<FormattedCloneError | null>(null);
+  let cloneActionError = $state<string | null>(null);
   let cloneRequestSeq = 0;
   let cloneAbortController: AbortController | null = null;
   let preferredPopoverSide = $state<"top" | "bottom">("bottom");
@@ -155,7 +166,19 @@
     Boolean(catalog.supportsFsBrowse && onListDirectories),
   );
   const canClone = $derived(
-    Boolean(onCloneProject && nodeId && !disabled && (catalog.supportsFsBrowse || !catalog.loaded)),
+    Boolean(
+      (projectClones || onCloneProject) &&
+        nodeId &&
+        !disabled &&
+        (catalog.supportsFsBrowse || !catalog.loaded),
+    ),
+  );
+  const cloneJobs = $derived(projectClones ? projectClones.getJobs(nodeId) : []);
+  const runningCloneCount = $derived(
+    cloneJobs.filter((job) => job.state === "running").length,
+  );
+  const cloneNodeOffline = $derived(
+    projectClones ? projectClones.isNodeOffline(nodeId) : false,
   );
   const pathMode = $derived(isPathInputQuery(query));
   const queryLooksLikeGitUrl = $derived(
@@ -203,6 +226,16 @@
       ? formatCompactProjectPath(cloneDestinationFullPath, catalog.homeDir)
       : null,
   );
+  const matchingRunningClone = $derived.by<ProjectCloneJob | null>(() => {
+    if (!cloneDestinationFullPath || cloneJobs.length === 0) return null;
+    return (
+      cloneJobs.find(
+        (job) =>
+          job.state === "running" &&
+          job.destination === cloneDestinationFullPath,
+      ) ?? null
+    );
+  });
   const parsedPath = $derived(pathMode ? parsePathQuery(query) : null);
   const pendingSet = $derived(new Set(pendingPaths));
 
@@ -284,6 +317,7 @@
       cloneTargetDir = "";
       cloneFolderName = "";
       cloneError = null;
+      cloneActionError = null;
       userExitedBrowse = false;
       browseIncludeHidden = false;
       activeIndex = 0;
@@ -314,6 +348,7 @@
       cloneTargetDir = "";
       cloneFolderName = "";
       cloneError = null;
+      cloneActionError = null;
       userExitedBrowse = false;
       browseIncludeHidden = false;
       activeIndex = 0;
@@ -327,6 +362,9 @@
       untrack(() => {
         if (nodeId && !catalog.loading && (!catalog.loaded || catalog.error)) {
           onLoadCatalog(nodeId);
+        }
+        if (nodeId && projectClones) {
+          void projectClones.refreshNode(nodeId);
         }
       });
       void tick().then(() => {
@@ -617,14 +655,29 @@
     return "";
   }
 
-  function enterCloneMode(prefillUrl = ""): void {
+  function currentCloneAttachIntent(targetNodeId: string): CloneAttachIntent | undefined {
+    if (mode === "session") {
+      if (!sessionId) return undefined;
+      return { mode: "session", nodeId: targetNodeId, sessionId };
+    }
+    return { mode: "draft", nodeId: targetNodeId };
+  }
+
+  function enterCloneMode(
+    prefillUrl = "",
+    prefillTargetDir?: string,
+    prefillFolderName = "",
+  ): void {
     if (!canClone) return;
     abortInFlightClone();
     cloneMode = true;
     cloneError = null;
     cloneUrl = prefillUrl.trim();
-    cloneFolderName = "";
-    cloneTargetDir = resolveDefaultCloneTarget();
+    cloneFolderName = prefillFolderName.trim();
+    cloneTargetDir =
+      prefillTargetDir !== undefined
+        ? formatCompactProjectPath(prefillTargetDir, catalog.homeDir)
+        : resolveDefaultCloneTarget();
     pathError = null;
     void tick().then(() => cloneUrlInputEl?.focus());
   }
@@ -636,29 +689,161 @@
     void tick().then(() => inputEl?.focus());
   }
 
+  function customFolderForJob(job: ProjectCloneJob): string {
+    const derived = deriveCloneFolderName(job.url);
+    return derived && derived === job.folderName ? "" : job.folderName;
+  }
+
+  async function handleStopCloneJob(job: ProjectCloneJob): Promise<void> {
+    if (!nodeId || !projectClones) return;
+    cloneActionError = null;
+    try {
+      await projectClones.cancelOrDismiss(nodeId, job.id);
+      if (open) {
+        enterCloneMode(
+          job.url,
+          parentDirectoryOfPath(job.destination),
+          customFolderForJob(job),
+        );
+      }
+    } catch (err) {
+      cloneActionError = formatCloneProjectError(err, job.destination).message;
+    }
+  }
+
+  function handleDismissCloneJob(job: ProjectCloneJob): void {
+    if (!nodeId || !projectClones) return;
+    cloneActionError = null;
+    void projectClones.cancelOrDismiss(nodeId, job.id).catch((err) => {
+      cloneActionError = formatCloneProjectError(err, job.destination).message;
+    });
+  }
+
+  function handleAttachFromCloneJob(path: string, job: ProjectCloneJob): void {
+    if (!path || disabled) return;
+    if (!isPathSelected(path)) {
+      onTogglePath(path, true);
+    }
+    if (nodeId && projectClones) {
+      void projectClones.cancelOrDismiss(nodeId, job.id).catch(() => {
+        // Best-effort dismissal after attaching; ignore 404/TTL expiry.
+      });
+    }
+    cloneMode = false;
+    cloneError = null;
+  }
+
+  async function handleRetryCloneJob(job: ProjectCloneJob): Promise<void> {
+    if (!nodeId || !projectClones || cloneLoading) return;
+    const reqNodeId = nodeId;
+    const seq = ++cloneRequestSeq;
+    const targetDir = parentDirectoryOfPath(job.destination);
+    const req: Schemas["CloneProjectRequest"] = {
+      url: job.url,
+      ...(targetDir ? { targetDir } : {}),
+      ...(job.folderName ? { folderName: job.folderName } : {}),
+    };
+    cloneLoading = true;
+    cloneActionError = null;
+    try {
+      await projectClones.startClone(
+        reqNodeId,
+        req,
+        currentCloneAttachIntent(reqNodeId),
+      );
+      if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) {
+        return;
+      }
+      cloneLoading = false;
+      cloneMode = false;
+      cloneError = null;
+    } catch (err) {
+      if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) {
+        return;
+      }
+      cloneLoading = false;
+      enterCloneMode(job.url, targetDir, customFolderForJob(job));
+      cloneError = formatCloneProjectError(err, job.destination);
+    }
+  }
+
+  function handleEditCloneJob(job: ProjectCloneJob): void {
+    enterCloneMode(
+      job.url,
+      parentDirectoryOfPath(job.destination),
+      customFolderForJob(job),
+    );
+  }
+
   async function submitClone(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     event.stopPropagation();
-    if (!nodeId || !onCloneProject || cloneLoading) return;
+    if (!nodeId || (!projectClones && !onCloneProject) || cloneLoading) return;
     const trimmedUrl = cloneUrl.trim();
     if (!trimmedUrl) {
       cloneError = { message: "Введите URL репозитория для клонирования." };
       cloneUrlInputEl?.focus();
       return;
     }
+    if (matchingRunningClone) {
+      cloneMode = false;
+      cloneError = null;
+      return;
+    }
 
     const reqNodeId = nodeId;
     const seq = ++cloneRequestSeq;
-    const controller = new AbortController();
-    cloneAbortController = controller;
-    cloneLoading = true;
-    cloneError = null;
-
     const req: Schemas["CloneProjectRequest"] = {
       url: trimmedUrl,
       ...(cloneTargetDir.trim() ? { targetDir: cloneTargetDir.trim() } : {}),
       ...(cloneFolderName.trim() ? { folderName: cloneFolderName.trim() } : {}),
     };
+
+    if (projectClones) {
+      cloneLoading = true;
+      cloneError = null;
+      try {
+        await projectClones.startClone(
+          reqNodeId,
+          req,
+          currentCloneAttachIntent(reqNodeId),
+        );
+        if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) {
+          return;
+        }
+        cloneLoading = false;
+        cloneMode = false;
+        cloneUrl = "";
+        cloneFolderName = "";
+        cloneError = null;
+        browseMode = false;
+        query = "";
+        void tick().then(() => inputEl?.focus());
+      } catch (err) {
+        if (seq !== cloneRequestSeq || nodeId !== reqNodeId || !open) {
+          return;
+        }
+        cloneLoading = false;
+        cloneError = formatCloneProjectError(err, cloneDestinationFullPath);
+        if (
+          err instanceof ApiError &&
+          (err.code === "conflict" || err.status === 409) &&
+          err.message.toLowerCase().includes("already in progress")
+        ) {
+          void projectClones.refreshNode(reqNodeId);
+        }
+        void tick().then(() => {
+          cloneErrorEl?.scrollIntoView?.({ block: "nearest" });
+        });
+      }
+      return;
+    }
+
+    if (!onCloneProject) return;
+    const controller = new AbortController();
+    cloneAbortController = controller;
+    cloneLoading = true;
+    cloneError = null;
 
     try {
       const project = await onCloneProject(reqNodeId, req, controller.signal);
@@ -1016,6 +1201,63 @@
   />
 {/snippet}
 
+{#snippet cloneJobsStack()}
+  {#if projectClones && (cloneJobs.length > 0 || cloneActionError)}
+    <div
+      data-testid="projects-clone-jobs"
+      class="space-y-1.5"
+    >
+      {#if cloneActionError}
+        <div
+          role="alert"
+          data-testid="projects-clone-action-error"
+          class="flex items-start justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[0.75rem] leading-snug text-status-danger"
+        >
+          <span class="min-w-0 break-words">{cloneActionError}</span>
+          <button
+            type="button"
+            aria-label="Скрыть ошибку"
+            onclick={() => {
+              cloneActionError = null;
+            }}
+            class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-status-danger/80 hover:bg-bg-active hover:text-status-danger cursor-pointer"
+          >
+            <Icon name="x" size={11} />
+          </button>
+        </div>
+      {/if}
+      {#each cloneJobs as job (job.id)}
+        {@const elapsedMs = projectClones.getElapsedMs(job, projectClones.nowMs)}
+        {@const silentMs = projectClones.getSilentMs(job, projectClones.nowMs)}
+        {@const stalled = projectClones.isStalled(job, projectClones.nowMs)}
+        {@const jobSelected = Boolean(
+          job.project?.path && isPathSelected(job.project.path),
+        )}
+        {@const jobPending = Boolean(
+          job.project?.path && pendingSet.has(job.project.path),
+        )}
+        <ProjectCloneJobCard
+          {job}
+          homeDir={catalog.homeDir}
+          {elapsedMs}
+          {silentMs}
+          {stalled}
+          nodeOffline={cloneNodeOffline}
+          cancelling={projectClones.isCancelling(job.id)}
+          isSelected={jobSelected}
+          isPending={jobPending}
+          {isPhone}
+          onStop={handleStopCloneJob}
+          onDismiss={handleDismissCloneJob}
+          onAttach={handleAttachFromCloneJob}
+          onRetry={handleRetryCloneJob}
+          onEdit={handleEditCloneJob}
+        />
+      {/each}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet pickerBody()}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
@@ -1110,6 +1352,7 @@
         class="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <div class="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3.5 pt-1 pb-2.5">
+          {@render cloneJobsStack()}
           <div class="space-y-1">
             <label
               for="{testIdPrefix}-clone-url"
@@ -1222,6 +1465,15 @@
             </div>
           {/if}
 
+          {#if matchingRunningClone}
+            <div
+              data-testid="projects-clone-already-running-hint"
+              class="rounded-[0.4375rem] border border-accent/30 bg-accent-soft px-2.5 py-1.5 text-[0.75rem] leading-snug text-text-primary"
+            >
+              Клонирование в эту папку уже идёт — прогресс показан выше. Чтобы запустить другое клонирование, укажите другое имя папки.
+            </div>
+          {/if}
+
           {#if cloneError}
             <div
               bind:this={cloneErrorEl}
@@ -1255,16 +1507,16 @@
         <div class="flex shrink-0 items-center justify-end gap-2 border-t border-[#2a2a2a] bg-[#171717] px-3.5 py-2">
           <button
             type="button"
-            onclick={exitCloneMode}
+            onclick={runningCloneCount > 0 ? closeWithFocusRestore : exitCloneMode}
             class="rounded-[0.4375rem] px-3 text-[0.75rem] font-medium text-[#aaaaaa] transition-colors hover:bg-[#262626] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-8'}"
           >
-            Отмена
+            {runningCloneCount > 0 ? "Свернуть" : "Назад"}
           </button>
           <button
             type="submit"
-            disabled={cloneLoading || !cloneUrl.trim()}
+            disabled={cloneLoading || !cloneUrl.trim() || Boolean(matchingRunningClone)}
             data-testid="projects-clone-submit"
             class="inline-flex items-center gap-1.5 rounded-[0.4375rem] bg-[#e5e5e5] px-3 text-[0.75rem] font-medium text-[#151515] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
@@ -1272,7 +1524,7 @@
           >
             {#if cloneLoading}
               <Icon name="loader-circle" size={13} class="animate-spin" />
-              <span>Клонирование…</span>
+              <span>Клонировать</span>
             {:else}
               <Icon name="git-branch" size={13} />
               <span>Клонировать</span>
@@ -1281,6 +1533,13 @@
         </div>
       </form>
     {:else}
+    <!-- Active & recent clone jobs (always visible on reopen) -->
+    {#if projectClones && (cloneJobs.length > 0 || cloneActionError)}
+      <div class="shrink-0 max-h-[11.5rem] overflow-y-auto px-3 pb-2">
+        {@render cloneJobsStack()}
+      </div>
+    {/if}
+
     <!-- Unified search / path input -->
     <div class="shrink-0 space-y-1.5 px-3 pb-2">
       <div class="relative flex items-center">
@@ -1959,7 +2218,14 @@
       {/if}
     </div>
 
-    {#if mode === "draft" && reduced.effective.length > 0 && onClearAll}
+    {#if runningCloneCount > 0}
+      <span
+        data-testid="projects-footer-cloning"
+        class="shrink-0 text-[0.71875rem] font-medium tabular-nums text-accent"
+      >
+        Клонируется: {runningCloneCount}
+      </span>
+    {:else if mode === "draft" && reduced.effective.length > 0 && onClearAll}
       <button
         type="button"
         data-testid="projects-clear-all"

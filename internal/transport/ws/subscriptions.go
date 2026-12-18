@@ -25,6 +25,10 @@ type peerUpdateReader interface {
 	GetUpdateStatus(ctx context.Context, nodeID string) (domain.NodeUpdateStatus, error)
 }
 
+type peerProjectCloneReader interface {
+	ListProjectClones(ctx context.Context, nodeID string) ([]domain.ProjectCloneJob, error)
+}
+
 func isStaleShellSnapshot(st *peerShellState, snap domain.ShellSnapshot) bool {
 	return st != nil &&
 		st.phase == peerShellLive &&
@@ -47,11 +51,15 @@ func (c *client) handleSubscribeShell() {
 	}
 	c.shellStop = cancel
 	updSvc, hasLocalUpdates := c.h.engine.(domain.NodeUpdateService)
+	cloneSvc, hasLocalClones := c.h.engine.(domain.ProjectCloneJobService)
 	capSvc, hasLocalCaps := c.h.engine.(domain.NodeCapabilitiesService)
 	if c.h.engine != nil {
 		c.wg.Add(1)
 	}
 	if hasLocalUpdates {
+		c.wg.Add(1)
+	}
+	if hasLocalClones {
 		c.wg.Add(1)
 	}
 	if hasLocalCaps {
@@ -102,6 +110,13 @@ func (c *client) handleSubscribeShell() {
 		}()
 	}
 
+	if hasLocalClones {
+		go func() {
+			defer c.wg.Done()
+			c.runLocalProjectCloneSub(subCtx, cloneSvc)
+		}()
+	}
+
 	if hasLocalCaps {
 		go func() {
 			defer c.wg.Done()
@@ -149,6 +164,44 @@ func (c *client) runLocalUpdateSub(ctx context.Context, svc domain.NodeUpdateSer
 				return
 			}
 			if !send(status) {
+				return
+			}
+		}
+	}
+}
+
+func (c *client) runLocalProjectCloneSub(ctx context.Context, svc domain.ProjectCloneJobService) {
+	sub, err := svc.SubscribeProjectClones(ctx)
+	if err != nil {
+		return
+	}
+	defer sub.Close()
+
+	nodeID := c.h.localNodeID(ctx)
+	if nodeID == "" {
+		return
+	}
+
+	send := func(jobs []domain.ProjectCloneJob) bool {
+		raw, encErr := encodeNodeProjectClones(nodeID, jobs)
+		if encErr != nil {
+			return true
+		}
+		return c.enqueueSubscription(ctx, raw, nil)
+	}
+
+	if !send(sub.Initial()) {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case jobs, ok := <-sub.Events():
+			if !ok {
+				return
+			}
+			if !send(jobs) {
 				return
 			}
 		}
@@ -345,6 +398,9 @@ func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 		if node.SupportsUpdates {
 			c.fetchInitialPeerUpdate(ctx, gen, node.NodeID)
 		}
+		if node.SupportsProjectCloneJobs {
+			c.fetchInitialPeerProjectClones(ctx, gen, node.NodeID)
+		}
 	}
 }
 
@@ -376,6 +432,42 @@ func (c *client) fetchInitialPeerUpdate(ctx context.Context, gen uint64, nodeID 
 		}
 		c.peerShellMu.Lock()
 		if c.peerShellCtx == nil || c.peerShellGen != gen || ctx.Err() != nil || c.peerUpdateSeq[nodeID] != startSeq {
+			c.peerShellMu.Unlock()
+			return
+		}
+		c.enqueueSubscription(ctx, raw, nil)
+		c.peerShellMu.Unlock()
+	}()
+}
+
+func (c *client) fetchInitialPeerProjectClones(ctx context.Context, gen uint64, nodeID string) {
+	clonePeers, ok := c.h.peers.(peerProjectCloneReader)
+	if !ok {
+		return
+	}
+	c.peerShellMu.Lock()
+	if c.peerShellCtx == nil || c.peerShellGen != gen || ctx.Err() != nil {
+		c.peerShellMu.Unlock()
+		return
+	}
+	startSeq := c.peerCloneSeq[nodeID]
+	c.wg.Add(1)
+	c.peerShellMu.Unlock()
+
+	go func() {
+		defer c.wg.Done()
+		reqCtx, cancel := context.WithTimeout(ctx, peerUpdateFetchTimeout)
+		defer cancel()
+		jobs, err := clonePeers.ListProjectClones(reqCtx, nodeID)
+		if err != nil {
+			return
+		}
+		raw, encErr := encodeNodeProjectClones(nodeID, jobs)
+		if encErr != nil {
+			return
+		}
+		c.peerShellMu.Lock()
+		if c.peerShellCtx == nil || c.peerShellGen != gen || ctx.Err() != nil || c.peerCloneSeq[nodeID] != startSeq {
 			c.peerShellMu.Unlock()
 			return
 		}
@@ -915,6 +1007,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		}
 		c.peerShells[ev.NodeID] = next
 		c.peerUpdateSeq[ev.NodeID]++
+		c.peerCloneSeq[ev.NodeID]++
 		ctx, gen := c.peerShellCtx, c.peerShellGen
 		if state == domain.NodeStateOnline && ctx != nil {
 			next.phase = peerShellBuffering
@@ -1033,6 +1126,23 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		c.peerUpdateSeq[ev.NodeID]++
+		c.enqueue(raw, nil)
+		c.peerShellMu.Unlock()
+
+	case peer.HubEventNodeProjectClones:
+		if ev.ProjectClones == nil {
+			return
+		}
+		raw, err := encodeNodeProjectClones(ev.NodeID, ev.ProjectClones)
+		if err != nil {
+			return
+		}
+		c.peerShellMu.Lock()
+		if c.peerShellCtx == nil {
+			c.peerShellMu.Unlock()
+			return
+		}
+		c.peerCloneSeq[ev.NodeID]++
 		c.enqueue(raw, nil)
 		c.peerShellMu.Unlock()
 
