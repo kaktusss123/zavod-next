@@ -1639,6 +1639,9 @@
             previewTriggerEl = triggerEl;
             previewTarget = buildDraftFilePreviewTarget(item, idx);
           }}
+          onFilesChanged={() => {
+            validationError = null;
+          }}
         />
       {:else if mode === "session" && nodeId && activeSessionId}
         <SessionAttachmentsList

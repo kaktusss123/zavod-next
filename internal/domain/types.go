@@ -385,7 +385,8 @@ const DefaultMaxUploadBytes int64 = 25 << 20
 const MaxInlineImageBytes = 10 << 20
 
 // MaxTurnInlineImageBytes bounds total raw inline image bytes in one turn so
-// base64-encoded image payloads stay within the 64 MiB outgoing NDJSON frame limit.
+// base64-encoded image payloads stay within the 68 MiB outgoing NDJSON frame limit
+// (64 MiB base64 plus 4 MiB headroom for JSON-RPC framing, text, and handoff briefs).
 const MaxTurnInlineImageBytes = 48 << 20
 
 type AttachmentRef struct {

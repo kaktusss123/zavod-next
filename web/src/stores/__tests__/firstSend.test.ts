@@ -1927,11 +1927,11 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     }
     expect(store.attempt).toBeNull();
     expect(store.activity).toBe("idle");
-    expect(store.recoveryNotice).toContain("10 МБ");
+    expect(store.recoveryNotice).toBeNull();
     expect(createSession).not.toHaveBeenCalled();
     expect(putSessionUpload).not.toHaveBeenCalled();
 
-    // Removing the offending file clears the recovery notice.
+    // Removing the offending file leaves draft clean without stale notices.
     expect(store.removeFile(store.files[0].attachmentId)).toBe(true);
     expect(store.recoveryNotice).toBeNull();
 
@@ -2039,5 +2039,9 @@ describe("FirstSendStore reload attempt link and upload cancellation", () => {
     }
     expect(store.attempt?.issue?.code).toBe("payload_too_large");
     expect(putSessionUpload).not.toHaveBeenCalled();
+
+    // Removing the oversized file clears the stale payload_too_large issue on the attempt.
+    expect(store.removeFile(store.files[0].attachmentId)).toBe(true);
+    expect(store.attempt?.issue).toBeNull();
   });
 });

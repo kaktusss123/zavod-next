@@ -15,8 +15,9 @@ import (
 )
 
 // Reserve up to six wire bytes per text byte for JSON Unicode escapes, plus
-// room for the request envelope and attachment references, above the 4 MiB
-// Codex frame budget.
+// room for the request envelope and attachment references (inline image bytes
+// are uploaded separately up to 10 MiB each / 48 MiB per turn and encoded
+// inside the 68 MiB driver write frame).
 const maxInputBodyBytes = 32 << 20
 
 // The generated strict handler decodes JSON before applying its middleware.

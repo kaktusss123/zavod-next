@@ -47,7 +47,11 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload exactly at image limit: %v", err)
 	}
-	nearTurnTail, err := upload(7<<20 + 900<<10)
+	exactTurnTail, err := upload(8 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overByOneTail, err := upload((8 << 20) + 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +87,7 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 		{Id: boundary.ID},
 		{Id: boundary.ID},
 		{Id: boundary.ID},
-		{Id: boundary.ID},
+		{Id: overByOneTail.ID},
 	}
 	for _, mode := range []api.InputMode{api.InputModeSend, api.InputModeQueue, api.InputModeSteer} {
 		for _, tc := range []struct {
@@ -132,23 +136,23 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
-		CommandID: "queued-near-limit", SessionID: sess.ID, Mode: domain.InputModeQueue,
-		Text: "Original text",
+		CommandID: "queued-exact-48mib", SessionID: sess.ID, Mode: domain.InputModeQueue,
+		Text: strings.Repeat("b", 56<<10) + "\nOriginal text",
 		Attachments: []domain.AttachmentRef{
 			{ID: boundary.ID},
 			{ID: boundary.ID},
 			{ID: boundary.ID},
 			{ID: boundary.ID},
-			{ID: nearTurnTail.ID},
+			{ID: exactTurnTail.ID},
 		},
 	})
 	if err != nil || receipt.QueuedMessage == nil {
-		t.Fatalf("enqueue near frame limit: %+v, %v", receipt, err)
+		t.Fatalf("enqueue exact 48 MiB + 56 KiB brief: %+v, %v", receipt, err)
 	}
 	msgID := receipt.QueuedMessage.ID
 	status, body := httpJSON(t, http.MethodPatch,
 		fmt.Sprintf("%s/api/nodes/local/sessions/%s/queue/%s", baseURL, sess.ID, msgID), "",
-		api.UpdateQueuedMessageRequest{Text: strings.Repeat("<", 50_000)})
+		api.UpdateQueuedMessageRequest{Text: strings.Repeat("<", 700_000)})
 	if status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized queue patch: status=%d, body=%s", status, body)
 	}
@@ -193,13 +197,21 @@ func TestAttachmentFrameLimitRejectsBeforeAcceptingInput(t *testing.T) {
 		return err == nil && cur.Status == domain.SessionStatusIdle
 	})
 
-	// Single image exactly at 10 MiB boundary (~13.3 MiB base64) delivers cleanly.
-	status, body = httpJSON(t, http.MethodPost, inputURL, "at-boundary", api.SubmitInputRequest{
-		Mode: api.InputModeSend, Text: "Describe the image", Attachments: []api.AttachmentRef{{Id: boundary.ID}},
+	// Exact 48 MiB raw image set (4 x 10 MiB + 8 MiB) plus 56 KiB brief + text delivers cleanly under the 68 MiB write limit.
+	status, body = httpJSON(t, http.MethodPost, inputURL, "exact-48mib", api.SubmitInputRequest{
+		Mode: api.InputModeSend,
+		Text: strings.Repeat("b", 56<<10) + "\nDescribe all five images",
+		Attachments: []api.AttachmentRef{
+			{Id: boundary.ID},
+			{Id: boundary.ID},
+			{Id: boundary.ID},
+			{Id: boundary.ID},
+			{Id: exactTurnTail.ID},
+		},
 	})
 	var sent api.SubmitInputResponse
 	if err := json.Unmarshal(body, &sent); err != nil || status != http.StatusOK || sent.DeliveryState == nil || *sent.DeliveryState != api.DeliveryStateDelivered {
-		t.Fatalf("image at size limit not delivered: status=%d body=%s, err=%v", status, body, err)
+		t.Fatalf("exact 48 MiB image set not delivered: status=%d body=%s, err=%v", status, body, err)
 	}
 
 	if leases, err := st.ListStaleLeases(ctx); err != nil || len(leases) != 1 {

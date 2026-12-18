@@ -18,9 +18,16 @@
     files: readonly FirstSendFile[];
     isPhone?: boolean;
     onPreviewFile?: (item: FirstSendFile, index: number, triggerEl: HTMLElement | null) => void;
+    onFilesChanged?: () => void;
   }
 
-  let { firstSend, files, isPhone = false, onPreviewFile }: Props = $props();
+  let {
+    firstSend,
+    files,
+    isPhone = false,
+    onPreviewFile,
+    onFilesChanged,
+  }: Props = $props();
 
   let replaceInputEl = $state<HTMLInputElement | null>(null);
   let replaceTargetId = $state<string | null>(null);
@@ -127,7 +134,9 @@
     replaceTargetId = null;
     input.value = "";
     if (!picked || !targetId) return;
-    firstSend.replaceFile(targetId, picked);
+    if (firstSend.replaceFile(targetId, picked)) {
+      onFilesChanged?.();
+    }
   }
 </script>
 
@@ -147,7 +156,10 @@
         size="xs"
         class={isPhone ? "min-h-[44px] px-3" : ""}
         disabled={firstSend.busy}
-        onclick={() => firstSend.confirmAllFilesForCurrentNode()}
+        onclick={() => {
+          firstSend.confirmAllFilesForCurrentNode();
+          onFilesChanged?.();
+        }}
       >
         Подтвердить все
       </Button>
@@ -244,7 +256,11 @@
             size="xs"
             class={isPhone ? "min-h-[44px] px-3" : ""}
             disabled={firstSend.busy}
-            onclick={() => firstSend.confirmFileForCurrentNode(item.attachmentId)}
+            onclick={() => {
+              if (firstSend.confirmFileForCurrentNode(item.attachmentId)) {
+                onFilesChanged?.();
+              }
+            }}
           >
             Подтвердить
           </Button>
@@ -300,7 +316,11 @@
               size="xs"
               class={isPhone ? "min-h-[44px] px-3" : ""}
               disabled={firstSend.busy}
-              onclick={() => firstSend.acknowledgeAndRemoveFile(item.attachmentId)}
+              onclick={() => {
+                if (firstSend.acknowledgeAndRemoveFile(item.attachmentId)) {
+                  onFilesChanged?.();
+                }
+              }}
             >
               Убрать
             </Button>
@@ -309,7 +329,11 @@
               type="button"
               disabled={firstSend.busy}
               aria-label="Убрать {displayName}"
-              onclick={() => firstSend.removeFile(item.attachmentId)}
+              onclick={() => {
+                if (firstSend.removeFile(item.attachmentId)) {
+                  onFilesChanged?.();
+                }
+              }}
               class="inline-flex shrink-0 items-center justify-center rounded-md text-[#b5b4ae] transition-colors hover:bg-[#2a2f26] hover:text-white disabled:opacity-40 cursor-pointer {isPhone
                 ? 'h-11 w-11 -mr-1'
                 : 'h-6 w-6'}"

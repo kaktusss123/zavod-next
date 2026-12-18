@@ -645,7 +645,6 @@ export class FirstSendStore {
   addFiles(newFiles: readonly File[]): void {
     if (this.busy || newFiles.length === 0 || this.isInputFrozen) return;
     this.pendingAttachmentNames = [];
-    if (!this.attempt) this.recoveryNotice = null;
     this.files = [
       ...this.files,
       ...newFiles.map((file) => createPendingFile(this.generateId(), file)),
@@ -692,11 +691,11 @@ export class FirstSendStore {
         restoredName: null,
         issue: null,
       });
+      this.clearPayloadTooLargeAttemptIssue();
       this.persistDraft();
       return true;
     }
     this.files = this.files.filter((f) => f.attachmentId !== attachmentId);
-    this.recoveryNotice = null;
     this.persistDraft();
     return true;
   }
@@ -712,7 +711,7 @@ export class FirstSendStore {
       restoredName: null,
       issue: null,
     });
-    if (!this.attempt) this.recoveryNotice = null;
+    this.clearPayloadTooLargeAttemptIssue();
     this.persistDraft();
     return true;
   }
@@ -723,7 +722,7 @@ export class FirstSendStore {
     if (!item || !REPLACEABLE_STATUSES.has(item.status)) return false;
     const replacement = createPendingFile(this.generateId(), newFile);
     this.files = this.files.map((f) => (f.attachmentId === attachmentId ? replacement : f));
-    if (!this.attempt) this.recoveryNotice = null;
+    this.clearPayloadTooLargeAttemptIssue();
     this.persistDraft();
     return true;
   }
@@ -814,7 +813,6 @@ export class FirstSendStore {
         if (!stillCurrent) return { kind: "aborted" };
         const budget = this.checkInlineImageBudget();
         if (!budget.ok) {
-          this.recoveryNotice = budget.message;
           precheckFailure = { kind: "invalid", reason: budget.message };
         }
       } finally {
@@ -832,7 +830,6 @@ export class FirstSendStore {
     } else {
       const budget = this.checkInlineImageBudget();
       if (!budget.ok) {
-        this.recoveryNotice = budget.message;
         return { kind: "invalid", reason: budget.message };
       }
     }
@@ -1370,6 +1367,12 @@ export class FirstSendStore {
 
   private isActive(epoch: number): boolean {
     return epoch === this.attemptEpoch && this.attempt !== null;
+  }
+
+  private clearPayloadTooLargeAttemptIssue(): void {
+    if (this.attempt?.issue?.code === "payload_too_large") {
+      this.attempt = { ...this.attempt, issue: null };
+    }
   }
 
   private hasUnoptimizedPendingImages(): boolean {

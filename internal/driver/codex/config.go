@@ -45,7 +45,7 @@ type Config struct {
 	// MaxFrameBytes bounds incoming stdout NDJSON frames (defaults to 4 MiB).
 	MaxFrameBytes int
 
-	// MaxWriteFrameBytes bounds outgoing stdin NDJSON frames (inherits MaxFrameBytes if set, else 64 MiB).
+	// MaxWriteFrameBytes bounds outgoing stdin NDJSON frames (inherits MaxFrameBytes if set, else 68 MiB).
 	MaxWriteFrameBytes int
 
 	// CloseGrace sets SIGTERM -> SIGKILL grace period (defaults to 500ms).

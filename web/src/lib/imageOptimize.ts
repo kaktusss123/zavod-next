@@ -145,31 +145,42 @@ async function defaultEncode(
   if (!decoded.source) return null;
 
   if (typeof OffscreenCanvas !== "undefined") {
-    const canvas = new OffscreenCanvas(targetWidth, targetHeight);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
-    return canvas.convertToBlob({ type: "image/jpeg", quality });
+    try {
+      const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+      const ctx = canvas.getContext("2d");
+      if (ctx && typeof canvas.convertToBlob === "function") {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, targetWidth, targetHeight);
+        ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality });
+        if (blob) return blob;
+      }
+    } catch {
+      // Fall through to HTMLCanvasElement fallback.
+    }
   }
 
   if (typeof document !== "undefined") {
     const canvas = document.createElement("canvas");
     canvas.width = targetWidth;
     canvas.height = targetHeight;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, targetWidth, targetHeight);
-    ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
-    return new Promise<Blob | null>((resolve) => {
-      if (typeof canvas.toBlob !== "function") {
-        resolve(null);
-        return;
-      }
-      canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
-    });
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.drawImage(decoded.source, 0, 0, targetWidth, targetHeight);
+      return await new Promise<Blob | null>((resolve) => {
+        if (typeof canvas.toBlob !== "function") {
+          resolve(null);
+          return;
+        }
+        canvas.toBlob((blob) => resolve(blob), "image/jpeg", quality);
+      });
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   }
 
   return null;

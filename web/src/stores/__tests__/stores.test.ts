@@ -1718,6 +1718,122 @@ describe("ComposerStore idempotency & dialog addressing", () => {
     expect(composer.getDraft("work-mac", "sess-depth").errorCode).toBeNull();
   });
 
+  it("serializes concurrent uploadFiles batches per session so rapid drops cannot exceed 48 MiB", async () => {
+    let releaseFirst!: (ref: AttachmentRef) => void;
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      (_n, _s, attachmentId, file) =>
+        new Promise<AttachmentRef>((resolve) => {
+          releaseFirst = resolve;
+          // Keep the first concurrent drop in-flight while the second drop arrives.
+          void attachmentId;
+          void file;
+        }),
+    );
+    const composer = new ComposerStore(
+      createMockApi({ putSessionUpload }),
+      undefined,
+      { optimizeImage: async (file) => file },
+    );
+
+    // Seed 30 MiB of already-accepted images.
+    const makeAccepted = (idx: number) => ({
+      localId: `seed-${idx}`,
+      file: null,
+      name: `seed-${idx}.png`,
+      sizeBytes: 10 * 1024 * 1024,
+      mimeType: "image/png",
+      status: "accepted" as const,
+      ref: {
+        id: `seed-${idx}`,
+        name: `seed-${idx}.png`,
+        relativePath: `uploads/seed-${idx}-seed-${idx}.png`,
+        mimeType: "image/png",
+        sizeBytes: 10 * 1024 * 1024,
+        createdAt: "2026-12-18T10:00:00Z",
+      },
+      error: null,
+      reconciling: false,
+    });
+    composer.sessionDrafts["work-mac\u0000sess-race"] = {
+      ...composer.getDraft("work-mac", "sess-race"),
+      uploads: [1, 2, 3].map(makeAccepted),
+    };
+
+    const tenMb = new Uint8Array(10 * 1024 * 1024);
+    const drop1 = composer.uploadFiles("work-mac", "sess-race", [
+      new File([tenMb], "drop-4.png", { type: "image/png" }),
+    ]);
+    const drop2 = composer.uploadFiles("work-mac", "sess-race", [
+      new File([tenMb], "drop-5.png", { type: "image/png" }),
+    ]);
+
+    await vi.waitFor(() => expect(putSessionUpload).toHaveBeenCalledTimes(1));
+    const firstId = putSessionUpload.mock.calls[0][2];
+    releaseFirst({
+      id: firstId,
+      name: "drop-4.png",
+      relativePath: `uploads/${firstId}-drop-4.png`,
+      mimeType: "image/png",
+      sizeBytes: 10 * 1024 * 1024,
+      createdAt: "2026-12-18T10:00:00Z",
+    });
+
+    await Promise.all([drop1, drop2]);
+    // Only drop-4 uploaded (total 40 MiB); drop-5 saw 50 MiB > 48 MiB and failed before HTTP PUT.
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    const uploads = composer.getDraft("work-mac", "sess-race").uploads;
+    expect(uploads[3]).toMatchObject({ name: "drop-4.png", status: "accepted" });
+    expect(uploads[4]).toMatchObject({ name: "drop-5.png", status: "failed" });
+    expect(uploads[4].error).toContain("48 МБ");
+  });
+
+  it("does not fail a valid small image because an unrelated uncertain upload exceeds 10 MiB", async () => {
+    const putSessionUpload = vi.fn<ZavodApi["putSessionUpload"]>(
+      async (_n, _s, attachmentId, file) => ({
+        id: attachmentId,
+        name: file.name,
+        relativePath: `uploads/${attachmentId}-${file.name}`,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        createdAt: "2026-12-18T10:00:00Z",
+      }),
+    );
+    const composer = new ComposerStore(
+      createMockApi({ putSessionUpload }),
+      undefined,
+      { optimizeImage: async (file) => file },
+    );
+
+    composer.sessionDrafts["work-mac\u0000sess-uncertain"] = {
+      ...composer.getDraft("work-mac", "sess-uncertain"),
+      uploads: [
+        {
+          localId: "uncertain-huge",
+          file: null,
+          name: "canceled-huge.png",
+          sizeBytes: 12 * 1024 * 1024,
+          mimeType: "image/png",
+          status: "uncertain",
+          ref: null,
+          error: "Загрузка отменена.",
+          reconciling: false,
+        },
+      ],
+    };
+
+    await composer.uploadFiles("work-mac", "sess-uncertain", [
+      new File([new Uint8Array(50 * 1024)], "valid-small.png", { type: "image/png" }),
+    ]);
+
+    expect(putSessionUpload).toHaveBeenCalledTimes(1);
+    const uploads = composer.getDraft("work-mac", "sess-uncertain").uploads;
+    expect(uploads[1]).toMatchObject({
+      name: "valid-small.png",
+      status: "accepted",
+      error: null,
+    });
+  });
+
   it("preserves draft across guarded steer rejection, late edits, address switch, and uncertain retry", async () => {
     type SubmitRes = Awaited<ReturnType<ZavodApi["steerSession"]>>;
     let resolveLate!: (res: SubmitRes) => void;

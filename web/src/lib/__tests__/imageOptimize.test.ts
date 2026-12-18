@@ -180,4 +180,71 @@ describe("imageOptimize", () => {
     ).toBe(file);
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it("falls back to HTML canvas when OffscreenCanvas fails and releases canvas backing store", async () => {
+    const file = makeSizedFile(900 * 1024, "fallback.png", "image/png");
+    const fakeBitmap = {} as CanvasImageSource;
+    const origOffscreen = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+    const drawImage = vi.fn();
+    const fillRect = vi.fn();
+    let createdCanvas: HTMLCanvasElement | null = null;
+    const origCreateElement = document.createElement.bind(document);
+    const createElementSpy = vi.spyOn(document, "createElement").mockImplementation(((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName === "canvas") {
+        createdCanvas = el as HTMLCanvasElement;
+        vi.spyOn(createdCanvas, "getContext").mockReturnValue({
+          fillStyle: "",
+          fillRect,
+          drawImage,
+        } as unknown as CanvasRenderingContext2D);
+        createdCanvas.toBlob = (cb) => {
+          cb(new Blob([new Uint8Array(120 * 1024)], { type: "image/jpeg" }));
+        };
+      }
+      return el;
+    }) as typeof document.createElement);
+
+    try {
+      // Case 1: OffscreenCanvas.getContext returns null -> falls back to HTML canvas.
+      class NullCtxOffscreen {
+        getContext() {
+          return null;
+        }
+      }
+      (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = NullCtxOffscreen;
+      const res1 = await optimizeImageForUpload(file, {
+        decode: async () => ({ width: 2560, height: 1440, source: fakeBitmap }),
+      });
+      expect(res1.name).toBe("fallback.jpg");
+      expect(res1.size).toBe(120 * 1024);
+      expect(createdCanvas!.width).toBe(0);
+      expect(createdCanvas!.height).toBe(0);
+
+      // Case 2: OffscreenCanvas.convertToBlob throws -> falls back to HTML canvas.
+      class ThrowingOffscreen {
+        getContext() {
+          return { fillStyle: "", fillRect: vi.fn(), drawImage: vi.fn() };
+        }
+        async convertToBlob() {
+          throw new Error("offscreen unsupported");
+        }
+      }
+      (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = ThrowingOffscreen;
+      const res2 = await optimizeImageForUpload(file, {
+        decode: async () => ({ width: 2560, height: 1440, source: fakeBitmap }),
+      });
+      expect(res2.name).toBe("fallback.jpg");
+      expect(res2.size).toBe(120 * 1024);
+      expect(createdCanvas!.width).toBe(0);
+      expect(createdCanvas!.height).toBe(0);
+    } finally {
+      createElementSpy.mockRestore();
+      if (origOffscreen === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+      } else {
+        (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = origOffscreen;
+      }
+    }
+  });
 });

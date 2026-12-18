@@ -5,9 +5,10 @@ import {
   type ZavodApi,
 } from "../lib/api.js";
 import {
+  formatTurnImageLimitMessage,
   isInlineImageMime,
+  MAX_TURN_INLINE_IMAGE_BYTES,
   validateInlineImageBudget,
-  type InlineImageBudgetItem,
 } from "../lib/attachmentBudget.js";
 import { SessionParamController } from "../lib/composerSessionParams.svelte.js";
 import {
@@ -68,6 +69,7 @@ export class ComposerStore {
   private readonly optimizedFiles = new WeakSet<File>();
   private readonly sessionGenerations: Record<string, number> = Object.create(null);
   private readonly uploadControllers: Record<string, AbortController> = Object.create(null);
+  private readonly uploadQueues: Record<string, Promise<void>> = Object.create(null);
   private readonly submissionHost: ComposerSubmissionHost;
   private requestSeq = 0;
 
@@ -236,6 +238,7 @@ export class ComposerStore {
       this.secretFiles.clearSession(nodeId, sessionId);
       const key = sessionAddressKey(nodeId, sessionId);
       this.abortSessionUploads(key);
+      delete this.uploadQueues[key];
       this.bumpSessionGeneration(key);
       if (key in nextDrafts) {
         delete nextDrafts[key];
@@ -293,10 +296,12 @@ export class ComposerStore {
       draftEditSeq: current.draftEditSeq + 1,
     };
 
-    for (const item of created) {
-      if (this.getSessionGeneration(key) !== gen) return;
-      await this.runSingleUpload(key, gen, nodeId, sessionId, item.localId, "uploading");
-    }
+    return this.enqueueSessionUpload(key, async () => {
+      for (const item of created) {
+        if (this.getSessionGeneration(key) !== gen) return;
+        await this.runSingleUpload(key, gen, nodeId, sessionId, item.localId, "uploading");
+      }
+    });
   }
 
   cancelUpload(
@@ -365,7 +370,10 @@ export class ComposerStore {
     }
     const prevStatus = item.status;
     this.patchUpload(key, localId, (u) => ({ ...u, status: "uploading", error: null }));
-    await this.runSingleUpload(key, gen, nodeId, sessionId, localId, prevStatus);
+    return this.enqueueSessionUpload(key, async () => {
+      if (this.getSessionGeneration(key) !== gen) return;
+      await this.runSingleUpload(key, gen, nodeId, sessionId, localId, prevStatus);
+    });
   }
 
   async reuploadAsNew(
@@ -731,6 +739,25 @@ export class ComposerStore {
     return false;
   }
 
+  private enqueueSessionUpload(
+    key: string,
+    task: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.uploadQueues[key];
+    const run = previous ? previous.catch(() => {}).then(task) : task();
+    let settled = false;
+    const wrapped = run.finally(() => {
+      settled = true;
+      if (this.uploadQueues[key] === wrapped) {
+        delete this.uploadQueues[key];
+      }
+    });
+    if (!settled) {
+      this.uploadQueues[key] = wrapped;
+    }
+    return wrapped;
+  }
+
   private async runSingleUpload(
     key: string,
     gen: number,
@@ -763,8 +790,24 @@ export class ComposerStore {
 
     const mimeType = fileToUpload.type || "application/octet-stream";
     if (isInlineImageMime(mimeType)) {
+      const singleCheck = validateInlineImageBudget([
+        {
+          name: fileToUpload.name || "Вложение",
+          sizeBytes: fileToUpload.size,
+          mimeType,
+        },
+      ]);
+      if (!singleCheck.ok) {
+        this.patchUpload(key, localId, (u) => ({
+          ...u,
+          status: "failed",
+          error: singleCheck.message,
+        }));
+        return;
+      }
+
       const uploads = this.sessionDrafts[key]?.uploads ?? [];
-      const projected: InlineImageBudgetItem[] = [];
+      let existingImageBytes = 0;
       for (const existing of uploads) {
         if (
           existing.localId === localId ||
@@ -772,23 +815,16 @@ export class ComposerStore {
         ) {
           continue;
         }
-        projected.push({
-          name: existing.ref?.name ?? existing.name,
-          sizeBytes: existing.ref?.sizeBytes ?? existing.sizeBytes,
-          mimeType: existing.ref?.mimeType ?? existing.mimeType,
-        });
+        const existingMime = existing.ref?.mimeType ?? existing.mimeType;
+        if (!isInlineImageMime(existingMime)) continue;
+        existingImageBytes += Math.max(0, existing.ref?.sizeBytes ?? existing.sizeBytes);
       }
-      projected.push({
-        name: fileToUpload.name || "Вложение",
-        sizeBytes: fileToUpload.size,
-        mimeType,
-      });
-      const budget = validateInlineImageBudget(projected);
-      if (!budget.ok) {
+      const projectedTotal = existingImageBytes + fileToUpload.size;
+      if (projectedTotal > MAX_TURN_INLINE_IMAGE_BYTES) {
         this.patchUpload(key, localId, (u) => ({
           ...u,
           status: "failed",
-          error: budget.message,
+          error: formatTurnImageLimitMessage(projectedTotal),
         }));
         return;
       }

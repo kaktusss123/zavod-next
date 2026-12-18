@@ -2075,7 +2075,7 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(host.textContent).not.toContain("Для этой сессии не завершена первая отправка");
   });
 
-  it("shows validation alert and blocks createSession when home draft image exceeds 10 MiB limit", async () => {
+  it("shows validation alert, blocks createSession, and clears alert immediately when removing the oversized image", async () => {
     const createSession = vi.fn<ZavodApi["createSession"]>();
     const stores = createTestStores({ createSession });
     vi.spyOn(stores.ws, "send").mockReturnValue(true);
@@ -2094,12 +2094,18 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
 
     expect(createSession).not.toHaveBeenCalled();
     expect(stores.firstSend.attempt).toBeNull();
+    expect(stores.firstSend.recoveryNotice).toBeNull();
     const alert = host.querySelector<HTMLElement>('[data-testid="draft-validation-alert"]');
     expect(alert).not.toBeNull();
     expect(alert?.textContent).toContain("oversized.png");
     expect(alert?.textContent).toContain("10 МБ");
 
-    alert?.querySelector<HTMLButtonElement>('button[aria-label="Скрыть предупреждение"]')?.click();
+    // Removing the offending file immediately clears the validation banner without clicking dismiss.
+    const removeFileBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Убрать oversized.png"]',
+    );
+    expect(removeFileBtn).not.toBeNull();
+    removeFileBtn!.click();
     await flushAll();
     expect(host.querySelector('[data-testid="draft-validation-alert"]')).toBeNull();
   });

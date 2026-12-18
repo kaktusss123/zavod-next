@@ -45,7 +45,7 @@ type Config struct {
 	AllowedEnvPrefixes []string
 	ExtraEnv           map[string]string
 	MaxFrameBytes      int                        // Incoming stdout NDJSON frame limit (defaults to 4 MiB).
-	MaxWriteFrameBytes int                        // Outgoing stdin NDJSON frame limit (inherits MaxFrameBytes if set, else 64 MiB).
+	MaxWriteFrameBytes int                        // Outgoing stdin NDJSON frame limit (inherits MaxFrameBytes if set, else 68 MiB).
 	CloseOnFrameError  bool                       // Discard the connection after an unreadable incoming frame.
 	AbortPartialFrame  func(prefix []byte) []byte // Optional protocol-specific abort marker.
 	CloseGrace         time.Duration

@@ -571,7 +571,7 @@ func TestFrameExceeding4MiBRejectedOnReadAndSplitWriteLimit(t *testing.T) {
 		t.Fatalf("expected valid call after oversized incoming frame to succeed, got %v", res.Err)
 	}
 
-	// 3) Outgoing frame > 4 MiB (5 MiB) succeeds under the default 64 MiB write limit.
+	// 3) Outgoing frame > 4 MiB (5 MiB) succeeds under the default 68 MiB write limit.
 	largeCtx, largeCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer largeCancel()
 	largeRes := tr.Call(largeCtx, "large_ping", map[string]string{
@@ -581,7 +581,7 @@ func TestFrameExceeding4MiBRejectedOnReadAndSplitWriteLimit(t *testing.T) {
 		t.Fatalf("expected >4 MiB outgoing frame to succeed under default write limit, got %v", largeRes.Err)
 	}
 
-	// 4) Outgoing frame > 64 MiB must be rejected with ErrPayloadTooLarge and 0 bytes written.
+	// 4) Outgoing frame > 68 MiB must be rejected with ErrPayloadTooLarge and 0 bytes written.
 	huge := bytes.Repeat([]byte("x"), transport.DefaultMaxWriteFrameBytes+16)
 	written, err := tr.WriteFrame(context.Background(), huge, nil)
 	if written {

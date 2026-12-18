@@ -4,6 +4,8 @@ import {
   isInlineImageMime,
   MAX_INLINE_IMAGE_BYTES,
   MAX_TURN_INLINE_IMAGE_BYTES,
+  PAYLOAD_TOO_LARGE_INPUT_MESSAGE,
+  PAYLOAD_TOO_LARGE_UPLOAD_MESSAGE,
   validateInlineImageBudget,
 } from "../attachmentBudget.js";
 
@@ -73,5 +75,13 @@ describe("attachmentBudget", () => {
       expect(res.message).toContain("48 МБ");
     }
     expect(MAX_TURN_INLINE_IMAGE_BYTES).toBe(48 * 1024 * 1024);
+  });
+
+  it("uses consistent Russian terminology in 413 payload messages", () => {
+    expect(PAYLOAD_TOO_LARGE_UPLOAD_MESSAGE).toContain("удалённая машина");
+    expect(PAYLOAD_TOO_LARGE_UPLOAD_MESSAGE).not.toContain("нода");
+    expect(PAYLOAD_TOO_LARGE_INPUT_MESSAGE).toContain("удалённая машина");
+    expect(PAYLOAD_TOO_LARGE_INPUT_MESSAGE).not.toContain("нода");
+    expect(PAYLOAD_TOO_LARGE_INPUT_MESSAGE).not.toContain("кадр");
   });
 });

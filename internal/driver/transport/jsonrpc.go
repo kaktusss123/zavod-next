@@ -19,8 +19,9 @@ import (
 const (
 	// DefaultMaxFrameBytes is the 4 MiB NDJSON frame limit for incoming stdout reads.
 	DefaultMaxFrameBytes = 4 * 1024 * 1024
-	// DefaultMaxWriteFrameBytes is the 64 MiB NDJSON frame limit for outgoing stdin writes.
-	DefaultMaxWriteFrameBytes = 64 * 1024 * 1024
+	// DefaultMaxWriteFrameBytes is the 68 MiB NDJSON frame limit for outgoing stdin writes
+	// (64 MiB base64 for 48 MiB of raw images plus 4 MiB headroom for JSON-RPC framing, text, and handoff briefs).
+	DefaultMaxWriteFrameBytes = 68 * 1024 * 1024
 )
 
 // RPCError represents a JSON-RPC 2.0 error object returned by a server.

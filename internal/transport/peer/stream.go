@@ -968,7 +968,7 @@ func (h *Hub) streamUploadToPeer(
 		return pc.writeStreamData(wCtx, streamID, chunk)
 	})
 	if pumpErr != nil {
-		// Check if the peer already sent an authoritative error (e.g. image > 3 MB)
+		// Check if the peer already sent an authoritative error (e.g. image > 10 MiB)
 		// that caused outbox.abort.
 		select {
 		case finalRes := <-cs.finalCh:

@@ -528,26 +528,36 @@ func TestPiDefaultInlineImageLimits(t *testing.T) {
 		t.Fatalf("single image >10 MiB err = %v, want ErrPayloadTooLarge", err)
 	}
 
-	// Total raw inline images > 48 MiB fails ErrPayloadTooLarge on the 5th 10 MiB image.
-	addTurn, err := drv.CheckInputSize("five", true, spec, domain.InputModeSend)
+	// Exact 48 MiB raw inline images (4 x 10 MiB + 8 MiB) plus user text and a 56 KiB brief fit under the 68 MiB write limit.
+	promptWithBrief := strings.Repeat("b", 56<<10) + "\nCompare all five screenshots"
+	addExactTurn, err := drv.CheckInputSize(promptWithBrief, true, spec, domain.InputModeSend)
 	if err != nil {
-		t.Fatalf("CheckInputSize turn: %v", err)
+		t.Fatalf("CheckInputSize exact 48 MiB turn: %v", err)
 	}
 	for i := range 4 {
-		if err := addTurn(domain.AttachmentRef{
-			RelativePath: fmt.Sprintf("uploads/big-%d.png", i),
+		if err := addExactTurn(domain.AttachmentRef{
+			RelativePath: fmt.Sprintf("uploads/exact-%d.png", i),
 			MimeType:     "image/png",
 			SizeBytes:    domain.MaxInlineImageBytes,
 		}); err != nil {
 			t.Fatalf("10 MiB image #%d failed: %v", i, err)
 		}
 	}
-	if err := addTurn(domain.AttachmentRef{
-		RelativePath: "uploads/big-4.png",
+	if err := addExactTurn(domain.AttachmentRef{
+		RelativePath: "uploads/exact-4.png",
 		MimeType:     "image/png",
-		SizeBytes:    domain.MaxInlineImageBytes,
+		SizeBytes:    8 << 20,
+	}); err != nil {
+		t.Fatalf("exact 48 MiB total with text+brief rejected: %v", err)
+	}
+
+	// 48 MiB + 1 byte fails ErrPayloadTooLarge.
+	if err := addExactTurn(domain.AttachmentRef{
+		RelativePath: "uploads/overflow-1b.png",
+		MimeType:     "image/png",
+		SizeBytes:    1,
 	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
-		t.Fatalf("5th 10 MiB image (>48 MiB total) err = %v, want ErrPayloadTooLarge", err)
+		t.Fatalf("48 MiB + 1 byte err = %v, want ErrPayloadTooLarge", err)
 	}
 
 	// Explicit MaxFrameBytes inherits into MaxWriteFrameBytes when MaxWriteFrameBytes is unset.
