@@ -696,7 +696,7 @@ func (c *SubagentCoordinator) completeAndWake(
 
 	var finalAssistant string
 	if !term.deleted {
-		finalAssistant = c.fetchFinalAssistantSummary(opCtx, curStream.TargetNodeID, curStream.TargetSessionID)
+		finalAssistant = c.fetchFinalAssistantSummary(opCtx, curStream.TargetNodeID, curStream.TargetSessionID, term.wakeToken)
 	}
 	wakeText := formatSubagentWakeText(*curStream, streamStatus, finalAssistant, term.errDetail, term.deleted)
 
@@ -800,12 +800,15 @@ func (c *SubagentCoordinator) hasFollowUpWork(
 	if err != nil {
 		return false
 	}
-	return (detail.QueuedCount > 0 && !detail.Session.QueuePaused) ||
+	// A fast fallback may have started and finished while the previous
+	// summary was being delivered, leaving an idle session and an empty queue.
+	return (detail.Result != nil && detail.Result.TurnID != "" && detail.Result.TurnID != curStream.WakeDeliveredTurnID) ||
+		(detail.QueuedCount > 0 && !detail.Session.QueuePaused) ||
 		detail.Session.Status == domain.SessionStatusRunning ||
 		detail.Session.Status == domain.SessionStatusWaitingInput
 }
 
-func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, nodeID, sessionID string) string {
+func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, nodeID, sessionID, wakeToken string) string {
 	page, err := c.router.ReadSessionMessages(ctx, nodeID, sessionID, domain.ReadSessionMessagesOpts{
 		Tail: subagentSummaryTailLimit,
 	})
@@ -814,7 +817,7 @@ func (c *SubagentCoordinator) fetchFinalAssistantSummary(ctx context.Context, no
 	}
 	for i := len(page.Messages) - 1; i >= 0; i-- {
 		msg := page.Messages[i]
-		if msg.Role != "assistant" {
+		if msg.Role != "assistant" || (msg.TurnID != "" && msg.TurnID != wakeToken) {
 			continue
 		}
 		if text := strings.TrimSpace(msg.Text); text != "" {

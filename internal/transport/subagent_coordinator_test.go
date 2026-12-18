@@ -986,6 +986,7 @@ type faultySubagentHost struct {
 
 	mu             sync.Mutex
 	failDeliverErr error
+	holdDelivery   <-chan struct{}
 	deliverCalls   int
 	alreadyCount   int
 }
@@ -997,6 +998,13 @@ func (h *faultySubagentHost) DeliverSubagentWake(ctx context.Context, req domain
 	h.mu.Unlock()
 	if err != nil {
 		return domain.SubagentWakeResult{}, err
+	}
+	if h.holdDelivery != nil {
+		select {
+		case <-h.holdDelivery:
+		case <-ctx.Done():
+			return domain.SubagentWakeResult{}, ctx.Err()
+		}
 	}
 	res, dErr := h.SubagentHostService.DeliverSubagentWake(ctx, req)
 	if dErr == nil && res.AlreadyDelivered {
@@ -1269,12 +1277,14 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 			defer cancel()
 			drv := newCoordTestDriver("codex")
 			st, eng := newCoordNode(t, "local", "Local", domain.NodeRoleLocal, drv)
-			srv, err := transport.NewServer(transport.Config{Engine: eng, AuthStore: st})
-			if err != nil {
-				t.Fatal(err)
+			host := &faultySubagentHost{SubagentHostService: eng}
+			resume := make(chan struct{})
+			if state == domain.DeliveryStateNotSent {
+				host.holdDelivery = resume
 			}
-			t.Cleanup(func() { _ = srv.Close() })
-			if err := srv.StartSubagents(ctx); err != nil {
+			coord := transport.NewSubagentCoordinator(host, transport.NewNodeRouter(eng, nil), nil, nil)
+			t.Cleanup(func() { _ = coord.Close() })
+			if err := coord.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
 
@@ -1291,7 +1301,7 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := parent.Session.ID
-			stream, err := srv.Subagents.RegisterExternalSubagent(ctx, root.Session.ID, "local", id, "Worker", "codex", "", true)
+			stream, err := coord.RegisterExternalSubagent(ctx, root.Session.ID, "local", id, "Worker", "codex", "", true)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1337,7 +1347,11 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 				t.Fatal("steer did not start")
 			}
 			emitCoordAssistantAndComplete(t, drv.sinkFor(id), id, turn, "finished while steering")
-			waitCoord(t, 2*time.Second, "parent completion recorded before steer acknowledgement", func() bool {
+			waitCoord(t, 2*time.Second, "outer wake started before steer acknowledgement", func() bool {
+				if state == domain.DeliveryStateNotSent {
+					calls, _ := host.stats()
+					return calls == 1
+				}
 				s, err := st.GetSessionStream(ctx, root.Session.ID, stream)
 				return err == nil && s.WakeDeliveredTurnID == turn
 			})
@@ -1350,6 +1364,8 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 					}
 					turn = next.TurnID
 					emitCoordAssistantAndComplete(t, drv.sinkFor(id), id, turn, "received fallback")
+					// The fallback already finished when the coordinator checks for more work.
+					close(resume)
 				case <-ctx.Done():
 					t.Fatal("missed queue dispatch after late rejection")
 				}
@@ -1358,6 +1374,14 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 				s, err := st.GetSessionStream(ctx, root.Session.ID, stream)
 				return err == nil && s.WakeDeliveredTurnID == turn && s.Status == domain.StreamStatusCompleted
 			})
+			if state == domain.DeliveryStateNotSent {
+				page, err := eng.ReadSessionMessages(ctx, root.Session.ID, domain.ReadSessionMessagesOpts{Tail: 5})
+				if err != nil || len(page.Messages) != 2 ||
+					!strings.Contains(page.Messages[0].Text, "finished while steering") ||
+					!strings.Contains(page.Messages[1].Text, "received fallback") {
+					t.Fatalf("expected both results at root: %+v, %v", page.Messages, err)
+				}
+			}
 			snap, err := st.ReadSessionSnapshot(ctx, id)
 			if err != nil {
 				t.Fatal(err)

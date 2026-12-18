@@ -247,7 +247,7 @@ func (e *Engine) DeliverSubagentWake(
 		return domain.SubagentWakeResult{AlreadyDelivered: true}, nil
 	}
 	if lease := qRes.Steer; lease != nil {
-		e.publishSessionAndShell(lease.Event, *lease.MessageEvent)
+		e.publishQueuedLeaseEvents(lease)
 		e.startIntakeWorkLocked(func(workCtx context.Context) {
 			res, err := e.runSteerDelivery(workCtx, steerDeliveryParams{
 				sessionID: req.ParentSessionID, text: lease.Message.Text,
