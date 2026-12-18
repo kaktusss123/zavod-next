@@ -376,6 +376,13 @@ export class InspectorStore {
   private viewerTriggerEl: HTMLElement | null = null;
   private viewerTriggerFileKey: string | null = null;
   private viewerTriggerFilePath: string | null = null;
+  private syncedActiveEpoch: {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly openGeneration: number;
+    readonly nodeEpoch: string;
+    readonly cursorEpoch: string | null;
+  } | null = null;
   private workspaceMutationToken: Record<string, symbol> = {};
   private workspaceScrollTopBySession: Record<string, number> = {};
   private viewerScrollTop = 0;
@@ -660,13 +667,32 @@ export class InspectorStore {
     }
   }
 
+  private getActiveNodeEpoch(
+    nodeId: string,
+    sessionId: string,
+    openGeneration = this.session.openGeneration,
+  ): string | null {
+    const cursorEpoch = this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
+    const synced = this.syncedActiveEpoch;
+    if (
+      synced &&
+      synced.nodeId === nodeId &&
+      synced.sessionId === sessionId &&
+      synced.openGeneration === openGeneration &&
+      (cursorEpoch === synced.cursorEpoch || cursorEpoch === null)
+    ) {
+      return synced.nodeEpoch;
+    }
+    return cursorEpoch;
+  }
+
   private resolveRootIdentity(
     nodeId: string,
     sessionId: string,
     requestedPath: string,
     explicitRoot?: FileRootIdentity,
   ): FileRootIdentity {
-    const liveEpoch = this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
+    const liveEpoch = this.getActiveNodeEpoch(nodeId, sessionId);
     if (explicitRoot) {
       return {
         ...explicitRoot,
@@ -716,7 +742,7 @@ export class InspectorStore {
   ): void {
     this.viewerRequestSeq += 1;
     const generation = this.session.openGeneration;
-    const liveEpoch = this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null;
+    const liveEpoch = this.getActiveNodeEpoch(nodeId, sessionId, generation);
 
     this.viewerTriggerEl = isUsableFocusTarget(triggerEl ?? null)
       ? (triggerEl ?? null)
@@ -765,12 +791,13 @@ export class InspectorStore {
     const request = ++this.viewerRequestSeq;
     const generation = this.session.openGeneration;
     const root = this.resolveRootIdentity(nodeId, sessionId, requestedPath, options?.root);
+    const activeNodeEpoch = this.getActiveNodeEpoch(nodeId, sessionId, generation);
 
-    // Refuse opening immediately if an explicit project root is already detached/unauthorized.
+    // Refuse opening immediately if an explicit root is already detached/unauthorized.
     if (
-      root.rootKind === "project" &&
+      (root.rootKind === "project" || options?.root !== undefined) &&
       this.session.session !== null &&
-      !isFileRootStillAuthorized(root, this.session)
+      !isFileRootStillAuthorized(root, this.session, activeNodeEpoch)
     ) {
       this.closeFile({ clearFocusTarget: true });
       return;
@@ -820,13 +847,26 @@ export class InspectorStore {
       this.session.activeNodeId === nodeId &&
       this.session.activeSessionId === sessionId &&
       this.session.openGeneration === generation &&
-      isFileRootStillAuthorized(root, this.session);
+      isFileRootStillAuthorized(
+        root,
+        this.session,
+        this.getActiveNodeEpoch(nodeId, sessionId, generation),
+      );
+
+    const closeIfStillPending = (): void => {
+      if (request === this.viewerRequestSeq && this.viewer.open) {
+        this.closeFile({ clearFocusTarget: true });
+      }
+    };
 
     try {
       const result = requestedRef
         ? await this.api.readSessionFile(nodeId, sessionId, requestedPath, requestedRef)
         : await this.api.readSessionFile(nodeId, sessionId, requestedPath);
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        closeIfStillPending();
+        return;
+      }
       const lines = result.content ? result.content.split("\n") : [];
       const lineResolution =
         targetLine && !result.binary
@@ -840,7 +880,10 @@ export class InspectorStore {
         lineResolution,
       };
     } catch (err) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        closeIfStillPending();
+        return;
+      }
       this.viewer = {
         ...this.viewer,
         error: err instanceof Error ? err.message : "Failed to read file",
@@ -854,7 +897,12 @@ export class InspectorStore {
     if (!current.open || !current.nodeId || !current.sessionId || !current.root || current.ambiguousCandidates) {
       return;
     }
-    if (!isFileRootStillAuthorized(current.root, this.session)) {
+    const activeNodeEpoch = this.getActiveNodeEpoch(
+      current.nodeId,
+      current.sessionId,
+      current.openGeneration,
+    );
+    if (!isFileRootStillAuthorized(current.root, this.session, activeNodeEpoch)) {
       this.closeFile({ clearFocusTarget: true });
       return;
     }
@@ -930,9 +978,13 @@ export class InspectorStore {
     hasSession: boolean,
     options?: SyncInspectorOptions,
   ): void {
-    const liveEpoch =
-      options?.nodeEpoch ??
-      (nodeId && sessionId ? (this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null) : null);
+    const cursorEpoch =
+      nodeId && sessionId ? (this.session.getCursor(nodeId, sessionId)?.nodeEpoch ?? null) : null;
+    const liveEpoch = options?.nodeEpoch ?? cursorEpoch;
+    this.syncedActiveEpoch =
+      nodeId && sessionId && hasSession && liveEpoch !== null
+        ? { nodeId, sessionId, openGeneration, nodeEpoch: liveEpoch, cursorEpoch }
+        : null;
 
     this.changes.syncActiveSession(
       nodeId,
@@ -1012,6 +1064,13 @@ export class InspectorStore {
       this.workspaceBySession = nextWorkspace;
     }
     if (
+      this.syncedActiveEpoch &&
+      this.syncedActiveEpoch.nodeId === nodeId &&
+      sessionIds.includes(this.syncedActiveEpoch.sessionId)
+    ) {
+      this.syncedActiveEpoch = null;
+    }
+    if (
       this.viewer.open &&
       this.viewer.nodeId === nodeId &&
       this.viewer.sessionId !== null &&
@@ -1023,6 +1082,7 @@ export class InspectorStore {
   }
 
   destroy(): void {
+    this.syncedActiveEpoch = null;
     this.workspaceMutationToken = {};
     this.workspaceScrollTopBySession = {};
     this.viewerScrollTop = 0;

@@ -2,6 +2,7 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileContent } from "../../../gen/client.js";
+import MarkdownBody from "../../ui/MarkdownBody.svelte";
 import FileViewerModal from "../FileViewerModal.svelte";
 import { createFileViewerPreviewState } from "./fileViewerPreviewState.svelte.js";
 
@@ -491,6 +492,35 @@ describe("FileViewerModal preview, fullscreen, and download", () => {
       await flushAll();
       expect(document.querySelector('[data-testid="file-viewer-markdown-preview"]')).not.toBeNull();
       expect(document.querySelector('[data-testid="file-viewer-truncated-banner"]')).not.toBeNull();
+    } finally {
+      await unmount(mounted);
+    }
+  });
+
+  it("always prevents default navigation on MarkdownBody file links even when onOpenFileLink is omitted", async () => {
+    const mounted = mount(MarkdownBody, {
+      target: host,
+      props: {
+        content:
+          "Open [report](/mnt/data/ai-network/report.html) or visit [docs](https://example.com/docs).",
+      },
+    });
+
+    try {
+      await flushAll();
+      const fileLink = host.querySelector<HTMLAnchorElement>("a[data-zavod-file-href]");
+      expect(fileLink).not.toBeNull();
+      const fileClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      fileLink!.dispatchEvent(fileClick);
+      expect(fileClick.defaultPrevented).toBe(true);
+
+      const externalLink = host.querySelector<HTMLAnchorElement>(
+        'a[href="https://example.com/docs"]',
+      );
+      expect(externalLink).not.toBeNull();
+      const externalClick = new MouseEvent("click", { bubbles: true, cancelable: true });
+      externalLink!.dispatchEvent(externalClick);
+      expect(externalClick.defaultPrevented).toBe(false);
     } finally {
       await unmount(mounted);
     }

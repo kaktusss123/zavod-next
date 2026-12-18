@@ -2447,6 +2447,7 @@
                 projectedTurns={rootTurns}
                 projectedPlan={rootPlan}
                 events={app.session.rootRelevantEvents}
+                handoffEvents={app.session.handoffEvents}
                 getStreamEvents={(id) => app.session.getStreamRelevantEvents(id)}
                 streams={app.session.streams}
                 sessionStatus={app.session.session.status}

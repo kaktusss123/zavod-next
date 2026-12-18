@@ -36,12 +36,11 @@
       return;
     }
 
-    if (!onOpenFileLink) return;
     const anchor = target.closest<HTMLAnchorElement>("a[data-zavod-file-href]");
     if (!anchor) return;
-    const fileHref = anchor.getAttribute("data-zavod-file-href");
-    if (!fileHref) return;
     event.preventDefault();
+    const fileHref = anchor.getAttribute("data-zavod-file-href");
+    if (!fileHref || !onOpenFileLink) return;
     onOpenFileLink(fileHref, anchor);
   }
 </script>
