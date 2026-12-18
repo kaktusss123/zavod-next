@@ -157,6 +157,31 @@ func TestLiveTurnSettingsSwitchAndFailure(t *testing.T) {
 		if got := countCommands(readTrace(t, trace), "set_thinking_level"); got != 3 {
 			t.Fatalf("set_thinking_level count after thinking-only t4 = %d, want 3", got)
 		}
+
+		// Turn 5 switches to a multi-slash provider/model ID -> splits on the first slash only.
+		if got := s.SendInput(t.Context(), domain.TurnInput{
+			TurnID:   "t5",
+			Text:     "ordinary",
+			Settings: &domain.TurnSettings{ModelID: "openrouter/openai/gpt-6-astra", ThinkingLevel: "medium"},
+		}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
+			t.Fatalf("t5 send = %+v, want delivered", got)
+		}
+		updatedStream5 := receive(t, sink.streams)
+		if updatedStream5.ModelID != "openrouter/openai/gpt-6-astra" {
+			t.Fatalf("updated stream model for t5 = %q, want openrouter/openai/gpt-6-astra", updatedStream5.ModelID)
+		}
+		_ = waitTurnStarted(t, sink.testSink, "t5")
+		_, _ = collectTurnUntilTerminal(t, sink.testSink, "t5")
+		var multiSlashSetModels []fakeRequest
+		for _, row := range readTrace(t, trace) {
+			if row.Request.Type == "set_model" {
+				multiSlashSetModels = append(multiSlashSetModels, row.Request)
+			}
+		}
+		lastSetModel := multiSlashSetModels[len(multiSlashSetModels)-1]
+		if lastSetModel.Provider != "openrouter" || lastSetModel.ModelID != "openai/gpt-6-astra" {
+			t.Fatalf("multi-slash set_model = %+v, want provider=openrouter modelId=openai/gpt-6-astra", lastSetModel)
+		}
 	})
 
 	t.Run("rejected live set_model returns not_sent before prompt and keeps session reusable", func(t *testing.T) {

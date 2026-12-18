@@ -61,7 +61,6 @@ type Session struct {
 	ready        chan struct{}
 	rpc          *rpcClient
 	nativeID     string
-	contextLimit int64
 	needsRestart atomic.Bool
 
 	// settleCtx unblocks post-turn RPC/steer waits on Close or process exit.
@@ -73,6 +72,7 @@ type Session struct {
 
 	// mu never guards a blocking write or a callback to the engine.
 	mu                  sync.Mutex
+	contextLimit        int64
 	activeModelID       string
 	activeThinkingLevel string
 	turn                *activeTurn

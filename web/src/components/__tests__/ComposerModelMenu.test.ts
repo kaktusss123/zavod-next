@@ -735,7 +735,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     unmount(conflictComp);
   });
 
-  it("renders desktop vertical provider column, Variant B 2-line trigger, sticky headers, multi-token search, and filtered-to-zero CTA for multi-provider Pi catalogs", () => {
+  it("renders desktop vertical provider column, compact 2-line trigger, sticky headers, multi-token search, and filtered-to-zero CTA for multi-provider Pi catalogs", () => {
     const piCap: Capabilities = {
       harness: "pi",
       models: [
@@ -794,7 +794,7 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     });
     flushSync();
 
-    // Variant B compact 2-line desktop trigger shows provider on second line and full context in aria-label
+    // Compact 2-line desktop trigger shows provider on second line and full context in aria-label
     const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
     expect(trigger.querySelector('[data-testid="composer-model-provider"]')?.textContent?.trim()).toBe(
       "openai-codex",
