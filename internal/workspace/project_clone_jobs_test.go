@@ -433,26 +433,28 @@ func TestCloneJobManager_SlowSamePhaseProgressNotDroppedAndStagingPathScrubbed(t
 		t.Fatal(err)
 	}
 
-	// Fake clock advances 2s on each call so >=1s elapsed triggers the old F4 throttle bug
-	// if onActivity fires before onProgress.
-	var tick atomic.Int64
+	// Hold a frozen clock per progress step and advance it by 2s only between writes.
+	// If raw activity stole the shared broadcast throttle inside the same Write,
+	// the 42% update would see elapsed == 0 < 200ms and be dropped.
+	var clockOffsetSec atomic.Int64
+	baseTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time {
-		step := tick.Add(1)
-		return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC).Add(time.Duration(step) * 2 * time.Second)
+		return baseTime.Add(time.Duration(clockOffsetSec.Load()) * time.Second)
 	}
 
-	gate := filepath.Join(root, "gate")
+	gate42 := filepath.Join(root, "gate-42")
+	gateFail := filepath.Join(root, "gate-fail")
 	fakeGit := filepath.Join(root, "slow-progress-git")
 	script := fmt.Sprintf(`#!/bin/sh
 dest=""
 for arg in "$@"; do dest="$arg"; done
 printf "Receiving objects:  10%%%% (10/100), 1.00 MiB | 0.50 MiB/s\r" >&2
-sleep 0.05
+while [ ! -f %q ]; do sleep 0.01; done
 printf "Receiving objects:  42%%%% (42/100), 4.20 MiB | 0.50 MiB/s\r" >&2
-while [ ! -f %q ]; do sleep 0.02; done
+while [ ! -f %q ]; do sleep 0.01; done
 printf "\nfatal: could not create work tree dir '%%s': No space left on device\n" "$dest" >&2
 exit 128
-`, gate)
+`, gate42, gateFail)
 	if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -474,8 +476,29 @@ exit 128
 		t.Fatalf("StartCloneJob: %v", err)
 	}
 
-	var saw42 bool
+	var saw10 bool
 	deadline := time.After(5 * time.Second)
+	for !saw10 {
+		select {
+		case snap := <-sub.Events():
+			for _, cur := range snap {
+				if cur.ID == job.ID && cur.Progress != nil && cur.Progress.Percent != nil && *cur.Progress.Percent == 10 {
+					saw10 = true
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for initial 10%% progress update")
+		}
+	}
+
+	// Advance the frozen clock by 2s (>1s activity throttle), then release the 42% write.
+	clockOffsetSec.Store(2)
+	if err := os.WriteFile(gate42, []byte("go"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var saw42 bool
+	deadline = time.After(5 * time.Second)
 	for !saw42 {
 		select {
 		case snap := <-sub.Events():
@@ -485,12 +508,12 @@ exit 128
 				}
 			}
 		case <-deadline:
-			t.Fatal("timed out waiting for 42%% same-phase progress update (throttle stolen by onActivity)")
+			t.Fatal("timed out waiting for 42%% same-phase progress update (throttle stolen by raw activity)")
 		}
 	}
 
 	// Release fake git to fail referencing its staging path and verify .zavod-clone-* is scrubbed.
-	if err := os.WriteFile(gate, []byte("go"), 0o644); err != nil {
+	if err := os.WriteFile(gateFail, []byte("go"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var failedErr string

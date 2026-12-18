@@ -167,7 +167,7 @@ export class ProjectClonesStore {
   async refreshNode(nodeId: string | null): Promise<void> {
     if (this.destroyed || !nodeId || !this.api.listProjectClones) return;
     if (!this.supportsAsyncJobs(nodeId)) return;
-    const startSeq = this.nodeSeq[nodeId] ?? 0;
+    const startSeq = this.bumpNodeSeq(nodeId);
     try {
       const res = await this.api.listProjectClones(nodeId);
       if (this.destroyed || (this.nodeSeq[nodeId] ?? 0) !== startSeq) return;
@@ -226,8 +226,10 @@ export class ProjectClonesStore {
     this.cancellingIds.clear();
   }
 
-  private bumpNodeSeq(nodeId: string): void {
-    this.nodeSeq[nodeId] = (this.nodeSeq[nodeId] ?? 0) + 1;
+  private bumpNodeSeq(nodeId: string): number {
+    const next = (this.nodeSeq[nodeId] ?? 0) + 1;
+    this.nodeSeq[nodeId] = next;
+    return next;
   }
 
   private applyNodeJobs(nodeId: string, jobs: readonly ProjectCloneJob[]): void {

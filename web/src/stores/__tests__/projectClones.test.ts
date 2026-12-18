@@ -254,10 +254,14 @@ describe("ProjectClonesStore", () => {
   it("ignores stale refreshNode GET responses racing against startClone and cancelOrDismiss", async () => {
     let resolveList1!: (res: { jobs: ProjectCloneJob[] }) => void;
     let resolveList2!: (res: { jobs: ProjectCloneJob[] }) => void;
+    let resolveList3!: (res: { jobs: ProjectCloneJob[] }) => void;
+    let resolveList4!: (res: { jobs: ProjectCloneJob[] }) => void;
     const listMock = vi
       .fn<() => Promise<{ jobs: ProjectCloneJob[] }>>()
       .mockImplementationOnce(() => new Promise((r) => { resolveList1 = r; }))
-      .mockImplementationOnce(() => new Promise((r) => { resolveList2 = r; }));
+      .mockImplementationOnce(() => new Promise((r) => { resolveList2 = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveList3 = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveList4 = r; }));
     const running = makeJob({ id: "race-job" });
     const startMock = vi.fn(async () => ({ job: running }));
     const cancelMock = vi.fn(async () => ({
@@ -286,6 +290,16 @@ describe("ProjectClonesStore", () => {
     resolveList2({ jobs: [running] });
     await refresh2;
     expect(store.getJobs("node-1")).toHaveLength(0);
+
+    // 3. Overlapping refreshNode GETs: older GET resolving last must not overwrite newer GET.
+    const refreshOld = store.refreshNode("node-1");
+    const refreshNew = store.refreshNode("node-1");
+    resolveList4({ jobs: [running] });
+    await refreshNew;
+    expect(store.getJobs("node-1")).toHaveLength(1);
+    resolveList3({ jobs: [] });
+    await refreshOld;
+    expect(store.getJobs("node-1")).toHaveLength(1);
 
     store.destroy();
   });

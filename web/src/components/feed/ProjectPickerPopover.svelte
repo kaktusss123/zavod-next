@@ -725,7 +725,9 @@
       onTogglePath(path, true);
     }
     if (nodeId && projectClones) {
-      void projectClones.cancelOrDismiss(nodeId, job.id);
+      void projectClones.cancelOrDismiss(nodeId, job.id).catch(() => {
+        // Best-effort dismissal after attaching; ignore 404/TTL expiry.
+      });
     }
     cloneMode = false;
     cloneError = null;

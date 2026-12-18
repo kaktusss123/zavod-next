@@ -29,10 +29,10 @@ const (
 )
 
 var (
-	scpCloneURLPattern   = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
-	urlCredsPattern      = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@`)
-	stagingPathPattern   = regexp.MustCompile(`\.zavod-clone-[A-Za-z0-9._-]+`)
-	ansiEscapePattern    = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+	scpCloneURLPattern = regexp.MustCompile(`^([A-Za-z0-9._-]+)@([A-Za-z0-9._-]+):(.+)$`)
+	urlCredsPattern    = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)([^/\s]+)@`)
+	stagingPathPattern = regexp.MustCompile(`\.zavod-clone-[A-Za-z0-9._-]+`)
+	ansiEscapePattern  = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 	clonePctCountRe    = regexp.MustCompile(`(\d{1,3})%\s*\((\d+)/(\d+)\)(.*)$`)
 	cloneEnumCountRe   = regexp.MustCompile(`:\s*(\d+)\b`)
 	cloneTransferRe    = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?\s*(?:[KMGT]?i?B|bytes))(?:\s*\|\s*([0-9]+(?:\.[0-9]+)?\s*(?:[KMGT]?i?B|bytes)/s))?`)
@@ -494,14 +494,14 @@ func (i *Inspector) runGitCloneWithProgress(ctx context.Context, cloneURL, destP
 }
 
 type cloneProgressWriter struct {
-	mu           sync.Mutex
-	maxTail      int
-	tail         []byte
-	lineBuf      []byte
-	lineOver     bool
-	onTouch      func()
-	onRawActive  func()
-	onProgress   func(domain.ProjectCloneProgress)
+	mu          sync.Mutex
+	maxTail     int
+	tail        []byte
+	lineBuf     []byte
+	lineOver    bool
+	onTouch     func()
+	onRawActive func()
+	onProgress  func(domain.ProjectCloneProgress)
 }
 
 func newCloneProgressWriter(maxTail int, onTouch func(), onRawActive func(), onProgress func(domain.ProjectCloneProgress)) *cloneProgressWriter {
@@ -686,7 +686,7 @@ func sanitizeCloneStagingPaths(text, stagingDir, destPath string) string {
 	if stagingDir != "" {
 		out = strings.ReplaceAll(out, stagingDir, replacement)
 	}
-	out = stagingPathPattern.ReplaceAllString(out, filepath.Base(replacement))
+	out = stagingPathPattern.ReplaceAllLiteralString(out, filepath.Base(replacement))
 	return redactCloneCredentials(out)
 }
 
