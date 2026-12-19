@@ -128,7 +128,19 @@ func TestLiveTurnSettingsSwitchAndFailure(t *testing.T) {
 		}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
 			t.Fatalf("t3 send = %+v, want delivered", got)
 		}
-		_ = waitTurnStarted(t, sink.testSink, "t3")
+		t3Start := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		wantSession3 := &domain.ExecutionSettings{
+			Harness:       HarnessName,
+			Provider:      "other",
+			ModelID:       "base",
+			ThinkingLevel: "high",
+		}
+		if t3Start.RuntimeSettings == nil ||
+			t3Start.RuntimeSettings.Scope != domain.RuntimeSettingsScopeSession ||
+			!reflect.DeepEqual(t3Start.RuntimeSettings.Observed, wantSession3) {
+			t.Fatalf("t3 start Observed/Scope = (%+v, %q), want (%+v, session)",
+				t3Start.RuntimeSettings.Observed, t3Start.RuntimeSettings.Scope, wantSession3)
+		}
 		_, _ = collectTurnUntilTerminal(t, sink.testSink, "t3")
 		if got := countCommands(readTrace(t, trace), "set_model"); got != 2 {
 			t.Fatalf("set_model count after unchanged t3 = %d, want 2", got)
@@ -150,6 +162,17 @@ func TestLiveTurnSettingsSwitchAndFailure(t *testing.T) {
 		if t4Start.RuntimeSettings == nil || !reflect.DeepEqual(t4Start.RuntimeSettings.Sent, wantSent4) {
 			t.Fatalf("t4 start Sent = %+v, want %+v", t4Start.RuntimeSettings, wantSent4)
 		}
+		wantSession4 := &domain.ExecutionSettings{
+			Harness:       HarnessName,
+			Provider:      "other",
+			ModelID:       "base",
+			ThinkingLevel: "medium",
+		}
+		if t4Start.RuntimeSettings.Scope != domain.RuntimeSettingsScopeSession ||
+			!reflect.DeepEqual(t4Start.RuntimeSettings.Observed, wantSession4) {
+			t.Fatalf("t4 start Observed/Scope = (%+v, %q), want (%+v, session)",
+				t4Start.RuntimeSettings.Observed, t4Start.RuntimeSettings.Scope, wantSession4)
+		}
 		_, _ = collectTurnUntilTerminal(t, sink.testSink, "t4")
 		if got := countCommands(readTrace(t, trace), "set_model"); got != 2 {
 			t.Fatalf("set_model count after thinking-only t4 = %d, want 2", got)
@@ -170,7 +193,19 @@ func TestLiveTurnSettingsSwitchAndFailure(t *testing.T) {
 		if updatedStream5.ModelID != "openrouter/openai/gpt-6-astra" {
 			t.Fatalf("updated stream model for t5 = %q, want openrouter/openai/gpt-6-astra", updatedStream5.ModelID)
 		}
-		_ = waitTurnStarted(t, sink.testSink, "t5")
+		t5Start := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
+		wantSession5 := &domain.ExecutionSettings{
+			Harness:       HarnessName,
+			Provider:      "openrouter",
+			ModelID:       "openai/gpt-6-astra",
+			ThinkingLevel: "medium",
+		}
+		if t5Start.RuntimeSettings == nil ||
+			t5Start.RuntimeSettings.Scope != domain.RuntimeSettingsScopeSession ||
+			!reflect.DeepEqual(t5Start.RuntimeSettings.Observed, wantSession5) {
+			t.Fatalf("t5 start Observed/Scope = (%+v, %q), want (%+v, session)",
+				t5Start.RuntimeSettings.Observed, t5Start.RuntimeSettings.Scope, wantSession5)
+		}
 		_, _ = collectTurnUntilTerminal(t, sink.testSink, "t5")
 		var multiSlashSetModels []fakeRequest
 		for _, row := range readTrace(t, trace) {

@@ -44,17 +44,18 @@ func TestSessionHandoffConversions(t *testing.T) {
 	}
 
 	raw, err := json.Marshal(domain.HandoffEventPayload{
-		Kind:             domain.StreamEventKindHandoff,
-		FromHarness:      "codex",
-		ToHarness:        "agy",
-		FromModelID:      "gpt-5.4",
-		ToModelID:        "gemini-3-pro",
-		ToThinkingLevel:  "high",
-		ToPermissionMode: "default",
-		Strategy:         domain.HandoffStrategyFull,
-		TranscriptPath:   "handoffs/h1-transcript.md",
-		IncludedMessages: 6,
-		OmittedMessages:  1,
+		Kind:              domain.StreamEventKindHandoff,
+		FromHarness:       "codex",
+		ToHarness:         "agy",
+		FromModelID:       "gpt-5.4",
+		FromThinkingLevel: "medium",
+		ToModelID:         "gemini-3-pro",
+		ToThinkingLevel:   "high",
+		ToPermissionMode:  "default",
+		Strategy:          domain.HandoffStrategyFull,
+		TranscriptPath:    "handoffs/h1-transcript.md",
+		IncludedMessages:  6,
+		OmittedMessages:   1,
 	})
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
@@ -76,6 +77,10 @@ func TestSessionHandoffConversions(t *testing.T) {
 	}
 	if got.Kind != api.HandoffEventPayloadKindHandoff ||
 		got.FromHarness != "codex" || got.ToHarness != "agy" ||
+		got.FromModelId == nil || *got.FromModelId != "gpt-5.4" ||
+		got.FromThinkingLevel == nil || *got.FromThinkingLevel != "medium" ||
+		got.ToModelId == nil || *got.ToModelId != "gemini-3-pro" ||
+		got.ToThinkingLevel == nil || *got.ToThinkingLevel != "high" ||
 		got.Strategy != api.HandoffStrategyFull ||
 		got.IncludedMessages == nil || *got.IncludedMessages != 6 ||
 		got.OmittedMessages == nil || *got.OmittedMessages != 1 {

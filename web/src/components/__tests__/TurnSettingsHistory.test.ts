@@ -426,4 +426,243 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
       window.history.replaceState(null, "", "/");
     }
   });
+
+  it("shows same-harness transition immediately on started Codex turn and omits trailing dot when thinkingLevel is absent", () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, "t1", {
+        kind: "message",
+        role: "user",
+        text: "First",
+        deliveryAttemptId: "a1",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(2, "t1", {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-6.3-astra", thinkingLevel: "medium" },
+          observed: { modelId: "gpt-6.3-astra" },
+          scope: "thread",
+        },
+      }),
+      makeEvent(3, "t2", {
+        kind: "message",
+        role: "user",
+        text: "Second (reasoning switch)",
+        deliveryAttemptId: "a2",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(4, "t2", {
+        kind: "turn",
+        status: "started",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
+          observed: { modelId: "gpt-6.3-astra" },
+          scope: "thread",
+        },
+      }),
+      makeEvent(5, "t3", {
+        kind: "message",
+        role: "user",
+        text: "Third (model without thinking)",
+        deliveryAttemptId: "a3",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(6, "t3", {
+        kind: "turn",
+        status: "started",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-5-nano" },
+          observed: { modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
+          scope: "thread",
+        },
+      }),
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "root",
+        sessionId: "sess-1",
+        events,
+        streams: [ROOT_STREAM],
+        capabilities: [
+          {
+            harness: "codex",
+            availability: "ready",
+            models: [
+              { id: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", thinkingLevels: ["medium", "persistent"] },
+              { id: "gpt-5-nano", displayName: "GPT-5-Nano" },
+            ],
+            permissionModes: ["on-request"],
+            supportsSteer: true,
+            supportsThinking: true,
+            supportsNativeResume: true,
+            supportsSubagents: true,
+            dialogAnswerMode: "protocol_acked",
+          },
+        ],
+      },
+    });
+
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(2);
+      const firstFrom = dividers[0].querySelector<HTMLElement>('[data-transition-label="from"]');
+      const firstTo = dividers[0].querySelector<HTMLElement>('[data-transition-label="to"]');
+      expect(firstFrom?.textContent?.trim()).toBe("GPT-6.3-Astra · medium");
+      expect(firstTo?.textContent?.trim()).toBe("GPT-6.3-Astra · persistent");
+      expect(firstFrom?.textContent).not.toContain("Codex");
+      expect(firstTo?.textContent).not.toContain("Codex");
+
+      const secondTo = dividers[1].querySelector<HTMLElement>('[data-transition-label="to"]');
+      expect(secondTo?.textContent?.trim()).toBe("GPT-5-Nano");
+      expect(secondTo?.textContent).not.toContain("·");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("ignores not_sent/rejected attempts without breaking next-turn transition, and blocks dividers on uncertain deliveries", () => {
+    const events: StreamEvent[] = [
+      // Turn 1: completed on gpt-6.2-sol / medium
+      makeEvent(1, "t1", {
+        kind: "message",
+        role: "user",
+        text: "Turn 1",
+        deliveryAttemptId: "att-1",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(2, "t1", {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+        },
+      }),
+      // Attempt 2: late Codex turn/start rejection -> emits rejected evidence + failed turn with sent runtimeSettings.
+      // Must NOT render a divider AND must NOT suppress t3's real transition from t1.
+      makeEvent(3, "t2-rej", {
+        kind: "message",
+        role: "user",
+        text: "Rejected send",
+        deliveryAttemptId: "att-2",
+        deliveryState: "not_sent",
+        inputMode: "send",
+      }),
+      makeEvent(4, "t2-rej", {
+        kind: "turn",
+        status: "started",
+        deliveryAttemptId: "att-2",
+        deliveryEvidence: "rejected",
+        errorCode: "codex_rpc_error",
+      }),
+      makeEvent(5, "t2-rej", {
+        kind: "turn",
+        status: "failed",
+        errorCode: "codex_rpc_error",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "bad-model", thinkingLevel: "high" },
+        },
+      }),
+      // Attempt 3: plain not_sent without runtimeSettings (e.g. payload_too_large).
+      makeEvent(6, "t2-nosend", {
+        kind: "message",
+        role: "user",
+        text: "Too large",
+        deliveryAttemptId: "att-3",
+        deliveryState: "not_sent",
+        inputMode: "send",
+      }),
+      // Turn 4: actual execution on gpt-6.3-astra / persistent -> MUST show t1 -> t4 divider.
+      makeEvent(7, "t4", {
+        kind: "message",
+        role: "user",
+        text: "Real send",
+        deliveryAttemptId: "att-4",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(8, "t4", {
+        kind: "turn",
+        status: "started",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
+        },
+      }),
+      // Attempt 5: agy written receipt that settles as deliveryState=uncertain (turn.status stays undefined).
+      // Must NOT render a divider AND must reset baseline so t6 does not jump across it.
+      makeEvent(9, "t5-unc", {
+        kind: "message",
+        role: "user",
+        text: "Uncertain write",
+        deliveryAttemptId: "att-5",
+        deliveryState: "uncertain",
+        inputMode: "send",
+      }),
+      makeEvent(
+        10,
+        "t5-unc",
+        {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-5",
+          deliveryEvidence: "written",
+          runtimeSettings: {
+            launch: { harness: "agy", modelId: "gemini-neon", thinkingLevel: "medium" },
+            observed: { modelId: "gemini-neon", thinkingLevel: "xhigh" },
+            scope: "session",
+          },
+        },
+        "",
+      ),
+      // Turn 6 after uncertain turn: must NOT jump across t5-unc.
+      makeEvent(11, "t6", {
+        kind: "message",
+        role: "user",
+        text: "After uncertain",
+        deliveryAttemptId: "att-6",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(12, "t6", {
+        kind: "turn",
+        status: "started",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-5-nano" },
+        },
+      }),
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: { streamId: "root", sessionId: "sess-1", events, streams: [ROOT_STREAM] },
+    });
+
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0].querySelector('[data-transition-label="from"]')?.textContent?.trim()).toBe(
+        "gpt-6.2-sol · medium",
+      );
+      expect(dividers[0].querySelector('[data-transition-label="to"]')?.textContent?.trim()).toBe(
+        "gpt-6.3-astra · persistent",
+      );
+    } finally {
+      unmount(component);
+    }
+  });
 });

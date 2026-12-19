@@ -332,9 +332,14 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	}
 	first := kind == "agent_start" && !turn.ref.started
 	var sent *domain.ExecutionSettings
+	var sessionObs *domain.ExecutionSettings
 	if first {
 		turn.ref.started = true
 		sent = cloneExecutionSettings(turn.sent)
+		if turn.sessionObserved == nil {
+			turn.sessionObserved = sessionObservedSettings(s.activeModelID, s.activeThinkingLevel)
+		}
+		sessionObs = cloneExecutionSettings(turn.sessionObserved)
 	}
 	s.mu.Unlock()
 
@@ -344,6 +349,10 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 			rs := domain.NewLaunchRuntimeSettings(s.spec)
 			if sent != nil {
 				rs.Sent = sent
+			}
+			if sessionObs != nil {
+				rs.Observed = sessionObs
+				rs.Scope = domain.RuntimeSettingsScopeSession
 			}
 			s.emit(turn.id, domain.StreamEventKindTurn, domain.TurnEventPayload{
 				Kind:            domain.StreamEventKindTurn,
@@ -532,16 +541,16 @@ func (s *Session) handlePromptReply(turnRef *rpcTurn, turnID, attemptID string, 
 	if turn.stopping || s.closed {
 		result.aborted = true
 	}
-	dialogs, sent := s.detachTurnLocked(turn)
+	dialogs, sent, sessionObs := s.detachTurnLocked(turn)
 	s.mu.Unlock()
-	s.emitTurnFinish(turn, result, dialogs, sent)
+	s.emitTurnFinish(turn, result, dialogs, sent, sessionObs)
 }
 
-func (s *Session) detachTurnLocked(turn *activeTurn) ([]*pendingDialog, *domain.ExecutionSettings) {
+func (s *Session) detachTurnLocked(turn *activeTurn) ([]*pendingDialog, *domain.ExecutionSettings, *domain.ExecutionSettings) {
 	turn.settling = true
 	s.turn = nil
 	cancelWriters(turn)
-	return s.takeDialogsLocked(), cloneExecutionSettings(turn.sent)
+	return s.takeDialogsLocked(), cloneExecutionSettings(turn.sent), cloneExecutionSettings(turn.sessionObserved)
 }
 
 func cloneExecutionSettings(src *domain.ExecutionSettings) *domain.ExecutionSettings {
@@ -558,13 +567,13 @@ func (s *Session) finishTurn(turn *activeTurn, result turnResult) {
 		s.mu.Unlock()
 		return
 	}
-	dialogs, sent := s.detachTurnLocked(turn)
+	dialogs, sent, sessionObs := s.detachTurnLocked(turn)
 	s.mu.Unlock()
 
-	s.emitTurnFinish(turn, result, dialogs, sent)
+	s.emitTurnFinish(turn, result, dialogs, sent, sessionObs)
 }
 
-func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []*pendingDialog, sent *domain.ExecutionSettings) {
+func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []*pendingDialog, sent, sessionObs *domain.ExecutionSettings) {
 	if s.rpc != nil {
 		s.rpc.onTurnEnded(turn.ref)
 	}
@@ -582,6 +591,9 @@ func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []
 	if turn.observed != nil {
 		rs.Observed = turn.observed
 		rs.Scope = domain.RuntimeSettingsScopeResponse
+	} else if !turn.observedAmbiguous && sessionObs != nil {
+		rs.Observed = sessionObs
+		rs.Scope = domain.RuntimeSettingsScopeSession
 	}
 	payload.RuntimeSettings = rs
 	s.emit(turn.id, domain.StreamEventKindTurn, payload)
