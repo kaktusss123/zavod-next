@@ -387,3 +387,130 @@ func TestFreshAnalysisReplacesMissingUnwrittenNativeSession(t *testing.T) {
 		t.Fatalf("Fresh=false err = %v, want ErrNativeSessionNotFound", err)
 	}
 }
+
+func TestAnalysisMultiPartInterleavedAndMultiBlockReply(t *testing.T) {
+	runTurn := func(t *testing.T, events []string) []domain.MessageEventPayload {
+		t.Helper()
+		sink := newTestSink()
+		s := &Session{
+			spec: domain.LaunchSpec{
+				SessionID: "bg",
+				Harness:   HarnessName,
+				Analysis:  &domain.AnalysisTarget{Fresh: true, ModelID: "local/fixture"},
+			},
+			sink: sink,
+		}
+		turn := &activeTurn{id: "turn-1", ref: &rpcTurn{}}
+		s.turn = turn
+		for _, raw := range events {
+			var frame struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal([]byte(raw), &frame); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.handleEvent(frame.Type, json.RawMessage(raw)); err != nil {
+				t.Fatalf("handleEvent(%s): %v", frame.Type, err)
+			}
+		}
+		var out []domain.MessageEventPayload
+		for {
+			select {
+			case ev := <-sink.events:
+				if ev.Kind == domain.StreamEventKindMessage {
+					out = append(out, decode[domain.MessageEventPayload](t, ev.PayloadJSON))
+				}
+			default:
+				return out
+			}
+		}
+	}
+
+	mustJSON := func(t *testing.T, v any) string {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	interleaved := func(t *testing.T, chunks []string) []string {
+		t.Helper()
+		full := strings.Join(chunks, "")
+		seq := []string{
+			`{"type":"agent_start"}`,
+			`{"type":"message_start","message":{"role":"assistant"}}`,
+			`{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}`,
+		}
+		for i, ch := range chunks {
+			if i > 0 {
+				seq = append(seq,
+					`{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":1}}`,
+					mustJSON(t, map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "thinking_delta", "contentIndex": 1, "delta": "think"}}),
+					`{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":1,"content":"think"}}`,
+				)
+			}
+			seq = append(seq, mustJSON(t, map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_delta", "contentIndex": 0, "delta": ch}}))
+		}
+		seq = append(seq,
+			mustJSON(t, map[string]any{"type": "message_update", "assistantMessageEvent": map[string]any{"type": "text_end", "contentIndex": 0, "content": full}}),
+			mustJSON(t, map[string]any{"type": "message_end", "message": map[string]any{"role": "assistant", "stopReason": "stop", "content": []map[string]any{{"type": "text", "text": full}}}}),
+			`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop"}]}`,
+		)
+		return seq
+	}
+
+	for _, tc := range []struct {
+		name   string
+		events []string
+		want   string
+		deltas int
+	}{
+		{"before", interleaved(t, []string{"Учтён срок. ", "Сумма верна."}), "Учтён срок. Сумма верна.", 2},
+		{"repeat", interleaved(t, []string{"Товар А", "Товар А"}), "Товар АТовар А", 2},
+		{"many", interleaved(t, []string{"Лот1.", "Лот2.", "Лот3.", "Лот4.", "Лот5.", "Лот6.", "Лот7."}), "Лот1.Лот2.Лот3.Лот4.Лот5.Лот6.Лот7.", 7},
+		{
+			name: "multi-block content",
+			events: []string{
+				`{"type":"agent_start"}`,
+				`{"type":"message_start","message":{"role":"assistant"}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Первая часть."}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Первая часть."}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"thinking_start","contentIndex":1}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":1,"delta":"step"}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"thinking_end","contentIndex":1,"content":"step"}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":2}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":2,"delta":"Вторая часть."}}`,
+				`{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":2,"content":"Вторая часть."}}`,
+				`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Первая часть."},{"type":"thinking","thinking":"step"},{"type":"text","text":"Вторая часть."}]}}`,
+				`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop"}]}`,
+			},
+			want:   "Первая часть.\n\nВторая часть.",
+			deltas: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs := runTurn(t, tc.events)
+			var finals []domain.MessageEventPayload
+			deltas := 0
+			for _, m := range msgs {
+				if m.MessageID != "analysis-1" {
+					t.Fatalf("unexpected MessageID %q in %+v", m.MessageID, m)
+				}
+				if m.Delta {
+					deltas++
+				} else {
+					finals = append(finals, m)
+				}
+			}
+			if deltas != tc.deltas {
+				t.Fatalf("delta count = %d, want %d (msgs=%+v)", deltas, tc.deltas, msgs)
+			}
+			if len(finals) != 1 || finals[0].Text != tc.want {
+				t.Fatalf("finals = %+v, want single %q", finals, tc.want)
+			}
+		})
+	}
+}

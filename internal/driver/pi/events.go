@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -236,6 +237,10 @@ type messageState struct {
 	finished    map[int]bool
 }
 
+func analysisMessageID(turn *activeTurn) string {
+	return fmt.Sprintf("analysis-%d", turn.messageSeq)
+}
+
 func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 	switch kind {
 	case "extension_ui_request", "extension_ui_dismiss":
@@ -371,6 +376,7 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 		switch ev.Message.Role {
 		case "assistant":
 			turn.primaryUserSeen = true
+			turn.messageSeq++
 			turn.message = messageState{finished: make(map[int]bool)}
 			turn.messageUsageRecorded = false
 		case "user":
@@ -423,9 +429,12 @@ func (s *Session) handleEvent(kind string, raw json.RawMessage) error {
 
 func (s *Session) updateMessage(turn *activeTurn, update assistantEvent) {
 	msg := &turn.message
+	analysis := s.spec.Analysis != nil
 	switch update.Type {
 	case "thinking_start", "thinking_delta":
-		s.endText(turn, "")
+		if !analysis {
+			s.endText(turn, "")
+		}
 		if update.Delta != "" {
 			msg.thoughtSent = true
 			s.emit(turn.id, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
@@ -436,19 +445,25 @@ func (s *Session) updateMessage(turn *activeTurn, update assistantEvent) {
 		s.endThinking(turn, update.Content)
 	case "text_start", "text_delta":
 		s.endThinking(turn, "")
-		if msg.textOpen && msg.textIndex != update.ContentIndex {
+		if !analysis && msg.textOpen && msg.textIndex != update.ContentIndex {
 			s.endText(turn, "")
 		}
 		msg.textIndex = update.ContentIndex
 		if update.Delta != "" {
 			msg.textOpen = true
-			s.emit(turn.id, domain.StreamEventKindMessage, domain.MessageEventPayload{
+			payload := domain.MessageEventPayload{
 				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: update.Delta, Delta: true,
-			})
+			}
+			if analysis {
+				payload.MessageID = analysisMessageID(turn)
+			}
+			s.emit(turn.id, domain.StreamEventKindMessage, payload)
 		}
 	case "text_end":
-		msg.textIndex = update.ContentIndex
-		s.endText(turn, update.Content)
+		if !analysis {
+			msg.textIndex = update.ContentIndex
+			s.endText(turn, update.Content)
+		}
 	}
 }
 
@@ -467,9 +482,13 @@ func (s *Session) endText(turn *activeTurn, final string) {
 	if !msg.textOpen && final == "" {
 		return
 	}
-	s.emit(turn.id, domain.StreamEventKindMessage, domain.MessageEventPayload{
+	payload := domain.MessageEventPayload{
 		Kind: domain.StreamEventKindMessage, Role: "assistant", Text: final,
-	})
+	}
+	if s.spec.Analysis != nil {
+		payload.MessageID = analysisMessageID(turn)
+	}
+	s.emit(turn.id, domain.StreamEventKindMessage, payload)
 	if msg.finished == nil {
 		msg.finished = make(map[int]bool)
 	}
@@ -479,18 +498,33 @@ func (s *Session) endText(turn *activeTurn, final string) {
 
 func (s *Session) endMessage(turn *activeTurn, message assistantMessage) {
 	msg := &turn.message
-	if msg.textOpen {
-		var final string
-		if i := msg.textIndex; i >= 0 && i < len(message.Content) && message.Content[i].Type == "text" {
-			final = message.Content[i].Text
+	if s.spec.Analysis != nil {
+		var parts []string
+		for _, block := range message.Content {
+			if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+				parts = append(parts, block.Text)
+			}
 		}
-		s.endText(turn, final)
-	}
-	s.endThinking(turn, "")
-	for i, block := range message.Content {
-		if block.Type == "text" && !msg.finished[i] {
-			msg.textIndex = i
-			s.endText(turn, block.Text)
+		if len(parts) > 0 {
+			s.endText(turn, strings.Join(parts, "\n\n"))
+		} else if msg.textOpen {
+			s.endText(turn, "")
+		}
+		s.endThinking(turn, "")
+	} else {
+		if msg.textOpen {
+			var final string
+			if i := msg.textIndex; i >= 0 && i < len(message.Content) && message.Content[i].Type == "text" {
+				final = message.Content[i].Text
+			}
+			s.endText(turn, final)
+		}
+		s.endThinking(turn, "")
+		for i, block := range message.Content {
+			if block.Type == "text" && !msg.finished[i] {
+				msg.textIndex = i
+				s.endText(turn, block.Text)
+			}
 		}
 	}
 	turn.message = messageState{}

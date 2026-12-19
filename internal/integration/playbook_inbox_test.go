@@ -1246,12 +1246,37 @@ func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
 		t.Fatalf("bg session did not receive v2 payload: %+v", inputs)
 	}
 
-	// Protection 6: Stale resultSeq=seq1 rejected once v3 arrives; pre-write drift aborts v3 with 0 charge.
+	// Removing and returning an already-analyzed unchanged item must not re-offer an update.
+	writeInbox(`[]`)
+	_ = mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	writeInbox(`[{"id":"T1","version":"2","title":"Task","body":"body-v2"}]`)
+	unchangedReturn := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if unchangedReturn.Results[0].FollowUp != nil || unchangedReturn.Results[0].UpdatedVersion != "" || len(unchangedReturn.Results) != 2 {
+		t.Fatalf("returning unchanged v2 created spurious follow-up: %+v", unchangedReturn.Results[0])
+	}
+
+	// Protection 6: Stale resultSeq=seq1 rejected once v3 arrives; removing v3 clears the offer until it returns.
 	writeInbox(`[{"id":"T1","version":"3","title":"Task","body":"body-v3"}]`)
 	v3Check := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
 	fuV3 := v3Check.Results[0].FollowUp
 	if fuV3 == nil || fuV3.Version != "3" || fuV3.Plan == "" {
 		t.Fatalf("expected v3 followUp on seq2, got %+v", v3Check.Results[0])
+	}
+	writeInbox(`[]`)
+	v3Absent := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if fuAbs := v3Absent.Results[0].FollowUp; fuAbs == nil || fuAbs.Mode != "update" || fuAbs.Plan != "" || fuAbs.Reason != "item_removed" || v3Absent.Results[0].UpdatedVersion != "" || v3Absent.Rules[0].Analysis.Created != 1 {
+		t.Fatalf("absent v3 must report item_removed without plan while preserving created=1: res=%+v rule=%+v", v3Absent.Results[0], v3Absent.Rules[0])
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq2, VersionID: "3", Plan: fuV3.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale rerun after removal must fail with conflict, got %v", err)
+	}
+	writeInbox(`[{"id":"T1","version":"3","title":"Task","body":"body-v3"}]`)
+	v3Check = mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	fuV3 = v3Check.Results[0].FollowUp
+	if fuV3 == nil || fuV3.Mode != "update" || fuV3.Version != "3" || fuV3.Plan == "" {
+		t.Fatalf("expected restored v3 followUp after return, got %+v", v3Check.Results[0])
 	}
 	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
 		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "3", Plan: fuV3.Plan,
@@ -1280,6 +1305,17 @@ func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
 	seq3 := afterDrift.Results[0].Seq
 	if afterDrift.Results[0].Analysis.Reason != "source_changed" || afterDrift.Rules[0].Analysis.Remaining != 2 {
 		t.Fatalf("expected source_changed with 0 charge, got res=%+v grant=%+v", afterDrift.Results[0].Analysis, afterDrift.Rules[0].Analysis)
+	}
+	// Removing a confirmed not_sent item also clears retry plan until it returns, without auto-running.
+	writeInbox(`[]`)
+	retryAbsent := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if fuAbs := retryAbsent.Results[0].FollowUp; fuAbs == nil || fuAbs.Mode != "retry" || fuAbs.Plan != "" || fuAbs.Reason != "item_removed" {
+		t.Fatalf("absent not_sent item must report retry item_removed without plan: %+v", fuAbs)
+	}
+	writeInbox(`[{"id":"T1","version":"4","title":"Task","body":"body-v4"}]`)
+	retryBack := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if fuBack := retryBack.Results[0].FollowUp; fuBack == nil || fuBack.Mode != "retry" || fuBack.Plan == "" || len(retryBack.Results) != 3 {
+		t.Fatalf("returned not_sent item must restore retry plan without auto-run: %+v", retryBack.Results[0])
 	}
 
 	// Protection 7: Project detach blocks follow-up and marks reason=project_detached.

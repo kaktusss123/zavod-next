@@ -145,3 +145,55 @@ func TestScheduleChangeManualDismissValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestPlaybookSelectInboxMissingAndReturn(t *testing.T) {
+	now := time.Now().UTC()
+	v1 := domain.InboxItem{InboxRef: domain.InboxRef{ID: "A", Version: "1"}, Body: "v1"}
+	v2 := domain.InboxItem{InboxRef: domain.InboxRef{ID: "A", Version: "2"}, Body: "v2"}
+	h1 := fingerprint(v1)
+	h2 := fingerprint(v2)
+	rule := domain.Schedule{
+		Playback: domain.Playback{
+			Positions: map[string]domain.InboxPosition{
+				"A": {Original: h1, Fingerprint: h2, SessionID: "bg-a", Version: "2"},
+			},
+		},
+	}
+
+	// Absent item is marked Missing without deleting Positions (preserving created-chat count).
+	if next := selectInbox(&rule, nil, 2, now); len(next) != 0 {
+		t.Fatalf("unexpected new runs on empty inbox: %+v", next)
+	}
+	pos := rule.Playback.Positions["A"]
+	if !pos.Missing || pos.Original != h1 || pos.Fingerprint != h2 || len(rule.Playback.Positions) != 1 {
+		t.Fatalf("position after removal = %+v", pos)
+	}
+	if hasPendingInboxUpdate(rule.Playback.Positions) {
+		t.Fatal("missing updated item must not count as pending inbox update")
+	}
+
+	// Returning the same updated item clears Missing without creating a new chat.
+	if next := selectInbox(&rule, []domain.InboxItem{v2}, 2, now); len(next) != 0 || rule.LastCheck.Updated != 0 || rule.LastCheck.Duplicates != 1 {
+		t.Fatalf("return of pending update: next=%+v check=%+v", next, rule.LastCheck)
+	}
+	if pos = rule.Playback.Positions["A"]; pos.Missing || pos.Fingerprint != h2 || pos.Original != h1 {
+		t.Fatalf("position after v2 return = %+v", pos)
+	}
+	if !hasPendingInboxUpdate(rule.Playback.Positions) {
+		t.Fatal("returned pending update must restore pending update flag")
+	}
+
+	// After analyzing v2 (Original == h2), removing and returning unchanged v2 must not create an update.
+	pos.Original = h2
+	rule.Playback.Positions["A"] = pos
+	_ = selectInbox(&rule, nil, 2, now)
+	if !rule.Playback.Positions["A"].Missing {
+		t.Fatal("expected Missing=true after second removal")
+	}
+	if next := selectInbox(&rule, []domain.InboxItem{v2}, 2, now); len(next) != 0 || rule.LastCheck.Updated != 0 || rule.LastCheck.Duplicates != 1 {
+		t.Fatalf("return of unchanged analyzed item: next=%+v check=%+v", next, rule.LastCheck)
+	}
+	if pos = rule.Playback.Positions["A"]; pos.Missing || pos.Original != h2 || pos.Fingerprint != h2 || hasPendingInboxUpdate(rule.Playback.Positions) {
+		t.Fatalf("unchanged return corrupted position: %+v", pos)
+	}
+}

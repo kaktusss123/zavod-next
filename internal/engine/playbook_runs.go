@@ -68,6 +68,10 @@ func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now
 		old, ok := r.Playback.Positions[item.ID]
 		if ok {
 			hash := fingerprint(item)
+			if old.Missing {
+				old.Missing = false
+				r.Playback.Positions[item.ID] = old
+			}
 			if old.Fingerprint == hash {
 				check.Duplicates++
 				continue
@@ -83,8 +87,23 @@ func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now
 		}
 		next = append(next, item)
 	}
+	for id, pos := range r.Playback.Positions {
+		if !seen[id] && !pos.Missing {
+			pos.Missing = true
+			r.Playback.Positions[id] = pos
+		}
+	}
 	check.NewCount = len(next)
 	return next
+}
+
+func hasPendingInboxUpdate(positions map[string]domain.InboxPosition) bool {
+	for _, p := range positions {
+		if p.Fingerprint != p.Original && !p.Missing {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, intake *domain.IntakeIdentity, manual bool) error {
@@ -173,6 +192,9 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			dismissedCap := reason == "session_limit" && r.Alert == "" &&
 				previous != nil && previous.Reason == reason && previous.Unprocessed == r.LastCheck.Unprocessed
 			if r.Alert == domain.ScheduleUnavailable || r.Alert == "analysis_blocked" || r.Alert == "analysis_limit" {
+				r.Alert = ""
+			}
+			if r.Alert == domain.ScheduleChanged && !hasPendingInboxUpdate(r.Playback.Positions) {
 				r.Alert = ""
 			}
 			if r.LastCheck.Updated > 0 {

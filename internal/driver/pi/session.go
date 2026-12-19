@@ -48,6 +48,7 @@ type activeTurn struct {
 	result               turnResult
 	attempt              turnResult
 	message              messageState
+	messageSeq           int
 	tools                map[string]domain.ToolCallEventPayload
 	primaryUserSeen      bool
 }

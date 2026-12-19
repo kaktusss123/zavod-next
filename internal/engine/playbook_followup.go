@@ -158,18 +158,18 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = "reserved"
 		case proj == nil:
 			fu.Reason = "project_detached"
+		case res.Analysis.Status == "uncertain" || targetReason == "uncertain" || owner.HasUncertain:
+			fu.Reason = "uncertain"
+		case pos.Missing:
+			fu.Reason = "item_removed"
 		case r.Playback.Scope != ownerScope(owner):
 			fu.Reason = "plan_changed"
 		case ownerReason != "":
 			fu.Reason = ownerReason
 		case res.Analysis.Status == "delivered":
 			fu.Reason = "busy"
-		case res.Analysis.Status == "uncertain":
-			fu.Reason = "uncertain"
 		case targetReason != "":
 			fu.Reason = targetReason
-		case owner.HasUncertain:
-			fu.Reason = "uncertain"
 		case owner.QueuePaused:
 			fu.Reason = "paused"
 		case owner.Status == domain.SessionStatusRunning || owner.Status == domain.SessionStatusStopping || owner.Status == domain.SessionStatusWaitingInput:
@@ -212,18 +212,10 @@ func planBackgroundFollowUp(
 	pos.Original = itemHash
 	pos.Fingerprint = itemHash
 	pos.Version = item.Version
+	pos.Missing = false
 	r.Playback.Positions[item.ID] = pos
-	if r.Alert == domain.ScheduleChanged {
-		hasOtherUpdate := false
-		for _, p := range r.Playback.Positions {
-			if p.Fingerprint != p.Original {
-				hasOtherUpdate = true
-				break
-			}
-		}
-		if !hasOtherUpdate {
-			r.Alert = ""
-		}
+	if r.Alert == domain.ScheduleChanged && !hasPendingInboxUpdate(r.Playback.Positions) {
+		r.Alert = ""
 	}
 	return run, cmd
 }
@@ -250,7 +242,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		return domain.ErrConflict
 	}
 	pos, ok := r.Playback.Positions[prev.Object.ID]
-	if !ok || pos.SessionID != prev.TargetSessionID || (pos.LastResultSeq != 0 && pos.LastResultSeq != prev.Seq) {
+	if !ok || pos.Missing || pos.SessionID != prev.TargetSessionID || (pos.LastResultSeq != 0 && pos.LastResultSeq != prev.Seq) {
 		return domain.ErrConflict
 	}
 	mode, ok := followUpMode(prev, pos)
@@ -354,7 +346,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 			return u, domain.ErrForbidden
 		}
 		curPos, ok := curRule.Playback.Positions[item.ID]
-		if !ok || curPos.SessionID != targetSess.ID || (curPos.LastResultSeq != 0 && curPos.LastResultSeq != prev.Seq) ||
+		if !ok || curPos.Missing || curPos.SessionID != targetSess.ID || (curPos.LastResultSeq != 0 && curPos.LastResultSeq != prev.Seq) ||
 			curPos.Fingerprint != itemHash || curPos.Version != item.Version {
 			return u, domain.ErrConflict
 		}

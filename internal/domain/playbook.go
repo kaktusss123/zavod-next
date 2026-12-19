@@ -67,6 +67,7 @@ type InboxPosition struct {
 	SessionID     string
 	Version       string
 	LastResultSeq int64 `json:"lastResultSeq,omitempty"`
+	Missing       bool  `json:"missing,omitempty"`
 }
 type ScheduleRun struct {
 	Result ScheduleResult

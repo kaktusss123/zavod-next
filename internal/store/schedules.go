@@ -197,7 +197,7 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 					if r.ID != res.RuleID {
 						continue
 					}
-					if p, ok := r.Playback.Positions[res.Object.ID]; ok && p.Fingerprint != p.Original {
+					if p, ok := r.Playback.Positions[res.Object.ID]; ok && p.Fingerprint != p.Original && !p.Missing {
 						if p.LastResultSeq == raw.Seq || (p.LastResultSeq == 0 && before == 0 && !seenLatest[key]) {
 							res.UpdatedVersion = p.Version
 						}
@@ -471,16 +471,6 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			batch, err = s.replaceAnalysisTx(ctx, tx, q, state, *change.Replacement, string(raw), event)
 			return err
 		}
-		if change.Enabled != state.Enabled {
-			if err := revokeGrants(ctx, tx, id, "", event.Seq, nil); err != nil {
-				return err
-			}
-			if !change.Enabled {
-				return nil
-			}
-		} else if !change.Enabled && change.Book == nil && change.Mark == nil && len(change.Runs) == 0 && change.Rule == nil {
-			return revokeGrants(ctx, tx, id, "", event.Seq, nil)
-		}
 		if change.Book != nil {
 			b := change.Book
 			_, err = tx.ExecContext(ctx, "INSERT INTO session_playbooks VALUES(?,?,?,?,?)", id, b.ID, b.Version, b.Name, b.Text)
@@ -518,7 +508,13 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			}
 			return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
 		}
-		if change.Enabled && !state.Enabled {
+		if change.Enabled && state.Enabled {
+			return nil
+		}
+		if err := revokeGrants(ctx, tx, id, "", event.Seq, nil); err != nil {
+			return err
+		}
+		if change.Enabled {
 			return q.WakeWatches(ctx, id)
 		}
 		return nil
