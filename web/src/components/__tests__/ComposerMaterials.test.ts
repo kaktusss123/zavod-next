@@ -168,6 +168,21 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     return field;
   }
 
+  it("keeps the height of a wrapped placeholder until the first insertion finishes", async () => {
+    await mountApp(createTestStores(), 390);
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
+    expect(box.value).toBe("");
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 59));
+    const text = "First line\nSecond line";
+    box.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true, inputType: "insertFromPaste", data: text,
+    }));
+    expect(box.style.minHeight).toBe("59px");
+    typeAt(box, text);
+    expect(box.style.minHeight).toBe("");
+    expect(box.value).toBe(text);
+  });
+
   it("keeps the draft height while replacing selected text, then allows shrinkage", async () => {
     await mountApp(createTestStores(), 390);
     const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;

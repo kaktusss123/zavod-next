@@ -1683,9 +1683,11 @@
         }}
         onbeforeinput={(e) => {
           const box = e.currentTarget;
-          if (box.selectionStart === box.selectionEnd || !e.inputType?.startsWith("insert")) return;
-          // With field-sizing:content, replacing a selection can briefly empty
-          // the field and clamp the feed's scroll position before input fires.
+          if (!e.inputType?.startsWith("insert")) return;
+          if (box.value && box.selectionStart === box.selectionEnd) return;
+          // A wrapped placeholder or selection can disappear before the new
+          // text is laid out. That brief shrink clamps the feed's scrollTop
+          // even if the field ends up exactly as tall as it was before.
           box.style.minHeight = box.getBoundingClientRect().height + "px";
           // A cancelled edit may never emit input.
           requestAnimationFrame(() => { box.style.minHeight = ""; });
