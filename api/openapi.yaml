@@ -5417,6 +5417,8 @@ components:
           type: string
         fromModelId:
           type: string
+        fromThinkingLevel:
+          type: string
         toModelId:
           type: string
         toThinkingLevel:

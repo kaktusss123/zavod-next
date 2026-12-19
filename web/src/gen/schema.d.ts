@@ -2620,6 +2620,7 @@ export interface components {
             fromHarness: string;
             toHarness: string;
             fromModelId?: string;
+            fromThinkingLevel?: string;
             toModelId?: string;
             toThinkingLevel?: string;
             toServiceTier?: string;

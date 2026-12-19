@@ -587,6 +587,23 @@ func TestEngineHandoffFullToDeltaRoundtripSlashEscapeAndCodexViz(t *testing.T) {
 	if agySessions[0].closeCalls.Load() != 1 {
 		t.Fatalf("expected old agy process to be closed before handoff completed, got %d", agySessions[0].closeCalls.Load())
 	}
+	snapAfterFull, _ := st.ReadSessionSnapshot(ctx, sid)
+	var handoffPayload domain.HandoffEventPayload
+	foundHandoff := false
+	for _, ev := range snapAfterFull.Events {
+		if ev.Kind == domain.StreamEventKindHandoff {
+			if err := json.Unmarshal(ev.PayloadJSON, &handoffPayload); err != nil {
+				t.Fatalf("unmarshal handoff event: %v", err)
+			}
+			foundHandoff = true
+		}
+	}
+	if !foundHandoff ||
+		handoffPayload.FromHarness != "agy" || handoffPayload.ToHarness != "codex" ||
+		handoffPayload.FromModelID != "gemini-2.5-pro" || handoffPayload.FromThinkingLevel != "medium" ||
+		handoffPayload.ToModelID != "gpt-5.4" || handoffPayload.ToThinkingLevel != "high" {
+		t.Fatalf("unexpected handoff event payload: found=%v payload=%+v", foundHandoff, handoffPayload)
+	}
 
 	// Send Turn 2 on codex: driver receives brief + user text with U+2060 slash escaping,
 	// while persisted user event contains ONLY clean user text!

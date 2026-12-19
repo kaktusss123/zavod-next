@@ -3,10 +3,21 @@
   import X from "lucide-svelte/icons/x";
   import { setContext, tick, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
-  import type { AttachmentRef, Session, Stream, StreamEvent } from "../../gen/client.js";
+  import type {
+    AttachmentRef,
+    Capabilities,
+    Session,
+    Stream,
+    StreamEvent,
+  } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import {
+    buildHandoffTransition,
+    computeEffectiveSettingsTransition,
     computeTurnSettingsTransition,
+    extractEffectiveTurnSettings,
+    matchesHandoffTarget,
+    sameTurnSettingsTransition,
     type TurnSettingsTransition,
   } from "../../lib/executionSettings.js";
   import {
@@ -43,9 +54,6 @@
     type FeedQueueRowEntry,
     type FeedQueueView,
   } from "./FeedQueueSection.svelte";
-  import HandoffDivider, {
-    type HandoffDividerData,
-  } from "./HandoffDivider.svelte";
   import StartupChecklist from "./StartupChecklist.svelte";
   import TurnCard from "./TurnCard.svelte";
   import TurnSettingsDivider from "./TurnSettingsDivider.svelte";
@@ -64,12 +72,8 @@
     | {
         readonly kind: "handoff";
         readonly id: string;
-        readonly handoff: Extract<HandoffDividerData, { mode: "committed" }>;
-      }
-    | {
-        readonly kind: "handoff_preview";
-        readonly id: string;
-        readonly handoff: Extract<HandoffDividerData, { mode: "preview" }>;
+        readonly transition: TurnSettingsTransition;
+        readonly strategy: string;
       }
     | {
         readonly kind: "startup_checklist";
@@ -105,8 +109,7 @@
     queueFeed?: FeedQueueView | null;
     optimisticPending?: PendingSubmission | null;
     startupSteps?: readonly StartupStep[] | null;
-    handoffPreview?: Extract<HandoffDividerData, { mode: "preview" }> | null;
-    onCancelHandoffPreview?: () => void;
+    capabilities?: readonly Capabilities[];
     nested?: boolean;
     compact?: boolean;
     hidePlanStrip?: boolean;
@@ -145,8 +148,7 @@
     queueFeed = null,
     optimisticPending = null,
     startupSteps = null,
-    handoffPreview = null,
-    onCancelHandoffPreview,
+    capabilities,
     nested = false,
     compact = false,
     hidePlanStrip = false,
@@ -253,36 +255,49 @@
     const rows: FeedRow[] = [];
 
     let hi = 0;
-    let handoffBeforeTurn = false;
+    let lastHandoff: TurnSettingsTransition | undefined;
     for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
       const turn = turns[turnIndex];
       const turnSeq = turn.firstSeq ?? Number.MAX_SAFE_INTEGER;
+      const prevTurn = turnIndex > 0 ? turns[turnIndex - 1] : undefined;
       while (hi < rootHandoffEvents.length && rootHandoffEvents[hi].seq < turnSeq) {
         const hev = rootHandoffEvents[hi];
+        const handoffTransition = buildHandoffTransition(
+          hev.payload,
+          lastHandoff ? undefined : prevTurn?.runtimeSettings,
+        );
         rows.push({
           kind: "handoff",
           id: `handoff:${hev.seq}`,
-          handoff: { mode: "committed", payload: hev.payload },
+          transition: handoffTransition,
+          strategy: hev.payload.strategy,
         });
-        handoffBeforeTurn = true;
+        lastHandoff = handoffTransition;
         hi += 1;
       }
 
-      const transition =
-        isRootStream && turnIndex > 0 && !handoffBeforeTurn
-          ? computeTurnSettingsTransition(
-              turns[turnIndex - 1].runtimeSettings,
-              turn.runtimeSettings,
-            )
-          : undefined;
-      handoffBeforeTurn = false;
+      let transition: TurnSettingsTransition | undefined;
+      if (isRootStream && turn.status !== "uncertain") {
+        if (lastHandoff) {
+          const turnEffective = extractEffectiveTurnSettings(turn.runtimeSettings);
+          if (!matchesHandoffTarget(lastHandoff.to, turnEffective)) {
+            transition = computeEffectiveSettingsTransition(lastHandoff.to, turnEffective);
+          }
+        } else if (prevTurn && prevTurn.status !== "uncertain") {
+          transition = computeTurnSettingsTransition(
+            prevTurn.runtimeSettings,
+            turn.runtimeSettings,
+          );
+        }
+      }
+      lastHandoff = undefined;
 
       const prev = prevTurnRowsById[turn.id];
       const row: Extract<FeedRow, { kind: "turn" }> =
         prev &&
         prev.turn === turn &&
         prev.turnIndex === turnIndex &&
-        prev.settingsTransition === transition
+        sameTurnSettingsTransition(prev.settingsTransition, transition)
           ? prev
           : {
               kind: "turn",
@@ -295,13 +310,17 @@
       rows.push(row);
     }
 
+    const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
+    let tailHandoffPrev = lastTurn?.runtimeSettings;
     while (hi < rootHandoffEvents.length) {
       const hev = rootHandoffEvents[hi];
       rows.push({
         kind: "handoff",
         id: `handoff:${hev.seq}`,
-        handoff: { mode: "committed", payload: hev.payload },
+        transition: buildHandoffTransition(hev.payload, tailHandoffPrev),
+        strategy: hev.payload.strategy,
       });
+      tailHandoffPrev = undefined;
       hi += 1;
     }
 
@@ -334,13 +353,6 @@
     if (!nested && queueFeed) {
       rows.push(...queueFeed.rows);
     }
-    if (!nested && isRootStream && handoffPreview && turns.length > 0) {
-      rows.push({
-        kind: "handoff_preview",
-        id: "handoff-preview",
-        handoff: handoffPreview,
-      });
-    }
     return rows;
   });
 
@@ -356,7 +368,7 @@
   function estimateRowSize(index: number): number {
     const row = feedRows[index];
     if (!row || row.kind === "turn") return 140;
-    if (row.kind === "handoff" || row.kind === "handoff_preview") return 44;
+    if (row.kind === "handoff") return 44;
     if (row.kind === "startup_checklist") return 112;
     if (row.kind === "optimistic_pending") return 72;
     if (row.kind === "queue_header") return 34;
@@ -1139,7 +1151,7 @@
           {#if entry.kind === "turn"}
             <div>
               {#if entry.settingsTransition}
-                <TurnSettingsDivider transition={entry.settingsTransition} />
+                <TurnSettingsDivider transition={entry.settingsTransition} {capabilities} />
               {/if}
               <TurnCard
                 turn={entry.turn}
@@ -1170,9 +1182,11 @@
               />
             </div>
           {:else if entry.kind === "handoff"}
-            <HandoffDivider handoff={entry.handoff} />
-          {:else if entry.kind === "handoff_preview"}
-            <HandoffDivider handoff={entry.handoff} {isPhone} onCancel={onCancelHandoffPreview} />
+            <TurnSettingsDivider
+              transition={entry.transition}
+              {capabilities}
+              handoffStrategy={entry.strategy}
+            />
           {:else if entry.kind === "startup_checklist"}
             <div class="pb-2">
               <StartupChecklist steps={entry.steps} />

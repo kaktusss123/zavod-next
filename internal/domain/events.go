@@ -416,18 +416,19 @@ const (
 )
 
 type HandoffEventPayload struct {
-	Kind             StreamEventKind `json:"kind"`
-	FromHarness      string          `json:"fromHarness"`
-	ToHarness        string          `json:"toHarness"`
-	FromModelID      string          `json:"fromModelId,omitempty"`
-	ToModelID        string          `json:"toModelId,omitempty"`
-	ToThinkingLevel  string          `json:"toThinkingLevel,omitempty"`
-	ToServiceTier    string          `json:"toServiceTier,omitempty"`
-	ToPermissionMode string          `json:"toPermissionMode,omitempty"`
-	Strategy         HandoffStrategy `json:"strategy"`
-	TranscriptPath   string          `json:"transcriptPath,omitempty"`
-	IncludedMessages int             `json:"includedMessages,omitempty"`
-	OmittedMessages  int             `json:"omittedMessages,omitempty"`
+	Kind              StreamEventKind `json:"kind"`
+	FromHarness       string          `json:"fromHarness"`
+	ToHarness         string          `json:"toHarness"`
+	FromModelID       string          `json:"fromModelId,omitempty"`
+	FromThinkingLevel string          `json:"fromThinkingLevel,omitempty"`
+	ToModelID         string          `json:"toModelId,omitempty"`
+	ToThinkingLevel   string          `json:"toThinkingLevel,omitempty"`
+	ToServiceTier     string          `json:"toServiceTier,omitempty"`
+	ToPermissionMode  string          `json:"toPermissionMode,omitempty"`
+	Strategy          HandoffStrategy `json:"strategy"`
+	TranscriptPath    string          `json:"transcriptPath,omitempty"`
+	IncludedMessages  int             `json:"includedMessages,omitempty"`
+	OmittedMessages   int             `json:"omittedMessages,omitempty"`
 }
 
 type ResyncReason string
