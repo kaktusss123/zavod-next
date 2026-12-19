@@ -135,23 +135,24 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	} else if spec.NativeSessionID == "" && !spec.Analysis.Fresh {
 		return nil, domain.ErrForbidden
 	}
-	if spec.Analysis != nil && spec.Analysis.Fresh && spec.NativeSessionID == "" {
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil || len(entries) != 0 {
-			return nil, domain.ErrForbidden
-		}
-	}
 	args := []string{"--session-dir", dir}
 	nativeID := spec.NativeSessionID
 	if nativeID != "" {
 		err := validateSessionFile(dir, nativeID, true)
 		switch {
-		case errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession && spec.Analysis == nil:
+		case errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession && (spec.Analysis == nil || spec.Analysis.Fresh):
 			nativeID = ""
+			spec.NativeSessionID = ""
 		case err != nil:
 			return nil, err
 		default:
 			args = append(args, "--session", nativeID)
+		}
+	}
+	if spec.Analysis != nil && spec.Analysis.Fresh && nativeID == "" {
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil || len(entries) != 0 {
+			return nil, domain.ErrForbidden
 		}
 	}
 

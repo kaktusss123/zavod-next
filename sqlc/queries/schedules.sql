@@ -137,11 +137,12 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
    ORDER BY e.seq DESC LIMIT 1),(
    SELECT json_extract(result,'$.analysis') FROM session_schedule_results
     WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
- CAST(CASE WHEN a.background<>'' THEN CASE WHEN EXISTS(
-   SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
- ) THEN 'changed' ELSE '' END ELSE COALESCE((SELECT r.alert FROM session_schedules r
+ CAST(COALESCE((SELECT r.alert FROM session_schedules r
    WHERE r.session_id=a.session_id AND r.alert<>''
-   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') END AS TEXT) AS alert
+   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),
+   CASE WHEN a.background<>'' AND EXISTS(
+     SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
+   ) THEN 'changed' END, '') AS TEXT) AS alert
 FROM session_schedule_access a
 WHERE sqlc.arg(target) = '' OR a.session_id=sqlc.arg(target);
 

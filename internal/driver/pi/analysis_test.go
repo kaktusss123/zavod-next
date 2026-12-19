@@ -171,3 +171,129 @@ func TestAnalysisHostedIdentity(t *testing.T) {
 		t.Fatal("accepted a different hosted model")
 	}
 }
+
+func writeFakeAnalysisPi(t *testing.T, dir, argsLog string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "fake-pi")
+	script := `#!/bin/sh
+set -eu
+sess_dir=""
+for arg in "$@"; do
+  printf '%s\n' "$arg" >> ` + `"` + argsLog + `"` + `
+done
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--session-dir" ]; then
+    sess_dir="$arg"
+  fi
+  prev="$arg"
+done
+sid="fresh-$$"
+sfile="${sess_dir}/2026-12-19_${sid}.jsonl"
+printf '{"type":"extension_ui_request","id":"st1","method":"setStatus","statusKey":"analysis-v1","statusText":"ready"}\n'
+while IFS= read -r line; do
+  req_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionFile":"%s","sessionId":"%s","model":{"provider":"opencode-go","id":"deepseek-v4.1-flash","baseUrl":"https://opencode.ai/inference/go/openai/v1","api":"openai-completions"},"thinkingLevel":"high","autoCompactionEnabled":false,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"messageCount":0}}\n' "$req_id" "$sfile" "$sid"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"session","id":"%s"}\n' "$sid" > "$sfile"
+      printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{}}\n' "$req_id"
+      printf '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}]}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestFreshAnalysisReplacesMissingUnwrittenNativeSession(t *testing.T) {
+	root := t.TempDir()
+	argsLog := filepath.Join(root, "args.log")
+	bin := writeFakeAnalysisPi(t, root, argsLog)
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	t.Setenv("OPENCODE_API_KEY", "synthetic")
+	d := New(Config{BinaryPath: bin, AnalysisRoot: filepath.Join(root, "analysis")})
+	target, err := d.NewAnalysisTarget(domain.Session{ModelID: hostedModel, ThinkingLevel: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workspace := t.TempDir()
+	cwd, piDir, err := sessionDirectory(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingFile := filepath.Join(piDir, "2026-12-19_unwritten.jsonl")
+
+	// Allowed replacement: Fresh analysis with missing native file and empty pi-sessions.
+	spec := domain.LaunchSpec{
+		SessionID:                 "bg-fresh",
+		LaunchAttemptID:           1,
+		Harness:                   HarnessName,
+		WorkspaceDir:              cwd,
+		ModelID:                   target.ModelID,
+		ThinkingLevel:             target.ThinkingLevel,
+		NativeSessionID:           missingFile,
+		AllowMissingNativeSession: true,
+		Analysis:                  &target,
+	}
+	ds, err := d.Start(t.Context(), spec, nil, newTestSink())
+	if err != nil {
+		t.Fatalf("expected fresh analysis recovery when history was never written: %v", err)
+	}
+	t.Cleanup(func() { closeSession(t, ds) })
+	if got := ds.NativeSessionID(); got == "" || got == missingFile || filepath.Dir(got) != piDir {
+		t.Fatalf("unexpected replacement NativeSessionID: %q", got)
+	}
+	loggedArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(loggedArgs), "--session\n") || !strings.Contains(string(loggedArgs), "--no-tools\n") {
+		t.Fatalf("unexpected Pi launch args:\n%s", string(loggedArgs))
+	}
+	outcome := ds.SendInput(t.Context(), domain.TurnInput{TurnID: "manual-1", Text: "continue"}, domain.DeliveryGuard{})
+	if outcome.State != domain.DeliveryStateDelivered || outcome.Err != nil {
+		t.Fatalf("manual SendInput after recovery = %+v, want delivered", outcome)
+	}
+
+	// Disallowed when a delivery or uncertain write already occurred (AllowMissingNativeSession=false).
+	noReplace := spec
+	noReplace.SessionID = "bg-delivered"
+	noReplace.AllowMissingNativeSession = false
+	if _, err := d.Start(t.Context(), noReplace, nil, newTestSink()); !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("AllowMissingNativeSession=false err = %v, want ErrNativeSessionNotFound", err)
+	}
+
+	// Disallowed when pi-sessions directory is non-empty.
+	nonEmptyWS := t.TempDir()
+	nonEmptyCwd, nonEmptyPiDir, err := sessionDirectory(nonEmptyWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyPiDir, "2026-12-19_other.jsonl"), []byte(`{"type":"session","id":"other"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonEmptySpec := spec
+	nonEmptySpec.SessionID = "bg-nonempty"
+	nonEmptySpec.WorkspaceDir = nonEmptyCwd
+	nonEmptySpec.NativeSessionID = filepath.Join(nonEmptyPiDir, "2026-12-19_unwritten.jsonl")
+	if _, err := d.Start(t.Context(), nonEmptySpec, nil, newTestSink()); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("non-empty pi-sessions err = %v, want ErrForbidden", err)
+	}
+
+	// Disallowed for non-fresh analysis sessions even with AllowMissingNativeSession=true.
+	existingTarget := target
+	existingTarget.Fresh = false
+	nonFresh := spec
+	nonFresh.SessionID = "non-fresh"
+	nonFresh.Analysis = &existingTarget
+	if _, err := d.Start(t.Context(), nonFresh, nil, newTestSink()); !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("Fresh=false err = %v, want ErrNativeSessionNotFound", err)
+	}
+}

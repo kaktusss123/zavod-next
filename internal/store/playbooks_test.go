@@ -157,3 +157,128 @@ func TestPlaybookMixedSignals(t *testing.T) {
 		t.Fatalf("mixed history: %+v, err %v", view, err)
 	}
 }
+
+func TestBackgroundSessionOwnScheduleSignals(t *testing.T) {
+	ctx := t.Context()
+
+	assertAlert := func(t *testing.T, s *Store, sid, want string) {
+		t.Helper()
+		row, err := s.GetShellSession(ctx, "", sid)
+		if err != nil {
+			t.Fatalf("GetShellSession(%s): %v", sid, err)
+		}
+		if row.ScheduleAlert != want {
+			t.Fatalf("session %s: ScheduleAlert = %q, want %q", sid, row.ScheduleAlert, want)
+		}
+		if row.Background == nil {
+			t.Fatalf("session %s: lost background metadata", sid)
+		}
+	}
+
+	completeBackground := func(t *testing.T, s *Store, req *domain.BeginDirectInputReq) {
+		t.Helper()
+		if _, err := s.FinishDelivery(ctx, req.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendEvents(ctx, req.SessionID, []domain.NewStreamEvent{{
+			StreamID:    rootStreamID(req.SessionID),
+			TurnID:      req.TurnID,
+			Kind:        domain.StreamEventKindTurn,
+			PayloadJSON: []byte(`{"kind":"turn","status":"completed"}`),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("dismiss background first keeps local reminder until dismissed", func(t *testing.T) {
+		s := openTestStore(t)
+		state, req, seq := reserveInbox(t, s)
+		ownerID, childID := state.SessionID, req.SessionID
+		completeBackground(t, s, req)
+		assertAlert(t, s, childID, "analysis_completed")
+
+		reminder := domain.Schedule{
+			ID: "rem-1", SessionID: childID, State: domain.ScheduleCompleted, Alert: domain.ScheduleReminder,
+			Spec: domain.ScheduleSpec{Reason: "Check report", At: "2027-01-01T10:00", Zone: "UTC"},
+		}
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &reminder})
+		assertAlert(t, s, childID, domain.ScheduleReminder)
+
+		writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{
+			Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "file", ResultSeq: seq},
+		})
+		assertAlert(t, s, childID, domain.ScheduleReminder)
+
+		reminder.Alert = ""
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &reminder})
+		assertAlert(t, s, childID, "")
+	})
+
+	t.Run("dismiss local reminder first keeps background signal until dismissed", func(t *testing.T) {
+		s := openTestStore(t)
+		state, req, seq := reserveInbox(t, s)
+		ownerID, childID := state.SessionID, req.SessionID
+		completeBackground(t, s, req)
+
+		reminder := domain.Schedule{
+			ID: "rem-2", SessionID: childID, State: domain.ScheduleCompleted, Alert: domain.ScheduleReminder,
+			Spec: domain.ScheduleSpec{Reason: "Follow up", At: "2027-01-01T10:00", Zone: "UTC"},
+		}
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &reminder})
+		assertAlert(t, s, childID, domain.ScheduleReminder)
+
+		reminder.Alert = ""
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &reminder})
+		assertAlert(t, s, childID, "analysis_completed")
+
+		writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{
+			Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "file", ResultSeq: seq},
+		})
+		assertAlert(t, s, childID, "")
+	})
+
+	t.Run("background failure outranks ordinary local reminder while local unavailable keeps top priority", func(t *testing.T) {
+		s := openTestStore(t)
+		state, req, seq := reserveInbox(t, s)
+		ownerID, childID := state.SessionID, req.SessionID
+		if _, err := s.FinishDelivery(ctx, req.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendEvents(ctx, childID, []domain.NewStreamEvent{{
+			StreamID:    rootStreamID(childID),
+			TurnID:      req.TurnID,
+			Kind:        domain.StreamEventKindTurn,
+			PayloadJSON: []byte(`{"kind":"turn","status":"failed"}`),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		assertAlert(t, s, childID, "analysis_failed")
+
+		reminder := domain.Schedule{
+			ID: "rem-3", SessionID: childID, State: domain.ScheduleCompleted, Alert: domain.ScheduleReminder,
+			Spec: domain.ScheduleSpec{Reason: "Reminder", At: "2027-01-01T10:00", Zone: "UTC"},
+		}
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &reminder})
+		assertAlert(t, s, childID, "analysis_failed")
+
+		broken := domain.Schedule{
+			ID: "fail-1", SessionID: childID, State: domain.ScheduleCompleted, Alert: domain.ScheduleUnavailable,
+			Spec: domain.ScheduleSpec{Reason: "Broken review", At: "2027-01-01T11:00", Zone: "UTC"},
+		}
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &broken})
+		assertAlert(t, s, childID, domain.ScheduleUnavailable)
+
+		broken.Alert = ""
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &broken})
+		assertAlert(t, s, childID, "analysis_failed")
+
+		writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{
+			Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "file", ResultSeq: seq},
+		})
+		assertAlert(t, s, childID, domain.ScheduleReminder)
+
+		reminder.Alert = ""
+		writeInboxUpdate(t, s, childID, domain.ScheduleUpdate{Enabled: true, Rule: &reminder})
+		assertAlert(t, s, childID, "")
+	})
+}

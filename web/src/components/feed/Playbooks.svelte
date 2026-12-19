@@ -5,18 +5,28 @@
   type Rule = View["rules"][number];
   type Book = Schemas["Playbook"];
   type Change = Schemas["ScheduleChange"];
-  let { view, owner, title, busy, reasons, send, formatTime }: {
+  let {
+    view,
+    owner,
+    title,
+    busy,
+    reasons,
+    send,
+    formatTime,
+    draft = $bindable<Book | undefined>(),
+    schedule = $bindable<{ spec: Schemas["ScheduleSpec"]; base?: Rule } | undefined>(),
+  }: {
     view: View;
     owner: string;
     formatTime: (iso: string, timeZone?: string) => string;
     title: string;
     busy: boolean;
-    reasons: Record<string,string>;
+    reasons: Record<string, string>;
     send: (body: Change) => Promise<boolean>;
+    draft?: Book;
+    schedule?: { spec: Schemas["ScheduleSpec"]; base?: Rule };
   } = $props();
 
-  let draft = $state<Book>();
-  let schedule = $state<{spec: Schemas["ScheduleSpec"]; base?: Rule}>();
   let once = $state<Book>();
   let limits = $state<Record<string, number>>({});
   const enabled = $derived(view.enabled && !view.archived);
@@ -45,9 +55,11 @@
     };
   }
 
-  async function submit(command: Omit<Change,"expectedSeq">) {
-    if (await send({...command, expectedSeq:view.seq})) {
-      draft = schedule = once = undefined;
+  async function submit(command: Omit<Change, "expectedSeq">) {
+    if (await send({ ...command, expectedSeq: view.seq })) {
+      if (command.action === "save_playbook") draft = undefined;
+      else if (command.action === "run_playbook") once = undefined;
+      else if (command.action === "create" || command.action === "edit") schedule = undefined;
     }
   }
 </script>

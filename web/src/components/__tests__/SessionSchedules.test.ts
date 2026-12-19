@@ -2,6 +2,7 @@ import { mount, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import type { Schemas, SessionSummary } from "../../gen/client.js";
+import { ApiError } from "../../lib/api.js";
 import SessionSchedules from "../feed/SessionSchedules.svelte";
 import { flushAll, makeSession } from "./shellFixtures.js";
 
@@ -16,13 +17,23 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
   };
   const source = writable({ ...summary, scheduleSeq: seq ?? undefined });
   const current = fromStore(source);
+  const onlineStore = writable(online);
+  const currentOnline = fromStore(onlineStore);
   const api = {
     getSessionSchedules: vi.fn(async () => structuredClone(view)),
-    changeSchedule: vi.fn(async () => { view.enabled = true; }),
+    changeSchedule: vi.fn(async (_nodeId: string, _sessionId: string, _body: Schemas["ScheduleChange"]) => { view.enabled = true; }),
   };
   const component = mount(SessionSchedules, {
     target: document.body,
-    props: { api, get summary() { return current.current; }, epoch: "v1", owner: "Work", online, compact: true, hasScheduleSession },
+    props: {
+      api,
+      get summary() { return current.current; },
+      epoch: "v1",
+      owner: "Work",
+      get online() { return currentOnline.current; },
+      compact: true,
+      hasScheduleSession,
+    },
   });
   await flushAll();
   expect(api.getSessionSchedules).not.toHaveBeenCalled();
@@ -34,8 +45,12 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
     source.set({ ...summary, scheduleSeq: view.seq });
     await flushAll();
   };
+  const setOnline = async (next: boolean) => {
+    onlineStore.set(next);
+    await flushAll();
+  };
   const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
-  return { api, dialog, component, view, refresh, button };
+  return { api, dialog, component, view, refresh, setOnline, button };
 }
 
 it("binds analysis to the offered plan, shows refusals and keeps the restriction after withdrawal", async () => {
@@ -421,5 +436,184 @@ it("does not silently change a detached inbox into a same-session rule", async (
     select.dispatchEvent(new Event("change", { bubbles: true }));
     await flushAll();
     expect(button("Сохранить на паузе").disabled).toBe(false);
+  } finally { await unmount(component); }
+});
+
+it("treats lost approve_analysis receipts as uncertain instead of denying an active grant", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Analyze" };
+    const book = { id: "p", name: "Inbox", version: 1, text: "Check tasks" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
+    view.rules = [{
+      id: "r1", sessionId: summary.id, revision: 1, state: "paused",
+      spec: { reason: "Daily", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
+      instruction: book, analysisPlan: "plan-1",
+    }];
+    await refresh();
+
+    // Lost receipt (502 peer_outcome_uncertain), but server applied the approval and list read succeeds.
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost receipt"));
+    api.getSessionSchedules.mockImplementationOnce(async () => {
+      view.seq++;
+      view.rules[0]!.state = "active";
+      view.rules[0]!.analysis = { limit: 1, remaining: 1, revoked: false };
+      view.rules[0]!.analysisPlan = undefined;
+      return structuredClone(view);
+    });
+    button("Разрешить авторазбор · лимит 1").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledTimes(1);
+    expect(dialog.textContent).toContain("Исход команды неизвестен");
+    expect(dialog.textContent).not.toContain("Разрешение не выдано");
+    expect(dialog.textContent).toContain("Включено");
+    expect(button("Пауза")).toBeDefined();
+
+    // Lost receipt AND failed list reload -> ask operator to refresh without claiming refusal.
+    view.rules[0]!.state = "paused";
+    view.rules[0]!.analysis = undefined;
+    view.rules[0]!.analysisPlan = "plan-2";
+    await refresh();
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost receipt"));
+    api.getSessionSchedules.mockRejectedValueOnce(new Error("offline"));
+    button("Разрешить авторазбор · лимит 1").click();
+    await flushAll();
+    expect(dialog.textContent).toContain("Не удалось получить состояние");
+    expect(dialog.textContent).not.toContain("Разрешение не выдано");
+    expect(button("Обновить список")).toBeDefined();
+
+    // Explicit 409 conflict refusal -> show clear denial.
+    await refresh();
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "Stale conditions"));
+    button("Разрешить авторазбор · лимит 1").click();
+    await flushAll();
+    expect(dialog.textContent).toContain("Разрешение не выдано");
+  } finally { await unmount(component); }
+});
+
+it("preserves playbook instruction and schedule drafts across reconnect, resets one-shot consent and clears on close", async () => {
+  const { component, view, refresh, setOnline, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Analyze" };
+    const book = { id: "p", name: "Original", version: 1, text: "First version", runPlan: "plan-once" };
+    view.playbooks = [book];
+    await refresh();
+
+    // 1. Instruction draft survives disconnect/reconnect and detects concurrent remote edit.
+    button("Изменить текст").click();
+    await flushAll();
+    const nameInput = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
+    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    nameInput.value = "Работа";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    textArea.value = "Не потерять меня";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    await setOnline(false);
+    expect(dialog.textContent).toContain("Нет связи");
+    view.playbooks = [{ ...book, version: 2, name: "Remote v2", text: "Changed on server" }];
+    view.seq++;
+    await setOnline(true);
+
+    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='100']")?.value).toBe("Работа");
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Не потерять меня");
+    expect(dialog.textContent).toContain("Сравнить с v2");
+    button("Закрыть форму").click();
+    await flushAll();
+
+    // 2. Playbook schedule form survives disconnect/reconnect.
+    button("Ежедневно").click();
+    await flushAll();
+    const ruleName = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
+    ruleName.value = "Утренний обзор";
+    ruleName.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    await setOnline(false);
+    await setOnline(true);
+    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.value).toBe("Утренний обзор");
+    button("Назад").click();
+    await flushAll();
+
+    // 3. One-shot confirmation is never carried across reconnect.
+    button("Выполнить один раз").click();
+    await flushAll();
+    expect(button("Подтвердить один ход")).toBeDefined();
+    await setOnline(false);
+    await setOnline(true);
+    expect(button("Подтвердить один ход")).toBeUndefined();
+
+    // 4. Closing dialog clears preserved drafts.
+    button("Новая инструкция").click();
+    await flushAll();
+    const freshName = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
+    freshName.value = "Временный черновик";
+    freshName.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Закрыть"]')!.click();
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
+    await flushAll();
+    expect(document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!.querySelector("textarea")).toBeNull();
+  } finally { await unmount(component); }
+});
+
+it("keeps open playbook editor intact when checking, pausing, or dismissing a rule and lets the user save v2", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    const book = { id: "p", name: "Review", version: 1, text: "Old v1" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
+    view.rules = [{
+      id: "r1", sessionId: summary.id, revision: 1, state: "active", alert: "unavailable",
+      spec: { reason: "Inbox rule", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
+      instruction: book,
+      lastCheck: { checkedAt: "2027-01-01T00:00:00Z", status: "unavailable", newCount: 0, duplicates: 0, updated: 0, unprocessed: 0 },
+    }];
+    await refresh();
+
+    button("Изменить текст").click();
+    await flushAll();
+    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    textArea.value = "Подготовленный новый текст";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    api.changeSchedule.mockImplementation(async (_n, _s, body) => {
+      view.seq++;
+      if (body.action === "pause") {
+        view.rules[0]!.state = "paused";
+        view.rules[0]!.revision++;
+      } else if (body.action === "dismiss") {
+        view.rules[0]!.alert = undefined;
+      } else if (body.action === "save_playbook" && body.playbook) {
+        view.playbooks = [{ ...body.playbook, id: "p", version: 2 }];
+      }
+    });
+
+    button("Проверить сейчас").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Подготовленный новый текст");
+
+    button("Скрыть сигнал").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Подготовленный новый текст");
+
+    button("Пауза").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Подготовленный новый текст");
+
+    button("Сохранить инструкцию").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      expectedSeq: view.seq - 1,
+      action: "save_playbook",
+      playbook: { id: "p", version: 1, name: "Review", text: "Подготовленный новый текст" },
+    });
+    expect(dialog.querySelector("textarea")).toBeNull();
   } finally { await unmount(component); }
 });

@@ -424,6 +424,7 @@
       : resolveSteerAvailability({
           session: mode === "session" ? session : null,
           capabilities,
+          analysisOnly,
           restarting: sessionStore.restarting,
           activeRootTurnId: sessionStore.activeRootTurnId,
         }),

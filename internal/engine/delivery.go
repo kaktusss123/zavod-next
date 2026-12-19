@@ -432,6 +432,7 @@ type directSendWork struct {
 	session      domain.Session
 	rt           *sessionRuntime
 	stopGen      uint64
+	ownerStopGen uint64
 	turnID       string
 	paused       bool
 	attemptID    string

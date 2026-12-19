@@ -127,6 +127,8 @@
   let before = $state<number>();
   let checked = $state("");
   let draft = $state<{ watch: boolean; base?: Rule; spec: Schemas["ScheduleSpec"] }>();
+  let playbookDraft = $state<Schemas["Playbook"]>();
+  let playbookSchedule = $state<{ spec: Schemas["ScheduleSpec"]; base?: Rule }>();
   let readVersion = 0;
   let historyTitle = $state<HTMLHeadingElement>();
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
@@ -195,6 +197,8 @@
       error = "";
       if (!open) {
         draft = undefined;
+        playbookDraft = undefined;
+        playbookSchedule = undefined;
         limits = {};
         before = undefined;
         checked = "";
@@ -252,12 +256,14 @@
       if (body.plan) delete limits[body.plan];
       if (!body.resultSeq) before = undefined;
       if (action === "check" && body.ruleId) checked = body.ruleId;
-      draft = undefined;
+      if (action === "create" || action === "edit" || action === "watch") draft = undefined;
       return true;
     } catch (err) {
-      if (action === "run_playbook" && err instanceof ApiError && [400,403,409,422].includes(err.status)) {
+      if (err instanceof ApiError && err.isUncertain) {
+        error = "Исход команды неизвестен. Проверьте состояние перед повтором.";
+      } else if (action === "run_playbook" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
         error = "Ход не запущен. Проверьте занятость, очередь, настройки Pi и редакцию.";
-      } else if (action === "approve_analysis" && err instanceof ApiError) {
+      } else if (action === "approve_analysis" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
         error = "Разрешение не выдано. Дождитесь завершения работы, проверьте настройки Pi и сверьте условия.";
       } else if (err instanceof ApiError && err.status === 400) {
         if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
@@ -488,7 +494,17 @@
                 {/if}
               </div>
               {#if view.supportsPlaybooks}
-                <Playbooks {view} {owner} title={summary.title || summary.id} {busy} {reasons} {formatTime} send={submit} />
+                <Playbooks
+                  {view}
+                  {owner}
+                  title={summary.title || summary.id}
+                  {busy}
+                  {reasons}
+                  {formatTime}
+                  send={submit}
+                  bind:draft={playbookDraft}
+                  bind:schedule={playbookSchedule}
+                />
               {/if}
               {#if !view.enabled && openRules.length}<p>Проверки выключены. При включении просроченные поручения сработают по одному разу.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}

@@ -277,7 +277,11 @@ func (e *Engine) checkPlayWrite(ctx context.Context, w directSendWork) error {
 		return domain.ErrForbidden
 	}
 	if r.SessionID != w.session.ID {
-		if owner.Harness != w.session.Harness || owner.ServiceTier != "" || owner.ThinkingLevel != w.session.ThinkingLevel || e.analysisBlock(ctx, owner) != "" || inboxProject(s, r.Spec.BindingID) == nil {
+		ownerRT := e.getOrCreateRuntime(r.SessionID)
+		ownerRT.mu.Lock()
+		ownerStopped := ownerRT.stopGen != w.ownerStopGen
+		ownerRT.mu.Unlock()
+		if ownerStopped || owner.Harness != w.session.Harness || owner.ServiceTier != "" || owner.ThinkingLevel != w.session.ThinkingLevel || e.analysisBlock(ctx, owner) != "" || inboxProject(s, r.Spec.BindingID) == nil {
 			return errAnalysisRevoked
 		}
 	} else if s.AnalysisTarget == nil || *s.AnalysisTarget != *r.Playback.Target {

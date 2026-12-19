@@ -2,10 +2,8 @@ package engine
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -13,8 +11,7 @@ import (
 )
 
 func analysisPlan(state domain.SessionSchedules, r domain.Schedule, target domain.AnalysisTarget) string {
-	raw, _ := json.Marshal([]any{state.NodeID, state.NodeEpoch, state.SessionID, r.ID, r.Spec, target})
-	return fmt.Sprintf("%x", sha256.Sum256(raw))
+	return fingerprint([]any{state.NodeID, state.NodeEpoch, state.SessionID, r.ID, r.Spec, target})
 }
 
 func currentAnalysisTarget(d domain.AnalysisDriver, s domain.Session, approved *domain.AnalysisTarget) (domain.AnalysisTarget, string) {
@@ -113,6 +110,23 @@ func (e *Engine) analysisBlock(ctx context.Context, s domain.Session) string {
 	return ""
 }
 
+func findWatchForAnalysis(base, state domain.SessionSchedules, c domain.ScheduleChange, target domain.AnalysisTarget) (domain.Schedule, bool) {
+	if state.Seq != c.ExpectedSeq || !state.Enabled || state.Archived {
+		return domain.Schedule{}, false
+	}
+	for _, r := range state.Rules {
+		if r.ID != c.RuleID || r.State != domain.ScheduleActive || r.Watch == nil || r.Watch.Unavailable ||
+			!sameTarget(base, state, r.Spec) || analysisPlan(state, r, target) != c.Plan {
+			continue
+		}
+		if r.Analysis != nil && !r.Analysis.Revoked && r.Analysis.Remaining > 0 {
+			return domain.Schedule{}, false
+		}
+		return r, true
+	}
+	return domain.Schedule{}, false
+}
+
 func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
 	if intake == nil || domain.IsAgent(ctx) {
 		return domain.ErrForbidden
@@ -150,44 +164,69 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 	if err != nil {
 		return domain.ErrForbidden
 	}
-	var closed <-chan struct{}
-	e.commitPublishMu.Lock()
-	defer func() {
-		e.commitPublishMu.Unlock()
-		waitForRetirement(ctx, closed)
-	}()
-	s, err := e.store.GetSession(ctx, id)
-	if err != nil {
-		return err
-	}
-	if e.isAdmissionClosed() || s.NativeSessionID != before.NativeSessionID || s.Harness != before.Harness ||
-		s.ThinkingLevel != before.ThinkingLevel || s.ServiceTier != before.ServiceTier || s.ModelID != target.ModelID ||
-		s.Analysis != nil && *s.Analysis != target || e.analysisBlock(ctx, s) != "" {
+	rule, ok := findWatchForAnalysis(state, state, c, target)
+	if !ok {
 		return domain.ErrConflict
 	}
-	first := s.Analysis == nil
-	err = e.applyScheduleLocked(ctx, id, intake, func(now domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		for _, r := range now.Rules {
-			if now.Seq != c.ExpectedSeq || r.ID != c.RuleID || !now.Enabled || now.Archived || r.State != domain.ScheduleActive || r.Watch == nil || r.Watch.Unavailable || !sameTarget(state, now, r.Spec) || analysisPlan(now, r, target) != c.Plan {
-				continue
+	var closed <-chan struct{}
+	defer func() { waitForRetirement(ctx, closed) }()
+	return e.watchLane(rule.Spec).run(ctx, func() error {
+		beforeState, err := e.schedules.ScheduleState(ctx, id)
+		if err != nil {
+			return err
+		}
+		r, ok := findWatchForAnalysis(state, beforeState, c, target)
+		if !ok {
+			return domain.ErrConflict
+		}
+		started := time.Now().UTC()
+		snap, readErr := e.readSource(ctx, beforeState, r.Spec)
+		if readErr != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		update := observe(r, snap, readErr == nil, started, time.Now().UTC())
+		if readErr != nil || update.Result != nil {
+			if err := e.commitObservation(ctx, beforeState, update, nil); err != nil && !errors.Is(err, domain.ErrConflict) {
+				return err
 			}
-			if r.Analysis != nil && !r.Analysis.Revoked && r.Analysis.Remaining > 0 {
+			return domain.ErrConflict
+		}
+		e.commitPublishMu.Lock()
+		defer e.commitPublishMu.Unlock()
+		s, err := e.store.GetSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		if e.isAdmissionClosed() || s.NativeSessionID != before.NativeSessionID || s.Harness != before.Harness ||
+			s.ThinkingLevel != before.ThinkingLevel || s.ServiceTier != before.ServiceTier || s.ModelID != target.ModelID ||
+			s.Analysis != nil && *s.Analysis != target || e.analysisBlock(ctx, s) != "" {
+			return domain.ErrConflict
+		}
+		first := s.Analysis == nil
+		err = e.applyScheduleLocked(ctx, id, intake, func(now domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+			cur, ok := findWatchForAnalysis(beforeState, now, c, target)
+			if !ok {
 				return domain.ScheduleUpdate{}, domain.ErrConflict
 			}
-			r.Analysis = &domain.AnalysisGrant{Plan: c.Plan, Limit: c.Limit, Remaining: c.Limit}
-			u := domain.ScheduleUpdate{Enabled: true, Rule: &r}
+			w := *cur.Watch
+			w.Head = update.Rule.Watch.Head
+			w.Seen = slices.Clone(update.Rule.Watch.Seen)
+			w.Unavailable = false
+			cur.Watch = &w
+			cur.PollAt = update.Rule.PollAt
+			cur.Analysis = &domain.AnalysisGrant{Plan: c.Plan, Limit: c.Limit, Remaining: c.Limit}
+			u := domain.ScheduleUpdate{Enabled: true, Rule: &cur}
 			if first {
 				u.Target = &target
 			}
 			return u, nil
+		})
+		if err != nil || !first {
+			return err
 		}
-		return domain.ScheduleUpdate{}, domain.ErrConflict
+		closed = e.retireForAnalysis(id)
+		return nil
 	})
-	if err != nil || !first {
-		return err
-	}
-	closed = e.retireForAnalysis(id)
-	return nil
 }
 
 // Wait outside commitPublishMu. After the first grant, immediate actions
@@ -315,7 +354,14 @@ func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, res
 	rt.turnActive, rt.turnID, rt.recordedTurnID = true, run.TurnID, run.TurnID
 	gen := rt.stopGen
 	rt.mu.Unlock()
-	work := directSendWork{cmd: cmd, session: s, rt: rt, stopGen: gen, turnID: run.TurnID, attemptID: run.AttemptID, analysisRule: &r, versions: result.Versions}
+	var ownerGen uint64
+	if r.SessionID != "" && r.SessionID != s.ID {
+		ownerRT := e.getOrCreateRuntime(r.SessionID)
+		ownerRT.mu.Lock()
+		ownerGen = ownerRT.stopGen
+		ownerRT.mu.Unlock()
+	}
+	work := directSendWork{cmd: cmd, session: s, rt: rt, stopGen: gen, ownerStopGen: ownerGen, turnID: run.TurnID, attemptID: run.AttemptID, analysisRule: &r, versions: result.Versions}
 	e.startIntakeWorkLocked(func(ctx context.Context) { _, _ = e.runDirectSend(ctx, work) })
 }
 

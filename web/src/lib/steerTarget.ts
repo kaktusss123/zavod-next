@@ -35,6 +35,7 @@ export type SteerAvailability =
 export interface ResolveSteerAvailabilityInput {
   readonly session: Pick<Session, "id" | "status"> | null;
   readonly capabilities: Pick<Capabilities, "supportsSteer"> | undefined;
+  readonly analysisOnly?: boolean;
   readonly restarting?: boolean;
   readonly activeRootTurnId: string | null;
 }
@@ -295,6 +296,14 @@ export function resolveSteerAvailability(
       ok: false,
       reasonCode: "not_busy",
       reason: "Сейчас нет активного хода",
+    };
+  }
+
+  if (input.analysisOnly) {
+    return {
+      ok: false,
+      reasonCode: "harness_unsupported",
+      reason: "В режиме «Только анализ» уточнение во время хода недоступно",
     };
   }
 
