@@ -95,9 +95,9 @@ func (c *Client) QueryByBranch(
 		)
 		switch provider {
 		case domain.ForgeProviderGitHub:
-			items, qErr = c.queryGitHubByBranch(queryCtx, cfgSnap, normHost, repoPath, branch)
+			items, qErr = c.queryGitHubByBranch(queryCtx, cfgSnap, gen, normHost, repoPath, branch)
 		case domain.ForgeProviderGitLab:
-			items, qErr = c.queryGitLabByBranch(queryCtx, cfgSnap, normHost, repoPath, branch)
+			items, qErr = c.queryGitLabByBranch(queryCtx, cfgSnap, gen, normHost, repoPath, branch)
 		default:
 			return nil, fmt.Errorf("%w: unsupported provider %q", domain.ErrBadRequest, provider)
 		}
@@ -177,9 +177,9 @@ func (c *Client) QueryByNumber(
 		)
 		switch provider {
 		case domain.ForgeProviderGitHub:
-			item, qErr = c.queryGitHubByNumber(queryCtx, cfgSnap, normHost, repoPath, number)
+			item, qErr = c.queryGitHubByNumber(queryCtx, cfgSnap, gen, normHost, repoPath, number)
 		case domain.ForgeProviderGitLab:
-			item, qErr = c.queryGitLabByNumber(queryCtx, cfgSnap, normHost, repoPath, number)
+			item, qErr = c.queryGitLabByNumber(queryCtx, cfgSnap, gen, normHost, repoPath, number)
 		default:
 			return nil, fmt.Errorf("%w: unsupported provider %q", domain.ErrBadRequest, provider)
 		}
@@ -223,6 +223,7 @@ func (c *Client) QueryByNumber(
 func (c *Client) queryGitHubByBranch(
 	ctx context.Context,
 	cfg domain.NodeForgeConfig,
+	gen uint64,
 	host, repoPath, branch string,
 ) ([]domain.ChangeRequest, error) {
 	resolved, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitHub))
@@ -249,7 +250,11 @@ func (c *Client) queryGitHubByBranch(
 		if runCtx.Err() != nil {
 			return nil, fmt.Errorf("gh pr list: %w", runCtx.Err())
 		}
-		return nil, fmt.Errorf("gh pr list: %s", firstMeaningfulErrorLine(combinedOutput(res)))
+		raw := combinedOutput(res)
+		if looksLikeQueryAuthError(strings.ToLower(raw)) {
+			c.expireStatusCache(gen)
+		}
+		return nil, fmt.Errorf("gh pr list: %s", firstMeaningfulErrorLine(raw))
 	}
 	var raw []ghPRPayload
 	if err := json.Unmarshal(res.Stdout, &raw); err != nil {
@@ -266,6 +271,7 @@ func (c *Client) queryGitHubByBranch(
 func (c *Client) queryGitHubByNumber(
 	ctx context.Context,
 	cfg domain.NodeForgeConfig,
+	gen uint64,
 	host, repoPath string,
 	number int,
 ) (*domain.ChangeRequest, error) {
@@ -290,7 +296,11 @@ func (c *Client) queryGitHubByNumber(
 		if runCtx.Err() != nil {
 			return nil, fmt.Errorf("gh pr view: %w", runCtx.Err())
 		}
-		return nil, fmt.Errorf("gh pr view: %s", firstMeaningfulErrorLine(combinedOutput(res)))
+		raw := combinedOutput(res)
+		if looksLikeQueryAuthError(strings.ToLower(raw)) {
+			c.expireStatusCache(gen)
+		}
+		return nil, fmt.Errorf("gh pr view: %s", firstMeaningfulErrorLine(raw))
 	}
 	var pr ghPRPayload
 	if err := json.Unmarshal(res.Stdout, &pr); err != nil {
@@ -303,6 +313,7 @@ func (c *Client) queryGitHubByNumber(
 func (c *Client) queryGitLabByBranch(
 	ctx context.Context,
 	cfg domain.NodeForgeConfig,
+	gen uint64,
 	host, repoPath, branch string,
 ) ([]domain.ChangeRequest, error) {
 	resolved, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitLab))
@@ -327,7 +338,11 @@ func (c *Client) queryGitLabByBranch(
 		if runCtx.Err() != nil {
 			return nil, fmt.Errorf("glab api mr list: %w", runCtx.Err())
 		}
-		return nil, fmt.Errorf("glab api mr list: %s", firstMeaningfulErrorLine(combinedOutput(res)))
+		raw := combinedOutput(res)
+		if looksLikeQueryAuthError(strings.ToLower(raw)) {
+			c.expireStatusCache(gen)
+		}
+		return nil, fmt.Errorf("glab api mr list: %s", firstMeaningfulErrorLine(raw))
 	}
 	var raw []gitlabMRPayload
 	if err := json.Unmarshal(res.Stdout, &raw); err != nil {
@@ -342,7 +357,7 @@ func (c *Client) queryGitLabByBranch(
 		detailed := mr
 		hasDetail := mr.HeadPipeline != nil
 		if mr.IID > 0 && (len(out) == 0 || strings.EqualFold(mr.State, "opened")) {
-			if full, detailErr := c.fetchGitLabMRDetail(ctx, resolved, env, host, repoPath, mr.IID); detailErr == nil && full != nil {
+			if full, detailErr := c.fetchGitLabMRDetail(ctx, gen, resolved, env, host, repoPath, mr.IID); detailErr == nil && full != nil {
 				detailed = *full
 				hasDetail = true
 			}
@@ -360,6 +375,7 @@ func (c *Client) queryGitLabByBranch(
 func (c *Client) queryGitLabByNumber(
 	ctx context.Context,
 	cfg domain.NodeForgeConfig,
+	gen uint64,
 	host, repoPath string,
 	number int,
 ) (*domain.ChangeRequest, error) {
@@ -368,7 +384,7 @@ func (c *Client) queryGitLabByNumber(
 		return nil, err
 	}
 	env := buildEnvFromConfig(cfg, domain.ForgeProviderGitLab)
-	mr, err := c.fetchGitLabMRDetail(ctx, resolved, env, host, repoPath, number)
+	mr, err := c.fetchGitLabMRDetail(ctx, gen, resolved, env, host, repoPath, number)
 	if err != nil {
 		return nil, err
 	}
@@ -381,6 +397,7 @@ func (c *Client) queryGitLabByNumber(
 
 func (c *Client) fetchGitLabMRDetail(
 	ctx context.Context,
+	gen uint64,
 	resolvedBin string,
 	env []string,
 	host, repoPath string,
@@ -399,7 +416,11 @@ func (c *Client) fetchGitLabMRDetail(
 		if runCtx.Err() != nil {
 			return nil, fmt.Errorf("glab api mr view: %w", runCtx.Err())
 		}
-		return nil, fmt.Errorf("glab api mr view: %s", firstMeaningfulErrorLine(combinedOutput(res)))
+		raw := combinedOutput(res)
+		if looksLikeQueryAuthError(strings.ToLower(raw)) {
+			c.expireStatusCache(gen)
+		}
+		return nil, fmt.Errorf("glab api mr view: %s", firstMeaningfulErrorLine(raw))
 	}
 	var mr gitlabMRPayload
 	if err := json.Unmarshal(res.Stdout, &mr); err != nil {
