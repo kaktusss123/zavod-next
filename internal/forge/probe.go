@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -35,7 +36,7 @@ func (c *Client) ProbeStatus(
 		c.statusMu.RUnlock()
 	}
 
-	probeKey := fmt.Sprintf("g%d|%s", gen, buildProbeSingleflightKey(extraHosts))
+	probeKey := fmt.Sprintf("g%d|f%t|%s", gen, force, buildProbeSingleflightKey(extraHosts))
 	res, err := c.doSingleflight(ctx, probeKey, func() (any, error) {
 		// Run probe on an independent bounded context so a single caller's cancellation
 		// cannot abort concurrent waiters or poison the shared status cache.
@@ -72,22 +73,88 @@ func (c *Client) ProbeStatus(
 		configuredGH := hostSetFromSlice(c.readConfiguredHostsFromFiles(cfgSnap, domain.ForgeProviderGitHub))
 		configuredGL := hostSetFromSlice(c.readConfiguredHostsFromFiles(cfgSnap, domain.ForgeProviderGitLab))
 
+		type probeFailureLog struct {
+			provider   domain.ForgeProvider
+			host       string
+			status     domain.ForgeHostStatusKind
+			message    string
+			suppressed bool
+		}
+		var failureLogs []probeFailureLog
+
 		c.statusMu.Lock()
 		if c.statusGen == gen {
+			hasSuppressedTransient := false
+			for pi := range status.Providers {
+				prov := status.Providers[pi].Provider
+				for hi := range status.Providers[pi].Hosts {
+					h := &status.Providers[pi].Hosts[hi]
+					key := forgeHostKey{provider: prov, host: strings.ToLower(h.Host)}
+					rawStatus := h.Status
+					rawMessage := h.Message
+					suppressed := false
+
+					switch h.Status {
+					case domain.ForgeHostStatusAuthenticated:
+						delete(c.transientFailures, key)
+					case domain.ForgeHostStatusNetworkError:
+						if force {
+							delete(c.transientFailures, key)
+							break
+						}
+						if c.transientFailures[key] == 0 {
+							if prev, ok := previousAuthenticatedHost(c.cachedStatus, prov, h.Host); ok {
+								c.transientFailures[key] = 1
+								prev.DetectedFromRepos = h.DetectedFromRepos
+								prev.TokenURL = h.TokenURL
+								*h = prev
+								suppressed = true
+								hasSuppressedTransient = true
+								break
+							}
+						}
+						c.transientFailures[key]++
+					default:
+						delete(c.transientFailures, key)
+					}
+
+					if rawStatus == domain.ForgeHostStatusNetworkError || rawStatus == domain.ForgeHostStatusTokenInvalid {
+						failureLogs = append(failureLogs, probeFailureLog{
+							provider:   prov,
+							host:       h.Host,
+							status:     rawStatus,
+							message:    rawMessage,
+							suppressed: suppressed,
+						})
+					}
+				}
+			}
+
 			c.cachedStatus = &status
-			c.statusExpireAt = c.now().Add(statusCacheTTL)
-			for _, h := range ghStatus.Hosts {
+			c.statusExpireAt = c.now().Add(statusCacheTTLFor(status, hasSuppressedTransient))
+			for _, h := range status.Providers[0].Hosts {
 				if h.Status == domain.ForgeHostStatusAuthenticated || configuredGH[h.Host] {
 					c.knownGitHub[h.Host] = struct{}{}
 				}
 			}
-			for _, h := range glStatus.Hosts {
+			for _, h := range status.Providers[1].Hosts {
 				if h.Status == domain.ForgeHostStatusAuthenticated || configuredGL[h.Host] {
 					c.knownGitLab[h.Host] = struct{}{}
 				}
 			}
 		}
 		c.statusMu.Unlock()
+
+		for _, fl := range failureLogs {
+			c.logger.Warn("forge auth probe failed",
+				"provider", fl.provider,
+				"host", fl.host,
+				"status", fl.status,
+				"suppressed", fl.suppressed,
+				"force", force,
+				"message", fl.message,
+			)
+		}
 		return cloneNodeForgeStatus(status), nil
 	})
 	if err != nil {
@@ -363,16 +430,42 @@ func looksLikeNetworkOrProxyError(lower string) bool {
 	needles := []string{
 		"proxyconnect",
 		"no such host",
+		"temporary failure in name resolution",
+		"server misbehaving",
 		"dial tcp",
+		"read tcp",
+		"write tcp",
 		"connection refused",
+		"connection reset",
+		"broken pipe",
 		"i/o timeout",
+		"tls handshake timeout",
+		"client.timeout",
 		"context deadline exceeded",
+		"net/http:",
 		"tls:",
 		"x509:",
+		"http2:",
 		"network is unreachable",
+		"network is down",
+		"no route to host",
+		"host is down",
 		"unexpected eof",
 		": eof",
-		"connection reset",
+		"http 500",
+		"http 502",
+		"http 503",
+		"http 504",
+		"500 internal server error",
+		"502 bad gateway",
+		"503 service unavailable",
+		"504 gateway timeout",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"http 429",
+		"too many requests",
+		"rate limit",
 	}
 	for _, n := range needles {
 		if strings.Contains(lower, n) {
@@ -404,6 +497,7 @@ func looksLikeInvalidTokenError(lower string) bool {
 		"token is invalid",
 		"bad credentials",
 		"401 unauthorized",
+		"http 401",
 		"invalid_token",
 		"failed to log in",
 		"authentication failed",
@@ -415,6 +509,17 @@ func looksLikeInvalidTokenError(lower string) bool {
 		}
 	}
 	return false
+}
+
+func looksLikeQueryAuthError(lower string) bool {
+	if looksLikeNetworkOrProxyError(lower) {
+		return false
+	}
+	return looksLikeMissingTokenError(lower) ||
+		looksLikeInvalidTokenError(lower) ||
+		strings.Contains(lower, "gh auth login") ||
+		strings.Contains(lower, "glab auth login") ||
+		strings.Contains(lower, "requires authentication")
 }
 
 func summarizeDiagnostic(raw, fallback string) string {
@@ -430,10 +535,17 @@ func summarizeDiagnostic(raw, fallback string) string {
 
 func firstMeaningfulErrorLine(raw string) string {
 	lines := strings.Split(raw, "\n")
-	var best string
+	var (
+		specificErr string
+		genericErr  string
+		fallback    string
+	)
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		trimmed = strings.TrimLeft(trimmed, "-!xX×✓•* ")
+		trimmed = strings.TrimLeft(trimmed, "-!×✓•* ")
+		if strings.HasPrefix(trimmed, "X ") || strings.HasPrefix(trimmed, "x ") {
+			trimmed = strings.TrimSpace(trimmed[2:])
+		}
 		if trimmed == "" {
 			continue
 		}
@@ -449,17 +561,93 @@ func firstMeaningfulErrorLine(raw string) string {
 			lower == "error" {
 			continue
 		}
-		if strings.Contains(lower, "error:") || strings.Contains(lower, "proxyconnect") ||
-			strings.Contains(lower, "no such host") || strings.Contains(lower, "failed") ||
-			strings.Contains(lower, "invalid") || strings.Contains(lower, "unauthorized") ||
-			strings.Contains(lower, "401") || strings.Contains(lower, "403") {
+		// Prefer explicit root-cause lines (e.g. gh's `- Error: ...` or glab's `api call failed: ...`)
+		// over gh's generic wrapper lines that appear on any failure including network errors.
+		if strings.HasPrefix(lower, "error:") ||
+			strings.HasPrefix(lower, "the error was:") ||
+			strings.Contains(lower, "api call failed:") {
 			return trimmed
 		}
-		if best == "" {
-			best = trimmed
+		isGenericGHWrapper := strings.HasPrefix(lower, "failed to log in") ||
+			(strings.HasPrefix(lower, "the token in ") && strings.HasSuffix(lower, " is invalid."))
+		if isGenericGHWrapper {
+			if genericErr == "" || strings.HasPrefix(lower, "the token in ") {
+				genericErr = trimmed
+			}
+			continue
+		}
+		if specificErr == "" && (strings.Contains(lower, "error:") ||
+			strings.Contains(lower, "proxyconnect") ||
+			strings.Contains(lower, "no such host") ||
+			strings.Contains(lower, "failed") ||
+			strings.Contains(lower, "invalid") ||
+			strings.Contains(lower, "unauthorized") ||
+			strings.Contains(lower, "401") ||
+			strings.Contains(lower, "403") ||
+			strings.Contains(lower, "429") ||
+			strings.Contains(lower, "500") ||
+			strings.Contains(lower, "502") ||
+			strings.Contains(lower, "503") ||
+			strings.Contains(lower, "504")) {
+			specificErr = trimmed
+		}
+		if fallback == "" {
+			fallback = trimmed
 		}
 	}
-	return best
+	if specificErr != "" {
+		return specificErr
+	}
+	if genericErr != "" {
+		return genericErr
+	}
+	return fallback
+}
+
+func previousAuthenticatedHost(
+	prev *domain.NodeForgeStatus,
+	provider domain.ForgeProvider,
+	host string,
+) (domain.ForgeHostStatus, bool) {
+	if prev == nil {
+		return domain.ForgeHostStatus{}, false
+	}
+	for _, p := range prev.Providers {
+		if p.Provider != provider {
+			continue
+		}
+		for _, h := range p.Hosts {
+			if strings.EqualFold(h.Host, host) && h.Status == domain.ForgeHostStatusAuthenticated {
+				return h, true
+			}
+		}
+	}
+	return domain.ForgeHostStatus{}, false
+}
+
+func statusCacheTTLFor(status domain.NodeForgeStatus, hasSuppressedTransient bool) time.Duration {
+	if hasSuppressedTransient {
+		return statusCacheTTL
+	}
+	hasAuthenticated := false
+	for _, p := range status.Providers {
+		for _, h := range p.Hosts {
+			switch h.Status {
+			case domain.ForgeHostStatusAuthenticated:
+				hasAuthenticated = true
+			case domain.ForgeHostStatusNetworkError, domain.ForgeHostStatusTokenInvalid:
+				return statusCacheTTL
+			default:
+				if h.DetectedFromRepos {
+					return statusCacheTTL
+				}
+			}
+		}
+	}
+	if !hasAuthenticated {
+		return statusCacheTTL
+	}
+	return healthyStatusCacheTTL
 }
 
 func sanitizeAuthFailure(raw, secret string) string {

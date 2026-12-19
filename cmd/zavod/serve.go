@@ -336,7 +336,7 @@ func serve(
 	}()
 
 	wsInspector := workspace.New(opts.dataDir)
-	forgeClient, err := forge.NewClient(opts.dataDir)
+	forgeClient, err := forge.NewClient(opts.dataDir, forge.WithLogger(logger))
 	if err != nil {
 		return fmt.Errorf("init forge client: %w", err)
 	}

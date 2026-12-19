@@ -1,8 +1,10 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +70,14 @@ hosts:
 				return ExecResult{
 					ExitCode: 1,
 					Err:      errors.New("exit status 1"),
-					Stderr:   []byte(`github.com\n  X Failed to log in to github.com account kaktusss123\n  - Error: Get "https://api.github.com/": proxyconnect tcp: dial tcp: lookup http: no such host`),
+					Stderr: []byte(strings.Join([]string{
+						"github.com",
+						"  X Failed to log in to github.com account kaktusss123 (keyring)",
+						"  - Active account: true",
+						"  - The token in keyring is invalid.",
+						"  - To re-authenticate, run: gh auth refresh -h github.com",
+						`  - Error: Get "https://api.github.com/": proxyconnect tcp: dial tcp: lookup http: no such host`,
+					}, "\n")),
 				}
 			case strings.HasSuffix(req.Binary, "/glab") && args == "--version":
 				return ExecResult{Stdout: []byte("glab version 1.53.0\n")}
@@ -106,6 +115,10 @@ hosts:
 	gh := status.Providers[0]
 	if !gh.Installed || len(gh.Hosts) != 1 || gh.Hosts[0].Status != domain.ForgeHostStatusNetworkError {
 		t.Fatalf("unexpected gh status: %+v", gh)
+	}
+	if !strings.Contains(gh.Hosts[0].Message, "proxyconnect tcp: dial tcp: lookup http: no such host") ||
+		strings.Contains(gh.Hosts[0].Message, "Failed to log in") {
+		t.Fatalf("expected root-cause error line in gh message, got %q", gh.Hosts[0].Message)
 	}
 
 	gl := status.Providers[1]
@@ -689,5 +702,466 @@ func TestQueryByNumberIsolatedAcrossSetConfig(t *testing.T) {
 	gotCached, err := client.QueryByNumber(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", 26, false)
 	if err != nil || gotCached == nil || gotCached.Title != "New PR" {
 		t.Fatalf("cached QueryByNumber after stale completion = (%+v, %v), want New PR", gotCached, err)
+	}
+}
+
+func TestParseHostAuthStatusExtractsRootCauseAndClassifiesTransientErrors(t *testing.T) {
+	ghFailure := func(errorLine string) string {
+		lines := []string{
+			"github.com",
+			"  X Failed to log in to github.com account kaktusss123 (keyring)",
+			"  - Active account: true",
+			"  - The token in keyring is invalid.",
+			"  - To re-authenticate, run: gh auth refresh -h github.com",
+			"  - To forget about this account, run: gh auth logout -h github.com -u kaktusss123",
+		}
+		if errorLine != "" {
+			lines = append(lines, "  - "+errorLine)
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	cases := []struct {
+		name         string
+		provider     domain.ForgeProvider
+		host         string
+		output       string
+		wantStatus   domain.ForgeHostStatusKind
+		wantContains string
+		forbidSubstr string
+	}{
+		{
+			name:         "gh tls handshake timeout",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: Get "https://api.github.com/": net/http: TLS handshake timeout`),
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "TLS handshake timeout",
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh eof",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: Get "https://api.github.com/": EOF`),
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: `Get "https://api.github.com/": EOF`,
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh 502 bad gateway",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: HTTP 502: Bad Gateway (https://api.github.com/)`),
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "HTTP 502: Bad Gateway",
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh 503 service unavailable",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: HTTP 503: Service Unavailable (https://api.github.com/)`),
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "HTTP 503: Service Unavailable",
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh rate limit 429",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: HTTP 429: Too Many Requests`),
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "HTTP 429: Too Many Requests",
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh rate limit 403",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: HTTP 403: API rate limit exceeded`),
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "API rate limit exceeded",
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh 401 bad credentials",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(`Error: HTTP 401: Bad credentials (https://api.github.com/)`),
+			wantStatus:   domain.ForgeHostStatusTokenInvalid,
+			wantContains: "HTTP 401: Bad credentials",
+			forbidSubstr: "Failed to log in",
+		},
+		{
+			name:         "gh invalid token without detail line falls back to token message",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       ghFailure(""),
+			wantStatus:   domain.ForgeHostStatusTokenInvalid,
+			wantContains: "The token in keyring is invalid.",
+		},
+		{
+			name:         "x509 leading x is preserved",
+			provider:     domain.ForgeProviderGitHub,
+			host:         "github.com",
+			output:       "x509: certificate signed by unknown authority",
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "x509: certificate signed by unknown authority",
+		},
+		{
+			name:         "glab 502 bad gateway",
+			provider:     domain.ForgeProviderGitLab,
+			host:         "gitlab.example.com",
+			output:       "gitlab.example.com\n  x gitlab.example.com: api call failed: GET https://gitlab.example.com/api/v4/user: 502 Bad Gateway\n",
+			wantStatus:   domain.ForgeHostStatusNetworkError,
+			wantContains: "502 Bad Gateway",
+		},
+		{
+			name:         "glab 401 unauthorized",
+			provider:     domain.ForgeProviderGitLab,
+			host:         "gitlab.example.com",
+			output:       "gitlab.example.com\n  x gitlab.example.com: api call failed: GET https://gitlab.example.com/api/v4/user: 401 {message: 401 Unauthorized}\n",
+			wantStatus:   domain.ForgeHostStatusTokenInvalid,
+			wantContains: "401 Unauthorized",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseHostAuthStatus(tc.provider, tc.host, tc.output, 1, errors.New("exit status 1"))
+			if got.Status != tc.wantStatus {
+				t.Fatalf("status = %s, want %s (message=%q)", got.Status, tc.wantStatus, got.Message)
+			}
+			if !strings.Contains(got.Message, tc.wantContains) {
+				t.Fatalf("message = %q, want substring %q", got.Message, tc.wantContains)
+			}
+			if tc.forbidSubstr != "" && strings.Contains(got.Message, tc.forbidSubstr) {
+				t.Fatalf("message = %q, must not contain %q", got.Message, tc.forbidSubstr)
+			}
+		})
+	}
+}
+
+func TestProbeStatusUsesLongerTTLWhenHealthyAndShortTTLOnIssues(t *testing.T) {
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	var ghStatusCalls atomic.Int32
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh": "/bin/gh",
+			// glab intentionally absent (unconfigured default host must not defeat healthy TTL)
+		},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			if req.Binary == "/bin/gh" && strings.Contains(args, "auth status") {
+				ghStatusCalls.Add(1)
+				return ExecResult{Stdout: []byte("github.com\n  ✓ Logged in to github.com account kaktusss123 (keyring)\n")}
+			}
+			return ExecResult{Stdout: []byte("gh version 2.106.1\n")}
+		},
+	}
+
+	client, err := NewClient(
+		t.TempDir(),
+		WithRunner(runner),
+		WithHomeDir(func() (string, error) { return t.TempDir(), nil }),
+		WithClock(func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ghExtra := map[domain.ForgeProvider][]string{domain.ForgeProviderGitHub: {"github.com"}}
+	if _, err := client.ProbeStatus(context.Background(), ghExtra, false); err != nil {
+		t.Fatalf("initial ProbeStatus: %v", err)
+	}
+	if got := ghStatusCalls.Load(); got != 1 {
+		t.Fatalf("initial gh status calls = %d, want 1", got)
+	}
+
+	// Still cached well past the old 60s TTL when the active repo host is authenticated.
+	advance(5 * time.Minute)
+	if _, err := client.ProbeStatus(context.Background(), ghExtra, false); err != nil {
+		t.Fatalf("5m ProbeStatus: %v", err)
+	}
+	if got := ghStatusCalls.Load(); got != 1 {
+		t.Fatalf("5m gh status calls = %d, want 1 (cached)", got)
+	}
+
+	// Expires after healthyStatusCacheTTL (10m).
+	advance(6 * time.Minute)
+	if _, err := client.ProbeStatus(context.Background(), ghExtra, false); err != nil {
+		t.Fatalf("11m ProbeStatus: %v", err)
+	}
+	if got := ghStatusCalls.Load(); got != 2 {
+		t.Fatalf("11m gh status calls = %d, want 2", got)
+	}
+
+	// When a repo-detected host has an issue (uninstalled glab), short 60s TTL applies for fast recovery.
+	bothExtra := map[domain.ForgeProvider][]string{
+		domain.ForgeProviderGitHub: {"github.com"},
+		domain.ForgeProviderGitLab: {"gitlab.com"},
+	}
+	if _, err := client.ProbeStatus(context.Background(), bothExtra, true); err != nil {
+		t.Fatalf("bothExtra ProbeStatus: %v", err)
+	}
+	if got := ghStatusCalls.Load(); got != 3 {
+		t.Fatalf("bothExtra gh status calls = %d, want 3", got)
+	}
+	advance(65 * time.Second)
+	if _, err := client.ProbeStatus(context.Background(), bothExtra, false); err != nil {
+		t.Fatalf("bothExtra +65s ProbeStatus: %v", err)
+	}
+	if got := ghStatusCalls.Load(); got != 4 {
+		t.Fatalf("bothExtra +65s gh status calls = %d, want 4 (short TTL)", got)
+	}
+}
+
+func TestProbeStatusSuppressesSingleBackgroundNetworkFlap(t *testing.T) {
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	var modeMu sync.Mutex
+	mode := "ok"
+	setMode := func(m string) {
+		modeMu.Lock()
+		mode = m
+		modeMu.Unlock()
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+
+	runner := &fakeRunner{
+		bins: map[string]string{"gh": "/bin/gh"},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			if req.Binary == "/bin/gh" && strings.Contains(args, "auth status") {
+				modeMu.Lock()
+				cur := mode
+				modeMu.Unlock()
+				switch cur {
+				case "ok":
+					return ExecResult{Stdout: []byte("github.com\n  ✓ Logged in to github.com account kaktusss123 (keyring)\n  - Git operations protocol: ssh\n")}
+				case "502":
+					return ExecResult{
+						ExitCode: 1,
+						Err:      errors.New("exit status 1"),
+						Stderr: []byte(strings.Join([]string{
+							"github.com",
+							"  X Failed to log in to github.com account kaktusss123 (keyring)",
+							"  - Active account: true",
+							"  - The token in keyring is invalid.",
+							`  - Error: HTTP 502: Bad Gateway (https://api.github.com/)`,
+						}, "\n")),
+					}
+				case "401":
+					return ExecResult{
+						ExitCode: 1,
+						Err:      errors.New("exit status 1"),
+						Stderr: []byte(strings.Join([]string{
+							"github.com",
+							"  X Failed to log in to github.com account kaktusss123 (keyring)",
+							"  - The token in keyring is invalid.",
+							`  - Error: HTTP 401: Bad credentials (https://api.github.com/)`,
+						}, "\n")),
+					}
+				}
+			}
+			return ExecResult{Stdout: []byte("gh version 2.106.1\n")}
+		},
+	}
+
+	client, err := NewClient(
+		t.TempDir(),
+		WithRunner(runner),
+		WithLogger(logger),
+		WithHomeDir(func() (string, error) { return t.TempDir(), nil }),
+		WithClock(func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	extra := map[domain.ForgeProvider][]string{domain.ForgeProviderGitHub: {"github.com"}}
+
+	// 1. Initial healthy probe.
+	st, err := client.ProbeStatus(context.Background(), extra, false)
+	if err != nil || st.Providers[0].Hosts[0].Status != domain.ForgeHostStatusAuthenticated {
+		t.Fatalf("initial probe = (%+v, %v), want authenticated", st, err)
+	}
+
+	// 2. Single background transient 502 is suppressed, keeps authenticated, logs detail, and uses 60s re-check TTL.
+	advance(11 * time.Minute)
+	setMode("502")
+	st, err = client.ProbeStatus(context.Background(), extra, false)
+	if err != nil {
+		t.Fatalf("1st transient probe: %v", err)
+	}
+	if ghHost := st.Providers[0].Hosts[0]; ghHost.Status != domain.ForgeHostStatusAuthenticated || ghHost.Username != "kaktusss123" {
+		t.Fatalf("1st transient blip should stay authenticated, got %+v", ghHost)
+	}
+	if !strings.Contains(logBuf.String(), "suppressed=true") || !strings.Contains(logBuf.String(), "HTTP 502: Bad Gateway") {
+		t.Fatalf("expected suppressed warning log with real error, got %q", logBuf.String())
+	}
+
+	// 3. Recovery after 65s resets transient failure counter.
+	advance(65 * time.Second)
+	setMode("ok")
+	st, err = client.ProbeStatus(context.Background(), extra, false)
+	if err != nil || st.Providers[0].Hosts[0].Status != domain.ForgeHostStatusAuthenticated {
+		t.Fatalf("recovery probe = (%+v, %v), want authenticated", st, err)
+	}
+
+	// 4. Two consecutive background network errors surface network_error with real error line.
+	advance(11 * time.Minute)
+	setMode("502")
+	st, err = client.ProbeStatus(context.Background(), extra, false)
+	if err != nil || st.Providers[0].Hosts[0].Status != domain.ForgeHostStatusAuthenticated {
+		t.Fatalf("new 1st blip after recovery should stay authenticated, got (%+v, %v)", st, err)
+	}
+	advance(65 * time.Second)
+	st, err = client.ProbeStatus(context.Background(), extra, false)
+	if err != nil {
+		t.Fatalf("2nd consecutive transient probe: %v", err)
+	}
+	if ghHost := st.Providers[0].Hosts[0]; ghHost.Status != domain.ForgeHostStatusNetworkError || !strings.Contains(ghHost.Message, "HTTP 502: Bad Gateway") {
+		t.Fatalf("2nd consecutive failure should surface network_error with detail, got %+v", ghHost)
+	}
+
+	// 5. Recover, then verify force=true reports network_error immediately without suppression.
+	advance(65 * time.Second)
+	setMode("ok")
+	if _, err := client.ProbeStatus(context.Background(), extra, true); err != nil {
+		t.Fatalf("force recovery probe: %v", err)
+	}
+	setMode("502")
+	st, err = client.ProbeStatus(context.Background(), extra, true)
+	if err != nil {
+		t.Fatalf("force 502 probe: %v", err)
+	}
+	if ghHost := st.Providers[0].Hosts[0]; ghHost.Status != domain.ForgeHostStatusNetworkError {
+		t.Fatalf("force=true must not suppress network_error, got %+v", ghHost)
+	}
+
+	// 6. Recover, then verify real token_invalid (401) is surfaced immediately even on background probe.
+	setMode("ok")
+	if _, err := client.ProbeStatus(context.Background(), extra, true); err != nil {
+		t.Fatalf("force recovery probe 2: %v", err)
+	}
+	advance(11 * time.Minute)
+	setMode("401")
+	st, err = client.ProbeStatus(context.Background(), extra, false)
+	if err != nil {
+		t.Fatalf("background 401 probe: %v", err)
+	}
+	if ghHost := st.Providers[0].Hosts[0]; ghHost.Status != domain.ForgeHostStatusTokenInvalid || !strings.Contains(ghHost.Message, "HTTP 401: Bad credentials") {
+		t.Fatalf("token_invalid must surface immediately, got %+v", ghHost)
+	}
+}
+
+func TestQueryAuthErrorExpiresHealthyStatusCache(t *testing.T) {
+	var nowMu sync.Mutex
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	var queryErr atomic.Value
+	queryErr.Store("502")
+	var authStatusCalls atomic.Int32
+
+	runner := &fakeRunner{
+		bins: map[string]string{"gh": "/bin/gh"},
+		handler: func(req ExecRequest) ExecResult {
+			args := strings.Join(req.Args, " ")
+			switch {
+			case strings.Contains(args, "auth status"):
+				call := authStatusCalls.Add(1)
+				if call == 1 {
+					return ExecResult{Stdout: []byte("github.com\n  ✓ Logged in to github.com account kaktusss123 (keyring)\n")}
+				}
+				return ExecResult{
+					ExitCode: 1,
+					Err:      errors.New("exit status 1"),
+					Stderr:   []byte("github.com\n  X Failed to log in to github.com account kaktusss123 (keyring)\n  - Error: HTTP 401: Bad credentials\n"),
+				}
+			case strings.HasPrefix(args, "pr list"):
+				if queryErr.Load().(string) == "502" {
+					return ExecResult{
+						ExitCode: 1,
+						Err:      errors.New("exit status 1"),
+						Stderr:   []byte("HTTP 502: Bad Gateway\n"),
+					}
+				}
+				return ExecResult{
+					ExitCode: 1,
+					Err:      errors.New("exit status 1"),
+					Stderr:   []byte("HTTP 401: Bad credentials (https://api.github.com/graphql)\n"),
+				}
+			default:
+				return ExecResult{Stdout: []byte("gh version 2.106.1\n")}
+			}
+		},
+	}
+
+	client, err := NewClient(
+		t.TempDir(),
+		WithRunner(runner),
+		WithHomeDir(func() (string, error) { return t.TempDir(), nil }),
+		WithClock(func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	extra := map[domain.ForgeProvider][]string{domain.ForgeProviderGitHub: {"github.com"}}
+	if _, err := client.ProbeStatus(context.Background(), extra, false); err != nil {
+		t.Fatalf("initial ProbeStatus: %v", err)
+	}
+
+	// Transient 502 during PR query must NOT expire the healthy status cache.
+	if _, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", "feat/x", true); err == nil {
+		t.Fatal("expected 502 query error")
+	}
+	if _, ok := client.CachedStatus(); !ok {
+		t.Fatal("502 query error unexpectedly expired status cache")
+	}
+
+	// Explicit 401 auth error during PR query expires healthy status cache so next probe catches it immediately.
+	queryErr.Store("401")
+	if _, err := client.QueryByBranch(context.Background(), domain.ForgeProviderGitHub, "github.com", "org/repo", "feat/x", true); err == nil {
+		t.Fatal("expected 401 query error")
+	}
+	if _, ok := client.CachedStatus(); ok {
+		t.Fatal("401 query error should have expired healthy status cache")
+	}
+	st, err := client.ProbeStatus(context.Background(), extra, false)
+	if err != nil {
+		t.Fatalf("re-probe after 401: %v", err)
+	}
+	if authStatusCalls.Load() != 2 || st.Providers[0].Hosts[0].Status != domain.ForgeHostStatusTokenInvalid {
+		t.Fatalf("expected immediate token_invalid re-probe, calls=%d status=%+v", authStatusCalls.Load(), st.Providers[0].Hosts[0])
 	}
 }
