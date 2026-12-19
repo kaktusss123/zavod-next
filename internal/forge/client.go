@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -20,17 +21,18 @@ import (
 )
 
 const (
-	forgeConfigFileName = "forges.json"
-	maxCLIOutputBytes   = 2 << 20
-	probeCmdTimeout     = 12 * time.Second
-	queryCmdTimeout     = 15 * time.Second
-	authCmdTimeout      = 20 * time.Second
-	statusCacheTTL      = 60 * time.Second
-	activeQueryTTL      = 30 * time.Second
-	settledOpenQueryTTL = 90 * time.Second
-	closedQueryTTL      = 5 * time.Minute
-	negativeQueryTTL    = 45 * time.Second
-	maxQueryCacheSize   = 512
+	forgeConfigFileName   = "forges.json"
+	maxCLIOutputBytes     = 2 << 20
+	probeCmdTimeout       = 12 * time.Second
+	queryCmdTimeout       = 15 * time.Second
+	authCmdTimeout        = 20 * time.Second
+	statusCacheTTL        = 60 * time.Second
+	healthyStatusCacheTTL = 10 * time.Minute
+	activeQueryTTL        = 30 * time.Second
+	settledOpenQueryTTL   = 90 * time.Second
+	closedQueryTTL        = 5 * time.Minute
+	negativeQueryTTL      = 45 * time.Second
+	maxQueryCacheSize     = 512
 )
 
 var _ domain.ForgeClient = (*Client)(nil)
@@ -119,6 +121,11 @@ type inflightCall struct {
 	err  error
 }
 
+type forgeHostKey struct {
+	provider domain.ForgeProvider
+	host     string
+}
+
 // Client manages node-local gh/glab CLI configuration, health probing,
 // authentication, and cached PR/MR + CI lookups.
 type Client struct {
@@ -126,18 +133,20 @@ type Client struct {
 	runner  CommandRunner
 	now     func() time.Time
 	homeDir func() (string, error)
+	logger  *slog.Logger
 	goos    string
 
 	cfgMu     sync.RWMutex
 	cfg       domain.NodeForgeConfig
 	configGen uint64
 
-	statusMu       sync.RWMutex
-	statusGen      uint64
-	cachedStatus   *domain.NodeForgeStatus
-	statusExpireAt time.Time
-	knownGitHub    map[string]struct{}
-	knownGitLab    map[string]struct{}
+	statusMu          sync.RWMutex
+	statusGen         uint64
+	cachedStatus      *domain.NodeForgeStatus
+	statusExpireAt    time.Time
+	transientFailures map[forgeHostKey]int
+	knownGitHub       map[string]struct{}
+	knownGitLab       map[string]struct{}
 
 	queryMu    sync.RWMutex
 	queryGen   uint64
@@ -174,6 +183,14 @@ func WithHomeDir(fn func() (string, error)) ClientOption {
 	}
 }
 
+func WithLogger(logger *slog.Logger) ClientOption {
+	return func(c *Client) {
+		if logger != nil {
+			c.logger = logger
+		}
+	}
+}
+
 // NewClient initializes a node-local forge client and loads any persisted forges.json.
 func NewClient(dataDir string, opts ...ClientOption) (*Client, error) {
 	c := &Client{
@@ -181,14 +198,16 @@ func NewClient(dataDir string, opts ...ClientOption) (*Client, error) {
 		runner:  osCommandRunner{},
 		now:     func() time.Time { return time.Now().UTC() },
 		homeDir: os.UserHomeDir,
+		logger:  slog.Default(),
 		goos:    runtime.GOOS,
 		cfg: domain.NodeForgeConfig{
 			Providers: make(map[domain.ForgeProvider]domain.ForgeProviderConfig),
 		},
-		knownGitHub: map[string]struct{}{"github.com": {}},
-		knownGitLab: map[string]struct{}{"gitlab.com": {}},
-		queryCache:  make(map[string]queryCacheEntry),
-		inflight:    make(map[string]*inflightCall),
+		transientFailures: make(map[forgeHostKey]int),
+		knownGitHub:       map[string]struct{}{"github.com": {}},
+		knownGitLab:       map[string]struct{}{"gitlab.com": {}},
+		queryCache:        make(map[string]queryCacheEntry),
+		inflight:          make(map[string]*inflightCall),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -335,6 +354,7 @@ func (c *Client) invalidateAllCachesLocked(gen uint64) {
 	c.statusGen = gen
 	c.cachedStatus = nil
 	c.statusExpireAt = time.Time{}
+	c.transientFailures = make(map[forgeHostKey]int)
 	c.statusMu.Unlock()
 
 	c.queryMu.Lock()
@@ -351,6 +371,7 @@ func (c *Client) invalidateForAuthChange(prov domain.ForgeProvider, host string)
 	c.statusGen = gen
 	c.cachedStatus = nil
 	c.statusExpireAt = time.Time{}
+	c.transientFailures = make(map[forgeHostKey]int)
 	if prov == domain.ForgeProviderGitHub && host != "github.com" {
 		delete(c.knownGitHub, host)
 	} else if prov == domain.ForgeProviderGitLab && host != "gitlab.com" {
@@ -363,6 +384,14 @@ func (c *Client) invalidateForAuthChange(prov domain.ForgeProvider, host string)
 	c.queryCache = make(map[string]queryCacheEntry)
 	c.queryMu.Unlock()
 	c.cfgMu.Unlock()
+}
+
+func (c *Client) expireStatusCache(gen uint64) {
+	c.statusMu.Lock()
+	if c.statusGen == gen {
+		c.statusExpireAt = time.Time{}
+	}
+	c.statusMu.Unlock()
 }
 
 func providerBinaryFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvider) string {
