@@ -11,12 +11,13 @@ import (
 const watchReadVersion = 2
 const analysisVersion = 3
 const playbookVersion = 4
+const isolatedAnalysisVersion = 5
 
 func (s *localResponder) hiddenSession(r domain.SessionSummary) bool {
-	return s.scheduleVersion < analysisVersion && r.AnalysisOnly || s.scheduleVersion < playbookVersion && r.Background != nil
+	return s.scheduleVersion < analysisVersion && r.AnalysisOnly || s.scheduleVersion < isolatedAnalysisVersion && r.Background != nil
 }
 func (s *localResponder) accessContext(ctx context.Context, operator bool) context.Context {
-	if s.scheduleVersion < playbookVersion {
+	if s.scheduleVersion < isolatedAnalysisVersion {
 		ctx = domain.WithoutPlaybooks(ctx)
 	}
 	if !operator || s.scheduleVersion < analysisVersion {
@@ -58,8 +59,19 @@ type scheduleRequest struct {
 	Before      int64  `json:"before,omitempty"`
 }
 
+// Pre-isolation owners permanently restricted the working session on
+// approval. Never present those offers in either direction across versions.
+func withoutAnalysisOffers(state *domain.SessionSchedules) {
+	state.SupportsPlaybooks, state.InboxTargets, state.Problem = false, nil, nil
+	state.AnalysisTarget, state.ReplacementPlan = nil, ""
+	state.Rules = slices.Clone(state.Rules)
+	for i := range state.Rules {
+		state.Rules[i].AnalysisPlan = ""
+	}
+}
+
 func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req scheduleRequest) (domain.SessionSchedules, error) {
-	if req.ReadVersion != playbookVersion && req.ReadVersion != analysisVersion && req.ReadVersion != watchReadVersion && (req.ReadVersion != 0 || req.Before != 0) {
+	if req.ReadVersion != isolatedAnalysisVersion && req.ReadVersion != playbookVersion && req.ReadVersion != analysisVersion && req.ReadVersion != watchReadVersion && (req.ReadVersion != 0 || req.Before != 0) {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
 	var state domain.SessionSchedules
@@ -75,11 +87,13 @@ func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req sched
 	if req.ReadVersion < analysisVersion && state.AnalysisOnly {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
-	if req.ReadVersion < playbookVersion {
-		if state.Background != nil || len(state.Playbooks) > 0 || slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Spec.PlaybookID != "" }) || slices.ContainsFunc(state.Results, func(r domain.ScheduleResult) bool { return r.Playbook != nil }) {
+	if req.ReadVersion < isolatedAnalysisVersion {
+		if state.Background != nil || len(state.Playbooks) > 0 || slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Spec.PlaybookID != "" }) || slices.ContainsFunc(state.Results, func(r domain.ScheduleResult) bool {
+			return r.Playbook != nil || r.TargetSessionID != "" && r.TargetSessionID != state.SessionID
+		}) {
 			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 		}
-		state.SupportsPlaybooks, state.InboxTargets, state.Problem = false, nil, nil
+		withoutAnalysisOffers(&state)
 	}
 	if req.ReadVersion >= watchReadVersion {
 		return state, nil
@@ -112,8 +126,8 @@ func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string, before in
 	}
 	var state domain.SessionSchedules
 	req := scheduleRequest{SessionID: id, Before: before, ReadVersion: watchReadVersion}
-	if pc.scheduleVersion >= playbookVersion {
-		req.ReadVersion = playbookVersion
+	if pc.scheduleVersion >= isolatedAnalysisVersion {
+		req.ReadVersion = isolatedAnalysisVersion
 	} else if pc.scheduleVersion >= analysisVersion {
 		req.ReadVersion = analysisVersion
 	}
@@ -129,6 +143,9 @@ func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string, before in
 	}
 	if state.NodeID != nodeID || state.SessionID != id || state.NodeEpoch != pc.nodeInfoSnapshot().NodeEpoch {
 		return domain.SessionSchedules{}, domain.ErrConflict
+	}
+	if pc.scheduleVersion < isolatedAnalysisVersion {
+		withoutAnalysisOffers(&state)
 	}
 	return state, nil
 }

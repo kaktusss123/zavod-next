@@ -17,29 +17,10 @@ const (
 )
 
 func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
-	needsSnooze := intakePatchContainsSnooze(submission.Request)
-	needsTask := intakeContainsSessionTask(submission.Request)
-	needsPlaybooks := intakeUsesPlaybook(submission.Request)
-	if needsSnooze || needsTask || needsPlaybooks {
-		conn, ok := h.getPeer(submission.Address.NodeID)
-		if !ok {
-			return domain.IntakeReceipt{}, domain.ErrNodeOffline
-		}
-		if needsPlaybooks && conn.scheduleVersion < playbookVersion {
-			return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
-		}
-		info := conn.nodeInfoSnapshot()
-		if needsSnooze && !info.SupportsServerSnooze {
-			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
-		}
-		if needsTask && !info.SupportsSessionTask {
-			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
-		}
-	}
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
 }
 
-// Older owners may silently discard new fields and create a reminder.
+// Older owners may silently discard new fields or grant different rights.
 func intakeUsesPlaybook(raw json.RawMessage) bool {
 	var env struct {
 		Operation domain.IntakeOperation
@@ -49,7 +30,7 @@ func intakeUsesPlaybook(raw json.RawMessage) bool {
 		return false
 	}
 	c := env.Body
-	return c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.Spec != nil && c.Spec.PlaybookID != ""
+	return c.Action == "approve_analysis" || c.Action == "confirm_analysis_target" || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.Spec != nil && c.Spec.PlaybookID != ""
 }
 
 func intakePreparesProjects(raw json.RawMessage) bool {
@@ -151,6 +132,18 @@ func (h *Hub) commandRPC(ctx context.Context, address domain.IntakeAddress, meth
 	info := conn.nodeInfoSnapshot()
 	if !info.SupportsCommandIntake || (data != nil && !conn.binaryFrames) {
 		return receipt, domain.ErrUnsupportedCapability
+	}
+	// Check the connection that will carry the command, even on reconnect.
+	if submission, ok := request.(domain.IntakeSubmission); ok {
+		if conn.scheduleVersion < isolatedAnalysisVersion && intakeUsesPlaybook(submission.Request) {
+			return receipt, domain.ErrUnsupportedCapability
+		}
+		if !info.SupportsServerSnooze && intakePatchContainsSnooze(submission.Request) {
+			return receipt, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+		if !info.SupportsSessionTask && intakeContainsSessionTask(submission.Request) {
+			return receipt, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
+		}
 	}
 	if address.NodeEpoch == "" {
 		return receipt, fmt.Errorf("%w: nodeEpoch is required", domain.ErrBadRequest)

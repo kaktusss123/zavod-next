@@ -10,6 +10,7 @@
   import { onMount, tick, untrack } from "svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
+  import { backgroundLabel, pendingAnalysis } from "../../lib/schedulePresentation.js";
   import { formatSafeDeliveryReason } from "../../lib/deliveryPresentation.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -73,7 +74,7 @@
     plan_changed: "условия изменились", session_changed: "сессия изменилась",
     analysis_target_changed: "условия запуска Pi изменились",
     before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
-    unsupported: "авторазбор доступен только в Pi", history_required: "сначала отправьте сообщение в Pi",
+    unsupported: "на этой машине нет исполнителя Pi", history_required: "сначала отправьте сообщение в рабочем разговоре",
     pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
     pi_command_rejected: "Pi отклонил команду",
     source_unavailable: "файл недоступен",
@@ -150,6 +151,7 @@
   let followUp = $state<{ seq: number; mode: "retry" | "update"; plan: string; version: string }>();
   let readVersion = 0;
   let historyTitle = $state<HTMLHeadingElement>();
+  let errorNotice = $state<HTMLDivElement>();
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
@@ -196,8 +198,7 @@
 
   $effect(() => {
     // A background turn publishes its own shell update, not the owner's.
-    if (!open || !online || busy || !view?.results.some(r => !!r.targetSessionId && r.targetSessionId !== summary.id &&
-      ["preparing","dispatching","delivered"].includes(r.analysis?.status ?? ""))) return;
+    if (!open || !online || busy || !view?.results.some(r => r.targetSessionId && r.targetSessionId !== summary.id && pendingAnalysis(r))) return;
     const timer = setTimeout(() => void load(), 1500);
     return () => clearTimeout(timer);
   });
@@ -249,6 +250,7 @@
     const writing = action === "create" || action === "edit" || action === "watch";
     if (writing && (!draft || conflict || unlinked || noProject || !canSchedule || (draft.watch && !target))) return;
     const body: Change = { action, expectedSeq: view.seq, ruleId: rule?.id };
+    if (action === "confirm_analysis_target") body.plan = view.replacementPlan;
     if (action === "approve_analysis" && rule?.analysisPlan) {
       body.plan = rule.analysisPlan;
       body.limit = limits[rule.analysisPlan] ?? 1;
@@ -288,6 +290,8 @@
         else error = "Разбор не запущен. Содержимое, правило или фоновый разговор изменились — сверьте состояние.";
       } else if (action === "run_playbook" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
         error = "Ход не запущен. Проверьте занятость, очередь, настройки Pi и редакцию.";
+      } else if (action === "confirm_analysis_target" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
+        error = "Установка не подтверждена. Дождитесь завершения хода и сверьте настройки Pi.";
       } else if (action === "approve_analysis" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
         error = "Разрешение не выдано. Дождитесь завершения работы, проверьте настройки Pi и сверьте условия.";
       } else if (err instanceof ApiError && err.status === 400) {
@@ -306,6 +310,10 @@
     } finally {
       await load();
       busy = false;
+      if (error) {
+        await tick();
+        errorNotice?.scrollIntoView?.({ block: "nearest" });
+      }
     }
   }
 </script>
@@ -361,7 +369,7 @@
           <p>На этой машине поручения недоступны. Обновите Завод.</p>
         {:else}
           {#if error}
-            <div role="alert" class="text-status-danger">{error}</div>
+            <div bind:this={errorNotice} role="alert" class="text-status-danger">{error}</div>
             {#if !view}<button onclick={() => { error = ""; void load(); }}>Обновить список</button>{/if}
           {/if}
           {#if view}
@@ -398,7 +406,7 @@
                   {:else}
                     <p>Если к сроку изменений нет, сообщим об этом один раз. После срока или первого изменения наблюдаем дальше до отмены.</p>
                     {#if draft.spec.reviewUrl}
-                      <p>Новые опубликованные ревью другого автора по текущей вершине PR. Нужен полный список до 100 ревью. Сверка раз в минуту.</p>
+                      <p>Учитываем новые опубликованные ревью любого другого автора по текущей версии PR, без текста замечаний. Сверяем раз в минуту, до 100 ревью.</p>
                     {:else if draft.spec.bindingId}
                       <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
                     {/if}
@@ -486,7 +494,7 @@
                   <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
                   {#if problem.analysis}{analysisText(problem.analysis)} · {formatTime(problem.checkedAt)}{/if}
                   <div class="flex flex-wrap gap-1">
-                    {#if problem.analysis?.turnId}<button onclick={() => openTurn(problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
+                    {#if problem.analysis?.turnId && !missing(problem.targetSessionId)}<button onclick={() => follow(problem.targetSessionId ?? summary.id,problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
                     <button disabled={busy} onclick={() => change("dismiss",undefined,problem)}>Скрыть этот сигнал</button>
                   </div>
                 </section>
@@ -494,13 +502,13 @@
               {#if view.background}
                 {@const bg = view.background}
                 <div class="space-y-2">
-                  <strong>Фон · {bg.objectId} · версия {bg.objectVersion} · инструкция v{bg.playbookVersion}</strong>
+                  <strong>{backgroundLabel(bg)}</strong>
                   <div class="flex flex-wrap gap-1">
                     <button onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
                     {#if missing(bg.ownerSessionId)}
                       <span>Разговор с правилом недоступен</span>
                     {:else}
-                      <button class="primary" onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>К правилу и результату</button>
+                      <button class="primary" onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>{bg.ruleId ? "К правилу и результату" : "К результату запуска"}</button>
                     {/if}
                   </div>
                 </div>
@@ -508,16 +516,23 @@
               {#if view.analysisOnly}
                 <div class="space-y-1">
                   <strong>Только анализ</strong>
-                  {#if view.analysisReason === "analysis_target_changed"}
-                    <p role="alert">{formatSafeDeliveryReason(view.analysisReason)}</p>
+                  {#if view.replacementPlan && view.analysisTarget}
+                    {#key view.replacementPlan}
+                      <p>Установка Pi изменилась на машине «{owner}». Подтвердите её, чтобы продолжить с прежней историей без инструментов.</p>
+                      <p>{view.analysisTarget.modelId} · {view.analysisTarget.thinkingLevel} · {view.analysisTarget.endpoint}</p>
+                      <p>Отзовём прежнее разрешение на авторазбор. Подтверждение не запускает модель.</p>
+                      <button class="primary" disabled={busy} onclick={() => change("confirm_analysis_target")}>Подтвердить новую установку Pi</button>
+                    {/key}
+                  {:else if view.analysisReason}
+                    <p role="alert">{formatSafeDeliveryReason(view.analysisReason) || reasons[view.analysisReason]}</p>
                   {:else}
-                    <p>Остановить текущий ход можно в чате. Продолжайте там же вручную без инструментов. Отзыв отключает только будущие разборы.</p>
+                    <p>Можно продолжать вручную без инструментов и MCP. Отзыв отключает будущие разборы. Текущий ход можно остановить в чате.</p>
                   {/if}
                 </div>
               {:else}
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
-              {#if view.analysisReason && view.analysisReason !== "analysis_target_changed" && openRules.some((r) => r.watch)}
+              {#if !view.analysisOnly && view.analysisReason && openRules.some((r) => r.watch)}
                 <p>Авторазбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
               {#if !view.enabled && !view.analysisOnly}
@@ -574,7 +589,7 @@
                       <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
                       </div>
-                      {#if last.analysis.turnId && onOpenTurn}
+                      {#if last.analysis.turnId && onOpenTurn && !missing(last.targetSessionId)}
                         <button onclick={() => follow(last.targetSessionId ?? summary.id, last.analysis?.turnId)}>К ходу</button>
                       {/if}
                       {@render answer(last)}
@@ -586,17 +601,14 @@
                         {@const plan = rule.analysisPlan}
                         {@const limit = limits[plan] ?? 1}
                         {@const model = view.analysisTarget}
+                        {@const running = view.results.some(r => r.ruleId === rule.id && pendingAnalysis(r))}
                         <details class="space-y-2">
                           <summary class="cursor-pointer py-2 text-accent">Настроить авторазбор</summary>
-                          <p>Только будущие изменения этого объекта. На каждое — до одного хода Pi в этой сессии. При отказе повтора нет. Лимит тратится при передаче или неизвестном исходе.</p>
-                          <div>{owner} · Pi · {model.modelId} · {model.thinkingLevel}</div>
-                          <p>{model.endpoint}</p>
-                          <p>Модель получит историю разговора, причину наблюдения, объект и версии. Задача — кратко объяснить изменение и открытые вопросы.</p>
-                          {#if view.analysisOnly}
-                            <p>Режим «Только анализ» уже действует. История закрыта для других агентов.</p>
-                          {:else}
-                            <strong>Сессия останется в режиме «Только анализ» даже после отзыва. Ручной ввод без инструментов, MCP и смены модели. Другие агенты потеряют доступ к истории.</strong>
-                          {/if}
+                          <p>Только будущие изменения. На каждое до одного хода Pi в отдельном разговоре без инструментов и MCP. Последующие разборы этого правила сохранят свою историю.</p>
+                          <p>{owner} · Pi · {model.modelId} · {model.thinkingLevel} · {model.endpoint}</p>
+                          <p>Передадим причину наблюдения и {rule.spec.reviewUrl ? "ссылку на PR, SHA, статус, время и ID ревью любого другого автора без текста замечаний" : "название проекта и SHA"}, без файлов и истории рабочего разговора.</p>
+                          {#if !view.analysisOnly}<strong>Рабочий разговор сохранит инструменты и доступ к проектам.</strong>{/if}
+                          <p>Ход может быть платным. При передаче или неизвестном исходе спишем один ход. Автоматического повтора нет.</p>
                           <details>
                             <summary class="cursor-pointer py-2">Инструкция и версия плана</summary>
                             <p>{model.instruction}</p>
@@ -606,7 +618,8 @@
                             <input type="number" min="1" max="10" value={Number.isFinite(limit) ? limit : ""}
                               oninput={(event) => limits[plan] = event.currentTarget.valueAsNumber} />
                           </label>
-                          <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < 1 || limit > 10} onclick={() => change("approve_analysis", rule)}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
+                          {#if running}<p role="status">Ждём итог текущего разбора.</p>{/if}
+                          <button class="primary" disabled={busy || running || !Number.isInteger(limit) || limit < 1 || limit > 10} onclick={() => change("approve_analysis", rule)}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
                         </details>
                       {/key}
                     {/if}

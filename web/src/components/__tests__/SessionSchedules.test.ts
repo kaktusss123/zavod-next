@@ -53,7 +53,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
   return { api, dialog, component, view, refresh, setOnline, button };
 }
 
-it("binds analysis to the offered plan, shows refusals and keeps the restriction after withdrawal", async () => {
+it("keeps the working session intact on approval and withdrawal and explains the separate context", async () => {
   const { api, dialog, component, view, refresh, button } = await open();
   try {
     view.enabled = true;
@@ -65,12 +65,14 @@ it("binds analysis to the offered plan, shows refusals and keeps the restriction
     await refresh();
     expect(api.changeSchedule).not.toHaveBeenCalled();
     expect(dialog.textContent).toContain("без инструментов");
+    expect(dialog.textContent).toContain("отдельном разговоре");
+    expect(dialog.textContent).toContain("Рабочий разговор сохранит инструменты");
+    expect(dialog.textContent).toContain("без файлов и истории рабочего разговора");
     button("Разрешить авторазбор · лимит 1").click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
       action: "approve_analysis", expectedSeq: 8, ruleId: "watch", plan: "approved-plan", limit: 1,
     });
-    view.analysisOnly = true;
     view.rules[0]!.analysis = { limit: 1, remaining: 1, revoked: false };
     view.results = [{ ruleId: "watch", reason: "Observe", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
       analysis: { status: "blocked", reason: "source_changed" } }];
@@ -82,7 +84,7 @@ it("binds analysis to the offered plan, shows refusals and keeps the restriction
     view.enabled = false;
     view.rules[0]!.analysis.revoked = true;
     await refresh();
-    expect(dialog.textContent).toContain("Только анализ");
+    expect(dialog.textContent).not.toContain("Только анализ");
   } finally {
     await unmount(component);
   }
@@ -351,7 +353,8 @@ it("requires a separate manual confirmation and rejects a stale plan even while 
     await refresh();
     button("Выполнить один раз").click();
     await flushAll();
-    expect(dialog.textContent).toContain("Только анализ");
+    expect(dialog.textContent).toContain("отдельном разговоре");
+    expect(dialog.textContent).toContain("без истории рабочего разговора");
     expect(api.changeSchedule).not.toHaveBeenCalled();
     view.playbooks[0]!.runPlan = "second";
     await refresh();
@@ -376,11 +379,53 @@ it("offers recovery when the approved Pi installation changes, including a backg
     view.background = {ownerSessionId:"owner", ruleId:"r", resultSeq:3, turnId:"start", objectId:"A", objectVersion:"1", playbookVersion:1};
     await refresh();
     expect(dialog.textContent).toContain("Условия запуска Pi изменились");
-    expect(dialog.textContent).toContain("нажмите на её название");
-    expect(dialog.textContent).toContain("Перезапустить процесс");
+    expect(dialog.textContent).toContain("Поручения");
+    expect(button("Подтвердить новую установку Pi")).toBeUndefined();
     expect(dialog.textContent).toContain("Разговор с правилом недоступен");
     expect(button("К правилу и результату")).toBeUndefined();
     expect(button("Исходный ход")).toBeTruthy();
+  } finally { await unmount(component); }
+});
+
+it("confirms only the offered replacement on a protected target, never a new automatic grant", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.analysisOnly = true;
+    view.analysisReason = "analysis_target_changed";
+    view.replacementPlan = "new-pi";
+    view.analysisTarget = { modelId:"local/model", thinkingLevel:"high", endpoint:"local", instruction:"Explain", fresh:true };
+    view.background = {ownerSessionId:"owner", ruleId:"r", resultSeq:3, turnId:"start", objectId:"", objectVersion:"", playbookVersion:0};
+    await refresh();
+    expect(dialog.textContent).toContain("Фон · Наблюдение");
+    expect(dialog.textContent).not.toContain("инструкция v0");
+    expect(dialog.textContent).toContain("прежнее разрешение");
+    expect(dialog.textContent).toContain("local/model");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    button("Подтвердить новую установку Pi").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledTimes(1);
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      action: "confirm_analysis_target", expectedSeq: 8, plan: "new-pi",
+    });
+  } finally { await unmount(component); }
+});
+
+it("waits for the previous target result before accepting a new budget", async () => {
+  const { component, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    const book = {id:"b",version:1,name:"daily",text:"daily"};
+    view.playbooks = [book];
+    view.rules = [{id:"r",state:"paused",revision:1,sessionId:summary.id,
+      instruction:book,analysisPlan:"next",analysis:{limit:1,remaining:0,revoked:false},
+      spec:{reason:"daily",at:"14:00",zone:"UTC",daily:true,playbookId:"b",playbookVersion:1}}];
+    view.results = [{ruleId:"r",reason:"daily",checkedAt:"2027-01-01",dueAt:"2027-01-01",outcome:"changed",
+      playbook:book,targetSessionId:"target",analysis:{status:"delivered"}}];
+    await refresh();
+    expect(button("Разрешить авторазбор · лимит 2").disabled).toBe(true);
+    view.results[0]!.analysis!.status = "completed";
+    await refresh();
+    expect(button("Разрешить авторазбор · лимит 2").disabled).toBe(false);
   } finally { await unmount(component); }
 });
 
@@ -411,7 +456,7 @@ it("keeps the previous problem reachable past the latest success", async () => {
   } finally { await unmount(component); }
 });
 
-it("does not silently change a detached inbox into a same-session rule", async () => {
+it("does not silently change a detached inbox into a timed instruction", async () => {
   const { api, component, view, refresh, button, dialog } = await open();
   try {
     view.enabled = view.supportsPlaybooks = true;
@@ -832,7 +877,7 @@ it("handles 10/10 exhaustion without invalid min/max inputs and offers creating 
     const r10Card = dialog.querySelector("#schedule-rule-r10")!;
     expect(r10Card.textContent).toContain("На паузе · лимит исчерпан");
     expect(r10Card.textContent).toContain("Передано 10 из 10");
-    expect(r10Card.textContent).toContain("Достигнут предельный лимит правила (10 из 10)");
+    expect(r10Card.textContent).toContain("Для продолжения создайте новое правило");
     expect(r10Card.querySelector('input[type="number"]')).toBeNull();
     expect(r10Card.textContent).not.toContain("Условия и разрешение");
 

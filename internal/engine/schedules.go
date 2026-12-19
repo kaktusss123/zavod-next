@@ -74,6 +74,9 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
+	if c.Action == "confirm_analysis_target" {
+		return e.confirmReplacement(ctx, id, c, intake)
+	}
 	if domain.IsLegacyPeer(ctx) || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID != "" || c.Spec.PlaybookVersion != 0) || c.RuleID != "" {
 		state, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {

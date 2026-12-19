@@ -58,10 +58,9 @@ func TestAnalysisConsentScope(t *testing.T) {
 	state := domain.SessionSchedules{NodeID: "node", NodeEpoch: "epoch", SessionID: "session", Enabled: true}
 	r := domain.Schedule{ID: "rule", Spec: domain.ScheduleSpec{BindingID: "project", Reason: "question"}}
 	target := domain.AnalysisTarget{Instruction: "inspect", ModelID: "provider/model", HistoryID: "history"}
-	plan := analysisPlan(state, r, target)
-	const wantPlan = "60c1be7e1f53606626a3eff3d0b02143d78c9765e02c20da165d7dea0229ad2d"
-	if plan != wantPlan {
-		t.Fatalf("analysisPlan = %q, want %q", plan, wantPlan)
+	plan := analysisPlan(state, r, target, "scope")
+	if plan == analysisPlan(state, r, target, "other") || plan == "60c1be7e1f53606626a3eff3d0b02143d78c9765e02c20da165d7dea0229ad2d" {
+		t.Fatal("a legacy grant or different working session could authorize this launch")
 	}
 	for _, edit := range []func(*domain.SessionSchedules, *domain.Schedule, *domain.AnalysisTarget){
 		func(s *domain.SessionSchedules, _ *domain.Schedule, _ *domain.AnalysisTarget) { s.SessionID = "other" },
@@ -77,7 +76,7 @@ func TestAnalysisConsentScope(t *testing.T) {
 	} {
 		a, b, c := state, r, target
 		edit(&a, &b, &c)
-		if analysisPlan(a, b, c) == plan {
+		if analysisPlan(a, b, c, "scope") == plan {
 			t.Fatal("consent survived scope change")
 		}
 	}

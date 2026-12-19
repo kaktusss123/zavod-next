@@ -15,13 +15,14 @@ import (
 // survives unavailable sources and disappears after the first decision.
 type storedWatch struct {
 	domain.ScheduleWatch
-	Grant     *domain.AnalysisGrant
-	Published []string
-	Deadline  *time.Time
+	Grant             *domain.AnalysisGrant
+	Published         []string
+	Deadline          *time.Time
+	AnalysisSessionID string `json:",omitempty"`
 }
 
 func marshalWatch(r *domain.Schedule) (string, error) {
-	raw, err := json.Marshal(storedWatch{*r.Watch, r.Analysis, r.Watch.Seen, r.NextAt})
+	raw, err := json.Marshal(storedWatch{*r.Watch, r.Analysis, r.Watch.Seen, r.NextAt, r.Playback.SessionID})
 	return string(raw), err
 }
 
@@ -117,7 +118,7 @@ func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.Sc
 	if err = q.SaveWatchMark(ctx, db.SaveWatchMarkParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq, Result: string(b), Hide: boolToInt64(result.Hidden)}); err != nil {
 		return "", err
 	}
-	if result.TargetSessionID != "" && result.TargetSessionID != id {
+	if result.TargetSessionID != "" && result.TargetSessionID != id && result.Object != nil {
 		return result.TargetSessionID, nil
 	}
 	alert, err := watchAlert(ctx, q, c.RuleID)

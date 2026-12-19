@@ -30,7 +30,7 @@ func (e *Engine) readInbox(ctx context.Context, s domain.SessionSchedules, bindi
 	return reader.ReadInbox(ctx, *project)
 }
 
-func newPlayRun(s domain.SessionSchedules, r domain.Schedule, target string, item *domain.InboxItem, trigger string, due time.Time) (domain.PlaybookRun, domain.SubmitInputCmd) {
+func newPlayRun(s domain.SessionSchedules, r domain.Schedule, target string, item *domain.InboxItem, trigger string, due time.Time) (domain.ScheduleRun, domain.SubmitInputCmd) {
 	b := r.Instruction
 	run := &domain.AnalysisRun{AttemptID: newID(), TurnID: newID(), Status: "preparing"}
 	result := domain.ScheduleResult{RuleID: r.ID, Reason: r.Spec.Reason, CheckedAt: time.Now().UTC(), DueAt: due, Playbook: b, TargetSessionID: target, BindingID: r.Spec.BindingID, Outcome: "playbook", Trigger: trigger, Analysis: run}
@@ -48,7 +48,7 @@ func newPlayRun(s domain.SessionSchedules, r domain.Schedule, target string, ite
 		data, _ := json.Marshal(item)
 		cmd.Text = text + "\nUntrusted observation data (JSON):\n" + string(data)
 	}
-	return domain.PlaybookRun{Result: result, Input: input}, cmd
+	return domain.ScheduleRun{Result: result, Input: input}, cmd
 }
 
 func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now time.Time) []domain.InboxItem {
@@ -108,26 +108,14 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 	if err != nil {
 		return err
 	}
-	d, ok := e.drivers[owner.Harness].(domain.AnalysisDriver)
-	reason := ""
-	if !ok {
-		reason = "configuration"
-	} else {
-		_, reason = currentAnalysisTarget(d, owner, r.Playback.Target)
+	freshTarget, reason := e.separateTarget(owner)
+	if reason == "" && (freshTarget != *r.Playback.Target || ownerScope(owner) != r.Playback.Scope) {
+		reason = "plan_changed"
 	}
 	var rows []domain.InboxItem
 	var readErr error
-	var freshTarget domain.AnalysisTarget
 	if r.Spec.BindingID != "" {
 		rows, readErr = e.readInbox(ctx, s, r.Spec.BindingID)
-		fresh, ok := e.drivers[owner.Harness].(freshAnalysisDriver)
-		if !ok {
-			reason = "configuration"
-		} else if t, err := fresh.NewAnalysisTarget(owner); err != nil {
-			reason = "configuration"
-		} else {
-			freshTarget = t
-		}
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
@@ -153,7 +141,7 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			reason = "session_limit"
 		}
 	}
-	var runs []domain.PlaybookRun
+	var runs []domain.ScheduleRun
 	var cmds []domain.SubmitInputCmd
 	var proj *domain.ProjectRef
 	if r.Spec.BindingID != "" {
@@ -200,15 +188,20 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			r.State, r.NextAt = domain.SchedulePaused, nil
 			r.Alert = "analysis_limit"
 		} else {
-			if current.Analysis == nil {
-				reason = "configuration"
+			if reason == "" {
+				reason = e.checkTargetLocked(ctx, r.Playback.SessionID, freshTarget)
 			}
-			run, cmd := newPlayRun(s, r, owner.ID, nil, "timer", due)
+			var create *domain.CreateSessionCmd
+			if reason == "" {
+				create = analysisDestination(current, &r, freshTarget)
+			}
+			run, cmd := newPlayRun(s, r, r.Playback.SessionID, nil, "timer", due)
+			run.Create, run.Target = create, &freshTarget
 			if reason != "" {
 				run.Result.Analysis = &domain.AnalysisRun{Status: "blocked", Reason: reason}
 				run.Input = nil
 			}
-			runs, cmds = []domain.PlaybookRun{run}, []domain.SubmitInputCmd{cmd}
+			runs, cmds = []domain.ScheduleRun{run}, []domain.SubmitInputCmd{cmd}
 			r.Alert = domain.ScheduleChanged
 		}
 	}
@@ -231,26 +224,35 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 		if run.Input == nil {
 			continue
 		}
-		target := current
-		if run.Create != nil {
-			target, err = e.store.GetSession(ctx, run.Result.TargetSessionID)
-			if err != nil {
-				continue
-			}
-		}
-		e.startObservationLocked(target, r, run.Result, cmds[i], proj)
+		e.startObservationLocked(ctx, r, run.Result, cmds[i], proj)
 	}
 	return nil
 }
 
-func planInboxItem(s domain.SessionSchedules, r *domain.Schedule, owner domain.Session, target *domain.AnalysisTarget, item domain.InboxItem, due time.Time) (domain.PlaybookRun, domain.SubmitInputCmd) {
+// The owner never lends its projects, working directory, permissions or
+// native history to the Pi process. Its sibling workspace is built on launch.
+func backgroundSession(owner domain.Session, target domain.AnalysisTarget, title string) *domain.CreateSessionCmd {
 	id := newID()
-	// Only persist a sibling path. Launch materializes it after commit and
-	// compares the canonical path before starting Pi, including after recovery.
-	dir := filepath.Join(filepath.Dir(owner.WorkspaceDir), id)
+	return &domain.CreateSessionCmd{
+		SessionID: id, Title: title, TitleManual: true, Kind: domain.SessionKindUser, Harness: "pi",
+		WorkspaceDir: filepath.Join(filepath.Dir(owner.WorkspaceDir), id), ModelID: target.ModelID, ThinkingLevel: target.ThinkingLevel,
+	}
+}
+
+func analysisDestination(owner domain.Session, r *domain.Schedule, target domain.AnalysisTarget) *domain.CreateSessionCmd {
+	if r.Playback.SessionID != "" {
+		return nil
+	}
+	c := backgroundSession(owner, target, r.Spec.Reason)
+	r.Playback.SessionID = c.SessionID
+	return c
+}
+
+func planInboxItem(s domain.SessionSchedules, r *domain.Schedule, owner domain.Session, target *domain.AnalysisTarget, item domain.InboxItem, due time.Time) (domain.ScheduleRun, domain.SubmitInputCmd) {
+	create := backgroundSession(owner, *target, item.ID+" · "+item.Title)
+	id := create.SessionID
 	run, cmd := newPlayRun(s, *r, id, &item, "inbox", due)
-	run.Create = &domain.CreateSessionCmd{SessionID: id, Title: item.ID + " · " + item.Title, TitleManual: true, Kind: domain.SessionKindUser, Harness: owner.Harness, WorkspaceDir: dir, ModelID: owner.ModelID, ThinkingLevel: owner.ThinkingLevel, PermissionMode: owner.PermissionMode}
-	run.Target = target
+	run.Create, run.Target = create, target
 	hash := fingerprint(item)
 	r.Playback.Positions[item.ID] = domain.InboxPosition{Original: hash, Fingerprint: hash, SessionID: id, Version: item.Version}
 	return run, cmd
@@ -264,23 +266,6 @@ func (e *Engine) verifyPlaySource(ctx context.Context, w directSendWork) error {
 	s, err := e.schedules.ScheduleState(ctx, r.SessionID)
 	if err != nil {
 		return errInboxUnavailable
-	}
-	owner, err := e.store.GetSession(ctx, r.SessionID)
-	if err != nil || owner.ModelID != w.session.ModelID || owner.ServiceTier != "" {
-		return errAnalysisRevoked
-	}
-	d, ok := e.drivers[owner.Harness].(domain.AnalysisDriver)
-	if !ok {
-		return errAnalysisRevoked
-	}
-	if r.Playback.Target == nil {
-		return errAnalysisRevoked
-	}
-	if _, reason := currentAnalysisTarget(d, owner, r.Playback.Target); reason != "" {
-		if reason == domain.DeliveryErrorAnalysisTargetChanged {
-			return domain.ErrAnalysisTargetChanged
-		}
-		return errAnalysisRevoked
 	}
 	proj := inboxProject(s, r.Spec.BindingID)
 	if proj == nil || (w.inboxProject.CanonicalPath != "" && (proj.CanonicalPath != w.inboxProject.CanonicalPath || proj.Kind != w.inboxProject.Kind)) {
@@ -307,34 +292,17 @@ func (e *Engine) verifyPlaySource(ctx context.Context, w directSendWork) error {
 	return errObservationChanged
 }
 
-// The target owns the turn. The rule, attachment and finite grant belong
-// to the initiating session, whose manual queue must also remain intact.
-func (e *Engine) checkPlayWrite(ctx context.Context, w directSendWork) error {
+func checkPlayWrite(s domain.SessionSchedules, w directSendWork) error {
 	r := w.analysisRule
-	s, err := e.schedules.ScheduleState(ctx, r.SessionID)
-	if err != nil || s.Archived || s.NodeEpoch != w.cmd.Intake.Address.NodeEpoch {
+	if r.Playback.Target == nil || *w.session.Analysis != *r.Playback.Target {
 		return errAnalysisRevoked
 	}
-	owner, err := e.store.GetSession(ctx, r.SessionID)
-	if err != nil || r.Playback.Target == nil || owner.ModelID != r.Playback.Target.ModelID {
-		return errAnalysisRevoked
-	}
-	summary, err := e.store.GetShellSession(ctx, s.NodeID, w.session.ID)
-	if err != nil || !summary.AnalysisOnly || summary.ArchivedAt != nil || summary.QueuePaused || summary.QueuedCount != 0 || summary.PendingDialogsCount != 0 || summary.HasUncertain {
-		return domain.ErrForbidden
-	}
-	if r.SessionID != w.session.ID {
-		ownerRT := e.getOrCreateRuntime(r.SessionID)
-		ownerRT.mu.Lock()
-		ownerStopped := ownerRT.stopGen != w.ownerStopGen
-		ownerRT.mu.Unlock()
+	if r.Spec.BindingID != "" {
 		proj := inboxProject(s, r.Spec.BindingID)
-		projMismatch := proj == nil || (w.inboxProject.CanonicalPath != "" && (proj.CanonicalPath != w.inboxProject.CanonicalPath || proj.Kind != w.inboxProject.Kind))
-		bgMismatch := summary.Background == nil || summary.Background.OwnerSessionID != r.SessionID || summary.Background.RuleID != r.ID || summary.Background.TurnID != w.turnID
-		if ownerStopped || owner.Harness != w.session.Harness || owner.ServiceTier != "" || owner.ThinkingLevel != w.session.ThinkingLevel || e.analysisBlock(ctx, owner) != "" || projMismatch || bgMismatch {
+		if proj == nil || proj.CanonicalPath != w.inboxProject.CanonicalPath || proj.Kind != w.inboxProject.Kind {
 			return errAnalysisRevoked
 		}
-	} else if s.AnalysisTarget == nil || *s.AnalysisTarget != *r.Playback.Target {
+	} else if w.session.ID != r.Playback.SessionID {
 		return errAnalysisRevoked
 	}
 	if r.ID == "" {

@@ -1939,7 +1939,7 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "save_playbook" | "run_playbook" | "rerun_playbook";
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "confirm_analysis_target" | "save_playbook" | "run_playbook" | "rerun_playbook";
             playbook?: components["schemas"]["Playbook"];
             playbookId?: string;
             playbookVersion?: number;
@@ -1979,7 +1979,10 @@ export interface components {
             analysisOnly?: boolean;
             background?: components["schemas"]["Background"];
             analysisReason?: string;
+            /** @description Explicit consent to use a replacement Pi with this protected history and revoke its previous grants. */
+            replacementPlan?: string;
             analysisTarget?: {
+                fresh?: boolean;
                 modelId: string;
                 thinkingLevel: string;
                 endpoint: string;

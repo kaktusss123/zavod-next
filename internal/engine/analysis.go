@@ -10,23 +10,33 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func analysisPlan(state domain.SessionSchedules, r domain.Schedule, target domain.AnalysisTarget) string {
-	return fingerprint([]any{state.NodeID, state.NodeEpoch, state.SessionID, r.ID, r.Spec, target})
+func analysisPlan(state domain.SessionSchedules, r domain.Schedule, target domain.AnalysisTarget, scope string) string {
+	return fingerprint([]any{state.NodeID, state.NodeEpoch, state.SessionID, r.ID, r.Spec, target, scope})
 }
 
-func currentAnalysisTarget(d domain.AnalysisDriver, s domain.Session, approved *domain.AnalysisTarget) (domain.AnalysisTarget, string) {
-	t, err := d.AnalysisTarget(s)
-	if err != nil {
-		return domain.AnalysisTarget{}, "configuration"
+func ownerScope(s domain.Session) string {
+	return fingerprint([]any{s.ID, s.Harness, s.ModelID, s.ThinkingLevel, s.ServiceTier, s.PermissionMode, s.NativeSessionID})
+}
+
+// Only the node's designated Pi can create a restricted analysis. The
+// working driver, process, workspace and native history stay with the owner.
+func (e *Engine) separateTarget(owner domain.Session) (domain.AnalysisTarget, string) {
+	if owner.NativeSessionID == "" {
+		return domain.AnalysisTarget{}, "history_required"
 	}
-	if approved != nil && *approved != t {
-		return domain.AnalysisTarget{}, domain.DeliveryErrorAnalysisTargetChanged
+	d, ok := e.drivers["pi"].(freshAnalysisDriver)
+	if !ok {
+		return domain.AnalysisTarget{}, "unsupported"
+	}
+	t, err := d.NewAnalysisTarget(owner)
+	if err != nil || !t.Fresh {
+		return domain.AnalysisTarget{}, "configuration"
 	}
 	return t, ""
 }
 
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {
-	if state.Archived || domain.IsAgent(ctx) {
+	if state.Archived || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) {
 		return
 	}
 	if !state.AnalysisOnly && len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Watch != nil && r.State == domain.ScheduleActive })) {
@@ -36,46 +46,39 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 	if err != nil {
 		return
 	}
-	d, ok := e.drivers[s.Harness].(domain.AnalysisDriver)
-	if !ok {
-		state.AnalysisReason = "unsupported"
-		return
+	if state.AnalysisOnly {
+		e.offerReplacement(ctx, s, state)
+		if state.Background != nil || state.AnalysisReason != "" {
+			return
+		}
 	}
-	if s.NativeSessionID == "" {
-		state.AnalysisReason = "history_required"
-		return
-	}
-	t, reason := currentAnalysisTarget(d, s, s.Analysis)
-	if reason != "" || state.Background != nil {
+	t, reason := e.separateTarget(s)
+	if reason != "" {
 		state.AnalysisReason = reason
 		e.offerBackgroundFollowUps(ctx, state, s, reason)
 		return
 	}
 	state.AnalysisTarget = &t
+	scope := ownerScope(s)
 	for i, b := range state.Playbooks {
-		state.Playbooks[i].RunPlan = playPlan(*state, domain.Schedule{}, b, t)
+		state.Playbooks[i].RunPlan = playPlan(*state, domain.Schedule{}, b, t, scope)
 	}
 	if state.Enabled {
 		for i, r := range state.Rules {
 			if r.Instruction != nil && r.State == domain.SchedulePaused && (r.Spec.BindingID == "" || inboxProject(*state, r.Spec.BindingID) != nil) {
-				used := 0
-				if r.Analysis != nil {
-					used = r.Analysis.Limit - r.Analysis.Remaining
-				}
-				if used < 10 {
-					state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t)
+				if r.Analysis == nil || r.Analysis.Limit-r.Analysis.Remaining < 10 {
+					state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t, scope)
 				}
 			}
 			if r.Watch != nil && r.State == domain.ScheduleActive && !r.Watch.Unavailable && sameTarget(*state, *state, r.Spec) {
-				state.Rules[i].AnalysisPlan = analysisPlan(*state, r, t)
+				state.Rules[i].AnalysisPlan = analysisPlan(*state, r, t, scope)
 			}
 		}
 	}
 	e.offerBackgroundFollowUps(ctx, state, s, "")
 }
 
-// Called under commitPublishMu, before reserving a turn. An idle process
-// may be retired, but an existing conversation must never be interrupted.
+// Called under commitPublishMu for both the owner and an existing target.
 func (e *Engine) analysisBlock(ctx context.Context, s domain.Session) string {
 	if s.ArchivedAt != nil || s.Kind != domain.SessionKindUser || s.PendingHandoffPath != "" || s.DeletedAt != nil {
 		return "session_changed"
@@ -109,24 +112,22 @@ func (e *Engine) analysisBlock(ctx context.Context, s domain.Session) string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.syncFromStoreLocked(s)
-	// A pending project restart belongs to the ordinary process. The first
-	// approval retires it before any analysis can use the new configuration.
 	if rt.dispatching || rt.queuePending || rt.queuePaused || rt.titleGeneratingLocked() || driverNeedsRestart(rt.driverSession) {
 		return "busy"
 	}
 	return ""
 }
 
-func findWatchForAnalysis(base, state domain.SessionSchedules, c domain.ScheduleChange, target domain.AnalysisTarget) (domain.Schedule, bool) {
+func findWatchForAnalysis(base, state domain.SessionSchedules, c domain.ScheduleChange, target domain.AnalysisTarget, scope string) (domain.Schedule, bool) {
 	if state.Seq != c.ExpectedSeq || !state.Enabled || state.Archived {
 		return domain.Schedule{}, false
 	}
 	for _, r := range state.Rules {
 		if r.ID != c.RuleID || r.State != domain.ScheduleActive || r.Watch == nil || r.Watch.Unavailable ||
-			!sameTarget(base, state, r.Spec) || analysisPlan(state, r, target) != c.Plan {
+			!sameTarget(base, state, r.Spec) || analysisPlan(state, r, target, scope) != c.Plan {
 			continue
 		}
-		if r.Analysis != nil && !r.Analysis.Revoked && r.Analysis.Remaining > 0 {
+		if r.Analysis != nil && (r.Analysis.Pending != "" || !r.Analysis.Revoked && r.Analysis.Remaining > 0) {
 			return domain.Schedule{}, false
 		}
 		return r, true
@@ -152,6 +153,9 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 			return domain.ScheduleUpdate{}, domain.ErrConflict
 		})
 	}
+	if domain.IsLegacyPeer(ctx) {
+		return domain.ErrUnsupportedCapability
+	}
 	if c.Limit < 1 || c.Limit > 10 || c.Plan == "" {
 		return domain.ErrBadRequest
 	}
@@ -163,26 +167,27 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 	if err != nil {
 		return err
 	}
-	d, ok := e.drivers[before.Harness].(domain.AnalysisDriver)
-	if !ok {
+	if state.Background != nil {
 		return domain.ErrForbidden
 	}
-	target, err := d.AnalysisTarget(before)
-	if err != nil {
+	target, reason := e.separateTarget(before)
+	if reason != "" {
 		return domain.ErrForbidden
 	}
-	rule, ok := findWatchForAnalysis(state, state, c, target)
+	if err := e.compatibleInstallation(ctx, before); err != nil {
+		return err
+	}
+	scope := ownerScope(before)
+	rule, ok := findWatchForAnalysis(state, state, c, target, scope)
 	if !ok {
 		return domain.ErrConflict
 	}
-	var closed <-chan struct{}
-	defer func() { waitForRetirement(ctx, closed) }()
 	return e.watchLane(rule.Spec).run(ctx, func() error {
 		beforeState, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
 			return err
 		}
-		r, ok := findWatchForAnalysis(state, beforeState, c, target)
+		r, ok := findWatchForAnalysis(state, beforeState, c, target, scope)
 		if !ok {
 			return domain.ErrConflict
 		}
@@ -204,14 +209,11 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 		if err != nil {
 			return err
 		}
-		if e.isAdmissionClosed() || s.NativeSessionID != before.NativeSessionID || s.Harness != before.Harness ||
-			s.ThinkingLevel != before.ThinkingLevel || s.ServiceTier != before.ServiceTier || s.ModelID != target.ModelID ||
-			s.Analysis != nil && *s.Analysis != target || e.analysisBlock(ctx, s) != "" {
+		if !samePlayOwner(before, s) || e.analysisBlock(ctx, s) != "" {
 			return domain.ErrConflict
 		}
-		first := s.Analysis == nil
-		err = e.applyScheduleLocked(ctx, id, intake, func(now domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-			cur, ok := findWatchForAnalysis(beforeState, now, c, target)
+		return e.applyScheduleLocked(ctx, id, intake, func(now domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+			cur, ok := findWatchForAnalysis(beforeState, now, c, target, scope)
 			if !ok {
 				return domain.ScheduleUpdate{}, domain.ErrConflict
 			}
@@ -222,22 +224,13 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 			cur.Watch = &w
 			cur.PollAt = update.Rule.PollAt
 			cur.Analysis = &domain.AnalysisGrant{Plan: c.Plan, Limit: c.Limit, Remaining: c.Limit}
-			u := domain.ScheduleUpdate{Enabled: true, Rule: &cur}
-			if first {
-				u.Target = &target
-			}
-			return u, nil
+			return domain.ScheduleUpdate{Enabled: true, Rule: &cur}, nil
 		})
-		if err != nil || !first {
-			return err
-		}
-		closed = e.retireForAnalysis(id)
-		return nil
 	})
 }
 
-// Wait outside commitPublishMu. After the first grant, immediate actions
-// such as archiving must not collide with the previous idle process.
+// Rebinding a protected conversation closes its old idle process. Never
+// hold commitPublishMu while waiting for the process to exit.
 func waitForRetirement(ctx context.Context, closed <-chan struct{}) {
 	if closed != nil {
 		select {
@@ -262,64 +255,88 @@ func (e *Engine) retireForAnalysis(id string) <-chan struct{} {
 	return closed
 }
 
-func analysisReason(state domain.SessionSchedules, r domain.Schedule) string {
-	switch {
-	case r.Analysis.Revoked:
-		return "revoked"
-	case r.Analysis.Remaining <= 0:
-		return "limit"
-	case state.AnalysisTarget == nil || !state.AnalysisOnly || analysisPlan(state, r, *state.AnalysisTarget) != r.Analysis.Plan:
-		return "plan_changed"
+// Resolve an existing background only if the same restricted process and
+// history are still usable. Never replace a deleted or archived target on a tick.
+func (e *Engine) checkTargetLocked(ctx context.Context, id string, target domain.AnalysisTarget) string {
+	if id == "" {
+		return ""
 	}
-	return ""
+	s, err := e.store.GetSession(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) || s.DeletedAt != nil {
+		return "target_deleted"
+	}
+	if err != nil {
+		return "unavailable"
+	}
+	if s.ArchivedAt != nil {
+		return "target_archived"
+	}
+	if s.Analysis == nil || *s.Analysis != target || !target.Fresh || s.Harness != "pi" {
+		return domain.DeliveryErrorAnalysisTargetChanged
+	}
+	return e.analysisBlock(ctx, s)
 }
 
 // An observation is never queued behind human work. Reserve its only
 // attempt in the same transaction as the new source position.
 func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSchedules, u domain.ScheduleUpdate, intake *domain.IntakeIdentity) error {
 	r, res := u.Rule, u.Result
-	var s domain.Session
-	var reason string
 	active := res != nil && res.Outcome == domain.ScheduleChanged && r.Analysis != nil
+	var owner domain.Session
+	var target domain.AnalysisTarget
+	var reason string
 	if active {
-		reason = analysisReason(state, *r)
-		if reason == "" {
+		switch {
+		case r.Analysis.Revoked:
+			reason = "revoked"
+		case r.Analysis.Remaining <= 0:
+			reason = "limit"
+		case r.Analysis.Pending != "":
+			reason = "busy"
+		default:
 			var err error
-			s, err = e.store.GetSession(ctx, state.SessionID)
+			owner, err = e.store.GetSession(ctx, state.SessionID)
 			if err != nil {
 				return err
 			}
-			d, ok := e.drivers[s.Harness].(domain.AnalysisDriver)
-			if !ok || s.Analysis == nil {
-				reason = "configuration"
-			} else {
-				_, reason = currentAnalysisTarget(d, s, s.Analysis)
+			target, reason = e.separateTarget(owner)
+			if reason == "" && analysisPlan(state, *r, target, ownerScope(owner)) != r.Analysis.Plan {
+				reason = "plan_changed"
 			}
 		}
 	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
-	if active && reason == "" {
-		current, err := e.store.GetSession(ctx, s.ID)
-		if err != nil {
-			return err
-		}
-		s = current
-		if e.isAdmissionClosed() || s.Analysis == nil || state.AnalysisTarget == nil || *s.Analysis != *state.AnalysisTarget {
-			reason = "configuration"
-		} else {
-			reason = e.analysisBlock(ctx, s)
-		}
-	}
 	var cmd domain.SubmitInputCmd
 	if active {
+		if reason == "" {
+			current, err := e.store.GetSession(ctx, owner.ID)
+			if err != nil {
+				return err
+			}
+			switch {
+			case !samePlayOwner(owner, current):
+				reason = "configuration"
+			default:
+				reason = e.analysisBlock(ctx, current)
+				if reason == "" {
+					reason = e.checkTargetLocked(ctx, r.Playback.SessionID, target)
+				}
+			}
+		}
 		res.Analysis = &domain.AnalysisRun{Status: "blocked", Reason: reason, Plan: r.Analysis.Plan}
 		if reason == "" {
 			res.Analysis.Status = "preparing"
 			res.Analysis.AttemptID = newID()
 			res.Analysis.TurnID = newID()
 			r.Analysis.Pending = res.Analysis.AttemptID
-			cmd, u.Input = observationInput(state, *r, *res)
+			r.Playback.Scope = ownerScope(owner)
+			create := analysisDestination(owner, r, target)
+			res.TargetSessionID = r.Playback.SessionID
+			var input *domain.BeginDirectInputReq
+			cmd, input = observationInput(state, *r, *res)
+			u.Runs = []domain.ScheduleRun{{Result: *res, Input: input, Create: create, Target: &target}}
+			u.Result = nil
 		}
 	}
 	err := e.applyScheduleLocked(ctx, state.SessionID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -331,17 +348,16 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 		}
 		return u, nil
 	})
-	if err != nil || u.Input == nil {
-		return err
+	if err == nil && len(u.Runs) != 0 {
+		e.startObservationLocked(ctx, *r, *res, cmd, nil)
 	}
-	e.startObservationLocked(s, *r, *res, cmd, nil)
-	return nil
+	return err
 }
 
 func observationInput(state domain.SessionSchedules, r domain.Schedule, result domain.ScheduleResult) (domain.SubmitInputCmd, *domain.BeginDirectInputReq) {
 	run := result.Analysis
 	raw, _ := json.Marshal(map[string]any{"goal": r.Spec.Reason, "project": result.ProjectName, "reviewUrl": result.ReviewURL, "initialHead": r.Watch.InitialHead, "head": result.Head, "versions": result.Versions})
-	return analysisInput(state, state.SessionID, run, "Observation data (JSON):\n"+string(raw))
+	return analysisInput(state, result.TargetSessionID, run, "Observation data (JSON):\n"+string(raw))
 }
 func analysisInput(state domain.SessionSchedules, target string, run *domain.AnalysisRun, text string) (domain.SubmitInputCmd, *domain.BeginDirectInputReq) {
 	cmd := domain.SubmitInputCmd{SessionID: target, CommandID: newID(), Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: text}
@@ -353,8 +369,13 @@ func analysisInput(state domain.SessionSchedules, target string, run *domain.Ana
 	}
 }
 
-func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd, proj *domain.ProjectRef) {
+func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd, proj *domain.ProjectRef) {
 	run := result.Analysis
+	s, err := e.store.GetSession(context.WithoutCancel(ctx), result.TargetSessionID)
+	if err != nil {
+		e.startIntakeWorkLocked(func(context.Context) { e.finishUnsentIntake(run.AttemptID, "launch_unavailable") })
+		return
+	}
 	rt := e.getOrCreateRuntime(s.ID)
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(s)
@@ -390,11 +411,21 @@ var errObservationChanged = errors.New("observation changed or unavailable")
 func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if w.session.Analysis != nil {
+		d, ok := e.drivers["pi"].(freshAnalysisDriver)
+		if !ok {
+			return domain.ErrForbidden
+		}
+		t, err := d.NewAnalysisTarget(w.session)
+		if err != nil || t != *w.session.Analysis {
+			return domain.ErrAnalysisTargetChanged
+		}
+	}
 	if w.analysisRule.Spec.PlaybookID != "" {
 		return e.verifyPlaySource(ctx, w)
 	}
-	state, err := e.schedules.ScheduleState(ctx, w.session.ID)
 	r := w.analysisRule
+	state, err := e.schedules.ScheduleState(ctx, r.SessionID)
 	if err != nil || state.Archived {
 		return domain.ErrForbidden
 	}
@@ -426,32 +457,49 @@ func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error 
 }
 
 func (e *Engine) checkAnalysisWrite(ctx context.Context, w directSendWork) error {
-	if w.analysisRule.Spec.PlaybookID != "" {
-		return e.checkPlayWrite(ctx, w)
+	r := w.analysisRule
+	state, err := e.schedules.ScheduleState(ctx, r.SessionID)
+	if err != nil || state.Archived || state.NodeEpoch != w.cmd.Intake.Address.NodeEpoch {
+		return errAnalysisRevoked
 	}
-	state, err := e.schedules.ScheduleState(ctx, w.session.ID)
-	if err != nil || !state.Enabled || state.Archived || state.AnalysisTarget == nil || *state.AnalysisTarget != *w.session.Analysis {
-		return domain.ErrForbidden
+	owner, err := e.store.GetSession(ctx, r.SessionID)
+	if err != nil || ownerScope(owner) != r.Playback.Scope || e.analysisBlock(ctx, owner) != "" {
+		return errAnalysisRevoked
+	}
+	rt := e.getOrCreateRuntime(r.SessionID)
+	rt.mu.Lock()
+	stopped := rt.stopGen != w.ownerStopGen
+	rt.mu.Unlock()
+	if stopped {
+		return errAnalysisRevoked
 	}
 	summary, err := e.store.GetShellSession(ctx, state.NodeID, w.session.ID)
-	if err != nil || summary.QueuePaused || summary.QueuedCount != 0 || summary.PendingDialogsCount != 0 || summary.HasUncertain {
+	if err != nil || !summary.AnalysisOnly || summary.ArchivedAt != nil || summary.QueuePaused || summary.QueuedCount != 0 || summary.PendingDialogsCount != 0 || summary.HasUncertain {
 		return domain.ErrForbidden
 	}
-	for _, r := range state.Rules {
-		if r.ID != w.analysisRule.ID {
+	bg := summary.Background
+	if bg == nil || bg.OwnerSessionID != r.SessionID || bg.RuleID != r.ID || bg.TurnID != w.turnID || w.session.Analysis == nil {
+		return errAnalysisRevoked
+	}
+	if r.Spec.PlaybookID != "" {
+		return checkPlayWrite(state, w)
+	}
+	for _, now := range state.Rules {
+		if now.ID != r.ID {
 			continue
 		}
-		if r.State != domain.ScheduleActive || r.Analysis == nil || r.Analysis.Revoked || *r.Analysis != *w.analysisRule.Analysis {
+		if !state.Enabled || now.State != domain.ScheduleActive || now.Analysis == nil || now.Analysis.Revoked ||
+			*now.Analysis != *r.Analysis || now.Playback.SessionID != w.session.ID {
 			return errAnalysisRevoked
 		}
-		if r.Watch == nil || r.Watch.Unavailable || r.Watch.Head != w.analysisRule.Watch.Head ||
-			!slices.Equal(r.Watch.Seen, w.analysisRule.Watch.Seen) || !sameTarget(state, state, r.Spec) {
+		if now.Watch == nil || now.Watch.Unavailable || now.Watch.Head != r.Watch.Head ||
+			!slices.Equal(now.Watch.Seen, r.Watch.Seen) || !sameTarget(state, state, now.Spec) {
 			return errObservationChanged
 		}
-		if analysisPlan(state, r, *state.AnalysisTarget) != r.Analysis.Plan {
-			return domain.ErrForbidden
+		if analysisPlan(state, now, *w.session.Analysis, r.Playback.Scope) != now.Analysis.Plan {
+			return errAnalysisRevoked
 		}
 		return nil
 	}
-	return domain.ErrForbidden
+	return errAnalysisRevoked
 }

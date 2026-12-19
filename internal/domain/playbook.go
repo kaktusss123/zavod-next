@@ -42,6 +42,10 @@ type Background struct {
 // Playback is private to the owner. Positions are bounded by the lifetime
 // limit of the rule. Snapshot contents stay out of the control plane.
 type Playback struct {
+	// Scope pins the working thread. SessionID is the single reusable
+	// analysis conversation for a watch or a timed instruction.
+	Scope      string `json:",omitempty"`
+	SessionID  string `json:",omitempty"`
 	Grant      *AnalysisGrant
 	Check      *InboxCheck
 	Positions  map[string]InboxPosition
@@ -64,7 +68,7 @@ type InboxPosition struct {
 	Version       string
 	LastResultSeq int64 `json:"lastResultSeq,omitempty"`
 }
-type PlaybookRun struct {
+type ScheduleRun struct {
 	Result ScheduleResult
 	Input  *BeginDirectInputReq
 	Create *CreateSessionCmd

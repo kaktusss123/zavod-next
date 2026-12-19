@@ -56,37 +56,17 @@ func (e *Engine) verifyBackgroundTarget(ctx context.Context, owner, target domai
 	if target.Kind != domain.SessionKindUser || target.Analysis == nil || !target.Analysis.Fresh {
 		return "configuration"
 	}
-	if owner.Harness != target.Harness || owner.ModelID != target.ModelID || owner.ThinkingLevel != target.ThinkingLevel || owner.ServiceTier != "" || target.ServiceTier != "" {
-		return "configuration"
+	if target.Harness != "pi" || approvedOwner == nil || *approvedOwner != *target.Analysis {
+		return domain.DeliveryErrorAnalysisTargetChanged
 	}
-	d, ok := e.drivers[owner.Harness].(domain.AnalysisDriver)
-	if !ok {
-		return "configuration"
-	}
-	if _, reason := currentAnalysisTarget(d, owner, approvedOwner); reason != "" {
+	t, reason := e.separateTarget(owner)
+	if reason != "" {
 		return reason
 	}
-	fresh, ok := e.drivers[target.Harness].(freshAnalysisDriver)
-	if !ok {
-		return "configuration"
-	}
-	if target.NativeSessionID != "" {
-		canReplace, err := e.store.CanReplaceMissingNativeSession(ctx, target.ID, "")
-		if err != nil {
-			return "unavailable"
-		}
-		if !canReplace {
-			if _, reason := currentAnalysisTarget(d, target, target.Analysis); reason != "" {
-				return reason
-			}
-			return ""
-		}
-	}
-	t, err := fresh.NewAnalysisTarget(target)
-	if err != nil {
-		return "configuration"
-	}
 	if t != *target.Analysis {
+		return domain.DeliveryErrorAnalysisTargetChanged
+	}
+	if err := e.compatibleInstallation(ctx, target); err != nil {
 		return domain.DeliveryErrorAnalysisTargetChanged
 	}
 	return ""
@@ -178,6 +158,8 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = "reserved"
 		case proj == nil:
 			fu.Reason = "project_detached"
+		case r.Playback.Scope != ownerScope(owner):
+			fu.Reason = "plan_changed"
 		case ownerReason != "":
 			fu.Reason = ownerReason
 		case res.Analysis.Status == "delivered":
@@ -219,7 +201,7 @@ func planBackgroundFollowUp(
 	itemHash string,
 	prevSeq int64,
 	mode string,
-) (domain.PlaybookRun, domain.SubmitInputCmd) {
+) (domain.ScheduleRun, domain.SubmitInputCmd) {
 	trigger := "inbox_update"
 	if mode == "retry" {
 		trigger = "inbox_retry"
@@ -314,7 +296,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		}
 		return err
 	}
-	if reason := e.verifyBackgroundTarget(ctx, beforeOwner, beforeTarget, r.Playback.Target); reason != "" {
+	if reason := e.verifyBackgroundTarget(ctx, beforeOwner, beforeTarget, r.Playback.Target); reason != "" || r.Playback.Scope != ownerScope(beforeOwner) {
 		return domain.ErrConflict
 	}
 	if followUpPlan(state, r, *proj, beforeTarget, prev.Seq, item.ID, item.Version, itemHash, mode) != c.Plan {
@@ -343,7 +325,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 	}
 
 	var committedRule domain.Schedule
-	var committedRun domain.PlaybookRun
+	var committedRun domain.ScheduleRun
 	var cmd domain.SubmitInputCmd
 	err = e.applyScheduleLocked(ctx, owner.ID, intake, func(latest domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		u := domain.ScheduleUpdate{Enabled: latest.Enabled}
@@ -381,12 +363,12 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		committedRun = run
 		cmd = inputCmd
 		u.Rule = &curRule
-		u.Runs = []domain.PlaybookRun{run}
+		u.Runs = []domain.ScheduleRun{run}
 		return u, nil
 	})
 	if err != nil {
 		return err
 	}
-	e.startObservationLocked(targetSess, committedRule, committedRun.Result, cmd, proj)
+	e.startObservationLocked(ctx, committedRule, committedRun.Result, cmd, proj)
 	return nil
 }

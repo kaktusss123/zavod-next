@@ -1626,22 +1626,23 @@ func (e RuntimeSettingsScope) Valid() bool {
 
 // Defines values for ScheduleChangeAction.
 const (
-	ScheduleChangeActionAck             ScheduleChangeAction = "ack"
-	ScheduleChangeActionApproveAnalysis ScheduleChangeAction = "approve_analysis"
-	ScheduleChangeActionCancel          ScheduleChangeAction = "cancel"
-	ScheduleChangeActionCheck           ScheduleChangeAction = "check"
-	ScheduleChangeActionCreate          ScheduleChangeAction = "create"
-	ScheduleChangeActionDisable         ScheduleChangeAction = "disable"
-	ScheduleChangeActionDismiss         ScheduleChangeAction = "dismiss"
-	ScheduleChangeActionEdit            ScheduleChangeAction = "edit"
-	ScheduleChangeActionEnable          ScheduleChangeAction = "enable"
-	ScheduleChangeActionPause           ScheduleChangeAction = "pause"
-	ScheduleChangeActionRerunPlaybook   ScheduleChangeAction = "rerun_playbook"
-	ScheduleChangeActionResume          ScheduleChangeAction = "resume"
-	ScheduleChangeActionRevokeAnalysis  ScheduleChangeAction = "revoke_analysis"
-	ScheduleChangeActionRunPlaybook     ScheduleChangeAction = "run_playbook"
-	ScheduleChangeActionSavePlaybook    ScheduleChangeAction = "save_playbook"
-	ScheduleChangeActionWatch           ScheduleChangeAction = "watch"
+	ScheduleChangeActionAck                   ScheduleChangeAction = "ack"
+	ScheduleChangeActionApproveAnalysis       ScheduleChangeAction = "approve_analysis"
+	ScheduleChangeActionCancel                ScheduleChangeAction = "cancel"
+	ScheduleChangeActionCheck                 ScheduleChangeAction = "check"
+	ScheduleChangeActionConfirmAnalysisTarget ScheduleChangeAction = "confirm_analysis_target"
+	ScheduleChangeActionCreate                ScheduleChangeAction = "create"
+	ScheduleChangeActionDisable               ScheduleChangeAction = "disable"
+	ScheduleChangeActionDismiss               ScheduleChangeAction = "dismiss"
+	ScheduleChangeActionEdit                  ScheduleChangeAction = "edit"
+	ScheduleChangeActionEnable                ScheduleChangeAction = "enable"
+	ScheduleChangeActionPause                 ScheduleChangeAction = "pause"
+	ScheduleChangeActionRerunPlaybook         ScheduleChangeAction = "rerun_playbook"
+	ScheduleChangeActionResume                ScheduleChangeAction = "resume"
+	ScheduleChangeActionRevokeAnalysis        ScheduleChangeAction = "revoke_analysis"
+	ScheduleChangeActionRunPlaybook           ScheduleChangeAction = "run_playbook"
+	ScheduleChangeActionSavePlaybook          ScheduleChangeAction = "save_playbook"
+	ScheduleChangeActionWatch                 ScheduleChangeAction = "watch"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleChangeAction enum.
@@ -1654,6 +1655,8 @@ func (e ScheduleChangeAction) Valid() bool {
 	case ScheduleChangeActionCancel:
 		return true
 	case ScheduleChangeActionCheck:
+		return true
+	case ScheduleChangeActionConfirmAnalysisTarget:
 		return true
 	case ScheduleChangeActionCreate:
 		return true
@@ -4401,6 +4404,7 @@ type SessionSchedules struct {
 	AnalysisReason *string `json:"analysisReason,omitempty"`
 	AnalysisTarget *struct {
 		Endpoint      string `json:"endpoint"`
+		Fresh         *bool  `json:"fresh,omitempty"`
 		Instruction   string `json:"instruction"`
 		ModelId       string `json:"modelId"`
 		ThinkingLevel string `json:"thinkingLevel"`
@@ -4416,13 +4420,16 @@ type SessionSchedules struct {
 		BindingId string `json:"bindingId"`
 		Name      string `json:"name"`
 	} `json:"inboxTargets,omitempty"`
-	NodeEpoch     string           `json:"nodeEpoch"`
-	NodeId        string           `json:"nodeId"`
-	Playbooks     []Playbook       `json:"playbooks"`
-	Problem       *ScheduleResult  `json:"problem,omitempty"`
-	Results       []ScheduleResult `json:"results"`
-	ReviewTargets []string         `json:"reviewTargets"`
-	Rules         []struct {
+	NodeEpoch string          `json:"nodeEpoch"`
+	NodeId    string          `json:"nodeId"`
+	Playbooks []Playbook      `json:"playbooks"`
+	Problem   *ScheduleResult `json:"problem,omitempty"`
+
+	// ReplacementPlan Explicit consent to use a replacement Pi with this protected history and revoke its previous grants.
+	ReplacementPlan *string          `json:"replacementPlan,omitempty"`
+	Results         []ScheduleResult `json:"results"`
+	ReviewTargets   []string         `json:"reviewTargets"`
+	Rules           []struct {
 		Alert    *string `json:"alert,omitempty"`
 		Analysis *struct {
 			Created   *int `json:"created,omitempty"`

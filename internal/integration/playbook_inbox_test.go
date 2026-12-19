@@ -1321,14 +1321,22 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1,
 	}})
 	dailyID := draft.Rules[0].ID
-	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: dailyID, Plan: draft.Rules[0].AnalysisPlan, Limit: 1})
+	work := drv.latestSession(ownerID)
+	approved := mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: dailyID, Plan: draft.Rules[0].AnalysisPlan, Limit: 1})
+	if approved.AnalysisOnly || drv.latestSession(ownerID) != work || drv.startCount.Load() != 1 {
+		t.Fatal("daily approval modified the working session or started an early analysis")
+	}
 
 	// Wait for the single daily run to fire and deliver, then complete it.
 	waitUntil(t, 8*time.Second, "daily run delivered", func() bool {
 		cur, err := eng.SessionSchedules(ctx, ownerID)
 		return err == nil && len(cur.Results) == 1 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
 	})
-	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "Digest ready"); err != nil {
+	delivered, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil || len(delivered.Results) != 1 || delivered.Results[0].TargetSessionID == "" || delivered.Results[0].TargetSessionID == ownerID {
+		t.Fatalf("expected a separate daily target, got %+v, %v", delivered.Results, err)
+	}
+	if err := drv.latestSession(delivered.Results[0].TargetSessionID).completeLatestTurn(ctx, "Digest ready"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1493,7 +1501,10 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 			break
 		}
 	}
-	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: watchRule.ID, Plan: watchRule.AnalysisPlan, Limit: 1})
+	approved = mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: watchRule.ID, Plan: watchRule.AnalysisPlan, Limit: 1})
+	if approved.AnalysisOnly || drv.latestSession(ownerID) != work {
+		t.Fatal("watch approval changed the working session")
+	}
 	h2 := "commit-2"
 	probe.head.Store(&h2)
 	mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
@@ -1501,7 +1512,11 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 		cur, err := eng.SessionSchedules(ctx, ownerID)
 		return err == nil && cur.Results[0].RuleID == watchRule.ID && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
 	})
-	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "Explained commit-2"); err != nil {
+	delivered, err = eng.SessionSchedules(ctx, ownerID)
+	if err != nil || len(delivered.Results) == 0 || delivered.Results[0].TargetSessionID == "" || delivered.Results[0].TargetSessionID == ownerID {
+		t.Fatalf("expected a separate watch target, got %+v, %v", delivered.Results, err)
+	}
+	if err := drv.latestSession(delivered.Results[0].TargetSessionID).completeLatestTurn(ctx, "Explained commit-2"); err != nil {
 		t.Fatal(err)
 	}
 	// Commit 3 arrives after watch analysis limit (1/1) is exhausted: watch stays active and emits free changed signal.

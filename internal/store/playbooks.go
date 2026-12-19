@@ -36,9 +36,9 @@ func redactPlaybooks(state *domain.SessionSchedules) {
 	}
 	for i := range state.Rules {
 		r := &state.Rules[i]
+		r.Analysis = nil
 		if r.Spec.PlaybookID != "" {
 			r.Instruction = nil
-			r.Analysis = nil
 			r.LastCheck = nil
 			r.Playback = domain.Playback{}
 		}
@@ -96,108 +96,110 @@ func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.S
 	if signal.Alert != "analysis_failed" && signal.Alert != "analysis_uncertain" {
 		return nil
 	}
-	var run domain.AnalysisRun
-	if err = json.Unmarshal([]byte(signal.Run), &run); err != nil {
+	var res domain.ScheduleResult
+	if err = json.Unmarshal([]byte(signal.Run), &res); err != nil {
 		return err
 	}
-	var res domain.ScheduleResult
-	var raw string
-	err = tx.QueryRowContext(ctx, `SELECT seq,result FROM session_schedule_results WHERE session_id=? AND signal='changed'
- AND json_extract(result,'$.analysis.turnId') IS NOT NULL AND CAST(json_extract(result,'$.analysis.turnId') AS TEXT)=?`, state.SessionID, run.TurnID).Scan(&res.Seq, &raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	// Inbox targets surface their own result through the background link.
+	if res.Object != nil {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if err = json.Unmarshal([]byte(raw), &res); err != nil {
-		return err
-	}
 	state.Problem = &res
-	return projectAnalysis(ctx, tx, q, state.SessionID, res.Analysis)
+	return projectAnalysis(ctx, tx, q, analysisSession(state.SessionID, res), res.Analysis)
 }
 
-func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, event domain.StreamEvent, change domain.ScheduleUpdate) ([]domain.StreamEvent, error) {
-	owner := state.SessionID
+// Save an observation and its delivery lease in the same transaction. The
+// owner gets the result, the background session gets the actual message.
+func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, event domain.StreamEvent, change domain.ScheduleUpdate) ([]domain.StreamEvent, error) {
+	owner, r := state.SessionID, change.Rule
 	events := []domain.StreamEvent{event}
-	if r := change.Rule; r != nil {
-		if r.Spec.BindingID != "" && len(r.Playback.Positions) > 10 {
+	watch := r != nil && r.Watch != nil
+	if r != nil {
+		var observation *domain.ScheduleResult
+		if watch {
+			if len(change.Runs) != 1 || change.Runs[0].Input == nil || r.Analysis == nil ||
+				r.Analysis.Pending != change.Runs[0].Input.AttemptID {
+				return nil, domain.ErrConflict
+			}
+			observation = &change.Runs[0].Result
+		}
+		if len(r.Playback.Positions) > 10 {
 			return nil, domain.ErrConflict
 		}
-		if err := saveSchedule(ctx, q, owner, event.Seq, r, nil); err != nil {
+		if err := saveSchedule(ctx, q, owner, event.Seq, r, observation); err != nil {
 			return nil, err
 		}
 	}
 	for i, run := range change.Runs {
 		if i > 0 {
 			var err error
-			event, err = s.appendEventTx(ctx, q, owner, rootStreamID(owner), "", domain.StreamEventKindSession, domain.SessionEventPayload{Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated}, s.now())
+			event, err = s.invalidateSchedulesTx(ctx, q, owner)
 			if err != nil {
 				return nil, err
 			}
 			events = append(events, event)
-			if err = q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: owner, Seq: event.Seq}); err != nil {
-				return nil, err
-			}
 		}
-		result := run.Result
-		reuse := run.Create == nil && result.TargetSessionID != "" && result.TargetSessionID != owner
-		raw, err := json.Marshal(result)
-		if err != nil {
-			return nil, err
-		}
-		row := db.AddScheduleResultParams{Seq: event.Seq, SessionID: owner, Result: string(raw), WatchID: result.RuleID}
-		if run.Create != nil || reuse {
-			// Keep the target's signal out of the owner's analysis index.
-			row.Signal = "background"
-		} else if result.RuleID != "" {
-			row.Signal = domain.ScheduleChanged
-		}
-		if err = q.AddScheduleResult(ctx, row); err != nil {
-			return nil, err
-		}
-		switch {
-		case run.Create != nil:
-			if change.Rule == nil || change.Rule.Analysis == nil || change.Rule.Analysis.Limit > 10 || len(change.Rule.Playback.Positions) > change.Rule.Analysis.Limit {
-				return nil, domain.ErrConflict
-			}
-			ev, err := s.createBackground(ctx, tx, q, state, run, event.Seq)
+		res, req := run.Result, run.Input
+		if !watch {
+			raw, err := json.Marshal(res)
 			if err != nil {
 				return nil, err
 			}
-			events = append(events, ev)
-		case reuse:
-			ev, err := s.reuseBackground(ctx, tx, q, owner, run, event.Seq)
-			if err != nil {
+			row := db.AddScheduleResultParams{Seq: event.Seq, SessionID: owner, Result: string(raw), WatchID: res.RuleID}
+			if res.Object != nil {
+				row.Signal = "background"
+			} else if res.RuleID != "" {
+				row.Signal = domain.ScheduleChanged
+			}
+			if err = q.AddScheduleResult(ctx, row); err != nil {
 				return nil, err
 			}
-			events = append(events, ev)
-		case result.TargetSessionID != owner:
-			return nil, domain.ErrConflict
 		}
-		if r := change.Rule; r != nil && result.Object != nil && (run.Create != nil || reuse) {
-			if pos, ok := r.Playback.Positions[result.Object.ID]; ok {
-				pos.LastResultSeq = event.Seq
-				r.Playback.Positions[result.Object.ID] = pos
-			}
-		}
-		req := run.Input
 		if req == nil {
-			if result.Analysis == nil || result.Analysis.Status != "blocked" || run.Create != nil || reuse {
+			if res.Analysis == nil || res.Analysis.Status != "blocked" || run.Create != nil {
 				return nil, domain.ErrConflict
 			}
 			continue
 		}
-		if req.Intake == nil || req.SessionID != result.TargetSessionID || req.Mode != domain.InputModeSend || req.Origin != domain.MessageOriginScheduleAnalysis || result.Analysis == nil || req.AttemptID == "" || req.AttemptID != result.Analysis.AttemptID || req.TurnID == "" || req.TurnID != result.Analysis.TurnID {
+		target := res.TargetSessionID
+		if target == "" && watch {
+			target = owner // Earlier observations recorded no explicit target.
+		}
+		if req.Intake == nil || req.SessionID != target || req.Mode != domain.InputModeSend ||
+			req.Origin != domain.MessageOriginScheduleAnalysis || res.Analysis == nil ||
+			req.AttemptID == "" || req.AttemptID != res.Analysis.AttemptID || req.TurnID == "" || req.TurnID != res.Analysis.TurnID {
 			return nil, domain.ErrConflict
 		}
-		if result.RuleID != "" {
-			if change.Rule == nil || change.Rule.ID != result.RuleID || change.Rule.Analysis == nil || change.Rule.Analysis.Revoked || change.Rule.Analysis.Remaining-change.Rule.Analysis.Reserved < len(change.Runs) {
+		if res.RuleID != "" {
+			if r == nil || r.ID != res.RuleID || r.Analysis == nil || r.Analysis.Revoked ||
+				r.Analysis.Remaining-r.Analysis.Reserved < len(change.Runs) || r.Analysis.Limit > 10 {
 				return nil, domain.ErrConflict
 			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO playbook_attempts(attempt_id,rule_id) VALUES(?,?)", req.AttemptID, result.RuleID); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO playbook_attempts(attempt_id,rule_id) VALUES(?,?)", req.AttemptID, res.RuleID); err != nil {
 				return nil, err
 			}
+		}
+		if res.Object != nil {
+			if r == nil || r.Analysis == nil || run.Create != nil && len(r.Playback.Positions) > r.Analysis.Limit {
+				return nil, domain.ErrConflict
+			}
+			if pos, ok := r.Playback.Positions[res.Object.ID]; ok {
+				pos.LastResultSeq = event.Seq
+				r.Playback.Positions[res.Object.ID] = pos
+			}
+		}
+		if target != owner {
+			var ev domain.StreamEvent
+			var err error
+			if run.Create != nil {
+				ev, err = s.createBackground(ctx, tx, q, state, run, event.Seq)
+			} else {
+				ev, err = s.reuseBackground(ctx, tx, q, owner, run, event.Seq)
+			}
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, ev)
 		}
 		lease, err := s.beginDirectInputTx(ctx, q, *req)
 		if err != nil {
@@ -208,7 +210,7 @@ func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, sta
 		}
 		events = append(events, *lease.Event)
 	}
-	if r := change.Rule; r != nil {
+	if r != nil && !watch {
 		if r.Spec.BindingID == "" && r.Alert == "" && len(change.Runs) == 0 {
 			alert, err := watchAlert(ctx, q, r.ID)
 			if err != nil {
@@ -226,18 +228,18 @@ func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, sta
 		if err != nil {
 			return nil, err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE session_schedules SET playback=? WHERE id=? AND session_id=?", string(raw), r.ID, owner); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE session_schedules SET playback=? WHERE id=? AND session_id=?", string(raw), r.ID, owner); err != nil {
 			return nil, err
 		}
 	}
 	return events, nil
 }
 
-func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, owner string, run domain.PlaybookRun, seq int64) (domain.StreamEvent, error) {
+func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, owner string, run domain.ScheduleRun, seq int64) (domain.StreamEvent, error) {
 	var zero domain.StreamEvent
 	res := run.Result
 	id := res.TargetSessionID
-	if id == "" || id == owner || res.RuleID == "" || res.PreviousResultSeq <= 0 || res.Object == nil || res.Analysis == nil || res.Playbook == nil {
+	if id == "" || id == owner || res.RuleID == "" || res.Analysis == nil || res.Object != nil && res.PreviousResultSeq <= 0 {
 		return zero, domain.ErrConflict
 	}
 	sess, err := q.GetSessionByID(ctx, id)
@@ -258,18 +260,12 @@ func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, 
 	if err := json.Unmarshal([]byte(access.Background), &prev); err != nil {
 		return zero, domain.ErrConflict
 	}
-	if prev.OwnerSessionID != owner || prev.RuleID != res.RuleID || prev.ObjectID != res.Object.ID || prev.ResultSeq != res.PreviousResultSeq {
+	next := backgroundFor(owner, seq, res)
+	if prev.OwnerSessionID != owner || prev.RuleID != next.RuleID || prev.ObjectID != next.ObjectID ||
+		res.Object != nil && prev.ResultSeq != res.PreviousResultSeq {
 		return zero, domain.ErrConflict
 	}
-	nextBg, err := json.Marshal(domain.Background{
-		OwnerSessionID:  owner,
-		RuleID:          res.RuleID,
-		ResultSeq:       seq,
-		TurnID:          res.Analysis.TurnID,
-		ObjectID:        res.Object.ID,
-		ObjectVersion:   res.Object.Version,
-		PlaybookVersion: res.Playbook.Version,
-	})
+	nextBg, err := json.Marshal(next)
 	if err != nil {
 		return zero, err
 	}
@@ -354,11 +350,32 @@ func (s *Store) settleExhaustedPlaybookRulesTx(
 	return events, nil
 }
 
-func (s *Store) createBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, run domain.PlaybookRun, seq int64) (domain.StreamEvent, error) {
+func (s *Store) invalidateSchedulesTx(ctx context.Context, q *db.Queries, id string) (domain.StreamEvent, error) {
+	ev, err := s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated,
+	}, s.now())
+	if err != nil {
+		return ev, err
+	}
+	return ev, q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: id, Seq: ev.Seq})
+}
+
+func backgroundFor(owner string, seq int64, res domain.ScheduleResult) domain.Background {
+	bg := domain.Background{OwnerSessionID: owner, RuleID: res.RuleID, ResultSeq: seq, TurnID: res.Analysis.TurnID}
+	if res.Playbook != nil {
+		bg.PlaybookVersion = res.Playbook.Version
+	}
+	if res.Object != nil {
+		bg.ObjectID, bg.ObjectVersion = res.Object.ID, res.Object.Version
+	}
+	return bg
+}
+
+func (s *Store) createBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, run domain.ScheduleRun, seq int64) (domain.StreamEvent, error) {
 	var zero domain.StreamEvent
 	c, res := run.Create, run.Result
 	id := c.SessionID
-	if id == "" || id != res.TargetSessionID || c.Kind != domain.SessionKindUser || run.Target == nil || res.Object == nil || res.Analysis == nil || res.Playbook == nil {
+	if id == "" || id != res.TargetSessionID || c.Kind != domain.SessionKindUser || c.Harness != "pi" || run.Target == nil || !run.Target.Fresh || res.Analysis == nil {
 		return zero, domain.ErrConflict
 	}
 	now := s.now()
@@ -369,7 +386,7 @@ func (s *Store) createBackground(ctx context.Context, tx *sql.Tx, q *db.Queries,
 	if err != nil {
 		return zero, err
 	}
-	bg, err := json.Marshal(domain.Background{OwnerSessionID: state.SessionID, RuleID: res.RuleID, ResultSeq: seq, TurnID: res.Analysis.TurnID, ObjectID: res.Object.ID, ObjectVersion: res.Object.Version, PlaybookVersion: res.Playbook.Version})
+	bg, err := json.Marshal(backgroundFor(state.SessionID, seq, res))
 	if err != nil {
 		return zero, err
 	}

@@ -130,6 +130,32 @@ func TestScheduleReadLegacyOwner(t *testing.T) {
 	}
 }
 
+func TestIsolatedAnalysisRequiresMatchingConsent(t *testing.T) {
+	ctx := t.Context()
+	svc := &scheduleReadEngine{state: domain.SessionSchedules{
+		AnalysisTarget: &domain.AnalysisTarget{Fresh: true}, ReplacementPlan: "replace",
+		Rules: []domain.Schedule{{ID: "watch", Watch: &domain.ScheduleWatch{}, AnalysisPlan: "approve"}},
+	}}
+	for _, v := range []int{analysisVersion, playbookVersion} {
+		responder := localResponder{scheduleVersion: v, engine: svc}
+		view, err := readPeerSchedules(ctx, svc, scheduleRequest{SessionID: "owner", ReadVersion: v})
+		if err != nil || view.Rules[0].AnalysisPlan != "" || view.AnalysisTarget != nil || view.ReplacementPlan != "" || view.Rules[0].Watch == nil {
+			t.Fatalf("unexpected legacy offer at version %d: %+v, %v", v, view, err)
+		}
+		if _, err := responder.dispatchRPC(ctx, MethodSessionSchedules, []byte(`{"sessionId":"owner","readVersion":5}`), nil); !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatalf("unsupported negotiated version: %v", err)
+		}
+	}
+	if svc.state.Rules[0].AnalysisPlan != "approve" {
+		t.Fatal("legacy projection modified the shared slice")
+	}
+	for _, action := range []string{"approve_analysis", "confirm_analysis_target"} {
+		if !intakeUsesPlaybook([]byte(`{"operation":"change_schedule","body":{"action":"` + action + `"}}`)) {
+			t.Fatalf("%s cannot go to older nodes", action)
+		}
+	}
+}
+
 func TestPlaybookPeerBoundary(t *testing.T) {
 	ctx := t.Context()
 	rows := []domain.SessionSummary{{ID: "owner"}, {ID: "target", AnalysisOnly: true, Background: &domain.Background{OwnerSessionID: "owner"}}}
@@ -154,7 +180,7 @@ func TestPlaybookPeerBoundary(t *testing.T) {
 	if !intakeUsesPlaybook([]byte(`{"operation":"change_schedule","body":{"action":"rerun_playbook","ruleId":"r","resultSeq":5,"versionId":"2","plan":"p"}}`)) {
 		t.Fatal("rerun_playbook must be blocked on older peers")
 	}
-	current := localResponder{scheduleVersion: playbookVersion}
+	current := localResponder{scheduleVersion: isolatedAnalysisVersion}
 	if len(current.scheduleSummaries(rows)) != 2 || !domain.IsAgent(current.accessContext(ctx, false)) {
 		t.Fatal("incorrect projection on current hub")
 	}

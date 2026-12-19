@@ -17,9 +17,9 @@ func fingerprint(value any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, target domain.AnalysisTarget) string {
+func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, target domain.AnalysisTarget, scope string) string {
 	b.RunPlan = ""
-	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, target})
+	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, target, scope})
 }
 
 func currentBook(s domain.SessionSchedules, id string, version int) *domain.Playbook {
@@ -182,28 +182,28 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if err != nil {
 		return err
 	}
-	d, ok := e.drivers[before.Harness].(domain.AnalysisDriver)
-	if !ok {
+	if state.Background != nil {
 		return domain.ErrForbidden
 	}
-	target, err := d.AnalysisTarget(before)
-	if err != nil || playPlan(state, r, *b, target) != c.Plan {
+	target, reason := e.separateTarget(before)
+	scope := ownerScope(before)
+	if reason != "" || playPlan(state, r, *b, target, scope) != c.Plan {
 		return domain.ErrConflict
 	}
-	var closed <-chan struct{}
+	if err := e.compatibleInstallation(ctx, before); err != nil {
+		return err
+	}
 	e.commitPublishMu.Lock()
-	defer func() {
-		e.commitPublishMu.Unlock()
-		waitForRetirement(ctx, closed)
-	}()
+	defer e.commitPublishMu.Unlock()
 	owner, err := e.store.GetSession(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !samePlayOwner(before, owner) || owner.Analysis != nil && *owner.Analysis != target || e.analysisBlock(ctx, owner) != "" {
+	if !samePlayOwner(before, owner) || e.analysisBlock(ctx, owner) != "" {
 		return domain.ErrConflict
 	}
-	first := owner.Analysis == nil && r.Spec.BindingID == ""
+	r.Playback.Scope = scope
+	r.Playback.Target = &target
 	var cmd domain.SubmitInputCmd
 	var result domain.ScheduleResult
 	err = e.applyScheduleLocked(ctx, id, intake, func(s domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -211,18 +211,15 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 		if s.Seq != c.ExpectedSeq || s.Archived || s.NodeEpoch != state.NodeEpoch || s.Enabled != state.Enabled {
 			return u, domain.ErrConflict
 		}
-		if first {
-			u.Target = &target
-		}
 		if manual {
-			owner.Analysis = &target
 			r.SessionID = id
 			r.Instruction = b
 			r.Spec = domain.ScheduleSpec{PlaybookID: b.ID, PlaybookVersion: b.Version, Reason: b.Name}
-			r.Playback.Target = &target
-			run, input := newPlayRun(s, r, id, nil, "manual", time.Now())
+			create := analysisDestination(owner, &r, target)
+			run, input := newPlayRun(s, r, r.Playback.SessionID, nil, "manual", time.Now())
+			run.Create, run.Target = create, &target
 			result, cmd = run.Result, input
-			u.Runs = []domain.PlaybookRun{run}
+			u.Runs = []domain.ScheduleRun{run}
 			return u, nil
 		}
 		if r.Spec.BindingID != "" && inboxProject(s, r.Spec.BindingID) == nil {
@@ -248,22 +245,18 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 		}
 		r.Analysis = &domain.AnalysisGrant{Limit: c.Limit, Remaining: c.Limit - used, Plan: c.Plan}
 		r.Playback.Generation = newID()
-		r.Playback.Target = &target
 		u.Rule = &r
 		return u, nil
 	})
 	if err != nil {
 		return err
 	}
-	if first {
-		closed = e.retireForAnalysis(id)
-	}
 	if manual {
-		e.startObservationLocked(owner, r, result, cmd, nil)
+		e.startObservationLocked(ctx, r, result, cmd, nil)
 	}
 	return nil
 }
 
 func samePlayOwner(a, b domain.Session) bool {
-	return a.ID == b.ID && a.NativeSessionID == b.NativeSessionID && a.ModelID == b.ModelID && a.ThinkingLevel == b.ThinkingLevel && a.ServiceTier == b.ServiceTier && a.Harness == b.Harness
+	return ownerScope(a) == ownerScope(b)
 }

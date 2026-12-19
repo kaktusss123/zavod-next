@@ -825,7 +825,7 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil || req.SessionID == "" {
 			return nil, domain.ErrBadRequest
 		}
-		if req.ReadVersion >= playbookVersion && s.scheduleVersion < playbookVersion {
+		if req.ReadVersion >= isolatedAnalysisVersion && s.scheduleVersion < isolatedAnalysisVersion {
 			return nil, domain.ErrUnsupportedCapability
 		}
 		schedules, err := readPeerSchedules(ctx, svc, req)
@@ -1118,7 +1118,7 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 			if !ok {
 				return sub.NeedsResync()
 			}
-			if s.scheduleVersion < playbookVersion {
+			if s.scheduleVersion < isolatedAnalysisVersion {
 				for _, row := range delta.Upserts {
 					if s.hiddenSession(row) {
 						delta.RemovedIDs = append(slices.Clone(delta.RemovedIDs), row.ID)

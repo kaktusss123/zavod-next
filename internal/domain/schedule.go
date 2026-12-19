@@ -112,6 +112,7 @@ type SessionSchedules struct {
 	Problem           *ScheduleResult  `json:"problem,omitempty"`
 	AnalysisOnly      bool             `json:"analysisOnly,omitempty"`
 	AnalysisTarget    *AnalysisTarget  `json:"analysisTarget,omitempty"`
+	ReplacementPlan   string           `json:"replacementPlan,omitempty"`
 	AnalysisReason    string           `json:"analysisReason,omitempty"`
 	SupportsWatch     bool             `json:"supportsWatch,omitempty"`
 	GitTargets        []GitTarget      `json:"gitTargets,omitempty"`
@@ -143,8 +144,7 @@ type ScheduleChange struct {
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
 	Book    *Playbook
-	Runs    []PlaybookRun
-	Input   *BeginDirectInputReq
+	Runs    []ScheduleRun
 	Target  *AnalysisTarget
 	Quiet   bool
 	Mark    *ScheduleChange

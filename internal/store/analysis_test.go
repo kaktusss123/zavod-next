@@ -33,17 +33,17 @@ func TestAnalysisObservationSharesInputTransaction(t *testing.T) {
 			Rule: &domain.Schedule{ID: "rule", SessionID: id, State: domain.ScheduleActive,
 				Watch:    &domain.ScheduleWatch{InitialHead: "A", Head: "B"},
 				Analysis: &domain.AnalysisGrant{Plan: "plan", Limit: 1, Remaining: 1, Pending: "attempt"}},
-			Result: &domain.ScheduleResult{RuleID: "rule", Outcome: domain.ScheduleChanged, Head: "B",
+			Runs: []domain.ScheduleRun{{Result: domain.ScheduleResult{RuleID: "rule", Outcome: domain.ScheduleChanged, Head: "B",
 				Analysis: &domain.AnalysisRun{Status: "preparing", AttemptID: "attempt", TurnID: "turn", Plan: "plan"}},
-			Input: &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend,
-				Origin: domain.MessageOriginScheduleAnalysis, Text: "Git HEAD changed", Intake: input},
+				Input: &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend,
+					Origin: domain.MessageOriginScheduleAnalysis, Text: "Git HEAD changed", Intake: input}}},
 		}, nil
 	}
 
 	// A reserved result without a matching input would be an orphan on restart.
 	_, err = s.UpdateSchedule(ctx, id, check, func(view domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		u, err := save(view)
-		u.Input = nil
+		u.Runs[0].Input = nil
 		return u, err
 	})
 	if !errors.Is(err, domain.ErrConflict) {
@@ -93,9 +93,9 @@ func TestAnalysisProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 				identity := &domain.IntakeIdentity{Address: domain.IntakeAddress{NodeID: v.NodeID, NodeEpoch: v.NodeEpoch, CommandID: "input"}, Operation: domain.IntakeInput, Fingerprint: "hash"}
 				return domain.ScheduleUpdate{
 					Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"},
-					Rule:   &domain.Schedule{ID: "one", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: "attempt"}},
-					Result: &domain.ScheduleResult{RuleID: "one", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: "turn", AttemptID: "attempt"}},
-					Input:  &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "New change", Intake: identity},
+					Rule: &domain.Schedule{ID: "one", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: "attempt"}},
+					Runs: []domain.ScheduleRun{{Result: domain.ScheduleResult{RuleID: "one", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: "turn", AttemptID: "attempt"}},
+						Input: &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "New change", Intake: identity}}},
 				}, nil
 			})
 			if err != nil {

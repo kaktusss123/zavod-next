@@ -4146,7 +4146,7 @@ components:
       additionalProperties: false
       required: [action, expectedSeq]
       properties:
-        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, save_playbook, run_playbook, rerun_playbook] }
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, confirm_analysis_target, save_playbook, run_playbook, rerun_playbook] }
         playbook: { $ref: '#/components/schemas/Playbook' }
         playbookId: { type: string }
         playbookVersion: { type: integer }
@@ -4189,10 +4189,14 @@ components:
         analysisOnly: { type: boolean }
         background: { $ref: '#/components/schemas/Background' }
         analysisReason: { type: string }
+        replacementPlan:
+          type: string
+          description: Explicit consent to use a replacement Pi with this protected history and revoke its previous grants.
         analysisTarget:
           type: object
           required: [modelId, thinkingLevel, endpoint, instruction]
           properties:
+            fresh: { type: boolean }
             modelId: { type: string }
             thinkingLevel: { type: string }
             endpoint: { type: string }

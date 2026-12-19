@@ -38,7 +38,7 @@ func reserveInbox(t *testing.T, s *Store) (domain.SessionSchedules, *domain.Begi
 	target := &domain.AnalysisTarget{Fresh: true, ModelID: "test/local"}
 	rule := &domain.Schedule{ID: "file", State: domain.ScheduleActive, Spec: domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, BindingID: "project"}, Analysis: &domain.AnalysisGrant{Limit: 2, Remaining: 2}}
 	req := inboxInput(state, child)
-	seq := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.PlaybookRun{{
+	seq := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{{
 		Input: req, Create: &domain.CreateSessionCmd{SessionID: child, Harness: "pi", Kind: domain.SessionKindUser, Title: "Issue"}, Target: target,
 		Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "inbox", TargetSessionID: child, Playbook: book, Object: &domain.InboxRef{ID: "item", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: req.AttemptID, TurnID: req.TurnID}},
 	}}})
@@ -120,7 +120,7 @@ func TestPlaybookMixedSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 	manual := inboxInput(state, id)
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Target: &domain.AnalysisTarget{ModelID: "test/local"}, Runs: []domain.PlaybookRun{{
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Target: &domain.AnalysisTarget{ModelID: "test/local"}, Runs: []domain.ScheduleRun{{
 		Input: manual, Result: domain.ScheduleResult{Playbook: book, Trigger: "manual", TargetSessionID: id, Analysis: &domain.AnalysisRun{TurnID: manual.TurnID, AttemptID: manual.AttemptID}},
 	}}})
 	assertAlert := func(sid, want string) {
@@ -145,7 +145,7 @@ func TestPlaybookMixedSignals(t *testing.T) {
 	// An older watch has no explicit target and must remain visible independently.
 	watch := inboxInput(state, id+"-watch")
 	watch.SessionID = id
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &domain.Schedule{ID: "watch", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: watch.AttemptID}}, Input: watch, Result: &domain.ScheduleResult{RuleID: "watch", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: watch.TurnID, AttemptID: watch.AttemptID}}})
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &domain.Schedule{ID: "watch", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: watch.AttemptID}}, Runs: []domain.ScheduleRun{{Input: watch, Result: domain.ScheduleResult{RuleID: "watch", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: watch.TurnID, AttemptID: watch.AttemptID}}}}})
 	if _, err = s.FinishDelivery(ctx, watch.AttemptID, domain.DeliveryStateUncertain, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestPlaybookCreatedCapReuseAndLatestProjection(t *testing.T) {
 			"A": {Original: "h1", Fingerprint: "h1", SessionID: "bg-1", Version: "1"},
 		}},
 	}
-	seq1 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.PlaybookRun{{
+	seq1 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{{
 		Input:  req1,
 		Create: &domain.CreateSessionCmd{SessionID: "bg-1", Harness: "pi", Kind: domain.SessionKindUser, Title: "A"},
 		Target: target,
@@ -341,7 +341,7 @@ func TestPlaybookCreatedCapReuseAndLatestProjection(t *testing.T) {
 	rule2.Playback.Positions["B"] = domain.InboxPosition{Original: "hb", Fingerprint: "hb", SessionID: "bg-2", Version: "1"}
 	reqB := inboxInput(view, "bg-2")
 	if _, err := s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		return domain.ScheduleUpdate{Enabled: true, Rule: &rule2, Runs: []domain.PlaybookRun{{
+		return domain.ScheduleUpdate{Enabled: true, Rule: &rule2, Runs: []domain.ScheduleRun{{
 			Input:  reqB,
 			Create: &domain.CreateSessionCmd{SessionID: "bg-2", Harness: "pi", Kind: domain.SessionKindUser, Title: "B"},
 			Target: target,
@@ -359,7 +359,7 @@ func TestPlaybookCreatedCapReuseAndLatestProjection(t *testing.T) {
 	reqRetry.Intake.Address.CommandID = "retry-1"
 	ruleReuse := view.Rules[0]
 	if _, err := s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		return domain.ScheduleUpdate{Enabled: true, Rule: &ruleReuse, Runs: []domain.PlaybookRun{{
+		return domain.ScheduleUpdate{Enabled: true, Rule: &ruleReuse, Runs: []domain.ScheduleRun{{
 			Input: reqRetry,
 			Result: domain.ScheduleResult{
 				RuleID: ruleReuse.ID, Trigger: "inbox_retry", PreviousResultSeq: seq1 + 99,
@@ -375,7 +375,7 @@ func TestPlaybookCreatedCapReuseAndLatestProjection(t *testing.T) {
 	posA := ruleReuse.Playback.Positions["A"]
 	posA.Original, posA.Fingerprint, posA.Version = "h2", "h2", "2"
 	ruleReuse.Playback.Positions["A"] = posA
-	seq2 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &ruleReuse, Runs: []domain.PlaybookRun{{
+	seq2 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &ruleReuse, Runs: []domain.ScheduleRun{{
 		Input: reqRetry,
 		Result: domain.ScheduleResult{
 			RuleID: ruleReuse.ID, Trigger: "inbox_retry", PreviousResultSeq: seq1,
@@ -443,7 +443,7 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 		Spec:     domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, Daily: true, At: "09:00", Zone: "UTC", Reason: "Daily"},
 		Analysis: &domain.AnalysisGrant{Limit: 2, Remaining: 2},
 	}
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.PlaybookRun{
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{
 		{Input: req1, Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req1.AttemptID, TurnID: req1.TurnID}}},
 		{Input: req2, Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req2.AttemptID, TurnID: req2.TurnID}}},
 	}})
@@ -471,7 +471,7 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 	req3.CommandID, req3.AttemptID, req3.TurnID = "cmd-3", "att-3", "turn-3"
 	req3.Intake.Address.CommandID = "cmd-3"
 	rule3 := view.Rules[0]
-	seq3 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &rule3, Runs: []domain.PlaybookRun{
+	seq3 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &rule3, Runs: []domain.ScheduleRun{
 		{Input: req3, Result: domain.ScheduleResult{RuleID: rule3.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req3.AttemptID, TurnID: req3.TurnID}}},
 	}})
 	if _, err := s.FinishDelivery(ctx, req3.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {

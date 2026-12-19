@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
+  import { backgroundLabel } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
@@ -831,7 +832,7 @@
             </div>
 
             {#if item.background}
-              <div class="mt-1 truncate text-xs text-text-secondary">Фон · {item.background.objectId} · инструкция v{item.background.playbookVersion}</div>
+              <div class="mt-1 truncate text-xs text-text-secondary">{backgroundLabel(item.background)}</div>
             {/if}
             {#if item.scheduleAlert && freshness === "fresh"}
               <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {['unavailable','analysis_failed','analysis_uncertain'].includes(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">

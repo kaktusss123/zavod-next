@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pendingAnalysis } from "../../lib/schedulePresentation.js";
   import type { Schemas } from "../../gen/client.js";
 
   type View = Schemas["SessionSchedules"];
@@ -64,16 +65,17 @@
   }
 </script>
 
-{#snippet terms(book: Book, binding?: string)}
+{#snippet terms(book: Book, binding?: string, manual = false)}
   <strong>{book.name} · v{book.version}</strong>
   <div class="whitespace-pre-wrap rounded-md bg-white/5 p-2">{book.text}</div>
   <p>{owner} · {title} · Pi · {view.analysisTarget?.modelId} · {view.analysisTarget?.thinkingLevel} · {view.analysisTarget?.endpoint}</p>
   {#if binding}
-    <p>{project(binding) ?? "Проект отсоединён"} / zavod-inbox.json · уже имеющиеся и будущие новые ID. До двух за проверку. Для каждого отдельный разговор на этой машине. Лимит правила ограничивает и переданные ходы, и число созданных фоновых разговоров (до 10). Модели передаются инструкция и одна запись целиком, без истории владельца и подключения проекта.</p>
+    <p>{project(binding) ?? "Проект отсоединён"} / zavod-inbox.json · до двух новых задач за проверку, включая уже имеющиеся. Для каждого ID создадим отдельный разговор. Pi получит инструкцию и запись целиком, без истории рабочего разговора и доступа к проекту.</p>
+    <p>Лимит ограничивает и ходы, и число разговоров. Если передача не состоялась, можно повторить разбор в созданном разговоре.</p>
   {:else}
-    <p>Передадим инструкцию вместе с историей этого разговора. Он останется в режиме «Только анализ» и для ручного ввода, даже после отзыва.</p>
+    <p>Pi получит инструкцию в отдельном разговоре без истории рабочего разговора и без доступа к проектам. {manual ? "Для этого запуска создадим новый разговор." : "Следующие запуски используют ту же историю разбора."}</p>
   {/if}
-  <p>Без инструментов, команд и MCP. Переданный ход может быть платным, остановка не возвращает расход.</p>
+  <p>В фоне действует режим «Только анализ» без инструментов и MCP. Права здесь сохранятся. Переданный ход может быть платным. Остановка не возвращает расход.</p>
 {/snippet}
 
 <section class="space-y-2 border-t border-border-subtle pt-3" aria-label="Инструкции">
@@ -85,7 +87,7 @@
   </div>
   {#if draft}
     {@const latest = current(draft.id)}
-    {@const conflict = draft.id && latest?.version !== draft.version}
+    {@const conflict = !busy && draft.id && latest?.version !== draft.version}
     <form onsubmit={e => { e.preventDefault(); if (!conflict) void submit({action:"save_playbook",playbook:draft}); }}>
       <fieldset disabled={busy} class="m-0 min-w-0 space-y-2 border-0 p-0">
         <label>Название<input required maxlength="100" bind:value={draft.name} /></label>
@@ -112,7 +114,7 @@
     </form>
   {:else if once}
     <div class="space-y-2">
-      {@render terms(once)}
+      {@render terms(once, undefined, true)}
       <p>Ровно один ход сейчас, без очереди. Поручения и лимиты расписаний не изменятся.</p>
       {#if !once.runPlan || once.runPlan !== current(once.id)?.runPlan}
         <p role="alert">Условия изменились. Выберите инструкцию заново.</p>
@@ -124,16 +126,16 @@
   {:else if schedule}
     {@const spec = schedule.spec}
     {@const detached = !!spec.bindingId && !project(spec.bindingId)}
-    {@const stale = current(spec.playbookId)?.version !== spec.playbookVersion || (schedule.base && view.rules.find(r=>r.id===schedule?.base?.id)?.revision !== schedule.base.revision)}
+    {@const stale = !busy && (current(spec.playbookId)?.version !== spec.playbookVersion || (schedule.base && view.rules.find(r=>r.id===schedule?.base?.id)?.revision !== schedule.base.revision))}
     <form onsubmit={e => { e.preventDefault(); if (detached || stale) return; void submit({action:schedule?.base ? "edit" : "create",ruleId:schedule?.base?.id,spec}); }}>
       <fieldset disabled={busy} class="m-0 min-w-0 space-y-2 border-0 p-0">
         <strong>{current(spec.playbookId)?.name} · v{spec.playbookVersion}</strong>
         <label>Название правила<input required maxlength="300" bind:value={spec.reason} /></label>
-        <label>Где выполнять
+        <label>Источник
           {#key detached}
           <select disabled={!!schedule.base} value={spec.bindingId ?? ""} onchange={e => spec.bindingId = e.currentTarget.value || undefined}>
             {#if detached}<option disabled selected value={spec.bindingId}>Проект отсоединён</option>{/if}
-            <option value="">В этом разговоре, без файла</option>
+            <option value="">Только инструкция, без файла</option>
             {#each view.inboxTargets ?? [] as p (p.bindingId)}
               <option value={p.bindingId}>Новые задачи · {p.name} / zavod-inbox.json</option>
             {/each}
@@ -184,20 +186,18 @@
     {@const available = grant && !grant.revoked ? Math.max(0, grant.remaining - reserved) : 0}
     {@const exhausted = !!grant && !grant.revoked && grant.remaining <= 0 && reserved === 0}
     {@const maxReached = used >= 10}
+    {@const running = view.results.some(r => r.ruleId === rule.id && pendingAnalysis(r))}
     <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
       <h4 class="font-medium">{rule.spec.reason} · {active ? "Включено" : rule.state === "paused" ? (exhausted ? "На паузе · лимит исчерпан" : "На паузе") : "Отменено"}</h4>
-      <p>Ежедневно · {rule.spec.at} · {rule.spec.zone} · {file ? (project(file) ?? "Проект отсоединён") + " / zavod-inbox.json" : "Этот разговор"}</p>
+      <p>Ежедневно · {rule.spec.at} · {rule.spec.zone} · {file ? (project(file) ?? "Проект отсоединён") + " / zavod-inbox.json" : "Отдельный разговор Pi"}</p>
       {#if rule.nextAt}<p>Далее · {formatTime(rule.nextAt,rule.spec.zone)} · {rule.spec.zone}</p>{/if}
       <details><summary class="cursor-pointer">{book.name} · v{book.version}</summary><div class="whitespace-pre-wrap">{book.text}</div></details>
       {#if latest && book.version !== latest.version}<p>В правиле v{book.version}. Редакция v{latest.version} не применена.</p>{/if}
       {#if grant}
-        <div>{grant.revoked ? "Разрешение отозвано · " : exhausted ? "Лимит исчерпан · " : ""}Передано {used} из {grant.limit} · резерв {reserved} · доступно {available}</div>
+        <div>{grant.revoked ? "Разрешение отозвано · " : ""}Передано {used} из {grant.limit} · резерв {reserved} · доступно {available}</div>
         {#if file}
           <div>Создано разговоров {created} из {grant.limit}{#if created >= grant.limit} · {created >= 10 ? "предел правила" : "лимит разговоров достигнут"}{/if}</div>
         {/if}
-      {/if}
-      {#if rule.alert === "analysis_limit"}
-        <div class="text-accent">Лимит ходов исчерпан · правило поставлено на паузу</div>
       {/if}
       {#if check}
         <p>Сверка · {formatTime(check.checkedAt,rule.spec.zone)} · {rule.spec.zone}</p>
@@ -212,7 +212,7 @@
       {#if enabled && rule.state === "paused"}
         {#if maxReached}
           <div class="space-y-1.5">
-            <p>Достигнут предельный лимит правила (10 из 10). Для продолжения создайте новое правило.</p>
+            <p>Для продолжения создайте новое правило.{#if file} Оно заново проверит все входящие, включая ранее разобранные.{/if}</p>
             {#if latest}
               <button class="primary" disabled={busy} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
             {/if}
@@ -226,6 +226,8 @@
               <p>Лимит за всё время, включая {used} уже переданных. Неопределённая доставка тоже расходует ход. Пауза и правка отзывают согласие.</p>
               {#if reserved > 0}
                 <p>Ожидаем завершения текущей передачи (резерв {reserved}). Новое разрешение доступно после её завершения.</p>
+              {:else if running}
+                <p role="status">Ждём итог текущего разбора. Затем можно подтвердить новый лимит.</p>
               {/if}
               {#if file && created >= 10}
                 <p>Создано 10 из 10 разговоров — новые задачи это правило не откроет, но можно повторить непереданные разборы в прежних разговорах или создать новое правило.</p>
@@ -236,7 +238,7 @@
               <label>Общий лимит ходов ({used + 1}–10)
                 <input type="number" min={used+1} max="10" value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
               </label>
-              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit <= used || limit > 10 || reserved > 0}
+              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit <= used || limit > 10 || reserved > 0 || running}
                 onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
             </details>
           {/key}
