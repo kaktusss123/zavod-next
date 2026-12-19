@@ -57,7 +57,14 @@ export function syncWaveAnimation(
       return;
     }
     if (typeof requestAnimationFrame === "function") {
-      rafId = requestAnimationFrame(alignNow);
+      let ranSync = false;
+      const id = requestAnimationFrame(() => {
+        ranSync = true;
+        alignNow();
+      });
+      if (!ranSync) {
+        rafId = id;
+      }
     } else {
       queueMicrotask(alignNow);
     }
@@ -67,8 +74,9 @@ export function syncWaveAnimation(
     if (destroyed || !current.active || event.animationName !== current.animationName) {
       return;
     }
-    cancelPending();
-    alignNow();
+    if (rafId === null) {
+      scheduleAlign();
+    }
   };
 
   node.addEventListener("animationstart", handleAnimationStart);

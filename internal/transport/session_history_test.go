@@ -459,3 +459,56 @@ func TestLargeSessionHistoryAndPeerReconnect(t *testing.T) {
 		t.Fatalf("recovery loaded %d queue items and %d events", queueItems, replayedEvents)
 	}
 }
+
+func TestWebSocketEndpointsNegotiateCompression(t *testing.T) {
+	hubNode := newTestNode(t, "compress-hub", "Hub", domain.NodeRoleHub)
+	remote := newTestNode(t, "compress-peer", "Peer", domain.NodeRoleNode)
+	server, err := transport.NewServer(transport.Config{Engine: hubNode.engine, AuthStore: hubNode.store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubHTTP := httptest.NewServer(server)
+	t.Cleanup(func() {
+		hubHTTP.Close()
+		_ = server.Close()
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Browser /api/ws negotiates permessage-deflate when offered.
+	wsURL := "ws" + strings.TrimPrefix(hubHTTP.URL, "http") + "/api/ws"
+	conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		CompressionMode: websocket.CompressionNoContextTakeover,
+	})
+	if err != nil {
+		t.Fatalf("dial /api/ws: %v", err)
+	}
+	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "done") }()
+	if ext := resp.Header.Get("Sec-WebSocket-Extensions"); !strings.Contains(ext, "permessage-deflate") {
+		t.Fatalf("/api/ws Sec-WebSocket-Extensions = %q, want permessage-deflate", ext)
+	}
+
+	// Peer /api/peer/connect negotiates permessage-deflate via peer.Client.DialOnce.
+	cred := pairNodeViaHTTP(t, hubHTTP.URL, remote.nodeID, "Compress Peer")
+	tunnel, err := peer.NewClient(peer.ClientConfig{
+		HubURL:     hubHTTP.URL,
+		Credential: cred,
+		Engine:     remote.engine,
+	})
+	if err != nil {
+		t.Fatalf("peer.NewClient: %v", err)
+	}
+	peerConn, peerResp, err := tunnel.DialOnce(ctx)
+	if err != nil {
+		t.Fatalf("peer DialOnce: %v", err)
+	}
+	defer func() { _ = peerConn.Close(websocket.StatusNormalClosure, "done") }()
+	if peerResp == nil || !strings.Contains(peerResp.Header.Get("Sec-WebSocket-Extensions"), "permessage-deflate") {
+		var ext string
+		if peerResp != nil {
+			ext = peerResp.Header.Get("Sec-WebSocket-Extensions")
+		}
+		t.Fatalf("/api/peer/connect Sec-WebSocket-Extensions = %q, want permessage-deflate", ext)
+	}
+}

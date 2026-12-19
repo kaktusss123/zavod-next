@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	historyPageTarget = 2 << 20
-	historyPageRows   = 1024
+	historyPageTarget     = 2 << 20
+	historyPageRows       = 1024
+	historyScanBatchRows  = 1024
+	historyPageMaxRawRows = 16384
 )
 
 var _ domain.SessionHistoryReader = (*Store)(nil)
@@ -44,7 +46,7 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 	// ending at its captured tip can be read one page at a time, independently
 	// of concurrent commits or acknowledgement delays.
 	for next := header.BaseSeq; next < tip; {
-		events, err := s.readHistoryEventPage(ctx, sessionID, next, tip)
+		events, nextSeq, err := s.readHistoryEventPage(ctx, sessionID, next, tip)
 		if err != nil {
 			return err
 		}
@@ -53,7 +55,7 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 			// the incomplete snapshot as done.
 			return fmt.Errorf("session %q deleted during history read: %w", sessionID, domain.ErrNotFound)
 		}
-		next = events[len(events)-1].Seq
+		next = nextSeq
 		if err := send(domain.SessionHistoryPage{Events: events}); err != nil {
 			return err
 		}
@@ -190,39 +192,75 @@ func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send 
 	}
 }
 
-func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afterSeq, tip int64) (events []domain.StreamEvent, err error) {
+func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afterSeq, tip int64) (events []domain.StreamEvent, nextSeq int64, err error) {
 	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, afterSeq, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
 	if err != nil {
-		return nil, err
+		return nil, afterSeq, err
 	}
-	rows, err := tx.QueryContext(ctx, historyEventsSQL, sessionID, afterSeq, tip, historyPageRows)
+
+	comp := newHistoryEventCompactor()
+	rawCursor := afterSeq
+	rawScanned := 0
+
+	for rawCursor < tip && rawScanned < historyPageMaxRawRows && !comp.full() {
+		limit := min(historyScanBatchRows, historyPageMaxRawRows-rawScanned)
+		batchRows, hitLimit, scanErr := scanHistoryEventBatch(ctx, tx, secrets, sessionID, rawCursor, tip, limit, comp, &rawCursor, &rawScanned)
+		if scanErr != nil {
+			return nil, afterSeq, scanErr
+		}
+		if batchRows == 0 || hitLimit {
+			break
+		}
+	}
+	if rawScanned == 0 {
+		return nil, afterSeq, nil
+	}
+	out, err := comp.build()
 	if err != nil {
-		return nil, err
+		return nil, afterSeq, err
+	}
+	return out, rawCursor, nil
+}
+
+func scanHistoryEventBatch(
+	ctx context.Context,
+	tx *sql.Tx,
+	secrets secretProjectionState,
+	sessionID string,
+	afterSeq, tip int64,
+	limit int,
+	comp *historyEventCompactor,
+	rawCursor *int64,
+	rawScanned *int,
+) (batchRows int, hitLimit bool, err error) {
+	rows, err := tx.QueryContext(ctx, historyEventsSQL, sessionID, afterSeq, tip, limit)
+	if err != nil {
+		return 0, false, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	size := 0
+
 	for rows.Next() {
-		event, err := scanHistoryEvent(rows, secrets)
-		if err != nil {
-			return nil, err
+		event, scanErr := scanHistoryEvent(rows, secrets)
+		if scanErr != nil {
+			return batchRows, false, scanErr
 		}
-		evSize := estimateStreamEventBytes(event)
-		if len(events) > 0 && size+evSize > historyPageTarget {
-			break
+		if !comp.tryAdd(event) {
+			return batchRows, true, rows.Err()
 		}
-		events = append(events, event)
-		size += evSize
-		if size >= historyPageTarget {
-			break
+		batchRows++
+		*rawCursor = event.Seq
+		*rawScanned++
+		if comp.full() {
+			return batchRows, true, rows.Err()
 		}
 	}
-	return events, rows.Err()
+	return batchRows, false, rows.Err()
 }
 
 func estimateStreamEventBytes(ev domain.StreamEvent) int {

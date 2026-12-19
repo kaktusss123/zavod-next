@@ -822,4 +822,45 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       cafSpy.mockRestore();
     }
   });
+
+  it("mounts pinned-to-bottom lists at the bottom without mounting index 0 first", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 40 }, (_, idx) => ({
+      id: `turn-${idx}`,
+      label: `Turn ${idx}`,
+    }));
+    const state = createVirtualListTestState(initialItems);
+    const renderedIds = new Set<string>();
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => {
+        const item = getItem();
+        renderedIds.add(item.id);
+        return `<div data-turn-id="${item.id}">${item.label}</div>`;
+      },
+    }));
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        initialPinnedToBottom: true,
+        overscan: 3,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      expect(renderedIds.has("turn-39")).toBe(true);
+      expect(renderedIds.has("turn-0")).toBe(false);
+    } finally {
+      unmount(component);
+    }
+  });
 });

@@ -854,8 +854,17 @@
     const tools = segmentTools(seg);
     if (tools.length === 0) return seg.actionSummary;
     const categories: string[] = [];
+    let hasBash = false;
+    let hasRead = false;
+    let hasSearch = false;
     for (const t of tools) {
+      if (t.category === "bash" && hasBash && hasRead && hasSearch) {
+        continue;
+      }
       const cat = resolveToolDisplayCategory(t);
+      if (cat === "bash") hasBash = true;
+      else if (cat === "read") hasRead = true;
+      else if (cat === "search") hasSearch = true;
       if (!categories.includes(cat)) categories.push(cat);
     }
     return `${formatRussianStepCount(seg.actions.length)} · ${categories.join(", ")}`;
