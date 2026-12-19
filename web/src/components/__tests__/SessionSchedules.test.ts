@@ -315,6 +315,27 @@ it("does not offer a watch or advertise its permissions on a legacy owner", asyn
   }
 });
 
+it("suggests 09:00 tomorrow in local time only for a new watch", async () => {
+  const { component, dialog, view, refresh, button } = await open();
+  try {
+    vi.setSystemTime(new Date(2031, 11, 31, 23, 55));
+    view.enabled = view.supportsWatch = true;
+    await refresh();
+    const at = () => dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value;
+    button("Новое поручение").click();
+    await flushAll();
+    expect(at()).toBe("");
+    button("К списку").click();
+    await flushAll();
+    button("Следить за изменениями").click();
+    await flushAll();
+    expect(at()).toBe("2032-01-01T09:00");
+  } finally {
+    vi.useRealTimers();
+    await unmount(component);
+  }
+});
+
 it.each(["git", "review"])("explains a lost %s target while editing a watch", async (kind) => {
   const { component, dialog, api, view, refresh, button } = await open();
   try {
@@ -335,6 +356,7 @@ it.each(["git", "review"])("explains a lost %s target while editing a watch", as
     await flushAll();
     const target = dialog.querySelector("select")!;
     expect(target.value).toBe(git ? "repo" : reviewUrl);
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe(spec.at);
     view.gitTargets = [];
     view.reviewTargets = [];
     await refresh();

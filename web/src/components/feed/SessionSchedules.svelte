@@ -198,11 +198,16 @@
   function startEdit(rule?: Rule, watch = !!rule?.watch) {
     if (!view) return;
     error = "";
+    const now = new Date();
     draft = {
       base: rule, watch,
       spec: rule ? { ...rule.spec } : {
         zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-        at: "", daily: false, reason: "",
+        // datetime-local needs the local calendar date, independent of tomorrow's UTC offset.
+        at: watch
+          ? new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)).toISOString().slice(0, 16)
+          : "",
+        daily: false, reason: "",
       },
     };
   }
@@ -397,7 +402,9 @@
                       <p>Учитываем новые опубликованные ревью любого другого автора по текущей версии PR, без текста замечаний. Сверяем раз в минуту, до 100 ревью.</p>
                     {:else if draft.spec.bindingId}
                       <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
-                      <p>Сигнал о смене версии работает без модели. В истории можно добавить SHA в черновик и попросить рабочего агента проверить код.</p>
+                      {#if onQuote && !view.analysisOnly}
+                        <p>Для проверки кода оставьте сигнал без авторазбора. В истории нажмите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
+                      {/if}
                     {/if}
                   {/if}
                   {#if !draft.base && (view.inboxTargets?.length ?? 0) > (view.gitTargets?.length ?? 0)}
@@ -603,7 +610,7 @@
                           <summary class="cursor-pointer py-2 text-accent">Настроить авторазбор</summary>
                           <p>Только будущие изменения. На каждое до одного хода Pi в отдельном разговоре без инструментов и MCP. Последующие разборы этого правила сохранят свою историю.</p>
                           <p>{owner} · Pi · {model.modelId} · {model.thinkingLevel} · {model.endpoint}</p>
-                          <p>Передадим причину наблюдения и {rule.spec.reviewUrl ? "ссылку на PR, SHA, статус, время и ID ревью любого другого автора без текста замечаний" : "название проекта и SHA"}, без файлов и истории рабочего разговора.</p>
+                          <p>Разбор проходит без файлов и истории рабочего разговора. Передадим причину наблюдения и {rule.spec.reviewUrl ? "ссылку на PR, SHA, статус, время и ID ревью любого другого автора без текста замечаний" : "название проекта и SHA без текста коммита"}.</p>
                           {#if !rule.spec.reviewUrl}
                             <p>Pi может сверить версию с вашей целью. Чтобы изучить сам код, добавьте версию из истории в рабочий черновик.</p>
                           {/if}
