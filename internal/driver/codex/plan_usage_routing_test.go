@@ -508,9 +508,10 @@ func TestCodexToolOutputDeltaThrottlesAndOmitsRepeatedArguments(t *testing.T) {
 		if tc.ToolCallID != "cmd-noisy" {
 			continue
 		}
-		if tc.Status == domain.ToolCallStatusRunning {
+		switch tc.Status {
+		case domain.ToolCallStatusRunning:
 			runningEvents = append(runningEvents, tc)
-		} else if tc.Status == domain.ToolCallStatusCompleted {
+		case domain.ToolCallStatusCompleted:
 			cp := tc
 			completed = &cp
 		}
