@@ -123,8 +123,9 @@ func (c *Client) DialOnce(ctx context.Context) (*websocket.Conn, *http.Response,
 		headers.Set("Authorization", "Bearer "+c.credential)
 	}
 	conn, resp, err := websocket.Dial(dialCtx, c.wsURL, &websocket.DialOptions{
-		HTTPClient: c.httpClient,
-		HTTPHeader: headers,
+		HTTPClient:      c.httpClient,
+		HTTPHeader:      headers,
+		CompressionMode: websocket.CompressionNoContextTakeover,
 	})
 	if err != nil {
 		return nil, resp, err

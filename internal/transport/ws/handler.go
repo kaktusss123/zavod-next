@@ -88,7 +88,8 @@ func NewHandler(cfg Config) *Handler {
 // ServeHTTP upgrades an HTTP request to a multiplexed browser WebSocket connection.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: h.allowedOrigins,
+		OriginPatterns:  h.allowedOrigins,
+		CompressionMode: websocket.CompressionNoContextTakeover,
 	})
 	if err != nil {
 		return

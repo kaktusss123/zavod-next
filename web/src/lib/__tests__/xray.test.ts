@@ -3063,4 +3063,167 @@ describe("firstRegisteredAt delivery timestamp", () => {
     expect(turnlessTurn.userMessages[0].delivery?.firstRegisteredSeq).toBe(2);
     expect(turnlessTurn.userMessages[0].delivery?.firstRegisteredAt).toBe("2026-12-08T10:03:15.000Z");
   });
+
+  it("reuses unchanged earlier segments on incremental active-turn updates", () => {
+    const baseEvents: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:00.000Z",
+        payload: { kind: "turn", status: "started" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:01.000Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "bash",
+          category: "bash",
+          status: "completed",
+          summary: "echo first",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:02.000Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          messageId: "m-1",
+          text: "First update",
+          delta: false,
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:03.000Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-2",
+          name: "bash",
+          category: "bash",
+          status: "running",
+          summary: "echo second",
+        },
+      },
+    ];
+
+    const state1 = projectStreamTurnsIncremental(null, baseEvents, "root", 1, {
+      sessionId: "s1",
+    });
+    const nextEvents: StreamEvent[] = [
+      ...baseEvents,
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:04.000Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-2",
+          name: "bash",
+          category: "bash",
+          status: "completed",
+          summary: "echo second",
+          output: "done",
+        },
+      },
+    ];
+    const state2 = projectStreamTurnsIncremental(state1, nextEvents, "root", 1, {
+      sessionId: "s1",
+    });
+
+    expect(state1.turns).toHaveLength(1);
+    expect(state2.turns).toHaveLength(1);
+    // Unchanged earlier action_group and assistant_message keep exact object identity.
+    expect(state2.turns[0]!.segments[0]).toBe(state1.turns[0]!.segments[0]);
+    expect(state2.turns[0]!.segments[1]).toBe(state1.turns[0]!.segments[1]);
+    // Updated trailing action_group produces a fresh segment with updated tool status.
+    expect(state2.turns[0]!.segments[2]).not.toBe(state1.turns[0]!.segments[2]);
+  });
+
+  it("closes an open streaming thinking block when a subsequent tool_call or assistant message arrives", () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:00.000Z",
+        payload: { kind: "turn", status: "started" },
+      },
+      {
+        seq: 2,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:01.000Z",
+        payload: { kind: "thinking", text: "Plan step 1", delta: true },
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:02.000Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-1",
+          name: "bash",
+          category: "bash",
+          status: "completed",
+          summary: "echo ok",
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:03.000Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          messageId: "m-1",
+          text: "Done step 1",
+          delta: false,
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-08T10:00:04.000Z",
+        payload: { kind: "thinking", text: "Still thinking...", delta: true },
+      },
+    ];
+    const [turn] = projectStreamTurns(events, "root", { sessionId: "s1" });
+    expect(turn.segments).toHaveLength(3);
+    const firstGroup = turn.segments[0]!;
+    expect(firstGroup.kind).toBe("action_group");
+    if (firstGroup.kind === "action_group") {
+      expect(firstGroup.hasRunningAction).toBe(false);
+      expect(firstGroup.actions[0]).toMatchObject({ kind: "thinking", finished: true });
+    }
+    const lastGroup = turn.segments[2]!;
+    expect(lastGroup.kind).toBe("action_group");
+    if (lastGroup.kind === "action_group") {
+      expect(lastGroup.hasRunningAction).toBe(true);
+      expect(lastGroup.actions[0]).toMatchObject({ kind: "thinking", finished: false });
+    }
+  });
 });

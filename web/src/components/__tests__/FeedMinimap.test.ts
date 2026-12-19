@@ -333,12 +333,13 @@ describe("FeedMinimap interaction, geometry, and keyboard navigation", () => {
       expect(scroller.scrollTop).toBeLessThan(100);
       expect(scroller.querySelector('[data-turn-id="turn-0"]')).not.toBeNull();
 
-      // Jump 2: from already-unpinned state across >overscan to turn 14 — must stay at turn 14.
+      // Jump 2: from already-unpinned state across >overscan to turn 14 — must stay at turn 14
+      // (14 * 140px estimated height when initial bottom-pinned mount skips rows 0..7).
       marks[14]!.click();
       flushSync();
       await tick();
       flushSync();
-      expect(scroller.scrollTop).toBeGreaterThanOrEqual(2000);
+      expect(scroller.scrollTop).toBeGreaterThanOrEqual(1900);
       expect(scroller.querySelector('[data-turn-id="turn-14"]')).not.toBeNull();
       // Scroll listener / ResizeObserver must NOT be recreated when inViewTurnIds updates.
       expect(observerConstructCount).toBe(observersAfterMount);

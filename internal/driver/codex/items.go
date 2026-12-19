@@ -172,8 +172,6 @@ func (s *Session) emitCommandExecution(ctx context.Context, threadID, streamID, 
 			name:      "bash",
 			category:  category,
 			cwd:       item.Cwd,
-			summary:   item.Command,
-			rawArgs:   rawArgs,
 			output:    output,
 			startedAt: cloneTimePtr(startedAt),
 		}

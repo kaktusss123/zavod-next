@@ -258,10 +258,30 @@ func TestLateSecretMarkLiveResync(t *testing.T) {
 		t.Fatalf("cursor SubscribeSession ResyncReason = %q, want %q", cursorSub.Initial().ResyncReason, domain.ResyncReasonSeqGap)
 	}
 
-	// 6. Cursor reconnect via StreamSessionHistory forces BaseSeq=0 and contains no sentinel.
+	// 6. Store holds exactly 2 committed redacted tc-late events (no duplicate from OnDialogCancel),
+	// and cursor reconnect via StreamSessionHistory forces BaseSeq=0 with no sentinel and compacts
+	// the two same-turn tc-late updates into a single redacted failed tool_call event.
+	rawToolEvents, err := realStore.ReadToolCallEventsAfter(ctx, sess.Session.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var committedLateEvents int
+	for _, ev := range rawToolEvents {
+		if strings.Contains(string(ev.PayloadJSON), sentinel) {
+			t.Fatalf("sentinel leaked in stored tool_call event seq=%d: %s", ev.Seq, ev.PayloadJSON)
+		}
+		if strings.Contains(string(ev.PayloadJSON), `"tc-late"`) {
+			committedLateEvents++
+		}
+	}
+	if committedLateEvents != 2 {
+		t.Fatalf("stored tc-late tool_call events = %d, want 2 (original redacted + single committed late mark, no duplicate)", committedLateEvents)
+	}
+
 	var (
-		baseSeq      int64 = -1
-		secretEvents int
+		baseSeq       int64 = -1
+		secretEvents  int
+		compactedLast domain.ToolCallEventPayload
 	)
 	histSub, err := eng.StreamSessionHistory(ctx, sess.Session.ID, "epoch-1", preMarkSeq, func(_ context.Context, page domain.SessionHistoryPage) error {
 		if page.Index == 0 {
@@ -278,6 +298,9 @@ func TestLateSecretMarkLiveResync(t *testing.T) {
 			}
 			if ev.Kind == domain.StreamEventKindToolCall && strings.Contains(string(ev.PayloadJSON), `"tc-late"`) {
 				secretEvents++
+				if err := json.Unmarshal(ev.PayloadJSON, &compactedLast); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		return nil
@@ -289,7 +312,7 @@ func TestLateSecretMarkLiveResync(t *testing.T) {
 	if baseSeq != 0 {
 		t.Fatalf("cursor StreamSessionHistory BaseSeq = %d, want 0", baseSeq)
 	}
-	if secretEvents != 2 {
-		t.Fatalf("tc-late tool_call events = %d, want 2 (original redacted + single committed late mark, no duplicate)", secretEvents)
+	if secretEvents != 1 || compactedLast.Status != domain.ToolCallStatusFailed {
+		t.Fatalf("compacted tc-late history events = %d (last status=%q), want 1 with status=%q", secretEvents, compactedLast.Status, domain.ToolCallStatusFailed)
 	}
 }
