@@ -106,7 +106,8 @@ func (e *Engine) ruleAnalysisIssue(ctx context.Context, state domain.SessionSche
 		}
 	}
 	if id := r.Playback.SessionID; id != "" {
-		if _, reason := e.analysisHistory(ctx, id, target); reason != "" {
+		if child, reason := e.analysisHistory(ctx, id, target); reason != "" {
+			reason = analysisIssueReason(reason, child.Analysis, &target)
 			return &domain.AnalysisIssue{Reason: reason, TargetSessionID: id}
 		}
 	}

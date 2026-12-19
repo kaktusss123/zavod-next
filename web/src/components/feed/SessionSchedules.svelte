@@ -74,6 +74,7 @@
     pi_installation: "на машине владельца не настроен запуск Pi",
     plan_changed: "условия изменились", session_changed: "сессия изменилась",
     analysis_target_changed: "условия запуска Pi изменились",
+    analysis_profile_changed: "для этого разбора верните прежние модель, уровень и адрес сервиса Pi",
     before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
     unsupported: "на этой машине нет исполнителя Pi", history_required: "сначала отправьте сообщение в рабочем разговоре",
     pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
@@ -327,10 +328,15 @@
     {@const issue = rule.analysisIssue}
     {@const target = issue.targetSessionId}
     <div class="space-y-1 text-status-danger" role="status">
-      {#if issue.reason === "analysis_target_changed"}
-        <p>Изменились условия запуска Pi. Проверьте их в разговоре разбора, затем заново разрешите авторазбор.</p>
+      {#if issue.reason === "analysis_target_changed" || issue.reason === "analysis_profile_changed"}
+        {@const profileChanged = issue.reason === "analysis_profile_changed"}
+        {#if profileChanged}
+          <p>Модель, уровень или адрес сервиса Pi отличаются от параметров разбора. Верните прежние настройки или создайте {rule.watch ? "новое наблюдение" : "новое правило"}.</p>
+        {:else}
+          <p>Изменились условия запуска Pi. Проверьте их в разговоре разбора, затем заново разрешите авторазбор.</p>
+        {/if}
         {#if target && onScheduleLink && !missing(target)}
-          <button disabled={busy} onclick={() => follow(target)}>Проверить установку Pi</button>
+          <button disabled={busy} onclick={() => follow(target)}>{profileChanged ? "Параметры разбора" : "Проверить установку Pi"}</button>
         {/if}
       {:else if issue.reason === "plan_changed"}
         <p>Условия изменились. {rule.watch ? "Отключите разборы" : "Поставьте правило на паузу"} и подтвердите их заново.</p>
@@ -544,10 +550,12 @@
               {#if view.analysisOnly}
                 <div class="space-y-1">
                   <strong>Только анализ</strong>
+                  {#if view.analysisTarget}
+                    <p>{view.analysisTarget.modelId} · {view.analysisTarget.thinkingLevel} · {view.analysisTarget.endpoint}</p>
+                  {/if}
                   {#if view.replacementPlan && view.analysisTarget}
                     {#key view.replacementPlan}
                       <p>Установка Pi изменилась на машине «{owner}». Подтвердите её, чтобы продолжить с прежней историей без инструментов.</p>
-                      <p>{view.analysisTarget.modelId} · {view.analysisTarget.thinkingLevel} · {view.analysisTarget.endpoint}</p>
                       <p>Отзовём прежнее разрешение на авторазбор. Подтверждение не запускает модель.</p>
                       <button class="primary" disabled={busy} onclick={() => change("confirm_analysis_target")}>Подтвердить новую установку Pi</button>
                     {/key}

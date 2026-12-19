@@ -921,6 +921,13 @@ it("routes both kinds of reused history to the affected conversation for recover
     const links = [...dialog.querySelectorAll("button")].filter(b => b.textContent?.includes("Проверить установку Pi"));
     expect(links).toHaveLength(2);
     expect(dialog.textContent).not.toContain("Разрешить авторазбор");
+    view.rules[0]!.analysisIssue!.reason = "analysis_profile_changed";
+    await refresh();
+    const watch = [...dialog.querySelectorAll("section")].find(s => s.querySelector("h3")?.textContent === "Observe")!;
+    expect(watch.textContent).not.toContain("Проверить установку Pi");
+    expect(watch.textContent).toContain("прежние настройки");
+    expect(watch.textContent).toContain("новое наблюдение");
+    expect(watch.textContent).toContain("Параметры разбора");
     links.find(b => b.closest("#schedule-rule-p1"))!.click();
     await flushAll();
     expect(onScheduleLink).toHaveBeenCalledWith("work", "second");

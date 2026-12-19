@@ -54,6 +54,36 @@ func TestAnalysisChecksCurrentSourceAfterStartup(t *testing.T) {
 	check(false)
 }
 
+type analysisHistoryStore struct {
+	domain.Store
+	child domain.Session
+}
+
+func (s analysisHistoryStore) GetSession(context.Context, string) (domain.Session, error) {
+	return s.child, nil
+}
+
+func TestAnalysisIssueDistinguishesProfileFromInstallation(t *testing.T) {
+	bound := domain.AnalysisTarget{Fresh: true, ModelID: "lab/first", Endpoint: "local", Identity: "old"}
+	child := domain.Session{ID: "child", Harness: "pi", Analysis: &bound}
+	e := &Engine{store: analysisHistoryStore{child: child}}
+	rule := domain.Schedule{State: domain.SchedulePaused, Analysis: &domain.AnalysisGrant{}, Playback: domain.Playback{SessionID: "child"}}
+	check := func(target domain.AnalysisTarget, reason string) {
+		t.Helper()
+		issue := e.ruleAnalysisIssue(context.Background(), domain.SessionSchedules{}, rule, target, "")
+		if issue == nil || issue.Reason != reason || issue.TargetSessionID != "child" {
+			t.Fatalf("expected %q for child, got %+v", reason, issue)
+		}
+	}
+	next := bound
+	next.ModelID = "lab/second"
+	check(next, "analysis_profile_changed")
+	next.Identity = "other"
+	check(next, "analysis_profile_changed")
+	next.ModelID = bound.ModelID
+	check(next, domain.DeliveryErrorAnalysisTargetChanged)
+}
+
 func TestAnalysisReplacementIsBoundToHistory(t *testing.T) {
 	old := domain.AnalysisTarget{ModelID: "lab/model", Endpoint: "local", HistoryID: "one", Identity: "old"}
 	state := domain.SessionSchedules{NodeID: "work", NodeEpoch: "v1", SessionID: "id", AnalysisOnly: true, AnalysisTarget: &old}

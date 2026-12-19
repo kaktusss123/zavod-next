@@ -35,13 +35,25 @@ func (e *Engine) compatibleInstallation(ctx context.Context, s domain.Session) e
 	return nil
 }
 
+// Installation identity can change independently of the approved model and history.
+func sameAnalysisProfile(saved, current domain.AnalysisTarget) bool {
+	saved.Identity = current.Identity
+	return saved == current
+}
+
+// Only a new installation can be confirmed in the previous conversation.
+func analysisIssueReason(reason string, saved, current *domain.AnalysisTarget) string {
+	if reason == domain.DeliveryErrorAnalysisTargetChanged && saved != nil && current != nil && !sameAnalysisProfile(*saved, *current) {
+		return "analysis_profile_changed"
+	}
+	return reason
+}
+
 func replacementPlan(s domain.SessionSchedules, installed domain.AnalysisTarget) string {
 	if s.AnalysisTarget == nil || installed.Identity == "" || installed.Identity == s.AnalysisTarget.Identity {
 		return ""
 	}
-	expected := *s.AnalysisTarget
-	expected.Identity = installed.Identity
-	if expected != installed {
+	if !sameAnalysisProfile(*s.AnalysisTarget, installed) {
 		return ""
 	}
 	return fingerprint([]any{"replace-pi", s.NodeID, s.NodeEpoch, s.SessionID, s.AnalysisTarget, installed})

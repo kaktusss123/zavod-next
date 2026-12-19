@@ -183,7 +183,7 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 				fu.Reason = "unavailable"
 			default:
 				if reason := e.verifyBackgroundTarget(ctx, owner, targetSess, r.Playback.Target); reason != "" {
-					fu.Reason = reason
+					fu.Reason = analysisIssueReason(reason, targetSess.Analysis, state.AnalysisTarget)
 				} else {
 					fu.Plan = followUpPlan(*state, r, *proj, targetSess, res.Seq, res.Object.ID, pos.Version, pos.Fingerprint, mode)
 				}
