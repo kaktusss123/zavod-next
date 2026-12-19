@@ -87,13 +87,17 @@ func TestAnalysisDeletedTargetSettlesWatch(t *testing.T) {
 				}
 				want = 0
 			}
-			if _, err := s.DeleteSession(ctx, req.SessionID); err != nil {
+			deleted, err := s.DeleteSession(ctx, req.SessionID)
+			if err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
 				view, err := s.SessionSchedules(ctx, state.SessionID)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if view.Seq != deleted.Seq {
+					t.Fatalf("owner schedule seq = %d, want deletion seq %d", view.Seq, deleted.Seq)
 				}
 				grant := view.Rules[0].Analysis
 				if !grant.Revoked || grant.Pending != "" || grant.Remaining != want || view.Rules[0].Playback.SessionID != "" || view.Results[0].Analysis.Status != "deleted" {

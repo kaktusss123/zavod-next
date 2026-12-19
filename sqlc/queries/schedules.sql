@@ -156,7 +156,8 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
     AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
     AND (
       EXISTS (
-        SELECT 1 FROM stream_events e
+        -- Seek one turn. Scanning a target's past failures once per unread result is quadratic.
+        SELECT 1 FROM stream_events e INDEXED BY analysis_turn
         WHERE e.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
          AND e.turn_id=CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)
          AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
