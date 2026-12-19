@@ -567,12 +567,15 @@
                 <details class="space-y-2">
                   <summary class="cursor-pointer py-2 text-accent">Как настроить разборы</summary>
                   <p>На машине «{owner}» укажите один абсолютный путь к проверенному Pi в <code>ZAVOD_ANALYSIS_PI</code> и <code class="whitespace-nowrap">--pi-bin</code>. В настройках Pi оставьте команду и окружение по умолчанию.</p>
-                  <p><strong>Внешняя модель</strong> · <code>opencode-go/deepseek-v4.1-flash</code> с уровнем <code>high</code>. Нужен <code>OPENCODE_API_KEY</code> в окружении сервера.</p>
-                  <p><strong>Локальная модель</strong> · задайте <code>ZAVOD_ANALYSIS_URL</code> по полю <code>baseUrl</code> из <code>models.json</code> Pi. Нужен <code>openai-completions</code> без ключа, например <code>http://127.0.0.1:8080/v1</code>.</p>
                   {#if summary.harness === "pi"}
                     <p>Pi использует модель и уровень этого разговора.</p>
                   {:else}
-                    <p>Для локальной модели укажите также <code>ZAVOD_ANALYSIS_MODEL=provider/model</code>. Для внешней оставьте обе локальные переменные незаданными.</p>
+                    <p>Для разбора выберите один из двух вариантов Pi. Модель рабочего разговора сохранится.</p>
+                  {/if}
+                  <p><code>opencode-go/deepseek-v4.1-flash</code> с уровнем <code>high</code> — единственная поддерживаемая внешняя модель. Нужен <code>OPENCODE_API_KEY</code> в окружении сервера.</p>
+                  <p><strong>Локальная модель</strong> требует сервера <code>openai-completions</code> без проверки ключа. Задайте <code>ZAVOD_ANALYSIS_URL</code> по полю <code>baseUrl</code> из <code>models.json</code> Pi, например <code>http://127.0.0.1:8080/v1</code>.</p>
+                  {#if summary.harness !== "pi"}
+                    <p>Для локальной модели добавьте <code>ZAVOD_ANALYSIS_MODEL=provider/model</code>. Для внешней оставьте обе локальные переменные незаданными.</p>
                   {/if}
                   <p>Перезапустите сервер и вернитесь в «Поручения». Справка — <code class="whitespace-nowrap">zavod serve --help</code>.</p>
                 </details>

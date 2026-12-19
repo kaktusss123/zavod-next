@@ -131,12 +131,13 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 Optional session analysis on this node (notifications work without it)
   Set ZAVOD_ANALYSIS_PI and --pi-bin to the same trusted absolute Pi path.
   Leave the Pi launch command and environment overrides empty in Settings.
-  A Pi owner keeps its supported model. Codex and agy use the hosted
+  A Pi owner keeps its supported model and level. Codex and agy use the hosted
   model by default or the local model configured below.
     Hosted    opencode-go/deepseek-v4.1-flash high with OPENCODE_API_KEY
               and neither local variable set.
     Local     ZAVOD_ANALYSIS_URL matching the openai-completions baseUrl
-              in Pi models.json (e.g. http://127.0.0.1:8080/v1, no key).
+              in Pi models.json (e.g. http://127.0.0.1:8080/v1).
+              The local service must accept a placeholder API key.
               For Codex and agy also set ZAVOD_ANALYSIS_MODEL=provider/model.
   Restart this server, then approve analysis in the session.`)
 	}

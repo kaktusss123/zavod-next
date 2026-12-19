@@ -181,6 +181,11 @@
         <p class="text-[0.75rem] text-text-muted">
           Применяется к новым сессиям {harness} на узле {nodeDisplayName}. Значения переменных не показываются в сводке.
         </p>
+        {#if harness === "pi" && (cmdDraft.trim() || envDraft.trim())}
+          <p class="text-xs text-status-warning">
+            С такой настройкой разборы на этой машине недоступны. Чтобы их включить, оставьте оба поля пустыми.
+          </p>
+        {/if}
       </div>
 
       {#if saveError}

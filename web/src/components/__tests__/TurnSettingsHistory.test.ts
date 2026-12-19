@@ -133,6 +133,8 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
 
       const t1Toggle = t1?.querySelector<HTMLButtonElement>('[data-settings-toggle="true"]');
       expect(t1Toggle).not.toBeNull();
+      // Keep the control in the actions row, reachable without keyboard focus.
+      expect(t1Toggle?.parentElement).toBe(t1Meta);
       expect(t1Toggle?.textContent).not.toContain("Расхождение");
       t1Toggle?.click();
       flushSync();

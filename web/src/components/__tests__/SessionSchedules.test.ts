@@ -42,9 +42,9 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
   document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
   await flushAll();
   const dialog = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
-  const refresh = async () => {
+  const refresh = async (harness = summary.harness) => {
     view.seq++;
-    source.set({ ...summary, scheduleSeq: view.seq });
+    source.set({ ...summary, harness, scheduleSeq: view.seq });
     await flushAll();
   };
   const setOnline = async (next: boolean) => {
@@ -103,18 +103,24 @@ it("explains server setup once for both watches and manual playbooks without off
     }];
     view.playbooks = [{ id: "p", name: "Daily", text: "Summarize", version: 1 }];
     view.analysisReason = "pi_installation";
-    await refresh();
+    await refresh("pi");
     expect(dialog.textContent).toContain("запуск Pi");
     expect(dialog.textContent?.match(/Как настроить разборы/g)).toHaveLength(1);
     expect(button("Выполнить один раз").disabled).toBe(true);
     expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_PI");
     expect(dialog.textContent).toContain("--pi-bin");
+    expect(dialog.textContent).toContain("модель и уровень этого разговора");
+    expect(dialog.textContent).toContain("единственная поддерживаемая внешняя модель");
+    expect(dialog.textContent).not.toContain("ZAVOD_ANALYSIS_MODEL");
     expect(dialog.textContent).not.toContain("Настроить авторазбор");
     view.enabled = false;
     view.rules = [];
     view.analysisReason = "configuration";
-    await refresh();
+    await refresh("agy");
     expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_URL");
+    expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_MODEL=provider/model");
+    expect(dialog.textContent).not.toContain("модель и уровень этого разговора");
+    expect(dialog.textContent).toContain("без проверки ключа");
     expect(dialog.textContent).toContain("OPENCODE_API_KEY");
     expect(dialog.textContent).not.toContain("pi_installation");
     expect(api.changeSchedule).not.toHaveBeenCalled();
