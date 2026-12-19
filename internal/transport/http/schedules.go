@@ -9,7 +9,7 @@ import (
 )
 
 type schedulePeers interface {
-	SessionSchedules(context.Context, string, string) (domain.SessionSchedules, error)
+	SessionSchedules(context.Context, string, string, int64) (domain.SessionSchedules, error)
 }
 
 func (s *Server) GetSessionSchedules(ctx context.Context, req api.GetSessionSchedulesRequestObject) (api.GetSessionSchedulesResponseObject, error) {
@@ -18,12 +18,23 @@ func (s *Server) GetSessionSchedules(ctx context.Context, req api.GetSessionSche
 		return nil, err
 	}
 	var state domain.SessionSchedules
+	var before int64
+	if req.Params.Before != nil {
+		before = *req.Params.Before
+		if before <= 0 {
+			return nil, domain.ErrBadRequest
+		}
+	}
 	if local {
 		svc, ok := s.engine.(domain.ScheduleReader)
 		if !ok {
 			return nil, domain.ErrUnsupportedCapability
 		}
-		state, err = svc.SessionSchedules(ctx, req.Id)
+		if before == 0 {
+			state, err = svc.SessionSchedules(ctx, req.Id)
+		} else {
+			state, err = svc.SchedulePage(ctx, req.Id, before)
+		}
 	} else {
 		if s.peers == nil {
 			return nil, domain.ErrNodeOffline
@@ -32,7 +43,7 @@ func (s *Server) GetSessionSchedules(ctx context.Context, req api.GetSessionSche
 		if !ok {
 			return nil, domain.ErrUnsupportedCapability
 		}
-		state, err = peers.SessionSchedules(ctx, req.NodeId, req.Id)
+		state, err = peers.SessionSchedules(ctx, req.NodeId, req.Id, before)
 	}
 	if err != nil {
 		return nil, err

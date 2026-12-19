@@ -253,6 +253,7 @@ type SessionSchedule struct {
 	DueAt     int64
 	Alert     string
 	Seq       int64
+	Watch     string
 }
 
 type SessionScheduleAccess struct {
@@ -267,6 +268,8 @@ type SessionScheduleResult struct {
 	Seq       int64
 	SessionID string
 	Result    string
+	WatchID   string
+	Signal    string
 }
 
 type SessionSearchFt struct {

@@ -105,7 +105,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
   it("shows schedule signals across 12 sessions including snoozed ones and restores the manual list", async () => {
     const stores = createTestStores();
     stores.shell.sessionsByNode["node-local"] = Array.from({ length: 12 }, (_, i) =>
-      makeSummary("node-local", "s" + i, { scheduleAlert: i > 9 ? "missing" : undefined }),
+      makeSummary("node-local", "s" + i, { scheduleAlert: i === 11 ? "unavailable" : i > 9 ? "missing" : undefined }),
     );
     stores.snooze.snoozeForever("node-local", "s11", { silent: true });
     const layout = new LayoutStore({ viewportWidth: 390, storage: null });
@@ -120,6 +120,9 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       const before = items();
       expect(before).toHaveLength(11);
       expect(filter.textContent).toContain("2");
+      expect(filter.getAttribute("aria-label")).toContain("сбой");
+      expect(filter.classList.contains("text-status-danger")).toBe(true);
+      expect(host.querySelector('[data-testid="sidebar-signal-schedules"]')?.classList.contains("bg-status-danger")).toBe(true);
       filter.click();
       await flushAll();
       expect(items()).toHaveLength(2);

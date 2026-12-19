@@ -10,37 +10,101 @@ import (
 )
 
 const addScheduleResult = `-- name: AddScheduleResult :exec
-INSERT INTO session_schedule_results(seq,session_id,result) VALUES (?, ?, ?)
+INSERT INTO session_schedule_results(seq,session_id,result,watch_id,signal) VALUES (?, ?, ?, ?, ?)
 `
 
 type AddScheduleResultParams struct {
 	Seq       int64
 	SessionID string
 	Result    string
+	WatchID   string
+	Signal    string
 }
 
 func (q *Queries) AddScheduleResult(ctx context.Context, arg AddScheduleResultParams) error {
-	_, err := q.db.ExecContext(ctx, addScheduleResult, arg.Seq, arg.SessionID, arg.Result)
+	_, err := q.db.ExecContext(ctx, addScheduleResult,
+		arg.Seq,
+		arg.SessionID,
+		arg.Result,
+		arg.WatchID,
+		arg.Signal,
+	)
+	return err
+}
+
+const clearWatchFailure = `-- name: ClearWatchFailure :exec
+UPDATE session_schedule_results SET signal='', result=json_set(result,'$.hidden',json('true'))
+WHERE watch_id=? AND signal='unavailable'
+`
+
+func (q *Queries) ClearWatchFailure(ctx context.Context, watchID string) error {
+	_, err := q.db.ExecContext(ctx, clearWatchFailure, watchID)
+	return err
+}
+
+const deferWatchPoll = `-- name: DeferWatchPoll :exec
+UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?
+`
+
+type DeferWatchPollParams struct {
+	DueAt     int64
+	Watch     string
+	SessionID string
+	ID        string
+}
+
+func (q *Queries) DeferWatchPoll(ctx context.Context, arg DeferWatchPollParams) error {
+	_, err := q.db.ExecContext(ctx, deferWatchPoll,
+		arg.DueAt,
+		arg.Watch,
+		arg.SessionID,
+		arg.ID,
+	)
+	return err
+}
+
+const invalidateScheduleChecks = `-- name: InvalidateScheduleChecks :exec
+UPDATE session_schedule_access SET seq=? WHERE session_id=?
+`
+
+type InvalidateScheduleChecksParams struct {
+	Seq       int64
+	SessionID string
+}
+
+func (q *Queries) InvalidateScheduleChecks(ctx context.Context, arg InvalidateScheduleChecksParams) error {
+	_, err := q.db.ExecContext(ctx, invalidateScheduleChecks, arg.Seq, arg.SessionID)
 	return err
 }
 
 const listScheduleResults = `-- name: ListScheduleResults :many
-SELECT result FROM session_schedule_results WHERE session_id=? ORDER BY seq DESC LIMIT 100
+SELECT seq, result FROM session_schedule_results WHERE session_id=?1
+ AND (CAST(?2 AS INTEGER)=0 OR seq<?2) ORDER BY seq DESC LIMIT 100
 `
 
-func (q *Queries) ListScheduleResults(ctx context.Context, sessionID string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listScheduleResults, sessionID)
+type ListScheduleResultsParams struct {
+	SessionID string
+	BeforeSeq int64
+}
+
+type ListScheduleResultsRow struct {
+	Seq    int64
+	Result string
+}
+
+func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResultsParams) ([]ListScheduleResultsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listScheduleResults, arg.SessionID, arg.BeforeSeq)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []ListScheduleResultsRow{}
 	for rows.Next() {
-		var result string
-		if err := rows.Scan(&result); err != nil {
+		var i ListScheduleResultsRow
+		if err := rows.Scan(&i.Seq, &i.Result); err != nil {
 			return nil, err
 		}
-		items = append(items, result)
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -90,7 +154,7 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, target interface{}) (
 }
 
 const listSchedules = `-- name: ListSchedules :many
-SELECT main.id, main.session_id, main.spec, main.state, main.due_at, main.alert, main.seq FROM session_schedules main
+SELECT main.id, main.session_id, main.spec, main.state, main.due_at, main.alert, main.seq, main.watch FROM session_schedules main
 WHERE main.session_id=?1
   AND (state IN ('active','paused') OR alert<>'' OR main.id IN (
     SELECT recent.id FROM session_schedules recent WHERE recent.session_id=?1
@@ -116,6 +180,7 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 			&i.DueAt,
 			&i.Alert,
 			&i.Seq,
+			&i.Watch,
 		); err != nil {
 			return nil, err
 		}
@@ -131,13 +196,15 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 }
 
 const nextSchedule = `-- name: NextSchedule :one
-SELECT r.id, r.session_id, r.spec, r.state, r.due_at, r.alert, r.seq, a.seq AS access_seq
+SELECT r.id, r.session_id, r.spec, r.state, r.due_at, r.alert, r.seq, r.watch, a.seq AS access_seq
 FROM session_schedules r
 JOIN session_schedule_access a ON a.session_id=r.session_id
 JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
 JOIN sessions s ON s.id=r.session_id
 WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
   AND s.kind='user' AND r.state='active'
+  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL THEN 'github'
+           WHEN r.watch <> '' THEN 'git' ELSE 'timer' END = ?1
 ORDER BY r.due_at, r.id LIMIT 1
 `
 
@@ -149,11 +216,12 @@ type NextScheduleRow struct {
 	DueAt     int64
 	Alert     string
 	Seq       int64
+	Watch     string
 	AccessSeq int64
 }
 
-func (q *Queries) NextSchedule(ctx context.Context) (NextScheduleRow, error) {
-	row := q.db.QueryRowContext(ctx, nextSchedule)
+func (q *Queries) NextSchedule(ctx context.Context, lane string) (NextScheduleRow, error) {
+	row := q.db.QueryRowContext(ctx, nextSchedule, lane)
 	var i NextScheduleRow
 	err := row.Scan(
 		&i.ID,
@@ -163,6 +231,7 @@ func (q *Queries) NextSchedule(ctx context.Context) (NextScheduleRow, error) {
 		&i.DueAt,
 		&i.Alert,
 		&i.Seq,
+		&i.Watch,
 		&i.AccessSeq,
 	)
 	return i, err
@@ -190,6 +259,30 @@ func (q *Queries) RecordScheduleChange(ctx context.Context, arg RecordScheduleCh
 		arg.NodeEpoch,
 		arg.Enabled,
 		arg.Seq,
+	)
+	return err
+}
+
+const saveWatchMark = `-- name: SaveWatchMark :exec
+UPDATE session_schedule_results SET result=?1, signal=CASE WHEN CAST(?2 AS INTEGER) THEN '' ELSE signal END
+WHERE seq=?3 AND session_id=?4 AND watch_id=?5
+`
+
+type SaveWatchMarkParams struct {
+	Result    string
+	Hide      int64
+	Seq       int64
+	SessionID string
+	WatchID   string
+}
+
+func (q *Queries) SaveWatchMark(ctx context.Context, arg SaveWatchMarkParams) error {
+	_, err := q.db.ExecContext(ctx, saveWatchMark,
+		arg.Result,
+		arg.Hide,
+		arg.Seq,
+		arg.SessionID,
+		arg.WatchID,
 	)
 	return err
 }
@@ -242,11 +335,70 @@ func (q *Queries) ScheduleToolName(ctx context.Context, arg ScheduleToolNamePara
 	return name, err
 }
 
+const scheduleWatchResult = `-- name: ScheduleWatchResult :one
+SELECT result FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?
+`
+
+type ScheduleWatchResultParams struct {
+	SessionID string
+	WatchID   string
+	Seq       int64
+}
+
+func (q *Queries) ScheduleWatchResult(ctx context.Context, arg ScheduleWatchResultParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, scheduleWatchResult, arg.SessionID, arg.WatchID, arg.Seq)
+	var result string
+	err := row.Scan(&result)
+	return result, err
+}
+
+const setWatchAlert = `-- name: SetWatchAlert :exec
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND watch<>''
+`
+
+type SetWatchAlertParams struct {
+	Alert     string
+	Seq       int64
+	SessionID string
+	ID        string
+}
+
+func (q *Queries) SetWatchAlert(ctx context.Context, arg SetWatchAlertParams) error {
+	_, err := q.db.ExecContext(ctx, setWatchAlert,
+		arg.Alert,
+		arg.Seq,
+		arg.SessionID,
+		arg.ID,
+	)
+	return err
+}
+
+const wakeWatches = `-- name: WakeWatches :exec
+UPDATE session_schedules SET due_at=0 WHERE state='active' AND watch<>'' AND (CAST(?1 AS TEXT)='' OR session_id=?1)
+`
+
+func (q *Queries) WakeWatches(ctx context.Context, owner string) error {
+	_, err := q.db.ExecContext(ctx, wakeWatches, owner)
+	return err
+}
+
+const watchAlert = `-- name: WatchAlert :one
+SELECT signal FROM session_schedule_results WHERE watch_id=? AND signal<>''
+ORDER BY (signal='unavailable') DESC, seq DESC LIMIT 1
+`
+
+func (q *Queries) WatchAlert(ctx context.Context, watchID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, watchAlert, watchID)
+	var signal string
+	err := row.Scan(&signal)
+	return signal, err
+}
+
 const writeSchedule = `-- name: WriteSchedule :execrows
-INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq, watch)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET spec=excluded.spec, state=excluded.state, due_at=excluded.due_at,
- alert=excluded.alert, seq=excluded.seq
+ alert=excluded.alert, seq=excluded.seq, watch=excluded.watch
 WHERE session_schedules.session_id=excluded.session_id
 `
 
@@ -258,6 +410,7 @@ type WriteScheduleParams struct {
 	DueAt     int64
 	Alert     string
 	Seq       int64
+	Watch     string
 }
 
 func (q *Queries) WriteSchedule(ctx context.Context, arg WriteScheduleParams) (int64, error) {
@@ -269,6 +422,7 @@ func (q *Queries) WriteSchedule(ctx context.Context, arg WriteScheduleParams) (i
 		arg.DueAt,
 		arg.Alert,
 		arg.Seq,
+		arg.Watch,
 	)
 	if err != nil {
 		return 0, err

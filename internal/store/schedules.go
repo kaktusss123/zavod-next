@@ -73,6 +73,10 @@ func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleS
 }
 
 func (s *Store) SessionSchedules(ctx context.Context, id string) (domain.SessionSchedules, error) {
+	return s.SchedulePage(ctx, id, 0)
+}
+
+func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
 	var state domain.SessionSchedules
 	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		var err error
@@ -80,16 +84,17 @@ func (s *Store) SessionSchedules(ctx context.Context, id string) (domain.Session
 		if err != nil {
 			return err
 		}
-		rows, err := q.ListScheduleResults(ctx, id)
+		rows, err := q.ListScheduleResults(ctx, db.ListScheduleResultsParams{SessionID: id, BeforeSeq: before})
 		if err != nil {
 			return err
 		}
 		state.Results = make([]domain.ScheduleResult, 0, len(rows))
 		for _, raw := range rows {
 			var res domain.ScheduleResult
-			if err := json.Unmarshal([]byte(raw), &res); err != nil {
+			if err := json.Unmarshal([]byte(raw.Result), &res); err != nil {
 				return err
 			}
+			res.Seq = raw.Seq
 			state.Results = append(state.Results, res)
 		}
 		return nil
@@ -132,13 +137,28 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 			state.ReviewTargets = append(state.ReviewTargets, target)
 		}
 	}
+	state.SupportsWatch = true
+	projects, err := q.ListSessionProjects(ctx, id)
+	if err != nil {
+		return state, err
+	}
+	for _, row := range projects {
+		if row.BindingID == "" || (row.Kind != string(domain.ProjectKindRepo) && row.Kind != string(domain.ProjectKindWorktree)) {
+			continue
+		}
+		p, err := projectFromRow(row)
+		if err != nil {
+			return state, err
+		}
+		state.GitTargets = append(state.GitTargets, domain.GitTarget{BindingID: p.BindingID, Name: p.Name, Project: p})
+	}
 	rules, err := q.ListSchedules(ctx, id)
 	if err != nil {
 		return state, err
 	}
 	state.Rules = make([]domain.Schedule, 0, len(rules))
 	for _, r := range rules {
-		item, err := scheduleFromRow(r.ID, id, r.Spec, r.State, r.Alert, r.DueAt, r.Seq)
+		item, err := scheduleFromRow(r.ID, id, r.Spec, r.State, r.Alert, r.DueAt, r.Seq, r.Watch)
 		if err != nil {
 			return state, err
 		}
@@ -147,9 +167,18 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	return state, nil
 }
 
-func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64) (domain.Schedule, error) {
+func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, watch string) (domain.Schedule, error) {
 	r := domain.Schedule{ID: id, SessionID: sid, State: state, Alert: alert, Revision: revision}
-	if due != 0 {
+	r.PollAt = time.Unix(due, 0).UTC()
+	if watch != "" {
+		var w storedWatch
+		if err := json.Unmarshal([]byte(watch), &w); err != nil {
+			return r, err
+		}
+		r.Watch = &w.ScheduleWatch
+		r.Watch.Seen = w.Published
+		r.NextAt = w.Deadline
+	} else if due != 0 {
 		at := time.Unix(due, 0).UTC()
 		r.NextAt = &at
 	}
@@ -157,16 +186,20 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64) (d
 	return r, err
 }
 
-func (s *Store) NextSchedule(ctx context.Context) (*domain.Schedule, int64, error) {
-	row, err := db.New(s.readers).NextSchedule(ctx)
+func (s *Store) WakeWatches(ctx context.Context) error {
+	return db.New(s.writer).WakeWatches(ctx, "")
+}
+
+func (s *Store) NextSchedule(ctx context.Context, lane string) (*domain.Schedule, int64, error) {
+	row, err := db.New(s.readers).NextSchedule(ctx, lane)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, nil
 	}
 	if err != nil {
 		return nil, 0, err
 	}
-	r, err := scheduleFromRow(row.ID, row.SessionID, row.Spec, row.State, row.Alert, row.DueAt, row.Seq)
-	if err != nil || r.NextAt == nil {
+	r, err := scheduleFromRow(row.ID, row.SessionID, row.Spec, row.State, row.Alert, row.DueAt, row.Seq, row.Watch)
+	if err != nil || r.Watch == nil && r.NextAt == nil {
 		return nil, 0, errors.New("invalid active schedule")
 	}
 	return &r, row.AccessSeq, nil
@@ -178,6 +211,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) (domain.StreamEvent, error) {
 	var event domain.StreamEvent
 	var ruleID string
+	var receiptSeq int64
 	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeSchedule, func(tx *sql.Tx, q *db.Queries) error {
 		state, err := readSchedules(ctx, tx, q, id)
 		if err != nil {
@@ -187,6 +221,15 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		if err != nil {
 			return err
 		}
+		if change.Quiet {
+			r := change.Rule
+			ruleID, receiptSeq = r.ID, state.Seq
+			w, err := marshalWatch(r)
+			if err != nil {
+				return err
+			}
+			return q.DeferWatchPoll(ctx, db.DeferWatchPollParams{SessionID: id, ID: r.ID, DueAt: r.PollAt.Unix(), Watch: w})
+		}
 		// The public journal carries only an invalidation. Reasons and results
 		// are retrieved through the owner's scoped schedule reader.
 		event, err = s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{
@@ -195,39 +238,26 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		if err != nil {
 			return err
 		}
+		receiptSeq = event.Seq
 		if err := q.RecordScheduleChange(ctx, db.RecordScheduleChangeParams{
 			SessionID: id, NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, Enabled: boolToInt64(change.Enabled), Seq: event.Seq,
 		}); err != nil {
 			return err
 		}
-		if r := change.Rule; r != nil {
-			ruleID = r.ID
-			spec, err := json.Marshal(r.Spec)
-			if err != nil {
-				return err
-			}
-			var due int64
-			if r.NextAt != nil {
-				due = r.NextAt.Unix()
-			}
-			n, err := q.WriteSchedule(ctx, db.WriteScheduleParams{ID: r.ID, SessionID: id, Spec: string(spec), State: r.State, DueAt: due, Alert: r.Alert, Seq: event.Seq})
-			if err != nil {
-				return err
-			}
-			if n != 1 {
-				return domain.ErrConflict
-			}
+		if change.Mark != nil {
+			ruleID = change.Mark.RuleID
+			return markWatchResult(ctx, q, id, change.Mark, event.Seq)
 		}
-		if change.Result != nil {
-			result, err := json.Marshal(change.Result)
-			if err != nil {
-				return err
-			}
-			return q.AddScheduleResult(ctx, db.AddScheduleResultParams{Seq: event.Seq, SessionID: id, Result: string(result)})
+		if change.Rule != nil {
+			ruleID = change.Rule.ID
+			return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
+		}
+		if change.Enabled && !state.Enabled {
+			return q.WakeWatches(ctx, id)
 		}
 		return nil
 	}, func() domain.IntakeResult {
-		return domain.IntakeResult{SessionID: id, ResultID: ruleID, Seq: event.Seq}
+		return domain.IntakeResult{SessionID: id, ResultID: ruleID, Seq: receiptSeq}
 	})
 	return event, err
 }

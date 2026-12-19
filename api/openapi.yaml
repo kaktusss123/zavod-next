@@ -1045,9 +1045,13 @@ paths:
       parameters:
         - $ref: '#/components/parameters/NodeId'
         - $ref: '#/components/parameters/SessionId'
+        - name: before
+          in: query
+          description: Read the previous page of results before this sequence.
+          schema: { type: integer, format: int64, minimum: 1 }
       responses:
         '200':
-          description: Current rules, pending alerts and the latest 100 results
+          description: Current rules, pending alerts and up to 100 results before the requested sequence, newest first
           content:
             application/json:
               schema:
@@ -4140,7 +4144,9 @@ components:
       additionalProperties: false
       required: [action, expectedSeq]
       properties:
-        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss] }
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack] }
+        resultSeq: { type: integer, format: int64, minimum: 1 }
+        versionId: { type: string }
         expectedSeq: { type: integer, format: int64, minimum: 0 }
         ruleId: { type: string }
         spec:
@@ -4158,6 +4164,7 @@ components:
         daily: { type: boolean }
         reason: { type: string, minLength: 1, maxLength: 300 }
         reviewUrl: { type: string, description: Exact manually linked GitHub PR from reviewTargets }
+        bindingId: { type: string, description: Exact local Git binding from gitTargets for a watch }
 
     SessionSchedules:
       type: object
@@ -4169,6 +4176,15 @@ components:
         seq: { type: integer, format: int64 }
         enabled: { type: boolean }
         archived: { type: boolean }
+        supportsWatch: { type: boolean }
+        gitTargets:
+          type: array
+          items:
+            type: object
+            required: [bindingId, name]
+            properties:
+              bindingId: { type: string }
+              name: { type: string }
         reviewTargets:
           type: array
           items: { type: string }
@@ -4186,6 +4202,14 @@ components:
               state: { type: string, enum: [active, paused, completed, cancelled] }
               nextAt: { type: string, format: date-time }
               alert: { type: string }
+              watch:
+                type: object
+                required: [initialHead, head, unavailable]
+                properties:
+                  initialHead: { type: string }
+                  head: { type: string }
+                  projectName: { type: string }
+                  unavailable: { type: boolean }
         results:
           type: array
           items:
@@ -4198,7 +4222,21 @@ components:
               head: { type: string }
               dueAt: { type: string, format: date-time }
               checkedAt: { type: string, format: date-time }
-              outcome: { type: string, enum: [reminder, missing, reviewed, unavailable] }
+              outcome: { type: string, enum: [reminder, missing, reviewed, unavailable, changed, unchanged] }
+              seq: { type: integer, format: int64 }
+              startedAt: { type: string, format: date-time }
+              projectName: { type: string }
+              hidden: { type: boolean }
+              versions:
+                type: array
+                items:
+                  type: object
+                  required: [id]
+                  properties:
+                    id: { type: string }
+                    state: { type: string }
+                    submittedAt: { type: string, format: date-time }
+                    acknowledged: { type: boolean }
 
     CreateSecretFileCommand:
       type: object

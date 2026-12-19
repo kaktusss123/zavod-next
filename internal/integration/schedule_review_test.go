@@ -87,6 +87,8 @@ func TestScheduleReviewAlert(t *testing.T) {
 			}
 			state := read()
 			switch action {
+			case "reviewed":
+				checkReminderDuringReview(t, st, eng)
 			case "reschedule", "cancel":
 				c := domain.ScheduleChange{Action: action, RuleID: rule.ID, ExpectedSeq: state.Seq}
 				if action == "reschedule" {
@@ -138,4 +140,41 @@ func TestScheduleReviewAlert(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The review remains blocked until this helper returns. A scheduler that
+// serializes all sources would never deliver the other session's reminder.
+func checkReminderDuringReview(t *testing.T, st *store.Store, eng *engine.Engine) {
+	t.Helper()
+	ctx := t.Context()
+	other, err := st.CreateSession(ctx, domain.CreateSessionCmd{Title: "Timer", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := other.Session.ID
+	grant, err := st.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().UTC().Add(2 * time.Second).Truncate(time.Second)
+	_, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+		Action: "create", ExpectedSeq: grant.Seq,
+		Spec: &domain.ScheduleSpec{Reason: "independent", At: due.Format("2006-01-02T15:04:05"), Zone: "UTC"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for time.Now().Before(due.Add(2 * time.Second)) {
+		state, err := eng.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(state.Results) == 1 && state.Results[0].Outcome == domain.ScheduleReminder {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("local reminder stalled during external check")
 }

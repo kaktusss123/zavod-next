@@ -813,11 +813,15 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if !ok {
 			return nil, domain.ErrUnsupportedCapability
 		}
-		var req sessionIDReq
+		var req scheduleRequest
 		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil || req.SessionID == "" {
 			return nil, domain.ErrBadRequest
 		}
-		return svc.SessionSchedules(ctx, req.SessionID)
+		schedules, err := readPeerSchedules(ctx, svc, req)
+		if err != nil {
+			return nil, err
+		}
+		return schedules, nil
 
 	case MethodRefreshSessionCRQs:
 		svc, ok := eng.(domain.ForgeService)

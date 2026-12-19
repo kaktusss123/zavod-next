@@ -1937,7 +1937,10 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss";
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack";
+            /** Format: int64 */
+            resultSeq?: number;
+            versionId?: string;
             /** Format: int64 */
             expectedSeq: number;
             ruleId?: string;
@@ -1952,6 +1955,8 @@ export interface components {
             reason: string;
             /** @description Exact manually linked GitHub PR from reviewTargets */
             reviewUrl?: string;
+            /** @description Exact local Git binding from gitTargets for a watch */
+            bindingId?: string;
         };
         SessionSchedules: {
             nodeId: string;
@@ -1961,6 +1966,11 @@ export interface components {
             seq: number;
             enabled: boolean;
             archived: boolean;
+            supportsWatch?: boolean;
+            gitTargets?: {
+                bindingId: string;
+                name: string;
+            }[];
             reviewTargets: string[];
             rules: {
                 /**
@@ -1976,6 +1986,12 @@ export interface components {
                 /** Format: date-time */
                 nextAt?: string;
                 alert?: string;
+                watch?: {
+                    initialHead: string;
+                    head: string;
+                    projectName?: string;
+                    unavailable: boolean;
+                };
             }[];
             results: {
                 ruleId: string;
@@ -1987,7 +2003,20 @@ export interface components {
                 /** Format: date-time */
                 checkedAt: string;
                 /** @enum {string} */
-                outcome: "reminder" | "missing" | "reviewed" | "unavailable";
+                outcome: "reminder" | "missing" | "reviewed" | "unavailable" | "changed" | "unchanged";
+                /** Format: int64 */
+                seq?: number;
+                /** Format: date-time */
+                startedAt?: string;
+                projectName?: string;
+                hidden?: boolean;
+                versions?: {
+                    id: string;
+                    state?: string;
+                    /** Format: date-time */
+                    submittedAt?: string;
+                    acknowledged?: boolean;
+                }[];
             }[];
         };
         CreateSecretFileCommand: {
@@ -4371,7 +4400,10 @@ export interface operations {
     };
     getSessionSchedules: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Read the previous page of results before this sequence. */
+                before?: number;
+            };
             header?: never;
             path: {
                 /** @description Target node ID or alias `local` */
@@ -4383,7 +4415,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Current rules, pending alerts and the latest 100 results */
+            /** @description Current rules, pending alerts and up to 100 results before the requested sequence, newest first */
             200: {
                 headers: {
                     [name: string]: unknown;

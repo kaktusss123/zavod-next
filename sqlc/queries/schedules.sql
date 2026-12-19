@@ -15,6 +15,8 @@ JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
 JOIN sessions s ON s.id=r.session_id
 WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
   AND s.kind='user' AND r.state='active'
+  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL THEN 'github'
+           WHEN r.watch <> '' THEN 'git' ELSE 'timer' END = sqlc.arg(lane)
 ORDER BY r.due_at, r.id LIMIT 1;
 
 -- name: ListSchedules :many
@@ -27,17 +29,45 @@ WHERE main.session_id=sqlc.arg(session_id)
 ORDER BY seq DESC;
 
 -- name: WriteSchedule :execrows
-INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq, watch)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET spec=excluded.spec, state=excluded.state, due_at=excluded.due_at,
- alert=excluded.alert, seq=excluded.seq
+ alert=excluded.alert, seq=excluded.seq, watch=excluded.watch
 WHERE session_schedules.session_id=excluded.session_id;
 
 -- name: AddScheduleResult :exec
-INSERT INTO session_schedule_results(seq,session_id,result) VALUES (?, ?, ?);
+INSERT INTO session_schedule_results(seq,session_id,result,watch_id,signal) VALUES (?, ?, ?, ?, ?);
 
 -- name: ListScheduleResults :many
-SELECT result FROM session_schedule_results WHERE session_id=? ORDER BY seq DESC LIMIT 100;
+SELECT seq, result FROM session_schedule_results WHERE session_id=sqlc.arg(session_id)
+ AND (CAST(sqlc.arg(before_seq) AS INTEGER)=0 OR seq<sqlc.arg(before_seq)) ORDER BY seq DESC LIMIT 100;
+
+-- name: ScheduleWatchResult :one
+SELECT result FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?;
+
+-- name: SaveWatchMark :exec
+UPDATE session_schedule_results SET result=sqlc.arg(result), signal=CASE WHEN CAST(sqlc.arg(hide) AS INTEGER) THEN '' ELSE signal END
+WHERE seq=sqlc.arg(seq) AND session_id=sqlc.arg(session_id) AND watch_id=sqlc.arg(watch_id);
+
+-- name: SetWatchAlert :exec
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND watch<>'';
+
+-- name: ClearWatchFailure :exec
+UPDATE session_schedule_results SET signal='', result=json_set(result,'$.hidden',json('true'))
+WHERE watch_id=? AND signal='unavailable';
+
+-- name: WatchAlert :one
+SELECT signal FROM session_schedule_results WHERE watch_id=? AND signal<>''
+ORDER BY (signal='unavailable') DESC, seq DESC LIMIT 1;
+
+-- name: WakeWatches :exec
+UPDATE session_schedules SET due_at=0 WHERE state='active' AND watch<>'' AND (CAST(sqlc.arg(owner) AS TEXT)='' OR session_id=sqlc.arg(owner));
+
+-- name: DeferWatchPoll :exec
+UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
+
+-- name: InvalidateScheduleChecks :exec
+UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 
 -- name: ListScheduleSignals :many
 SELECT a.session_id, a.seq,

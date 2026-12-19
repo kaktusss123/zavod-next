@@ -779,11 +779,11 @@
           type="button"
           data-testid="sidebar-schedule-filter"
           aria-pressed={signalsOnly}
-          aria-label={signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на всех машинах, сессий — ${signals.schedules?.length}`}
+          aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${signals.schedules?.length}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
           onclick={() => { signalsOnly = !signalsOnly; }}
-          class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium text-accent hover:bg-white/5 {signalsOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}"
+          class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-white/5 {signalsOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}"
         >
-          <Icon name={signalsOnly ? "x" : "bell"} size={14} />
+          <Icon name={signalsOnly ? "x" : signals.scheduleFailure ? "triangle-alert" : "bell"} size={14} />
           <span class="truncate">Сигналы</span>
           <span class="tabular-nums">{signals.schedules?.length ?? 0}</span>
         </button>
@@ -849,7 +849,16 @@
   >
   {#if signalsOnly}
     <div data-testid="sidebar-schedule-results" class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
-      <p class="px-1 pb-2 text-xs text-text-secondary">Все машины · включая отложенные</p>
+      {#if signals.offlineNodeCount || signals.awaitingSyncNodeCount || signals.wsDisconnected}
+        <p role="status" class="px-1 pb-2 text-xs text-status-warning">
+          Список неполный. {signals.wsDisconnected ? "Нет связи с сервером." : "Нет актуальных данных."}
+          {#each displayNodeList as node (node.nodeId)}
+            {#if node.state !== "online"}Нет связи с машиной «{node.name}».{/if}
+          {/each}
+        </p>
+      {:else}
+        <p class="px-1 pb-2 text-xs text-text-secondary">Все машины · включая отложенные</p>
+      {/if}
       {#if signals.schedules}
         {@render cardList(signals.schedules)}
       {:else}

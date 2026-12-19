@@ -302,7 +302,7 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label={signals.schedules ? `Открыть список сессий, сессий с сигналами — ${signals.schedules.length}` : "Открыть список сессий"}
+          aria-label={signals.schedules ? `Открыть список сессий, сессий с сигналами — ${signals.schedules.length}${signals.scheduleFailure ? ", есть сбой проверки" : ""}` : "Открыть список сессий"}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -344,8 +344,8 @@
             {/if}
 
             {#if signals.schedules}
-              <span data-testid="sidebar-signal-schedules" class="pointer-events-none absolute -bottom-2 -left-2 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-accent text-bg-panel">
-                <Icon name="bell" size={10} />
+              <span data-testid="sidebar-signal-schedules" class="pointer-events-none absolute -bottom-2 -left-2 flex h-3.5 w-3.5 items-center justify-center rounded-full text-bg-panel {signals.scheduleFailure ? 'bg-status-danger' : 'bg-accent'}">
+                <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={10} />
               </span>
             {/if}
             {#if hasOfflineSignal}

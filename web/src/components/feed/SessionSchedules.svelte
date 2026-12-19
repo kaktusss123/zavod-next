@@ -7,6 +7,7 @@
 
   type ScheduleView = Schemas["SessionSchedules"];
   type Rule = ScheduleView["rules"][number];
+  type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
   let { api, summary, epoch, owner, online, compact }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
@@ -22,13 +23,17 @@
     reviewed: "Ревью получено",
     missing: "Нет ревью текущей версии",
     reminder: "Напоминание",
-    unavailable: "Не удалось проверить ревью",
+    unavailable: "Сбой проверки",
+    changed: "Новая версия",
+    unchanged: "К сроку изменений нет",
   };
   let open = $state(false);
   let view = $state<ScheduleView>();
   let busy = $state(false);
   let error = $state("");
-  let draft = $state<{ base?: Rule; spec: Schemas["ScheduleSpec"] }>();
+  let before = $state<number>();
+  let checked = $state("");
+  let draft = $state<{ watch: boolean; base?: Rule; spec: Schemas["ScheduleSpec"] }>();
   let readVersion = 0;
   let historyTitle = $state<HTMLHeadingElement>();
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
@@ -38,6 +43,8 @@
   const current = $derived(view?.rules.find((rule) => rule.id === draft?.base?.id));
   const conflict = $derived(draft?.base && draft.base.revision !== current?.revision);
   const unlinked = $derived(draft?.spec.reviewUrl && !view?.reviewTargets.includes(draft.spec.reviewUrl));
+  const target = $derived(draft?.spec.bindingId || draft?.spec.reviewUrl);
+  const noProject = $derived(draft?.spec.bindingId && !view?.gitTargets?.some((p) => p.bindingId === draft?.spec.bindingId));
   const live = (rule: Rule) => rule.state === "active" || rule.state === "paused";
   const openRules = $derived(view?.rules.filter(live) ?? []);
   const alerts = $derived(view?.rules.filter((rule) => !live(rule) && rule.alert) ?? []);
@@ -59,7 +66,7 @@
     const token = ++readVersion;
     const { nodeId, id } = summary;
     try {
-      const data = await api.getSessionSchedules(nodeId, id);
+      const data = before ? await api.getSessionSchedules(nodeId, id, before) : await api.getSessionSchedules(nodeId, id);
       if (token !== readVersion) return;
       if (data.nodeId !== nodeId || data.nodeEpoch !== epoch || data.sessionId !== id || data.seq < (summary.scheduleSeq ?? 0)) {
         throw new Error("stale owner");
@@ -83,15 +90,25 @@
       readVersion++;
       view = undefined;
       error = "";
-      if (!open) draft = undefined;
+      if (!open) {
+        draft = undefined;
+        before = undefined;
+        checked = "";
+      }
     }
   });
 
-  function startEdit(rule?: Rule) {
+  async function historyPage(cursor?: number) {
+    before = cursor;
+    await load();
+    historyTitle?.focus();
+  }
+
+  function startEdit(rule?: Rule, watch = !!rule?.watch) {
     if (!view) return;
     error = "";
     draft = {
-      base: rule,
+      base: rule, watch,
       spec: rule ? { ...rule.spec } : {
         zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
         at: "", daily: false, reason: "",
@@ -99,26 +116,36 @@
     };
   }
 
-  async function change(action: Change["action"], rule?: Rule) {
+  async function change(action: Change["action"], rule?: Rule, result?: Result, versionId?: string) {
     if (!api.changeSchedule || !view || busy || !online || !supported) return;
-    if ((action === "create" || action === "edit") && (!draft || conflict || unlinked || !canSchedule)) return;
+    const writing = action === "create" || action === "edit" || action === "watch";
+    if (writing && (!draft || conflict || unlinked || noProject || !canSchedule || (draft.watch && !target))) return;
+    checked = "";
     busy = true;
     error = "";
     const body: Change = { action, expectedSeq: view.seq, ruleId: rule?.id };
-    if ((action === "create" || action === "edit") && draft) {
+    if (result) {
+      body.ruleId = result.ruleId;
+      body.resultSeq = result.seq;
+      if (versionId) body.versionId = versionId;
+    }
+    if (writing && draft) {
       body.spec = { ...draft.spec, reason: draft.spec.reason.trim(), zone: draft.spec.zone.trim() };
       body.ruleId = draft.base?.id;
     }
     try {
       await api.changeSchedule(summary.nodeId, summary.id, body);
+      if (!result) before = undefined;
+      if (action === "check" && rule) checked = rule.id;
       draft = undefined;
     } catch (err) {
       if (err instanceof ApiError && err.status === 400) {
-        if (err.message.includes("time zone")) error = "Неизвестный часовой пояс. Укажите, например, Europe/Moscow.";
+        if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
+        else if (err.message.includes("time zone")) error = "Неизвестный часовой пояс. Укажите, например, Europe/Moscow.";
         else if (err.message.includes("ambiguous")) error = "Это время повторяется при переводе часов. Выберите другое время.";
         else error = "Проверьте дату и время. Разовый срок должен быть в будущем и существовать в выбранном часовом поясе.";
       } else if (err instanceof ApiError && err.isForbidden) {
-        error = "Нет разрешения. Проверьте настройки и связь с запросом на ревью.";
+        error = "Нет разрешения. Проверьте настройки и привязку объекта.";
       } else if (err instanceof ApiError && err.isConflict) {
         error = "Данные изменились или достигнут предел в 32 поручения и сигнала. Сверьте список.";
       } else {
@@ -168,7 +195,35 @@
           {#if view}
             {#if view.archived}<p>Сессия в архиве. Проверки приостановлены.</p>{/if}
             {#if draft && canSchedule}
-              <form class="space-y-3" onsubmit={(event) => { event.preventDefault(); void change(draft?.base ? "edit" : "create"); }}>
+              <form class="space-y-3" onsubmit={(event) => { event.preventDefault(); void change(draft?.base ? "edit" : draft?.watch ? "watch" : "create"); }}>
+                {#if draft.watch}
+                  <label>Объект наблюдения
+                    <select required disabled={!!draft.base} value={target ?? ""} onchange={(event) => {
+                      if (!draft || !view) return;
+                      const value = event.currentTarget.value;
+                      draft.spec.reviewUrl = view.reviewTargets.includes(value) ? value : undefined;
+                      draft.spec.bindingId = draft.spec.reviewUrl ? undefined : value;
+                    }}>
+                      <option disabled value="">Выберите проект или PR</option>
+                      {#each view.gitTargets ?? [] as project (project.bindingId)}
+                        <option value={project.bindingId}>Git HEAD · {project.name}</option>
+                      {/each}
+                      {#each view.reviewTargets as url (url)}
+                        <option value={url}>Новое ревью · {url.slice(19)}</option>
+                      {/each}
+                    </select>
+                  </label>
+                  {#if !view.gitTargets?.length && !view.reviewTargets.length}
+                    <p>Присоедините проект Git или вручную привяжите GitHub PR к этому разговору.</p>
+                  {:else}
+                    <p>Если к сроку изменений нет, сообщим об этом один раз. После срока или первого изменения наблюдаем дальше до отмены.</p>
+                    {#if draft.spec.reviewUrl}
+                      <p>Новые опубликованные ревью другого автора по текущей вершине PR. Нужен полный список до 100 ревью. Сверка раз в минуту.</p>
+                    {:else if draft.spec.bindingId}
+                      <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
+                    {/if}
+                  {/if}
+                {:else}
                 <label>Что проверить
                   <select bind:value={draft.spec.reviewUrl}>
                     <option value={undefined}>Просто напомнить</option>
@@ -183,10 +238,12 @@
                 {:else if !view.reviewTargets.length}
                   <p>Для проверки ревью вручную привяжите GitHub PR к сессии.</p>
                 {/if}
+                {/if}
                 <label>Причина
-                  <input required maxlength="300" placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason} />
+                  <input required readonly={!!draft.base?.watch} maxlength="300" placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason} />
                 </label>
                 <div class="flex flex-wrap gap-2">
+                  {#if !draft.watch}
                   <label class="min-w-0 flex-auto">Повтор
                     <select value={draft.spec.daily ? "daily" : "once"} onchange={(event) => {
                       if (!draft) return;
@@ -197,7 +254,8 @@
                       <option value="daily">Каждый день</option>
                     </select>
                   </label>
-                  <label class="min-w-0 flex-auto">{draft.spec.daily ? "Время" : "Дата и время"}
+                  {/if}
+                  <label class="min-w-0 flex-auto">{draft.watch ? "Контрольный срок" : draft.spec.daily ? "Время" : "Дата и время"}
                     {#if draft.spec.daily}
                       <input required type="time" step="1" bind:value={draft.spec.at} />
                     {:else}
@@ -214,12 +272,15 @@
                   {/each}
                 </datalist>
                 {#if draft.spec.daily}<p>После перерыва машина проверит один раз. При переводе часов пропустит отсутствующее время и возьмёт первое из двух совпадений.</p>{/if}
+                {#if noProject}<div role="alert" class="text-status-danger">Проект отсоединён. Выберите другой объект.</div>{/if}
                 {#if unlinked}<div role="alert" class="text-status-danger">Связь с PR удалена. Выберите другое условие.</div>{/if}
                 {#if conflict}
                   <div role="alert" class="space-y-2 rounded-lg border border-status-danger/50 p-3">
                     <div class="text-status-danger">Поручение изменилось. Ваши правки сохранены в форме.</div>
-                    {#if current && live(current)}
-                      <div>Теперь на машине · {current.spec.reason} · {states[current.state]} · {current.spec.at} · {current.spec.zone} · {current.spec.reviewUrl || "Напоминание"}</div>
+                    {#if current?.watch && live(current) && !current.nextAt}
+                      <div>Контрольный срок уже снят. Наблюдение продолжается.</div>
+                    {:else if current && live(current)}
+                      <div>Теперь на машине · {current.spec.reason} · {states[current.state]} · {current.spec.at} · {current.spec.zone} · {current.spec.reviewUrl || current.watch?.projectName || "Напоминание"}</div>
                       <button type="button" onclick={() => { if (draft) draft.base = current; error = ""; }}>Оставить мои правки</button>
                       <button type="button" onclick={() => startEdit(current)}>Загрузить с машины</button>
                     {:else}
@@ -229,22 +290,24 @@
                   </div>
                 {/if}
                 <div class="flex flex-wrap gap-2">
-                  <button type="submit" class="primary" disabled={busy || !draft.spec.reason.trim() || !!conflict || !!unlinked}>Сохранить</button>
+                  <button type="submit" class="primary" disabled={busy || !draft.spec.reason.trim() || !!conflict || !!unlinked || !!noProject || (draft.watch && !target)}>Сохранить</button>
                   <button type="button" disabled={busy} onclick={() => { draft = undefined; error = ""; }}>К списку</button>
                 </div>
               </form>
             {:else}
               <p>Только уведомления в этой сессии. Без вызовов модели.</p>
               {#if !view.enabled}
-                <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью для вручную привязанных GitHub PR.</p>
+                <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.{#if view.supportsWatch} Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.{/if}</p>
               {/if}
+              {#if !view.supportsWatch}<p>Для наблюдения за изменениями обновите Завод на этой машине.</p>{/if}
               <div class="flex flex-wrap gap-2">
                 {#if canSchedule}<button class="primary" disabled={busy} onclick={() => startEdit()}>Новое поручение</button>{/if}
+                {#if canSchedule && view.supportsWatch}<button disabled={busy} onclick={() => startEdit(undefined, true)}>Следить за изменениями</button>{/if}
                 <button disabled={busy || (!view.enabled && view.archived)} onclick={() => change(view?.enabled ? "disable" : "enable")}>
                   {view.enabled ? "Выключить поручения" : "Включить поручения"}
                 </button>
-                {#if view.results.length || cancelled.length}
-                  <button onclick={() => historyTitle?.focus()}>К истории</button>
+                {#if view.results.length || cancelled.length || before}
+                  <button onclick={() => before ? historyPage() : historyTitle?.focus()}>К истории</button>
                 {/if}
               </div>
               {#if !view.enabled && openRules.length}<p>Проверки выключены. При включении просроченные поручения сработают по одному разу.</p>{/if}
@@ -257,18 +320,31 @@
                     {/if}
                   </div>
                   {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
-                  <p>{rule.spec.daily ? "Ежедневно" : "Разово"} · {rule.spec.at.replace("T", " ")} · {rule.spec.zone}</p>
-                  {#if rule.nextAt && rule.state === "active" && canSchedule}
-                    <p>Следующая проверка · {formatTime(rule.nextAt, rule.spec.zone)}</p>
+                  {#if rule.watch}
+                    <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
+                    {#if rule.watch.unavailable}
+                      <div class="text-status-danger">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
+                    {/if}
+                    {#if live(rule)}
+                      <p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : "Контрольный срок снят. Наблюдение до отмены."}</p>
+                      {#if checked === rule.id && !rule.watch.unavailable}<p role="status">Сверка завершена</p>{/if}
+                    {/if}
+                  {:else}
+                    <p>{rule.spec.daily ? "Ежедневно" : "Разово"} · {rule.spec.at.replace("T", " ")} · {rule.spec.zone}</p>
+                    {#if rule.nextAt}<p>Следующая проверка · {formatTime(rule.nextAt, rule.spec.zone)}</p>{/if}
                   {/if}
-                  {#if rule.alert}
-                    <div class={rule.alert === "unavailable" ? "text-status-danger" : "text-accent"}>{outcomes[rule.alert]}</div>
+                  {#if rule.state === "paused"}
+                    <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{#if rule.watch && rule.nextAt} Если срок прошёл, учтём его один раз.{/if}</p>
+                  {/if}
+                  {#if rule.alert && !(rule.watch && rule.alert === "unavailable")}
+                    <div class={rule.alert === "unavailable" ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : outcomes[rule.alert]}</div>
                   {/if}
                   <div class="flex flex-wrap gap-1.5 pt-1">
-                    {#if rule.alert}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
+                    {#if rule.alert && !rule.watch}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
                     {#if live(rule)}
                       {#if canSchedule}
-                        <button disabled={busy} onclick={() => startEdit(rule)}>Изменить</button>
+                        {#if rule.watch && rule.state === "active"}<button disabled={busy} onclick={() => change("check", rule)}>Проверить сейчас</button>{/if}
+                        {#if !rule.watch || rule.nextAt}<button disabled={busy} onclick={() => startEdit(rule)}>Изменить</button>{/if}
                         <button disabled={busy} onclick={() => change(rule.state === "active" ? "pause" : "resume", rule)}>{rule.state === "active" ? "Пауза" : "Возобновить"}</button>
                       {/if}
                       <button disabled={busy} onclick={() => change("cancel", rule)}>Отменить</button>
@@ -276,15 +352,39 @@
                   </div>
                 </section>
               {/each}
-              {#if view.results.length || cancelled.length}
+              {#if view.results.length || cancelled.length || before}
                 <h3 class="font-medium" bind:this={historyTitle} tabindex="-1">История · время на этом устройстве</h3>
-                {#each view.results as result (`${result.ruleId}:${result.checkedAt}`)}
+                {#if before}<button onclick={() => historyPage()}>К последним</button>{/if}
+                {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
                   <section class="space-y-1 border-t border-border-subtle pt-2">
-                    <h4 class={result.outcome === "unavailable" ? "text-status-danger" : "font-medium"}>{result.reason} · {outcomes[result.outcome]}</h4>
-                    <p>{formatTime(result.checkedAt)} · срок {formatTime(result.dueAt)}</p>
+                    <h4 class={result.outcome === "unavailable" ? "text-status-danger" : "font-medium"}>
+                      {result.reason} ·
+                      {#if result.outcome === "changed"}{result.reviewUrl ? "Новое ревью" : "Изменился HEAD"}
+                      {:else if result.outcome === "unavailable" && !result.startedAt}Не удалось проверить ревью
+                      {:else}{outcomes[result.outcome]}{/if}
+                    </h4>
+                    <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
+                    {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
+                    {#each result.versions ?? [] as version (version.id)}
+                      <div class="flex flex-wrap items-center gap-1">
+                        <code class="select-all">{version.id}</code>
+                        {#if version.submittedAt}<p>{version.state} · {formatTime(version.submittedAt)}</p>{/if}
+                        {#if version.acknowledged}
+                          <span>Проверено</span>
+                        {:else}
+                          <button disabled={busy} onclick={() => change("ack", undefined, result, version.id)}>Отметить проверенной</button>
+                        {/if}
+                      </div>
+                    {/each}
+                    {#if result.startedAt && !result.hidden}
+                      <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
+                    {/if}
                   </section>
                 {/each}
+                {#if view.results.length === 100 && view.supportsWatch}
+                  <button onclick={() => historyPage(view?.results.at(-1)?.seq)}>Ещё</button>
+                {/if}
                 {#if cancelled.length}
                   <details>
                     <summary class="cursor-pointer">Отменены · {cancelled.length}</summary>

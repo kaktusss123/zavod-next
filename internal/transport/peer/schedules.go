@@ -2,17 +2,69 @@ package peer
 
 import (
 	"context"
+	"errors"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string) (domain.SessionSchedules, error) {
+const watchReadVersion = 2
+
+type scheduleRequest struct {
+	ReadVersion int    `json:"readVersion,omitempty"`
+	SessionID   string `json:"sessionId"`
+	Before      int64  `json:"before,omitempty"`
+}
+
+func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req scheduleRequest) (domain.SessionSchedules, error) {
+	if req.ReadVersion == watchReadVersion {
+		if req.Before != 0 {
+			return svc.SchedulePage(ctx, req.SessionID, req.Before)
+		}
+		return svc.SessionSchedules(ctx, req.SessionID)
+	}
+	if req.ReadVersion != 0 || req.Before != 0 {
+		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	state, err := svc.SessionSchedules(ctx, req.SessionID)
+	if err != nil {
+		return domain.SessionSchedules{}, err
+	}
+	// Older hubs silently discard watch fields and display a one-shot timer.
+	// Inspect the actual page, including results whose rule has aged out.
+	for _, r := range state.Rules {
+		if r.Watch != nil || r.Spec.BindingID != "" {
+			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+		}
+	}
+	for _, r := range state.Results {
+		if r.StartedAt != nil || r.ProjectName != "" || len(r.Versions) != 0 || r.Hidden {
+			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+		}
+		switch r.Outcome {
+		case domain.ScheduleReminder, domain.ScheduleReviewed, domain.ScheduleMissing, domain.ScheduleUnavailable:
+		default:
+			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+		}
+	}
+	state.SupportsWatch, state.GitTargets = false, nil
+	return state, nil
+}
+
+func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string, before int64) (domain.SessionSchedules, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return domain.SessionSchedules{}, domain.ErrNodeOffline
 	}
 	var state domain.SessionSchedules
-	if err := h.callStrictRPCOnPeer(ctx, pc, MethodSessionSchedules, sessionIDReq{SessionID: id}, nil, &state); err != nil {
+	req := scheduleRequest{SessionID: id, Before: before, ReadVersion: watchReadVersion}
+	err := h.callStrictRPCOnPeer(ctx, pc, MethodSessionSchedules, req, nil, &state)
+	// Pre-watch owners reject unknown request fields. Retry only the compatible
+	// read, never a command or a paginated query.
+	if before == 0 && errors.Is(err, domain.ErrBadRequest) {
+		err = h.callStrictRPCOnPeer(ctx, pc, MethodSessionSchedules, sessionIDReq{SessionID: id}, nil, &state)
+		state.SupportsWatch, state.GitTargets = false, nil
+	}
+	if err != nil {
 		return domain.SessionSchedules{}, err
 	}
 	if state.NodeID != nodeID || state.SessionID != id || state.NodeEpoch != pc.nodeInfoSnapshot().NodeEpoch {

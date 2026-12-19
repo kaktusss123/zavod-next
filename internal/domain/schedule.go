@@ -10,23 +10,26 @@ import (
 	"unicode/utf8"
 )
 
-// ScheduleSpec describes a notification. An empty ReviewURL means a reminder.
+// ScheduleSpec describes a notification or a watch with one initial deadline.
 type ScheduleSpec struct {
+	BindingID string `json:"bindingId,omitempty" jsonschema:"For a Git watch only, select a bindingId from gitTargets."`
 	Reason    string `json:"reason" jsonschema:"Short reason for the notification."`
 	At        string `json:"at" jsonschema:"Local YYYY-MM-DDTHH:MM for one occurrence or HH:MM for daily. Seconds optional."`
 	Zone      string `json:"zone" jsonschema:"Explicit IANA time zone such as Europe/Moscow."`
 	Daily     bool   `json:"daily"`
-	ReviewURL string `json:"reviewUrl,omitempty" jsonschema:"Optional exact GitHub PR URL from reviewTargets. Notify only if the current head lacks review."`
+	ReviewURL string `json:"reviewUrl,omitempty" jsonschema:"Use a PR from reviewTargets. Watch new reviews or check for missing review on a timed rule."`
 }
 
 type Schedule struct {
-	Revision  int64        `json:"revision"`
-	ID        string       `json:"id"`
-	SessionID string       `json:"sessionId"`
-	Spec      ScheduleSpec `json:"spec"`
-	State     string       `json:"state"`
-	NextAt    *time.Time   `json:"nextAt,omitempty"`
-	Alert     string       `json:"alert,omitempty"`
+	Watch     *ScheduleWatch `json:"watch,omitempty"`
+	PollAt    time.Time      `json:"-"`
+	Revision  int64          `json:"revision"`
+	ID        string         `json:"id"`
+	SessionID string         `json:"sessionId"`
+	Spec      ScheduleSpec   `json:"spec"`
+	State     string         `json:"state"`
+	NextAt    *time.Time     `json:"nextAt,omitempty"`
+	Alert     string         `json:"alert,omitempty"`
 }
 
 const (
@@ -38,19 +41,56 @@ const (
 	ScheduleMissing     = "missing"
 	ScheduleReviewed    = "reviewed"
 	ScheduleUnavailable = "unavailable"
+	ScheduleChanged     = "changed"
+	ScheduleUnchanged   = "unchanged"
 )
 
+// The owner manages this position. Clients can change timing, never the cursor.
+type ScheduleWatch struct {
+	InitialHead string   `json:"initialHead"`
+	Head        string   `json:"head"`
+	ProjectName string   `json:"projectName,omitempty"`
+	Unavailable bool     `json:"unavailable"`
+	Seen        []string `json:"-"`
+}
+
+type ScheduleVersion struct {
+	ID           string     `json:"id"`
+	State        string     `json:"state,omitempty"`
+	SubmittedAt  *time.Time `json:"submittedAt,omitempty"`
+	Acknowledged bool       `json:"acknowledged,omitempty"`
+}
+
+type SourceSnapshot struct {
+	Head      string
+	Published []string
+	Versions  []ScheduleVersion
+}
+
+type GitTarget struct {
+	BindingID string     `json:"bindingId"`
+	Name      string     `json:"name"`
+	Project   ProjectRef `json:"-"`
+}
+
 type ScheduleResult struct {
-	RuleID    string    `json:"ruleId"`
-	Reason    string    `json:"reason"`
-	ReviewURL string    `json:"reviewUrl,omitempty"`
-	DueAt     time.Time `json:"dueAt"`
-	CheckedAt time.Time `json:"checkedAt"`
-	Outcome   string    `json:"outcome"`
-	Head      string    `json:"head,omitempty"`
+	StartedAt   *time.Time        `json:"startedAt,omitempty"`
+	Seq         int64             `json:"seq,omitempty"`
+	ProjectName string            `json:"projectName,omitempty"`
+	Versions    []ScheduleVersion `json:"versions,omitempty"`
+	Hidden      bool              `json:"hidden,omitempty"`
+	RuleID      string            `json:"ruleId"`
+	Reason      string            `json:"reason"`
+	ReviewURL   string            `json:"reviewUrl,omitempty"`
+	DueAt       time.Time         `json:"dueAt"`
+	CheckedAt   time.Time         `json:"checkedAt"`
+	Outcome     string            `json:"outcome"`
+	Head        string            `json:"head,omitempty"`
 }
 
 type SessionSchedules struct {
+	SupportsWatch bool             `json:"supportsWatch,omitempty"`
+	GitTargets    []GitTarget      `json:"gitTargets,omitempty"`
 	Archived      bool             `json:"archived"`
 	NodeID        string           `json:"nodeId"`
 	NodeEpoch     string           `json:"nodeEpoch"`
@@ -63,14 +103,18 @@ type SessionSchedules struct {
 }
 
 type ScheduleChange struct {
-	Action      string        `json:"action" jsonschema:"create, edit, pause, resume or cancel."`
+	Action      string        `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
+	ResultSeq   int64         `json:"resultSeq,omitempty" jsonschema:"Operator only."`
+	VersionID   string        `json:"versionId,omitempty" jsonschema:"Operator only."`
 	ExpectedSeq int64         `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
-	RuleID      string        `json:"ruleId,omitempty" jsonschema:"Required except for create."`
-	Spec        *ScheduleSpec `json:"spec,omitempty" jsonschema:"Required only for create and edit."`
+	RuleID      string        `json:"ruleId,omitempty" jsonschema:"Required except for create and watch."`
+	Spec        *ScheduleSpec `json:"spec,omitempty" jsonschema:"Required for create, watch and edit only."`
 }
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
+	Quiet   bool
+	Mark    *ScheduleChange
 	Enabled bool
 	Rule    *Schedule
 	Result  *ScheduleResult
@@ -82,6 +126,7 @@ type OwnScheduleService interface {
 
 type ScheduleReader interface {
 	SessionSchedules(context.Context, string) (SessionSchedules, error)
+	SchedulePage(context.Context, string, int64) (SessionSchedules, error)
 }
 
 var githubReviewLink = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9_.-]+)/pull/([1-9][0-9]{0,9})$`)

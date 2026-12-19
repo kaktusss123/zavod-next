@@ -399,6 +399,12 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if cmd.MutatesArchive() {
 			rev := ev.Seq
 			sess.ArchiveRevision = &rev
+			if err := q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: cmd.SessionID, Seq: ev.Seq}); err != nil {
+				return err
+			}
+			if sess.ArchivedAt == nil {
+				return q.WakeWatches(ctx, cmd.SessionID)
+			}
 		}
 		return nil
 	}, func() domain.IntakeResult {

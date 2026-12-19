@@ -1605,7 +1605,9 @@ func (e RuntimeSettingsScope) Valid() bool {
 
 // Defines values for ScheduleChangeAction.
 const (
+	ScheduleChangeActionAck     ScheduleChangeAction = "ack"
 	ScheduleChangeActionCancel  ScheduleChangeAction = "cancel"
+	ScheduleChangeActionCheck   ScheduleChangeAction = "check"
 	ScheduleChangeActionCreate  ScheduleChangeAction = "create"
 	ScheduleChangeActionDisable ScheduleChangeAction = "disable"
 	ScheduleChangeActionDismiss ScheduleChangeAction = "dismiss"
@@ -1613,12 +1615,17 @@ const (
 	ScheduleChangeActionEnable  ScheduleChangeAction = "enable"
 	ScheduleChangeActionPause   ScheduleChangeAction = "pause"
 	ScheduleChangeActionResume  ScheduleChangeAction = "resume"
+	ScheduleChangeActionWatch   ScheduleChangeAction = "watch"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleChangeAction enum.
 func (e ScheduleChangeAction) Valid() bool {
 	switch e {
+	case ScheduleChangeActionAck:
+		return true
 	case ScheduleChangeActionCancel:
+		return true
+	case ScheduleChangeActionCheck:
 		return true
 	case ScheduleChangeActionCreate:
 		return true
@@ -1633,6 +1640,8 @@ func (e ScheduleChangeAction) Valid() bool {
 	case ScheduleChangeActionPause:
 		return true
 	case ScheduleChangeActionResume:
+		return true
+	case ScheduleChangeActionWatch:
 		return true
 	default:
 		return false
@@ -1791,15 +1800,19 @@ func (e SessionResyncRequiredFrameType) Valid() bool {
 
 // Defines values for SessionSchedulesResultsOutcome.
 const (
+	SessionSchedulesResultsOutcomeChanged     SessionSchedulesResultsOutcome = "changed"
 	SessionSchedulesResultsOutcomeMissing     SessionSchedulesResultsOutcome = "missing"
 	SessionSchedulesResultsOutcomeReminder    SessionSchedulesResultsOutcome = "reminder"
 	SessionSchedulesResultsOutcomeReviewed    SessionSchedulesResultsOutcome = "reviewed"
 	SessionSchedulesResultsOutcomeUnavailable SessionSchedulesResultsOutcome = "unavailable"
+	SessionSchedulesResultsOutcomeUnchanged   SessionSchedulesResultsOutcome = "unchanged"
 )
 
 // Valid indicates whether the value is a known member of the SessionSchedulesResultsOutcome enum.
 func (e SessionSchedulesResultsOutcome) Valid() bool {
 	switch e {
+	case SessionSchedulesResultsOutcomeChanged:
+		return true
 	case SessionSchedulesResultsOutcomeMissing:
 		return true
 	case SessionSchedulesResultsOutcomeReminder:
@@ -1807,6 +1820,8 @@ func (e SessionSchedulesResultsOutcome) Valid() bool {
 	case SessionSchedulesResultsOutcomeReviewed:
 		return true
 	case SessionSchedulesResultsOutcomeUnavailable:
+		return true
+	case SessionSchedulesResultsOutcomeUnchanged:
 		return true
 	default:
 		return false
@@ -3976,8 +3991,10 @@ type RuntimeSettingsScope string
 type ScheduleChange struct {
 	Action      ScheduleChangeAction `json:"action"`
 	ExpectedSeq int64                `json:"expectedSeq"`
+	ResultSeq   *int64               `json:"resultSeq,omitempty"`
 	RuleId      *string              `json:"ruleId,omitempty"`
 	Spec        *ScheduleSpec        `json:"spec,omitempty"`
+	VersionId   *string              `json:"versionId,omitempty"`
 }
 
 // ScheduleChangeAction defines model for ScheduleChange.Action.
@@ -3986,9 +4003,12 @@ type ScheduleChangeAction string
 // ScheduleSpec defines model for ScheduleSpec.
 type ScheduleSpec struct {
 	// At Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
-	At     string `json:"at"`
-	Daily  bool   `json:"daily"`
-	Reason string `json:"reason"`
+	At string `json:"at"`
+
+	// BindingId Exact local Git binding from gitTargets for a watch
+	BindingId *string `json:"bindingId,omitempty"`
+	Daily     bool    `json:"daily"`
+	Reason    string  `json:"reason"`
 
 	// ReviewUrl Exact manually linked GitHub PR from reviewTargets
 	ReviewUrl *string `json:"reviewUrl,omitempty"`
@@ -4209,18 +4229,32 @@ type SessionResyncRequiredFrameType string
 
 // SessionSchedules defines model for SessionSchedules.
 type SessionSchedules struct {
-	Archived  bool   `json:"archived"`
-	Enabled   bool   `json:"enabled"`
+	Archived   bool `json:"archived"`
+	Enabled    bool `json:"enabled"`
+	GitTargets []struct {
+		BindingId string `json:"bindingId"`
+		Name      string `json:"name"`
+	} `json:"gitTargets,omitempty"`
 	NodeEpoch string `json:"nodeEpoch"`
 	NodeId    string `json:"nodeId"`
 	Results   []struct {
-		CheckedAt time.Time                      `json:"checkedAt"`
-		DueAt     time.Time                      `json:"dueAt"`
-		Head      *string                        `json:"head,omitempty"`
-		Outcome   SessionSchedulesResultsOutcome `json:"outcome"`
-		Reason    string                         `json:"reason"`
-		ReviewUrl *string                        `json:"reviewUrl,omitempty"`
-		RuleId    string                         `json:"ruleId"`
+		CheckedAt   time.Time                      `json:"checkedAt"`
+		DueAt       time.Time                      `json:"dueAt"`
+		Head        *string                        `json:"head,omitempty"`
+		Hidden      *bool                          `json:"hidden,omitempty"`
+		Outcome     SessionSchedulesResultsOutcome `json:"outcome"`
+		ProjectName *string                        `json:"projectName,omitempty"`
+		Reason      string                         `json:"reason"`
+		ReviewUrl   *string                        `json:"reviewUrl,omitempty"`
+		RuleId      string                         `json:"ruleId"`
+		Seq         *int64                         `json:"seq,omitempty"`
+		StartedAt   *time.Time                     `json:"startedAt,omitempty"`
+		Versions    []struct {
+			Acknowledged *bool      `json:"acknowledged,omitempty"`
+			Id           string     `json:"id"`
+			State        *string    `json:"state,omitempty"`
+			SubmittedAt  *time.Time `json:"submittedAt,omitempty"`
+		} `json:"versions,omitempty"`
 	} `json:"results"`
 	ReviewTargets []string `json:"reviewTargets"`
 	Rules         []struct {
@@ -4233,9 +4267,16 @@ type SessionSchedules struct {
 		SessionId string                     `json:"sessionId"`
 		Spec      ScheduleSpec               `json:"spec"`
 		State     SessionSchedulesRulesState `json:"state"`
+		Watch     *struct {
+			Head        string  `json:"head"`
+			InitialHead string  `json:"initialHead"`
+			ProjectName *string `json:"projectName,omitempty"`
+			Unavailable bool    `json:"unavailable"`
+		} `json:"watch,omitempty"`
 	} `json:"rules"`
-	Seq       int64  `json:"seq"`
-	SessionId string `json:"sessionId"`
+	Seq           int64  `json:"seq"`
+	SessionId     string `json:"sessionId"`
+	SupportsWatch *bool  `json:"supportsWatch,omitempty"`
 }
 
 // SessionSchedulesResultsOutcome defines model for SessionSchedules.Results.Outcome.
@@ -5113,6 +5154,12 @@ type ReadSessionMessagesParams struct {
 type DetachProjectParams struct {
 	// Name Attached project name to detach
 	Name string `form:"name" json:"name"`
+}
+
+// GetSessionSchedulesParams defines parameters for GetSessionSchedules.
+type GetSessionSchedulesParams struct {
+	// Before Read the previous page of results before this sequence.
+	Before *int64 `form:"before,omitempty" json:"before,omitempty"`
 }
 
 // SteerSessionParams defines parameters for SteerSession.
@@ -7258,7 +7305,7 @@ type ServerInterface interface {
 	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// GetSessionSchedules Read the owner's notification rules, manual GitHub links and recent results
 	// (GET /api/nodes/{nodeId}/sessions/{id}/schedules)
-	GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionSchedulesParams)
 	// ListSecretFiles List active session-scoped secret file metadata (never returns bytes or paths)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/secrets)
 	ListSecretFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -7629,7 +7676,7 @@ func (_ Unimplemented) RestartSession(w http.ResponseWriter, r *http.Request, no
 
 // GetSessionSchedules Read the owner's notification rules, manual GitHub links and recent results
 // (GET /api/nodes/{nodeId}/sessions/{id}/schedules)
-func (_ Unimplemented) GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+func (_ Unimplemented) GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionSchedulesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -10120,8 +10167,24 @@ func (siw *ServerInterfaceWrapper) GetSessionSchedules(w http.ResponseWriter, r 
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSessionSchedulesParams
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetSessionSchedules(w, r, nodeId, id)
+		siw.Handler.GetSessionSchedules(w, r, nodeId, id, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -16290,6 +16353,7 @@ func (response RestartSession503JSONResponse) VisitRestartSessionResponse(w http
 type GetSessionSchedulesRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
+	Params GetSessionSchedulesParams
 }
 
 type GetSessionSchedulesResponseObject interface {
@@ -19591,11 +19655,12 @@ func (sh *strictHandler) RestartSession(w http.ResponseWriter, r *http.Request, 
 }
 
 // GetSessionSchedules operation middleware
-func (sh *strictHandler) GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+func (sh *strictHandler) GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionSchedulesParams) {
 	var request GetSessionSchedulesRequestObject
 
 	request.NodeId = nodeId
 	request.Id = id
+	request.Params = params
 
 	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
 		return sh.ssi.GetSessionSchedules(ctx, request.(GetSessionSchedulesRequestObject))

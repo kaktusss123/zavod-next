@@ -12,7 +12,8 @@ import (
 
 type scheduleStore interface {
 	domain.ScheduleReader
-	NextSchedule(context.Context) (*domain.Schedule, int64, error)
+	WakeWatches(context.Context) error
+	NextSchedule(context.Context, string) (*domain.Schedule, int64, error)
 	UpdateSchedule(context.Context, string, *domain.IntakeIdentity, func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) (domain.StreamEvent, error)
 }
 
@@ -25,6 +26,16 @@ func (e *Engine) SessionSchedules(ctx context.Context, id string) (domain.Sessio
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
 	return e.schedules.SessionSchedules(ctx, id)
+}
+
+func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
+	if e.schedules == nil {
+		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	if before <= 0 {
+		return domain.SessionSchedules{}, domain.ErrBadRequest
+	}
+	return e.schedules.SchedulePage(ctx, id, before)
 }
 
 // OwnSchedules is only for the local bridge. It receives the caller identity
@@ -52,21 +63,27 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
+	if c.Action == "watch" || c.Action == "check" {
+		return e.watchCommand(ctx, id, c, intake)
+	}
+	return e.applySchedule(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return scheduleChange(state, c, intake != nil, time.Now())
+	})
+}
+
+func (e *Engine) applySchedule(ctx context.Context, id string, intake *domain.IntakeIdentity, transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) error {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	if e.isAdmissionClosed() {
 		return domain.ErrLaunchSuperseded
 	}
-	ev, err := e.schedules.UpdateSchedule(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		return scheduleChange(state, c, intake != nil, time.Now())
-	})
+	ev, err := e.schedules.UpdateSchedule(ctx, id, intake, transition)
 	if err != nil {
 		return err
 	}
-	e.publishSessionAndShell(ev)
-	select {
-	case e.scheduleChanged <- struct{}{}:
-	default:
+	if ev.Seq != 0 {
+		e.publishSessionAndShell(ev)
+		e.wakeSchedules()
 	}
 	return nil
 }
@@ -74,13 +91,25 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {
 	update := domain.ScheduleUpdate{Enabled: state.Enabled}
 	grant := c.Action == "enable" || c.Action == "disable"
-	if !operator && (!state.Enabled || state.Archived || grant || c.Action == "dismiss") {
+	if !operator && (!state.Enabled || state.Archived || grant || c.Action == "dismiss" || c.Action == "ack") {
 		return update, domain.ErrForbidden
 	}
 	if c.ExpectedSeq != state.Seq {
 		return update, fmt.Errorf("%w: refresh schedules before changing them", domain.ErrConflict)
 	}
-	if (c.Action == "create" || c.Action == "edit") != (c.Spec != nil) || (grant || c.Action == "create") != (c.RuleID == "") {
+	create := c.Action == "create" || c.Action == "watch"
+	if (create || c.Action == "edit") != (c.Spec != nil) || (grant || create) != (c.RuleID == "") {
+		return update, domain.ErrBadRequest
+	}
+	if c.Action == "ack" || c.ResultSeq != 0 || c.VersionID != "" {
+		validMark := c.Action == "ack" && c.VersionID != "" || c.Action == "dismiss" && c.VersionID == ""
+		if c.ResultSeq <= 0 || !validMark {
+			return update, domain.ErrBadRequest
+		}
+		update.Mark = &c
+		return update, nil
+	}
+	if c.Spec != nil && c.Action == "create" && c.Spec.BindingID != "" {
 		return update, domain.ErrBadRequest
 	}
 	if grant {
@@ -94,7 +123,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		return update, domain.ErrForbidden
 	}
 	rule := domain.Schedule{ID: newID(), SessionID: state.SessionID, State: domain.ScheduleActive}
-	if c.Action == "create" {
+	if create {
 		open := 0
 		for _, r := range state.Rules {
 			if r.State == domain.ScheduleActive || r.State == domain.SchedulePaused || r.Alert != "" {
@@ -115,7 +144,31 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		}
 	}
 	switch c.Action {
+	case "watch":
+		if c.Spec.Daily || (c.Spec.BindingID == "") == (c.Spec.ReviewURL == "") {
+			return update, domain.ErrBadRequest
+		}
+		rule.Spec = *c.Spec
+		when, err := rule.Spec.Next(now)
+		if err != nil {
+			return update, err
+		}
+		rule.NextAt = &when
+		rule.Watch = &domain.ScheduleWatch{}
+	case "check":
+		if rule.Watch == nil || rule.State != domain.ScheduleActive {
+			return update, domain.ErrConflict
+		}
 	case "edit", "create":
+		if c.Spec.BindingID != rule.Spec.BindingID {
+			return update, domain.ErrBadRequest
+		}
+		if rule.Watch != nil {
+			if c.Spec.ReviewURL != rule.Spec.ReviewURL || c.Spec.Reason != rule.Spec.Reason || c.Spec.Daily || rule.NextAt == nil {
+				return update, domain.ErrConflict
+			}
+			rule.PollAt = time.Time{}
+		}
 		// An agent may adjust timing, but replacing the subject would also
 		// acknowledge an operator's outstanding alert.
 		if rule.Alert != "" && (rule.Spec.Reason != c.Spec.Reason || rule.Spec.ReviewURL != c.Spec.ReviewURL) {
@@ -140,10 +193,14 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return update, domain.ErrConflict
 		}
 		rule.State = domain.ScheduleActive
+		rule.PollAt = time.Time{}
 	case "cancel":
 		rule.State = domain.ScheduleCancelled
 		rule.NextAt = nil
 	case "dismiss":
+		if rule.Watch != nil {
+			return update, domain.ErrBadRequest
+		}
 		rule.Alert = ""
 	default:
 		return update, domain.ErrBadRequest
@@ -151,54 +208,103 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	if (c.Spec != nil || c.Action == "resume") && rule.Spec.ReviewURL != "" && !slices.Contains(state.ReviewTargets, rule.Spec.ReviewURL) {
 		return update, fmt.Errorf("%w: select a manually linked GitHub pull request", domain.ErrForbidden)
 	}
+	if (c.Spec != nil || c.Action == "resume") && rule.Spec.BindingID != "" && gitTarget(state, rule.Spec.BindingID) == nil {
+		return update, domain.ErrForbidden
+	}
 	update.Rule = &rule
 	return update, nil
 }
 
-// A single owner loop serializes checks, including two rules for the same PR.
-// No CLI session, queue entry or model call is involved.
-func (e *Engine) startSchedules() {
-	if e.schedules == nil || !e.admitWorker() {
-		return
-	}
-	go func() {
-		defer e.wg.Done()
-		for e.baseCtx.Err() == nil {
-			rule, seq, err := e.schedules.NextSchedule(e.baseCtx)
-			wait := time.Minute
-			if err == nil && rule != nil {
-				wait = min(wait, time.Until(*rule.NextAt))
-				if wait <= 0 {
-					err = e.checkSchedule(e.baseCtx, *rule, seq)
-					if err == nil || errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) {
-						continue
-					}
-				}
-			}
-			if err != nil {
-				if e.baseCtx.Err() != nil {
-					return
-				}
-				e.cfg.Logger.Warn("schedule check failed", "err", err)
-				wait = 5 * time.Second
-			}
-			select {
-			case <-e.baseCtx.Done():
-				return
-			case <-e.scheduleChanged:
-			case <-time.After(wait):
-			}
-		}
-	}()
+// Each lane serializes requests from both the scheduler and interactive callers.
+// No source I/O runs in the timer lane or under commitPublishMu.
+type scheduleLane struct {
+	wake chan struct{}
+	busy chan struct{}
 }
 
-func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq int64) error {
+func newScheduleLanes() map[string]*scheduleLane {
+	lanes := map[string]*scheduleLane{}
+	for _, name := range []string{"timer", "git", "github"} {
+		lanes[name] = &scheduleLane{make(chan struct{}, 1), make(chan struct{}, 1)}
+	}
+	return lanes
+}
+
+func (l *scheduleLane) run(ctx context.Context, f func() error) error {
+	select {
+	case l.busy <- struct{}{}:
+		defer func() { <-l.busy }()
+		return f()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Engine) wakeSchedules() {
+	for _, lane := range e.scheduleLanes {
+		select {
+		case lane.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (e *Engine) startSchedules() {
+	if e.schedules == nil {
+		return
+	}
+	if err := e.schedules.WakeWatches(e.baseCtx); err != nil {
+		e.cfg.Logger.Warn("wake observations", "err", err)
+	}
+	for name, lane := range e.scheduleLanes {
+		if !e.admitWorker() {
+			return
+		}
+		go e.runSchedules(name, lane)
+	}
+}
+
+func (e *Engine) runSchedules(name string, lane *scheduleLane) {
+	defer e.wg.Done()
+	ctx := e.baseCtx
+	for ctx.Err() == nil {
+		rule, seq, err := e.schedules.NextSchedule(ctx, name)
+		wait := time.Minute
+		if err == nil && rule != nil {
+			wait = min(wait, time.Until(rule.PollAt))
+			if wait <= 0 {
+				err = lane.run(ctx, func() error { return e.checkSchedule(ctx, *rule, seq, nil, false) })
+				if err == nil || errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) {
+					continue
+				}
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			e.cfg.Logger.Warn("schedule check failed", "err", err)
+			wait = 5 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-lane.wake:
+		case <-time.After(wait):
+		}
+	}
+}
+
+func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq int64, intake *domain.IntakeIdentity, manual bool) error {
 	state, err := e.SessionSchedules(ctx, rule.SessionID)
 	if err != nil {
 		return err
 	}
 	if !state.Enabled || state.Archived || state.Seq != seq {
 		return domain.ErrConflict
+	}
+	if rule.Watch != nil {
+		return e.checkWatch(ctx, state, rule, intake, manual)
 	}
 	result := domain.ScheduleResult{RuleID: rule.ID, Reason: rule.Spec.Reason, ReviewURL: rule.Spec.ReviewURL, DueAt: *rule.NextAt, Outcome: domain.ScheduleReminder}
 	if target := rule.Spec.ReviewURL; target != "" {
@@ -214,12 +320,7 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 			}
 		}
 	}
-	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
-	if e.isAdmissionClosed() {
-		return domain.ErrLaunchSuperseded
-	}
-	ev, err := e.schedules.UpdateSchedule(ctx, rule.SessionID, nil, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+	return e.applySchedule(ctx, rule.SessionID, nil, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		if !current.Enabled || current.Archived || current.Seq != seq || current.NodeEpoch != state.NodeEpoch || current.NodeID != state.NodeID {
 			return domain.ScheduleUpdate{}, domain.ErrConflict
 		}
@@ -246,9 +347,4 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 		}
 		return domain.ScheduleUpdate{Enabled: true, Rule: &rule, Result: &result}, nil
 	})
-	if err != nil {
-		return err
-	}
-	e.publishSessionAndShell(ev)
-	return nil
 }

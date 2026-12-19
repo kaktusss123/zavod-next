@@ -122,7 +122,7 @@ func TestSessionSchedulesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	open()
-	if r, _, err := st.NextSchedule(ctx); err != nil || r != nil {
+	if r, _, err := st.NextSchedule(ctx, "timer"); err != nil || r != nil {
 		t.Fatalf("disabled: %+v %v", r, err)
 	}
 	if _, err := eng.OwnSchedules(ctx, id, nil); !errors.Is(err, domain.ErrForbidden) {
@@ -136,7 +136,7 @@ func TestSessionSchedulesRestart(t *testing.T) {
 	if len(state.Results) != 2 || len(state.Rules) != 3 || state.Results[0].RuleID == state.Results[1].RuleID {
 		t.Fatalf("recovery %+v", state)
 	}
-	r, _, err := st.NextSchedule(ctx)
+	r, _, err := st.NextSchedule(ctx, "timer")
 	if err != nil || r == nil || r.ID != rid || !r.NextAt.After(time.Now()) {
 		t.Fatalf("next %+v %v", r, err)
 	}

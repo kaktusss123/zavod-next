@@ -1,0 +1,85 @@
+package peer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type scheduleReadEngine struct {
+	domain.EngineService
+	domain.ScheduleReader
+	state domain.SessionSchedules
+}
+
+func (e *scheduleReadEngine) SessionSchedules(context.Context, string) (domain.SessionSchedules, error) {
+	return e.state, nil
+}
+
+func TestScheduleReadVersion(t *testing.T) {
+	const legacy = `{"sessionId":"s"}`
+	const current = `{"sessionId":"s","readVersion":2}`
+	for _, tc := range []struct {
+		name     string
+		state    domain.SessionSchedules
+		legacyOK bool
+	}{
+		{"timed", domain.SessionSchedules{Rules: []domain.Schedule{{ID: "r"}}, Results: []domain.ScheduleResult{{Outcome: "unavailable"}}}, true},
+		{"watch", domain.SessionSchedules{Rules: []domain.Schedule{{ID: "w", Watch: &domain.ScheduleWatch{Head: "A"}}}}, false},
+		{"past event", domain.SessionSchedules{Results: []domain.ScheduleResult{{Outcome: "changed", Hidden: true}}}, false},
+		{"past deadline", domain.SessionSchedules{Results: []domain.ScheduleResult{{Outcome: "unchanged"}}}, false},
+		{"past failure", domain.SessionSchedules{Results: []domain.ScheduleResult{{Outcome: "unavailable", ProjectName: "project"}}}, false},
+		{"unknown outcome", domain.SessionSchedules{Results: []domain.ScheduleResult{{Outcome: "future"}}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.state.SupportsWatch = true
+			r := localResponder{engine: &scheduleReadEngine{state: tc.state}}
+			out, err := r.dispatchRPC(t.Context(), MethodSessionSchedules, []byte(legacy), nil)
+			if tc.legacyOK {
+				if err != nil || out == nil || out.(domain.SessionSchedules).SupportsWatch {
+					t.Fatalf("legacy reminder read failed: %v", err)
+				}
+			} else if !errors.Is(err, domain.ErrUnsupportedCapability) || out != nil {
+				t.Fatalf("lossy legacy response: %+v err=%v", out, err)
+			}
+			out, err = r.dispatchRPC(t.Context(), MethodSessionSchedules, []byte(current), nil)
+			if err != nil || !out.(domain.SessionSchedules).SupportsWatch {
+				t.Fatalf("current read failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestScheduleReadLegacyOwner(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	hub, conn := dialRawTestPeer(t, ctx, "old-node")
+	done := make(chan error, 1)
+	go func() {
+		state, err := hub.SessionSchedules(ctx, "old-node", "s", 0)
+		if err == nil && (state.SupportsWatch || len(state.Rules) != 1 || state.Rules[0].ID != "timer") {
+			t.Errorf("wrong capabilities or lost reminder: %+v", state)
+		}
+		done <- err
+	}()
+	req := readTextEnvelope(t, ctx, conn)
+	var query scheduleRequest
+	if req.Method != MethodSessionSchedules || json.Unmarshal(req.Payload, &query) != nil || query.ReadVersion != 2 {
+		t.Fatalf("missing read version: %s", req.Payload)
+	}
+	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameRPCResponse, ID: req.ID, Error: encodeRPCError(domain.ErrBadRequest)}, nil)
+	req = readTextEnvelope(t, ctx, conn)
+	if req.Method != MethodSessionSchedules || string(req.Payload) != `{"sessionId":"s"}` {
+		t.Fatalf("incompatible retry: %s", req.Payload)
+	}
+	writeTextEnvelope(t, ctx, conn, Envelope{Type: FrameRPCResponse, ID: req.ID}, domain.SessionSchedules{
+		NodeID: "old-node", NodeEpoch: "ep-1", SessionID: "s", Rules: []domain.Schedule{{ID: "timer"}},
+	})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

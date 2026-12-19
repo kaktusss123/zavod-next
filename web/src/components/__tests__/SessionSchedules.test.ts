@@ -126,6 +126,55 @@ it("shows active rules before alerts and renders a single history card for a qui
   }
 });
 
+it("does not offer a watch or advertise its permissions on a legacy owner", async () => {
+  const { component, dialog, view, refresh, button } = await open();
+  try {
+    expect(dialog.textContent).not.toContain("Git HEAD");
+    expect(dialog.textContent).not.toContain("HEAD присоединённых проектов");
+    view.enabled = true;
+    await refresh();
+    expect(button("Новое поручение")).toBeDefined();
+    expect(button("Следить за изменениями")).toBeUndefined();
+    view.supportsWatch = true;
+    await refresh();
+    expect(button("Следить за изменениями")).toBeDefined();
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("addresses a hidden version after cancellation independently of a newer signal", async () => {
+  const { component, dialog, api, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsWatch = true;
+    const spec = { reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false, bindingId: "project" };
+    const watch = { initialHead: "A", head: "C", projectName: "app", unavailable: false };
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "cancelled", spec, watch, alert: "changed" }];
+    const stamp = "2026-01-01T10:00:00Z";
+    const result = { ruleId: "w", reason: "release", dueAt: stamp, startedAt: stamp, checkedAt: stamp, outcome: "changed" } as const;
+    view.results = [
+      { ...result, seq: 6, versions: [{ id: "C" }] },
+      { ...result, seq: 5, versions: [{ id: "B" }], hidden: true },
+    ];
+    await refresh();
+    expect(button("Проверить сейчас")).toBeUndefined();
+    const actions = [...dialog.querySelectorAll("button")];
+    expect(actions.filter((b) => b.textContent?.trim() === "Скрыть сигнал")).toHaveLength(1);
+    actions.filter((b) => b.textContent?.trim() === "Отметить проверенной")[1].click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "ack", expectedSeq: view.seq, ruleId: "w", resultSeq: 5, versionId: "B",
+    });
+    button("Скрыть сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "dismiss", expectedSeq: view.seq, ruleId: "w", resultSeq: 6,
+    });
+  } finally {
+    await unmount(component);
+  }
+});
+
 it("rejects a stale owner even when the session ID matches", async () => {
   const { component, dialog } = await open(true, 7, "old-epoch");
   try {

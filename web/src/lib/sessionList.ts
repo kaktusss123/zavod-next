@@ -62,6 +62,7 @@ export interface NodeSignalCounts {
 
 export interface SidebarSignalSummary extends NodeSignalCounts {
   readonly schedules?: readonly SessionSummary[];
+  readonly scheduleFailure?: boolean;
   readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
   readonly offlineNodeCount: number;
   readonly awaitingSyncNodeCount: number;
@@ -591,7 +592,7 @@ export function computeSidebarSignals(
 
   return {
     byNode,
-    ...(schedules.length ? { schedules } : {}),
+    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => s.scheduleAlert === "unavailable") } : {}),
     waiting,
     running,
     result,

@@ -120,7 +120,7 @@ type Engine struct {
 	secretStorage       domain.SecretFileStorage
 	crqs                changeRequestStore
 	schedules           scheduleStore
-	scheduleChanged     chan struct{}
+	scheduleLanes       map[string]*scheduleLane
 	snoozeWake          snoozeWakeStore
 	searchStore         domain.SessionSearchStore
 	sessionReadStore    domain.SessionReadStore
@@ -253,7 +253,7 @@ func New(cfg Config) (*Engine, error) {
 		secretStorage:       secretStorage,
 		crqs:                crqStore,
 		schedules:           schedules,
-		scheduleChanged:     make(chan struct{}, 1),
+		scheduleLanes:       newScheduleLanes(),
 		snoozeWake:          snoozeWake,
 		searchStore:         searchStore,
 		sessionReadStore:    sessionReadStore,

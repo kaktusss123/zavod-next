@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ const reviewQuery = `query($owner:String!, $repo:String!, $number:Int!) {
    number headRefOid author { login }
    reviews(last:100) {
     totalCount
-    nodes { author { login } state submittedAt commit { oid } }
+    nodes { id author { login } state submittedAt commit { oid } }
    }
   }
  }
@@ -45,6 +46,7 @@ type reviewResponse struct {
 				Reviews    struct {
 					TotalCount *int
 					Nodes      []struct {
+						ID          string
 						Author      reviewAuthor
 						State       string
 						SubmittedAt *time.Time
@@ -57,14 +59,25 @@ type reviewResponse struct {
 }
 
 func (c *Client) CheckReview(ctx context.Context, target string) (string, bool, error) {
+	snap, err := c.readReviews(ctx, target, false)
+	return snap.Head, len(snap.Versions) > 0, err
+}
+
+// ReviewSnapshot requires complete coverage, including IDs on previous heads.
+// A review already published on another head must not appear new after a reset.
+func (c *Client) ReviewSnapshot(ctx context.Context, target string) (domain.SourceSnapshot, error) {
+	return c.readReviews(ctx, target, true)
+}
+
+func (c *Client) readReviews(ctx context.Context, target string, watch bool) (domain.SourceSnapshot, error) {
 	owner, repo, num, ok := domain.ReviewTarget(target)
 	if !ok {
-		return "", false, errReviewUnknown
+		return domain.SourceSnapshot{}, errReviewUnknown
 	}
 	cfg, gen := c.snapshotConfig()
 	bin, err := c.runner.LookPath(providerBinaryFromConfig(cfg, domain.ForgeProviderGitHub))
 	if err != nil {
-		return "", false, errReviewUnknown
+		return domain.SourceSnapshot{}, errReviewUnknown
 	}
 	ctx, cancel := context.WithTimeout(ctx, queryCmdTimeout)
 	defer cancel()
@@ -76,17 +89,30 @@ func (c *Client) CheckReview(ctx context.Context, target string) (string, bool, 
 	_, current := c.snapshotConfig()
 	var reply reviewResponse
 	if res.Err != nil || res.ExitCode != 0 || ctx.Err() != nil || current != gen || json.Unmarshal(res.Stdout, &reply) != nil || len(reply.Errors) > 0 {
-		return "", false, errReviewUnknown
+		return domain.SourceSnapshot{}, errReviewUnknown
 	}
 	item := reply.Data.Repository.PullRequest
 	if !strings.EqualFold(reply.Data.Repository.NameWithOwner, owner+"/"+repo) || strconv.Itoa(item.Number) != num ||
 		!reviewSHA.MatchString(item.HeadRefOid) || item.Author.Login == "" || item.Reviews.Nodes == nil || item.Reviews.TotalCount == nil {
-		return "", false, errReviewUnknown
+		return domain.SourceSnapshot{}, errReviewUnknown
+	}
+	out := domain.SourceSnapshot{Head: item.HeadRefOid}
+	if watch && *item.Reviews.TotalCount > 100 {
+		return domain.SourceSnapshot{}, errReviewUnknown
 	}
 	complete := *item.Reviews.TotalCount == len(item.Reviews.Nodes)
 	for _, r := range item.Reviews.Nodes {
+		if r.State == "PENDING" {
+			continue
+		}
+		if watch {
+			if r.ID == "" || len(r.ID) > 256 || slices.Contains(out.Published, r.ID) {
+				return domain.SourceSnapshot{}, errReviewUnknown
+			}
+			out.Published = append(out.Published, r.ID)
+		}
 		switch r.State {
-		case "DISMISSED", "PENDING":
+		case "DISMISSED":
 			continue
 		case "APPROVED", "CHANGES_REQUESTED", "COMMENTED":
 			if r.SubmittedAt == nil || r.Author.Login == "" || !reviewSHA.MatchString(r.Commit.OID) {
@@ -94,14 +120,17 @@ func (c *Client) CheckReview(ctx context.Context, target string) (string, bool, 
 				continue
 			}
 			if r.Commit.OID == item.HeadRefOid && !strings.EqualFold(r.Author.Login, item.Author.Login) {
-				return item.HeadRefOid, true, nil
+				out.Versions = append(out.Versions, domain.ScheduleVersion{ID: r.ID, State: r.State, SubmittedAt: r.SubmittedAt})
+				if !watch {
+					return out, nil
+				}
 			}
 		default:
 			complete = false
 		}
 	}
 	if !complete {
-		return "", false, errReviewUnknown
+		return domain.SourceSnapshot{}, errReviewUnknown
 	}
-	return item.HeadRefOid, false, nil
+	return out, nil
 }
