@@ -93,7 +93,7 @@ func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.S
 		return err
 	}
 	signal := signals[state.SessionID]
-	if signal.Alert != "analysis_failed" && signal.Alert != "analysis_uncertain" {
+	if signal.Run == "" || (signal.Alert != "analysis_failed" && signal.Alert != "analysis_uncertain" && signal.Alert != "analysis_blocked") {
 		return nil
 	}
 	var res domain.ScheduleResult
@@ -102,6 +102,10 @@ func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.S
 	}
 	// Inbox targets surface their own result through the background link.
 	if res.Object != nil {
+		return nil
+	}
+	// Rule-scoped blocked runs are already shown on their rule cards.
+	if signal.Alert == "analysis_blocked" && res.RuleID != "" {
 		return nil
 	}
 	state.Problem = &res

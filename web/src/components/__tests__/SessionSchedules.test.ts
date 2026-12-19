@@ -10,7 +10,17 @@ const summary: SessionSummary = {
   ...makeSession(), nodeId: "work", scheduleSeq: 7, queuedCount: 0, pendingDialogsCount: 0,
 };
 
-async function open(online = true, seq: number | null = 7, epoch = "v1", hasScheduleSession?: (node: string, id: string) => boolean) {
+async function open(
+  online = true,
+  seq: number | null = 7,
+  epoch = "v1",
+  hasScheduleSession?: (node: string, id: string) => boolean,
+  extra?: {
+    onQuote?: (node: string, session: string, text: string) => boolean;
+    onOpenTurn?: (turnId: string) => boolean;
+    getScheduleMessages?: (nodeId: string, sessionId: string, afterSeq: number) => Promise<Schemas["SessionMessagesResponse"]>;
+  },
+) {
   const view: Schemas["SessionSchedules"] = {
     nodeId: "work", sessionId: summary.id, nodeEpoch: epoch, seq: 7, enabled: false,
     archived: false, playbooks: [], rules: [], results: [], reviewTargets: [],
@@ -26,6 +36,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
   const api = {
     getSessionSchedules: vi.fn(async () => structuredClone(view)),
     changeSchedule: vi.fn(async (_nodeId: string, _sessionId: string, _body: Schemas["ScheduleChange"]) => { view.enabled = true; }),
+    ...(extra?.getScheduleMessages ? { getScheduleMessages: extra.getScheduleMessages } : {}),
   };
   const onScheduleLink = vi.fn();
   const component = mount(SessionSchedules, {
@@ -40,6 +51,8 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
       compact: true,
       hasScheduleSession,
       onScheduleLink,
+      onQuote: extra?.onQuote,
+      onOpenTurn: extra?.onOpenTurn,
     },
   });
   await flushAll();
@@ -1325,5 +1338,210 @@ it("refreshes open dialog on first turn and profile change without timers, unrel
     textArea.dispatchEvent(new Event("input", { bubbles: true }));
     await setProfile({ thinkingLevel: "high" });
     expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Несброшенный черновик");
+  } finally { await unmount(component); }
+});
+
+it("shows a late git init re-attach hint on watch creation only when attached non-Git folders exist", async () => {
+  const { component, view, refresh, button, dialog } = await open();
+  try {
+    const hint = "Если Git появился в папке позже, отсоедините проект и присоедините его снова.";
+    const dir = { bindingId: "dir-1", name: "folder" };
+    const repo = { bindingId: "repo-1", name: "app" };
+    view.enabled = view.supportsWatch = true;
+    await refresh();
+    button("Следить за изменениями").click();
+    await flushAll();
+    expect(dialog.textContent).not.toContain(hint);
+
+    for (const [inbox, git, want] of [
+      [[dir], [], true],
+      [[dir, repo], [repo], true],
+      [[repo], [repo], false],
+    ] as const) {
+      view.inboxTargets = [...inbox];
+      view.gitTargets = [...git];
+      await refresh();
+      expect(dialog.textContent?.includes(hint)).toBe(want);
+    }
+
+    // Editing an existing watch hides the creation hint even with a non-Git folder attached.
+    button("К списку").click();
+    await flushAll();
+    view.inboxTargets = [dir, repo];
+    view.rules = [{
+      id: "w1", sessionId: summary.id, revision: 1, state: "active", nextAt: "2099-01-01T10:00:00Z",
+      spec: { bindingId: "repo-1", reason: "Watch", zone: "UTC", at: "2099-01-01T10:00", daily: false },
+      watch: { initialHead: "A", head: "A", projectName: "app", unavailable: false },
+    }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    expect(dialog.textContent).not.toContain(hint);
+  } finally { await unmount(component); }
+});
+
+it("blocks dialog-closing links and draft inserts while editing a playbook or schedule without breaking reading or intentional close", async () => {
+  const stamp = "2027-01-01T10:00:00Z";
+  const head = "a".repeat(40);
+  const book = { id: "p1", name: "Daily", version: 1, text: "Original text" };
+  const onQuote = vi.fn(() => true);
+  const onOpenTurn = vi.fn(() => true);
+  const { component, view, refresh, setOnline, onScheduleLink } = await open(true, 7, "v1", undefined, {
+    onQuote,
+    onOpenTurn,
+    getScheduleMessages: vi.fn(async () => ({
+      sessionId: "bg-watch", nodeEpoch: "v1", lastSeq: 26, nextAfterSeq: 26, hasMore: false,
+      messages: [{ seq: 26, kind: "message" as const, role: "assistant" as const, turnId: "t-ok", text: "Итог разбора", createdAt: stamp }],
+    })),
+  });
+  try {
+    Object.assign(view, {
+      enabled: true, supportsWatch: true, supportsPlaybooks: true,
+      playbooks: [book], inboxTargets: [{ bindingId: "proj", name: "Tasks" }], gitTargets: [{ bindingId: "proj", name: "Tasks" }],
+      problem: {
+        seq: 30, ruleId: "", reason: "Manual fail", trigger: "manual", targetSessionId: "bg-fail",
+        playbook: book, dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "failed", reason: "pi_turn_failed", turnId: "t-fail" },
+      },
+      rules: [{
+        id: "w1", sessionId: summary.id, revision: 2, state: "active", alert: "changed",
+        spec: { bindingId: "proj", reason: "Watch repo", zone: "UTC", at: "2099-01-01T10:00", daily: false },
+        watch: { initialHead: "0".repeat(40), head, projectName: "Tasks", unavailable: false },
+        analysis: { limit: 2, remaining: 1, revoked: false },
+        analysisIssue: { reason: "analysis_target_changed", targetSessionId: "bg-watch" },
+      }],
+      results: [
+        {
+          seq: 25, ruleId: "w1", reason: "Watch repo", outcome: "changed", targetSessionId: "bg-watch",
+          projectName: "Tasks", head, startedAt: stamp, dueAt: stamp, checkedAt: stamp,
+          versions: [{ id: head }], analysis: { status: "completed", deliveryState: "delivered", turnId: "t-ok" },
+        },
+        {
+          seq: 20, ruleId: "w1", reason: "Watch repo", outcome: "changed", targetSessionId: "bg-watch",
+          projectName: "Tasks", head: "b".repeat(40), startedAt: stamp, dueAt: stamp, checkedAt: stamp,
+          analysis: { status: "blocked", reason: "busy" },
+        },
+        {
+          seq: 18, ruleId: "r-pb", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-inbox",
+          projectName: "Tasks", object: { id: "A1", version: "1" }, playbook: book,
+          dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+          analysis: { status: "completed", deliveryState: "delivered", turnId: "t-in" },
+          followUp: { mode: "update", version: "2", playbookVersion: 1, reason: "analysis_target_changed" },
+        },
+      ],
+    });
+    await refresh();
+    const dialog = () => document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
+    const buttons = (name: string) => [...dialog().querySelectorAll("button")].filter((b) => b.textContent?.trim() === name);
+    const btn = (name: string) => buttons(name)[0];
+    const navNames = ["К проблемному ходу", "К ходу", "Открыть ход", "Продолжить вручную"];
+    const expectLocked = (locked: boolean) => {
+      for (const name of navNames) expect(btn(name)?.disabled).toBe(locked);
+      expect(buttons("Проверить установку Pi").every((b) => b.disabled === locked)).toBe(true);
+      expect(Boolean(btn("Добавить версию в черновик"))).toBe(!locked);
+    };
+
+    expectLocked(false);
+
+    // 1. Instruction form: locks indirect closing/insert actions, keeps reading & safe actions, survives reconnect.
+    btn("Изменить текст")!.click();
+    await flushAll();
+    const textArea = dialog().querySelector<HTMLTextAreaElement>("textarea")!;
+    textArea.value = "Несохранённая правка";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    expect(dialog().textContent).toContain("сохраните или закройте форму");
+    expectLocked(true);
+    btn("Показать разбор")!.click();
+    await flushAll();
+    expect(dialog().textContent).toContain("Итог разбора");
+    expect(btn("Добавить в черновик")).toBeUndefined();
+    expect(btn("Проверить сейчас")?.disabled).toBe(false);
+    expect(btn("Отметить проверенной")?.disabled).toBe(false);
+    expect(btn("Скрыть этот сигнал")?.disabled).toBe(false);
+    btn("Проверить сейчас")!.click();
+    await flushAll();
+    await setOnline(false);
+    await setOnline(true);
+    expect(dialog().querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Несохранённая правка");
+    expectLocked(true);
+
+    btn("Закрыть форму")!.click();
+    await flushAll();
+    expectLocked(false);
+
+    // 2. Schedule form: locks indirect actions; intentional close via X still discards draft and restores inserts.
+    btn("Ежедневно")!.click();
+    await flushAll();
+    expect(dialog().textContent).toContain("сохраните правило или нажмите «Назад»");
+    expectLocked(true);
+    expect(onQuote).not.toHaveBeenCalled();
+    expect(onScheduleLink).not.toHaveBeenCalled();
+
+    dialog().querySelector<HTMLButtonElement>('button[aria-label="Закрыть"]')!.click();
+    await flushAll();
+    document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
+    await flushAll();
+    expect(dialog().querySelector<HTMLInputElement>("input[maxlength='300']")).toBeNull();
+    btn("Добавить версию в черновик")!.click();
+    await flushAll();
+    expect(onQuote).toHaveBeenCalledTimes(1);
+  } finally { await unmount(component); }
+});
+
+it("renders distinct alerts and targeted dismiss for manual deleted-uncertain and not_sent while keeping completed/cancelled-before-write quiet", async () => {
+  const { api, component, view, setSummary, button, dialog } = await open();
+  try {
+    const book = { id: "p1", name: "Manual", version: 1, text: "Check" };
+    const stamp = "2027-01-01T10:00:00Z";
+    const bell = () => document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!;
+    const hasDismiss = (seq: number) =>
+      [...dialog.querySelector(`#schedule-result-${seq}`)!.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Скрыть сигнал");
+    view.supportsPlaybooks = true;
+    view.playbooks = [book];
+
+    // 1. Deleted uncertain -> red bell, no dead turn link, dismiss in problem & history; controls stay quiet.
+    view.problem = {
+      seq: 14, ruleId: "", reason: "Manual", trigger: "manual", targetSessionId: "bg-lost",
+      playbook: book, dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+      analysis: { status: "deleted", reason: "uncertain", deliveryState: "uncertain" },
+    };
+    view.results = [
+      view.problem,
+      { ...view.problem, seq: 12, targetSessionId: "bg-ok", analysis: { status: "deleted", reason: "delivered", deliveryState: "delivered" } },
+      { ...view.problem, seq: 11, targetSessionId: "bg-before", analysis: { status: "deleted", reason: "not_sent", deliveryState: "not_sent" } },
+    ];
+    view.seq = 8;
+    await setSummary({ scheduleAlert: "analysis_uncertain", scheduleSeq: 8 });
+    expect(bell().getAttribute("aria-label")).toBe("Поручения. Проверьте исход разбора");
+    expect(bell().classList.contains("text-status-danger")).toBe(true);
+    expect(dialog.textContent).toContain("Разговор удалён · передача не подтверждена · учтён 1 ход без повтора");
+    expect(button("К проблемному ходу")).toBeUndefined();
+    expect([hasDismiss(14), hasDismiss(12), hasDismiss(11)]).toEqual([true, false, false]);
+    button("Скрыть этот сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "dismiss", expectedSeq: 8, ruleId: undefined, resultSeq: 14,
+    });
+
+    // 2. Proven not_sent on live target -> non-red "Разбор не запущен", exact reason, targeted dismiss.
+    view.problem = {
+      ...view.problem, seq: 20, targetSessionId: "bg-early",
+      analysis: { status: "blocked", deliveryState: "not_sent", reason: "launch_unavailable", turnId: "t-early" },
+    };
+    view.results = [view.problem];
+    view.seq = 9;
+    await setSummary({ scheduleAlert: "analysis_blocked", scheduleSeq: 9 });
+    expect(bell().getAttribute("aria-label")).toBe("Поручения. Разбор не запущен");
+    expect(bell().classList.contains("text-status-danger")).toBe(false);
+    expect(bell().classList.contains("text-accent")).toBe(true);
+    expect(dialog.textContent).toContain("Передача не состоялась · ход не списан · Pi не готов к безопасному запуску");
+    expect(hasDismiss(20)).toBe(true);
+    button("Скрыть сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "dismiss", expectedSeq: 9, ruleId: undefined, resultSeq: 20,
+    });
   } finally { await unmount(component); }
 });

@@ -15,6 +15,7 @@
     backgroundLabel,
     formatTime,
     gitObservation,
+    isManualProblem,
     isScheduleFailure,
     pendingAnalysis,
     reasons,
@@ -48,10 +49,12 @@
     return !!session && session !== summary.id && hasScheduleSession?.(summary.nodeId, session) === false;
   }
   function openTurn(id?: string) {
+    if (editingPlaybook) return;
     if (id && onOpenTurn?.(id)) open = false;
     else error = "Ход пока не загружен. Сверьте историю сессии.";
   }
   function follow(session: string, turn?: string, result?: number) {
+    if (editingPlaybook) return;
     if (session === summary.id) return openTurn(turn);
     if (!onScheduleLink || !online || missing(session)) return;
     open = false;
@@ -102,8 +105,9 @@
   let readVersion = 0;
   let historyTitle = $state<HTMLHeadingElement>();
   let errorNotice = $state<HTMLDivElement>();
+  const editingPlaybook = $derived(!!playbookDraft || !!playbookSchedule);
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
-  const insert = $derived(onQuote && !view?.archived && !busy ? insertQuote : undefined);
+  const insert = $derived(onQuote && !view?.archived && !busy && !editingPlaybook ? insertQuote : undefined);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
 
@@ -118,6 +122,7 @@
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
 
   async function insertQuote(text: string) {
+    if (editingPlaybook) return;
     if (onQuote?.(summary.nodeId, summary.id, text)) {
       quoted = true;
       open = false;
@@ -290,7 +295,7 @@
           <p>Изменились условия запуска Pi. Проверьте их в разговоре разбора, затем заново разрешите авторазбор.</p>
         {/if}
         {#if target && onScheduleLink && !missing(target)}
-          <button disabled={busy} onclick={() => follow(target)}>{profileChanged ? "Параметры разбора" : "Проверить установку Pi"}</button>
+          <button disabled={busy || editingPlaybook} onclick={() => follow(target)}>{profileChanged ? "Параметры разбора" : "Проверить установку Pi"}</button>
         {/if}
       {:else if issue.reason === "plan_changed"}
         <p>Условия изменились. {rule.watch ? "Отключите разборы" : "Поставьте правило на паузу"} и подтвердите их заново.</p>
@@ -395,6 +400,9 @@
                       <p>Сигнал о смене версии работает без модели. В истории можно добавить SHA в черновик и попросить рабочего агента проверить код.</p>
                     {/if}
                   {/if}
+                  {#if !draft.base && (view.inboxTargets?.length ?? 0) > (view.gitTargets?.length ?? 0)}
+                    <p>Если Git появился в папке позже, отсоедините проект и присоедините его снова.</p>
+                  {/if}
                 {:else}
                 <label>Что проверить
                   <select bind:value={draft.spec.reviewUrl}>
@@ -478,7 +486,7 @@
                   <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
                   {#if problem.analysis}{analysisText(problem.analysis)} · {formatTime(problem.checkedAt)}{/if}
                   <div class="flex flex-wrap gap-1">
-                    {#if problem.analysis?.turnId && !missing(problem.targetSessionId)}<button onclick={() => follow(problem.targetSessionId ?? summary.id,problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
+                    {#if problem.analysis?.turnId && !missing(problem.targetSessionId)}<button disabled={editingPlaybook} onclick={() => follow(problem.targetSessionId ?? summary.id,problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
                     <button disabled={busy} onclick={() => change("dismiss",undefined,problem)}>Скрыть этот сигнал</button>
                   </div>
                 </section>
@@ -488,11 +496,11 @@
                 <div class="space-y-2">
                   <strong>{backgroundLabel(bg)}</strong>
                   <div class="flex flex-wrap gap-1">
-                    <button onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
+                    <button disabled={editingPlaybook} onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
                     {#if missing(bg.ownerSessionId)}
                       <span>Разговор с правилом недоступен</span>
                     {:else}
-                      <button class="primary" onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>{bg.ruleId ? "К правилу и результату" : "К результату запуска"}</button>
+                      <button class="primary" disabled={editingPlaybook} onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>{bg.ruleId ? "К правилу и результату" : "К результату запуска"}</button>
                     {/if}
                   </div>
                 </div>
@@ -578,7 +586,7 @@
                         {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
                       </div>
                       {#if last.analysis.turnId && onOpenTurn && !missing(last.targetSessionId)}
-                        <button onclick={() => follow(last.targetSessionId ?? summary.id, last.analysis?.turnId)}>К ходу</button>
+                        <button disabled={editingPlaybook} onclick={() => follow(last.targetSessionId ?? summary.id, last.analysis?.turnId)}>К ходу</button>
                       {/if}
                       {@render answer(last)}
                     {/if}
@@ -680,9 +688,9 @@
                         {analysisText(result.analysis)}
                       </div>
                       {#if result.analysis.turnId && onOpenTurn}
-                        <button onclick={() => follow(result.targetSessionId ?? summary.id,result.analysis?.turnId)}>Открыть ход</button>
+                        <button disabled={editingPlaybook} onclick={() => follow(result.targetSessionId ?? summary.id,result.analysis?.turnId)}>Открыть ход</button>
                       {:else}
-                        <button onclick={() => open = false}>Продолжить вручную</button>
+                        <button disabled={editingPlaybook} onclick={() => { if (!editingPlaybook) open = false; }}>Продолжить вручную</button>
                       {/if}
                       {@render answer(result)}
                       {#if result.followUp && result.seq}
@@ -710,7 +718,7 @@
                         {:else if fu.reason}
                           <p>{fu.mode === "retry" ? "Повтор недоступен" : "Разбор обновления недоступен"} · {reasons[fu.reason] ?? fu.reason}</p>
                           {#if fu.reason === "analysis_target_changed" && result.targetSessionId && result.targetSessionId !== summary.id && onScheduleLink && !missing(result.targetSessionId)}
-                            <button disabled={busy} onclick={() => follow(result.targetSessionId!)}>Проверить установку Pi</button>
+                            <button disabled={busy || editingPlaybook} onclick={() => follow(result.targetSessionId!)}>Проверить установку Pi</button>
                           {/if}
                         {/if}
                       {/if}
@@ -729,7 +737,7 @@
                         {/if}
                       </div>
                     {/each}
-                    {#if (result.startedAt || (result.playbook && (result.ruleId || ["failed", "uncertain", "interrupted"].includes(result.analysis?.status ?? "")))) && !result.hidden}
+                    {#if (result.startedAt || (result.playbook && (result.ruleId || isManualProblem(result.analysis)))) && !result.hidden}
                       <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
                     {/if}
                   </section>

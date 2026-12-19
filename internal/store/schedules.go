@@ -94,6 +94,8 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 				r.Alert = "analysis_failed"
 			case run.Status == "uncertain" || run.Status == "interrupted" || run.Status == "deleted" && run.Reason == "uncertain":
 				r.Alert = "analysis_uncertain"
+			case res.RuleID == "" && run.Status == "blocked" && run.DeliveryState == string(domain.DeliveryStateNotSent):
+				r.Alert = "analysis_blocked"
 			case r.Alert == "analysis_limit":
 				if run.Status == "preparing" || run.Status == "dispatching" || run.Status == "delivered" {
 					r.Alert = "analysis_running"

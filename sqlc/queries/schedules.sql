@@ -151,16 +151,36 @@ UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 SELECT a.session_id, a.seq, a.analysis, a.background,
  CAST(COALESCE((
    SELECT json_set(r.result,'$.seq',r.seq) FROM session_schedule_results r
-   JOIN stream_events e ON e.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
-    AND e.turn_id=CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)
+   LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.analysis.attemptId') AS TEXT)
    WHERE r.session_id=a.session_id AND r.signal='changed'
     AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
-    AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
-      THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
-       AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
-       AND json_extract(e.payload_json,'$.deliveryEvidence') IS NULL
-      ELSE 0 END
-   ORDER BY e.seq DESC LIMIT 1),(
+    AND (
+      EXISTS (
+        SELECT 1 FROM stream_events e
+        WHERE e.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
+         AND e.turn_id=CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)
+         AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
+           THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
+            AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
+            AND json_extract(e.payload_json,'$.deliveryEvidence') IS NULL
+           ELSE 0 END
+      )
+      OR (
+        d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.analysis.attemptId'),'')<>''
+        AND NOT EXISTS (
+          SELECT 1 FROM command_intake c
+          WHERE c.attempt_id=CAST(json_extract(r.result,'$.analysis.attemptId') AS TEXT)
+           AND c.attempt_id<>''
+           AND c.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
+           AND c.operation='submit_input' AND c.target_deleted=1
+           AND (c.delivery_state IN ('delivered','not_sent')
+                OR (c.delivery_state='dispatching' AND c.write_possible=0))
+        )
+      )
+      OR (r.watch_id='' AND d.state='not_sent'
+          AND d.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id))
+    )
+   ORDER BY (r.watch_id='' AND COALESCE(d.state,'')='not_sent') ASC, +r.seq DESC LIMIT 1),(
    SELECT CASE WHEN json_extract(result,'$.analysis') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
    FROM session_schedule_results WHERE session_id=a.session_id AND watch_id<>'' AND signal='changed' ORDER BY seq DESC LIMIT 1),
    CASE WHEN a.background<>'' THEN (

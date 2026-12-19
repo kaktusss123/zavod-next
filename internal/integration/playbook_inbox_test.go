@@ -1654,16 +1654,16 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 	if watchAfter.State != domain.ScheduleActive {
 		t.Fatalf("watch must remain active for free signals after analysis limit exhaustion: %+v", watchAfter)
 	}
-	if afterH3.Results[0].RuleID != watchRule.ID || afterH3.Results[0].Outcome != domain.ScheduleChanged || afterH3.Results[0].Head != "commit-3" {
-		t.Fatalf("expected free changed signal for commit-3, got %+v", afterH3.Results[0])
+	if afterH3.Results[0].RuleID != watchRule.ID || afterH3.Results[0].Outcome != domain.ScheduleChanged || afterH3.Results[0].Head != "commit-3" || afterH3.Results[0].Analysis != nil {
+		t.Fatalf("expected free changed signal without analysis block for commit-3, got %+v", afterH3.Results[0])
 	}
 
 	// Mixed signals + authority check: manual failure takes priority over the watch signal,
 	// MCP cannot dismiss, wrong/missing ruleId is rejected, and exact manual dismiss restores the watch signal.
 	gitSeq := afterH3.Results[0].Seq
 	mustChange(domain.ScheduleChange{Action: "dismiss", RuleID: resRule.ID})
-	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "analysis_blocked" {
-		t.Fatalf("watch alert before manual failure = %q (err=%v), want analysis_blocked", row.ScheduleAlert, err)
+	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != domain.ScheduleChanged {
+		t.Fatalf("watch alert before manual failure = %q (err=%v), want %q", row.ScheduleAlert, err, domain.ScheduleChanged)
 	}
 	book := saved.Playbooks[0]
 	cur, err := eng.SessionSchedules(ctx, ownerID)
@@ -1707,8 +1707,8 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 	if afterDismiss.Problem != nil {
 		t.Fatalf("problem persisted after manual dismiss: %+v", afterDismiss.Problem)
 	}
-	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "analysis_blocked" {
-		t.Fatalf("after manual dismiss, shell alert = %q (err=%v), want analysis_blocked", row.ScheduleAlert, err)
+	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != domain.ScheduleChanged {
+		t.Fatalf("after manual dismiss, shell alert = %q (err=%v), want %q", row.ScheduleAlert, err, domain.ScheduleChanged)
 	}
 }
 
@@ -2198,5 +2198,268 @@ func TestPiReinstallPairRecoveryPreservesCurrentGrant(t *testing.T) {
 	afterB3, err := eng.SessionSchedules(ctx, ownerID)
 	if err != nil || afterB3.Rules[0].State != domain.SchedulePaused || !afterB3.Rules[0].Analysis.Revoked {
 		t.Fatalf("expected paused revoked rule after reinstalling to id3 and confirming B: %+v, err=%v", afterB3.Rules, err)
+	}
+}
+
+type failStartFreshDriver struct {
+	*gatedFreshSendDriver
+	failNextFresh atomic.Bool
+}
+
+func (d *failStartFreshDriver) Start(
+	ctx context.Context,
+	spec domain.LaunchSpec,
+	onSpawned func(domain.RuntimeLease) error,
+	sink domain.DriverEventSink,
+) (domain.DriverSession, error) {
+	if spec.Analysis != nil && spec.Analysis.Fresh && d.failNextFresh.Swap(false) {
+		return nil, errors.New("synthetic pi startup exit")
+	}
+	return d.scriptedDriver.Start(ctx, spec, onSpawned, sink)
+}
+
+func TestManualPlaybookDeliveryLossAndNotSentIntegration(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "zavod.sqlite")
+
+	var fpMu sync.Mutex
+	var activeFailpoint engine.FailpointPoint
+	var fpHit chan struct{}
+	setFailpoint := func(point engine.FailpointPoint) <-chan struct{} {
+		fpMu.Lock()
+		activeFailpoint = point
+		var ch chan struct{}
+		if point != "" {
+			ch = make(chan struct{})
+		}
+		fpHit = ch
+		fpMu.Unlock()
+		return ch
+	}
+
+	openNode := func(drv domain.HarnessDriver) (*store.Store, *engine.Engine) {
+		t.Helper()
+		st, err := store.OpenSeeded(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng, err := engine.New(engine.Config{
+			NodeName:      "manual-node",
+			NodeRole:      domain.NodeRoleLocal,
+			Store:         st,
+			Workspace:     workspace.New(dataDir),
+			Drivers:       map[string]domain.HarnessDriver{"pi": drv},
+			ProcessKiller: &recordingKiller{},
+			Failpoint: func(_ context.Context, point engine.FailpointPoint, _ string) error {
+				fpMu.Lock()
+				want, ch := activeFailpoint, fpHit
+				if want != "" && point == want {
+					activeFailpoint = ""
+					fpHit = nil
+				}
+				fpMu.Unlock()
+				if want != "" && point == want {
+					if ch != nil {
+						close(ch)
+					}
+					return errors.New("synthetic failpoint")
+				}
+				return nil
+			},
+		})
+		if err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		if err := eng.Start(ctx); err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		return st, eng
+	}
+
+	drv := &failStartFreshDriver{gatedFreshSendDriver: newGatedFreshSendDriver()}
+	st, eng := openNode(drv)
+	defer func() {
+		if eng != nil {
+			_ = eng.Shutdown(context.Background())
+		}
+		if st != nil {
+			_ = st.Close()
+		}
+	}()
+
+	restart := func() {
+		t.Helper()
+		if err := eng.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		drv = &failStartFreshDriver{gatedFreshSendDriver: newGatedFreshSendDriver()}
+		st, eng = openNode(drv)
+	}
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: "local/fixture",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: ownerID, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	mustChange := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, c); err != nil {
+			t.Fatalf("change %+v: %v", c, err)
+		}
+		v, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	read := func() domain.SessionSchedules {
+		t.Helper()
+		v, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	startManual := func() domain.ScheduleResult {
+		t.Helper()
+		v := read()
+		b := v.Playbooks[0]
+		after := mustChange(domain.ScheduleChange{
+			Action: "run_playbook", PlaybookID: b.ID, PlaybookVersion: b.Version, Plan: b.RunPlan,
+		})
+		return after.Results[0]
+	}
+	runSuccessfulManual := func() {
+		t.Helper()
+		res := startManual()
+		waitUntil(t, 5*time.Second, "manual ok delivered", func() bool {
+			for _, item := range read().Results {
+				if item.Seq == res.Seq {
+					return item.Analysis != nil && item.Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+				}
+			}
+			return false
+		})
+		if err := drv.latestSession(res.TargetSessionID).completeLatestTurn(ctx, "ok"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustChange(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "OneShot", Text: "Inspect"}})
+
+	assertProblem := func(stage, wantAlert string, wantSeq int64, wantStatus, wantReason, wantDelivery string) {
+		t.Helper()
+		if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != wantAlert {
+			t.Fatalf("%s: alert=%q err=%v, want %q", stage, row.ScheduleAlert, err, wantAlert)
+		}
+		v := read()
+		if v.Problem == nil || v.Problem.Seq != wantSeq || v.Problem.RuleID != "" || v.Problem.Analysis == nil ||
+			v.Problem.Analysis.Status != wantStatus || v.Problem.Analysis.Reason != wantReason || v.Problem.Analysis.DeliveryState != wantDelivery {
+			t.Fatalf("%s: problem=%+v analysis=%+v", stage, v.Problem, v.Problem.Analysis)
+		}
+	}
+	assertSurvivesAndDismiss := func(stage, wantAlert string, seq int64, wantStatus, wantReason, wantDelivery string) {
+		t.Helper()
+		assertProblem(stage, wantAlert, seq, wantStatus, wantReason, wantDelivery)
+		runSuccessfulManual()
+		restart()
+		assertProblem(stage+" after success+restart", wantAlert, seq, wantStatus, wantReason, wantDelivery)
+		if _, err := eng.OwnSchedules(ctx, ownerID, &domain.ScheduleChange{Action: "dismiss", ExpectedSeq: read().Seq, ResultSeq: seq}); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("%s MCP dismiss = %v, want ErrForbidden", stage, err)
+		}
+		mustChange(domain.ScheduleChange{Action: "dismiss", ResultSeq: seq})
+		if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "" || read().Problem != nil || read().Enabled {
+			t.Fatalf("%s after dismiss: alert=%q err=%v enabled=%v", stage, row.ScheduleAlert, err, read().Enabled)
+		}
+	}
+
+	// 1. early: Pi startup exit with live target -> blocked/launch_unavailable/not_sent -> analysis_blocked + Problem.
+	drv.failNextFresh.Store(true)
+	early := startManual()
+	waitUntil(t, 5*time.Second, "early launch_unavailable", func() bool {
+		row, err := st.GetShellSession(ctx, "", ownerID)
+		return err == nil && row.ScheduleAlert == "analysis_blocked"
+	})
+	assertSurvivesAndDismiss("early", "analysis_blocked", early.Seq, "blocked", "launch_unavailable", string(domain.DeliveryStateNotSent))
+
+	// 2. Restart before first write -> recoverIntakeInput marks not_sent/analysis_interrupted -> analysis_blocked + Problem.
+	beforeHit := setFailpoint(engine.FailpointBeforeDriverSend)
+	preWrite := startManual()
+	select {
+	case <-beforeHit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pre-write failpoint not hit")
+	}
+	restart()
+	assertProblem("analysis_interrupted", "analysis_blocked", preWrite.Seq, "blocked", "analysis_interrupted", string(domain.DeliveryStateNotSent))
+	mustChange(domain.ScheduleChange{Action: "dismiss", ResultSeq: preWrite.Seq})
+
+	// 3. lost: uncertain delivery followed by deleting target -> analysis_uncertain + Problem.
+	drv.armUncertain()
+	lost := startManual()
+	waitUntil(t, 5*time.Second, "lost uncertain", func() bool {
+		row, err := st.GetShellSession(ctx, "", ownerID)
+		return err == nil && row.ScheduleAlert == "analysis_uncertain"
+	})
+	if err := eng.DeleteSession(ctx, lost.TargetSessionID); err != nil {
+		t.Fatal(err)
+	}
+	assertSurvivesAndDismiss("lost", "analysis_uncertain", lost.Seq, "deleted", "uncertain", string(domain.DeliveryStateUncertain))
+
+	// 4. during: delete while dispatching after write_possible=1 -> analysis_uncertain + Problem.
+	afterHit := setFailpoint(engine.FailpointAfterDriverSend)
+	during := startManual()
+	select {
+	case <-afterHit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("after-send failpoint not hit")
+	}
+	if err := eng.DeleteSession(ctx, during.TargetSessionID); err != nil {
+		t.Fatal(err)
+	}
+	assertSurvivesAndDismiss("during", "analysis_uncertain", during.Seq, "deleted", "uncertain", string(domain.DeliveryStateUncertain))
+
+	// 5. Controls: deleting completed run or deleting before write (write_possible=0) produces no alert, problem, or retry.
+	comp := startManual()
+	waitUntil(t, 5*time.Second, "control completed delivered", func() bool {
+		return read().Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(comp.TargetSessionID).completeLatestTurn(ctx, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.DeleteSession(ctx, comp.TargetSessionID); err != nil {
+		t.Fatal(err)
+	}
+	bw, rel := drv.armHold()
+	before := startManual()
+	select {
+	case <-bw:
+	case <-time.After(5 * time.Second):
+		t.Fatal("before-write control did not reach gate")
+	}
+	if err := eng.DeleteSession(ctx, before.TargetSessionID); err != nil {
+		t.Fatal(err)
+	}
+	close(rel)
+	restart()
+	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "" || read().Problem != nil || drv.sendCount.Load() != 0 {
+		t.Fatalf("controls produced unexpected alert=%q problem=%+v sends=%d err=%v", row.ScheduleAlert, read().Problem, drv.sendCount.Load(), err)
 	}
 }

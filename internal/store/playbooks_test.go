@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -868,4 +870,99 @@ func TestManualPlaybookFailureSignalsAndDismiss(t *testing.T) {
 	}); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatalf("rule-less dismiss of git observation: got %v, want ErrNotFound", err)
 	}
+}
+
+func TestManualPlaybookSignalPriorityAndPrivacy(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := c.Session.ID
+	book := &domain.Playbook{ID: "b1", Name: "SecretPlaybookName", Text: "SECRET_PLAYBOOK_BODY", Version: 1}
+	writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{Enabled: true, Book: book})
+	writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{
+		Enabled: true,
+		Rule: &domain.Schedule{
+			ID: "git-watch", State: domain.ScheduleActive,
+			Spec:  domain.ScheduleSpec{BindingID: "repo", At: "2027-01-01T10:00", Zone: "UTC", Reason: "Git"},
+			Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "B", ProjectName: "repo"},
+		},
+		Result: &domain.ScheduleResult{RuleID: "git-watch", Reason: "Git", Outcome: domain.ScheduleChanged, Head: "B"},
+	})
+
+	runManual := func(child string) (int64, *domain.BeginDirectInputReq) {
+		t.Helper()
+		st, err := s.SessionSchedules(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := inboxInput(st, child)
+		run := isolatedRun(req, "")
+		run.Result.Trigger, run.Result.Playbook, run.Result.Reason = "manual", book, book.Name
+		return writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{Enabled: true, Runs: []domain.ScheduleRun{run}}), req
+	}
+	check := func(stage, wantAlert string, wantProblemSeq int64) {
+		t.Helper()
+		row, err := s.GetShellSession(ctx, "", owner)
+		if err != nil || row.ScheduleAlert != wantAlert {
+			t.Fatalf("%s: alert=%q err=%v, want %q", stage, row.ScheduleAlert, err, wantAlert)
+		}
+		view, err := s.SessionSchedules(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantProblemSeq == 0 {
+			if view.Problem != nil {
+				t.Fatalf("%s: unexpected problem %+v", stage, view.Problem)
+			}
+		} else if view.Problem == nil || view.Problem.Seq != wantProblemSeq || view.Problem.RuleID != "" {
+			t.Fatalf("%s: problem=%+v, want seq=%d", stage, view.Problem, wantProblemSeq)
+		}
+	}
+
+	// Order: unavailable > deleted uncertain > newer proven not_sent > underlying Git changed.
+	lostSeq, lostReq := runManual("bg-lost")
+	if ok, err := s.MarkIntakeWritePossible(ctx, lostReq.Intake.Address); err != nil || !ok {
+		t.Fatalf("mark write: %v %v", ok, err)
+	}
+	if _, err := s.DeleteSession(ctx, lostReq.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	earlySeq, earlyReq := runManual("bg-early")
+	if _, err := s.FinishDelivery(ctx, earlyReq.AttemptID, domain.DeliveryStateNotSent, "launch_unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	check("deleted uncertain outranks newer not_sent", "analysis_uncertain", lostSeq)
+
+	// Shell snapshot exposes no playbook name/body; MCP agent view exposes neither manual results nor Problem.
+	snap, err := s.ListShellSnapshot(ctx)
+	rawSnap, _ := json.Marshal(snap)
+	if err != nil || strings.Contains(string(rawSnap), "SECRET_PLAYBOOK_BODY") || strings.Contains(string(rawSnap), "SecretPlaybookName") {
+		t.Fatalf("shell snapshot leaked playbook content: %s (err=%v)", rawSnap, err)
+	}
+	agentView, err := s.SessionSchedules(domain.AgentContext(ctx), owner)
+	if err != nil || agentView.Problem != nil || len(agentView.Results) != 1 || agentView.Results[0].RuleID != "git-watch" {
+		t.Fatalf("agent view leaked manual state: %+v (err=%v)", agentView, err)
+	}
+
+	broken := &domain.Schedule{
+		ID: "broken", State: domain.ScheduleCompleted, Alert: domain.ScheduleUnavailable,
+		Spec: domain.ScheduleSpec{Reason: "Broken", At: "2027-01-01T10:00", Zone: "UTC"},
+	}
+	writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{Enabled: true, Rule: broken})
+	check("rule unavailable keeps top priority", domain.ScheduleUnavailable, 0)
+	broken.Alert = ""
+	writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{Enabled: true, Rule: broken})
+	check("restored deleted uncertain", "analysis_uncertain", lostSeq)
+
+	writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", ResultSeq: lostSeq}})
+	check("dismissing severe problem reveals proven not_sent", "analysis_blocked", earlySeq)
+
+	// Deleting a proven not_sent target leaves no delivery uncertainty and restores the underlying watch signal.
+	if _, err := s.DeleteSession(ctx, earlyReq.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	check("deleting not_sent target restores Git changed signal", domain.ScheduleChanged, 0)
 }

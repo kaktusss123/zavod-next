@@ -112,3 +112,12 @@ export function gitObservation(result: Schemas["SessionSchedules"]["results"][nu
 export function pendingAnalysis(result: Schemas["SessionSchedules"]["results"][number]) {
   return ["preparing", "dispatching", "delivered"].includes(result.analysis?.status ?? "");
 }
+
+export function isManualProblem(run?: Schemas["SessionSchedules"]["results"][number]["analysis"]): boolean {
+  if (!run) return false;
+  return (
+    ["failed", "uncertain", "interrupted"].includes(run.status) ||
+    (run.status === "deleted" && run.reason === "uncertain") ||
+    (run.status === "blocked" && run.deliveryState === "not_sent")
+  );
+}

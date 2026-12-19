@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -321,21 +322,18 @@ func (e *Engine) analysisHistory(ctx context.Context, id string, target domain.A
 
 // An observation is never queued behind human work. Reserve its only
 // attempt in the same transaction as the new source position.
+// Revoked or exhausted grants fall back to ordinary free changed notifications.
 func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSchedules, u domain.ScheduleUpdate, intake *domain.IntakeIdentity) error {
 	r, res := u.Rule, u.Result
-	active := res != nil && res.Outcome == domain.ScheduleChanged && r.Analysis != nil
+	active := res != nil && res.Outcome == domain.ScheduleChanged &&
+		r.Analysis != nil && !r.Analysis.Revoked && (r.Analysis.Remaining > 0 || r.Analysis.Pending != "")
 	var owner domain.Session
 	var target domain.AnalysisTarget
 	var reason string
 	if active {
-		switch {
-		case r.Analysis.Revoked:
-			reason = "revoked"
-		case r.Analysis.Remaining <= 0:
-			reason = "limit"
-		case r.Analysis.Pending != "":
+		if r.Analysis.Pending != "" {
 			reason = "busy"
-		default:
+		} else {
 			var err error
 			owner, err = e.store.GetSession(ctx, state.SessionID)
 			if err != nil {
@@ -362,6 +360,9 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 			default:
 				reason = e.analysisBlock(ctx, current)
 				if reason == "" {
+					if domain.IsAgent(ctx) {
+						return fmt.Errorf("%w: protected automatic analysis cannot be started by an MCP check; the server will check the source on its next poll, no retry is needed", domain.ErrForbidden)
+					}
 					reason = e.checkTargetLocked(ctx, r.Playback.SessionID, target)
 				}
 			}

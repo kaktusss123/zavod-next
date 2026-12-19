@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -426,6 +427,243 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 			if drv.sendCount.Load() != 2 || read().Rules[0].Analysis.Remaining != 2 {
 				t.Fatalf("repeat check spent extra turn: sendCount=%d", drv.sendCount.Load())
 			}
+		})
+	}
+}
+
+func TestProtectedWatchMCPCheckAndFreeSignalsAfterExhaustionOrRevoke(t *testing.T) {
+	sameStamp := time.Date(2026, 12, 19, 21, 0, 0, 0, time.UTC)
+	for _, kind := range []string{"git", "review"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			dataDir := t.TempDir()
+			st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+
+			forgeClient, err := forge.NewClient(t.TempDir(), forge.WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sources := &mutableWatchSources{Inspector: workspace.New(dataDir), Client: forgeClient, snap: domain.SourceSnapshot{Head: "H1"}}
+			drv := newGuardedAnalysisDriver()
+			eng, err := engine.New(engine.Config{
+				NodeName: "watch-node", NodeRole: domain.NodeRoleLocal, Store: st,
+				Workspace: sources, Forge: sources, Drivers: map[string]domain.HarnessDriver{"pi": drv},
+				ProcessKiller: &recordingKiller{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := eng.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = eng.Shutdown(context.Background()) }()
+
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Watch", Harness: "pi", ModelID: "gpt-5.4"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := created.Session.ID
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{CommandID: uuid.NewString(), SessionID: id, Mode: domain.InputModeSend, Text: "seed"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+				t.Fatal(err)
+			}
+
+			spec := domain.ScheduleSpec{Reason: "Track updates", Zone: "UTC", At: time.Now().UTC().Add(2 * time.Hour).Format("2006-01-02T15:04")}
+			if kind == "review" {
+				const prURL = "https://github.com/acme/app/pull/77"
+				if _, _, err := st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
+					Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 77, URL: prURL,
+				}, true); err != nil {
+					t.Fatal(err)
+				}
+				spec.ReviewURL = prURL
+			} else {
+				project, _, err := st.AttachProject(ctx, id, domain.ProjectRef{Name: "repo", Kind: domain.ProjectKindRepo, CanonicalPath: t.TempDir()}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				spec.BindingID = project.BindingID
+			}
+
+			read := func() domain.SessionSchedules {
+				t.Helper()
+				s, err := eng.SessionSchedules(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			op := func(c domain.ScheduleChange) {
+				t.Helper()
+				if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
+					t.Fatalf("operator %s: %v", c.Action, err)
+				}
+			}
+			agentCheck := func(ruleID string) (domain.SessionSchedules, error) {
+				return eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "check", RuleID: ruleID, ExpectedSeq: read().Seq})
+			}
+			var seenReviews []string
+			var versions []domain.ScheduleVersion
+			advance := func(tag, state string) {
+				if kind == "git" {
+					sources.set(domain.SourceSnapshot{Head: "H-" + tag}, nil)
+					return
+				}
+				seenReviews = append(seenReviews, "rev-"+tag)
+				versions = append(versions, domain.ScheduleVersion{ID: "rev-" + tag, State: state, SubmittedAt: &sameStamp})
+				sources.set(domain.SourceSnapshot{Head: "H1", Published: append([]string(nil), seenReviews...), Versions: append([]domain.ScheduleVersion(nil), versions...)}, nil)
+			}
+			assertAlert := func(stage, want string) {
+				t.Helper()
+				if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != want {
+					t.Fatalf("%s: alert=%q err=%v, want %q", stage, row.ScheduleAlert, err, want)
+				}
+			}
+
+			op(domain.ScheduleChange{Action: "enable"})
+			op(domain.ScheduleChange{Action: "watch", Spec: &spec})
+			waitUntil(t, 3*time.Second, "initial quiet poll", func() bool { return sources.reads.Load() >= 2 })
+			ruleID := read().Rules[0].ID
+
+			// 1. Ordinary free watch allows agent MCP check.
+			advance("free", "COMMENTED")
+			if _, err := agentCheck(ruleID); err != nil {
+				t.Fatalf("free watch agent check: %v", err)
+			}
+			if cur := read(); len(cur.Results) != 1 || cur.Results[0].Analysis != nil {
+				t.Fatalf("expected free changed result: %+v", cur.Results)
+			}
+
+			// 2. Approve limit=2; unchanged MCP check stays quiet.
+			op(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: read().Rules[0].AnalysisPlan, Limit: 2})
+			beforeSame := read()
+			if _, err := agentCheck(ruleID); err != nil || read().Seq != beforeSame.Seq || drv.sendCount.Load() != 1 {
+				t.Fatalf("unchanged agent check: err=%v sends=%d", err, drv.sendCount.Load())
+			}
+
+			// 3. First and second separate versions (same submittedAt for reviews): MCP check returns explained ErrForbidden
+			// without moving position or spending, while operator check analyzes both in the same protected target.
+			var targetID string
+			for step, tag := range []string{"v1", "v2"} {
+				advance(tag, map[int]string{0: "COMMENTED", 1: "APPROVED"}[step])
+				before := read()
+				if _, err := agentCheck(ruleID); !errors.Is(err, domain.ErrForbidden) || !strings.Contains(err.Error(), "MCP") || !strings.Contains(err.Error(), "next poll") {
+					t.Fatalf("%s agent check err = %v, want explained ErrForbidden", tag, err)
+				}
+				if after := read(); after.Seq != before.Seq || after.Rules[0].Watch.Head != before.Rules[0].Watch.Head ||
+					len(after.Results) != len(before.Results) || after.Rules[0].Analysis.Remaining != 2-step {
+					t.Fatalf("%s rejected agent check mutated state: %+v", tag, after)
+				}
+				op(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+				wantResults := len(before.Results) + 1
+				waitUntil(t, 5*time.Second, tag+" delivered", func() bool {
+					cur := read()
+					return len(cur.Results) == wantResults && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+				})
+				cur := read()
+				if step == 0 {
+					targetID = cur.Results[0].TargetSessionID
+				} else if cur.Results[0].TargetSessionID != targetID {
+					t.Fatalf("second version used target %q, want %q", cur.Results[0].TargetSessionID, targetID)
+				}
+				if err := drv.latestSession(targetID).completeLatestTurn(ctx, "Explained "+tag); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := agentCheck(ruleID); err != nil {
+					t.Fatalf("unchanged check after %s: %v", tag, err)
+				}
+			}
+
+			// 4. Exhausted (2/2): next version is an ordinary free changed notification (no blocked/limit noise),
+			// works via MCP check, keeps exhausted status + new consent offer, and preserves ack/dismiss/history.
+			advance("v3-exhausted", "COMMENTED")
+			if _, err := agentCheck(ruleID); err != nil {
+				t.Fatalf("exhausted watch agent check: %v", err)
+			}
+			afterExhausted := read()
+			if afterExhausted.Results[0].Outcome != domain.ScheduleChanged || afterExhausted.Results[0].Analysis != nil {
+				t.Fatalf("post-exhaustion change must be ordinary changed: %+v", afterExhausted.Results[0])
+			}
+			if r := afterExhausted.Rules[0]; r.Analysis == nil || r.Analysis.Remaining != 0 || r.Analysis.Revoked || r.AnalysisPlan == "" {
+				t.Fatalf("card lost exhausted status or re-approval offer: %+v", r)
+			}
+			assertAlert("post-exhaustion", domain.ScheduleChanged)
+			op(domain.ScheduleChange{Action: "ack", RuleID: ruleID, ResultSeq: afterExhausted.Results[0].Seq, VersionID: afterExhausted.Results[0].Versions[0].ID})
+			op(domain.ScheduleChange{Action: "dismiss", RuleID: ruleID, ResultSeq: afterExhausted.Results[0].Seq})
+			if cur := read(); !cur.Results[0].Versions[0].Acknowledged || !cur.Results[0].Hidden || cur.Results[1].Analysis.Status != "completed" {
+				t.Fatalf("ack/dismiss broke history: %+v", cur.Results)
+			}
+
+			// 5. Re-approve limit=2: real blocks (busy working turn T06 and plan_changed) stay distinguishable.
+			op(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: read().Rules[0].AnalysisPlan, Limit: 2})
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{CommandID: uuid.NewString(), SessionID: id, Mode: domain.InputModeSend, Text: "working turn"}); err != nil {
+				t.Fatal(err)
+			}
+			advance("v4-busy", "COMMENTED")
+			if _, err := agentCheck(ruleID); err != nil {
+				t.Fatalf("busy owner agent check: %v", err)
+			}
+			if cur := read(); cur.Results[0].Analysis == nil || cur.Results[0].Analysis.Status != "blocked" || cur.Results[0].Analysis.Reason != "busy" || cur.Rules[0].Analysis.Remaining != 2 {
+				t.Fatalf("expected T06 blocked/busy: %+v", cur.Results[0])
+			}
+			if err := drv.latestSession(id).completeLatestTurn(ctx, "Work done"); err != nil {
+				t.Fatal(err)
+			}
+			nextModel := "gpt-5.5"
+			if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, ModelID: &nextModel}); err != nil {
+				t.Fatal(err)
+			}
+			advance("v5-profile", "COMMENTED")
+			op(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+			if cur := read(); cur.Results[0].Analysis == nil || cur.Results[0].Analysis.Status != "blocked" || cur.Results[0].Analysis.Reason != "plan_changed" {
+				t.Fatalf("expected blocked/plan_changed: %+v", cur.Results[0])
+			}
+			assertAlert("real block", "analysis_blocked")
+
+			// 6. Explicit revoke: next version is ordinary free changed (no blocked/revoked noise) with re-approval intact.
+			origModel := "gpt-5.4"
+			if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, ModelID: &origModel}); err != nil {
+				t.Fatal(err)
+			}
+			op(domain.ScheduleChange{Action: "revoke_analysis", RuleID: ruleID})
+			advance("v6-revoked", "APPROVED")
+			if _, err := agentCheck(ruleID); err != nil {
+				t.Fatalf("revoked watch agent check: %v", err)
+			}
+			if cur := read(); cur.Results[0].Outcome != domain.ScheduleChanged || cur.Results[0].Analysis != nil || !cur.Rules[0].Analysis.Revoked || cur.Rules[0].AnalysisPlan == "" {
+				t.Fatalf("post-revoke change: result=%+v rule=%+v", cur.Results[0], cur.Rules[0])
+			}
+			assertAlert("post-revoke", domain.ScheduleChanged)
+
+			// 7. Unread failed analysis on exhausted 1/1 still outranks subsequent free changed until dismissed.
+			op(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: read().Rules[0].AnalysisPlan, Limit: 1})
+			advance("v7-fail", "COMMENTED")
+			op(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+			waitUntil(t, 5*time.Second, "v7 delivered", func() bool {
+				cur := read()
+				return cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+			})
+			v7 := read().Results[0]
+			failRaw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusFailed, ErrorCode: "pi_turn_failed"})
+			if err := drv.latestSession(v7.TargetSessionID).sink.OnEvent(ctx, domain.NewStreamEvent{
+				StreamID: "root", TurnID: v7.Analysis.TurnID, Kind: domain.StreamEventKindTurn, PayloadJSON: failRaw, CreatedAt: time.Now().UTC(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			advance("v8-after-fail", "APPROVED")
+			op(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+			if cur := read(); cur.Results[0].Analysis != nil || cur.Problem == nil || cur.Problem.Seq != v7.Seq {
+				t.Fatalf("v8 or problem mismatch: result=%+v problem=%+v", cur.Results[0], cur.Problem)
+			}
+			assertAlert("unread failure beats free changed", "analysis_failed")
+			op(domain.ScheduleChange{Action: "dismiss", RuleID: ruleID, ResultSeq: v7.Seq})
+			assertAlert("dismissing failure reveals free changed", domain.ScheduleChanged)
 		})
 	}
 }
