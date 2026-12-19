@@ -307,7 +307,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
-	addSessionTool[struct{}](server, client, "zavod_schedules", "Read this session's notification rules, recent results, gitTargets, reviewTargets, available playbook references, inboxTargets and seq. Requires operator opt-in. Never starts a model. Keep private results in this session.", sessionBridgeSchedulesPath, readOnly)
+	addSessionTool[struct{}](server, client, "zavod_schedules", "Read this session's notification rules, recent results, gitTargets, reviewTargets, available playbook references, inboxTargets and seq. Requires operator opt-in in this active session («Поручения» → «Включить поручения»). Never starts a model. Keep private results in this session.", sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
 		"Read zavod_schedules first for expectedSeq and targets. Use create for timed reminders or missing review checks. "+
 			"For a paused daily playbook draft use create with spec.daily=true, spec.playbookId and spec.playbookVersion from playbooks. "+

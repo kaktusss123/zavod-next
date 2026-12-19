@@ -383,7 +383,12 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		return res.Content[0].(*mcp.TextContent).Text
 	}
 
-	callErr("zavod_schedules", map[string]any{})
+	disabledMsg := callErr("zavod_schedules", map[string]any{})
+	if strings.Contains(disabledMsg, "enable notifications") ||
+		!strings.Contains(disabledMsg, "«Поручения» → «Включить поручения»") ||
+		strings.Contains(disabledMsg, "archived") {
+		t.Fatalf("unexpected disabled zavod_schedules refusal: %q", disabledMsg)
+	}
 	callErr("zavod_schedule_change", map[string]any{"action": "enable", "expectedSeq": 0})
 
 	// 2. zavod_list_nodes lists local + remote peer with compact harnesses (models omitted by default), modelCount, and knownProjects.
@@ -531,6 +536,21 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	callOK("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": spec})
 	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) {
 		t.Fatalf("missing own rule: %s", raw)
+	}
+	// Archived caller gets archived-specific refusal without disclosing private rules.
+	archTrue := true
+	if _, err := hubNode.engine.PatchSession(ctx, domain.PatchSessionCmd{SessionID: callerSess.ID, Archived: &archTrue}); err != nil {
+		t.Fatal(err)
+	}
+	archivedMsg := callErr("zavod_schedules", map[string]any{})
+	if !strings.Contains(archivedMsg, "archived") ||
+		!strings.Contains(archivedMsg, "«Поручения» → «Включить поручения»") ||
+		strings.Contains(archivedMsg, privateReason) {
+		t.Fatalf("unexpected archived zavod_schedules refusal: %q", archivedMsg)
+	}
+	archFalse := false
+	if _, err := hubNode.engine.PatchSession(ctx, domain.PatchSessionCmd{SessionID: callerSess.ID, Archived: &archFalse}); err != nil {
+		t.Fatal(err)
 	}
 	remoteID := remoteCreated.Session.ID
 	seq = grantSchedules(remoteNode, remoteID)

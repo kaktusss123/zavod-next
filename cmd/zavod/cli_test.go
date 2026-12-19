@@ -34,7 +34,17 @@ func TestServeHelpExplainsOptionalAnalysis(t *testing.T) {
 	if err := run(context.Background(), []string{"serve", "--help"}, &help, &help); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ZAVOD_ANALYSIS_PI", "--pi-bin", "opencode-go/deepseek-v4.1-flash high", "OPENCODE_API_KEY", "ZAVOD_ANALYSIS_URL", "ZAVOD_ANALYSIS_MODEL"} {
+	for _, name := range []string{
+		"ZAVOD_ANALYSIS_PI",
+		"--pi-bin",
+		"without tools",
+		"PI_CODING_AGENT_DIR",
+		"~/.pi/agent/models.json",
+		"opencode-go/deepseek-v4.1-flash high",
+		"OPENCODE_API_KEY",
+		"ZAVOD_ANALYSIS_URL",
+		"ZAVOD_ANALYSIS_MODEL",
+	} {
 		if !strings.Contains(help.String(), name) {
 			t.Errorf("serve --help does not mention %s", name)
 		}

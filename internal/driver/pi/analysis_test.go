@@ -200,7 +200,22 @@ func TestFreshAnalysisRequiresPrivateEmptyDir(t *testing.T) {
 }
 
 func TestAnalysisHostedIdentity(t *testing.T) {
-	d := New(Config{})
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pi")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const localEndpoint = "http://127.0.0.1:8080/v1"
+	const models = `{"providers":{"local":{"baseUrl":"` + localEndpoint + `","api":"openai-completions","models":[{"id":"qwen","reasoning":false}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	d := New(Config{BinaryPath: bin})
+
+	t.Setenv("ZAVOD_ANALYSIS_URL", "")
+	t.Setenv("ZAVOD_ANALYSIS_MODEL", "")
 	t.Setenv("OPENCODE_API_KEY", "")
 	if _, err := d.analysisProvider(hostedModel); err == nil {
 		t.Fatal("accepted a missing key")
@@ -209,8 +224,41 @@ func TestAnalysisHostedIdentity(t *testing.T) {
 	if p, err := d.analysisProvider(hostedModel); err != nil || p.BaseURL != hostedEndpoint {
 		t.Fatalf("hosted target: %+v %v", p, err)
 	}
+	if _, err := d.NewAnalysisTarget(domain.Session{Harness: "pi", ModelID: hostedModel, ThinkingLevel: "high"}); err != nil {
+		t.Fatalf("hosted working Pi target: %v", err)
+	}
 	if _, err := d.analysisProvider("opencode-go/other"); err == nil {
 		t.Fatal("accepted a different hosted model")
+	}
+
+	// Negative controls: explicit local analysis env vars must reject hosted opencode-go to prevent unintended external calls.
+	for _, tc := range []struct{ name, url, model string }{
+		{"url only", localEndpoint, ""},
+		{"model only", "", "local/qwen"},
+		{"both local vars", localEndpoint, "local/qwen"},
+	} {
+		t.Run("reject hosted with "+tc.name, func(t *testing.T) {
+			t.Setenv("OPENCODE_API_KEY", "synthetic")
+			t.Setenv("ZAVOD_ANALYSIS_URL", tc.url)
+			t.Setenv("ZAVOD_ANALYSIS_MODEL", tc.model)
+			if _, err := d.analysisProvider(hostedModel); !errors.Is(err, domain.ErrForbidden) {
+				t.Fatalf("analysisProvider(%s) = %v, want ErrForbidden", tc.name, err)
+			}
+			if _, err := d.NewAnalysisTarget(domain.Session{Harness: "pi", ModelID: hostedModel, ThinkingLevel: "high"}); !errors.Is(err, domain.ErrForbidden) {
+				t.Fatalf("NewAnalysisTarget(%s) = %v, want ErrForbidden", tc.name, err)
+			}
+		})
+	}
+
+	// Positive control: local Pi with valid local provider keeps working even when OPENCODE_API_KEY and ZAVOD_ANALYSIS_MODEL are set.
+	t.Setenv("OPENCODE_API_KEY", "synthetic")
+	t.Setenv("ZAVOD_ANALYSIS_URL", localEndpoint)
+	t.Setenv("ZAVOD_ANALYSIS_MODEL", "local/qwen")
+	if p, err := d.analysisProvider("local/qwen"); err != nil || p.BaseURL != localEndpoint {
+		t.Fatalf("local Pi provider: %+v %v", p, err)
+	}
+	if target, err := d.NewAnalysisTarget(domain.Session{Harness: "pi", ModelID: "local/qwen", ThinkingLevel: "off"}); err != nil || target.Endpoint != localEndpoint {
+		t.Fatalf("local working Pi target: %+v %v", target, err)
 	}
 }
 

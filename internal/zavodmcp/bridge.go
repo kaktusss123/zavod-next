@@ -188,8 +188,11 @@ func validateSessionAccess(caller domain.Session, action sessionAction, target s
 	}
 	switch action {
 	case actionSchedules:
-		if caller.Kind != domain.SessionKindUser || caller.ArchivedAt != nil {
+		if caller.Kind != domain.SessionKindUser {
 			return domain.ErrForbidden
+		}
+		if caller.ArchivedAt != nil {
+			return fmt.Errorf("%w: session is archived; only the operator can unarchive this session and enable schedules via «Поручения» → «Включить поручения»", domain.ErrForbidden)
 		}
 		return nil
 	case actionListNodes, actionListSessions, actionCreateSession:

@@ -132,14 +132,11 @@ func (e *Engine) analysisBlock(ctx context.Context, s domain.Session) string {
 	if err != nil {
 		return "unavailable"
 	}
-	if summary.PendingDialogsCount > 0 {
-		return "dialog"
-	}
-	if summary.QueuedCount > 0 {
-		return "queue"
-	}
-	if summary.RunningSubagentCount != nil && *summary.RunningSubagentCount > 0 {
-		return "busy"
+	if reason := shellBlockReason(summary); reason != "" {
+		if reason == "target_archived" {
+			return "session_changed"
+		}
+		return reason
 	}
 	if _, busy := e.liveArchiveBlockReasonLocked(s.ID); busy {
 		return "busy"

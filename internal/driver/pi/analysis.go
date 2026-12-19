@@ -69,7 +69,8 @@ func (d *Driver) analysisProvider(model string) (localProvider, error) {
 		return localProvider{}, domain.ErrForbidden
 	}
 	if provider == "opencode-go" {
-		if model != hostedModel || os.Getenv("OPENCODE_API_KEY") == "" {
+		if model != hostedModel || os.Getenv("OPENCODE_API_KEY") == "" ||
+			os.Getenv("ZAVOD_ANALYSIS_URL") != "" || os.Getenv("ZAVOD_ANALYSIS_MODEL") != "" {
 			return localProvider{}, domain.ErrForbidden
 		}
 		return localProvider{BaseURL: hostedEndpoint, API: "openai-completions"}, nil
