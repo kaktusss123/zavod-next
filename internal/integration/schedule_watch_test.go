@@ -34,6 +34,63 @@ func (p *headProbe) ProjectHead(context.Context, domain.ProjectRef) (string, err
 	}
 }
 
+func TestUnchangedWatchesShareALaneWithoutWritingPollTimes(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	created, err := st.CreateSession(ctx, domain.CreateSessionCmd{Title: "Watches", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	project, _, err := st.AttachProject(ctx, id, domain.ProjectRef{Name: "app", Kind: domain.ProjectKindRepo, CanonicalPath: t.TempDir()}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both are due on startup. The probe returns A for the first read and B for the second.
+	for _, head := range []string{"A", "B"} {
+		_, err = st.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+			return domain.ScheduleUpdate{Enabled: true, Rule: &domain.Schedule{
+				ID: head, SessionID: id, State: domain.ScheduleActive,
+				Spec:  domain.ScheduleSpec{Reason: head, BindingID: project.BindingID},
+				Watch: &domain.ScheduleWatch{InitialHead: head, Head: head},
+			}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &headProbe{Inspector: workspace.New(dir)}
+	eng, err := engine.New(engine.Config{Store: st, Workspace: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+	end := time.Now().Add(3 * time.Second)
+	for p.reads.Load() < 2 && time.Now().Before(end) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	view, err := eng.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.reads.Load() != 2 || len(view.Results) != 0 || len(view.Rules) != 2 {
+		t.Fatalf("expected two quiet checks, got %d reads and %d results", p.reads.Load(), len(view.Results))
+	}
+	for _, rule := range view.Rules {
+		if rule.PollAt.Unix() != 0 {
+			t.Errorf("rewrote an unchanged observation %s for %v", rule.ID, rule.PollAt)
+		}
+	}
+}
+
 func TestScheduleWatch(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

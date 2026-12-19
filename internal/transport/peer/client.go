@@ -297,11 +297,12 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	}
 	_, historyPages := c.engine.(domain.SessionHistorySource)
 	helloBytes, err := marshalPayload(helloPayload{
-		NodeInfo:      info,
-		BinaryFrames:  true,
-		HistoryPages:  historyPages,
-		FileStreams:   true,
-		Bidirectional: c.hub != nil,
+		ScheduleVersion: watchReadVersion,
+		NodeInfo:        info,
+		BinaryFrames:    true,
+		HistoryPages:    historyPages,
+		FileStreams:     true,
+		Bidirectional:   c.hub != nil,
 	})
 	if err != nil {
 		return err
@@ -359,7 +360,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if remoteInfo.Name == "" && c.peerName != "" {
 			remoteInfo.Name = c.peerName
 		}
-		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, negotiatedHistoryPages, negotiatedFileStreams, c.engine, func() {
+		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, negotiatedHistoryPages, negotiatedFileStreams, ackInfo.ScheduleVersion, c.engine, func() {
 			c.setConnected(conn, true)
 		})
 	}
@@ -373,6 +374,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		binaryFrames,
 		negotiatedHistoryPages,
 	)
+	responder.scheduleVersion = ackInfo.ScheduleVersion
 
 	c.setConnected(conn, true)
 

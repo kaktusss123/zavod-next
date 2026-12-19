@@ -104,7 +104,10 @@ func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p do
 			ProjectName:            attached.Name,
 			SandboxRestartRequired: &restartReq,
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: sessionID, Seq: ev.Seq})
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, ResultID: attached.BindingID, Seq: ev.Seq}
 	})
@@ -176,7 +179,10 @@ func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier 
 			ProjectName:            projectName,
 			SandboxRestartRequired: &restartReq,
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: sessionID, Seq: ev.Seq})
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, ResultID: identifier, Seq: ev.Seq}
 	})

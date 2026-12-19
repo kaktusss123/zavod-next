@@ -853,7 +853,7 @@
         <p role="status" class="px-1 pb-2 text-xs text-status-warning">
           Список неполный. {signals.wsDisconnected ? "Нет связи с сервером." : "Нет актуальных данных."}
           {#each displayNodeList as node (node.nodeId)}
-            {#if node.state !== "online"}Нет связи с машиной «{node.name}».{/if}
+            {#if node.state !== "online"}<span class="block">Нет связи с машиной «{node.name}».</span>{/if}
           {/each}
         </p>
       {:else}

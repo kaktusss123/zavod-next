@@ -47,7 +47,7 @@ func (e *Engine) readSource(ctx context.Context, state domain.SessionSchedules, 
 }
 
 func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
-	state, err := e.SessionSchedules(ctx, id)
+	state, err := e.schedules.ScheduleState(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -61,11 +61,12 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 	}
 	return e.scheduleLanes[lane].run(ctx, func() error {
 		if c.Action == "check" {
-			return e.checkSchedule(ctx, *candidate.Rule, c.ExpectedSeq, intake, true)
+			_, err := e.checkSchedule(ctx, *candidate.Rule, c.ExpectedSeq, intake, true)
+			return err
 		}
 		// Read once before registration. The persisted immediate poll closes the
 		// window even when the owner dies immediately after accepting the command.
-		before, err := e.SessionSchedules(ctx, id)
+		before, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
 			return err
 		}
@@ -95,7 +96,7 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 	})
 }
 
-func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, rule domain.Schedule, intake *domain.IntakeIdentity, manual bool) error {
+func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, rule domain.Schedule, intake *domain.IntakeIdentity, manual bool) (time.Time, error) {
 	// A silent intervening poll may have advanced the private review cursor
 	// without advancing the session sequence. Use the freshly read rule.
 	for _, r := range state.Rules {
@@ -105,22 +106,33 @@ func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, 
 		}
 	}
 	if !manual && rule.PollAt.After(time.Now()) {
-		return domain.ErrConflict
+		return time.Time{}, domain.ErrConflict
 	}
 	started := time.Now().UTC()
 	snap, err := e.readSource(ctx, state, rule.Spec)
-	return e.applySchedule(ctx, rule.SessionID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+	update := observe(rule, snap, err == nil, started, time.Now().UTC())
+	// A quiet GitHub read may still advance the head or append review IDs.
+	// Persist those positions, and always persist an operator's receipt.
+	next := update.Rule.Watch
+	if !manual && update.Quiet && next.Head == rule.Watch.Head && len(next.Seen) == len(rule.Watch.Seen) {
+		return update.Rule.PollAt, nil
+	}
+	return time.Time{}, e.applySchedule(ctx, rule.SessionID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		if current.NodeID != state.NodeID || current.NodeEpoch != state.NodeEpoch || current.Seq != state.Seq || !current.Enabled || current.Archived {
 			return domain.ScheduleUpdate{}, domain.ErrConflict
 		}
-		available := err == nil && sameTarget(state, current, rule.Spec)
-		return observe(rule, snap, available, started, time.Now().UTC()), nil
+		if err == nil && !sameTarget(state, current, rule.Spec) {
+			return domain.ScheduleUpdate{}, domain.ErrConflict
+		}
+		return update, nil
 	})
 }
 
 // One decision for a poll, a manual recheck and the first deadline. A negative
 // read started before the deadline cannot settle it, even if it finished late.
 func observe(rule domain.Schedule, snap domain.SourceSnapshot, available bool, started, finished time.Time) domain.ScheduleUpdate {
+	position := *rule.Watch
+	rule.Watch = &position
 	w := rule.Watch
 	wasUnavailable := w.Unavailable
 	w.Unavailable = !available

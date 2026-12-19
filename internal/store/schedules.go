@@ -76,6 +76,17 @@ func (s *Store) SessionSchedules(ctx context.Context, id string) (domain.Session
 	return s.SchedulePage(ctx, id, 0)
 }
 
+// Background checks need current rules and grants, never past result pages.
+func (s *Store) ScheduleState(ctx context.Context, id string) (domain.SessionSchedules, error) {
+	var state domain.SessionSchedules
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		var err error
+		state, err = readSchedules(ctx, tx, q, id)
+		return err
+	})
+	return state, err
+}
+
 func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
 	var state domain.SessionSchedules
 	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
@@ -190,8 +201,16 @@ func (s *Store) WakeWatches(ctx context.Context) error {
 	return db.New(s.writer).WakeWatches(ctx, "")
 }
 
-func (s *Store) NextSchedule(ctx context.Context, lane string) (*domain.Schedule, int64, error) {
-	row, err := db.New(s.readers).NextSchedule(ctx, lane)
+func (s *Store) NextSchedule(ctx context.Context, lane string, sleeping map[string]int64) (*domain.Schedule, int64, error) {
+	args := db.NextScheduleParams{Lane: lane, Sleeping: "{}"}
+	if len(sleeping) != 0 {
+		b, err := json.Marshal(sleeping)
+		if err != nil {
+			return nil, 0, err
+		}
+		args.Sleeping = string(b)
+	}
+	row, err := db.New(s.readers).NextSchedule(ctx, args)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, nil
 	}

@@ -143,6 +143,41 @@ it("does not offer a watch or advertise its permissions on a legacy owner", asyn
   }
 });
 
+it.each(["git", "review"])("explains a lost %s target while editing a watch", async (kind) => {
+  const { component, dialog, api, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsWatch = true;
+    const reviewUrl = "https://github.com/example/project/pull/11";
+    const git = kind === "git";
+    view.gitTargets = [{ bindingId: "repo", name: "app" }];
+    view.reviewTargets = [reviewUrl];
+    const nextAt = "2099-01-01T11:00:00Z";
+    const spec = {
+      reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false,
+      ...(git ? { bindingId: "repo" } : { reviewUrl }),
+    };
+    const watch = { initialHead: "A", head: "A", projectName: git ? "app" : undefined, unavailable: false };
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", spec, watch, nextAt }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    const target = dialog.querySelector("select")!;
+    expect(target.value).toBe(git ? "repo" : reviewUrl);
+    view.gitTargets = [];
+    view.reviewTargets = [];
+    await refresh();
+    expect(target.disabled).toBe(true);
+    expect(target.selectedOptions[0]?.textContent).toContain(git ? "app" : "project/pull/11");
+    expect(target.selectedOptions[0]?.disabled).toBe(true);
+    expect(button("Сохранить").disabled).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("новое наблюдение");
+    expect(dialog.textContent).not.toContain("Выберите другой объект");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+  } finally {
+    await unmount(component);
+  }
+});
+
 it("addresses a hidden version after cancellation independently of a newer signal", async () => {
   const { component, dialog, api, view, refresh, button } = await open();
   try {

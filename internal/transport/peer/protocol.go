@@ -131,21 +131,23 @@ type RPCError struct {
 }
 
 type helloPayload struct {
-	NodeInfo      domain.NodeInfo `json:"nodeInfo"`
-	BinaryFrames  bool            `json:"binaryFrames,omitempty"`
-	HistoryPages  bool            `json:"historyPages,omitempty"`
-	FileStreams   bool            `json:"fileStreams,omitempty"`
-	Bidirectional bool            `json:"bidirectional,omitempty"`
+	ScheduleVersion int             `json:"scheduleVersion,omitempty"`
+	NodeInfo        domain.NodeInfo `json:"nodeInfo"`
+	BinaryFrames    bool            `json:"binaryFrames,omitempty"`
+	HistoryPages    bool            `json:"historyPages,omitempty"`
+	FileStreams     bool            `json:"fileStreams,omitempty"`
+	Bidirectional   bool            `json:"bidirectional,omitempty"`
 }
 
 type helloAckPayload struct {
-	PeerID        string           `json:"peerId"`
-	HubNodeID     string           `json:"hubNodeId,omitempty"`
-	NodeInfo      *domain.NodeInfo `json:"nodeInfo,omitempty"`
-	BinaryFrames  bool             `json:"binaryFrames,omitempty"`
-	HistoryPages  bool             `json:"historyPages,omitempty"`
-	FileStreams   bool             `json:"fileStreams,omitempty"`
-	Bidirectional bool             `json:"bidirectional,omitempty"`
+	ScheduleVersion int              `json:"scheduleVersion,omitempty"`
+	PeerID          string           `json:"peerId"`
+	HubNodeID       string           `json:"hubNodeId,omitempty"`
+	NodeInfo        *domain.NodeInfo `json:"nodeInfo,omitempty"`
+	BinaryFrames    bool             `json:"binaryFrames,omitempty"`
+	HistoryPages    bool             `json:"historyPages,omitempty"`
+	FileStreams     bool             `json:"fileStreams,omitempty"`
+	Bidirectional   bool             `json:"bidirectional,omitempty"`
 }
 
 type sessionIDReq struct {

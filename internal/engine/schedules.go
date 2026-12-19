@@ -12,8 +12,9 @@ import (
 
 type scheduleStore interface {
 	domain.ScheduleReader
+	ScheduleState(context.Context, string) (domain.SessionSchedules, error)
 	WakeWatches(context.Context) error
-	NextSchedule(context.Context, string) (*domain.Schedule, int64, error)
+	NextSchedule(context.Context, string, map[string]int64) (*domain.Schedule, int64, error)
 	UpdateSchedule(context.Context, string, *domain.IntakeIdentity, func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) (domain.StreamEvent, error)
 }
 
@@ -267,13 +268,35 @@ func (e *Engine) startSchedules() {
 func (e *Engine) runSchedules(name string, lane *scheduleLane) {
 	defer e.wg.Done()
 	ctx := e.baseCtx
+	// Only unchanged automatic reads can sleep in memory. The access revision
+	// invalidates an old sleep on edits, re-enabling or restoring a session.
+	type sleep struct {
+		seq   int64
+		until time.Time
+	}
+	idle := make(map[string]sleep)
 	for ctx.Err() == nil {
-		rule, seq, err := e.schedules.NextSchedule(ctx, name)
 		wait := time.Minute
+		sleeping := make(map[string]int64, len(idle))
+		for id, check := range idle {
+			if left := time.Until(check.until); left > 0 {
+				wait = min(wait, left)
+				sleeping[id] = check.seq
+			} else {
+				delete(idle, id)
+			}
+		}
+		rule, seq, err := e.schedules.NextSchedule(ctx, name, sleeping)
 		if err == nil && rule != nil {
 			wait = min(wait, time.Until(rule.PollAt))
 			if wait <= 0 {
-				err = lane.run(ctx, func() error { return e.checkSchedule(ctx, *rule, seq, nil, false) })
+				err = lane.run(ctx, func() error {
+					next, checkErr := e.checkSchedule(ctx, *rule, seq, nil, false)
+					if checkErr == nil && !next.IsZero() {
+						idle[rule.ID] = sleep{seq, next}
+					}
+					return checkErr
+				})
 				if err == nil || errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrNotFound) {
 					continue
 				}
@@ -295,13 +318,13 @@ func (e *Engine) runSchedules(name string, lane *scheduleLane) {
 	}
 }
 
-func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq int64, intake *domain.IntakeIdentity, manual bool) error {
-	state, err := e.SessionSchedules(ctx, rule.SessionID)
+func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq int64, intake *domain.IntakeIdentity, manual bool) (time.Time, error) {
+	state, err := e.schedules.ScheduleState(ctx, rule.SessionID)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if !state.Enabled || state.Archived || state.Seq != seq {
-		return domain.ErrConflict
+		return time.Time{}, domain.ErrConflict
 	}
 	if rule.Watch != nil {
 		return e.checkWatch(ctx, state, rule, intake, manual)
@@ -320,7 +343,7 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 			}
 		}
 	}
-	return e.applySchedule(ctx, rule.SessionID, nil, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+	return time.Time{}, e.applySchedule(ctx, rule.SessionID, nil, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		if !current.Enabled || current.Archived || current.Seq != seq || current.NodeEpoch != state.NodeEpoch || current.NodeID != state.NodeID {
 			return domain.ScheduleUpdate{}, domain.ErrConflict
 		}

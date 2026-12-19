@@ -8,6 +8,7 @@ ON CONFLICT(session_id) DO UPDATE SET node_id=excluded.node_id, node_epoch=exclu
  enabled=excluded.enabled, seq=excluded.seq;
 
 -- name: NextSchedule :one
+WITH deferred AS (SELECT CAST(sqlc.arg(sleeping) AS TEXT) AS revisions)
 SELECT r.*, a.seq AS access_seq
 FROM session_schedules r
 JOIN session_schedule_access a ON a.session_id=r.session_id
@@ -15,6 +16,7 @@ JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
 JOIN sessions s ON s.id=r.session_id
 WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
   AND s.kind='user' AND r.state='active'
+  AND (r.id, a.seq) NOT IN (SELECT key, value FROM deferred, json_each(deferred.revisions))
   AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL THEN 'github'
            WHEN r.watch <> '' THEN 'git' ELSE 'timer' END = sqlc.arg(lane)
 ORDER BY r.due_at, r.id LIMIT 1;

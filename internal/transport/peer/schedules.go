@@ -3,11 +3,36 @@ package peer
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 const watchReadVersion = 2
+
+// A legacy hub labels every unknown signal as a reminder. Its UI already
+// understands a missing revision as "unsupported". Never change shared rows.
+func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []domain.SessionSummary {
+	if s.scheduleVersion >= watchReadVersion {
+		return items
+	}
+	var filtered []domain.SessionSummary
+	for i, item := range items {
+		switch item.ScheduleAlert {
+		case "", domain.ScheduleReminder, domain.ScheduleMissing, domain.ScheduleUnavailable:
+			continue
+		}
+		if filtered == nil {
+			filtered = slices.Clone(items)
+		}
+		filtered[i].ScheduleSeq = nil
+		filtered[i].ScheduleAlert = ""
+	}
+	if filtered != nil {
+		return filtered
+	}
+	return items
+}
 
 type scheduleRequest struct {
 	ReadVersion int    `json:"readVersion,omitempty"`

@@ -298,6 +298,16 @@ func runACPHelper(t *testing.T, mode string) int {
 						"sessionId": "native-1", "toolCall": map[string]string{"title": "Second command"}, "options": opts,
 					}})
 				}
+			case "schedule-permission-only":
+				outstanding = inbound.ID
+				write(map[string]any{"id": "schedule-permission", "method": permissionMethod, "params": map[string]any{
+					"sessionId": "native-1",
+					"toolCall": map[string]any{
+						"toolCallId": "schedule-call", "name": "call_mcp_tool", "kind": "execute",
+						"rawInput": map[string]any{"ServerName": "zavod", "ToolName": "zavod_schedules", "Arguments": map[string]any{}},
+					},
+					"options": []map[string]any{{"optionId": "allow", "name": "Allow once", "kind": "allow_once"}},
+				}})
 			case "permission-reuse-id":
 				outstanding = inbound.ID
 				reuseSecondPending = true
@@ -649,6 +659,12 @@ func runACPHelper(t *testing.T, mode string) int {
 					outstanding = nil
 				}
 				continue
+			}
+			if string(inbound.ID) == `"schedule-permission"` {
+				update(map[string]any{
+					"sessionUpdate": "tool_call_update", "toolCallId": "schedule-call", "status": "completed",
+					"rawOutput": map[string]string{"text": "Schedule information"},
+				})
 			}
 			if reuseSecondPending {
 				reuseSecondPending = false

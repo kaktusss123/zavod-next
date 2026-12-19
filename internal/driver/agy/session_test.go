@@ -249,6 +249,35 @@ func TestPromptFailureAndTransportExitSettleTurn(t *testing.T) {
 	}
 }
 
+func TestPermissionIdentifiesScheduleResultWithoutInitialToolCall(t *testing.T) {
+	cfg, _ := fakeConfig(t, "normal")
+	sink := recordingSink()
+	session := startSession(t, New(cfg), domain.LaunchSpec{}, sink)
+	send(t, session, t.Context(), "turn", "schedule-permission-only")
+	dialog := receive(t, sink.dialogs)
+	outcome := session.RespondDialog(t.Context(), dialog.RequestID, []byte(`{"decision":"approved"}`), domain.DeliveryGuard{})
+	if outcome.State != domain.DeliveryStateDelivered || outcome.Err != nil {
+		t.Fatalf("answer: %+v", outcome)
+	}
+	_, events := terminal(t, sink, "turn")
+	for _, event := range events {
+		if event.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var tool domain.ToolCallEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &tool); err != nil {
+			t.Fatal(err)
+		}
+		if tool.Status == domain.ToolCallStatusCompleted && tool.ToolCallID == "schedule-call" {
+			if tool.Name != "zavod/zavod_schedules" {
+				t.Fatalf("schedule result was attributed to %q", tool.Name)
+			}
+			return
+		}
+	}
+	t.Fatal("missing completed schedule result")
+}
+
 func TestPermissionAndElicitationDialogs(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

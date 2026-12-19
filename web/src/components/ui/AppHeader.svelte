@@ -199,6 +199,7 @@
   const leftToggleDetail = $derived.by(() => {
     const parts: string[] = [];
     if (signals.schedules) parts.push(`Поручения · ${signals.schedules.length}`);
+    if (signals.scheduleFailure) parts.push("Есть сбой проверки");
     if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
     if (signals.error > 0) parts.push(`Ошибки: ${signals.error}`);
     if (signals.result > 0) parts.push(`Есть результат: ${signals.result}`);

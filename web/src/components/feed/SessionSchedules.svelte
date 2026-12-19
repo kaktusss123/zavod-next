@@ -205,6 +205,11 @@
                       draft.spec.bindingId = draft.spec.reviewUrl ? undefined : value;
                     }}>
                       <option disabled value="">Выберите проект или PR</option>
+                      {#if noProject}
+                        <option disabled selected value={draft.spec.bindingId}>Отсоединён · {draft.base?.watch?.projectName ?? "Проект Git"}</option>
+                      {:else if unlinked}
+                        <option disabled selected value={draft.spec.reviewUrl}>Отвязан · {draft.spec.reviewUrl?.slice(19)}</option>
+                      {/if}
                       {#each view.gitTargets ?? [] as project (project.bindingId)}
                         <option value={project.bindingId}>Git HEAD · {project.name}</option>
                       {/each}
@@ -213,7 +218,9 @@
                       {/each}
                     </select>
                   </label>
-                  {#if !view.gitTargets?.length && !view.reviewTargets.length}
+                  {#if draft.base && (noProject || unlinked)}
+                    <p>Объект сохранённого наблюдения нельзя заменить.</p>
+                  {:else if !view.gitTargets?.length && !view.reviewTargets.length}
                     <p>Присоедините проект Git или вручную привяжите GitHub PR к этому разговору.</p>
                   {:else}
                     <p>Если к сроку изменений нет, сообщим об этом один раз. После срока или первого изменения наблюдаем дальше до отмены.</p>
@@ -272,8 +279,12 @@
                   {/each}
                 </datalist>
                 {#if draft.spec.daily}<p>После перерыва машина проверит один раз. При переводе часов пропустит отсутствующее время и возьмёт первое из двух совпадений.</p>{/if}
-                {#if noProject}<div role="alert" class="text-status-danger">Проект отсоединён. Выберите другой объект.</div>{/if}
-                {#if unlinked}<div role="alert" class="text-status-danger">Связь с PR удалена. Выберите другое условие.</div>{/if}
+                {#if noProject || unlinked}
+                  <div role="alert" class="text-status-danger">
+                    {noProject ? "Проект отсоединён." : "Связь с PR удалена."}
+                    {draft.watch && draft.base ? "Для другого объекта создайте новое наблюдение." : "Выберите другое условие."}
+                  </div>
+                {/if}
                 {#if conflict}
                   <div role="alert" class="space-y-2 rounded-lg border border-status-danger/50 p-3">
                     <div class="text-status-danger">Поручение изменилось. Ваши правки сохранены в форме.</div>
