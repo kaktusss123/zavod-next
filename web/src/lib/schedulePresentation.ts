@@ -41,6 +41,7 @@ export const reasons: Readonly<Record<string, string>> = {
   limit: "лимит исчерпан", reserved: "лимит временно зарезервирован",
   session_limit: "достигнут лимит фоновых разговоров для правила",
   rule_paused: "правило на паузе", project_detached: "проект отсоединён",
+  item_removed: "записи нет в zavod-inbox.json — верните её и нажмите «Проверить сейчас»",
   target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
   revoked: "разрешение отозвано", busy: "сессия занята",
   dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",

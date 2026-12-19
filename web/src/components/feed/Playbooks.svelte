@@ -30,6 +30,7 @@
   let once = $state<Book>();
   let limits = $state<Record<string, number>>({});
   const enabled = $derived(view.enabled && !view.archived);
+  const editing = $derived(!!draft || !!schedule);
   const rules = $derived(view.rules.filter(r => r.instruction && (r.state !== "cancelled" || r.alert)));
   const project = (id?: string) => view.inboxTargets?.find(p => p.bindingId === id)?.name;
   const current = (id?: string) => view.playbooks.find(b => b.id === id);
@@ -81,7 +82,7 @@
   <div class="flex items-center justify-between gap-2">
     <h3 class="font-medium">Инструкции · {view.playbooks.length}</h3>
     {#if !view.archived}
-      <button disabled={busy} onclick={() => edit()}>Новая инструкция</button>
+      <button disabled={busy || editing} onclick={() => edit()}>Новая инструкция</button>
     {/if}
   </div>
   {#if draft}
@@ -91,7 +92,7 @@
       <fieldset disabled={busy} class="m-0 min-w-0 space-y-2 border-0 p-0">
         <label>Название<input required maxlength="100" bind:value={draft.name} /></label>
         <label>Текст инструкции<textarea required rows="4" maxlength="4000" bind:value={draft.text}></textarea></label>
-        <p>Сохранение не запускает Pi. В действующих правилах останется прежняя редакция.</p>
+        <p>Сохранение не запускает Pi. В действующих правилах останется прежняя редакция. Пока форма открыта, переход к другой инструкции или правилу отключён.</p>
         {#if conflict}
           <p role="alert">Редакция изменилась. Ваш черновик остался в форме.</p>
           {#if latest}
@@ -145,7 +146,7 @@
           <label>Ежедневно в<input type="time" step="1" required bind:value={spec.at} /></label>
           <label>Часовой пояс<input required bind:value={spec.zone} /></label>
         </div>
-        <p>Сохраним на паузе. Для запуска потребуется отдельное разрешение. После перерыва проверим один раз.</p>
+        <p>Сохраним на паузе. Для запуска потребуется отдельное разрешение. После перерыва проверим один раз. Пока форма открыта, переход к другой инструкции или правилу отключён.</p>
         {#if detached}<p role="alert">Проект отсоединён. {schedule.base ? "Создайте новое правило для другого объекта." : "Выберите место запуска заново."}</p>{/if}
         {#if stale}<p role="alert">Условия изменились, откройте правило заново.</p>{/if}
         <button class="primary" disabled={busy || !enabled || detached || !!stale || !spec.reason.trim()}>Сохранить на паузе</button>
@@ -194,7 +195,7 @@
       {#if grant}
         <div>{grant.revoked ? "Разрешение отозвано · " : ""}Передано {used} из {grant.limit} · резерв {reserved} · доступно {available}</div>
         {#if file}
-          <div>Создано разговоров {created} из {grant.limit}{#if created >= grant.limit} · {created >= 10 ? "предел правила" : "лимит разговоров достигнут"}{/if}</div>
+          <div>Создано разговоров {created} из {grant.limit}{created >= grant.limit ? ` · ${created >= 10 ? "предел правила" : "лимит разговоров достигнут"}` : ""}</div>
         {/if}
       {/if}
       {#if check}
@@ -213,7 +214,7 @@
           <div class="space-y-1.5">
             <p>Для продолжения создайте новое правило.{#if file} Оно заново проверит все входящие, включая ранее разобранные.{/if}</p>
             {#if latest}
-              <button class="primary" disabled={busy} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
+              <button class="primary" disabled={busy || editing} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
             {/if}
           </div>
         {:else if plan}
@@ -232,7 +233,7 @@
               {#if file && created >= 10}
                 <p>Создано 10 из 10 разговоров — новые задачи это правило не откроет, но можно повторить непереданные разборы в прежних разговорах или создать новое правило.</p>
                 {#if latest}
-                  <button type="button" disabled={busy} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
+                  <button type="button" disabled={busy || editing} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
                 {/if}
               {/if}
               {#if created > used + 1}<p>Новый лимит учитывает все созданные разговоры, включая непереданные разборы.</p>{/if}
@@ -251,7 +252,7 @@
           <button disabled={busy} onclick={() => submit({action:"pause",ruleId:rule.id})}>Пауза</button>
         {/if}
         {#if enabled && latest && rule.state !== "cancelled"}
-          <button disabled={busy} onclick={() => prepare(latest,rule)}>Изменить правило · v{latest.version}</button>
+          <button disabled={busy || editing} onclick={() => prepare(latest,rule)}>Изменить правило · v{latest.version}</button>
         {/if}
         {#if rule.state !== "cancelled"}<button disabled={busy} onclick={() => submit({action:"cancel",ruleId:rule.id})}>Отменить</button>{/if}
         {#if (file && rule.alert) || rule.alert === "analysis_limit"}<button disabled={busy} onclick={() => submit({action:"dismiss",ruleId:rule.id})}>Скрыть сигнал</button>{/if}

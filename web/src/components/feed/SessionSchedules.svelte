@@ -8,7 +8,7 @@
   import Playbooks from "./Playbooks.svelte";
   import ScheduleAnswer from "./ScheduleAnswer.svelte";
   import { onMount, tick, untrack } from "svelte";
-  import type { Schemas, SessionSummary } from "../../gen/client.js";
+  import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
   import {
     analysisText,
@@ -27,9 +27,10 @@
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
+  let { api, summary, profile, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule">;
     summary: SessionSummary;
+    profile?: Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">;
     epoch?: string;
     owner: string;
     online: boolean;
@@ -132,8 +133,23 @@
     }
   }
 
+  const ownerBusy = $derived(
+    summary.status === "running" ||
+    summary.status === "stopping" ||
+    summary.status === "waiting_input",
+  );
   const readKey = $derived(open && online && supported && JSON.stringify([
-    summary.scheduleSeq, summary.archivedAt, summary.changeRequests?.map((link) => [link.source, link.url]),
+    summary.scheduleSeq,
+    summary.archivedAt,
+    summary.changeRequests?.map((link) => [link.source, link.url]),
+    ownerBusy,
+    summary.queuePaused,
+    summary.hasUncertain,
+    profile?.modelId,
+    profile?.thinkingLevel,
+    profile?.serviceTier,
+    profile?.permissionMode,
+    profile?.nativeSessionId,
   ]));
   $effect(() => {
     if (readKey) {
@@ -183,7 +199,7 @@
       body.limit = limits[rule.analysisPlan] ?? 1;
     }
     if (result) {
-      body.ruleId = result.ruleId;
+      body.ruleId = result.ruleId || undefined;
       body.resultSeq = result.seq;
       if (versionId) body.versionId = versionId;
     }
@@ -713,7 +729,7 @@
                         {/if}
                       </div>
                     {/each}
-                    {#if (result.startedAt || (result.playbook && result.ruleId)) && !result.hidden}
+                    {#if (result.startedAt || (result.playbook && (result.ruleId || ["failed", "uncertain", "interrupted"].includes(result.analysis?.status ?? "")))) && !result.hidden}
                       <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
                     {/if}
                   </section>

@@ -159,14 +159,45 @@ it.each([
   { ...reply, sessionId: "sibling" },
   { ...reply, messages: [{ ...reply.messages[1]!, turnId: "later" }] },
   { ...reply, messages: [{ ...reply.messages[1]!, textTruncated: true }] },
-])("refuses a stale, mismatched or incomplete reply", async (page) => {
+  { ...reply, hasMore: true },
+  {
+    ...reply,
+    messages: [
+      reply.messages[0]!,
+      { ...reply.messages[1]!, seq: 13, text: "Учтён срок." },
+      { ...reply.messages[1]!, seq: 15, text: "Учтён срок. Сумма верна." },
+    ],
+  },
+])("refuses a stale, mismatched, incomplete or ambiguous multi-block reply", async (page) => {
   const { component, add, button, dialog } = await setup(page);
   try {
     button("Показать разбор")!.click();
     await flushAll();
     expect(dialog.textContent).not.toContain("Первая");
+    expect(dialog.textContent).not.toContain("Учтён срок.");
     expect(button("Добавить в черновик")).toBeUndefined();
     expect(dialog.textContent).toContain("Откройте ход");
     expect(add).not.toHaveBeenCalled();
+  } finally { await unmount(component); }
+});
+
+it("accepts a single authoritative reply (including legitimate repetition) when a later turn proves the turn boundary", async () => {
+  const pageWithLaterTurn: Schemas["SessionMessagesResponse"] = {
+    sessionId: "analysis", nodeEpoch: "epoch", lastSeq: 30, nextAfterSeq: 20, hasMore: true,
+    messages: [
+      { seq: 11, kind: "message", role: "user", turnId: "turn", text: "PRIVATE INPUT", createdAt: "2027-01-01" },
+      { seq: 15, kind: "message", role: "assistant", turnId: "turn", text: "Товар АТовар А", createdAt: "2027-01-01" },
+      { seq: 20, kind: "message", role: "user", turnId: "later", text: "IGNORE_LATER_REPLY", createdAt: "2027-01-01" },
+    ],
+  };
+  const { component, add, button, dialog, summary } = await setup(pageWithLaterTurn);
+  try {
+    button("Показать разбор")!.click();
+    await flushAll();
+    expect(dialog.querySelector("blockquote")?.textContent).toBe("Товар АТовар А");
+    expect(dialog.textContent).not.toContain("IGNORE_LATER_REPLY");
+    button("Добавить в черновик")!.click();
+    await flushAll();
+    expect(add).toHaveBeenLastCalledWith("work", summary.id, "Цитата из фонового разбора\n> Товар АТовар А\n\n");
   } finally { await unmount(component); }
 });

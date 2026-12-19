@@ -507,6 +507,7 @@
                 {hasScheduleSession}
                 {onScheduleLink}
                 {summary}
+                profile={session}
                 owner={nodeDisplayName ?? node.name}
                 epoch={node.nodeEpoch}
                 online={node.state === "online" && wsConnected && summarySynced}

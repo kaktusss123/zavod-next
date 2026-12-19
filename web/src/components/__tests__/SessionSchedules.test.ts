@@ -1,7 +1,7 @@
 import { mount, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import { expect, it, vi } from "vitest";
-import type { Schemas, SessionSummary } from "../../gen/client.js";
+import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
 import { ApiError } from "../../lib/api.js";
 import SessionSchedules from "../feed/SessionSchedules.svelte";
 import { flushAll, makeSession } from "./shellFixtures.js";
@@ -17,6 +17,10 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
   };
   const source = writable({ ...summary, scheduleSeq: seq ?? undefined });
   const current = fromStore(source);
+  const profileSource = writable<Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">>({
+    modelId: "local/model", thinkingLevel: "off", permissionMode: "default", nativeSessionId: "hist-1",
+  });
+  const currentProfile = fromStore(profileSource);
   const onlineStore = writable(online);
   const currentOnline = fromStore(onlineStore);
   const api = {
@@ -29,6 +33,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
     props: {
       api,
       get summary() { return current.current; },
+      get profile() { return currentProfile.current; },
       epoch: "v1",
       owner: "Work",
       get online() { return currentOnline.current; },
@@ -47,12 +52,20 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
     source.set({ ...summary, harness, scheduleSeq: view.seq });
     await flushAll();
   };
+  const setSummary = async (patch: Partial<SessionSummary>) => {
+    source.update((prev) => ({ ...prev, ...patch }));
+    await flushAll();
+  };
+  const setProfile = async (patch: Partial<Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">>) => {
+    profileSource.update((prev) => ({ ...prev, ...patch }));
+    await flushAll();
+  };
   const setOnline = async (next: boolean) => {
     onlineStore.set(next);
     await flushAll();
   };
   const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
-  return { api, dialog, component, view, refresh, setOnline, button, onScheduleLink };
+  return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, button, onScheduleLink };
 }
 
 it("keeps the working session intact on approval and withdrawal and explains the separate context", async () => {
@@ -978,7 +991,7 @@ it("handles 10/10 exhaustion without invalid min/max inputs and offers creating 
 
     const rResCard = dialog.querySelector("#schedule-rule-r-res")!;
     expect(rResCard.textContent).toContain("Передано 1 из 2 · резерв 1");
-    expect(rResCard.textContent).toContain("Создано разговоров 2 из 2");
+    expect(rResCard.textContent).toContain("Создано разговоров 2 из 2 · лимит разговоров достигнут");
     expect(rResCard.textContent).toContain("Ожидаем завершения текущей передачи (резерв 1)");
     const limitInput = rResCard.querySelector<HTMLInputElement>('input[type="number"]')!;
     expect(limitInput.min).toBe("2");
@@ -1160,5 +1173,157 @@ it("offers «Проверить установку Pi» on follow-up analysis_ta
     const reopenedB = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!.querySelector("#schedule-result-21")!;
     expect(reopenedB.textContent).toContain("Фоновый разговор недоступен");
     expect([...reopenedB.querySelectorAll("button")].find(b => b.textContent?.trim() === "Проверить установку Pi")).toBeUndefined();
+  } finally { await unmount(component); }
+});
+
+it("disables draft-discarding playbook buttons while editing and re-enables them after closing", async () => {
+  const { component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    const book = { id: "p1", name: "Daily", version: 2, text: "Check items" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
+    view.rules = [
+      {
+        id: "r-act", sessionId: summary.id, revision: 2, state: "active", alert: "changed",
+        spec: { reason: "Active rule", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p1", playbookVersion: 2 },
+        instruction: book, analysis: { limit: 2, remaining: 2, created: 0, revoked: false },
+      },
+      {
+        id: "r-10", sessionId: summary.id, revision: 3, state: "paused",
+        spec: { reason: "Done 10", zone: "UTC", at: "10:00", daily: true, playbookId: "p1", playbookVersion: 2 },
+        instruction: book, analysis: { limit: 10, remaining: 0, revoked: false },
+      },
+    ];
+    await refresh();
+
+    // 1. Open instruction draft form: destructive transitions disabled, non-destructive actions & regular schedule stay enabled.
+    button("Изменить текст").click();
+    await flushAll();
+    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    textArea.value = "Мой черновик инструкции";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    expect(button("Новая инструкция").disabled).toBe(true);
+    expect(button("Изменить правило · v2").disabled).toBe(true);
+    expect(button("Создать новое правило · v2").disabled).toBe(true);
+    expect(button("Пауза").disabled).toBe(false);
+    expect(button("Проверить сейчас").disabled).toBe(false);
+    expect(button("Отменить").disabled).toBe(false);
+    expect(button("Скрыть сигнал").disabled).toBe(false);
+    expect(button("Новое поручение").disabled).toBe(false);
+
+    // Regular schedule open -> back keeps instruction draft intact.
+    button("Новое поручение").click();
+    await flushAll();
+    button("К списку").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Мой черновик инструкции");
+
+    // Closing editor re-enables playbook transitions.
+    button("Закрыть форму").click();
+    await flushAll();
+    expect(button("Новая инструкция").disabled).toBe(false);
+    expect(button("Изменить правило · v2").disabled).toBe(false);
+    expect(button("Создать новое правило · v2").disabled).toBe(false);
+
+    // 2. Open schedule form: transitions disabled until exiting with Назад.
+    button("Ежедневно").click();
+    await flushAll();
+    expect(button("Новая инструкция").disabled).toBe(true);
+    expect(button("Изменить правило · v2").disabled).toBe(true);
+    expect(button("Создать новое правило · v2").disabled).toBe(true);
+    button("Назад").click();
+    await flushAll();
+    expect(button("Новая инструкция").disabled).toBe(false);
+    expect(button("Изменить правило · v2").disabled).toBe(false);
+  } finally { await unmount(component); }
+});
+
+it("surfaces manual problem dismiss without ruleId and item_removed guidance without dead follow-up button", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    const book = { id: "p1", name: "Manual", version: 1, text: "Check" };
+    const stamp = "2027-01-01T10:00:00Z";
+    view.supportsPlaybooks = true;
+    view.playbooks = [book];
+    view.problem = {
+      seq: 31, ruleId: "", reason: "Manual", trigger: "manual", targetSessionId: "bg-fail",
+      playbook: book, dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+      analysis: { status: "failed", reason: "pi_turn_failed", turnId: "t-fail" },
+    };
+    view.results = [
+      view.problem,
+      {
+        seq: 20, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-rem",
+        projectName: "Tasks", object: { id: "A1", version: "1" }, playbook: book,
+        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "completed", deliveryState: "delivered", attemptId: "a1", turnId: "t1" },
+        followUp: { mode: "update", version: "2", playbookVersion: 1, reason: "item_removed" },
+      },
+    ];
+    await refresh();
+
+    expect(button("К проблемному ходу")).toBeDefined();
+    button("Скрыть этот сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "dismiss", expectedSeq: view.seq, ruleId: undefined, resultSeq: 31,
+    });
+
+    const remCard = dialog.querySelector("#schedule-result-20")!;
+    expect(remCard.textContent).toContain("Разбор обновления недоступен · записи нет в zavod-inbox.json");
+    expect([...remCard.querySelectorAll("button")].find(b => b.textContent?.trim() === "Разобрать обновление")).toBeUndefined();
+  } finally { await unmount(component); }
+});
+
+it("refreshes open dialog on first turn and profile change without timers, unrelated fetches, or draft loss", async () => {
+  const { api, component, view, setSummary, setProfile, button, dialog } = await open();
+  try {
+    view.supportsPlaybooks = true;
+    view.analysisReason = "history_required";
+    view.playbooks = [{ id: "p1", name: "Check", version: 1, text: "Inspect" }];
+    await setProfile({ nativeSessionId: undefined, modelId: "lab/fixture" });
+    expect(dialog.textContent).toContain("сначала отправьте сообщение");
+    expect(button("Выполнить один раз").disabled).toBe(true);
+
+    // Unrelated summary updates must not re-fetch schedules.
+    const readsBeforeNoise = api.getSessionSchedules.mock.calls.length;
+    await setSummary({ title: "Renamed", updatedAt: "2027-01-02T00:00:00Z" });
+    expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise);
+
+    // First turn records nativeSessionId without bumping scheduleSeq -> enables one-shot run.
+    view.analysisReason = undefined;
+    view.analysisTarget = { modelId: "lab/fixture", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Analyze" };
+    view.playbooks = [{ id: "p1", name: "Check", version: 1, text: "Inspect", runPlan: "plan-fixture" }];
+    await setProfile({ nativeSessionId: "/tmp/s1.jsonl" });
+    expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise + 1);
+    expect(dialog.textContent).not.toContain("сначала отправьте сообщение");
+    expect(button("Выполнить один раз").disabled).toBe(false);
+
+    // Open one-shot confirmation, then change model -> shows new model and hides stale confirm button.
+    button("Выполнить один раз").click();
+    await flushAll();
+    expect(dialog.textContent).toContain("lab/fixture");
+    expect(button("Подтвердить один ход")).toBeDefined();
+    view.analysisTarget = { ...view.analysisTarget, modelId: "lab/second" };
+    view.playbooks = [{ id: "p1", name: "Check", version: 1, text: "Inspect", runPlan: "plan-second" }];
+    await setProfile({ modelId: "lab/second" });
+    expect(dialog.textContent).toContain("lab/second");
+    expect(dialog.textContent).not.toContain("lab/fixture");
+    expect(dialog.textContent).toContain("Условия изменились");
+    expect(button("Подтвердить один ход")).toBeUndefined();
+    button("Назад").click();
+    await flushAll();
+
+    // Open instruction draft survives a live profile/readiness refresh.
+    button("Изменить текст").click();
+    await flushAll();
+    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    textArea.value = "Несброшенный черновик";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await setProfile({ thinkingLevel: "high" });
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Несброшенный черновик");
   } finally { await unmount(component); }
 });

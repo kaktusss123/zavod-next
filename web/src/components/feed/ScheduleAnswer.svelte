@@ -34,9 +34,11 @@
     loading = true;
     try {
       const page = await read(node, target, seq);
-      const reply = page.messages.find(m =>
-        m.seq > seq && m.turnId === turn && m.kind === "message" && m.role === "assistant");
-      if (page.nodeEpoch !== epoch || page.sessionId !== target || reply?.textTruncated || !reply?.text?.trim()) {
+      const after = page.messages.filter(m => m.seq > seq);
+      const replies = after.filter(m => m.turnId === turn && m.kind === "message" && m.role === "assistant");
+      const reply = replies.length === 1 ? replies[0] : undefined;
+      const complete = !page.hasMore || after.at(-1)?.turnId !== turn;
+      if (page.nodeEpoch !== epoch || page.sessionId !== target || !complete || !reply || reply.textTruncated || !reply.text?.trim()) {
         throw new Error("Missing or incomplete analysis reply");
       }
       answer = reply.text;

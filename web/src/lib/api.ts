@@ -1007,11 +1007,12 @@ export function createZavodApi(
 
     getScheduleMessages(nodeId, sessionId, afterSeq) {
       // The owner's result precedes the isolated prompt and its single answer
-      // in the node's sequence. Never fall back to the latest reply.
+      // in the node's sequence. Reading 3 entries reveals either the end of
+      // the session, the next turn boundary, or an ambiguous multi-block reply.
       return run(async () =>
         unwrap(
           await client.GET("/api/nodes/{nodeId}/sessions/{id}/messages", {
-            params: { path: { nodeId, id: sessionId }, query: { afterSeq, limit: 2 } },
+            params: { path: { nodeId, id: sessionId }, query: { afterSeq, limit: 3 } },
           }),
         ),
       );
