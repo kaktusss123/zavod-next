@@ -29,6 +29,18 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestServeHelpExplainsOptionalAnalysis(t *testing.T) {
+	var help bytes.Buffer
+	if err := run(context.Background(), []string{"serve", "--help"}, &help, &help); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ZAVOD_ANALYSIS_PI", "--pi-bin", "OPENCODE_API_KEY", "ZAVOD_ANALYSIS_URL", "ZAVOD_ANALYSIS_MODEL"} {
+		if !strings.Contains(help.String(), name) {
+			t.Errorf("serve --help does not mention %s", name)
+		}
+	}
+}
+
 func TestCLIHelpAndAuthLifecycle(t *testing.T) {
 	ctx := context.Background()
 

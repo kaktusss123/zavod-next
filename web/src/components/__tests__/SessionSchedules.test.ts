@@ -92,6 +92,40 @@ it("keeps the working session intact on approval and withdrawal and explains the
   }
 });
 
+it("explains server setup once for both watches and manual playbooks without offering an unusable approval", async () => {
+  const { api, dialog, component, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsWatch = view.supportsPlaybooks = true;
+    view.rules = [{
+      id: "watch", sessionId: summary.id, revision: 1, state: "active",
+      spec: { bindingId: "git", reason: "Look", zone: "UTC", at: "10:00", daily: false },
+      watch: { initialHead: "A", head: "A", projectName: "project", unavailable: false },
+    }];
+    view.playbooks = [{ id: "p", name: "Daily", text: "Summarize", version: 1 }];
+    view.analysisReason = "pi_installation";
+    await refresh();
+    expect(dialog.textContent).toContain("запуск Pi");
+    expect(dialog.textContent?.match(/Как настроить разборы/g)).toHaveLength(1);
+    expect(button("Выполнить один раз").disabled).toBe(true);
+    expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_PI");
+    expect(dialog.textContent).toContain("--pi-bin");
+    expect(dialog.textContent).not.toContain("Настроить авторазбор");
+    view.enabled = false;
+    view.rules = [];
+    view.analysisReason = "configuration";
+    await refresh();
+    expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_URL");
+    expect(dialog.textContent).toContain("OPENCODE_API_KEY");
+    expect(dialog.textContent).not.toContain("pi_installation");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    view.analysisReason = undefined;
+    await refresh();
+    expect(dialog.textContent).not.toContain("Как настроить разборы");
+  } finally {
+    await unmount(component);
+  }
+});
+
 it("keeps each approval limit local to its plan and shows one status for an analysed version", async () => {
   const { api, dialog, component, view, refresh, button } = await open();
   try {

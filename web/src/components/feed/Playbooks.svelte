@@ -157,7 +157,6 @@
       </fieldset>
     </form>
   {:else}
-    {#if view.analysisReason && view.playbooks.length}<p>Запуск недоступен · {reasons[view.analysisReason] ?? view.analysisReason}</p>{/if}
     {#each view.playbooks as book (book.id)}
       <div class="space-y-1.5">
         <details>

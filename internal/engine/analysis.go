@@ -30,9 +30,16 @@ func (e *Engine) separateTarget(owner domain.Session) (domain.AnalysisTarget, st
 	}
 	t, err := d.NewAnalysisTarget(owner)
 	if err != nil || !t.Fresh {
-		return domain.AnalysisTarget{}, "configuration"
+		return domain.AnalysisTarget{}, analysisSetupReason(err)
 	}
 	return t, ""
+}
+
+func analysisSetupReason(err error) string {
+	if errors.Is(err, domain.ErrAnalysisInstallation) {
+		return "pi_installation"
+	}
+	return "configuration"
 }
 
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {

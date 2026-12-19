@@ -51,7 +51,7 @@ func (e *Engine) offerReplacement(ctx context.Context, s domain.Session, state *
 	target, err := e.installedTarget(ctx, s)
 	switch {
 	case err != nil:
-		state.AnalysisReason = "configuration"
+		state.AnalysisReason = analysisSetupReason(err)
 	case state.AnalysisTarget == nil || *state.AnalysisTarget != target:
 		state.AnalysisReason = domain.DeliveryErrorAnalysisTargetChanged
 		state.ReplacementPlan = replacementPlan(*state, target)

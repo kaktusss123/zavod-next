@@ -70,7 +70,8 @@
     target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
     revoked: "разрешение отозвано", busy: "сессия занята",
     dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
-    uncertain: "нужно сверить доставку", configuration: "проверьте доверие к Pi, модель и адрес на машине",
+    uncertain: "нужно сверить доставку", configuration: "проверьте модель, уровень рассуждений и адрес сервиса Pi",
+    pi_installation: "на машине владельца не настроен запуск Pi",
     plan_changed: "условия изменились", session_changed: "сессия изменилась",
     analysis_target_changed: "условия запуска Pi изменились",
     before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
@@ -427,6 +428,9 @@
                     <p>Присоедините проект Git или вручную привяжите GitHub PR к этому разговору.</p>
                   {:else}
                     <p>Если к сроку изменений нет, сообщим об этом один раз. После срока или первого изменения наблюдаем дальше до отмены.</p>
+                    {#if !draft.base && !view.analysisOnly && view.supportsPlaybooks}
+                      <p>Сейчас сохраним только наблюдение. Авторазбор можно разрешить отдельно в карточке наблюдения.</p>
+                    {/if}
                     {#if draft.spec.reviewUrl}
                       <p>Учитываем новые опубликованные ревью любого другого автора по текущей версии PR, без текста замечаний. Сверяем раз в минуту, до 100 ревью.</p>
                     {:else if draft.spec.bindingId}
@@ -554,8 +558,22 @@
               {:else}
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
-              {#if !view.analysisOnly && view.analysisReason && openRules.some((r) => r.watch)}
-                <p>Авторазбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
+              {#if !view.analysisOnly && view.analysisReason}
+                <p>Разбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
+              {/if}
+              {#if view.analysisReason === "pi_installation" || view.analysisReason === "configuration"}
+                <details class="space-y-2">
+                  <summary class="cursor-pointer py-2 text-accent">Как настроить разборы</summary>
+                  <p>На машине «{owner}» укажите один абсолютный путь к проверенному Pi в <code>ZAVOD_ANALYSIS_PI</code> и <code class="whitespace-nowrap">--pi-bin</code>. В настройках Pi оставьте команду и окружение по умолчанию.</p>
+                  <p><strong>Внешняя модель</strong> · <code>opencode-go/deepseek-v4.1-flash</code> с уровнем <code>high</code>. Нужен <code>OPENCODE_API_KEY</code> в окружении сервера.</p>
+                  <p><strong>Локальная модель</strong> · задайте <code>ZAVOD_ANALYSIS_URL</code> по полю <code>baseUrl</code> из <code>models.json</code> Pi. Нужен <code>openai-completions</code> без ключа, например <code>http://127.0.0.1:8080/v1</code>.</p>
+                  {#if summary.harness === "pi"}
+                    <p>Pi использует модель и уровень этого разговора.</p>
+                  {:else}
+                    <p>Для локальной модели укажите также <code>ZAVOD_ANALYSIS_MODEL=provider/model</code>. Для внешней оставьте обе локальные переменные незаданными.</p>
+                  {/if}
+                  <p>Перезапустите сервер и вернитесь в «Поручения». Справка — <code class="whitespace-nowrap">zavod serve --help</code>.</p>
+                </details>
               {/if}
               {#if !view.enabled && !view.analysisOnly}
                 <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.</p>

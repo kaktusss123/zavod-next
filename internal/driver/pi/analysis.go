@@ -169,12 +169,15 @@ func (d *Driver) target(workspace, file, model, level string, fresh bool) (domai
 	var zero domain.AnalysisTarget
 	bin := os.Getenv("ZAVOD_ANALYSIS_PI")
 	spec := d.currentLaunchSpec()
-	if !filepath.IsAbs(bin) || bin != d.cfg.BinaryPath || len(spec.Command) != 0 || len(spec.Env) != 0 || file == "" && !fresh {
+	if file == "" && !fresh {
 		return zero, domain.ErrForbidden
+	}
+	if !filepath.IsAbs(bin) || bin != d.cfg.BinaryPath || len(spec.Command) != 0 || len(spec.Env) != 0 {
+		return zero, domain.ErrAnalysisInstallation
 	}
 	info, err := os.Stat(bin)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
-		return zero, domain.ErrForbidden
+		return zero, domain.ErrAnalysisInstallation
 	}
 	p, err := d.analysisProvider(model)
 	if err != nil {

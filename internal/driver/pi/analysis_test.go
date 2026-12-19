@@ -77,6 +77,9 @@ func TestAnalysisProfile(t *testing.T) {
 		t.Fatalf("a replacement must be distinguishable from an unavailable installation: %v", err)
 	}
 	t.Setenv("ZAVOD_ANALYSIS_PI", "")
+	if _, err := d.NewAnalysisTarget(session); !errors.Is(err, domain.ErrAnalysisInstallation) || !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("missing launcher should explain the unavailable offer: %v", err)
+	}
 	if err := d.checkTarget(spec); !errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrAnalysisTargetChanged) {
 		t.Fatalf("invalid configuration is not a verified replacement: %v", err)
 	}
