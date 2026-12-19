@@ -171,6 +171,8 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
   it.each([
     ["insertFromPaste", "", "First line\nSecond line"],
     ["deleteContentBackward", "\n", ""],
+    ["historyUndo", "First line\nSecond line", ""],
+    ["historyRedo", "First line\nSecond line", ""],
   ])("keeps a wrapped placeholder's height through %s until the next frame", async (inputType, before, after) => {
     await mountApp(createTestStores(), 390);
     const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
