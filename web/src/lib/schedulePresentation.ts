@@ -100,6 +100,15 @@ export function backgroundLabel(bg: Schemas["Background"]) {
   return `Фон · ${mode} · инструкция v${bg.playbookVersion}`;
 }
 
+export function gitObservation(result: Schemas["SessionSchedules"]["results"][number]) {
+  if (result.playbook || result.reviewUrl || !result.seq) return undefined;
+  const oneLine = (value?: string) => value?.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+  const project = oneLine(result.projectName);
+  const head = oneLine(result.head);
+  if (!project || !head) return undefined;
+  return { project, head, header: `> Git HEAD · ${project} · ${head} · #${result.seq}\n` };
+}
+
 export function pendingAnalysis(result: Schemas["SessionSchedules"]["results"][number]) {
   return ["preparing", "dispatching", "delivered"].includes(result.analysis?.status ?? "");
 }

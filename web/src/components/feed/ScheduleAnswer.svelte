@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { ZavodApi } from "../../lib/api.js";
+  import type { gitObservation } from "../../lib/schedulePresentation.js";
 
   let { read, node, epoch, target, seq, turn, git, insert }: {
     read: NonNullable<ZavodApi["getScheduleMessages"]>;
@@ -8,21 +9,13 @@
     target: string;
     seq: number;
     turn: string;
-    git?: { project: string; head: string };
-    insert?: (quote: string) => boolean;
+    git?: ReturnType<typeof gitObservation>;
+    insert?: (quote: string) => void;
   } = $props();
 
   let loading = $state(false);
   let answer = $state("");
   let error = $state("");
-
-  const oneLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
-  const gitMeta = $derived.by(() => {
-    if (!git) return undefined;
-    const project = oneLine(git.project);
-    const head = oneLine(git.head);
-    return project && head ? { project, head } : undefined;
-  });
 
   async function toggle() {
     if (loading) return;
@@ -51,10 +44,7 @@
 
   function add() {
     const quote = answer.split(/\r\n?|\n|\u2028|\u2029/).map(line => "> " + line).join("\n");
-    const header = gitMeta ? `> Git HEAD · ${gitMeta.project} · ${gitMeta.head} · #${seq}\n` : "";
-    if (!insert?.("Цитата из фонового разбора\n" + header + quote + "\n\n")) {
-      error = "Не удалось добавить цитату. Проверьте состояние отправки и повторите попытку.";
-    }
+    insert?.("Цитата из фонового разбора\n" + (git?.header ?? "") + quote + "\n\n");
   }
 </script>
 
@@ -62,9 +52,9 @@
   {loading ? "Загрузка…" : answer ? "Свернуть разбор" : "Показать разбор"}
 </button>
 {#if answer}
-  {#if gitMeta}
+  {#if git}
     <div class="my-2 space-y-1 text-xs text-text-secondary break-words [overflow-wrap:anywhere]">
-      <div>Git HEAD · {gitMeta.project} · <code class="break-all select-all">{gitMeta.head}</code> · #{seq}</div>
+      <div>Git HEAD · {git.project} · <code class="break-all select-all">{git.head}</code> · #{seq}</div>
       <p>Pi видит название проекта и версии без кода. Проверьте изменения в рабочем разговоре.</p>
     </div>
   {/if}

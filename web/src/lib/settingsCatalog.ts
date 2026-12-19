@@ -227,6 +227,20 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
     ],
   },
   {
+    id: "nodes.analysis",
+    sectionId: "agents",
+    scope: "node",
+    scopeLabel: "Узел",
+    nodeScoped: true,
+    icon: "terminal",
+    label: "Фоновые разборы в Pi",
+    description: "Как настроить модель для поручений на этой машине.",
+    keywords: [
+      "авторазбор", "поручения", "pi", "--pi-bin", "OPENCODE_API_KEY",
+      "ZAVOD_ANALYSIS_PI", "ZAVOD_ANALYSIS_URL", "ZAVOD_ANALYSIS_MODEL",
+    ],
+  },
+  {
     id: "nodes.newSessionDefaults",
     sectionId: "agents",
     scope: "node",

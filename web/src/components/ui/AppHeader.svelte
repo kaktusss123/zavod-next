@@ -277,8 +277,11 @@
   let effectiveRightEdge = $derived(
     layout.gutter + layout.scrollbarWidth + autoMargin + layout.floatingShiftPx,
   );
+  const largeLeftToggle = $derived(
+    layout.isPhone || hasOfflineSignal || !!signals.background || !!signals.schedules,
+  );
   let minLeftClearance = $derived(
-    showLeftToggle ? (layout.isPhone ? 58 : 46) : 0,
+    showLeftToggle ? (largeLeftToggle ? 58 : 46) : 0,
   );
   let minRightClearance = $derived(
     (showRightToggle ? (layout.isPhone ? 56 : 42) : 0) +
@@ -312,7 +315,11 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label={(signals.schedules ? `Открыть список сессий, сессий с сигналами — ${signals.schedules.length}${signals.scheduleFailure ? ", есть сбой проверки" : ""}` : "Открыть список сессий") + (signals.background ? `, фоновых — ${signals.background.length}` : "")}
+          aria-label={"Открыть список сессий"
+            + (signals.schedules ? `, сессий с сигналами — ${signals.schedules.length}` : "")
+            + (signals.scheduleFailure ? ", есть сбой проверки" : "")
+            + (signals.background ? `, фоновых — ${signals.background.length}` : "")
+            + (hasOfflineSignal ? ", нет связи" : "")}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -325,9 +332,8 @@
           onblur={() => {
             leftToggleKeyboardFocus = false;
           }}
-          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex flex-col items-center justify-center gap-1 rounded-md cursor-pointer {layout.isPhone
-            ? 'is-phone h-11 w-11'
-            : signals.background || signals.schedules ? 'h-11 w-9' : 'h-7 w-7'}"
+          class:is-phone={layout.isPhone}
+          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex flex-col items-center justify-center gap-1 rounded-md cursor-pointer {largeLeftToggle ? 'h-11 w-11' : 'h-7 w-7'}"
         >
           <span class="relative inline-flex h-4 w-4 items-center justify-center">
             <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={16} />
@@ -354,8 +360,13 @@
             {/if}
 
           </span>
-          {#if signals.background || signals.schedules || hasOfflineSignal}
-            <span class="pointer-events-none inline-flex items-center gap-1 text-[10px] leading-3 font-medium tabular-nums">
+          {#if hasOfflineSignal}
+            <span data-testid="sidebar-signal-offline" class="zavod-header-offline-badge pointer-events-none absolute left-0 top-1 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full">
+              <Icon name="wifi-off" size={10} />
+            </span>
+          {/if}
+          {#if signals.background || signals.schedules}
+            <span class="pointer-events-none inline-flex items-center gap-1 text-[11px] leading-3 font-semibold tabular-nums">
               {#if signals.schedules}
                 <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
                   <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
@@ -363,11 +374,6 @@
               {/if}
               {#if signals.background}
                 <span data-testid="sidebar-background-count" class="text-accent">Ф{signals.background.length > 9 ? "9+" : signals.background.length}</span>
-              {/if}
-              {#if hasOfflineSignal}
-                <span data-testid="sidebar-signal-offline" class="zavod-header-offline-badge inline-flex h-3 w-3 items-center justify-center rounded-full">
-                  <Icon name="wifi-off" size={8} />
-                </span>
               {/if}
             </span>
           {/if}

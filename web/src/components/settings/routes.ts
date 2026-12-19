@@ -68,6 +68,7 @@ const AGENTS_FIELDS = new Set<string>([
   "harnessDefaultModes",
   "permissionRules",
   "nodes.harnessLaunch",
+  "nodes.analysis",
   "nodes.newSessionDefaults",
   "nodes.autoRename",
 ]);

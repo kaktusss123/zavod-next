@@ -65,6 +65,25 @@ it("previews only the selected answer and inserts a quotation only after an expl
   } finally { await unmount(component); }
 });
 
+it("puts the selected Git version into the working draft without reading or starting an analysis", async () => {
+  const head = "1".repeat(40);
+  const { component, add, dialog, read, summary } = await setup(reply, (view) => {
+    view.results = [11, 10].map((seq) => ({
+      ruleId: "watch", reason: "Release", outcome: "changed", seq, projectName: "One\nRepo",
+      head: seq === 10 ? head : "9".repeat(40), dueAt: "2027-01-01", checkedAt: "2027-01-01",
+    }));
+  });
+  try {
+    const card = dialog.querySelector("#schedule-result-10")!;
+    const insert = [...card.querySelectorAll("button")].find(b => b.textContent?.trim() === "Добавить версию в черновик");
+    expect(add).not.toHaveBeenCalled();
+    insert!.click();
+    await flushAll();
+    expect(add).toHaveBeenCalledWith("work", summary.id, `Версия из наблюдения\n> Git HEAD · One Repo · ${head} · #10\n\n`);
+    expect(read).not.toHaveBeenCalled();
+  } finally { await unmount(component); }
+});
+
 it("adds exact selected Git project, full SHA and #seq to preview and quote even when reply omits SHA and rule HEAD moved on", async () => {
   const oldHead = "1111111111111111111111111111111111111111";
   const currentRuleHead = "9999999999999999999999999999999999999999";
@@ -141,6 +160,7 @@ it("does not add Git metadata or no-code note for GitHub PR or inbox playbook re
       btn("Показать разбор").click();
       await flushAll();
       expect(card.textContent).not.toContain("Pi видит название проекта и версии без кода");
+      expect(btn("Добавить версию в черновик")).toBeUndefined();
       btn("Добавить в черновик").click();
       await flushAll();
       expect(add).toHaveBeenLastCalledWith(

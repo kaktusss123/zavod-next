@@ -14,6 +14,7 @@
     analysisText,
     backgroundLabel,
     formatTime,
+    gitObservation,
     isScheduleFailure,
     pendingAnalysis,
     reasons,
@@ -21,6 +22,7 @@
     scheduleTriggers,
   } from "../../lib/schedulePresentation.js";
   import { formatSafeDeliveryReason } from "../../lib/deliveryPresentation.js";
+  import AnalysisSetup from "../ui/AnalysisSetup.svelte";
   import Icon from "../ui/Icon.svelte";
 
   type ScheduleView = Schemas["SessionSchedules"];
@@ -101,6 +103,7 @@
   let historyTitle = $state<HTMLHeadingElement>();
   let errorNotice = $state<HTMLDivElement>();
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
+  const insert = $derived(onQuote && !view?.archived && !busy ? insertQuote : undefined);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
 
@@ -113,6 +116,17 @@
   const openRules = $derived(view?.rules.filter(r => !r.instruction && live(r)) ?? []);
   const alerts = $derived(view?.rules.filter((rule) => !rule.instruction && !live(rule) && rule.alert) ?? []);
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
+
+  async function insertQuote(text: string) {
+    if (onQuote?.(summary.nodeId, summary.id, text)) {
+      quoted = true;
+      open = false;
+      return;
+    }
+    error = "Не удалось добавить цитату. Проверьте состояние отправки и повторите попытку.";
+    await tick();
+    errorNotice?.scrollIntoView?.({ block: "nearest" });
+  }
 
   async function load() {
     if (!api.getSessionSchedules || !open || !online || !supported) return;
@@ -295,15 +309,7 @@
     {#key result.seq}
       <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
         target={result.targetSessionId} seq={result.seq} turn={result.analysis.turnId}
-        git={!result.playbook && !result.reviewUrl && result.projectName && result.head
-          ? { project: result.projectName, head: result.head }
-          : undefined}
-        insert={onQuote && !view?.archived && !busy ? (text) => {
-          if (!onQuote?.(summary.nodeId, summary.id, text)) return false;
-          quoted = true;
-          open = false;
-          return true;
-        } : undefined} />
+        git={gitObservation(result)} {insert} />
     {/key}
   {/if}
 {/snippet}
@@ -386,6 +392,7 @@
                       <p>Учитываем новые опубликованные ревью любого другого автора по текущей версии PR, без текста замечаний. Сверяем раз в минуту, до 100 ревью.</p>
                     {:else if draft.spec.bindingId}
                       <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
+                      <p>Сигнал о смене версии работает без модели. В истории можно добавить SHA в черновик и попросить рабочего агента проверить код.</p>
                     {/if}
                   {/if}
                 {:else}
@@ -515,21 +522,7 @@
                 <p>Разбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
               {#if view.analysisReason === "pi_installation" || view.analysisReason === "configuration"}
-                <details class="space-y-2">
-                  <summary class="cursor-pointer py-2 text-accent">Как настроить разборы</summary>
-                  <p>На машине «{owner}» укажите один абсолютный путь к проверенному Pi в <code>ZAVOD_ANALYSIS_PI</code> и <code class="whitespace-nowrap">--pi-bin</code>. В настройках Pi оставьте команду и окружение по умолчанию.</p>
-                  {#if summary.harness === "pi"}
-                    <p>Pi использует модель и уровень этого разговора.</p>
-                  {:else}
-                    <p>Для разбора выберите один из двух вариантов Pi. Модель рабочего разговора сохранится.</p>
-                  {/if}
-                  <p><code>opencode-go/deepseek-v4.1-flash</code> с уровнем <code>high</code> — единственная поддерживаемая внешняя модель. Нужен <code>OPENCODE_API_KEY</code> в окружении сервера.</p>
-                  <p><strong>Локальная модель</strong> требует сервера <code>openai-completions</code> без проверки ключа. Задайте <code>ZAVOD_ANALYSIS_URL</code> по полю <code>baseUrl</code> из <code>models.json</code> Pi, например <code>http://127.0.0.1:8080/v1</code>.</p>
-                  {#if summary.harness !== "pi"}
-                    <p>Для локальной модели добавьте <code>ZAVOD_ANALYSIS_MODEL=provider/model</code>. Для внешней оставьте обе локальные переменные незаданными.</p>
-                  {/if}
-                  <p>Перезапустите сервер и вернитесь в «Поручения». Справка — <code class="whitespace-nowrap">zavod serve --help</code>.</p>
-                </details>
+                <AnalysisSetup {owner} harness={summary.harness} />
               {/if}
               {#if !view.enabled && !view.analysisOnly}
                 <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.</p>
@@ -603,6 +596,9 @@
                           <p>Только будущие изменения. На каждое до одного хода Pi в отдельном разговоре без инструментов и MCP. Последующие разборы этого правила сохранят свою историю.</p>
                           <p>{owner} · Pi · {model.modelId} · {model.thinkingLevel} · {model.endpoint}</p>
                           <p>Передадим причину наблюдения и {rule.spec.reviewUrl ? "ссылку на PR, SHA, статус, время и ID ревью любого другого автора без текста замечаний" : "название проекта и SHA"}, без файлов и истории рабочего разговора.</p>
+                          {#if !rule.spec.reviewUrl}
+                            <p>Pi может сверить версию с вашей целью. Чтобы изучить сам код, добавьте версию из истории в рабочий черновик.</p>
+                          {/if}
                           {#if !view.analysisOnly}<strong>Рабочий разговор сохранит инструменты и доступ к проектам.</strong>{/if}
                           <p>Ход может быть платным. При передаче или неизвестном исходе спишем один ход. Автоматического повтора нет.</p>
                           <details>
@@ -653,6 +649,7 @@
                 <h3 class="font-medium" bind:this={historyTitle} tabindex="-1">История · время на этом устройстве</h3>
                 {#if before}<button onclick={() => historyPage()}>К последним</button>{/if}
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
+                  {@const git = gitObservation(result)}
                   <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
                     {#if result.playbook}
                       <h4 class="font-medium">{result.object?.id ?? result.reason} · {scheduleTriggers[result.trigger ?? ""] ?? "Новые задачи"} · v{result.playbook.version}</h4>
@@ -717,6 +714,9 @@
                           {/if}
                         {/if}
                       {/if}
+                    {/if}
+                    {#if git && result.outcome === "changed" && insert && !view.analysisOnly}
+                      <button onclick={() => insert?.("Версия из наблюдения\n" + git.header + "\n")}>Добавить версию в черновик</button>
                     {/if}
                     {#each result.versions ?? [] as version (version.id)}
                       <div class="flex flex-wrap items-center gap-1">

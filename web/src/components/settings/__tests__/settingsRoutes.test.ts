@@ -306,6 +306,14 @@ describe("settings routes & search catalog", () => {
       findSettingsMatches("модель по умолчанию").some((f) => f.id === "nodes.newSessionDefaults"),
     ).toBe(true);
 
+    for (const query of ["ZAVOD_ANALYSIS_PI", "авторазбор", "разборы"]) {
+      const hits = expandSettingsSearchMatches(query, [mac, dev], (n) => n.name);
+      expect(hits.filter((h) => h.field.id === "nodes.analysis").map((h) => h.nodeId)).toEqual([
+        mac.nodeId,
+        dev.nodeId,
+      ]);
+    }
+
     const multiProxy = expandSettingsSearchMatches("прокси", [mac, dev], (n) => n.name);
     expect(
       multiProxy.filter((h) => h.field.id === "nodes.harnessLaunch").map((h) => ({
