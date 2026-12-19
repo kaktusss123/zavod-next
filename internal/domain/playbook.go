@@ -49,11 +49,20 @@ type Playback struct {
 	Generation string
 	Pending    []string `json:"-"`
 }
+type PlaybookFollowUp struct {
+	Mode            string `json:"mode"`
+	Version         string `json:"version,omitempty"`
+	PlaybookVersion int    `json:"playbookVersion,omitempty"`
+	Plan            string `json:"plan,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
 type InboxPosition struct {
-	Original    string
-	Fingerprint string
-	SessionID   string
-	Version     string
+	Original      string
+	Fingerprint   string
+	SessionID     string
+	Version       string
+	LastResultSeq int64 `json:"lastResultSeq,omitempty"`
 }
 type PlaybookRun struct {
 	Result ScheduleResult

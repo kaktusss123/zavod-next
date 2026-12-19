@@ -81,25 +81,27 @@ type GitTarget struct {
 }
 
 type ScheduleResult struct {
-	Trigger         string            `json:"trigger,omitempty"`
-	Playbook        *Playbook         `json:"playbook,omitempty"`
-	TargetSessionID string            `json:"targetSessionId,omitempty"`
-	BindingID       string            `json:"bindingId,omitempty"`
-	Object          *InboxRef         `json:"object,omitempty"`
-	UpdatedVersion  string            `json:"updatedVersion,omitempty"`
-	Analysis        *AnalysisRun      `json:"analysis,omitempty"`
-	StartedAt       *time.Time        `json:"startedAt,omitempty"`
-	Seq             int64             `json:"seq,omitempty"`
-	ProjectName     string            `json:"projectName,omitempty"`
-	Versions        []ScheduleVersion `json:"versions,omitempty"`
-	Hidden          bool              `json:"hidden,omitempty"`
-	RuleID          string            `json:"ruleId"`
-	Reason          string            `json:"reason"`
-	ReviewURL       string            `json:"reviewUrl,omitempty"`
-	DueAt           time.Time         `json:"dueAt"`
-	CheckedAt       time.Time         `json:"checkedAt"`
-	Outcome         string            `json:"outcome"`
-	Head            string            `json:"head,omitempty"`
+	Trigger           string            `json:"trigger,omitempty"`
+	PreviousResultSeq int64             `json:"previousResultSeq,omitempty"`
+	Playbook          *Playbook         `json:"playbook,omitempty"`
+	TargetSessionID   string            `json:"targetSessionId,omitempty"`
+	BindingID         string            `json:"bindingId,omitempty"`
+	Object            *InboxRef         `json:"object,omitempty"`
+	UpdatedVersion    string            `json:"updatedVersion,omitempty"`
+	FollowUp          *PlaybookFollowUp `json:"followUp,omitempty"`
+	Analysis          *AnalysisRun      `json:"analysis,omitempty"`
+	StartedAt         *time.Time        `json:"startedAt,omitempty"`
+	Seq               int64             `json:"seq,omitempty"`
+	ProjectName       string            `json:"projectName,omitempty"`
+	Versions          []ScheduleVersion `json:"versions,omitempty"`
+	Hidden            bool              `json:"hidden,omitempty"`
+	RuleID            string            `json:"ruleId"`
+	Reason            string            `json:"reason"`
+	ReviewURL         string            `json:"reviewUrl,omitempty"`
+	DueAt             time.Time         `json:"dueAt"`
+	CheckedAt         time.Time         `json:"checkedAt"`
+	Outcome           string            `json:"outcome"`
+	Head              string            `json:"head,omitempty"`
 }
 
 type SessionSchedules struct {

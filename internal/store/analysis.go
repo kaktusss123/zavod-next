@@ -77,6 +77,7 @@ func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 		} else if state == string(domain.DeliveryStateDelivered) {
 			run.Reason = state
 		}
+		run.DeliveryState = run.Reason
 		return nil
 	}
 	if err != nil {
@@ -86,6 +87,7 @@ func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 		return domain.ErrForbidden
 	}
 	run.Status = a.State
+	run.DeliveryState = a.State
 	switch domain.DeliveryState(a.State) {
 	case domain.DeliveryStateNotSent:
 		run.Status, run.Reason = "blocked", a.ErrorCode

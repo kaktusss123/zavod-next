@@ -4146,7 +4146,7 @@ components:
       additionalProperties: false
       required: [action, expectedSeq]
       properties:
-        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, save_playbook, run_playbook] }
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, save_playbook, run_playbook, rerun_playbook] }
         playbook: { $ref: '#/components/schemas/Playbook' }
         playbookId: { type: string }
         playbookVersion: { type: integer }
@@ -4234,6 +4234,7 @@ components:
                   limit: { type: integer }
                   remaining: { type: integer }
                   reserved: { type: integer }
+                  created: { type: integer }
                   revoked: { type: boolean }
               revision: { type: integer, format: int64, description: Sequence of the last change to this rule }
               id: { type: string }
@@ -4290,6 +4291,16 @@ components:
         text: { type: string }
         runPlan: { type: string }
 
+    PlaybookFollowUp:
+      type: object
+      required: [mode]
+      properties:
+        mode: { type: string, enum: [retry, update] }
+        version: { type: string }
+        playbookVersion: { type: integer }
+        plan: { type: string }
+        reason: { type: string }
+
     ScheduleResult:
       type: object
       required: [ruleId, reason, dueAt, checkedAt, outcome]
@@ -4297,8 +4308,10 @@ components:
         playbook: { $ref: '#/components/schemas/Playbook' }
         targetSessionId: { type: string }
         bindingId: { type: string }
-        trigger: { type: string, enum: [manual, timer, inbox] }
+        trigger: { type: string, enum: [manual, timer, inbox, inbox_retry, inbox_update] }
+        previousResultSeq: { type: integer, format: int64 }
         updatedVersion: { type: string }
+        followUp: { $ref: '#/components/schemas/PlaybookFollowUp' }
         object:
           type: object
           required: [id, version]
@@ -4317,6 +4330,7 @@ components:
           properties:
             status: { type: string }
             reason: { type: string }
+            deliveryState: { type: string }
             attemptId: { type: string }
             turnId: { type: string }
         outcome: { type: string, enum: [reminder, missing, reviewed, unavailable, changed, unchanged, playbook] }

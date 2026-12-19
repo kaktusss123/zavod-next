@@ -1939,7 +1939,7 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "save_playbook" | "run_playbook";
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "save_playbook" | "run_playbook" | "rerun_playbook";
             playbook?: components["schemas"]["Playbook"];
             playbookId?: string;
             playbookVersion?: number;
@@ -2008,6 +2008,7 @@ export interface components {
                     limit: number;
                     remaining: number;
                     reserved?: number;
+                    created?: number;
                     revoked: boolean;
                 };
                 /**
@@ -2056,13 +2057,24 @@ export interface components {
             text: string;
             runPlan?: string;
         };
+        PlaybookFollowUp: {
+            /** @enum {string} */
+            mode: "retry" | "update";
+            version?: string;
+            playbookVersion?: number;
+            plan?: string;
+            reason?: string;
+        };
         ScheduleResult: {
             playbook?: components["schemas"]["Playbook"];
             targetSessionId?: string;
             bindingId?: string;
             /** @enum {string} */
-            trigger?: "manual" | "timer" | "inbox";
+            trigger?: "manual" | "timer" | "inbox" | "inbox_retry" | "inbox_update";
+            /** Format: int64 */
+            previousResultSeq?: number;
             updatedVersion?: string;
+            followUp?: components["schemas"]["PlaybookFollowUp"];
             object?: {
                 id: string;
                 version: string;
@@ -2078,6 +2090,7 @@ export interface components {
             analysis?: {
                 status: string;
                 reason?: string;
+                deliveryState?: string;
                 attemptId?: string;
                 turnId?: string;
             };

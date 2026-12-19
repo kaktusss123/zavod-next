@@ -39,7 +39,7 @@ func (e *Engine) finishUnsentIntake(attemptID, reason string) {
 	defer e.commitPublishMu.Unlock()
 	events, err := e.store.FinishDelivery(ctx, attemptID, domain.DeliveryStateNotSent, reason)
 	if err == nil {
-		e.publishSessionAndShell(events...)
+		e.publishEventsBySession(events...)
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		e.cfg.Logger.Warn("finish intake without a write", "attemptId", attemptID, "reason", reason, "err", err)
 	}

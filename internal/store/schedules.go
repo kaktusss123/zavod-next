@@ -73,6 +73,10 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 				r.Alert = "analysis_failed"
 			case run.Status == "uncertain" || run.Status == "interrupted":
 				r.Alert = "analysis_uncertain"
+			case r.Alert == "analysis_limit":
+				if run.Status == "preparing" || run.Status == "dispatching" || run.Status == "delivered" {
+					r.Alert = "analysis_running"
+				}
 			case r.Alert != domain.ScheduleChanged:
 				// Keep unrelated notifications ahead of ordinary completions.
 			case run.Status == "completed" || run.Status == "blocked":
@@ -115,6 +119,29 @@ func (s *Store) ScheduleState(ctx context.Context, id string) (domain.SessionSch
 	return state, err
 }
 
+func (s *Store) ScheduleResult(ctx context.Context, sessionID, ruleID string, seq int64) (domain.ScheduleResult, error) {
+	var res domain.ScheduleResult
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		raw, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: sessionID, WatchID: ruleID, Seq: seq})
+		if err != nil {
+			return mapSQLiteErr(err, "read schedule result")
+		}
+		if err := json.Unmarshal([]byte(raw), &res); err != nil {
+			return err
+		}
+		target := sessionID
+		if res.TargetSessionID != "" {
+			target = res.TargetSessionID
+		}
+		if err := projectAnalysis(ctx, tx, q, target, res.Analysis); err != nil {
+			return err
+		}
+		res.Seq = seq
+		return nil
+	})
+	return res, err
+}
+
 func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
 	var state domain.SessionSchedules
 	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
@@ -128,6 +155,7 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			return err
 		}
 		state.Results = make([]domain.ScheduleResult, 0, len(rows))
+		seenLatest := map[string]bool{}
 		for _, raw := range rows {
 			var res domain.ScheduleResult
 			if err := json.Unmarshal([]byte(raw.Result), &res); err != nil {
@@ -144,15 +172,19 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 				return err
 			}
 			if res.Object != nil {
+				key := res.RuleID + "\x00" + res.Object.ID
 				for _, r := range state.Rules {
 					if r.ID != res.RuleID {
 						continue
 					}
 					if p, ok := r.Playback.Positions[res.Object.ID]; ok && p.Fingerprint != p.Original {
-						res.UpdatedVersion = p.Version
+						if p.LastResultSeq == raw.Seq || (p.LastResultSeq == 0 && before == 0 && !seenLatest[key]) {
+							res.UpdatedVersion = p.Version
+						}
 					}
 					break
 				}
+				seenLatest[key] = true
 			}
 			res.Seq = raw.Seq
 			state.Results = append(state.Results, res)

@@ -561,7 +561,7 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID string) (domain.Del
 func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, intake *domain.IntakeIdentity) (domain.DeleteResult, error) {
 	var res domain.DeleteResult
 
-	err := s.withIntakeTx(ctx, intake, domain.IntakeDelete, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeDelete, func(tx *sql.Tx, q *db.Queries) error {
 		if err := checkAnalysisAccess(ctx, q, sessionID); err != nil {
 			return err
 		}
@@ -600,6 +600,9 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 
 		if err = q.SettleDeletedPlaybookAttempts(ctx, sessionID); err != nil {
 			return fmt.Errorf("settle deleted playbook attempts: %w", err)
+		}
+		if _, err = s.settleExhaustedPlaybookRulesTx(ctx, tx, q, "", "", seq, s.now(), false); err != nil {
+			return fmt.Errorf("settle exhausted playbook rules: %w", err)
 		}
 
 		res = domain.DeleteResult{

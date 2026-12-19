@@ -36,6 +36,7 @@ type AnalysisDriver interface {
 
 type AnalysisGrant struct {
 	Reserved  int    `json:"reserved,omitempty"`
+	Created   int    `json:"created,omitempty"`
 	Pending   string `json:"pending,omitempty"`
 	Plan      string `json:"plan"`
 	Limit     int    `json:"limit"`
@@ -44,11 +45,12 @@ type AnalysisGrant struct {
 }
 
 type AnalysisRun struct {
-	Status    string `json:"status"`
-	Reason    string `json:"reason,omitempty"`
-	AttemptID string `json:"attemptId,omitempty"`
-	TurnID    string `json:"turnId,omitempty"`
-	Plan      string `json:"plan,omitempty"`
+	Status        string `json:"status"`
+	Reason        string `json:"reason,omitempty"`
+	DeliveryState string `json:"deliveryState,omitempty"`
+	AttemptID     string `json:"attemptId,omitempty"`
+	TurnID        string `json:"turnId,omitempty"`
+	Plan          string `json:"plan,omitempty"`
 }
 
 const MessageOriginScheduleAnalysis MessageOrigin = "schedule_analysis"

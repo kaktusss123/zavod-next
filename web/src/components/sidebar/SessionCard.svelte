@@ -411,7 +411,7 @@
   const scheduleLabels: Record<string, string> = {
     unavailable: "Сбой проверки", missing: "Нет ревью", changed: "Новая версия", unchanged: "Без изменений",
     analysis_failed: "Ошибка разбора", analysis_blocked: "Разбор не запущен", analysis_running: "Разбор начат",
-    analysis_completed: "Разбор завершён", analysis_uncertain: "Проверьте исход разбора",
+    analysis_completed: "Разбор завершён", analysis_uncertain: "Проверьте исход разбора", analysis_limit: "Лимит исчерпан",
   };
 </script>
 

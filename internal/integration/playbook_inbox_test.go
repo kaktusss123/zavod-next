@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +23,9 @@ import (
 type inboxDriver struct{ *scriptedDriver }
 
 func (inboxDriver) AnalysisTarget(s domain.Session) (domain.AnalysisTarget, error) {
+	if s.Analysis != nil && s.Analysis.Fresh {
+		return domain.AnalysisTarget{ModelID: s.ModelID, Fresh: true}, nil
+	}
 	return domain.AnalysisTarget{ModelID: s.ModelID, HistoryID: s.NativeSessionID}, nil
 }
 
@@ -685,5 +690,835 @@ func TestPlaybookInboxContinuesRevokedFreshSessionAfterRestart(t *testing.T) {
 		CommandID: uuid.NewString(), SessionID: bgID, Mode: domain.InputModeSend, Text: "must fail after missing delivered history",
 	}); !errors.Is(err, domain.ErrNativeSessionNotFound) {
 		t.Fatalf("expected ErrNativeSessionNotFound after delivered history vanished, got %v", err)
+	}
+}
+
+type gatedFreshSendDriver struct {
+	inboxDriver
+	mu          sync.Mutex
+	holdNext    bool
+	uncertain   bool
+	beforeWrite chan struct{}
+	release     chan struct{}
+}
+
+func newGatedFreshSendDriver() *gatedFreshSendDriver {
+	d := &gatedFreshSendDriver{inboxDriver: inboxDriver{newScriptedDriver("pi")}}
+	d.onSend = func(s *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		d.mu.Lock()
+		hold := d.holdNext
+		if hold {
+			d.holdNext = false
+		}
+		unc := d.uncertain
+		if unc {
+			d.uncertain = false
+		}
+		bw, rel := d.beforeWrite, d.release
+		d.mu.Unlock()
+		if hold {
+			select {
+			case <-bw:
+			default:
+				close(bw)
+			}
+			select {
+			case <-rel:
+			case <-ctx.Done():
+				return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: ctx.Err()}
+			}
+		}
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if err := guard.WithWriteAttempt(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.sentInputs = append(s.sentInputs, input)
+		}); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if unc {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain}
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	return d
+}
+
+func (d *gatedFreshSendDriver) armHold() (beforeWrite, release chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.holdNext = true
+	d.beforeWrite = make(chan struct{})
+	d.release = make(chan struct{})
+	return d.beforeWrite, d.release
+}
+
+func (d *gatedFreshSendDriver) armUncertain() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.uncertain = true
+}
+
+func acceptScheduleChangeErr(ctx context.Context, eng *engine.Engine, sessionID string, c domain.ScheduleChange) error {
+	state, err := eng.SessionSchedules(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if c.ExpectedSeq == 0 {
+		c.ExpectedSeq = state.Seq
+	}
+	body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": sessionID, "body": c})
+	if err != nil {
+		return err
+	}
+	_, err = eng.AcceptCommand(ctx, domain.IntakeSubmission{
+		Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()},
+		Request: body,
+	})
+	return err
+}
+
+func TestPlaybookInboxFiniteCapAndExplicitRetryAfterNotSent(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dataDir, "zavod.sqlite")
+	startNode := func(drv domain.HarnessDriver) (*store.Store, *engine.Engine) {
+		t.Helper()
+		st, err := store.OpenSeeded(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng, err := engine.New(engine.Config{
+			NodeName: "cap-node", NodeRole: domain.NodeRoleLocal, Store: st,
+			Workspace: workspace.New(dataDir), Drivers: map[string]domain.HarnessDriver{"pi": drv},
+			ProcessKiller: &recordingKiller{},
+		})
+		if err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		if err := eng.Start(ctx); err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		return st, eng
+	}
+
+	drv1 := newGatedFreshSendDriver()
+	st1, eng1 := startNode(drv1)
+
+	inboxDir := t.TempDir()
+	inboxFile := filepath.Join(inboxDir, "zavod-inbox.json")
+	writeInbox := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(inboxFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeInbox(`[{"id":"A1","version":"1","title":"First","body":"alpha-v1"}]`)
+
+	created, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: "gpt-5.4", ProjectPaths: []string{inboxDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: ownerID, Mode: domain.InputModeSend, Text: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv1.latestSession(ownerID).completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	mustChange := func(eng *engine.Engine, c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, c); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		state, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+
+	saved := mustChange(eng1, domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Triage", Text: "Analyze task"}})
+	enabled := mustChange(eng1, domain.ScheduleChange{Action: "enable"})
+	draft := mustChange(eng1, domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Inbox cap", Zone: "UTC", At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: enabled.InboxTargets[0].BindingID,
+	}})
+	ruleID := draft.Rules[0].ID
+	mustChange(eng1, domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: draft.Rules[0].AnalysisPlan, Limit: 1})
+
+	// Swap source before first write -> proven not_sent, refunded run, 1 conversation created.
+	bw, rel := drv1.armHold()
+	first := mustChange(eng1, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	bgID := first.Results[0].TargetSessionID
+	seq1 := first.Results[0].Seq
+	select {
+	case <-bw:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background delivery did not reach gate")
+	}
+	writeInbox(`[{"id":"A1","version":"2","title":"First","body":"alpha-v2"},{"id":"A2","version":"1","title":"Second","body":"beta-v1"}]`)
+	close(rel)
+	waitUntil(t, 5*time.Second, "not_sent after source swap", func() bool {
+		cur, err := eng1.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) == 1 && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateNotSent)
+	})
+
+	// Next check with new item A2 must NOT create a second background conversation under limit=1.
+	afterCheck := mustChange(eng1, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if r := afterCheck.Rules[0]; r.State != domain.ScheduleActive || r.Analysis.Remaining != 1 || r.Analysis.Reserved != 0 || r.Analysis.Created != 1 {
+		t.Fatalf("unexpected rule accounting after not_sent: %+v", r)
+	}
+	if c := afterCheck.Rules[0].LastCheck; c == nil || c.NewCount != 0 || c.Updated != 1 || c.Unprocessed != 1 || c.Reason != "session_limit" {
+		t.Fatalf("expected session_limit for A2, got %+v", c)
+	}
+	sessions, err := st1.ListSessions(ctx, domain.SessionListFilter{})
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("expected strictly 2 sessions (owner + 1 bg), got %d, err=%v", len(sessions), err)
+	}
+
+	// Restart node and check again with A3: finite upper bound survives restart.
+	if err := eng1.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	drv2 := newGatedFreshSendDriver()
+	st2, eng2 := startNode(drv2)
+	defer func() {
+		_ = eng2.Shutdown(ctx)
+		_ = st2.Close()
+	}()
+	writeInbox(`[{"id":"A1","version":"2","title":"First","body":"alpha-v2"},{"id":"A2","version":"1","title":"Second","body":"beta-v1"},{"id":"A3","version":"1","title":"Third","body":"gamma-v1"}]`)
+	afterRestart := mustChange(eng2, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	sessions, err = st2.ListSessions(ctx, domain.SessionListFilter{})
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("cap broken after restart: %d sessions, err=%v", len(sessions), err)
+	}
+	fu := afterRestart.Results[0].FollowUp
+	if fu == nil || fu.Mode != "retry" || fu.Version != "2" || fu.Plan == "" {
+		t.Fatalf("expected explicit retry followUp for A1 v2, got %+v", fu)
+	}
+
+	// If file drifts before retry admission, server rejects and asks for a fresh check.
+	writeInbox(`[{"id":"A1","version":"3","title":"First","body":"alpha-v3"}]`)
+	if err := acceptScheduleChangeErr(ctx, eng2, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: fu.Version, Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrConflict) || !strings.Contains(err.Error(), "inbox snapshot changed") {
+		t.Fatalf("expected snapshot drift conflict before retry, got %v", err)
+	}
+
+	// Re-check observes v3, then explicit retry executes in the SAME living background session bgID.
+	rechecked := mustChange(eng2, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	fu3 := rechecked.Results[0].FollowUp
+	if fu3 == nil || fu3.Mode != "retry" || fu3.Version != "3" || fu3.Plan == "" {
+		t.Fatalf("expected retry followUp for v3, got %+v", fu3)
+	}
+	mustChange(eng2, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: fu3.Version, Plan: fu3.Plan,
+	})
+	waitUntil(t, 5*time.Second, "retry delivered in same bg session", func() bool {
+		cur, err := eng2.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) == 2 && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv2.latestSession(bgID).completeLatestTurn(ctx, "Retried ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	final, err := eng2.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions, err = st2.ListSessions(ctx, domain.SessionListFilter{})
+	if err != nil || len(sessions) != 2 {
+		t.Fatalf("retry created an extra session: %d", len(sessions))
+	}
+	if inputs := drv2.latestSession(bgID).inputs(); len(inputs) != 1 || !strings.Contains(inputs[0].Text, "alpha-v3") {
+		t.Fatalf("expected retried v3 payload in same bg session, got %+v", inputs)
+	}
+	if len(final.Results) != 2 || final.Results[0].Trigger != "inbox_retry" || final.Results[0].PreviousResultSeq != seq1 || final.Results[0].Object.Version != "3" || final.Results[0].Analysis.Status != "completed" {
+		t.Fatalf("unexpected retry result: %+v", final.Results[0])
+	}
+	if final.Results[1].Seq != seq1 || final.Results[1].Object.Version != "1" || final.Results[1].Analysis.DeliveryState != string(domain.DeliveryStateNotSent) {
+		t.Fatalf("original not_sent result altered: %+v", final.Results[1])
+	}
+	if r := final.Rules[0]; r.State != domain.SchedulePaused || r.Alert != "analysis_limit" || r.Analysis.Remaining != 0 || r.Analysis.Created != 1 {
+		t.Fatalf("expected exhausted paused rule with created=1, got %+v", r)
+	}
+
+	// Control: uncertain delivery NEVER offers retry and rerun_playbook is rejected.
+	mustChange(eng2, domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: final.Rules[0].AnalysisPlan, Limit: 2})
+	writeInbox(`[{"id":"A1","version":"3","title":"First","body":"alpha-v3"},{"id":"U1","version":"1","title":"Uncertain","body":"unc-body"}]`)
+	drv2.armUncertain()
+	uncView := mustChange(eng2, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	uncSeq := uncView.Results[0].Seq
+	waitUntil(t, 5*time.Second, "uncertain settled", func() bool {
+		cur, err := eng2.SessionSchedules(ctx, ownerID)
+		return err == nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateUncertain)
+	})
+	afterUnc, err := eng2.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterUnc.Results[0].FollowUp != nil {
+		t.Fatalf("uncertain result must not offer retry followUp: %+v", afterUnc.Results[0].FollowUp)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng2, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: uncSeq, VersionID: "1", Plan: "any",
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("uncertain rerun must fail with conflict, got %v", err)
+	}
+}
+
+func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
+	ctx := t.Context()
+	drv := newGatedFreshSendDriver()
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+
+	inboxDir := t.TempDir()
+	inboxFile := filepath.Join(inboxDir, "zavod-inbox.json")
+	writeInbox := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(inboxFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeInbox(`[{"id":"T1","version":"1","title":"Task","body":"body-v1"}]`)
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: "gpt-5.4", ProjectPaths: []string{inboxDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: ownerID, Mode: domain.InputModeSend, Text: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+	mustChange := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, c); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		state, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+
+	saved := mustChange(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Review", Text: "Inspect task"}})
+	enabled := mustChange(domain.ScheduleChange{Action: "enable"})
+	bindingID := enabled.InboxTargets[0].BindingID
+	draft := mustChange(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Inbox", Zone: "UTC", At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: bindingID,
+	}})
+	ruleID := draft.Rules[0].ID
+	// Start with limit=1 so 1/1 exhaustion + raise limit -> update rerun is proven end-to-end.
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: draft.Rules[0].AnalysisPlan, Limit: 1})
+	first := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	bgID := first.Results[0].TargetSessionID
+	seq1 := first.Results[0].Seq
+	waitUntil(t, 5*time.Second, "v1 delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(bgID).completeLatestTurn(ctx, "v1 analyzed"); err != nil {
+		t.Fatal(err)
+	}
+
+	exhausted, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil || exhausted.Rules[0].State != domain.SchedulePaused || exhausted.Rules[0].Alert != "analysis_limit" {
+		t.Fatalf("expected 1/1 rule auto-paused with analysis_limit: %+v, err=%v", exhausted.Rules, err)
+	}
+
+	// Operator increases limit 1->4 and checks updated v2.
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: exhausted.Rules[0].AnalysisPlan, Limit: 4})
+	writeInbox(`[{"id":"T1","version":"2","title":"Task","body":"body-v2"}]`)
+	checked := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if len(checked.Results) != 1 || checked.Results[0].Analysis.Status != "completed" || checked.Results[0].Object.Version != "1" || checked.Results[0].UpdatedVersion != "2" {
+		t.Fatalf("update detection must preserve completed v1 and mark updatedVersion=2: %+v", checked.Results)
+	}
+	fu := checked.Results[0].FollowUp
+	if fu == nil || fu.Mode != "update" || fu.Version != "2" || fu.Plan == "" {
+		t.Fatalf("expected update followUp for v2, got %+v", fu)
+	}
+
+	// Protection 1: MCP / agent cannot call rerun_playbook.
+	if _, err := eng.OwnSchedules(ctx, ownerID, &domain.ScheduleChange{
+		Action: "rerun_playbook", ExpectedSeq: checked.Seq, RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("agent rerun_playbook must be forbidden, got %v", err)
+	}
+
+	// Protection 2: Source drift at admission rejects and asks for a fresh check.
+	writeInbox(`[{"id":"T1","version":"2","title":"Task","body":"body-v2-tampered"}]`)
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected conflict on content drift, got %v", err)
+	}
+	writeInbox(`[{"id":"T1","version":"2","title":"Task","body":"body-v2"}]`)
+
+	// Protection 3: Busy target session blocks update analysis.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: bgID, Mode: domain.InputModeSend, Text: "manual busy turn",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("busy target must block rerun_playbook, got %v", err)
+	}
+	if err := drv.latestSession(bgID).completeLatestTurn(ctx, "manual done"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Protection 4: Stop on target pauses queue and blocks update analysis until resumed.
+	if err := eng.StopSession(ctx, bgID); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "target stopped", func() bool {
+		s, err := st.GetSession(ctx, bgID)
+		return err == nil && s.QueuePaused && s.Status != domain.SessionStatusStopping
+	})
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stopped target must block rerun_playbook, got %v", err)
+	}
+	// Clear empty pause on target via explicit manual turn.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: bgID, Mode: domain.InputModeSend, Text: "resume target",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(bgID).completeLatestTurn(ctx, "resumed"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Protection 5: Revoke / pause blocks rerun and invalidates old plan after re-approval.
+	paused := mustChange(domain.ScheduleChange{Action: "pause", RuleID: ruleID})
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("paused rule must block rerun_playbook, got %v", err)
+	}
+	reapproved := mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: paused.Rules[0].AnalysisPlan, Limit: 4})
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: fu.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale plan from before re-approval must fail, got %v", err)
+	}
+
+	// Happy path: fresh plan analyzes v2 in the SAME background session bgID without overwriting v1.
+	freshFU := reapproved.Results[0].FollowUp
+	if freshFU == nil || freshFU.Plan == "" || freshFU.Plan == fu.Plan {
+		t.Fatalf("expected rotated plan after re-approval, got %+v", freshFU)
+	}
+	mustChange(domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "2", Plan: freshFU.Plan,
+	})
+	waitUntil(t, 5*time.Second, "v2 delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) == 2 && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(bgID).completeLatestTurn(ctx, "v2 analyzed"); err != nil {
+		t.Fatal(err)
+	}
+	afterV2, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq2 := afterV2.Results[0].Seq
+	if afterV2.Results[0].Trigger != "inbox_update" || afterV2.Results[0].PreviousResultSeq != seq1 || afterV2.Results[0].Object.Version != "2" || afterV2.Results[0].Analysis.Status != "completed" {
+		t.Fatalf("unexpected v2 result: %+v", afterV2.Results[0])
+	}
+	if afterV2.Results[1].Seq != seq1 || afterV2.Results[1].Object.Version != "1" || afterV2.Results[1].Analysis.Status != "completed" || afterV2.Results[1].UpdatedVersion != "" || afterV2.Results[1].FollowUp != nil {
+		t.Fatalf("old v1 result corrupted or kept stale followUp: %+v", afterV2.Results[1])
+	}
+	if g := afterV2.Rules[0].Analysis; g.Created != 1 || g.Remaining != 2 {
+		t.Fatalf("expected created=1 remaining=2 after v2 update in same session, got %+v", g)
+	}
+	if inputs := drv.latestSession(bgID).inputs(); !strings.Contains(inputs[len(inputs)-1].Text, "body-v2") {
+		t.Fatalf("bg session did not receive v2 payload: %+v", inputs)
+	}
+
+	// Protection 6: Stale resultSeq=seq1 rejected once v3 arrives; pre-write drift aborts v3 with 0 charge.
+	writeInbox(`[{"id":"T1","version":"3","title":"Task","body":"body-v3"}]`)
+	v3Check := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	fuV3 := v3Check.Results[0].FollowUp
+	if fuV3 == nil || fuV3.Version != "3" || fuV3.Plan == "" {
+		t.Fatalf("expected v3 followUp on seq2, got %+v", v3Check.Results[0])
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "3", Plan: fuV3.Plan,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale resultSeq=seq1 must be rejected, got %v", err)
+	}
+	bw, rel := drv.armHold()
+	mustChange(domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq2, VersionID: "3", Plan: fuV3.Plan,
+	})
+	select {
+	case <-bw:
+	case <-time.After(5 * time.Second):
+		t.Fatal("v3 delivery did not reach pre-write gate")
+	}
+	writeInbox(`[{"id":"T1","version":"4","title":"Task","body":"body-v4"}]`)
+	close(rel)
+	waitUntil(t, 5*time.Second, "v3 aborted on pre-write drift", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) == 3 && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateNotSent)
+	})
+	afterDrift, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq3 := afterDrift.Results[0].Seq
+	if afterDrift.Results[0].Analysis.Reason != "source_changed" || afterDrift.Rules[0].Analysis.Remaining != 2 {
+		t.Fatalf("expected source_changed with 0 charge, got res=%+v grant=%+v", afterDrift.Results[0].Analysis, afterDrift.Rules[0].Analysis)
+	}
+
+	// Protection 7: Project detach blocks follow-up and marks reason=project_detached.
+	if err := eng.DetachProject(ctx, ownerID, enabled.InboxTargets[0].Name); err != nil {
+		t.Fatal(err)
+	}
+	detachedView, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fuDet := detachedView.Results[0].FollowUp; fuDet == nil || fuDet.Plan != "" || fuDet.Reason != "project_detached" {
+		t.Fatalf("expected project_detached followUp reason, got %+v", fuDet)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq3, VersionID: "3", Plan: "any",
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("detached project rerun must be forbidden, got %v", err)
+	}
+
+	// Protection 8: Deleted target session refuses follow-up cleanly.
+	if err := eng.DeleteSession(ctx, bgID); err != nil {
+		t.Fatal(err)
+	}
+	deletedView, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deletedView.Results[0].FollowUp != nil || deletedView.Results[0].Analysis.Status != "deleted" {
+		t.Fatalf("deleted target should show deleted status without followUp: %+v", deletedView.Results[0])
+	}
+}
+
+type watchHeadProbe struct {
+	*workspace.Inspector
+	head atomic.Pointer[string]
+}
+
+func (p *watchHeadProbe) ProjectHead(context.Context, domain.ProjectRef) (string, error) {
+	return *p.head.Load(), nil
+}
+
+func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	probe := &watchHeadProbe{Inspector: workspace.New(dataDir)}
+	h1 := "commit-1"
+	probe.head.Store(&h1)
+
+	drv := newGatedFreshSendDriver()
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.New(engine.Config{
+		NodeName: "daily-node", NodeRole: domain.NodeRoleLocal, Store: st,
+		Workspace: probe, Drivers: map[string]domain.HarnessDriver{"pi": drv},
+		ProcessKiller: &recordingKiller{},
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+
+	// Create a local project dir for inbox 10/10 and attach a repo binding for the watch control.
+	repoDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxFile := filepath.Join(repoDir, "zavod-inbox.json")
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "DailyAndWatch", Harness: "pi", ModelID: "gpt-5.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	watchProj, _, err := st.AttachProject(ctx, ownerID, domain.ProjectRef{
+		Name: "repo", Kind: domain.ProjectKindRepo, CanonicalPath: repoDir,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: ownerID, Mode: domain.InputModeSend, Text: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+	mustChange := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, c); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		state, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+
+	saved := mustChange(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Morning", Text: "Summarize status"}})
+	mustChange(domain.ScheduleChange{Action: "enable"})
+	atSoon := time.Now().UTC().Add(2 * time.Second).Format("15:04:05")
+	draft := mustChange(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Daily digest", Zone: "UTC", At: atSoon, Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1,
+	}})
+	dailyID := draft.Rules[0].ID
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: dailyID, Plan: draft.Rules[0].AnalysisPlan, Limit: 1})
+
+	// Wait for the single daily run to fire and deliver, then complete it.
+	waitUntil(t, 8*time.Second, "daily run delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) == 1 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "Digest ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rule must auto-pause with single analysis_limit signal and zero blocked/limit results.
+	afterDaily, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daily := afterDaily.Rules[0]
+	if daily.State != domain.SchedulePaused || daily.NextAt != nil || daily.Alert != "analysis_limit" || daily.Analysis.Remaining != 0 || daily.Analysis.Revoked {
+		t.Fatalf("expected auto-paused exhausted daily rule, got %+v", daily)
+	}
+	if len(afterDaily.Results) != 1 || afterDaily.Results[0].Analysis.Status != "completed" {
+		t.Fatalf("expected exactly 1 completed result and no blocked/limit spam, got %+v", afterDaily.Results)
+	}
+	if nextRule, _, err := st.NextSchedule(ctx, "timer", nil); err != nil || nextRule != nil {
+		t.Fatalf("exhausted daily rule must not remain scheduled: next=%+v err=%v", nextRule, err)
+	}
+	// Dismissing rule alert clears analysis_limit; raising limit resumes cleanly.
+	mustChange(domain.ScheduleChange{Action: "dismiss", RuleID: dailyID})
+	dismissed, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil || dismissed.Rules[0].Alert == "analysis_limit" {
+		t.Fatalf("analysis_limit not dismissed: %+v, err=%v", dismissed.Rules[0], err)
+	}
+	if dismissed.Rules[0].AnalysisPlan == "" {
+		t.Fatal("expected AnalysisPlan for raising 1/1 limit up to 10")
+	}
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: dailyID, Plan: dismissed.Rules[0].AnalysisPlan, Limit: 2})
+	mustChange(domain.ScheduleChange{Action: "pause", RuleID: dailyID})
+
+	// Temporary reserve vs spend on inbox: an in-flight reserve under limit=1 must NOT be overtaken or treated as exhausted.
+	if err := os.WriteFile(inboxFile, []byte(`[{"id":"R1","version":"1","title":"One","body":"one"},{"id":"R2","version":"1","title":"Two","body":"two"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resDraft := mustChange(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Reserve check", Zone: "UTC", At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: watchProj.BindingID,
+	}})
+	var resRule domain.Schedule
+	for _, r := range resDraft.Rules {
+		if r.Spec.Reason == "Reserve check" {
+			resRule = r
+			break
+		}
+	}
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: resRule.ID, Plan: resRule.AnalysisPlan, Limit: 1})
+	bw, rel := drv.armHold()
+	firstRes := mustChange(domain.ScheduleChange{Action: "check", RuleID: resRule.ID})
+	if len(firstRes.Results) == 0 || firstRes.Results[0].RuleID != resRule.ID {
+		t.Fatalf("expected inbox check result for %s, got %+v (rules=%+v)", resRule.ID, firstRes.Results, firstRes.Rules)
+	}
+	bgResID := firstRes.Results[0].TargetSessionID
+	select {
+	case <-bw:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reserved delivery did not reach gate")
+	}
+	// Trigger a second check while R1 is still reserved: must report Reason="reserved", keep rule active, and NOT abort R1.
+	duringRes := mustChange(domain.ScheduleChange{Action: "check", RuleID: resRule.ID})
+	for _, r := range duringRes.Rules {
+		if r.ID == resRule.ID {
+			if r.State != domain.ScheduleActive || r.Analysis.Remaining != 1 || r.Analysis.Reserved != 1 || r.LastCheck.Reason != "reserved" {
+				t.Fatalf("temporary reserve confused with exhaustion: %+v", r)
+			}
+		}
+	}
+	close(rel)
+	waitUntil(t, 5*time.Second, "reserved R1 delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && cur.Results[0].RuleID == resRule.ID && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(bgResID).completeLatestTurn(ctx, "R1 ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real 10/10 exhaustion on inbox rule: raise limit 1->10, process 9 more items, verify AnalysisPlan="" and 10/11 rejected.
+	afterR1, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range afterR1.Rules {
+		if r.ID == resRule.ID {
+			if r.State != domain.SchedulePaused || r.Alert != "analysis_limit" || r.AnalysisPlan == "" {
+				t.Fatalf("expected 1/1 inbox rule paused with analysis_limit and extension plan: %+v", r)
+			}
+			mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: resRule.ID, Plan: r.AnalysisPlan, Limit: 10})
+			break
+		}
+	}
+	allTen := make([]domain.InboxItem, 0, 10)
+	allTen = append(allTen, domain.InboxItem{InboxRef: domain.InboxRef{ID: "R1", Version: "1"}, Title: "One", Body: "one"})
+	for i := 2; i <= 10; i++ {
+		idStr := "R" + string(rune('0'+i))
+		if i == 10 {
+			idStr = "R10"
+		}
+		allTen = append(allTen, domain.InboxItem{InboxRef: domain.InboxRef{ID: idStr, Version: "1"}, Title: idStr, Body: "body-" + idStr})
+	}
+	rawTen, err := json.Marshal(allTen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inboxFile, rawTen, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		before, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeCount := len(before.Results)
+		step := mustChange(domain.ScheduleChange{Action: "check", RuleID: resRule.ID})
+		added := len(step.Results) - beforeCount
+		if added <= 0 {
+			break
+		}
+		waitUntil(t, 5*time.Second, "batch delivered", func() bool {
+			cur, err := eng.SessionSchedules(ctx, ownerID)
+			if err != nil {
+				return false
+			}
+			for j := range added {
+				if cur.Results[j].Analysis.DeliveryState != string(domain.DeliveryStateDelivered) {
+					return false
+				}
+			}
+			return true
+		})
+		for j := range added {
+			if err := drv.latestSession(step.Results[j].TargetSessionID).completeLatestTurn(ctx, "ok"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	atTen, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range atTen.Rules {
+		if r.ID == resRule.ID {
+			if r.State != domain.SchedulePaused || r.Alert != "analysis_limit" || r.Analysis.Remaining != 0 || r.Analysis.Limit != 10 || r.Analysis.Created != 10 || r.AnalysisPlan != "" {
+				t.Fatalf("expected 10/10 paused exhausted rule without AnalysisPlan, got %+v", r)
+			}
+		}
+	}
+	for _, badLimit := range []int{10, 11} {
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+			Action: "approve_analysis", RuleID: resRule.ID, Plan: "stale", Limit: badLimit,
+		}); !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("limit=%d on 10/10 rule must fail with conflict, got %v", badLimit, err)
+		}
+	}
+
+	// Ordinary Git watch with exhausted analysis grant (limit=1) MUST still emit free changed signals.
+	watchCreated := mustChange(domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{
+		Reason: "Watch repo", Zone: "UTC", At: time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04"), Daily: false, BindingID: watchProj.BindingID,
+	}})
+	var watchRule domain.Schedule
+	for _, r := range watchCreated.Rules {
+		if r.Watch != nil {
+			watchRule = r
+			break
+		}
+	}
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: watchRule.ID, Plan: watchRule.AnalysisPlan, Limit: 1})
+	h2 := "commit-2"
+	probe.head.Store(&h2)
+	mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
+	waitUntil(t, 5*time.Second, "watch first analysis delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && cur.Results[0].RuleID == watchRule.ID && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "Explained commit-2"); err != nil {
+		t.Fatal(err)
+	}
+	// Commit 3 arrives after watch analysis limit (1/1) is exhausted: watch stays active and emits free changed signal.
+	h3 := "commit-3"
+	probe.head.Store(&h3)
+	afterH3 := mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
+	var watchAfter domain.Schedule
+	for _, r := range afterH3.Rules {
+		if r.ID == watchRule.ID {
+			watchAfter = r
+			break
+		}
+	}
+	if watchAfter.State != domain.ScheduleActive {
+		t.Fatalf("watch must remain active for free signals after analysis limit exhaustion: %+v", watchAfter)
+	}
+	if afterH3.Results[0].RuleID != watchRule.ID || afterH3.Results[0].Outcome != domain.ScheduleChanged || afterH3.Results[0].Head != "commit-3" {
+		t.Fatalf("expected free changed signal for commit-3, got %+v", afterH3.Results[0])
 	}
 }

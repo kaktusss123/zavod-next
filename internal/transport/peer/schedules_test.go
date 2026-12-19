@@ -151,6 +151,9 @@ func TestPlaybookPeerBoundary(t *testing.T) {
 	if !intakeUsesPlaybook([]byte(`{"operation":"change_schedule","body":{"action":"create","spec":{"playbookId":"book","playbookVersion":1}}}`)) {
 		t.Fatal("draft would become a reminder on an older node")
 	}
+	if !intakeUsesPlaybook([]byte(`{"operation":"change_schedule","body":{"action":"rerun_playbook","ruleId":"r","resultSeq":5,"versionId":"2","plan":"p"}}`)) {
+		t.Fatal("rerun_playbook must be blocked on older peers")
+	}
 	current := localResponder{scheduleVersion: playbookVersion}
 	if len(current.scheduleSummaries(rows)) != 2 || !domain.IsAgent(current.accessContext(ctx, false)) {
 		t.Fatal("incorrect projection on current hub")

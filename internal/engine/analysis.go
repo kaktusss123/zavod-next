@@ -48,23 +48,30 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 	t, reason := currentAnalysisTarget(d, s, s.Analysis)
 	if reason != "" || state.Background != nil {
 		state.AnalysisReason = reason
+		e.offerBackgroundFollowUps(ctx, state, s, reason)
 		return
 	}
 	state.AnalysisTarget = &t
 	for i, b := range state.Playbooks {
 		state.Playbooks[i].RunPlan = playPlan(*state, domain.Schedule{}, b, t)
 	}
-	if !state.Enabled {
-		return
-	}
-	for i, r := range state.Rules {
-		if r.Instruction != nil && r.State == domain.SchedulePaused && (r.Spec.BindingID == "" || inboxProject(*state, r.Spec.BindingID) != nil) {
-			state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t)
+	if state.Enabled {
+		for i, r := range state.Rules {
+			if r.Instruction != nil && r.State == domain.SchedulePaused && (r.Spec.BindingID == "" || inboxProject(*state, r.Spec.BindingID) != nil) {
+				used := 0
+				if r.Analysis != nil {
+					used = r.Analysis.Limit - r.Analysis.Remaining
+				}
+				if used < 10 {
+					state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t)
+				}
+			}
+			if r.Watch != nil && r.State == domain.ScheduleActive && !r.Watch.Unavailable && sameTarget(*state, *state, r.Spec) {
+				state.Rules[i].AnalysisPlan = analysisPlan(*state, r, t)
+			}
 		}
-		if r.Watch != nil && r.State == domain.ScheduleActive && !r.Watch.Unavailable && sameTarget(*state, *state, r.Spec) {
-			state.Rules[i].AnalysisPlan = analysisPlan(*state, r, t)
-		}
 	}
+	e.offerBackgroundFollowUps(ctx, state, s, "")
 }
 
 // Called under commitPublishMu, before reserving a turn. An idle process
@@ -327,7 +334,7 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 	if err != nil || u.Input == nil {
 		return err
 	}
-	e.startObservationLocked(s, *r, *res, cmd)
+	e.startObservationLocked(s, *r, *res, cmd, nil)
 	return nil
 }
 
@@ -346,7 +353,7 @@ func analysisInput(state domain.SessionSchedules, target string, run *domain.Ana
 	}
 }
 
-func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd) {
+func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd, proj *domain.ProjectRef) {
 	run := result.Analysis
 	rt := e.getOrCreateRuntime(s.ID)
 	rt.mu.Lock()
@@ -362,6 +369,16 @@ func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, res
 		ownerRT.mu.Unlock()
 	}
 	work := directSendWork{cmd: cmd, session: s, rt: rt, stopGen: gen, ownerStopGen: ownerGen, turnID: run.TurnID, attemptID: run.AttemptID, analysisRule: &r, versions: result.Versions}
+	if result.Object != nil {
+		ref := *result.Object
+		work.inboxRef = &ref
+		if p, ok := r.Playback.Positions[ref.ID]; ok {
+			work.inboxHash = p.Original
+		}
+		if proj != nil {
+			work.inboxProject = *proj
+		}
+	}
 	e.startIntakeWorkLocked(func(ctx context.Context) { _, _ = e.runDirectSend(ctx, work) })
 }
 

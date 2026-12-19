@@ -1297,6 +1297,24 @@ func (e PlanEventPayloadKind) Valid() bool {
 	}
 }
 
+// Defines values for PlaybookFollowUpMode.
+const (
+	PlaybookFollowUpModeRetry  PlaybookFollowUpMode = "retry"
+	PlaybookFollowUpModeUpdate PlaybookFollowUpMode = "update"
+)
+
+// Valid indicates whether the value is a known member of the PlaybookFollowUpMode enum.
+func (e PlaybookFollowUpMode) Valid() bool {
+	switch e {
+	case PlaybookFollowUpModeRetry:
+		return true
+	case PlaybookFollowUpModeUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ProjectClonePhase.
 const (
 	ProjectClonePhaseCheckout    ProjectClonePhase = "checkout"
@@ -1618,6 +1636,7 @@ const (
 	ScheduleChangeActionEdit            ScheduleChangeAction = "edit"
 	ScheduleChangeActionEnable          ScheduleChangeAction = "enable"
 	ScheduleChangeActionPause           ScheduleChangeAction = "pause"
+	ScheduleChangeActionRerunPlaybook   ScheduleChangeAction = "rerun_playbook"
 	ScheduleChangeActionResume          ScheduleChangeAction = "resume"
 	ScheduleChangeActionRevokeAnalysis  ScheduleChangeAction = "revoke_analysis"
 	ScheduleChangeActionRunPlaybook     ScheduleChangeAction = "run_playbook"
@@ -1647,6 +1666,8 @@ func (e ScheduleChangeAction) Valid() bool {
 	case ScheduleChangeActionEnable:
 		return true
 	case ScheduleChangeActionPause:
+		return true
+	case ScheduleChangeActionRerunPlaybook:
 		return true
 	case ScheduleChangeActionResume:
 		return true
@@ -1698,15 +1719,21 @@ func (e ScheduleResultOutcome) Valid() bool {
 
 // Defines values for ScheduleResultTrigger.
 const (
-	ScheduleResultTriggerInbox  ScheduleResultTrigger = "inbox"
-	ScheduleResultTriggerManual ScheduleResultTrigger = "manual"
-	ScheduleResultTriggerTimer  ScheduleResultTrigger = "timer"
+	ScheduleResultTriggerInbox       ScheduleResultTrigger = "inbox"
+	ScheduleResultTriggerInboxRetry  ScheduleResultTrigger = "inbox_retry"
+	ScheduleResultTriggerInboxUpdate ScheduleResultTrigger = "inbox_update"
+	ScheduleResultTriggerManual      ScheduleResultTrigger = "manual"
+	ScheduleResultTriggerTimer       ScheduleResultTrigger = "timer"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleResultTrigger enum.
 func (e ScheduleResultTrigger) Valid() bool {
 	switch e {
 	case ScheduleResultTriggerInbox:
+		return true
+	case ScheduleResultTriggerInboxRetry:
+		return true
+	case ScheduleResultTriggerInboxUpdate:
 		return true
 	case ScheduleResultTriggerManual:
 		return true
@@ -3775,6 +3802,18 @@ type Playbook struct {
 	Version *int    `json:"version,omitempty"`
 }
 
+// PlaybookFollowUp defines model for PlaybookFollowUp.
+type PlaybookFollowUp struct {
+	Mode            PlaybookFollowUpMode `json:"mode"`
+	Plan            *string              `json:"plan,omitempty"`
+	PlaybookVersion *int                 `json:"playbookVersion,omitempty"`
+	Reason          *string              `json:"reason,omitempty"`
+	Version         *string              `json:"version,omitempty"`
+}
+
+// PlaybookFollowUpMode defines model for PlaybookFollowUp.Mode.
+type PlaybookFollowUpMode string
+
 // ProjectBranches defines model for ProjectBranches.
 type ProjectBranches struct {
 	// Branches Full local and remote-tracking branch refs.
@@ -4085,32 +4124,35 @@ type ScheduleChangeAction string
 // ScheduleResult defines model for ScheduleResult.
 type ScheduleResult struct {
 	Analysis *struct {
-		AttemptId *string `json:"attemptId,omitempty"`
-		Reason    *string `json:"reason,omitempty"`
-		Status    string  `json:"status"`
-		TurnId    *string `json:"turnId,omitempty"`
+		AttemptId     *string `json:"attemptId,omitempty"`
+		DeliveryState *string `json:"deliveryState,omitempty"`
+		Reason        *string `json:"reason,omitempty"`
+		Status        string  `json:"status"`
+		TurnId        *string `json:"turnId,omitempty"`
 	} `json:"analysis,omitempty"`
-	BindingId *string   `json:"bindingId,omitempty"`
-	CheckedAt time.Time `json:"checkedAt"`
-	DueAt     time.Time `json:"dueAt"`
-	Head      *string   `json:"head,omitempty"`
-	Hidden    *bool     `json:"hidden,omitempty"`
+	BindingId *string           `json:"bindingId,omitempty"`
+	CheckedAt time.Time         `json:"checkedAt"`
+	DueAt     time.Time         `json:"dueAt"`
+	FollowUp  *PlaybookFollowUp `json:"followUp,omitempty"`
+	Head      *string           `json:"head,omitempty"`
+	Hidden    *bool             `json:"hidden,omitempty"`
 	Object    *struct {
 		Id      string `json:"id"`
 		Version string `json:"version"`
 	} `json:"object,omitempty"`
-	Outcome         ScheduleResultOutcome  `json:"outcome"`
-	Playbook        *Playbook              `json:"playbook,omitempty"`
-	ProjectName     *string                `json:"projectName,omitempty"`
-	Reason          string                 `json:"reason"`
-	ReviewUrl       *string                `json:"reviewUrl,omitempty"`
-	RuleId          string                 `json:"ruleId"`
-	Seq             *int64                 `json:"seq,omitempty"`
-	StartedAt       *time.Time             `json:"startedAt,omitempty"`
-	TargetSessionId *string                `json:"targetSessionId,omitempty"`
-	Trigger         *ScheduleResultTrigger `json:"trigger,omitempty"`
-	UpdatedVersion  *string                `json:"updatedVersion,omitempty"`
-	Versions        []struct {
+	Outcome           ScheduleResultOutcome  `json:"outcome"`
+	Playbook          *Playbook              `json:"playbook,omitempty"`
+	PreviousResultSeq *int64                 `json:"previousResultSeq,omitempty"`
+	ProjectName       *string                `json:"projectName,omitempty"`
+	Reason            string                 `json:"reason"`
+	ReviewUrl         *string                `json:"reviewUrl,omitempty"`
+	RuleId            string                 `json:"ruleId"`
+	Seq               *int64                 `json:"seq,omitempty"`
+	StartedAt         *time.Time             `json:"startedAt,omitempty"`
+	TargetSessionId   *string                `json:"targetSessionId,omitempty"`
+	Trigger           *ScheduleResultTrigger `json:"trigger,omitempty"`
+	UpdatedVersion    *string                `json:"updatedVersion,omitempty"`
+	Versions          []struct {
 		Acknowledged *bool      `json:"acknowledged,omitempty"`
 		Id           string     `json:"id"`
 		State        *string    `json:"state,omitempty"`
@@ -4383,6 +4425,7 @@ type SessionSchedules struct {
 	Rules         []struct {
 		Alert    *string `json:"alert,omitempty"`
 		Analysis *struct {
+			Created   *int `json:"created,omitempty"`
 			Limit     int  `json:"limit"`
 			Remaining int  `json:"remaining"`
 			Reserved  *int `json:"reserved,omitempty"`

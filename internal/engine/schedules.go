@@ -13,6 +13,7 @@ import (
 type scheduleStore interface {
 	domain.ScheduleReader
 	ScheduleState(context.Context, string) (domain.SessionSchedules, error)
+	ScheduleResult(context.Context, string, string, int64) (domain.ScheduleResult, error)
 	WakeWatches(context.Context) error
 	NextSchedule(context.Context, string, map[string]int64) (*domain.Schedule, int64, error)
 	UpdateSchedule(context.Context, string, *domain.IntakeIdentity, func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) ([]domain.StreamEvent, error)
@@ -40,7 +41,11 @@ func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (dom
 	if before <= 0 {
 		return domain.SessionSchedules{}, domain.ErrBadRequest
 	}
-	return e.schedules.SchedulePage(ctx, id, before)
+	state, err := e.schedules.SchedulePage(ctx, id, before)
+	if err == nil {
+		e.analysisOffer(ctx, &state)
+	}
+	return state, err
 }
 
 // OwnSchedules is only for the local bridge. It receives the caller identity
@@ -69,7 +74,7 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
-	if domain.IsLegacyPeer(ctx) || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID != "" || c.Spec.PlaybookVersion != 0) || c.RuleID != "" {
+	if domain.IsLegacyPeer(ctx) || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID != "" || c.Spec.PlaybookVersion != 0) || c.RuleID != "" {
 		state, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
 			return err
@@ -84,7 +89,7 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 				break
 			}
 		}
-		if c.Action == "save_playbook" || c.Action == "run_playbook" || selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "" {
+		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "" {
 			return e.changePlaybook(ctx, state, selected, c, intake)
 		}
 		if c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && c.Spec.PlaybookVersion != 0 {
@@ -120,19 +125,25 @@ func (e *Engine) applyScheduleLocked(ctx context.Context, id string, intake *dom
 		return err
 	}
 	if len(events) != 0 {
-		// Each shell delta describes one session. Preserve the transaction's
-		// sequence order when a check creates multiple independent conversations.
-		for len(events) > 0 {
-			n := 1
-			for n < len(events) && events[n].SessionID == events[0].SessionID {
-				n++
-			}
-			e.publishSessionAndShell(events[:n]...)
-			events = events[n:]
-		}
+		e.publishEventsBySession(events...)
 		e.wakeSchedules()
 	}
 	return nil
+}
+
+// Each shell delta describes one session. Preserve the transaction's sequence
+// order when one commit updates multiple sessions.
+func (e *Engine) publishEventsBySession(events ...domain.StreamEvent) int64 {
+	var lastSeq int64
+	for len(events) > 0 {
+		n := 1
+		for n < len(events) && events[n].SessionID == events[0].SessionID {
+			n++
+		}
+		lastSeq = e.publishSessionAndShell(events[:n]...)
+		events = events[n:]
+	}
+	return lastSeq
 }
 
 func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {

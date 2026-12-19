@@ -141,22 +141,45 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 	if block := e.analysisBlock(ctx, current); block != "" {
 		reason = block
 	}
-	free := r.Analysis.Remaining - r.Analysis.Reserved
-	if free <= 0 {
+	exhausted := r.Analysis.Remaining <= 0 && r.Analysis.Reserved == 0
+	availableRuns := max(0, r.Analysis.Remaining-r.Analysis.Reserved)
+	availableSessions := max(0, r.Analysis.Limit-len(r.Playback.Positions))
+	if exhausted {
 		reason = "limit"
+	} else if reason == "" {
+		if availableRuns <= 0 {
+			reason = "reserved"
+		} else if r.Spec.BindingID != "" && availableSessions <= 0 {
+			reason = "session_limit"
+		}
 	}
 	var runs []domain.PlaybookRun
 	var cmds []domain.SubmitInputCmd
+	var proj *domain.ProjectRef
 	if r.Spec.BindingID != "" {
-		if readErr != nil {
+		proj = inboxProject(s, r.Spec.BindingID)
+		switch {
+		case exhausted:
+			r.State, r.NextAt = domain.SchedulePaused, nil
+			r.Alert = "analysis_limit"
+			if readErr != nil {
+				r.LastCheck = &domain.InboxCheck{CheckedAt: now, Status: "unavailable"}
+			} else {
+				_ = selectInbox(&r, rows, 0, now)
+				if r.LastCheck.Unprocessed > 0 {
+					r.LastCheck.Reason = "limit"
+				}
+			}
+		case readErr != nil:
 			r.LastCheck = &domain.InboxCheck{CheckedAt: now, Status: "unavailable"}
 			r.Alert = domain.ScheduleUnavailable
-		} else {
+		default:
+			budget := min(availableRuns, availableSessions)
 			if reason != "" {
-				free = 0
+				budget = 0
 			}
-			items := selectInbox(&r, rows, free, now)
-			if r.Alert == domain.ScheduleUnavailable || r.Alert == "analysis_blocked" {
+			items := selectInbox(&r, rows, budget, now)
+			if r.Alert == domain.ScheduleUnavailable || r.Alert == "analysis_blocked" || r.Alert == "analysis_limit" {
 				r.Alert = ""
 			}
 			if r.LastCheck.Updated > 0 {
@@ -173,20 +196,31 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			}
 		}
 	} else {
-		if current.Analysis == nil {
-			reason = "configuration"
+		if exhausted {
+			r.State, r.NextAt = domain.SchedulePaused, nil
+			r.Alert = "analysis_limit"
+		} else {
+			if current.Analysis == nil {
+				reason = "configuration"
+			}
+			run, cmd := newPlayRun(s, r, owner.ID, nil, "timer", due)
+			if reason != "" {
+				run.Result.Analysis = &domain.AnalysisRun{Status: "blocked", Reason: reason}
+				run.Input = nil
+			}
+			runs, cmds = []domain.PlaybookRun{run}, []domain.SubmitInputCmd{cmd}
+			r.Alert = domain.ScheduleChanged
 		}
-		run, cmd := newPlayRun(s, r, owner.ID, nil, "timer", due)
-		if reason != "" {
-			run.Result.Analysis = &domain.AnalysisRun{Status: "blocked", Reason: reason}
-			run.Input = nil
-		}
-		runs, cmds = []domain.PlaybookRun{run}, []domain.SubmitInputCmd{cmd}
-		r.Alert = domain.ScheduleChanged
 	}
 	err = e.applyScheduleLocked(ctx, owner.ID, intake, func(latest domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		if latest.Seq != s.Seq || !latest.Enabled || latest.Archived || latest.NodeEpoch != s.NodeEpoch {
 			return domain.ScheduleUpdate{}, domain.ErrConflict
+		}
+		if proj != nil {
+			curProj := inboxProject(latest, r.Spec.BindingID)
+			if curProj == nil || curProj.CanonicalPath != proj.CanonicalPath || curProj.Kind != proj.Kind {
+				return domain.ScheduleUpdate{}, domain.ErrConflict
+			}
 		}
 		return domain.ScheduleUpdate{Enabled: true, Rule: &r, Runs: runs}, nil
 	})
@@ -204,7 +238,7 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 				continue
 			}
 		}
-		e.startObservationLocked(target, r, run.Result, cmds[i])
+		e.startObservationLocked(target, r, run.Result, cmds[i], proj)
 	}
 	return nil
 }
@@ -248,11 +282,24 @@ func (e *Engine) verifyPlaySource(ctx context.Context, w directSendWork) error {
 		}
 		return errAnalysisRevoked
 	}
+	proj := inboxProject(s, r.Spec.BindingID)
+	if proj == nil || (w.inboxProject.CanonicalPath != "" && (proj.CanonicalPath != w.inboxProject.CanonicalPath || proj.Kind != w.inboxProject.Kind)) {
+		return errAnalysisRevoked
+	}
 	rows, err := e.readInbox(ctx, s, r.Spec.BindingID)
 	if err != nil {
 		return errInboxUnavailable
 	}
 	for _, item := range rows {
+		if w.inboxRef != nil {
+			if item.ID != w.inboxRef.ID {
+				continue
+			}
+			if p, ok := r.Playback.Positions[item.ID]; ok && p.SessionID == w.session.ID && item.Version == w.inboxRef.Version && fingerprint(item) == w.inboxHash {
+				return nil
+			}
+			return errObservationChanged
+		}
 		if p, ok := r.Playback.Positions[item.ID]; ok && p.SessionID == w.session.ID && p.Fingerprint == fingerprint(item) {
 			return nil
 		}
@@ -281,7 +328,10 @@ func (e *Engine) checkPlayWrite(ctx context.Context, w directSendWork) error {
 		ownerRT.mu.Lock()
 		ownerStopped := ownerRT.stopGen != w.ownerStopGen
 		ownerRT.mu.Unlock()
-		if ownerStopped || owner.Harness != w.session.Harness || owner.ServiceTier != "" || owner.ThinkingLevel != w.session.ThinkingLevel || e.analysisBlock(ctx, owner) != "" || inboxProject(s, r.Spec.BindingID) == nil {
+		proj := inboxProject(s, r.Spec.BindingID)
+		projMismatch := proj == nil || (w.inboxProject.CanonicalPath != "" && (proj.CanonicalPath != w.inboxProject.CanonicalPath || proj.Kind != w.inboxProject.Kind))
+		bgMismatch := summary.Background == nil || summary.Background.OwnerSessionID != r.SessionID || summary.Background.RuleID != r.ID || summary.Background.TurnID != w.turnID
+		if ownerStopped || owner.Harness != w.session.Harness || owner.ServiceTier != "" || owner.ThinkingLevel != w.session.ThinkingLevel || e.analysisBlock(ctx, owner) != "" || projMismatch || bgMismatch {
 			return errAnalysisRevoked
 		}
 	} else if s.AnalysisTarget == nil || *s.AnalysisTarget != *r.Playback.Target {

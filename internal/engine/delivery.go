@@ -428,6 +428,9 @@ func launchFailureCode(err error, fallback string) string {
 type directSendWork struct {
 	analysisRule *domain.Schedule
 	versions     []domain.ScheduleVersion
+	inboxRef     *domain.InboxRef
+	inboxHash    string
+	inboxProject domain.ProjectRef
 	cmd          domain.SubmitInputCmd
 	session      domain.Session
 	rt           *sessionRuntime
@@ -584,7 +587,13 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	seq := e.publishSessionAndShell(finEvents...)
+	e.publishEventsBySession(finEvents...)
+	var seq int64
+	for _, ev := range finEvents {
+		if ev.SessionID == cmd.SessionID {
+			seq = ev.Seq
+		}
+	}
 	e.commitPublishMu.Unlock()
 
 	return domain.SubmitInputResult{

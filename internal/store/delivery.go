@@ -423,7 +423,7 @@ func (s *Store) FinishDelivery(
 ) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		events = nil
 		attemptRow, err := q.GetDeliveryAttempt(ctx, attemptID)
 		if err != nil {
@@ -452,6 +452,18 @@ func (s *Store) FinishDelivery(
 				return err
 			}
 			events = append(events, queueEv)
+		}
+		if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain {
+			var ruleID string
+			if err := tx.QueryRowContext(ctx, "SELECT rule_id FROM playbook_attempts WHERE attempt_id=?", attemptID).Scan(&ruleID); err == nil && ruleID != "" {
+				ownerEvents, err := s.settleExhaustedPlaybookRulesTx(ctx, tx, q, ruleID, attemptRow.SessionID, turnEv.Seq, now, true)
+				if err != nil {
+					return err
+				}
+				events = append(events, ownerEvents...)
+			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
@@ -551,6 +563,9 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 			if err := s.appendRecoveryEventsTx(ctx, q, attempt, now); err != nil {
 				return err
 			}
+		}
+		if _, err := s.settleExhaustedPlaybookRulesTx(ctx, tx, q, "", "", 0, now, true); err != nil {
+			return err
 		}
 		for _, row := range expired {
 			if err := s.appendDialogRecoveryEvent(ctx, q, row, now); err != nil {

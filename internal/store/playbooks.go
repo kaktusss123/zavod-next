@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -77,6 +78,9 @@ func loadPlayback(ctx context.Context, tx *sql.Tx, r *domain.Schedule, raw strin
 			return err
 		}
 		g.Reserved = len(r.Playback.Pending)
+		if r.Spec.BindingID != "" {
+			g.Created = len(r.Playback.Positions)
+		}
 	}
 	return nil
 }
@@ -117,15 +121,10 @@ func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, sta
 	owner := state.SessionID
 	events := []domain.StreamEvent{event}
 	if r := change.Rule; r != nil {
+		if r.Spec.BindingID != "" && len(r.Playback.Positions) > 10 {
+			return nil, domain.ErrConflict
+		}
 		if err := saveSchedule(ctx, q, owner, event.Seq, r, nil); err != nil {
-			return nil, err
-		}
-		r.Playback.Grant, r.Playback.Check = r.Analysis, r.LastCheck
-		raw, err := json.Marshal(r.Playback)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE session_schedules SET playback=? WHERE id=? AND session_id=?", string(raw), r.ID, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -142,12 +141,13 @@ func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, sta
 			}
 		}
 		result := run.Result
+		reuse := run.Create == nil && result.TargetSessionID != "" && result.TargetSessionID != owner
 		raw, err := json.Marshal(result)
 		if err != nil {
 			return nil, err
 		}
 		row := db.AddScheduleResultParams{Seq: event.Seq, SessionID: owner, Result: string(raw), WatchID: result.RuleID}
-		if run.Create != nil {
+		if run.Create != nil || reuse {
 			// Keep the target's signal out of the owner's analysis index.
 			row.Signal = "background"
 		} else if result.RuleID != "" {
@@ -156,18 +156,34 @@ func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, sta
 		if err = q.AddScheduleResult(ctx, row); err != nil {
 			return nil, err
 		}
-		if run.Create != nil {
+		switch {
+		case run.Create != nil:
+			if change.Rule == nil || change.Rule.Analysis == nil || change.Rule.Analysis.Limit > 10 || len(change.Rule.Playback.Positions) > change.Rule.Analysis.Limit {
+				return nil, domain.ErrConflict
+			}
 			ev, err := s.createBackground(ctx, tx, q, state, run, event.Seq)
 			if err != nil {
 				return nil, err
 			}
 			events = append(events, ev)
-		} else if result.TargetSessionID != owner {
+		case reuse:
+			ev, err := s.reuseBackground(ctx, tx, q, owner, run, event.Seq)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, ev)
+		case result.TargetSessionID != owner:
 			return nil, domain.ErrConflict
+		}
+		if r := change.Rule; r != nil && result.Object != nil && (run.Create != nil || reuse) {
+			if pos, ok := r.Playback.Positions[result.Object.ID]; ok {
+				pos.LastResultSeq = event.Seq
+				r.Playback.Positions[result.Object.ID] = pos
+			}
 		}
 		req := run.Input
 		if req == nil {
-			if result.Analysis == nil || result.Analysis.Status != "blocked" || run.Create != nil {
+			if result.Analysis == nil || result.Analysis.Status != "blocked" || run.Create != nil || reuse {
 				return nil, domain.ErrConflict
 			}
 			continue
@@ -191,6 +207,149 @@ func (s *Store) savePlayback(ctx context.Context, tx *sql.Tx, q *db.Queries, sta
 			return nil, domain.ErrConflict
 		}
 		events = append(events, *lease.Event)
+	}
+	if r := change.Rule; r != nil {
+		if r.Spec.BindingID == "" && r.Alert == "" && len(change.Runs) == 0 {
+			alert, err := watchAlert(ctx, q, r.ID)
+			if err != nil {
+				return nil, err
+			}
+			if alert != "" {
+				r.Alert = alert
+				if err := saveSchedule(ctx, q, owner, event.Seq, r, nil); err != nil {
+					return nil, err
+				}
+			}
+		}
+		r.Playback.Grant, r.Playback.Check = r.Analysis, r.LastCheck
+		raw, err := json.Marshal(r.Playback)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE session_schedules SET playback=? WHERE id=? AND session_id=?", string(raw), r.ID, owner); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, owner string, run domain.PlaybookRun, seq int64) (domain.StreamEvent, error) {
+	var zero domain.StreamEvent
+	res := run.Result
+	id := res.TargetSessionID
+	if id == "" || id == owner || res.RuleID == "" || res.PreviousResultSeq <= 0 || res.Object == nil || res.Analysis == nil || res.Playbook == nil {
+		return zero, domain.ErrConflict
+	}
+	sess, err := q.GetSessionByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return zero, domain.ErrConflict
+		}
+		return zero, mapSQLiteErr(err, "read background target")
+	}
+	if sess.Kind != string(domain.SessionKindUser) || sess.ArchivedAt.Valid {
+		return zero, domain.ErrConflict
+	}
+	access, err := q.ScheduleAccess(ctx, id)
+	if err != nil || access.Analysis == "" || access.Background == "" {
+		return zero, domain.ErrConflict
+	}
+	var prev domain.Background
+	if err := json.Unmarshal([]byte(access.Background), &prev); err != nil {
+		return zero, domain.ErrConflict
+	}
+	if prev.OwnerSessionID != owner || prev.RuleID != res.RuleID || prev.ObjectID != res.Object.ID || prev.ResultSeq != res.PreviousResultSeq {
+		return zero, domain.ErrConflict
+	}
+	nextBg, err := json.Marshal(domain.Background{
+		OwnerSessionID:  owner,
+		RuleID:          res.RuleID,
+		ResultSeq:       seq,
+		TurnID:          res.Analysis.TurnID,
+		ObjectID:        res.Object.ID,
+		ObjectVersion:   res.Object.Version,
+		PlaybookVersion: res.Playbook.Version,
+	})
+	if err != nil {
+		return zero, err
+	}
+	ev, err := s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated}, s.now())
+	if err != nil {
+		return zero, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE session_schedule_access SET seq=?, background=? WHERE session_id=?`, ev.Seq, string(nextBg), id); err != nil {
+		return zero, err
+	}
+	return ev, nil
+}
+
+// Pause any active playbook rule whose actual charged runs have reached its
+// limit with zero temporary reserves left, raising a single analysis_limit signal.
+func (s *Store) settleExhaustedPlaybookRulesTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	q *db.Queries,
+	ruleID string,
+	sameSessionID string,
+	sameSessionSeq int64,
+	now time.Time,
+	emitOwnerEvent bool,
+) ([]domain.StreamEvent, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, session_id, playback FROM session_schedules
+ WHERE playback<>'' AND state='active' AND (?='' OR id=?)`, ruleID, ruleID)
+	if err != nil {
+		return nil, err
+	}
+	type candidate struct {
+		id, sessionID, playback string
+	}
+	var items []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.sessionID, &c.playback); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		items = append(items, c)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
+	var events []domain.StreamEvent
+	for _, c := range items {
+		var pb domain.Playback
+		if err := json.Unmarshal([]byte(c.playback), &pb); err != nil || pb.Grant == nil || pb.Grant.Revoked || pb.Grant.Limit <= 0 {
+			continue
+		}
+		var spent, reserved int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN charge=1 THEN 1 ELSE 0 END), 0),
+ COALESCE(SUM(CASE WHEN charge IS NULL THEN 1 ELSE 0 END), 0)
+ FROM playbook_attempts WHERE rule_id=?`, c.id).Scan(&spent, &reserved); err != nil {
+			return nil, err
+		}
+		if spent < pb.Grant.Limit || reserved > 0 {
+			continue
+		}
+		ruleSeq := sameSessionSeq
+		if emitOwnerEvent && c.sessionID != sameSessionID {
+			ev, err := s.appendEventTx(ctx, q, c.sessionID, rootStreamID(c.sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
+				Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated,
+			}, now)
+			if err != nil {
+				return nil, err
+			}
+			if err := q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: c.sessionID, Seq: ev.Seq}); err != nil {
+				return nil, err
+			}
+			ruleSeq = ev.Seq
+			events = append(events, ev)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused', due_at=0, alert='analysis_limit', seq=? WHERE id=? AND session_id=? AND state='active'`, ruleSeq, c.id, c.sessionID); err != nil {
+			return nil, err
+		}
 	}
 	return events, nil
 }

@@ -35,12 +35,20 @@
     analysis_running: "Разбор начат",
     analysis_completed: "Разбор завершён",
     analysis_uncertain: "Проверьте исход разбора",
+    analysis_limit: "Лимит исчерпан",
     reviewed: "Ревью получено",
     missing: "Нет ревью текущей версии",
     reminder: "Напоминание",
     unavailable: "Сбой проверки",
     changed: "Новая версия",
     unchanged: "К сроку изменений нет",
+  };
+  const triggers: Record<string, string> = {
+    manual: "Вручную",
+    timer: "По расписанию",
+    inbox: "Новые задачи",
+    inbox_retry: "Повтор разбора",
+    inbox_update: "Разбор обновления",
   };
   const phases: Record<string, string> = {
     preparing: "Подготовка разбора",
@@ -53,7 +61,11 @@
     interrupted: "Разбор прерван",
   };
   const reasons: Record<string, string> = {
-    limit: "лимит исчерпан", revoked: "разрешение отозвано", busy: "сессия занята",
+    limit: "лимит исчерпан", reserved: "лимит временно зарезервирован",
+    session_limit: "достигнут лимит фоновых разговоров для правила",
+    rule_paused: "правило на паузе", project_detached: "проект отсоединён",
+    target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
+    revoked: "разрешение отозвано", busy: "сессия занята",
     dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
     uncertain: "нужно сверить доставку", configuration: "проверьте доверие к Pi, модель и адрес на машине",
     plan_changed: "условия изменились", session_changed: "сессия изменилась",
@@ -74,6 +86,9 @@
       if (run.reason === "not_sent") return "Разговор удалён до передачи · ход не списан";
       if (run.reason === "delivered") return "Разговор удалён · команда передана · учтён 1 ход";
       return "Разговор удалён · передача не подтверждена · учтён 1 ход без повтора";
+    }
+    if (run.status === "blocked" && run.deliveryState === "not_sent") {
+      return "Передача не состоялась · ход не списан" + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
     }
     return (phases[run.status] ?? run.status) + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
   }
@@ -129,6 +144,7 @@
   let draft = $state<{ watch: boolean; base?: Rule; spec: Schemas["ScheduleSpec"] }>();
   let playbookDraft = $state<Schemas["Playbook"]>();
   let playbookSchedule = $state<{ spec: Schemas["ScheduleSpec"]; base?: Rule }>();
+  let followUp = $state<{ seq: number; mode: "retry" | "update"; plan: string; version: string }>();
   let readVersion = 0;
   let historyTitle = $state<HTMLHeadingElement>();
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
@@ -177,7 +193,7 @@
 
   $effect(() => {
     // A background turn publishes its own shell update, not the owner's.
-    if (!open || !online || busy || !view?.results.some(r => r.trigger === "inbox" &&
+    if (!open || !online || busy || !view?.results.some(r => !!r.targetSessionId && r.targetSessionId !== summary.id &&
       ["preparing","dispatching","delivered"].includes(r.analysis?.status ?? ""))) return;
     const timer = setTimeout(() => void load(), 1500);
     return () => clearTimeout(timer);
@@ -195,6 +211,7 @@
       readVersion++;
       view = undefined;
       limits = {};
+      followUp = undefined;
       error = "";
       if (!open) {
         draft = undefined;
@@ -254,13 +271,18 @@
     try {
       await api.changeSchedule(summary.nodeId, summary.id, body);
       if (body.plan) delete limits[body.plan];
-      if (!body.resultSeq) before = undefined;
+      if (!body.resultSeq || action === "rerun_playbook") before = undefined;
+      if (action === "rerun_playbook") followUp = undefined;
       if (action === "check" && body.ruleId) checked = body.ruleId;
       if (action === "create" || action === "edit" || action === "watch") draft = undefined;
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.isUncertain) {
         error = "Исход команды неизвестен. Проверьте состояние перед повтором.";
+      } else if (action === "rerun_playbook" && err instanceof ApiError && [400, 403, 404, 409, 422].includes(err.status)) {
+        if (err.message.includes("inbox snapshot changed")) error = "Содержимое файла изменилось — нажмите «Проверить сейчас», чтобы обновить снимок перед запуском.";
+        else if (err.message.includes("inbox source unavailable")) error = "Файл входящих недоступен или повреждён. Проверьте права и формат.";
+        else error = "Разбор не запущен. Содержимое, правило или фоновый разговор изменились — сверьте состояние.";
       } else if (action === "run_playbook" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
         error = "Ход не запущен. Проверьте занятость, очередь, настройки Pi и редакцию.";
       } else if (action === "approve_analysis" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
@@ -600,10 +622,10 @@
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
                   <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
                     {#if result.playbook}
-                      <h4 class="font-medium">{result.object?.id ?? result.reason} · {result.trigger === "manual" ? "Вручную" : result.trigger === "timer" ? "По расписанию" : "Новые задачи"} · v{result.playbook.version}</h4>
+                      <h4 class="font-medium">{result.object?.id ?? result.reason} · {triggers[result.trigger ?? ""] ?? "Новые задачи"} · v{result.playbook.version}</h4>
                       <details><summary class="cursor-pointer">{result.playbook.name} · текст v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
-                      {#if result.object}<p>{result.projectName} / zavod-inbox.json · версия {result.object.version}</p>{/if}
-                      {#if result.updatedVersion}<div class="text-accent">Данные изменились · версия {result.updatedVersion}. Повторного запуска нет.</div>{/if}
+                      {#if result.object}<p>{result.projectName} / zavod-inbox.json · версия {result.object.version}{#if result.previousResultSeq} · после #{result.previousResultSeq}{/if}</p>{/if}
+                      {#if result.updatedVersion}<div class="text-accent">Обнаружена новая версия · {result.updatedVersion}. Автоматического перезапуска нет.</div>{/if}
                       <p>{formatTime(result.checkedAt)} · {result.reason}</p>
                       {#if result.ruleId && view.rules.some(r=>r.id===result.ruleId && (r.state!=="cancelled" || r.alert))}
                         <button onclick={() => document.getElementById("schedule-rule-"+result.ruleId)?.scrollIntoView()}>К правилу</button>
@@ -631,6 +653,32 @@
                         <button onclick={() => follow(result.targetSessionId ?? summary.id,result.analysis?.turnId)}>Открыть ход</button>
                       {:else}
                         <button onclick={() => open = false}>Продолжить вручную</button>
+                      {/if}
+                      {#if result.followUp && result.seq}
+                        {@const fu = result.followUp}
+                        {#if followUp && followUp.seq === result.seq}
+                          {@const stale = !fu.plan || fu.plan !== followUp.plan || fu.version !== followUp.version || fu.mode !== followUp.mode}
+                          <div class="space-y-1.5 rounded-md border border-border-default p-2">
+                            <strong>{fu.mode === "retry" ? "Повторить разбор в прежнем разговоре" : "Разобрать обновление в прежнем разговоре"}</strong>
+                            <p>{result.object?.id} · версия {fu.version ?? followUp.version} (после #{result.seq}) · инструкция v{fu.playbookVersion ?? result.playbook?.version}</p>
+                            {#if view.analysisTarget}<p>{owner} · Pi · {view.analysisTarget.modelId} · {view.analysisTarget.thinkingLevel} · {view.analysisTarget.endpoint}</p>{/if}
+                            <p>Один ход из лимита правила в прежнем фоновом разговоре без создания нового. Без инструментов и MCP. Переданный ход может быть платным.</p>
+                            {#if stale}
+                              <p role="alert">Условия или снимок изменились. Откройте действие заново.</p>
+                            {:else}
+                              <button class="primary" disabled={busy} onclick={() => submit({ action: "rerun_playbook", expectedSeq: view!.seq, ruleId: result.ruleId, resultSeq: result.seq, versionId: fu.version, plan: fu.plan })}>
+                                {fu.mode === "retry" ? "Подтвердить повтор" : "Подтвердить разбор обновления"} · v{fu.version}
+                              </button>
+                            {/if}
+                            <button disabled={busy} onclick={() => followUp = undefined}>Отмена</button>
+                          </div>
+                        {:else if fu.plan && fu.version}
+                          <button class="primary" disabled={busy} onclick={() => { error = ""; followUp = { seq: result.seq!, mode: fu.mode, plan: fu.plan!, version: fu.version! }; }}>
+                            {fu.mode === "retry" ? "Повторить разбор" : "Разобрать обновление"}
+                          </button>
+                        {:else if fu.reason}
+                          <p>{fu.mode === "retry" ? "Повтор недоступен" : "Разбор обновления недоступен"} · {reasons[fu.reason] ?? fu.reason}</p>
+                        {/if}
                       {/if}
                     {/if}
                     {#each result.versions ?? [] as version (version.id)}

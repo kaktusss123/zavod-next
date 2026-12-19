@@ -68,11 +68,14 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 	if c.ExpectedSeq != s.Seq {
 		return domain.ErrConflict
 	}
-	if c.VersionID != "" || c.ResultSeq != 0 && c.Action != "dismiss" || c.Limit != 0 && c.Action != "approve_analysis" ||
-		c.Plan != "" && c.Action != "approve_analysis" && c.Action != "run_playbook" ||
+	if c.VersionID != "" && c.Action != "rerun_playbook" ||
+		c.ResultSeq != 0 && c.Action != "dismiss" && c.Action != "rerun_playbook" ||
+		c.Limit != 0 && c.Action != "approve_analysis" ||
+		c.Plan != "" && c.Action != "approve_analysis" && c.Action != "run_playbook" && c.Action != "rerun_playbook" ||
 		(c.Action == "create" || c.Action == "edit") != (c.Spec != nil) ||
 		(c.Action == "save_playbook") != (c.Playbook != nil) ||
-		c.Action != "run_playbook" && (c.PlaybookID != "" || c.PlaybookVersion != 0) {
+		c.Action != "run_playbook" && (c.PlaybookID != "" || c.PlaybookVersion != 0) ||
+		c.Action == "rerun_playbook" && (c.RuleID == "" || c.ResultSeq <= 0 || c.VersionID == "" || c.Plan == "") {
 		return domain.ErrBadRequest
 	}
 	if s.Archived && c.Action != "cancel" && c.Action != "pause" && c.Action != "revoke_analysis" && c.Action != "dismiss" {
@@ -90,6 +93,9 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 		}
 		return e.runPlaybook(ctx, s, r, intake, true)
 	}
+	if c.Action == "rerun_playbook" {
+		return e.rerunPlaybook(ctx, s, r, c, intake)
+	}
 	if c.Action == "approve_analysis" || c.Action == "run_playbook" {
 		return e.confirmPlaybook(ctx, s, r, c, intake)
 	}
@@ -105,6 +111,9 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 			if c.ResultSeq > 0 {
 				u.Mark = &c
 				return u, nil
+			}
+			if r.Spec.BindingID == "" && r.Alert != "analysis_limit" && r.Alert != "analysis_blocked" {
+				return u, domain.ErrBadRequest
 			}
 			r.Alert = ""
 			u.Rule = &r
@@ -234,6 +243,9 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 			return u, err
 		}
 		r.State, r.NextAt = domain.ScheduleActive, &next
+		if r.Alert == "analysis_limit" || r.Alert == "analysis_blocked" {
+			r.Alert = ""
+		}
 		r.Analysis = &domain.AnalysisGrant{Limit: c.Limit, Remaining: c.Limit - used, Plan: c.Plan}
 		r.Playback.Generation = newID()
 		r.Playback.Target = &target
@@ -247,7 +259,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 		closed = e.retireForAnalysis(id)
 	}
 	if manual {
-		e.startObservationLocked(owner, r, result, cmd)
+		e.startObservationLocked(owner, r, result, cmd, nil)
 	}
 	return nil
 }

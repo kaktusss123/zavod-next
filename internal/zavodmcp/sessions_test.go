@@ -525,6 +525,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
 	})
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "rerun_playbook", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
+	})
 	callOK("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": spec})
 	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) {
 		t.Fatalf("missing own rule: %s", raw)

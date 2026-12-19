@@ -49,7 +49,7 @@ func intakeUsesPlaybook(raw json.RawMessage) bool {
 		return false
 	}
 	c := env.Body
-	return c.Action == "save_playbook" || c.Action == "run_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.Spec != nil && c.Spec.PlaybookID != ""
+	return c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.Spec != nil && c.Spec.PlaybookID != ""
 }
 
 func intakePreparesProjects(raw json.RawMessage) bool {

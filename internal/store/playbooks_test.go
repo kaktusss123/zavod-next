@@ -282,3 +282,228 @@ func TestBackgroundSessionOwnScheduleSignals(t *testing.T) {
 		assertAlert(t, s, childID, "")
 	})
 }
+
+func TestPlaybookCreatedCapReuseAndLatestProjection(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	book := &domain.Playbook{ID: "book", Name: "Review", Text: "Summarize", Version: 1}
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Book: book})
+	state, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 1 background session under limit=1; then mark it not_sent (charge=0).
+	target := &domain.AnalysisTarget{Fresh: true, ModelID: "test/local"}
+	req1 := inboxInput(state, "bg-1")
+	rule := &domain.Schedule{
+		ID: "file", State: domain.ScheduleActive,
+		Spec:     domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, BindingID: "project"},
+		Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1},
+		Playback: domain.Playback{Positions: map[string]domain.InboxPosition{
+			"A": {Original: "h1", Fingerprint: "h1", SessionID: "bg-1", Version: "1"},
+		}},
+	}
+	seq1 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.PlaybookRun{{
+		Input:  req1,
+		Create: &domain.CreateSessionCmd{SessionID: "bg-1", Harness: "pi", Kind: domain.SessionKindUser, Title: "A"},
+		Target: target,
+		Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "inbox", TargetSessionID: "bg-1", Playbook: book, Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: req1.AttemptID, TurnID: req1.TurnID}},
+	}}})
+	if _, err := s.FinishDelivery(ctx, req1.AttemptID, domain.DeliveryStateNotSent, "source_changed"); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := view.Rules[0].Analysis; g == nil || g.Created != 1 || g.Remaining != 1 || g.Reserved != 0 {
+		t.Fatalf("expected created=1 remaining=1 reserved=0, got %+v", g)
+	}
+	if view.Rules[0].State != domain.ScheduleActive {
+		t.Fatalf("not_sent must not pause rule: %+v", view.Rules[0])
+	}
+	if run := view.Results[0].Analysis; run == nil || run.DeliveryState != string(domain.DeliveryStateNotSent) || run.Status != "blocked" {
+		t.Fatalf("expected explicit not_sent projection, got %+v", run)
+	}
+	if pos := view.Rules[0].Playback.Positions["A"]; pos.LastResultSeq != seq1 {
+		t.Fatalf("LastResultSeq = %d, want %d", pos.LastResultSeq, seq1)
+	}
+
+	// Store refuses creating a second background session beyond limit=1 even though Remaining=1.
+	rule2 := view.Rules[0]
+	rule2.Playback.Positions["B"] = domain.InboxPosition{Original: "hb", Fingerprint: "hb", SessionID: "bg-2", Version: "1"}
+	reqB := inboxInput(view, "bg-2")
+	if _, err := s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true, Rule: &rule2, Runs: []domain.PlaybookRun{{
+			Input:  reqB,
+			Create: &domain.CreateSessionCmd{SessionID: "bg-2", Harness: "pi", Kind: domain.SessionKindUser, Title: "B"},
+			Target: target,
+			Result: domain.ScheduleResult{RuleID: rule2.ID, Trigger: "inbox", TargetSessionID: "bg-2", Playbook: book, Object: &domain.InboxRef{ID: "B", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: reqB.AttemptID, TurnID: reqB.TurnID}},
+		}}}, nil
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected conflict creating 2nd session over limit=1, got %v", err)
+	}
+
+	// Reuse existing bg-1 with stale PreviousResultSeq fails atomically.
+	reqRetry := inboxInput(view, "bg-1")
+	reqRetry.CommandID = "retry-1"
+	reqRetry.AttemptID = "attempt-retry-1"
+	reqRetry.TurnID = "turn-retry-1"
+	reqRetry.Intake.Address.CommandID = "retry-1"
+	ruleReuse := view.Rules[0]
+	if _, err := s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true, Rule: &ruleReuse, Runs: []domain.PlaybookRun{{
+			Input: reqRetry,
+			Result: domain.ScheduleResult{
+				RuleID: ruleReuse.ID, Trigger: "inbox_retry", PreviousResultSeq: seq1 + 99,
+				TargetSessionID: "bg-1", Playbook: book, Object: &domain.InboxRef{ID: "A", Version: "2"},
+				Analysis: &domain.AnalysisRun{AttemptID: reqRetry.AttemptID, TurnID: reqRetry.TurnID},
+			},
+		}}}, nil
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("expected conflict for stale PreviousResultSeq, got %v", err)
+	}
+
+	// Valid reuse succeeds, preserves Result #1, updates Background & LastResultSeq, and marks UpdatedVersion only on latest.
+	posA := ruleReuse.Playback.Positions["A"]
+	posA.Original, posA.Fingerprint, posA.Version = "h2", "h2", "2"
+	ruleReuse.Playback.Positions["A"] = posA
+	seq2 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &ruleReuse, Runs: []domain.PlaybookRun{{
+		Input: reqRetry,
+		Result: domain.ScheduleResult{
+			RuleID: ruleReuse.ID, Trigger: "inbox_retry", PreviousResultSeq: seq1,
+			TargetSessionID: "bg-1", Playbook: book, Object: &domain.InboxRef{ID: "A", Version: "2"},
+			Analysis: &domain.AnalysisRun{AttemptID: reqRetry.AttemptID, TurnID: reqRetry.TurnID},
+		},
+	}}})
+	// Simulate a later check observing v3 so UpdatedVersion appears only on seq2, never on seq1.
+	view, err = s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ruleV3 := view.Rules[0]
+	posA = ruleV3.Playback.Positions["A"]
+	if posA.LastResultSeq != seq2 {
+		t.Fatalf("LastResultSeq after reuse = %d, want %d", posA.LastResultSeq, seq2)
+	}
+	posA.Fingerprint, posA.Version = "h3", "3"
+	ruleV3.Playback.Positions["A"] = posA
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &ruleV3})
+
+	view, err = s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(view.Results))
+	}
+	if view.Results[0].Seq != seq2 || view.Results[0].UpdatedVersion != "3" || view.Results[0].PreviousResultSeq != seq1 {
+		t.Fatalf("latest result mismatch: %+v", view.Results[0])
+	}
+	if view.Results[1].Seq != seq1 || view.Results[1].UpdatedVersion != "" || view.Results[1].Object.Version != "1" {
+		t.Fatalf("old result was overwritten or got stale UpdatedVersion: %+v", view.Results[1])
+	}
+	bgRow, err := s.GetShellSession(ctx, "", "bg-1")
+	if err != nil || bgRow.Background == nil || bgRow.Background.ResultSeq != seq2 || bgRow.Background.ObjectVersion != "2" {
+		t.Fatalf("background metadata not updated: %+v, err=%v", bgRow.Background, err)
+	}
+}
+
+func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Daily", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	book := &domain.Playbook{ID: "book", Name: "Daily", Text: "Summary", Version: 1}
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Book: book, Target: &domain.AnalysisTarget{ModelID: "test/local"}})
+	state, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reserve two runs under limit=2.
+	req1 := inboxInput(state, id)
+	req1.CommandID, req1.AttemptID, req1.TurnID = "cmd-1", "att-1", "turn-1"
+	req1.Intake.Address.CommandID = "cmd-1"
+	req2 := inboxInput(state, id)
+	req2.CommandID, req2.AttemptID, req2.TurnID = "cmd-2", "att-2", "turn-2"
+	req2.Intake.Address.CommandID = "cmd-2"
+	rule := &domain.Schedule{
+		ID: "daily", State: domain.ScheduleActive, Alert: domain.ScheduleChanged,
+		Spec:     domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, Daily: true, At: "09:00", Zone: "UTC", Reason: "Daily"},
+		Analysis: &domain.AnalysisGrant{Limit: 2, Remaining: 2},
+	}
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.PlaybookRun{
+		{Input: req1, Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req1.AttemptID, TurnID: req1.TurnID}}},
+		{Input: req2, Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req2.AttemptID, TurnID: req2.TurnID}}},
+	}})
+
+	// Attempt 1 delivered (spent=1, reserved=1) -> must NOT pause while attempt 2 is reserved.
+	if _, err := s.FinishDelivery(ctx, req1.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.SessionSchedules(ctx, id)
+	if err != nil || view.Rules[0].State != domain.ScheduleActive || view.Rules[0].Analysis.Remaining != 1 || view.Rules[0].Analysis.Reserved != 1 {
+		t.Fatalf("rule paused early while reserve active: %+v, err=%v", view.Rules, err)
+	}
+
+	// Attempt 2 not_sent (spent=1, reserved=0) -> still 1 remaining, must remain active.
+	if _, err := s.FinishDelivery(ctx, req2.AttemptID, domain.DeliveryStateNotSent, "busy"); err != nil {
+		t.Fatal(err)
+	}
+	view, err = s.SessionSchedules(ctx, id)
+	if err != nil || view.Rules[0].State != domain.ScheduleActive || view.Rules[0].Analysis.Remaining != 1 || view.Rules[0].Analysis.Reserved != 0 {
+		t.Fatalf("not_sent wrongly paused rule: %+v, err=%v", view.Rules, err)
+	}
+
+	// Attempt 3 delivered (spent=2 == limit, reserved=0) -> pauses immediately with analysis_limit.
+	req3 := inboxInput(view, id)
+	req3.CommandID, req3.AttemptID, req3.TurnID = "cmd-3", "att-3", "turn-3"
+	req3.Intake.Address.CommandID = "cmd-3"
+	rule3 := view.Rules[0]
+	seq3 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &rule3, Runs: []domain.PlaybookRun{
+		{Input: req3, Result: domain.ScheduleResult{RuleID: rule3.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req3.AttemptID, TurnID: req3.TurnID}}},
+	}})
+	if _, err := s.FinishDelivery(ctx, req3.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	view, err = s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := view.Rules[0]; r.State != domain.SchedulePaused || r.NextAt != nil || r.Alert != "analysis_limit" || r.Analysis.Revoked || r.Analysis.Remaining != 0 {
+		t.Fatalf("expected paused exhausted rule with analysis_limit, got %+v", r)
+	}
+	// While turn-3 is still running (delivered), shell alert stays analysis_running.
+	row, err := s.GetShellSession(ctx, "", id)
+	if err != nil || row.ScheduleAlert != "analysis_running" {
+		t.Fatalf("while streaming, alert = %q (err=%v), want analysis_running", row.ScheduleAlert, err)
+	}
+	// Once turn-3 completes, shell alert surfaces single analysis_limit.
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		StreamID: rootStreamID(id), TurnID: req3.TurnID, Kind: domain.StreamEventKindTurn,
+		PayloadJSON: []byte(`{"kind":"turn","status":"completed"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	row, err = s.GetShellSession(ctx, "", id)
+	if err != nil || row.ScheduleAlert != "analysis_limit" {
+		t.Fatalf("after completion, alert = %q (err=%v), want analysis_limit", row.ScheduleAlert, err)
+	}
+	// Dismissing the completed result keeps analysis_limit until dismissed separately.
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "daily", ResultSeq: seq3}})
+	row, err = s.GetShellSession(ctx, "", id)
+	if err != nil || row.ScheduleAlert != "analysis_limit" {
+		t.Fatalf("dismissing result wiped analysis_limit: %q (err=%v)", row.ScheduleAlert, err)
+	}
+}

@@ -40,10 +40,10 @@
     draft = book ? {id: book.id, version: book.version, name: book.name, text: book.text} : {name:"", text:""};
   }
 
-  function prepare(book: Book, rule?: Rule) {
+  function prepare(book: Book, rule?: Rule, asNew = false) {
     draft = once = undefined;
     schedule = {
-      base: rule,
+      base: asNew ? undefined : rule,
       spec: {
         reason: rule?.spec.reason ?? book.name,
         at: rule?.spec.at ?? "09:00",
@@ -69,7 +69,7 @@
   <div class="whitespace-pre-wrap rounded-md bg-white/5 p-2">{book.text}</div>
   <p>{owner} · {title} · Pi · {view.analysisTarget?.modelId} · {view.analysisTarget?.thinkingLevel} · {view.analysisTarget?.endpoint}</p>
   {#if binding}
-    <p>{project(binding) ?? "Проект отсоединён"} / zavod-inbox.json · уже имеющиеся и будущие новые ID. До двух за проверку. Для каждого отдельный разговор на этой машине. Модели передаются инструкция и одна запись целиком, без истории владельца и подключения проекта.</p>
+    <p>{project(binding) ?? "Проект отсоединён"} / zavod-inbox.json · уже имеющиеся и будущие новые ID. До двух за проверку. Для каждого отдельный разговор на этой машине. Лимит правила ограничивает и переданные ходы, и число созданных фоновых разговоров (до 10). Модели передаются инструкция и одна запись целиком, без истории владельца и подключения проекта.</p>
   {:else}
     <p>Передадим инструкцию вместе с историей этого разговора. Он останется в режиме «Только анализ» и для ручного ввода, даже после отзыва.</p>
   {/if}
@@ -179,14 +179,25 @@
     {@const check = rule.lastCheck}
     {@const plan = rule.analysisPlan}
     {@const used = grant ? grant.limit - grant.remaining : 0}
+    {@const reserved = grant?.reserved ?? 0}
+    {@const created = grant?.created ?? 0}
+    {@const available = grant && !grant.revoked ? Math.max(0, grant.remaining - reserved) : 0}
+    {@const exhausted = !!grant && !grant.revoked && grant.remaining <= 0 && reserved === 0}
+    {@const maxReached = used >= 10}
     <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
-      <h4 class="font-medium">{rule.spec.reason} · {active ? "Включено" : rule.state === "paused" ? "На паузе" : "Отменено"}</h4>
+      <h4 class="font-medium">{rule.spec.reason} · {active ? "Включено" : rule.state === "paused" ? (exhausted ? "На паузе · лимит исчерпан" : "На паузе") : "Отменено"}</h4>
       <p>Ежедневно · {rule.spec.at} · {rule.spec.zone} · {file ? (project(file) ?? "Проект отсоединён") + " / zavod-inbox.json" : "Этот разговор"}</p>
       {#if rule.nextAt}<p>Далее · {formatTime(rule.nextAt,rule.spec.zone)} · {rule.spec.zone}</p>{/if}
       <details><summary class="cursor-pointer">{book.name} · v{book.version}</summary><div class="whitespace-pre-wrap">{book.text}</div></details>
       {#if latest && book.version !== latest.version}<p>В правиле v{book.version}. Редакция v{latest.version} не применена.</p>{/if}
       {#if grant}
-        <div>{grant.revoked ? "Разрешение отозвано · " : ""}Потрачено {used} из {grant.limit} · резерв {grant.reserved ?? 0} · доступно {grant.revoked ? 0 : grant.remaining - (grant.reserved ?? 0)}</div>
+        <div>{grant.revoked ? "Разрешение отозвано · " : exhausted ? "Лимит исчерпан · " : ""}Передано {used} из {grant.limit} · резерв {reserved} · доступно {available}</div>
+        {#if file}
+          <div>Создано разговоров {created} из {grant.limit}{#if created >= grant.limit} · {created >= 10 ? "предел правила" : "лимит разговоров достигнут"}{/if}</div>
+        {/if}
+      {/if}
+      {#if rule.alert === "analysis_limit"}
+        <div class="text-accent">Лимит ходов исчерпан · правило поставлено на паузу</div>
       {/if}
       {#if check}
         <p>Сверка · {formatTime(check.checkedAt,rule.spec.zone)} · {rule.spec.zone}</p>
@@ -198,20 +209,38 @@
           {#if check.reason}<div class="text-status-danger">Пропуск · {reasons[check.reason] ?? check.reason}</div>{/if}
         {/if}
       {/if}
-      {#if enabled && plan && !active}
-        {#key plan}
-          {@const limit = limits[plan] ?? Math.min(10, used+1)}
-          <details class="space-y-2">
-            <summary class="cursor-pointer py-1 text-accent">Условия и разрешение</summary>
-            {@render terms(book,file)}
-            <p>Лимит за всё время, включая {used} уже потраченных. Неопределённая доставка тоже расходует ход. Пауза и правка отзывают согласие.</p>
-            <label>Общий лимит ходов (1–10)
-              <input type="number" min={used+1} max="10" value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
-            </label>
-            <button class="primary" disabled={busy || !Number.isInteger(limit) || limit <= used || limit > 10 || !!grant?.reserved}
-              onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
-          </details>
-        {/key}
+      {#if enabled && rule.state === "paused"}
+        {#if maxReached}
+          <div class="space-y-1.5">
+            <p>Достигнут предельный лимит правила (10 из 10). Для продолжения создайте новое правило.</p>
+            {#if latest}
+              <button class="primary" disabled={busy} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
+            {/if}
+          </div>
+        {:else if plan}
+          {#key plan}
+            {@const limit = limits[plan] ?? Math.min(10, Math.max(used + 1, file ? created + 1 : used + 1))}
+            <details class="space-y-2">
+              <summary class="cursor-pointer py-1 text-accent">Условия и разрешение</summary>
+              {@render terms(book,file)}
+              <p>Лимит за всё время, включая {used} уже переданных. Неопределённая доставка тоже расходует ход. Пауза и правка отзывают согласие.</p>
+              {#if reserved > 0}
+                <p>Ожидаем завершения текущей передачи (резерв {reserved}). Новое разрешение доступно после её завершения.</p>
+              {/if}
+              {#if file && created >= 10}
+                <p>Создано 10 из 10 разговоров — новые задачи это правило не откроет, но можно повторить непереданные разборы в прежних разговорах или создать новое правило.</p>
+                {#if latest}
+                  <button type="button" disabled={busy} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
+                {/if}
+              {/if}
+              <label>Общий лимит ходов ({used + 1}–10)
+                <input type="number" min={used+1} max="10" value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
+              </label>
+              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit <= used || limit > 10 || reserved > 0}
+                onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
+            </details>
+          {/key}
+        {/if}
       {/if}
       <div class="flex flex-wrap gap-1">
         {#if enabled && active}
@@ -222,7 +251,7 @@
           <button disabled={busy} onclick={() => prepare(latest,rule)}>Изменить правило · v{latest.version}</button>
         {/if}
         {#if rule.state !== "cancelled"}<button disabled={busy} onclick={() => submit({action:"cancel",ruleId:rule.id})}>Отменить</button>{/if}
-        {#if file && rule.alert}<button disabled={busy} onclick={() => submit({action:"dismiss",ruleId:rule.id})}>Скрыть сигнал</button>{/if}
+        {#if (file && rule.alert) || rule.alert === "analysis_limit"}<button disabled={busy} onclick={() => submit({action:"dismiss",ruleId:rule.id})}>Скрыть сигнал</button>{/if}
       </div>
     </section>
   {/each}

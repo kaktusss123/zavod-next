@@ -803,3 +803,141 @@ it("resets watch analysis limits on reconnect while preserving ordinary and play
     expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.value).toBe("Проверить деплой");
   } finally { await unmount(component); }
 });
+
+it("handles 10/10 exhaustion without invalid min/max inputs and offers creating a new rule", async () => {
+  const { api, component, view, refresh, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Analyze" };
+    const book = { id: "p", name: "Daily", version: 2, text: "Summarize" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
+    view.rules = [
+      {
+        id: "r10", sessionId: summary.id, revision: 10, state: "paused", alert: "analysis_limit",
+        spec: { reason: "Daily 10", zone: "UTC", at: "09:00", daily: true, playbookId: "p", playbookVersion: 1 },
+        instruction: { ...book, version: 1 },
+        analysis: { limit: 10, remaining: 0, revoked: false },
+      },
+      {
+        id: "r-res", sessionId: summary.id, revision: 3, state: "paused",
+        spec: { reason: "Inbox reserved", zone: "UTC", at: "10:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 2 },
+        instruction: book,
+        analysisPlan: "plan-res",
+        analysis: { limit: 2, remaining: 1, reserved: 1, created: 2, revoked: false },
+      },
+    ];
+    await refresh();
+
+    const r10Card = dialog.querySelector("#schedule-rule-r10")!;
+    expect(r10Card.textContent).toContain("На паузе · лимит исчерпан");
+    expect(r10Card.textContent).toContain("Передано 10 из 10");
+    expect(r10Card.textContent).toContain("Достигнут предельный лимит правила (10 из 10)");
+    expect(r10Card.querySelector('input[type="number"]')).toBeNull();
+    expect(r10Card.textContent).not.toContain("Условия и разрешение");
+
+    const dismissBtn = [...r10Card.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Скрыть сигнал")!;
+    expect(dismissBtn).toBeDefined();
+    dismissBtn.click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "dismiss", ruleId: "r10", expectedSeq: view.seq,
+    });
+
+    const rResCard = dialog.querySelector("#schedule-rule-r-res")!;
+    expect(rResCard.textContent).toContain("Передано 1 из 2 · резерв 1");
+    expect(rResCard.textContent).toContain("Создано разговоров 2 из 2");
+    expect(rResCard.textContent).toContain("Ожидаем завершения текущей передачи (резерв 1)");
+    const limitInput = rResCard.querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect(limitInput.min).toBe("2");
+    expect(limitInput.max).toBe("10");
+    const approveBtn = [...rResCard.querySelectorAll("button")].find((b) => b.textContent?.includes("Разрешить авторазбор"))!;
+    expect(approveBtn.disabled).toBe(true);
+
+    // Clicking "Создать новое правило" from 10/10 opens create form (no ruleId) with latest book version.
+    const newRuleBtn = [...r10Card.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Создать новое правило · v2")!;
+    newRuleBtn.click();
+    await flushAll();
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, expect.objectContaining({
+      action: "create",
+      ruleId: undefined,
+      spec: expect.objectContaining({ reason: "Daily 10", playbookId: "p", playbookVersion: 2 }),
+    }));
+  } finally { await unmount(component); }
+});
+
+it("supports explicit retry after proven not_sent, explicit update analysis, stale guard, and drift guidance", async () => {
+  const { api, component, view, refresh, setOnline, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Analyze" };
+    const book = { id: "p", name: "Inbox", version: 1, text: "Check task" };
+    view.playbooks = [book];
+    const stamp = "2027-01-01T00:00:00Z";
+    view.results = [
+      {
+        seq: 12, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-retry",
+        projectName: "Tasks", object: { id: "A1", version: "1" }, playbook: book,
+        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "blocked", deliveryState: "not_sent", reason: "source_changed", attemptId: "a1", turnId: "t1" },
+        followUp: { mode: "retry", version: "2", playbookVersion: 1, plan: "retry-plan-1" },
+      },
+      {
+        seq: 11, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-upd",
+        projectName: "Tasks", object: { id: "B1", version: "1" }, updatedVersion: "2", playbook: book,
+        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "completed", deliveryState: "delivered", attemptId: "a2", turnId: "t2" },
+        followUp: { mode: "update", version: "2", playbookVersion: 1, plan: "upd-plan-1" },
+      },
+      {
+        seq: 10, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-unc",
+        projectName: "Tasks", object: { id: "C1", version: "1" }, playbook: book,
+        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "uncertain", deliveryState: "uncertain", attemptId: "a3", turnId: "t3" },
+      },
+    ];
+    await refresh();
+
+    const retryCard = dialog.querySelector("#schedule-result-12")!;
+    expect(retryCard.textContent).toContain("Передача не состоялась · ход не списан");
+    const uncCard = dialog.querySelector("#schedule-result-10")!;
+    expect(uncCard.textContent).toContain("Исход неизвестен");
+    expect(uncCard.textContent).not.toContain("Повторить разбор");
+
+    // 1. Proven not_sent explicit retry confirmation submits rerun_playbook.
+    button("Повторить разбор").click();
+    await flushAll();
+    expect(retryCard.textContent).toContain("Повторить разбор в прежнем разговоре");
+    expect(retryCard.textContent).toContain("версия 2 (после #12)");
+    button("Подтвердить повтор · v2").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "rerun_playbook", expectedSeq: view.seq, ruleId: "r1", resultSeq: 12, versionId: "2", plan: "retry-plan-1",
+    });
+
+    // 2. Update analysis preserves completed status of v1, detects stale plan, and resets on reconnect.
+    const updCard = dialog.querySelector("#schedule-result-11")!;
+    expect(updCard.textContent).toContain("Разбор завершён");
+    expect(updCard.textContent).toContain("Обнаружена новая версия · 2");
+    button("Разобрать обновление").click();
+    await flushAll();
+    expect(button("Подтвердить разбор обновления · v2")).toBeDefined();
+    view.results[1]!.followUp = { mode: "update", version: "3", playbookVersion: 1, plan: "upd-plan-2" };
+    await refresh();
+    expect(updCard.textContent).toContain("Условия или снимок изменились");
+    expect(button("Подтвердить разбор обновления · v2")).toBeUndefined();
+    await setOnline(false);
+    await setOnline(true);
+    expect(button("Разобрать обновление")).toBeDefined();
+
+    // 3. Drift conflict guides operator to run "Проверить сейчас".
+    button("Разобрать обновление").click();
+    await flushAll();
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "inbox snapshot changed; run check first"));
+    button("Подтвердить разбор обновления · v3").click();
+    await flushAll();
+    expect(dialog.textContent).toContain("нажмите «Проверить сейчас»");
+  } finally { await unmount(component); }
+});

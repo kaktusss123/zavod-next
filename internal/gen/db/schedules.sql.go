@@ -464,7 +464,7 @@ func (q *Queries) ScheduleWatchResult(ctx context.Context, arg ScheduleWatchResu
 }
 
 const setWatchAlert = `-- name: SetWatchAlert :exec
-UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL))
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL AND alert<>'analysis_limit'))
 `
 
 type SetWatchAlertParams struct {
