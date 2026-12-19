@@ -116,7 +116,7 @@ it("adds exact selected Git project, full SHA and #seq to preview and quote even
 });
 
 it("does not add Git metadata or no-code note for GitHub PR or inbox playbook results", async () => {
-  const { component, add, dialog, summary } = await setup(reply, (view) => {
+  const { component, add, summary } = await setup(reply, (view) => {
     view.results = [
       {
         ruleId: "pr-watch", reason: "PR", outcome: "changed", seq: 10, targetSessionId: "analysis",
