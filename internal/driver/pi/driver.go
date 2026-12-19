@@ -175,8 +175,9 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	cfg.SessionID = spec.SessionID
 	cfg.LaunchAttemptID = spec.LaunchAttemptID
 	cfg.OnSpawned = onSpawned
+	s.cleanupLaunch = sync.OnceFunc(cleanup)
 	cfg.OnExit = func(err error) {
-		cleanup()
+		s.cleanupLaunch()
 		s.onExit(err)
 	}
 
@@ -191,7 +192,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 		if s.rpc != nil {
 			return s, err
 		}
-		cleanup()
+		s.cleanupLaunch()
 		return nil, err
 	}
 	if err = s.open(initCtx, dir, nativeID, provider, modelID); err != nil {

@@ -361,6 +361,7 @@ it("offers recovery when the approved Pi installation changes, including a backg
     view.background = {ownerSessionId:"owner", ruleId:"r", resultSeq:3, turnId:"start", objectId:"A", objectVersion:"1", playbookVersion:1};
     await refresh();
     expect(dialog.textContent).toContain("Условия запуска Pi изменились");
+    expect(dialog.textContent).toContain("нажмите на её название");
     expect(dialog.textContent).toContain("Перезапустить процесс");
     expect(dialog.textContent).toContain("Разговор с правилом недоступен");
     expect(button("К правилу и результату")).toBeUndefined();

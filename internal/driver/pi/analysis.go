@@ -236,14 +236,44 @@ func (d *Driver) analysisConfig(spec domain.LaunchSpec, args []string) (transpor
 	return cfg, cleanup, nil
 }
 
+// Pi records the cwd when it creates a history and requires that directory
+// on resume. Only the empty working directory outlives a launch, never its
+// profile. Keep it separate from projects and the session's own files.
+func freshAnalysisDir(root, id string) (string, error) {
+	if root == "" || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
+		return "", domain.ErrForbidden
+	}
+	cwd := filepath.Join(root, id)
+	for _, path := range []string{root, cwd} {
+		if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return "", domain.ErrForbidden
+		}
+	}
+	if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {
+		return "", domain.ErrForbidden
+	}
+	return filepath.Abs(cwd)
+}
+
 func (d *Driver) privateConfig(home string, spec domain.LaunchSpec, args []string) (transport.Config, error) {
 	var cfg transport.Config
 	dir := filepath.Join(home, "profile")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return cfg, err
+	}
 	cwd := filepath.Join(home, "empty")
-	for _, path := range []string{dir, cwd} {
-		if err := os.Mkdir(path, 0700); err != nil {
+	if spec.Analysis.Fresh {
+		var err error
+		cwd, err = freshAnalysisDir(d.cfg.AnalysisRoot, spec.SessionID)
+		if err != nil {
 			return cfg, err
 		}
+	} else if err := os.Mkdir(cwd, 0700); err != nil {
+		return cfg, err
 	}
 	path := "/usr/bin:/bin"
 	if node, err := exec.LookPath("node"); err == nil {

@@ -60,10 +60,11 @@ type Session struct {
 	sink           domain.DriverEventSink
 
 	// ready publishes rpc to the stdout and exit callbacks after process start.
-	ready        chan struct{}
-	rpc          *rpcClient
-	nativeID     string
-	needsRestart atomic.Bool
+	ready         chan struct{}
+	rpc           *rpcClient
+	cleanupLaunch func()
+	nativeID      string
+	needsRestart  atomic.Bool
 
 	// settleCtx unblocks post-turn RPC/steer waits on Close or process exit.
 	// closeCtx additionally unblocks evidence publication once Close begins.
@@ -554,7 +555,15 @@ func (s *Session) Close(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return s.rpc.stdio.Close(ctx)
+	if err := s.rpc.stdio.Close(ctx); err != nil {
+		return err
+	}
+	// Transport.Close can return before OnExit runs. Finish removing the
+	// temporary profile before shutdown, without waiting on engine callbacks.
+	if s.cleanupLaunch != nil {
+		s.cleanupLaunch()
+	}
+	return nil
 }
 
 func (s *Session) onExit(err error) {
