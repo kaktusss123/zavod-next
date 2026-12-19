@@ -34,10 +34,10 @@ func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 	if errors.Is(err, sql.ErrNoRows) {
 		run.TurnID = ""
 		var state string
-		var charge int
-		err = tx.QueryRowContext(ctx, `SELECT c.delivery_state, p.charge
- FROM command_intake c JOIN playbook_attempts p ON c.attempt_id=p.attempt_id
- WHERE c.session_id=? AND c.attempt_id=? AND c.attempt_id<>'' AND c.target_deleted=1`, id, run.AttemptID).Scan(&state, &charge)
+		var writePossible int64
+		err = tx.QueryRowContext(ctx, `SELECT delivery_state, write_possible
+ FROM command_intake
+ WHERE session_id=? AND attempt_id=? AND attempt_id<>'' AND operation='submit_input' AND target_deleted=1`, id, run.AttemptID).Scan(&state, &writePossible)
 		if errors.Is(err, sql.ErrNoRows) {
 			run.Status, run.Reason = "interrupted", "before_intake"
 			return nil
@@ -46,10 +46,15 @@ func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 			return err
 		}
 		run.Status, run.Reason = "deleted", string(domain.DeliveryStateUncertain)
-		if charge == 0 {
+		switch domain.DeliveryState(state) {
+		case domain.DeliveryStateNotSent:
 			run.Reason = string(domain.DeliveryStateNotSent)
-		} else if state == string(domain.DeliveryStateDelivered) {
-			run.Reason = state
+		case domain.DeliveryStateDispatching:
+			if writePossible == 0 {
+				run.Reason = string(domain.DeliveryStateNotSent)
+			}
+		case domain.DeliveryStateDelivered:
+			run.Reason = string(domain.DeliveryStateDelivered)
 		}
 		run.DeliveryState = run.Reason
 		return nil

@@ -508,3 +508,102 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 		t.Fatalf("dismissing result wiped analysis_limit: %q (err=%v)", row.ScheduleAlert, err)
 	}
 }
+
+func TestDeletedManualPlaybookDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		write     bool
+		finish    domain.DeliveryState
+		complete  bool
+		wantStat  string
+		wantReas  string
+		wantState string
+	}{
+		{"before write", false, "", false, "deleted", "not_sent", "not_sent"},
+		{"unconfirmed write", true, "", false, "deleted", "uncertain", "uncertain"},
+		{"delivered and completed", true, domain.DeliveryStateDelivered, true, "deleted", "delivered", "delivered"},
+		{"rejected not_sent", true, domain.DeliveryStateNotSent, false, "deleted", "not_sent", "not_sent"},
+		{"uncertain delivery", true, domain.DeliveryStateUncertain, false, "deleted", "uncertain", "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t)
+			c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownerID := c.Session.ID
+			book := &domain.Playbook{ID: "b1", Name: "OneShot", Text: "Check once", Version: 1}
+			// Keep schedules disabled (Enabled: false) just like operator manual run_playbook.
+			writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: false, Book: book})
+			state, err := s.SessionSchedules(ctx, ownerID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := inboxInput(state, "manual-child")
+			run := isolatedRun(req, "")
+			run.Result.Trigger, run.Result.Playbook = "manual", book
+			writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: false, Runs: []domain.ScheduleRun{run}})
+			if tc.write {
+				if ok, err := s.MarkIntakeWritePossible(ctx, req.Intake.Address); err != nil || !ok {
+					t.Fatalf("mark write: %v %v", ok, err)
+				}
+			}
+			if tc.finish != "" {
+				if _, err := s.FinishDelivery(ctx, req.AttemptID, tc.finish, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.complete {
+				if _, err := s.AppendEvents(ctx, req.SessionID, []domain.NewStreamEvent{{
+					StreamID: rootStreamID(req.SessionID), TurnID: req.TurnID, Kind: domain.StreamEventKindTurn,
+					PayloadJSON: []byte(`{"kind":"turn","status":"completed"}`),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			delRes, err := s.DeleteSession(ctx, req.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if delRes.OwnerSessionID != ownerID {
+				t.Fatalf("DeleteResult.OwnerSessionID = %q, want %q", delRes.OwnerSessionID, ownerID)
+			}
+			view, err := s.SessionSchedules(ctx, ownerID)
+			if err != nil || len(view.Results) != 1 || view.Results[0].Analysis == nil {
+				t.Fatalf("owner view after manual child delete: %+v, err=%v", view, err)
+			}
+			got := view.Results[0].Analysis
+			if got.Status != tc.wantStat || got.Reason != tc.wantReas || got.DeliveryState != tc.wantState || got.TurnID != "" {
+				t.Fatalf("manual deleted analysis = %+v, want status=%q reason=%q deliveryState=%q turnId=''", got, tc.wantStat, tc.wantReas, tc.wantState)
+			}
+		})
+	}
+
+	t.Run("missing intake stays interrupted before_intake", func(t *testing.T) {
+		ctx := t.Context()
+		s := openTestStore(t)
+		c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerID := c.Session.ID
+		writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{
+			Enabled: false,
+			Runs: []domain.ScheduleRun{{
+				Result: domain.ScheduleResult{
+					Outcome: "playbook", Trigger: "manual", TargetSessionID: "ghost",
+					Analysis: &domain.AnalysisRun{Status: "blocked", AttemptID: "missing-attempt", TurnID: "t1"},
+				},
+			}},
+		})
+		view, err := s.SessionSchedules(ctx, ownerID)
+		if err != nil || len(view.Results) != 1 || view.Results[0].Analysis == nil {
+			t.Fatalf("owner view: %+v, err=%v", view, err)
+		}
+		got := view.Results[0].Analysis
+		if got.Status != "interrupted" || got.Reason != "before_intake" || got.TurnID != "" {
+			t.Fatalf("missing intake = %+v, want interrupted/before_intake", got)
+		}
+	})
+}

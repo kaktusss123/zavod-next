@@ -109,3 +109,95 @@ func TestScheduleToolPrivacy(t *testing.T) {
 		t.Fatalf("projection: %s %v", data, err)
 	}
 }
+
+func TestScheduleToolNameMatchingControls(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+
+	// Positive controls: real schedule tool forms across Codex, Agy, Pi, and generic summary fallbacks.
+	positives := []struct {
+		id, name, summary, want string
+	}{
+		{"p1", "zavod_schedules", "", "zavod_schedules"},
+		{"p2", "zavod_schedule_change", "", "zavod_schedule_change"},
+		{"p3", "zavod/zavod_schedules", "zavod/zavod_schedules", "zavod_schedules"},
+		{"p4", "zavod/zavod_schedule_change", "zavod/zavod_schedule_change", "zavod_schedule_change"},
+		{"p5", "mcp__zavod__zavod_schedules", "", "zavod_schedules"},
+		{"p6", "mcp__zavod__zavod_schedule_change", "", "zavod_schedule_change"},
+		{"p7", "zavod__zavod_schedules", "", "zavod_schedules"},
+		{"p8", "zavod:zavod_schedules", "", "zavod_schedules"},
+		{"p9", "codex_apps/zavod.zavod_schedule_change", "", "zavod_schedule_change"},
+		{"p10", "MCP Tool zavod_schedules", "", "zavod_schedules"},
+		{"p11", "call_mcp_tool", "MCP Tool zavod/zavod_schedule_change", "zavod_schedule_change"},
+		{"p12", "", "zavod/zavod_schedules", "zavod_schedules"},
+		{"p13", "tool", "zavod_schedule_change", "zavod_schedule_change"},
+	}
+	for _, tc := range positives {
+		raw, err := json.Marshal(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: tc.id,
+			Name: tc.name, Summary: tc.summary, Status: domain.ToolCallStatusCompleted,
+			RawArguments: "secret-arg-" + tc.id, Output: "secret-out-" + tc.id,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+			StreamID: "root", TurnID: "pos", Kind: domain.StreamEventKindToolCall, PayloadJSON: raw,
+		}})
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("positive %s: %v %v", tc.id, evs, err)
+		}
+		var got domain.ToolCallEventPayload
+		if err := json.Unmarshal(evs[0].PayloadJSON, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Name != tc.want || got.RawArguments != "" || got.Output != "" || got.Summary != "" {
+			t.Fatalf("positive %s (%q/%q): got %+v, want redacted name=%q", tc.id, tc.name, tc.summary, got, tc.want)
+		}
+	}
+
+	// Negative controls: ordinary Codex commands, file reads, searches, and lookalike names keep output intact.
+	negatives := []struct {
+		id, name, summary, output string
+	}{
+		{"n1", "bash", "grep zavod_schedules NOTES.md", "zavod_schedules note-1"},
+		{"n2", "bash", "grep zavod_schedule_change NOTES.md", "zavod_schedule_change note-2"},
+		{"n3", "bash", "grep zavod_schedule_spec NOTES.md", "zavod_schedule_spec note-3"},
+		{"n4", "bash", "grep zavod_calendar NOTES.md", "zavod_calendar note-0"},
+		{"n5", "bash", "zavod_schedules", "exact-summary-on-bash"},
+		{"n6", "read", "docs/zavod_schedules", "file-read-output"},
+		{"n7", "web_search", "zavod_schedules", "search-output"},
+		{"n8", "zavod/zavod_schedule_spec", "zavod/zavod_schedule_spec", "spec-output"},
+		{"n9", "my_zavod_schedules", "", "custom-tool-output"},
+		{"n10", "", "grep zavod_schedules NOTES.md", "generic-grep-output"},
+		{"n11", "tool", "/tmp/zavod_schedules", "abs-path-output"},
+	}
+	for _, tc := range negatives {
+		raw, err := json.Marshal(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: tc.id,
+			Name: tc.name, Summary: tc.summary, Status: domain.ToolCallStatusCompleted,
+			Output: tc.output,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+			StreamID: "root", TurnID: "neg", Kind: domain.StreamEventKindToolCall, PayloadJSON: raw,
+		}})
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("negative %s: %v %v", tc.id, evs, err)
+		}
+		var got domain.ToolCallEventPayload
+		if err := json.Unmarshal(evs[0].PayloadJSON, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Name != tc.name || got.Summary != tc.summary || got.Output != tc.output {
+			t.Fatalf("negative %s (%q/%q) was wrongly altered: got %+v", tc.id, tc.name, tc.summary, got)
+		}
+	}
+}
