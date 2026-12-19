@@ -36,7 +36,8 @@
     hasScheduleSession?: (nodeId: string, sessionId: string) => boolean;
     onScheduleLink?: (nodeId: string, sessionId: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
-    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
+    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule">;
+    onQuote?: (node: string, session: string, text: string) => boolean;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
     summarySynced: boolean;
@@ -68,6 +69,7 @@
     firstSend,
     summary,
     scheduleApi,
+    onQuote,
     hasScheduleSession,
     onScheduleLink,
     onOpenTurn,
@@ -500,6 +502,7 @@
             {#key JSON.stringify([node.nodeId, node.nodeEpoch, session.id])}
               <SessionSchedules
                 api={scheduleApi}
+                {onQuote}
                 {onOpenTurn}
                 {hasScheduleSession}
                 {onScheduleLink}

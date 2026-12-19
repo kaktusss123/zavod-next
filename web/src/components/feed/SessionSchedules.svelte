@@ -6,6 +6,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import Playbooks from "./Playbooks.svelte";
+  import ScheduleAnswer from "./ScheduleAnswer.svelte";
   import { onMount, tick, untrack } from "svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
@@ -16,8 +17,8 @@
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn }: {
-    api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
+  let { api, summary, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
+    api: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule">;
     summary: SessionSummary;
     epoch?: string;
     owner: string;
@@ -26,6 +27,7 @@
     hasScheduleSession?: (node: string, session: string) => boolean;
     onScheduleLink?: (node: string, session: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
+    onQuote?: (node: string, session: string, text: string) => boolean;
   } = $props();
 
   const states = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
@@ -121,6 +123,7 @@
 
   let limits = $state<Record<string, number>>({});
   let open = $state(false);
+  let quoted = false;
   let view = $state<ScheduleView>();
   let busy = $state(false);
   let error = $state("");
@@ -285,6 +288,22 @@
   }
 </script>
 
+{#snippet answer(result: Result)}
+  {#if api.getScheduleMessages && epoch && result.seq && result.targetSessionId && result.targetSessionId !== summary.id &&
+    !missing(result.targetSessionId) && result.analysis?.status === "completed" && result.analysis.turnId}
+    {#key result.seq}
+      <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
+        target={result.targetSessionId} seq={result.seq} turn={result.analysis.turnId}
+        insert={onQuote && !view?.archived && !busy ? (text) => {
+          if (!onQuote?.(summary.nodeId, summary.id, text)) return false;
+          quoted = true;
+          open = false;
+          return true;
+        } : undefined} />
+    {/key}
+  {/if}
+{/snippet}
+
 <Dialog.Root bind:open>
   <Dialog.Trigger
     aria-label={alert ? `Поручения. ${outcomes[alert]}` : "Поручения"}
@@ -299,6 +318,10 @@
     <Dialog.Overlay class="fixed inset-0 bg-black/60 backdrop-blur-[1px]" style="z-index: var(--zavod-z-modal)" />
     <Dialog.Content
       data-testid="schedule-dialog"
+      onCloseAutoFocus={(event) => {
+        if (quoted) event.preventDefault();
+        quoted = false;
+      }}
       class="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-24px)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-[13px] text-text-primary shadow-2xl"
       style="z-index: var(--zavod-z-modal)"
     >
@@ -530,8 +553,9 @@
                         {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
                       </div>
                       {#if last.analysis.turnId && onOpenTurn}
-                        <button onclick={() => openTurn(last.analysis?.turnId)}>К ходу</button>
+                        <button onclick={() => follow(last.targetSessionId ?? summary.id, last.analysis?.turnId)}>К ходу</button>
                       {/if}
+                      {@render answer(last)}
                     {/if}
                     {#if grant && !grant.revoked && grant.remaining}
                       <button disabled={busy} onclick={() => change("revoke_analysis", rule)}>Отключить разборы</button>
@@ -632,6 +656,7 @@
                       {:else}
                         <button onclick={() => open = false}>Продолжить вручную</button>
                       {/if}
+                      {@render answer(result)}
                     {/if}
                     {#each result.versions ?? [] as version (version.id)}
                       <div class="flex flex-wrap items-center gap-1">

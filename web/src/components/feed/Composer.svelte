@@ -960,6 +960,16 @@
     setMenuOpen(menu, true);
   }
 
+  export function appendScheduleQuote(node: string, id: string, text: string): boolean {
+    if (!canWriteSession || node !== nodeId || id !== session?.id ||
+        node !== sessionStore.activeNodeId || id !== sessionStore.activeSessionId ||
+        sessionDraft.submitting || pending || sessionDraft.pendingHandoff) return false;
+    const next = sessionDraft.text ? sessionDraft.text + "\n\n" + text : text;
+    setActiveDraftText(next);
+    restoreTextareaCursor(next.length, true);
+    return true;
+  }
+
   export function hasOpenOverlay(): boolean {
     return (
       activeMenu !== null ||
