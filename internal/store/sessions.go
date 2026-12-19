@@ -587,12 +587,7 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 		if access, aErr := q.ScheduleAccess(ctx, sessionID); aErr == nil && access.Background != "" {
 			var bg domain.Background
 			if json.Unmarshal([]byte(access.Background), &bg) == nil && bg.OwnerSessionID != "" && bg.OwnerSessionID != sessionID {
-				ownerRow, oErr := q.GetSessionByID(ctx, bg.OwnerSessionID)
-				if oErr == nil && ownerRow.Kind != string(domain.SessionKindSubagent) {
-					ownerSessionID = bg.OwnerSessionID
-				} else if oErr != nil && !errors.Is(oErr, sql.ErrNoRows) {
-					return fmt.Errorf("check background owner before delete: %w", oErr)
-				}
+				ownerSessionID = bg.OwnerSessionID
 			}
 		} else if aErr != nil && !errors.Is(aErr, sql.ErrNoRows) {
 			return fmt.Errorf("read schedule access before delete: %w", aErr)

@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
+
+var scheduleToolRe = regexp.MustCompile(`^(?:mcp tool\s+)?(?:[a-z0-9](?:[a-z0-9_.:/-]*[a-z0-9])?(?:__|[:/.]))?(zavod_schedule_change|zavod_schedules)$`)
 
 func scheduleToolName(tool *domain.ToolCallEventPayload) string {
 	if tool == nil {
@@ -20,65 +23,20 @@ func scheduleToolName(tool *domain.ToolCallEventPayload) string {
 	if name := matchScheduleToolName(tool.Name); name != "" {
 		return name
 	}
-	if isGenericToolName(tool.Name) {
-		return matchScheduleToolName(tool.Summary)
-	}
-	return ""
-}
-
-func isGenericToolName(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch strings.ToLower(strings.TrimSpace(tool.Name)) {
 	case "", "tool", "call_mcp_tool", "mcp", "mcp_tool":
-		return true
+		return matchScheduleToolName(tool.Summary)
 	default:
-		return false
+		return ""
 	}
 }
 
 func matchScheduleToolName(raw string) string {
-	label := strings.ToLower(strings.TrimSpace(raw))
-	if label == "" {
-		return ""
-	}
-	if rest, ok := strings.CutPrefix(label, "mcp tool "); ok {
-		label = strings.TrimSpace(rest)
-	}
-	for _, target := range []string{"zavod_schedule_change", "zavod_schedules"} {
-		prefix, ok := strings.CutSuffix(label, target)
-		if !ok {
-			continue
-		}
-		if prefix == "" || validToolNamespacePrefix(prefix) {
-			return target
-		}
+	m := scheduleToolRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(raw)))
+	if len(m) == 2 {
+		return m[1]
 	}
 	return ""
-}
-
-func validToolNamespacePrefix(prefix string) bool {
-	var ns string
-	switch {
-	case strings.HasSuffix(prefix, "__"):
-		ns = strings.TrimSuffix(prefix, "__")
-	case strings.HasSuffix(prefix, "/"), strings.HasSuffix(prefix, ":"), strings.HasSuffix(prefix, "."):
-		ns = prefix[:len(prefix)-1]
-	default:
-		return false
-	}
-	if ns == "" || !isASCIIAlnum(ns[0]) || !isASCIIAlnum(ns[len(ns)-1]) {
-		return false
-	}
-	for i := 0; i < len(ns); i++ {
-		c := ns[i]
-		if !isASCIIAlnum(c) && c != '_' && c != '-' && c != '/' && c != ':' && c != '.' {
-			return false
-		}
-	}
-	return true
-}
-
-func isASCIIAlnum(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
 }
 
 // Keep reasons and results out of tool history, including partial updates.
