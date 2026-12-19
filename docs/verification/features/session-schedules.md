@@ -72,6 +72,7 @@ npm --prefix web test -- --maxWorkers=1 --minWorkers=1 SessionSchedules.test.ts 
 
 ```sh
 go test -race -count=1 ./internal/engine ./internal/workspace ./internal/store ./internal/transport/peer -run '^TestPlaybook'
+go test -race -count=1 ./internal/integration -run '^TestPlaybookInbox$'
 npm --prefix web test -- --maxWorkers=1 --minWorkers=1 SessionSchedules.test.ts VirtualList.test.ts FeedMinimap.test.ts
 ```
 

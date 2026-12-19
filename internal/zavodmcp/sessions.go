@@ -39,6 +39,13 @@ type sessionEnvelope[T any] struct {
 	Args       T      `json:"args"`
 }
 
+type scheduleChangeInput struct {
+	Action      string               `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
+	ExpectedSeq int64                `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
+	RuleID      string               `json:"ruleId,omitempty" jsonschema:"Required except for create and watch."`
+	Spec        *domain.ScheduleSpec `json:"spec,omitempty" jsonschema:"Required for create, watch and edit only."`
+}
+
 type listNodesInput struct {
 	NodeID          string `json:"nodeId,omitempty" jsonschema:"Optional target node ID or 'local' to filter to a single node."`
 	Harness         string `json:"harness,omitempty" jsonschema:"Optional harness name (e.g. codex, agy, pi) to filter harnesses. Implies includeModels=true unless includeModels is explicitly false."`
@@ -301,7 +308,14 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	}
 
 	addSessionTool[struct{}](server, client, "zavod_schedules", "Read this session's notification rules, recent results, gitTargets, reviewTargets, available playbook references, inboxTargets and seq. Requires operator opt-in. Never starts a model. Keep private results in this session.", sessionBridgeSchedulesPath, readOnly)
-	addSessionTool[domain.ScheduleChange](server, client, "zavod_schedule_change", "Read zavod_schedules first for expectedSeq and targets. Use create for timed reminders or missing review checks. For a paused daily playbook draft include playbookId and playbookVersion from playbooks, optionally bindingId from inboxTargets to analyze new items in zavod-inbox.json. Only the operator can change or run these drafts. Use watch with daily=false and one deadline for the first change, selecting either bindingId from gitTargets (HEAD) or reviewUrl from reviewTargets (new published review on current head). Watches continue until cancelled. Use check for an immediate reread. Edit only timing on a watch with an open deadline or when an alert is pending. Pause, resume or cancel by ruleId. A daily check runs once after missed days. No permission changes, acknowledgement, dismissal or model calls.", sessionBridgeScheduleChangePath, mutating)
+	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
+		"Read zavod_schedules first for expectedSeq and targets. Use create for timed reminders or missing review checks. "+
+			"For a paused daily playbook draft use create with spec.daily=true, spec.playbookId and spec.playbookVersion from playbooks. "+
+			"Add spec.bindingId from inboxTargets only for new items in zavod-inbox.json. Only the operator can change or run these drafts. "+
+			"Use watch with spec.daily=false and one deadline for the first change, selecting either spec.bindingId from gitTargets (HEAD) or spec.reviewUrl from reviewTargets (new published review on current head). "+
+			"Watches continue until cancelled. Use check for an immediate reread of a watch. Edit only timing on a watch with an open deadline or when an alert is pending. "+
+			"Pause, resume or cancel by ruleId. A daily check runs once after missed days. No permission changes, acknowledgement, dismissal or model calls.",
+		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
 	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
 	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)

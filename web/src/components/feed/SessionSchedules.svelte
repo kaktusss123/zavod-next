@@ -447,7 +447,13 @@
                 <p>Авторазбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
               {#if !view.enabled && !view.analysisOnly}
-                <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.{#if view.supportsWatch}{" "}Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.{/if}{#if view.supportsPlaybooks}{" "}Сможет подготовить правило для инструкции на паузе.{/if}</p>
+                <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.</p>
+                {#if view.supportsWatch}
+                  <p>Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.</p>
+                {/if}
+                {#if view.supportsPlaybooks}
+                  <p>Сможет подготовить правило для инструкции на паузе.</p>
+                {/if}
               {/if}
               {#if !view.supportsWatch}<p>Для наблюдения за изменениями обновите Завод на этой машине.</p>{/if}
               <div class="flex flex-wrap gap-2">

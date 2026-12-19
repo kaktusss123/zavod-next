@@ -257,6 +257,39 @@ func connectPeerForMCPTest(t *testing.T, ctx context.Context, hubNode, peerNode 
 	}
 }
 
+func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
+	t.Helper()
+	raw, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Properties map[string]json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	fields := schema.Properties
+	if len(fields) != 4 {
+		t.Errorf("unexpected schedule input: %s", raw)
+	}
+	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("missing schedule argument %s", key)
+		}
+	}
+	for _, key := range []string{"playbookId", "playbookVersion", "bindingId", "daily"} {
+		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
+			t.Errorf("missing or undocumented spec.%s", key)
+		}
+	}
+	if !strings.Contains(tool.Description, "spec.daily=true") {
+		t.Error("missing daily playbook requirement")
+	}
+}
+
 func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -309,6 +342,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	toolNames := make([]string, 0, len(toolList.Tools))
 	for _, tl := range toolList.Tools {
 		toolNames = append(toolNames, tl.Name)
+		if tl.Name == "zavod_schedule_change" {
+			checkScheduleTool(t, tl)
+		}
 	}
 	slices.Sort(toolNames)
 	wantTools := []string{
@@ -485,6 +521,10 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	}
 	seq := grantSchedules(hubNode, callerSess.ID)
 	spec := domain.ScheduleSpec{Reason: privateReason, Zone: "UTC", At: "2099-02-01T12:00"}
+	// Dropping misplaced playbook fields would create an ordinary reminder.
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
+	})
 	callOK("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": spec})
 	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) {
 		t.Fatalf("missing own rule: %s", raw)
