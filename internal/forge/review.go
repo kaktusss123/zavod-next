@@ -50,7 +50,7 @@ type reviewResponse struct {
 						Author      reviewAuthor
 						State       string
 						SubmittedAt *time.Time
-						Commit      struct{ OID string }
+						Commit      json.RawMessage
 					}
 				}
 			}
@@ -124,11 +124,24 @@ func (c *Client) readReviews(ctx context.Context, target string, watch bool) (do
 		case "DISMISSED":
 			continue
 		case "APPROVED", "CHANGES_REQUESTED", "COMMENTED":
-			if r.SubmittedAt == nil || r.Author.Login == "" || !reviewSHA.MatchString(r.Commit.OID) {
+			// GitHub may return a null commit. Keep its published ID above,
+			// but only the current head needs an author and submission time.
+			if string(r.Commit) == "null" {
+				continue
+			}
+			var commit struct{ OID string }
+			if json.Unmarshal(r.Commit, &commit) != nil || !reviewSHA.MatchString(commit.OID) {
 				complete = false
 				continue
 			}
-			if r.Commit.OID == item.HeadRefOid && !strings.EqualFold(r.Author.Login, item.Author.Login) {
+			if commit.OID != item.HeadRefOid {
+				continue
+			}
+			if r.SubmittedAt == nil || r.Author.Login == "" {
+				complete = false
+				continue
+			}
+			if !strings.EqualFold(r.Author.Login, item.Author.Login) {
 				out.Versions = append(out.Versions, domain.ScheduleVersion{ID: r.ID, State: r.State, SubmittedAt: r.SubmittedAt})
 				if !watch {
 					return out, nil

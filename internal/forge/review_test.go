@@ -49,6 +49,7 @@ func TestGitHubReview(t *testing.T) {
 	}{
 		{"", 0, false, false},
 		{review, 1, true, false},
+		{strings.ReplaceAll(review, `{"oid":"`+head+`"}`, "null"), 1, false, false},
 		{strings.ReplaceAll(review, "other", "author"), 1, false, false},
 		{strings.ReplaceAll(review, head, "abcdef0123456789012345678901234567890123"), 1, false, false},
 		{strings.ReplaceAll(review, "APPROVED", "PENDING"), 1, false, false},
@@ -76,12 +77,21 @@ func TestGitHubReview(t *testing.T) {
 func TestReviewSnapshot(t *testing.T) {
 	const head = "0123456789012345678901234567890123456789"
 	const review = `{"id":"R","author":{"login":"other"},"state":"COMMENTED","commit":{"oid":"` + head + `"},"submittedAt":"2026-01-01T00:00:00Z"}`
+	const commit = `"commit":{"oid":"` + head + `"}`
+	noAuthor := strings.ReplaceAll(review, `{"login":"other"}`, "null")
+	previous := strings.ReplaceAll(strings.ReplaceAll(noAuthor, head, strings.Repeat("a", 40)), `"R"`, `"previous"`)
+	unbound := strings.ReplaceAll(strings.ReplaceAll(review, commit, `"commit":null`), `"R"`, `"unbound"`)
 	for _, tc := range []struct {
 		nodes                      string
 		count, published, versions int
 		fail                       bool
 	}{
 		{review, 1, 1, 1, false},
+		{previous + "," + unbound, 2, 2, 0, false},
+		{previous + "," + unbound + "," + review, 3, 3, 1, false},
+		{noAuthor, 1, 0, 0, true},
+		{strings.ReplaceAll(review, commit+",", ""), 1, 0, 0, true},
+		{strings.ReplaceAll(review, head, "invalid"), 1, 0, 0, true},
 		{review, 105, 0, 0, true},
 		{strings.ReplaceAll(review, "COMMENTED", "PENDING"), 1, 0, 0, false},
 		{strings.ReplaceAll(review, "COMMENTED", "DISMISSED"), 1, 1, 0, false},
