@@ -20,6 +20,22 @@
     turnHasAgentActivity = false,
   }: Props = $props();
 
+  function observationLabel(text: string) {
+    const prefix = "Observation data (JSON):\n";
+    if (text.startsWith(prefix)) {
+      try {
+        const data = JSON.parse(text.slice(prefix.length));
+        if (typeof data?.goal === "string" && typeof data.head === "string") {
+          const object = data.project || data.reviewUrl;
+          return [data.goal, typeof object === "string" && object, data.head.slice(0, 8)].filter(Boolean).join(" · ");
+        }
+      } catch {
+        // Preserve the original message if the observation format is unfamiliar.
+      }
+    }
+    return "Данные наблюдения";
+  }
+
   const label = $derived(
     message.origin === "schedule_analysis" ? "Авторазбор по наблюдению" :
     message.text.includes("restarted the agent process")
@@ -76,7 +92,7 @@
 
   {#if message.origin === "schedule_analysis"}
     <details class="max-w-full text-xs text-text-secondary">
-      <summary class="cursor-pointer">Данные наблюдения</summary>
+      <summary class="cursor-pointer [overflow-wrap:anywhere]">{observationLabel(message.text)}</summary>
       <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</pre>
     </details>
   {/if}

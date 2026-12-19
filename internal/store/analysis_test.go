@@ -79,6 +79,64 @@ func TestAnalysisObservationSharesInputTransaction(t *testing.T) {
 	}
 }
 
+func TestAnalysisProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
+	for _, state := range []domain.DeliveryState{domain.DeliveryStateUncertain, domain.DeliveryStateDelivered} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t)
+			c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi", Title: "Repository changes"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := c.Session.ID
+			events, err := s.UpdateSchedule(ctx, id, nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+				identity := &domain.IntakeIdentity{Address: domain.IntakeAddress{NodeID: v.NodeID, NodeEpoch: v.NodeEpoch, CommandID: "input"}, Operation: domain.IntakeInput, Fingerprint: "hash"}
+				return domain.ScheduleUpdate{
+					Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"},
+					Rule:   &domain.Schedule{ID: "one", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: "attempt"}},
+					Result: &domain.ScheduleResult{RuleID: "one", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: "turn", AttemptID: "attempt"}},
+					Input:  &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "New change", Intake: identity},
+				}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.FinishDelivery(ctx, "attempt", state, ""); err != nil {
+				t.Fatal(err)
+			}
+			want := "analysis_uncertain"
+			if state == domain.DeliveryStateDelivered {
+				want = "analysis_failed"
+				if _, err = s.AppendEvents(ctx, id, []domain.NewStreamEvent{{Kind: domain.StreamEventKindTurn, TurnID: "turn", PayloadJSON: []byte(`{"kind":"turn","status":"failed"}`)}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(want string) {
+				t.Helper()
+				summary, err := s.GetShellSession(ctx, "", id)
+				if err != nil || summary.ScheduleAlert != want {
+					t.Fatalf("alert = %q, err = %v, want %q", summary.ScheduleAlert, err, want)
+				}
+			}
+			check(want)
+			if _, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+				return domain.ScheduleUpdate{Enabled: true,
+					Rule:   &domain.Schedule{ID: "two", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "C"}},
+					Result: &domain.ScheduleResult{RuleID: "two", Outcome: domain.ScheduleChanged}}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check(want)
+			if _, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+				return domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "one", ResultSeq: events[0].Seq}}, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			check(domain.ScheduleChanged)
+		})
+	}
+}
+
 func TestAnalysisDeliveryBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

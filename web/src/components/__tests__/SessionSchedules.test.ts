@@ -73,6 +73,48 @@ it("binds analysis to the offered plan, shows refusals and keeps the restriction
   }
 });
 
+it("keeps each approval limit local to its plan and shows one status for an analysed version", async () => {
+  const { api, dialog, component, view, refresh, button } = await open();
+  try {
+    view.enabled = view.analysisOnly = view.supportsWatch = true;
+    view.analysisTarget = { modelId: "pi", thinkingLevel: "high", endpoint: "local", instruction: "Observe" };
+    view.rules = ["one", "two"].map((id) => ({
+      id, sessionId: summary.id, revision: 1, state: "active", alert: "changed",
+      spec: { bindingId: id, reason: id, zone: "UTC", at: "10:00", daily: false },
+      watch: { initialHead: "A", head: "B", projectName: id, unavailable: false }, analysisPlan: "plan-" + id,
+    }));
+    view.results = [{ ruleId: "one", reason: "one", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
+      analysis: { status: "uncertain" } }];
+    await refresh();
+    const inputs = () => [...dialog.querySelectorAll<HTMLInputElement>('input[type="number"]')];
+    const edit = async (value: string) => {
+      const input = inputs()[0]!;
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+    };
+    await edit("6");
+    expect(inputs().map((i) => i.value)).toEqual(["6", "1"]);
+    expect(dialog.textContent).not.toContain("потеряют доступ");
+    expect(dialog.textContent?.match(/Новая версия/g)).toHaveLength(1);
+    expect(dialog.textContent).toContain("Исход неизвестен");
+    await edit("");
+    expect(inputs()[0]!.value).toBe("");
+    expect(dialog.textContent).not.toContain("NaN");
+    await edit("6");
+    button("Разрешить авторазбор · лимит 1").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "approve_analysis", expectedSeq: 8, ruleId: "two", plan: "plan-two", limit: 1,
+    });
+    view.rules[0]!.analysisPlan = "replacement";
+    await refresh();
+    expect(inputs().map((i) => i.value)).toEqual(["1", "1"]);
+  } finally {
+    await unmount(component);
+  }
+});
+
 it("requires explicit operator consent and uses the schedule revision from the owner", async () => {
   const { component, api, dialog } = await open();
   try {

@@ -818,6 +818,26 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     }
   });
 
+  it("translates only the generic Pi error in failed result previews", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = {
+      "node-local": (["failed", "completed"] as const).map((status) => makeSummary("node-local", status, {
+        title: "Preview", status: "idle",
+        result: { turnId: "t-1", status, text: "Pi reported a failed turn" },
+      })),
+    };
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const preview = (id: string) => host.querySelector(`[data-testid="session-card-node-local-${id}"] p`)?.textContent;
+      expect(preview("failed")).toContain("Не удалось получить ответ модели");
+      expect(preview("completed")).toContain("Pi reported a failed turn");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("sanitizes markdown links and inline code in SessionCard result preview", async () => {
     const stores = createTestStores();
     stores.shell.sessionsByNode = {

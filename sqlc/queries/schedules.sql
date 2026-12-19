@@ -94,6 +94,17 @@ UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 -- name: ListScheduleSignals :many
 SELECT a.session_id, a.seq, a.analysis,
  CAST(CASE WHEN a.analysis='' THEN '' ELSE COALESCE((
+   SELECT json_extract(r.result,'$.analysis') FROM stream_events e
+   CROSS JOIN session_schedule_results r ON r.session_id=e.session_id
+    AND CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)=e.turn_id
+   WHERE e.session_id=a.session_id AND r.signal='changed'
+    AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
+    AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
+      THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
+       AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
+       AND json_extract(e.payload_json,'$.deliveryEvidence') IS NULL
+      ELSE 0 END
+   ORDER BY e.seq DESC LIMIT 1),(
    SELECT json_extract(result,'$.analysis') FROM session_schedule_results
     WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
  CAST(COALESCE((SELECT r.alert FROM session_schedules r

@@ -65,7 +65,7 @@
     if (id && onOpenTurn?.(id)) open = false;
     else error = "Ход пока не загружен. Сверьте историю сессии.";
   }
-  let limit = $state(1);
+  let limits = $state<Record<string, number>>({});
   let open = $state(false);
   let view = $state<ScheduleView>();
   let busy = $state(false);
@@ -131,6 +131,7 @@
       error = "";
       if (!open) {
         draft = undefined;
+        limits = {};
         before = undefined;
         checked = "";
       }
@@ -163,9 +164,9 @@
     busy = true;
     error = "";
     const body: Change = { action, expectedSeq: view.seq, ruleId: rule?.id };
-    if (action === "approve_analysis") {
-      body.plan = rule?.analysisPlan;
-      body.limit = limit;
+    if (action === "approve_analysis" && rule?.analysisPlan) {
+      body.plan = rule.analysisPlan;
+      body.limit = limits[rule.analysisPlan] ?? 1;
     }
     if (result) {
       body.ruleId = result.ruleId;
@@ -178,6 +179,7 @@
     }
     try {
       await api.changeSchedule(summary.nodeId, summary.id, body);
+      if (body.plan) delete limits[body.plan];
       if (!result) before = undefined;
       if (action === "check" && rule) checked = rule.id;
       draft = undefined;
@@ -378,6 +380,7 @@
               </div>
               {#if !view.enabled && openRules.length}<p>Проверки выключены. При включении просроченные поручения сработают по одному разу.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
+                {@const last = rule.watch && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
                 <section class="space-y-1.5 rounded-lg border border-border-default p-3">
                   <div class="flex items-start justify-between gap-2">
                     <h3 class="font-medium">{rule.spec.reason}</h3>
@@ -389,12 +392,11 @@
                   {#if rule.watch}
                     <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
                     {@const grant = rule.analysis}
-                    {@const last = view.results.find((item) => item.ruleId === rule.id && !item.hidden)}
                     {#if grant}
                       <div>Авторазбор · {grant.revoked ? "отключён" : grant.remaining ? `осталось ${grant.remaining} из ${grant.limit}` : "лимит исчерпан"}</div>
                     {/if}
-                    {#if !before && last?.analysis}
-                      <div role="status" class={["failed","uncertain","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
+                    {#if last?.analysis}
+                      <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
                       </div>
                       {#if last.analysis.turnId && onOpenTurn}
@@ -405,6 +407,8 @@
                       <button disabled={busy} onclick={() => change("revoke_analysis", rule)}>Отключить разборы</button>
                     {:else if rule.analysisPlan && view.analysisTarget}
                       {#key rule.analysisPlan}
+                        {@const plan = rule.analysisPlan}
+                        {@const limit = limits[plan] ?? 1}
                         {@const model = view.analysisTarget}
                         <details class="space-y-2">
                           <summary class="cursor-pointer py-2 text-accent">Настроить авторазбор</summary>
@@ -412,16 +416,21 @@
                           <div>{owner} · Pi · {model.modelId} · {model.thinkingLevel}</div>
                           <p>{model.endpoint}</p>
                           <p>Модель получит историю разговора, причину наблюдения, объект и версии. Задача — кратко объяснить изменение и открытые вопросы.</p>
-                          <strong>Сессия останется в режиме «Только анализ» даже после отзыва. Ручной ввод без инструментов, MCP и смены модели. Другие агенты потеряют доступ к истории.</strong>
+                          {#if view.analysisOnly}
+                            <p>Режим «Только анализ» уже действует. История закрыта для других агентов.</p>
+                          {:else}
+                            <strong>Сессия останется в режиме «Только анализ» даже после отзыва. Ручной ввод без инструментов, MCP и смены модели. Другие агенты потеряют доступ к истории.</strong>
+                          {/if}
                           <details>
                             <summary class="cursor-pointer py-2">Инструкция и версия плана</summary>
                             <p>{model.instruction}</p>
                             <p>План {rule.analysisPlan} · правило {rule.id} · объект {rule.spec.bindingId ?? rule.spec.reviewUrl} · машина {view.nodeId} · сессия {view.sessionId}</p>
                           </details>
                           <label>Лимит ходов (1–10)
-                            <input type="number" min="1" max="10" bind:value={limit} />
+                            <input type="number" min="1" max="10" value={Number.isFinite(limit) ? limit : ""}
+                              oninput={(event) => limits[plan] = event.currentTarget.valueAsNumber} />
                           </label>
-                          <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < 1 || limit > 10} onclick={() => change("approve_analysis", rule)}>Разрешить авторазбор · лимит {limit}</button>
+                          <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < 1 || limit > 10} onclick={() => change("approve_analysis", rule)}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
                         </details>
                       {/key}
                     {/if}
@@ -439,7 +448,7 @@
                   {#if rule.state === "paused"}
                     <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}</p>
                   {/if}
-                  {#if rule.alert && !(rule.watch && rule.alert === "unavailable")}
+                  {#if rule.alert && !(rule.watch && rule.alert === "unavailable") && !(last?.analysis && rule.alert === "changed")}
                     <div class={rule.alert === "unavailable" ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : outcomes[rule.alert]}</div>
                   {/if}
                   <div class="flex flex-wrap gap-1.5 pt-1">
@@ -470,7 +479,7 @@
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
                     {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
                     {#if result.analysis}
-                      <div class={["failed","uncertain","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
+                      <div class={["failed","uncertain","interrupted","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(result.analysis)}
                       </div>
                       {#if result.analysis.turnId && onOpenTurn}

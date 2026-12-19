@@ -60,7 +60,7 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 	}
 	signals := make(map[string]db.ListScheduleSignalsRow, len(rows))
 	for _, r := range rows {
-		if r.Alert == domain.ScheduleChanged && r.Run != "" {
+		if r.Alert != domain.ScheduleUnavailable && r.Run != "" {
 			var run domain.AnalysisRun
 			if err := json.Unmarshal([]byte(r.Run), &run); err != nil {
 				return nil, err
@@ -68,11 +68,15 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 			if err := projectAnalysis(ctx, tx, q, r.SessionID, &run); err != nil {
 				return nil, err
 			}
-			switch run.Status {
-			case "failed", "completed", "blocked":
-				r.Alert = "analysis_" + run.Status
-			case "uncertain", "interrupted":
+			switch {
+			case run.Status == "failed":
+				r.Alert = "analysis_failed"
+			case run.Status == "uncertain" || run.Status == "interrupted":
 				r.Alert = "analysis_uncertain"
+			case r.Alert != domain.ScheduleChanged:
+				// Keep unrelated notifications ahead of ordinary completions.
+			case run.Status == "completed" || run.Status == "blocked":
+				r.Alert = "analysis_" + run.Status
 			default:
 				r.Alert = "analysis_running"
 			}

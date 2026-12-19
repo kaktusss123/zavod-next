@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
+  import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
     ProjectRef,
@@ -356,14 +357,11 @@
   });
   const taskHref = $derived(safeExternalHttpUrl(item.task?.url));
 
-  const sanitizedPreview = $derived(
-    item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
-  );
-  const sanitizedTooltipPreview = $derived(
-    item.result?.text
-      ? sanitizeSessionPreview(item.result.text, { preserveNewlines: true })
-      : "",
-  );
+  const previewText = $derived(item.result?.status === "failed"
+    ? piFailureLabel(item.result.text) ?? item.result.text
+    : item.result?.text ?? "");
+  const sanitizedPreview = $derived(sanitizeSessionPreview(previewText));
+  const sanitizedTooltipPreview = $derived(sanitizeSessionPreview(previewText, { preserveNewlines: true }));
 
   const showPreview = $derived(
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,

@@ -83,7 +83,9 @@ func (e *Engine) analysisBlock(ctx context.Context, s domain.Session) string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.syncFromStoreLocked(s)
-	if rt.dispatching || rt.queuePending || rt.queuePaused || rt.titleGeneratingLocked() || rt.sandboxRestartRequired || driverNeedsRestart(rt.driverSession) {
+	// A pending project restart belongs to the ordinary process. The first
+	// approval retires it before any analysis can use the new configuration.
+	if rt.dispatching || rt.queuePending || rt.queuePaused || rt.titleGeneratingLocked() || driverNeedsRestart(rt.driverSession) {
 		return "busy"
 	}
 	return ""
