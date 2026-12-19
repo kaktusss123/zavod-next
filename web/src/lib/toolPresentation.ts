@@ -1538,20 +1538,89 @@ function parseSchedule(tool: XRayToolCall) {
   }
 }
 
-export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory | "wait" {
-  if (parseSchedule(tool)) return "wait";
-  if (tool.category !== "bash") return tool.category;
-  // Collapsed groups need the program name, never test results from stdout.
-  const parsed = parseShellCommand(resolveToolRawInput(tool));
-  if (parsed.parsed) {
-    if (SHELL_SEARCH_PROGS.has(parsed.firstProg)) {
-      return "search";
+const SHELL_BOILERPLATE_PROGS = new Set(["export", "unset", "set", "shopt", "setopt"]);
+const DISPLAY_CATEGORY_CACHE_MAX = 4096;
+const displayCategoryByTool = new WeakMap<XRayToolCall, ToolCallCategory | "wait">();
+const bashDisplayCategoryByKey = new Map<string, ToolCallCategory>();
+
+function resolveShellDisplayCategory(rawCommand: string): ToolCallCategory {
+  const unwrapped = unwrapShellCommand(rawCommand);
+  try {
+    const rawSegs = splitShellSegments(unwrapped);
+    let candidate: ReturnType<typeof analyzeSegment> | null = null;
+    let skippedCd = false;
+    for (let i = 0; i < rawSegs.length; i += 1) {
+      const seg = analyzeSegment(rawSegs[i]!);
+      if (seg.words.length === 0 || isEchoSeparator(seg)) continue;
+      if (UNEXPECTED_LEADING.has(seg.words[seg.progAt]?.raw ?? "")) {
+        return "bash";
+      }
+      if (candidate === null) {
+        candidate = seg;
+        continue;
+      }
+      // Drop leading shell setup boilerplate (`export`, `unset`, `set`, `shopt`, `setopt`)
+      // and at most one leading `cd <dir>` whenever a substantive command follows.
+      if (SHELL_BOILERPLATE_PROGS.has(candidate.prog)) {
+        candidate = seg;
+        continue;
+      }
+      if (
+        !skippedCd &&
+        candidate.prog === "cd" &&
+        candidate.cmdWords.length === 2 &&
+        candidate.env.length === 0 &&
+        candidate.words.length === 2
+      ) {
+        skippedCd = true;
+        candidate = seg;
+        continue;
+      }
+      // Once the first substantive command is known and is not a read/search
+      // program, remaining segments cannot change the display category.
+      if (!SHELL_SEARCH_PROGS.has(candidate.prog) && !SHELL_READ_PROGS.has(candidate.prog)) {
+        return "bash";
+      }
     }
-    if (SHELL_READ_PROGS.has(parsed.firstProg)) {
-      return "read";
+    if (!candidate) return "bash";
+    if (SHELL_SEARCH_PROGS.has(candidate.prog)) return "search";
+    if (SHELL_READ_PROGS.has(candidate.prog)) return "read";
+    return "bash";
+  } catch {
+    return "bash";
+  }
+}
+
+export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory | "wait" {
+  const cached = displayCategoryByTool.get(tool);
+  if (cached !== undefined) return cached;
+
+  let result: ToolCallCategory | "wait";
+  if (parseSchedule(tool)) {
+    result = "wait";
+  } else if (tool.category !== "bash") {
+    result = tool.category;
+  } else {
+    const cacheKey = tool.rawArguments
+      ? `a:${tool.rawArguments}`
+      : `s:${tool.summary ?? tool.name}`;
+    const byKey = bashDisplayCategoryByKey.get(cacheKey);
+    if (byKey !== undefined) {
+      result = byKey;
+    } else {
+      // Collapsed groups only need the first program name, never secret-redacted
+      // full script rendering or stdout test summaries.
+      result = resolveShellDisplayCategory(resolveToolRawInput(tool));
+      if (bashDisplayCategoryByKey.size >= DISPLAY_CATEGORY_CACHE_MAX) {
+        const oldest = bashDisplayCategoryByKey.keys().next().value;
+        if (oldest !== undefined) bashDisplayCategoryByKey.delete(oldest);
+      }
+      bashDisplayCategoryByKey.set(cacheKey, result);
     }
   }
-  return "bash";
+
+  displayCategoryByTool.set(tool, result);
+  return result;
 }
 
 /**

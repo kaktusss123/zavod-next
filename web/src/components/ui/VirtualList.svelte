@@ -516,6 +516,15 @@
       const initialGetItemKey = getItemKey;
       const initialOverscan = overscan;
 
+      let initialOffset = 0;
+      if (followBottom && pinnedToBottom && initialItems.length > 0) {
+        let estimatedTotal = 0;
+        for (let i = 0; i < initialItems.length; i += 1) {
+          estimatedTotal += initialEstimateSize(i);
+        }
+        initialOffset = Math.max(0, estimatedTotal - (el.clientHeight || 0));
+      }
+
       const instance = new Virtualizer<HTMLDivElement, HTMLElement>({
         count: initialItems.length,
         getScrollElement: () => el,
@@ -524,6 +533,7 @@
           const item = latestItems[index];
           return item !== undefined ? initialGetItemKey(item, index) : index;
         },
+        initialOffset,
         overscan: initialOverscan,
         scrollToFn: elementScroll,
         observeElementRect,

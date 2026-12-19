@@ -373,6 +373,15 @@ function closeOpenAssistant(turn: XRayTurn): void {
   }
 }
 
+function closeOpenThinking(turn: XRayTurn): void {
+  const lastSeg = turn.segments[turn.segments.length - 1];
+  if (!lastSeg || lastSeg.kind !== "action_group") return;
+  const lastAction = lastSeg.actions[lastSeg.actions.length - 1];
+  if (lastAction && lastAction.kind === "thinking" && !lastAction.finished) {
+    lastAction.finished = true;
+  }
+}
+
 function createActionGroup(id: string, firstAction: XRayActionItem): XRayActionGroup {
   return {
     kind: "action_group",
@@ -720,6 +729,113 @@ function computeSafeTailMeta(
   };
 }
 
+function isSameXRayMessage(a: XRayMessage, b: XRayMessage): boolean {
+  return (
+    a.id === b.id &&
+    a.seq === b.seq &&
+    a.role === b.role &&
+    a.text === b.text &&
+    a.streaming === b.streaming &&
+    a.phase === b.phase &&
+    a.origin === b.origin &&
+    a.deliveryState === b.deliveryState &&
+    a.deliveryAttemptId === b.deliveryAttemptId &&
+    a.attachments.length === b.attachments.length &&
+    a.delivery?.outcome === b.delivery?.outcome &&
+    a.delivery?.receiptState === b.delivery?.receiptState &&
+    a.delivery?.firstRegisteredSeq === b.delivery?.firstRegisteredSeq
+  );
+}
+
+function isSameXRayAction(a: XRayActionItem, b: XRayActionItem): boolean {
+  if (a.kind !== b.kind || a.id !== b.id || a.seq !== b.seq) return false;
+  if (a.kind === "thinking" && b.kind === "thinking") {
+    return a.finished === b.finished && a.text === b.text;
+  }
+  if (a.kind === "tool_call" && b.kind === "tool_call") {
+    return (
+      a.status === b.status &&
+      a.name === b.name &&
+      a.category === b.category &&
+      a.statusReason === b.statusReason &&
+      a.startedAt === b.startedAt &&
+      a.cwd === b.cwd &&
+      a.exitCode === b.exitCode &&
+      a.lineCount === b.lineCount &&
+      a.summary === b.summary &&
+      a.rawArguments === b.rawArguments &&
+      a.output === b.output &&
+      a.outputTruncated === b.outputTruncated &&
+      a.error === b.error &&
+      a.childStreamId === b.childStreamId &&
+      (a.childOutcomes?.length ?? 0) === (b.childOutcomes?.length ?? 0) &&
+      a.secretFile?.id === b.secretFile?.id
+    );
+  }
+  return false;
+}
+
+function isSameTurnSegment(a: XRayTurnSegment, b: XRayTurnSegment): boolean {
+  if (a.kind !== b.kind || a.id !== b.id) return false;
+  switch (a.kind) {
+    case "user_message":
+    case "assistant_message":
+      return isSameXRayMessage(
+        a.message,
+        (b as Extract<XRayTurnSegment, { kind: typeof a.kind }>).message,
+      );
+    case "action_group": {
+      const other = b as XRayActionGroup;
+      if (
+        a.actions.length !== other.actions.length ||
+        a.hasRunningAction !== other.hasRunningAction ||
+        a.hasFailedAction !== other.hasFailedAction ||
+        a.actionSummary !== other.actionSummary
+      ) {
+        return false;
+      }
+      for (let i = 0; i < a.actions.length; i += 1) {
+        if (!isSameXRayAction(a.actions[i]!, other.actions[i]!)) return false;
+      }
+      return true;
+    }
+    case "compaction": {
+      const other = b as XRayCompactionSegment;
+      return (
+        a.running === other.running &&
+        a.tokensBefore === other.tokensBefore &&
+        a.tokensAfter === other.tokensAfter &&
+        a.estimatedTokensAfter === other.estimatedTokensAfter &&
+        a.summary === other.summary
+      );
+    }
+    case "dialog_series": {
+      const other = b as XRayDialogSeries;
+      if (a.entries.length !== other.entries.length) return false;
+      for (let i = 0; i < a.entries.length; i += 1) {
+        const ea = a.entries[i]!;
+        const eb = other.entries[i]!;
+        if (ea.requestId !== eb.requestId || ea.state !== eb.state || ea.seq !== eb.seq) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+}
+
+function reuseUnchangedTurnSegments(prevTurn: XRayTurn, nextTurn: XRayTurn): XRayTurn {
+  const limit = Math.min(prevTurn.segments.length, nextTurn.segments.length);
+  for (let i = 0; i < limit; i += 1) {
+    const prevSeg = prevTurn.segments[i]!;
+    const nextSeg = nextTurn.segments[i]!;
+    if (isSameTurnSegment(prevSeg, nextSeg)) {
+      nextTurn.segments[i] = prevSeg;
+    }
+  }
+  return nextTurn;
+}
+
 /**
  * Projects stream turns incrementally when newly appended events only extend
  * the active tail turn on `streamId`. Preserves exact `XRayTurn` object
@@ -825,7 +941,7 @@ export function projectStreamTurnsIncremental(
         });
         if (tailTurns.length === 1 && tailTurns[0].id === lastTurn.id) {
           const nextTurns = prev.turns.slice(0, -1);
-          nextTurns.push(tailTurns[0]);
+          nextTurns.push(reuseUnchangedTurnSegments(lastTurn, tailTurns[0]));
           return {
             resetEpoch,
             streamId,
@@ -1031,6 +1147,7 @@ export function projectStreamTurns(
   }): void => {
     if (entry.emitted) return;
     closeOpenAssistant(entry.turn);
+    closeOpenThinking(entry.turn);
     entry.turn.segments.push({
       kind: "user_message",
       id: entry.msg.id,
@@ -1204,6 +1321,7 @@ export function projectStreamTurns(
           });
         } else {
           const turn = resolveTurn(ev, false);
+          closeOpenThinking(turn);
           const messageId = nonEmptyString(payload.messageId);
           const byId = getTurnAssistantMessages(turn);
           const matchedById = messageId ? byId.get(messageId) : undefined;
@@ -1464,6 +1582,7 @@ export function projectStreamTurns(
           };
         } else {
           closeOpenAssistant(turn);
+          closeOpenThinking(turn);
           const toolItem: XRayToolCall = {
             kind: "tool_call",
             id: payload.toolCallId,
@@ -1588,6 +1707,7 @@ export function projectStreamTurns(
           }
           const turn = resolveTurn(ev);
           closeOpenAssistant(turn);
+          closeOpenThinking(turn);
           const lastSeg = turn.segments[turn.segments.length - 1];
           if (lastSeg && lastSeg.kind === "dialog_series") {
             const nextIndex = lastSeg.entries.length;
@@ -1618,6 +1738,7 @@ export function projectStreamTurns(
           break;
         }
         closeOpenAssistant(turn);
+        closeOpenThinking(turn);
         const last = turn.segments[turn.segments.length - 1];
         // Older Codex histories can contain a bare marker followed by its details.
         const legacy = !phase && !compactionId && last?.kind === "compaction" &&

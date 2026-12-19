@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -458,5 +459,80 @@ func TestCodexSubagentLifecycleNeverSticksRunning(t *testing.T) {
 				t.Fatalf("collab call targeting root must not emit root as child outcome: %+v", tc.ChildOutcomes)
 			}
 		}
+	}
+}
+
+func TestCodexToolOutputDeltaThrottlesAndOmitsRepeatedArguments(t *testing.T) {
+	t.Parallel()
+	sink := &localEventSink{}
+	sess := newSession(Config{}, domain.LaunchSpec{SessionID: "s-throttle"}, sink)
+	sess.setNativeThread("thread-root", "gpt-6.2-astra")
+	sess.activeTurn = &turnBinding{localTurnID: "t-throttle", nativeID: "t-throttle", done: make(chan struct{})}
+	sess.nativeTurnToCanonical["t-throttle"] = "t-throttle"
+
+	sess.handleNotification("item/started", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-throttle",
+		"item": map[string]any{
+			"type":    "commandExecution",
+			"id":      "cmd-noisy",
+			"command": "echo big-command",
+			"status":  "inProgress",
+		},
+	}))
+	for i := 0; i < 20; i++ {
+		sess.handleNotification("item/commandExecution/outputDelta", mustMarshalRaw(t, map[string]any{
+			"threadId": "thread-root", "turnId": "t-throttle", "itemId": "cmd-noisy", "delta": "line\n",
+		}))
+	}
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-throttle",
+		"item": map[string]any{
+			"type":     "commandExecution",
+			"id":       "cmd-noisy",
+			"command":  "echo big-command",
+			"status":   "completed",
+			"exitCode": 0,
+		},
+	}))
+
+	var runningEvents []domain.ToolCallEventPayload
+	var completed *domain.ToolCallEventPayload
+	for _, ev := range sink.snapshotEvents() {
+		if ev.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var tc domain.ToolCallEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+			t.Fatal(err)
+		}
+		if tc.ToolCallID != "cmd-noisy" {
+			continue
+		}
+		if tc.Status == domain.ToolCallStatusRunning {
+			runningEvents = append(runningEvents, tc)
+		} else if tc.Status == domain.ToolCallStatusCompleted {
+			cp := tc
+			completed = &cp
+		}
+	}
+
+	// item/started + 1 immediate delta; rapid subsequent deltas within 250ms are throttled.
+	if len(runningEvents) != 2 {
+		t.Fatalf("running tool_call events = %d, want 2 (started + first delta)", len(runningEvents))
+	}
+	if runningEvents[0].RawArguments == "" || runningEvents[0].Summary == "" {
+		t.Fatalf("item/started must carry rawArguments and summary: %+v", runningEvents[0])
+	}
+	if runningEvents[1].RawArguments != "" || runningEvents[1].Summary != "" {
+		t.Fatalf("intermediate outputDelta after item/started must omit repeated rawArguments/summary: %+v", runningEvents[1])
+	}
+	if runningEvents[1].Output != "line\n" {
+		t.Fatalf("first delta output = %q, want %q", runningEvents[1].Output, "line\n")
+	}
+	if completed == nil {
+		t.Fatal("missing completed tool_call event")
+	}
+	if gotLines := strings.Count(completed.Output, "line\n"); gotLines != 20 {
+		t.Fatalf("completed accumulated output lines = %d, want 20", gotLines)
 	}
 }

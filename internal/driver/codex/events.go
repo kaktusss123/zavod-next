@@ -487,6 +487,8 @@ func (s *Session) onReasoningDelta(ctx context.Context, params json.RawMessage) 
 	})
 }
 
+const toolOutputDeltaMinInterval = 250 * time.Millisecond
+
 func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage) {
 	var n deltaNotification
 	if err := json.Unmarshal(params, &n); err != nil || n.ItemID == "" {
@@ -505,6 +507,12 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 		s.toolCalls[key] = snap
 	}
 	snap.output += n.Delta
+	now := time.Now()
+	if !snap.lastDeltaEmit.IsZero() && now.Sub(snap.lastDeltaEmit) < toolOutputDeltaMinInterval {
+		s.eventMu.Unlock()
+		return
+	}
+	snap.lastDeltaEmit = now
 	out, truncated := truncateOutput(snap.output)
 	lines := countLines(out)
 	payload := domain.ToolCallEventPayload{
@@ -516,10 +524,14 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 		StartedAt:       cloneTimePtr(snap.startedAt),
 		Cwd:             snap.cwd,
 		LineCount:       &lines,
-		Summary:         snap.summary,
-		RawArguments:    snap.rawArgs,
 		Output:          out,
 		OutputTruncated: truncated,
+	}
+	// item/started already persisted summary and rawArguments; avoid repeating
+	// multi-hundred-kilobyte arguments on every streaming output chunk.
+	if !exists {
+		payload.Summary = snap.summary
+		payload.RawArguments = snap.rawArgs
 	}
 	s.eventMu.Unlock()
 

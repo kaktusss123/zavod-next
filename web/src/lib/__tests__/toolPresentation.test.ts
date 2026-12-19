@@ -9,6 +9,7 @@ import {
   parseCleanPath,
   parseDefineSubagentArgs,
   parseShellCommand,
+  resolveToolDisplayCategory,
 } from "../toolPresentation.js";
 import type { XRayActionItem, XRayToolCall } from "../xray.js";
 
@@ -380,5 +381,32 @@ describe("toolPresentation", () => {
     });
     expect(isSubagentLaunchTool(spawnCall)).toBe(true);
     expect(formatActiveActionCaption(spawnCall)).toEqual({ verb: "Запускаю", detail: "Inspect backend" });
+  });
+
+  it("classifies collapsed bash tool categories identically to parseShellCommand without full script parsing", () => {
+    const cases: Array<[string, string]> = [
+      ["export FOO=1; cd /repo && rg -n pattern src/", "search"],
+      ["set -euo pipefail\ncd /repo\ncat README.md", "read"],
+      ["cd /a && cd /b && rg pattern src/", "bash"],
+      ["python3 - <<'PY'\nprint('hello')\nPY", "bash"],
+      ["rg pattern src/ && then", "bash"],
+    ];
+    for (const [cmd, want] of cases) {
+      const tool = makeTool({
+        category: "bash",
+        name: "bash",
+        summary: cmd,
+        rawArguments: JSON.stringify({ command: cmd }),
+      });
+      expect(resolveToolDisplayCategory(tool)).toBe(want);
+      // Repeated call hits memoized path with identical result.
+      expect(resolveToolDisplayCategory(tool)).toBe(want);
+    }
+    const waitTool = makeTool({
+      category: "other",
+      name: "schedule",
+      rawArguments: JSON.stringify({ DurationSeconds: 30, Prompt: "check" }),
+    });
+    expect(resolveToolDisplayCategory(waitTool)).toBe("wait");
   });
 });
