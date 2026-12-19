@@ -130,33 +130,55 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	if err != nil {
 		return nil, err
 	}
-	cwd = effectivePiCwd(cwd, spec.Projects)
+	if spec.Analysis == nil {
+		cwd = effectivePiCwd(cwd, spec.Projects)
+	} else if spec.NativeSessionID == "" && !spec.Analysis.Fresh {
+		return nil, domain.ErrForbidden
+	}
 	args := []string{"--session-dir", dir}
 	nativeID := spec.NativeSessionID
 	if nativeID != "" {
 		err := validateSessionFile(dir, nativeID, true)
 		switch {
-		case errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession:
+		case errors.Is(err, domain.ErrNativeSessionNotFound) && spec.AllowMissingNativeSession && (spec.Analysis == nil || spec.Analysis.Fresh):
 			nativeID = ""
+			spec.NativeSessionID = ""
 		case err != nil:
 			return nil, err
 		default:
 			args = append(args, "--session", nativeID)
 		}
 	}
-
-	extension, cleanup, err := sessionMCPExtension(spec.WorkspaceDir)
-	if err != nil {
-		return nil, fmt.Errorf("prepare Pi session MCP: %w", err)
+	if spec.Analysis != nil && spec.Analysis.Fresh && nativeID == "" {
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil || len(entries) != 0 {
+			return nil, domain.ErrForbidden
+		}
 	}
-	args = append(args, "--extension", extension)
+
 	s := newSession(d.cfg, spec, sink)
-	cfg := d.transportConfig(cwd, args...)
+	var cfg transport.Config
+	var cleanup func()
+	if spec.Analysis != nil {
+		cfg, cleanup, err = d.analysisConfig(spec, args)
+		if err != nil {
+			return nil, err
+		}
+		s.analysisDriver = d
+	} else {
+		var extension string
+		extension, cleanup, err = sessionMCPExtension(spec.WorkspaceDir)
+		if err != nil {
+			return nil, fmt.Errorf("prepare Pi session MCP: %w", err)
+		}
+		cfg = d.transportConfig(cwd, append(args, "--extension", extension)...)
+	}
 	cfg.SessionID = spec.SessionID
 	cfg.LaunchAttemptID = spec.LaunchAttemptID
 	cfg.OnSpawned = onSpawned
+	s.cleanupLaunch = sync.OnceFunc(cleanup)
 	cfg.OnExit = func(err error) {
-		cleanup()
+		s.cleanupLaunch()
 		s.onExit(err)
 	}
 
@@ -171,7 +193,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 		if s.rpc != nil {
 			return s, err
 		}
-		cleanup()
+		s.cleanupLaunch()
 		return nil, err
 	}
 	if err = s.open(initCtx, dir, nativeID, provider, modelID); err != nil {
@@ -199,6 +221,17 @@ func (d *Driver) closeTransport(rpc *rpcClient) error {
 }
 
 func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID string) error {
+	if s.spec.Analysis != nil {
+		if err := s.checkAnalysis(ctx); err != nil {
+			return err
+		}
+		if !s.spec.Analysis.Fresh {
+			s.nativeID = nativeID
+		}
+		s.activeModelID = s.spec.ModelID
+		s.activeThinkingLevel = s.spec.Analysis.ThinkingLevel
+		return s.upsertRoot(ctx, s.activeModelID)
+	}
 	var state stateWire
 	if err := s.rpc.request(ctx, "get_state", nil, &state); err != nil {
 		return err
@@ -244,6 +277,10 @@ func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID str
 	s.activeThinkingLevel = thinking
 	s.contextLimit = contextLimit
 	s.mu.Unlock()
+	return s.upsertRoot(ctx, model)
+}
+
+func (s *Session) upsertRoot(ctx context.Context, model string) error {
 	if s.sink == nil {
 		return nil
 	}

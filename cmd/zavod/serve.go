@@ -343,7 +343,10 @@ func serve(
 	reg := driver.NewDefaultRegistry(codex.Config{
 		BinaryPath:     opts.codexBin,
 		ShareAppServer: opts.shareCodex,
-	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin})
+	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{
+		BinaryPath:   opts.piBin,
+		AnalysisRoot: filepath.Join(opts.dataDir, "pi-analysis"),
+	})
 	drivers := make(map[string]domain.HarnessDriver, len(reg.Names()))
 	for _, harness := range reg.Names() {
 		if drv, gErr := reg.Get(harness); gErr == nil {

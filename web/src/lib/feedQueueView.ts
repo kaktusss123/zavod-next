@@ -64,6 +64,7 @@ export interface BuildFeedQueueViewInput {
   readonly session: Session | null;
   readonly cursor?: NodeCursor | null;
   readonly capabilities: Capabilities | undefined;
+  readonly analysisOnly?: boolean;
   readonly streams: readonly Stream[];
   readonly events: readonly StreamEvent[];
   readonly queue: readonly QueuedMessage[];
@@ -113,6 +114,7 @@ export function buildFeedQueueView(
       ? resolveSteerAvailability({
           session,
           capabilities: input.capabilities,
+          analysisOnly: input.analysisOnly,
           restarting: input.restarting,
           activeRootTurnId: input.activeRootTurnId,
         })

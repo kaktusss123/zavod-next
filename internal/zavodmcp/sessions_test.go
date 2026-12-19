@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -256,6 +257,39 @@ func connectPeerForMCPTest(t *testing.T, ctx context.Context, hubNode, peerNode 
 	}
 }
 
+func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
+	t.Helper()
+	raw, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Properties map[string]json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	fields := schema.Properties
+	if len(fields) != 4 {
+		t.Errorf("unexpected schedule input: %s", raw)
+	}
+	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("missing schedule argument %s", key)
+		}
+	}
+	for _, key := range []string{"playbookId", "playbookVersion", "bindingId", "daily"} {
+		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
+			t.Errorf("missing or undocumented spec.%s", key)
+		}
+	}
+	if !strings.Contains(tool.Description, "spec.daily=true") {
+		t.Error("missing daily playbook requirement")
+	}
+}
+
 func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -300,7 +334,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	}
 	defer func() { _ = client.Close() }()
 
-	// 1. Verify exact 8 registered tools (2 viz + 6 orthogonal session tools; strictly no delete or respond_dialog).
+	// 1. Verify registered tools (including two scoped schedule operations; strictly no delete or respond_dialog).
 	toolList, err := client.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -308,6 +342,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	toolNames := make([]string, 0, len(toolList.Tools))
 	for _, tl := range toolList.Tools {
 		toolNames = append(toolNames, tl.Name)
+		if tl.Name == "zavod_schedule_change" {
+			checkScheduleTool(t, tl)
+		}
 	}
 	slices.Sort(toolNames)
 	wantTools := []string{
@@ -316,6 +353,8 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		"zavod_get_session",
 		"zavod_list_nodes",
 		"zavod_list_sessions",
+		"zavod_schedule_change",
+		"zavod_schedules",
 		"zavod_send_message",
 		"zavod_visualize",
 		"zavod_visualize_guide",
@@ -343,6 +382,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		}
 		return res.Content[0].(*mcp.TextContent).Text
 	}
+
+	callErr("zavod_schedules", map[string]any{})
+	callErr("zavod_schedule_change", map[string]any{"action": "enable", "expectedSeq": 0})
 
 	// 2. zavod_list_nodes lists local + remote peer with compact harnesses (models omitted by default), modelCount, and knownProjects.
 	nodesRaw := callOK("zavod_list_nodes", map[string]any{})
@@ -456,8 +498,70 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	waitIdle("local-hub", localCreated.Session.ID)
 	waitIdle("remote-worker", remoteCreated.Session.ID)
 
+	// Keep ordinary cross-node access, while private tool data never appears
+	// in the generic list or the targeted dialogue (including tool outputs).
+	const privateReason = "private-schedule-marker"
+	grantSchedules := func(node *mcpTestNode, id string) int64 {
+		t.Helper()
+		state, err := node.engine.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": id, "body": domain.ScheduleChange{Action: "enable", ExpectedSeq: state.Seq}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := node.engine.AcceptCommand(ctx, domain.IntakeSubmission{
+			Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()}, Request: body,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt.Seq
+	}
+	seq := grantSchedules(hubNode, callerSess.ID)
+	spec := domain.ScheduleSpec{Reason: privateReason, Zone: "UTC", At: "2099-02-01T12:00"}
+	// Dropping misplaced playbook fields would create an ordinary reminder.
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
+	})
+	callOK("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": spec})
+	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) {
+		t.Fatalf("missing own rule: %s", raw)
+	}
+	remoteID := remoteCreated.Session.ID
+	seq = grantSchedules(remoteNode, remoteID)
+	spec.Reason += "-remote"
+	remoteState, err := remoteNode.engine.OwnSchedules(ctx, remoteID, &domain.ScheduleChange{Action: "create", ExpectedSeq: seq, Spec: &spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := json.Marshal(remoteState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-schedule", Name: "mcp__zavod__zavod_schedules",
+		Status: domain.ToolCallStatusCompleted, Output: string(output),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteNode.store.AppendEvents(ctx, remoteID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "schedule", Kind: domain.StreamEventKindToolCall, PayloadJSON: payload,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	remoteDialogue := callOK("zavod_get_session", map[string]any{"nodeId": "remote-worker", "sessionId": remoteID, "includeToolOutputs": true})
+	if strings.Contains(remoteDialogue, privateReason) || !strings.Contains(remoteDialogue, "echo:") {
+		t.Fatalf("remote dialogue lost manual context or disclosed a private schedule: %s", remoteDialogue)
+	}
+
 	// 4. zavod_list_sessions without nodeId returns sessions from BOTH local and remote peer.
-	allListRaw := callOK("zavod_list_sessions", map[string]any{})
+	allListRaw := callOK("zavod_list_sessions", map[string]any{"includePreview": true})
+	if strings.Contains(allListRaw, privateReason) {
+		t.Fatalf("schedule disclosed by list: %s", allListRaw)
+	}
 	if !strings.Contains(allListRaw, localCreated.Session.ID) || !strings.Contains(allListRaw, remoteCreated.Session.ID) {
 		t.Fatalf("cross-node zavod_list_sessions missing local or remote session: %s", allListRaw)
 	}

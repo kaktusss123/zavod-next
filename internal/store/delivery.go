@@ -168,12 +168,25 @@ func (s *Store) BeginDirectInput(
 	req domain.BeginDirectInputReq,
 ) (domain.DirectInputLease, error) {
 	var lease domain.DirectInputLease
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		var err error
+		lease, err = s.beginDirectInputTx(ctx, q, req)
+		return err
+	})
+	return lease, err
+}
+
+func (s *Store) beginDirectInputTx(ctx context.Context, q *db.Queries, req domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
+	var lease domain.DirectInputLease
 
 	operation := domain.IntakeInput
 	if req.Mode == domain.InputModeSteer {
 		operation = domain.IntakeSteer
 	}
-	err := s.withIntakeTx(ctx, req.Intake, operation, func(q *db.Queries) error {
+	err := s.applyIntakeTx(ctx, q, req.Intake, operation, func() error {
+		if err := checkAnalysisAccess(ctx, q, req.SessionID); err != nil {
+			return err
+		}
 		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
 		if err != nil {
 			return err
@@ -277,12 +290,15 @@ func (s *Store) BeginDirectInput(
 			CreatedAt:     now,
 		}
 
-		restored, err := restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
-		if err != nil {
-			return err
-		}
-		if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
-			return err
+		restored := false
+		if effectiveOrigin != domain.MessageOriginScheduleAnalysis {
+			restored, err = restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
+			if err != nil {
+				return err
+			}
+			if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
+				return err
+			}
 		}
 		clearedEmptyPause := false
 		// StopSession always sets queue_paused=true even when the queue is empty
@@ -457,6 +473,18 @@ func (s *Store) appendDeliveryEventTx(
 	errCode string,
 	now time.Time,
 ) (domain.StreamEvent, error) {
+	// The pending attempt belongs to a single approval. Consume it once, in
+	// the same transaction as either normal delivery or crash recovery.
+	if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain || state == domain.DeliveryStateNotSent {
+		if err := q.FinishPlaybookAttempt(ctx, db.FinishPlaybookAttemptParams{AttemptID: attempt.AttemptID, Charge: sql.NullInt64{Valid: true, Int64: boolToInt64(state != domain.DeliveryStateNotSent)}}); err != nil {
+			return domain.StreamEvent{}, err
+		}
+		if err := q.SettleAnalysis(ctx, db.SettleAnalysisParams{
+			SessionID: attempt.SessionID, AttemptID: attempt.AttemptID, Charge: boolToInt64(state != domain.DeliveryStateNotSent),
+		}); err != nil {
+			return domain.StreamEvent{}, err
+		}
+	}
 	streamID := rootStreamID(attempt.SessionID)
 	turnID := ""
 	msg, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
@@ -482,6 +510,10 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 	var total int64
 
 	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		// Repair reservations left behind by earlier versions on deletion.
+		if err := q.SettleDeletedPlaybookAttempts(ctx, ""); err != nil {
+			return fmt.Errorf("repair deleted playbook attempts: %w", err)
+		}
 		now := s.now()
 		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}

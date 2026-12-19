@@ -345,10 +345,11 @@ func TestSessionMCPExtensionLifecycle(t *testing.T) {
 		}
 	}
 	closeSession(t, session)
-	_ = receive(t, sink.exits)
+	// A node can exit as soon as Close returns, before it receives the exit event.
 	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("extension directory still present: %v", err)
 	}
+	_ = receive(t, sink.exits)
 }
 
 func TestSessionConfigurationAndNativeResume(t *testing.T) {

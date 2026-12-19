@@ -205,7 +205,20 @@ func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentit
 }
 
 func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdentity, r intakeEnvelope) error {
+	// Some commands address a queue or attachment directly. Old hubs cannot
+	// represent the ownership of a background session, even by known ID.
+	if domain.IsLegacyPeer(ctx) && r.SessionID != "" {
+		if _, err := e.store.GetSession(ctx, r.SessionID); err != nil {
+			return err
+		}
+	}
 	switch r.Operation {
+	case domain.IntakeSchedule:
+		var change domain.ScheduleChange
+		if err := decodeIntakeObject(r.Body, &change); err != nil {
+			return err
+		}
+		return e.changeSchedule(ctx, r.SessionID, change, identity)
 	case domain.IntakeCreate:
 		var payload struct {
 			Title, Harness, ModelID, ThinkingLevel, ServiceTier, PermissionMode, WorktreeBranch string

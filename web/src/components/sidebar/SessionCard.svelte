@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
+  import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
     ProjectRef,
@@ -356,14 +357,11 @@
   });
   const taskHref = $derived(safeExternalHttpUrl(item.task?.url));
 
-  const sanitizedPreview = $derived(
-    item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
-  );
-  const sanitizedTooltipPreview = $derived(
-    item.result?.text
-      ? sanitizeSessionPreview(item.result.text, { preserveNewlines: true })
-      : "",
-  );
+  const previewText = $derived(item.result?.status === "failed"
+    ? piFailureLabel(item.result.text) ?? item.result.text
+    : item.result?.text ?? "");
+  const sanitizedPreview = $derived(sanitizeSessionPreview(previewText));
+  const sanitizedTooltipPreview = $derived(sanitizeSessionPreview(previewText, { preserveNewlines: true }));
 
   const showPreview = $derived(
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
@@ -410,6 +408,11 @@
       : [],
   );
 
+  const scheduleLabels: Record<string, string> = {
+    unavailable: "Сбой проверки", missing: "Нет ревью", changed: "Новая версия", unchanged: "Без изменений",
+    analysis_failed: "Ошибка разбора", analysis_blocked: "Разбор не запущен", analysis_running: "Разбор начат",
+    analysis_completed: "Разбор завершён", analysis_uncertain: "Проверьте исход разбора",
+  };
 </script>
 
 {#snippet taskReference(task: Schemas["SessionTask"])}
@@ -826,6 +829,16 @@
                   .join(". ")}
               </span>
             </div>
+
+            {#if item.background}
+              <div class="mt-1 truncate text-xs text-text-secondary">Фон · {item.background.objectId} · инструкция v{item.background.playbookVersion}</div>
+            {/if}
+            {#if item.scheduleAlert && freshness === "fresh"}
+              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {['unavailable','analysis_failed','analysis_uncertain'].includes(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">
+                <Icon name="bell" size={12} />
+                {scheduleLabels[item.scheduleAlert] ?? "Напоминание"}
+              </span>
+            {/if}
 
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}

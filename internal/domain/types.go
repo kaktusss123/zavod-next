@@ -101,6 +101,7 @@ func (e DeliveryEvidence) Valid() bool {
 const (
 	DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
 	DeliveryErrorPayloadTooLarge              = "payload_too_large"
+	DeliveryErrorAnalysisTargetChanged        = "analysis_target_changed"
 )
 
 type DeliverySourceKind string
@@ -289,6 +290,7 @@ type NodeInfo struct {
 }
 
 type Session struct {
+	Analysis               *AnalysisTarget `json:"-"`
 	ID                     string
 	Title                  string
 	TitleManual            bool        `json:"-"`
@@ -321,6 +323,10 @@ type Session struct {
 }
 
 type SessionSummary struct {
+	Background           *Background `json:",omitempty"`
+	AnalysisOnly         bool        `json:",omitempty"`
+	ScheduleSeq          *int64      `json:",omitempty"`
+	ScheduleAlert        string      `json:",omitempty"`
 	ID                   string
 	NodeID               string
 	Title                string
@@ -658,6 +664,7 @@ type DeliveryOutcome struct {
 }
 
 type LaunchSpec struct {
+	Analysis        *AnalysisTarget `json:"-"`
 	SessionID       string
 	LaunchAttemptID int64
 	Harness         string

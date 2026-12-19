@@ -384,3 +384,109 @@ func TestEngineSteerSessionStopSupersedesDuringUploadResolution(t *testing.T) {
 		t.Fatalf("steerCalls = %d, want 0", steerCalls.Load())
 	}
 }
+
+func TestEngineSteerSessionRejectsAnalysisOnlyBeforeDelivery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var (
+		mu         sync.Mutex
+		activeTurn string
+		steerCalls atomic.Int32
+	)
+	drv := &mockDriver{
+		name: "pi",
+		caps: domain.Capabilities{Harness: "pi", SupportsSteer: true},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			ds := newMockDriverSession(5301, "native-analysis-steer", sink)
+			if err := onSpawned(domain.RuntimeLease{PID: ds.PID(), PGID: ds.PGID()}); err != nil {
+				return nil, err
+			}
+			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				mu.Lock()
+				activeTurn = input.TurnID
+				mu.Unlock()
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			ds.steerHook = func(_ context.Context, _ domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				steerCalls.Add(1)
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			return ds, nil
+		},
+	}
+
+	st := newMockStore("node-analysis-steer", "epoch-analysis-steer")
+	eng, err := engine.New(engine.Config{
+		Store: st, Workspace: &mockWorkspace{}, Drivers: map[string]domain.HarnessDriver{"pi": drv}, ProcessKiller: &mockKiller{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createUniqueTestSession(t, eng, "pi", "create-analysis-steer", "Analysis Steer")
+	st.mu.Lock()
+	restricted := st.sessions[sess.ID]
+	restricted.Analysis = &domain.AnalysisTarget{ModelID: "local/model", ThinkingLevel: "off"}
+	st.sessions[sess.ID] = restricted
+	st.mu.Unlock()
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "send-analysis-1", SessionID: sess.ID, Mode: domain.InputModeSend, Text: "manual start",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	enq, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "queue-analysis-1", SessionID: sess.ID, Mode: domain.InputModeQueue, Text: "follow-up",
+	})
+	if err != nil || enq.QueuedMessage == nil {
+		t.Fatalf("enqueue while running: %+v (%v)", enq, err)
+	}
+	mu.Lock()
+	turnID := activeTurn
+	mu.Unlock()
+
+	st.mu.Lock()
+	attemptsBefore := len(st.attempts)
+	eventsBefore := len(st.events[sess.ID])
+	receiptsBefore := len(st.receipts)
+	st.mu.Unlock()
+
+	if _, err := eng.SteerSession(ctx, domain.SteerSessionCmd{
+		CommandID:      "steer-analysis-direct",
+		SessionID:      sess.ID,
+		ExpectedTurnID: turnID,
+		Text:           steerTextPtr("direct steer"),
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("direct steer on analysis-only session err = %v, want ErrForbidden", err)
+	}
+
+	if _, err := eng.SteerSession(ctx, domain.SteerSessionCmd{
+		CommandID:      "steer-analysis-promote",
+		SessionID:      sess.ID,
+		ExpectedTurnID: turnID,
+		QueuedMessage:  &domain.SteerQueuedMessageRef{ID: enq.QueuedMessage.ID, Version: enq.QueuedMessage.Version},
+	}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("queued promote steer on analysis-only session err = %v, want ErrForbidden", err)
+	}
+
+	if steerCalls.Load() != 0 {
+		t.Fatalf("steerCalls = %d, want 0", steerCalls.Load())
+	}
+	st.mu.Lock()
+	attemptsAfter := len(st.attempts)
+	eventsAfter := len(st.events[sess.ID])
+	receiptsAfter := len(st.receipts)
+	st.mu.Unlock()
+	if attemptsAfter != attemptsBefore || eventsAfter != eventsBefore || receiptsAfter != receiptsBefore {
+		t.Fatalf("forbidden steer mutated state: attempts %d->%d, events %d->%d, receipts %d->%d",
+			attemptsBefore, attemptsAfter, eventsBefore, eventsAfter, receiptsBefore, receiptsAfter)
+	}
+	if _, err := st.GetQueuedMessage(ctx, sess.ID, enq.QueuedMessage.ID); err != nil {
+		t.Fatalf("queued message was consumed by forbidden steer: %v", err)
+	}
+}

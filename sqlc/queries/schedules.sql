@@ -1,0 +1,158 @@
+-- name: ScheduleAccess :one
+SELECT * FROM session_schedule_access WHERE session_id = ?;
+
+-- name: RestrictSession :execrows
+UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis='';
+
+-- name: ProtectedSessions :many
+SELECT session_id FROM session_schedule_access WHERE analysis<>'';
+
+-- name: RevokeAnalyses :exec
+UPDATE session_schedules SET watch=json_set(watch, '$.Grant.revoked', json('true'))
+WHERE session_id=? AND watch<>'' AND json_type(watch, '$.Grant')='object';
+
+-- name: SettleAnalysis :exec
+UPDATE session_schedules
+SET watch=json_remove(json_set(watch, '$.Grant.remaining',
+    json_extract(watch, '$.Grant.remaining') - CAST(sqlc.arg(charge) AS INTEGER)), '$.Grant.pending')
+WHERE session_id=sqlc.arg(session_id) AND watch<>''
+ AND json_extract(watch, '$.Grant.pending')=sqlc.arg(attempt_id);
+
+-- name: FinishPlaybookAttempt :exec
+UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL;
+
+-- name: SettleDeletedPlaybookAttempts :exec
+-- Deletion keeps the intake, but cascades the target's delivery attempts.
+-- A missing receipt cannot prove that no write occurred.
+UPDATE playbook_attempts
+SET charge=CASE WHEN EXISTS (
+ SELECT 1 FROM command_intake c
+ WHERE c.attempt_id=playbook_attempts.attempt_id AND c.attempt_id<>''
+ AND c.operation='submit_input' AND c.target_deleted=1
+ AND (c.delivery_state='not_sent' OR (c.delivery_state='dispatching' AND c.write_possible=0))
+) THEN 0 ELSE 1 END
+WHERE charge IS NULL AND attempt_id IN (
+ SELECT c.attempt_id FROM command_intake c
+ WHERE c.session_id=sqlc.arg(session_id) AND c.target_deleted=1 AND c.attempt_id<>''
+ UNION ALL
+ -- Only startup recovery inspects reservations for all sessions.
+ SELECT p.attempt_id FROM playbook_attempts p WHERE sqlc.arg(session_id)='' AND p.charge IS NULL
+) AND NOT EXISTS (
+ SELECT 1 FROM delivery_attempts d WHERE d.attempt_id=playbook_attempts.attempt_id
+);
+
+-- name: SignalAnalysisChange :exec
+UPDATE session_schedule_access SET seq=sqlc.arg(seq)
+WHERE (session_schedule_access.session_id=sqlc.arg(session_id) AND analysis<>'') OR session_schedule_access.session_id=(
+ SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
+ WHERE a.session_id=sqlc.arg(session_id) AND background<>''
+);
+
+-- name: RecordScheduleChange :exec
+INSERT INTO session_schedule_access(session_id, node_id, node_epoch, enabled, seq)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET node_id=excluded.node_id, node_epoch=excluded.node_epoch,
+ enabled=excluded.enabled, seq=excluded.seq;
+
+-- name: NextSchedule :one
+WITH deferred AS (SELECT CAST(sqlc.arg(sleeping) AS TEXT) AS revisions)
+SELECT r.*, a.seq AS access_seq
+FROM session_schedules r
+JOIN session_schedule_access a ON a.session_id=r.session_id
+JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
+JOIN sessions s ON s.id=r.session_id
+WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
+  AND s.kind='user' AND r.state='active'
+  AND (r.id, a.seq) NOT IN (SELECT key, value FROM deferred, json_each(deferred.revisions))
+  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL THEN 'github'
+           WHEN r.watch <> '' THEN 'git' ELSE 'timer' END = sqlc.arg(lane)
+ORDER BY r.due_at, r.id LIMIT 1;
+
+-- name: ListSchedules :many
+SELECT main.* FROM session_schedules main
+WHERE main.session_id=sqlc.arg(session_id)
+  AND (state IN ('active','paused') OR alert<>'' OR main.id IN (
+    SELECT recent.id FROM session_schedules recent WHERE recent.session_id=sqlc.arg(session_id)
+    ORDER BY recent.seq DESC LIMIT 50
+  ))
+ORDER BY seq DESC;
+
+-- name: WriteSchedule :execrows
+INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq, watch)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET spec=excluded.spec, state=excluded.state, due_at=excluded.due_at,
+ alert=excluded.alert, seq=excluded.seq, watch=excluded.watch
+WHERE session_schedules.session_id=excluded.session_id;
+
+-- name: AddScheduleResult :exec
+INSERT INTO session_schedule_results(seq,session_id,result,watch_id,signal) VALUES (?, ?, ?, ?, ?);
+
+-- name: ListScheduleResults :many
+SELECT seq, result FROM session_schedule_results WHERE session_id=sqlc.arg(session_id)
+ AND (CAST(sqlc.arg(before_seq) AS INTEGER)=0 OR seq<sqlc.arg(before_seq)) ORDER BY seq DESC LIMIT 100;
+
+-- name: ScheduleWatchResult :one
+SELECT result FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?;
+
+-- name: SaveWatchMark :exec
+UPDATE session_schedule_results SET result=sqlc.arg(result), signal=CASE WHEN CAST(sqlc.arg(hide) AS INTEGER) THEN '' ELSE signal END
+WHERE seq=sqlc.arg(seq) AND session_id=sqlc.arg(session_id) AND watch_id=sqlc.arg(watch_id);
+
+-- name: SetWatchAlert :exec
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL));
+
+-- name: ClearWatchFailure :exec
+UPDATE session_schedule_results SET signal='', result=json_set(result,'$.hidden',json('true'))
+WHERE watch_id=? AND signal='unavailable';
+
+-- name: WatchAlert :one
+SELECT signal FROM session_schedule_results WHERE watch_id=? AND signal<>''
+ORDER BY (signal='unavailable') DESC, seq DESC LIMIT 1;
+
+-- name: WakeWatches :exec
+UPDATE session_schedules SET due_at=0 WHERE state='active' AND watch<>'' AND (CAST(sqlc.arg(owner) AS TEXT)='' OR session_id=sqlc.arg(owner));
+
+-- name: DeferWatchPoll :exec
+UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
+
+-- name: InvalidateScheduleChecks :exec
+UPDATE session_schedule_access SET seq=? WHERE session_id=?;
+
+-- name: ListScheduleSignals :many
+SELECT a.session_id, a.seq, a.analysis, a.background,
+ CAST(CASE WHEN a.background<>'' THEN COALESCE((
+   SELECT json_extract(result,'$.analysis') FROM session_schedule_results
+   WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'),'')
+   WHEN a.analysis='' THEN '' ELSE COALESCE((
+   SELECT json_extract(r.result,'$.analysis') FROM stream_events e
+   CROSS JOIN session_schedule_results r ON r.session_id=e.session_id
+    AND CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)=e.turn_id
+   WHERE e.session_id=a.session_id AND r.signal='changed'
+    AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
+    AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
+      THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
+       AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
+       AND json_extract(e.payload_json,'$.deliveryEvidence') IS NULL
+      ELSE 0 END
+   ORDER BY e.seq DESC LIMIT 1),(
+   SELECT json_extract(result,'$.analysis') FROM session_schedule_results
+    WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
+ CAST(COALESCE((SELECT r.alert FROM session_schedules r
+   WHERE r.session_id=a.session_id AND r.alert<>''
+   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),
+   CASE WHEN a.background<>'' AND EXISTS(
+     SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
+   ) THEN 'changed' END, '') AS TEXT) AS alert
+FROM session_schedule_access a
+WHERE sqlc.arg(target) = '' OR a.session_id=sqlc.arg(target);
+
+-- name: ScheduleToolName :one
+SELECT CAST(json_extract(payload_json, '$.name') AS TEXT) AS name
+FROM stream_events
+WHERE stream_id = sqlc.arg(stream_id) AND turn_id = sqlc.arg(turn_id)
+  AND session_id = sqlc.arg(session_id)
+  AND kind = 'tool_call' AND CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.name') IN ('zavod_schedules', 'zavod_schedule_change')
+      ELSE 0 END
+  AND json_extract(payload_json, '$.toolCallId') = sqlc.arg(tool_call_id)
+LIMIT 1;

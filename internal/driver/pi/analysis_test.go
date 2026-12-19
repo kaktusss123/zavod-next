@@ -1,0 +1,299 @@
+package pi
+
+import (
+	"encoding/json"
+	"errors"
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAnalysisProfile(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pi")
+	if err := os.WriteFile(bin, []byte("trusted"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "http://127.0.0.1:9180/v1"
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	t.Setenv("ZAVOD_ANALYSIS_URL", endpoint)
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	t.Setenv("OPENCODE_API_KEY", "fixture-secret")
+	const source = `{"providers":{"desktop":{"baseUrl":"http://127.0.0.1:9180/v1","api":"openai-completions","apiKey":"fixture-secret","headers":{"private":"fixture-secret"},"models":[{"id":"primary","name":"fixture-secret"},{"id":"other"}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := New(Config{BinaryPath: bin})
+	root, folder, err := sessionDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(folder, "old.jsonl")
+	data := `{"type":"session","id":"existing"}
+{"type":"model_change","provider":"desktop","modelId":"primary"}
+`
+	if err = os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	session := domain.Session{WorkspaceDir: root, NativeSessionID: path, ModelID: "desktop/primary"}
+	target, err := d.AnalysisTarget(session)
+	if err != nil || target.Endpoint != endpoint || target.HistoryID != "existing" {
+		t.Fatalf("target %+v %v", target, err)
+	}
+	spec := domain.LaunchSpec{Analysis: &target, WorkspaceDir: root, NativeSessionID: path, ModelID: session.ModelID}
+	cfg, cleanup, err := d.analysisConfig(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	encoded, _ := json.Marshal([]any{cfg.Env, cfg.Args, target})
+	private, err := os.ReadFile(filepath.Join(filepath.Dir(cfg.Dir), "profile", "models.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded)+string(private), "fixture-secret") || strings.Contains(string(private), "other") || strings.Contains(string(private), "headers") {
+		t.Fatal("copied unapproved configuration")
+	}
+	for _, model := range []string{"desktop/other", "--bad/primary", "desktop/../primary", hostedModel} {
+		changed := session
+		changed.ModelID = model
+		if _, err = d.AnalysisTarget(changed); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("accepted %q", model)
+		}
+	}
+	for _, url := range []string{"https://example.invalid", "http://127.0.0.1:9180/v1?key=x", "http://user@127.0.0.1:9180/v1", "http://127.0.0.1:7777/v1"} {
+		t.Setenv("ZAVOD_ANALYSIS_URL", url)
+		if d.checkTarget(spec) == nil {
+			t.Fatal("accepted a changed endpoint")
+		}
+	}
+	t.Setenv("ZAVOD_ANALYSIS_URL", endpoint)
+	if err := os.WriteFile(bin, []byte("updated Pi"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.checkTarget(spec); !errors.Is(err, domain.ErrForbidden) || !errors.Is(err, domain.ErrAnalysisTargetChanged) {
+		t.Fatalf("a replacement must be distinguishable from an unavailable installation: %v", err)
+	}
+	t.Setenv("ZAVOD_ANALYSIS_PI", "")
+	if err := d.checkTarget(spec); !errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrAnalysisTargetChanged) {
+		t.Fatalf("invalid configuration is not a verified replacement: %v", err)
+	}
+}
+
+func TestFreshAnalysisRestart(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "pi")
+	if err := os.WriteFile(bin, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	t.Setenv("OPENCODE_API_KEY", "synthetic")
+	d := New(Config{BinaryPath: bin, AnalysisRoot: filepath.Join(root, "analysis")})
+	target, err := d.NewAnalysisTarget(domain.Session{ModelID: hostedModel, ThinkingLevel: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := domain.LaunchSpec{Analysis: &target, ModelID: target.ModelID, ThinkingLevel: target.ThinkingLevel}
+	start := func(id string) (string, string, func()) {
+		t.Helper()
+		spec.SessionID = id
+		cfg, cleanup, err := d.analysisConfig(spec, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(cleanup)
+		for _, item := range cfg.Env {
+			if home, ok := strings.CutPrefix(item, "HOME="); ok {
+				return cfg.Dir, home, cleanup
+			}
+		}
+		t.Fatal("missing isolated home")
+		return "", "", nil
+	}
+	first, home, closeFirst := start("first")
+	second, _, _ := start("second")
+	if first == second {
+		t.Fatal("two histories share a working directory")
+	}
+	closeFirst()
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Fatalf("retained launch profile: %v", err)
+	}
+	if err := os.Remove(first); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	// Pi stores the original cwd in its history and checks it on every resume.
+	again, newHome, _ := start("first")
+	if first != again || home == newHome {
+		t.Fatalf("expected the same working directory and a fresh profile, got %s and %s", again, newHome)
+	}
+	if files, err := os.ReadDir(first); err != nil || len(files) != 0 {
+		t.Fatalf("expected the recorded working directory to exist and be empty: %v %v", files, err)
+	}
+}
+
+func TestFreshAnalysisRequiresPrivateEmptyDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "analysis")
+	dir, err := freshAnalysisDir(root, "session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "note"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other, err := freshAnalysisDir(root, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"session", "alias", "", ".", "..", "nested/other"} {
+		if _, err := freshAnalysisDir(root, id); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("unexpected working directory for %q: %v", id, err)
+		}
+	}
+}
+
+func TestAnalysisHostedIdentity(t *testing.T) {
+	d := New(Config{})
+	t.Setenv("OPENCODE_API_KEY", "")
+	if _, err := d.analysisProvider(hostedModel); err == nil {
+		t.Fatal("accepted a missing key")
+	}
+	t.Setenv("OPENCODE_API_KEY", "synthetic")
+	if p, err := d.analysisProvider(hostedModel); err != nil || p.BaseURL != hostedEndpoint {
+		t.Fatalf("hosted target: %+v %v", p, err)
+	}
+	if _, err := d.analysisProvider("opencode-go/other"); err == nil {
+		t.Fatal("accepted a different hosted model")
+	}
+}
+
+func writeFakeAnalysisPi(t *testing.T, dir, argsLog string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "fake-pi")
+	script := `#!/bin/sh
+set -eu
+sess_dir=""
+for arg in "$@"; do
+  printf '%s\n' "$arg" >> ` + `"` + argsLog + `"` + `
+done
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--session-dir" ]; then
+    sess_dir="$arg"
+  fi
+  prev="$arg"
+done
+sid="fresh-$$"
+sfile="${sess_dir}/2026-12-19_${sid}.jsonl"
+printf '{"type":"extension_ui_request","id":"st1","method":"setStatus","statusKey":"analysis-v1","statusText":"ready"}\n'
+while IFS= read -r line; do
+  req_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionFile":"%s","sessionId":"%s","model":{"provider":"opencode-go","id":"deepseek-v4.1-flash","baseUrl":"https://opencode.ai/inference/go/openai/v1","api":"openai-completions"},"thinkingLevel":"high","autoCompactionEnabled":false,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"messageCount":0}}\n' "$req_id" "$sfile" "$sid"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"session","id":"%s"}\n' "$sid" > "$sfile"
+      printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{}}\n' "$req_id"
+      printf '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}]}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestFreshAnalysisReplacesMissingUnwrittenNativeSession(t *testing.T) {
+	root := t.TempDir()
+	argsLog := filepath.Join(root, "args.log")
+	bin := writeFakeAnalysisPi(t, root, argsLog)
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	t.Setenv("OPENCODE_API_KEY", "synthetic")
+	d := New(Config{BinaryPath: bin, AnalysisRoot: filepath.Join(root, "analysis")})
+	target, err := d.NewAnalysisTarget(domain.Session{ModelID: hostedModel, ThinkingLevel: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workspace := t.TempDir()
+	cwd, piDir, err := sessionDirectory(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingFile := filepath.Join(piDir, "2026-12-19_unwritten.jsonl")
+
+	// Allowed replacement: Fresh analysis with missing native file and empty pi-sessions.
+	spec := domain.LaunchSpec{
+		SessionID:                 "bg-fresh",
+		LaunchAttemptID:           1,
+		Harness:                   HarnessName,
+		WorkspaceDir:              cwd,
+		ModelID:                   target.ModelID,
+		ThinkingLevel:             target.ThinkingLevel,
+		NativeSessionID:           missingFile,
+		AllowMissingNativeSession: true,
+		Analysis:                  &target,
+	}
+	ds, err := d.Start(t.Context(), spec, nil, newTestSink())
+	if err != nil {
+		t.Fatalf("expected fresh analysis recovery when history was never written: %v", err)
+	}
+	t.Cleanup(func() { closeSession(t, ds) })
+	if got := ds.NativeSessionID(); got == "" || got == missingFile || filepath.Dir(got) != piDir {
+		t.Fatalf("unexpected replacement NativeSessionID: %q", got)
+	}
+	loggedArgs, err := os.ReadFile(argsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(loggedArgs), "--session\n") || !strings.Contains(string(loggedArgs), "--no-tools\n") {
+		t.Fatalf("unexpected Pi launch args:\n%s", string(loggedArgs))
+	}
+	outcome := ds.SendInput(t.Context(), domain.TurnInput{TurnID: "manual-1", Text: "continue"}, domain.DeliveryGuard{})
+	if outcome.State != domain.DeliveryStateDelivered || outcome.Err != nil {
+		t.Fatalf("manual SendInput after recovery = %+v, want delivered", outcome)
+	}
+
+	// Disallowed when a delivery or uncertain write already occurred (AllowMissingNativeSession=false).
+	noReplace := spec
+	noReplace.SessionID = "bg-delivered"
+	noReplace.AllowMissingNativeSession = false
+	if _, err := d.Start(t.Context(), noReplace, nil, newTestSink()); !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("AllowMissingNativeSession=false err = %v, want ErrNativeSessionNotFound", err)
+	}
+
+	// Disallowed when pi-sessions directory is non-empty.
+	nonEmptyWS := t.TempDir()
+	nonEmptyCwd, nonEmptyPiDir, err := sessionDirectory(nonEmptyWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyPiDir, "2026-12-19_other.jsonl"), []byte(`{"type":"session","id":"other"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nonEmptySpec := spec
+	nonEmptySpec.SessionID = "bg-nonempty"
+	nonEmptySpec.WorkspaceDir = nonEmptyCwd
+	nonEmptySpec.NativeSessionID = filepath.Join(nonEmptyPiDir, "2026-12-19_unwritten.jsonl")
+	if _, err := d.Start(t.Context(), nonEmptySpec, nil, newTestSink()); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("non-empty pi-sessions err = %v, want ErrForbidden", err)
+	}
+
+	// Disallowed for non-fresh analysis sessions even with AllowMissingNativeSession=true.
+	existingTarget := target
+	existingTarget.Fresh = false
+	nonFresh := spec
+	nonFresh.SessionID = "non-fresh"
+	nonFresh.Analysis = &existingTarget
+	if _, err := d.Start(t.Context(), nonFresh, nil, newTestSink()); !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("Fresh=false err = %v, want ErrNativeSessionNotFound", err)
+	}
+}

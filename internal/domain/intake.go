@@ -36,6 +36,7 @@ const (
 	IntakeRevokeInvite     IntakeOperation = "revoke_peer_invite"
 	IntakeConnect          IntakeOperation = "connect_peer"
 	IntakeDisconnect       IntakeOperation = "disconnect_peer"
+	IntakeSchedule         IntakeOperation = "change_schedule"
 	IntakeCreateSecretFile IntakeOperation = "create_secret_file"
 	IntakeUpdateSecretFile IntakeOperation = "update_secret_file"
 	IntakeDeleteSecretFile IntakeOperation = "delete_secret_file"
@@ -100,6 +101,7 @@ type PendingIntake struct {
 }
 
 type AcceptedInput struct {
+	Origin      MessageOrigin
 	TurnID      string
 	Text        string
 	Attachments []AttachmentRef

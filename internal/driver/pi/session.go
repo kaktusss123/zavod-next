@@ -53,15 +53,18 @@ type activeTurn struct {
 
 // Session represents one Pi process and at most one active turn.
 type Session struct {
-	cfg  Config
-	spec domain.LaunchSpec
-	sink domain.DriverEventSink
+	analysisDriver *Driver
+	analysisReady  atomic.Bool
+	cfg            Config
+	spec           domain.LaunchSpec
+	sink           domain.DriverEventSink
 
 	// ready publishes rpc to the stdout and exit callbacks after process start.
-	ready        chan struct{}
-	rpc          *rpcClient
-	nativeID     string
-	needsRestart atomic.Bool
+	ready         chan struct{}
+	rpc           *rpcClient
+	cleanupLaunch func()
+	nativeID      string
+	needsRestart  atomic.Bool
 
 	// settleCtx unblocks post-turn RPC/steer waits on Close or process exit.
 	// closeCtx additionally unblocks evidence publication once Close begins.
@@ -111,6 +114,19 @@ func (s *Session) NativeSessionID() string { return s.nativeID }
 func (s *Session) NeedsRestart() bool { return s.needsRestart.Load() }
 
 func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	if s.spec.Analysis != nil {
+		if len(input.Attachments) != 0 || (input.Settings != nil && (input.Settings.ModelID != s.spec.ModelID || input.Settings.ThinkingLevel != s.spec.ThinkingLevel || input.Settings.ServiceTier != "")) {
+			return deliveryOutcome(false, domain.ErrForbidden)
+		}
+		check, cancel := context.WithTimeout(ctx, s.cfg.InitTimeout)
+		err := s.checkAnalysis(check)
+		cancel()
+		if err != nil {
+			s.needsRestart.Store(true)
+			return deliveryOutcome(false, err)
+		}
+		input.Settings = nil
+	}
 	params, err := buildInput(s.cfg.MaxWriteFrameBytes, "prompt", s.spec.WorkspaceDir, input)
 	if err != nil {
 		return deliveryOutcome(false, err)
@@ -316,6 +332,10 @@ func (s *Session) applyTurnSettings(
 func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	s.mu.Lock()
 	turn := s.turn
+	if s.spec.Analysis != nil {
+		s.mu.Unlock()
+		return deliveryOutcome(false, domain.ErrForbidden)
+	}
 	rejection := s.steerRejection(turn, input.TurnID)
 	s.mu.Unlock()
 	if rejection.Err != nil {
@@ -411,6 +431,13 @@ func (s *Session) send(ctx context.Context, turn *activeTurn, command string, pa
 			return rejection.Err
 		case s.closed || s.turn != turn || turn.stopping:
 			return domain.ErrLaunchSuperseded
+		}
+		if d := s.analysisDriver; d != nil {
+			d.launchMu.RLock()
+			defer d.launchMu.RUnlock()
+			if len(d.launchSpec.Command) != 0 || len(d.launchSpec.Env) != 0 || !s.analysisReady.Load() {
+				return domain.ErrForbidden
+			}
 		}
 		return withWriteAttempt(withAttempt, write)
 	}
@@ -528,7 +555,15 @@ func (s *Session) Close(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	return s.rpc.stdio.Close(ctx)
+	if err := s.rpc.stdio.Close(ctx); err != nil {
+		return err
+	}
+	// Transport.Close can return before OnExit runs. Finish removing the
+	// temporary profile before shutdown, without waiting on engine callbacks.
+	if s.cleanupLaunch != nil {
+		s.cleanupLaunch()
+	}
+	return nil
 }
 
 func (s *Session) onExit(err error) {
@@ -604,6 +639,8 @@ func deliveryOutcome(written bool, err error) domain.DeliveryOutcome {
 		code = domain.DeliveryErrorPayloadTooLarge
 	case errors.Is(err, domain.ErrBadRequest):
 		code = "bad_request"
+	case errors.Is(err, domain.ErrAnalysisTargetChanged):
+		code = domain.DeliveryErrorAnalysisTargetChanged
 	case errors.Is(err, domain.ErrForbidden):
 		code = "forbidden"
 	case errors.Is(err, domain.ErrLaunchSuperseded):

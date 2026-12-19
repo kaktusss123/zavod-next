@@ -25,6 +25,16 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 		if err != nil {
 			return fmt.Errorf("get node meta: %w", err)
 		}
+		protected := make(map[string]bool)
+		if domain.IsAgent(ctx) {
+			ids, err := q.ProtectedSessions(ctx)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				protected[id] = true
+			}
+		}
 		var rows []db.ShellSessionSummary
 		if f.IncludeSubagents || f.ParentSessionID != "" {
 			rows, err = q.ListAllShellSessions(ctx)
@@ -64,9 +74,16 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 		}
 
+		signals, err := scheduleSignals(ctx, tx, q, "")
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		items = make([]domain.SessionSummary, 0, min(len(rows), f.Limit))
 		for _, r := range rows {
+			if protected[r.ID] || domain.IsLegacyPeer(ctx) && signals[r.ID].Background != "" {
+				continue
+			}
 			if f.ParentSessionID != "" && r.ParentSessionID != f.ParentSessionID {
 				continue
 			}
@@ -95,6 +112,9 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 			if len(projNames) > 0 {
 				summary.ProjectNames = projNames
+			}
+			if signal, ok := signals[r.ID]; ok {
+				applyScheduleSignal(&summary, signal)
 			}
 			items = append(items, summary)
 			if len(items) >= f.Limit {

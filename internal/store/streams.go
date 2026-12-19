@@ -249,7 +249,7 @@ func (s *Store) AppendEvents(
 			return mapSQLiteErr(err, "append events session lookup")
 		}
 
-		batchSecrets := collectBatchSecretKeys(sessionID, events)
+		marks := collectBatchToolMarks(sessionID, events)
 		now := s.now()
 		for _, ne := range events {
 			resolvedStream := resolveStreamID(sessionID, ne.StreamID)
@@ -264,7 +264,7 @@ func (s *Store) AppendEvents(
 			if skip {
 				continue
 			}
-			evTurnID, evPayload, secretID, newlyMarked, err := s.prepareEventForWriteTx(ctx, q, sessionID, resolvedStream, ne, batchSecrets)
+			evTurnID, evPayload, secretID, newlyMarked, err := s.prepareEventForWriteTx(ctx, q, sessionID, resolvedStream, ne, marks)
 			if err != nil {
 				return err
 			}
@@ -419,6 +419,9 @@ func (s *Store) ReadEventsAfter(
 			return mapSQLiteErr(err, "read events after session lookup")
 		}
 
+		if err := checkAnalysisAccess(ctx, q, sessionID); err != nil {
+			return err
+		}
 		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
 		if err != nil {
 			return err

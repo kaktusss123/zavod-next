@@ -585,21 +585,24 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	fileStreams := hp.FileStreams && hp.BinaryFrames
 
 	ackPayload, _ := marshalPayload(helloAckPayload{
-		PeerID:        peerRecord.PeerID,
-		HubNodeID:     hubNodeID,
-		NodeInfo:      ackNodeInfo,
-		BinaryFrames:  hp.BinaryFrames,
-		HistoryPages:  historyPages,
-		FileStreams:   fileStreams,
-		Bidirectional: bidirectional,
+		ScheduleVersion: playbookVersion,
+		PeerID:          peerRecord.PeerID,
+		HubNodeID:       hubNodeID,
+		NodeInfo:        ackNodeInfo,
+		BinaryFrames:    hp.BinaryFrames,
+		HistoryPages:    historyPages,
+		FileStreams:     fileStreams,
+		Bidirectional:   bidirectional,
 	})
 
 	pc := newPeerConn(h, peerRecord.PeerID, cred, conn, info)
+	pc.scheduleVersion = hp.ScheduleVersion
 	pc.binaryFrames = hp.BinaryFrames
 	pc.historyPages = historyPages
 	pc.fileStreams = fileStreams
 	if bidirectional {
 		pc.attachResponder(h.engine, pc.binaryFrames, pc.historyPages)
+		pc.responder.scheduleVersion = hp.ScheduleVersion
 	}
 
 	// Hold pc.writeMu across atomic registration and FrameHelloAck write so:
@@ -695,6 +698,7 @@ func (h *Hub) serveOutboundConn(
 	binaryFrames bool,
 	historyPages bool,
 	fileStreams bool,
+	scheduleVersion int,
 	responderEngine domain.EngineService,
 	onReady func(),
 ) error {
@@ -716,11 +720,15 @@ func (h *Hub) serveOutboundConn(
 	}
 
 	pc := newPeerConnWithContext(ctx, h, remoteInfo.NodeID, "", conn, remoteInfo)
+	pc.scheduleVersion = scheduleVersion
 	pc.outbound = true
 	pc.binaryFrames = binaryFrames
 	pc.historyPages = historyPages && binaryFrames
 	pc.fileStreams = fileStreams && binaryFrames
 	pc.attachResponder(responderEngine, pc.binaryFrames, pc.historyPages)
+	if pc.responder != nil {
+		pc.responder.scheduleVersion = scheduleVersion
+	}
 
 	h.eventMu.Lock()
 	h.mu.Lock()

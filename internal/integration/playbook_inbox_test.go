@@ -1,0 +1,689 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/pi"
+	"github.com/kaktusss123/zavod-next/internal/engine"
+	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/workspace"
+)
+
+type inboxDriver struct{ *scriptedDriver }
+
+func (inboxDriver) AnalysisTarget(s domain.Session) (domain.AnalysisTarget, error) {
+	return domain.AnalysisTarget{ModelID: s.ModelID, HistoryID: s.NativeSessionID}, nil
+}
+
+func (inboxDriver) NewAnalysisTarget(s domain.Session) (domain.AnalysisTarget, error) {
+	return domain.AnalysisTarget{ModelID: s.ModelID, Fresh: true}, nil
+}
+
+func TestPlaybookInbox(t *testing.T) {
+	ctx := t.Context()
+	drv := inboxDriver{newScriptedDriver("pi")}
+	// Exercise both the source recheck and the final consent check at write time.
+	drv.onSend = func(s *scriptedSession, _ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if err := guard.WithWriteAttempt(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.sentInputs = append(s.sentInputs, input)
+		}); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+
+	dir := t.TempDir()
+	file := filepath.Join(dir, "zavod-inbox.json")
+	const a = `{"id":"A","version":"1","title":"Date","body":"alpha-141"}`
+	const b = `{"id":"B","version":"1","title":"Delay","body":"beta-143"}`
+	if err := os.WriteFile(file, []byte("["+a+","+b+","+a+"]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Inbox", Harness: "pi", ModelID: "gpt-5.4", ProjectPaths: []string{dir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: id, Mode: domain.InputModeSend, Text: "private-owner-history",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	read := func() domain.SessionSchedules {
+		t.Helper()
+		state, err := eng.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	change := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		state := read()
+		c.ExpectedSeq = state.Seq
+		body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": id, "body": c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.AcceptCommand(ctx, domain.IntakeSubmission{
+			Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()},
+			Request: body,
+		}); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		return read()
+	}
+	const instruction = "Summarize the issue."
+	saved := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Review", Text: instruction}})
+	enabled := change(domain.ScheduleChange{Action: "enable"})
+	if len(saved.Playbooks) != 1 || saved.Playbooks[0].Version != 1 || len(enabled.InboxTargets) != 1 {
+		t.Fatalf("missing playbook or project: %+v", enabled)
+	}
+	draft := change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Daily review", Zone: "UTC", At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: enabled.InboxTargets[0].BindingID,
+	}})
+	if len(draft.Rules) != 1 || draft.Rules[0].State != domain.SchedulePaused || draft.Rules[0].AnalysisPlan == "" {
+		t.Fatalf("expected paused draft with consent terms: %+v", draft)
+	}
+	rule := draft.Rules[0]
+	// Leave capacity for two more runs so exhaustion cannot mask broken deduplication.
+	change(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 4})
+	if drv.startCount.Load() != 1 || drv.sendCount.Load() != 1 {
+		t.Fatal("draft or consent caused an extra launch or input")
+	}
+	check := domain.ScheduleChange{Action: "check", RuleID: rule.ID}
+	first := change(check)
+	if len(first.Results) != 2 || first.Results[0].Analysis == nil || first.Results[1].Analysis == nil {
+		t.Fatalf("expected two reserved results: %+v", first)
+	}
+	waitUntil(t, 5*time.Second, "both inbox deliveries", func() bool {
+		results := read().Results
+		return results[0].Analysis.Status == "delivered" && results[1].Analysis.Status == "delivered"
+	})
+	markers := map[string]struct{ want, exclude string }{
+		"A": {"alpha-141", "beta-143"},
+		"B": {"beta-143", "alpha-141"},
+	}
+	histories := map[string]bool{drv.latestSession(id).NativeSessionID(): true}
+	targets := make(map[string]int64)
+	for _, r := range first.Results {
+		target := r.TargetSessionID
+		s := drv.latestSession(target)
+		if s == nil || target == id || len(s.projects) != 0 || s.NativeSessionID() == "" || histories[s.NativeSessionID()] {
+			t.Fatalf("invalid isolated result: %+v", r)
+		}
+		if r.Object == nil || r.Playbook == nil || r.Playbook.Version != 1 || r.Playbook.ID != saved.Playbooks[0].ID {
+			t.Fatalf("wrong source or playbook: %+v", r)
+		}
+		histories[s.NativeSessionID()] = true
+		targets[target] = r.Seq
+		inputs := s.inputs()
+		if len(inputs) != 1 || inputs[0].TurnID != r.Analysis.TurnID || !strings.Contains(inputs[0].Text, instruction) || strings.Contains(inputs[0].Text, "private-owner-history") {
+			t.Fatalf("unexpected input for %s: %+v", target, inputs)
+		}
+		marker, ok := markers[r.Object.ID]
+		if !ok || !strings.Contains(inputs[0].Text, marker.want) || strings.Contains(inputs[0].Text, marker.exclude) {
+			t.Fatalf("wrong item for %s: %s", r.Object.ID, inputs[0].Text)
+		}
+		delete(markers, r.Object.ID)
+		if err := s.completeLatestTurn(ctx, "Reviewed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	verify := func(state domain.SessionSchedules, added, duplicates int) {
+		t.Helper()
+		r := state.Rules[0]
+		if c := r.LastCheck; c == nil || c.Status != "ok" || c.NewCount != added || c.Duplicates != duplicates || c.Unprocessed != 0 {
+			t.Fatalf("unexpected check: %+v", c)
+		}
+		if len(state.Results) != 2 || r.Analysis == nil || r.Analysis.Remaining != 2 || r.Analysis.Reserved != 0 || drv.startCount.Load() != 3 || drv.sendCount.Load() != 3 {
+			t.Fatalf("unexpected work: %+v, starts=%d sends=%d", state, drv.startCount.Load(), drv.sendCount.Load())
+		}
+		for _, result := range state.Results {
+			if targets[result.TargetSessionID] != result.Seq || result.Analysis.Status != "completed" {
+				t.Fatalf("unexpected result: %+v", result)
+			}
+		}
+		sessions, err := st.ListSessions(ctx, domain.SessionListFilter{})
+		if err != nil || len(sessions) != 3 {
+			t.Fatalf("sessions: %+v, %v", sessions, err)
+		}
+		for _, s := range sessions {
+			if s.ID == id {
+				continue
+			}
+			if bg := s.Background; s.Kind != domain.SessionKindUser || !s.AnalysisOnly || bg == nil || bg.OwnerSessionID != id || bg.RuleID != rule.ID || bg.ResultSeq != targets[s.ID] {
+				t.Fatalf("missing background origin: %+v", s)
+			}
+		}
+	}
+	verify(read(), 2, 1)
+	verify(change(check), 0, 3)
+	if err := os.WriteFile(file, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	verify(change(check), 0, 0)
+
+	// A same-session rule retires the owner's ordinary Pi process. Its
+	// acknowledgement must leave an idle session ready for archiving.
+	same := change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Daily summary", Zone: "UTC", At: time.Now().UTC().Add(11 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1,
+	}})
+	for _, daily := range same.Rules {
+		if daily.ID == rule.ID {
+			continue
+		}
+		drv.mu.Lock()
+		drv.onClose = func(_ *scriptedSession, _ context.Context) error {
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		}
+		drv.mu.Unlock()
+		change(domain.ScheduleChange{Action: "approve_analysis", RuleID: daily.ID, Plan: daily.AnalysisPlan, Limit: 1})
+		hide := true
+		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Archived: &hide}); err != nil {
+			t.Fatalf("archive immediately after approval: %v", err)
+		}
+		return
+	}
+	t.Fatal("same-session playbook rule missing")
+}
+
+type delayedFreshInboxDriver struct {
+	inboxDriver
+	started chan struct{}
+	release chan struct{}
+}
+
+func (d *delayedFreshInboxDriver) Start(
+	ctx context.Context,
+	spec domain.LaunchSpec,
+	onSpawned func(domain.RuntimeLease) error,
+	sink domain.DriverEventSink,
+) (domain.DriverSession, error) {
+	if spec.Analysis != nil && spec.Analysis.Fresh {
+		select {
+		case <-d.started:
+		default:
+			close(d.started)
+		}
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return d.scriptedDriver.Start(ctx, spec, onSpawned, sink)
+}
+
+func TestPlaybookInboxRevokesDelayedLaunchAfterOwnerStopAndManualTurn(t *testing.T) {
+	ctx := t.Context()
+	drv := &delayedFreshInboxDriver{
+		inboxDriver: inboxDriver{newScriptedDriver("pi")},
+		started:     make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+	drv.onSend = func(s *scriptedSession, _ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if err := guard.WithWriteAttempt(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.sentInputs = append(s.sentInputs, input)
+		}); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+
+	dir := t.TempDir()
+	file := filepath.Join(dir, "zavod-inbox.json")
+	const itemA = `{"id":"A","version":"1","title":"First","body":"alpha"}`
+	if err := os.WriteFile(file, []byte("["+itemA+"]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: "gpt-5.4", ProjectPaths: []string{dir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: id, Mode: domain.InputModeSend, Text: "initial",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+
+	read := func() domain.SessionSchedules {
+		t.Helper()
+		state, err := eng.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	change := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		state := read()
+		c.ExpectedSeq = state.Seq
+		body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": id, "body": c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.AcceptCommand(ctx, domain.IntakeSubmission{
+			Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()},
+			Request: body,
+		}); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		return read()
+	}
+
+	saved := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Triage", Text: "Summarize"}})
+	enabled := change(domain.ScheduleChange{Action: "enable"})
+	draft := change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Inbox", Zone: "UTC", At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: enabled.InboxTargets[0].BindingID,
+	}})
+	rule := draft.Rules[0]
+	change(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 2})
+
+	first := change(domain.ScheduleChange{Action: "check", RuleID: rule.ID})
+	if len(first.Results) != 1 || first.Rules[0].Analysis.Reserved != 1 {
+		t.Fatalf("expected 1 reserved inbox item: %+v", first)
+	}
+	targetID := first.Results[0].TargetSessionID
+
+	select {
+	case <-drv.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background start did not begin")
+	}
+
+	// Owner stops and then completes a fresh manual turn, clearing the empty queue pause.
+	if err := eng.StopSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "owner stopped", func() bool {
+		sess, err := st.GetSession(ctx, id)
+		return err == nil && sess.Status != domain.SessionStatusStopping
+	})
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: id, Mode: domain.InputModeSend, Text: "manual after stop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Done"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Release the delayed background start; it must be revoked with zero charges.
+	close(drv.release)
+	waitUntil(t, 5*time.Second, "delayed background revoked", func() bool {
+		cur := read()
+		return len(cur.Results) == 1 && cur.Results[0].Analysis.Status == "blocked"
+	})
+	after := read()
+	if got := after.Results[0].Analysis; got.Status != "blocked" || got.Reason != "revoked" {
+		t.Fatalf("delayed background result = %+v, want blocked/revoked", got)
+	}
+	if g := after.Rules[0].Analysis; g.Remaining != 2 || g.Reserved != 0 {
+		t.Fatalf("grant after revoked launch = %+v, want remaining=2 reserved=0", g)
+	}
+	if bg := drv.latestSession(targetID); bg != nil && len(bg.inputs()) != 0 {
+		t.Fatalf("revoked background session received %d inputs, want 0", len(bg.inputs()))
+	}
+
+	// A new inbox item checked after the owner resumed normal work still proceeds once.
+	const itemB = `{"id":"B","version":"1","title":"Second","body":"beta"}`
+	if err := os.WriteFile(file, []byte("["+itemA+","+itemB+"]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	next := change(domain.ScheduleChange{Action: "check", RuleID: rule.ID})
+	if len(next.Results) != 2 {
+		t.Fatalf("expected second inbox result: %+v", next)
+	}
+	waitUntil(t, 5*time.Second, "second inbox delivered", func() bool {
+		return read().Results[0].Analysis.Status == "delivered"
+	})
+	if err := drv.latestSession(next.Results[0].TargetSessionID).completeLatestTurn(ctx, "Reviewed"); err != nil {
+		t.Fatal(err)
+	}
+	final := read()
+	if g := final.Rules[0].Analysis; g.Remaining != 1 || g.Reserved != 0 {
+		t.Fatalf("final grant = %+v, want remaining=1 reserved=0", g)
+	}
+}
+
+type holdFirstFreshSendDriver struct {
+	*pi.Driver
+	beforeSend chan struct{}
+	release    chan struct{}
+}
+
+type holdSendSession struct {
+	domain.DriverSession
+	beforeSend chan struct{}
+	release    chan struct{}
+}
+
+func (s *holdSendSession) SendInput(ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+	select {
+	case <-s.beforeSend:
+	default:
+		close(s.beforeSend)
+	}
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: ctx.Err()}
+	}
+	return s.DriverSession.SendInput(ctx, input, guard)
+}
+
+func (d *holdFirstFreshSendDriver) Start(
+	ctx context.Context,
+	spec domain.LaunchSpec,
+	onSpawned func(domain.RuntimeLease) error,
+	sink domain.DriverEventSink,
+) (domain.DriverSession, error) {
+	ds, err := d.Driver.Start(ctx, spec, onSpawned, sink)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Analysis != nil && spec.Analysis.Fresh {
+		return &holdSendSession{DriverSession: ds, beforeSend: d.beforeSend, release: d.release}, nil
+	}
+	return ds, nil
+}
+
+func writeFakePiBinary(t *testing.T, dir, promptLog string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "pi")
+	script := `#!/bin/sh
+set -eu
+sess_dir=""
+sess_arg=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--session-dir" ]; then sess_dir="$arg"; fi
+  if [ "$prev" = "--session" ]; then sess_arg="$arg"; fi
+  prev="$arg"
+done
+if [ -n "$sess_arg" ]; then
+  sfile="$sess_arg"
+  base=$(basename "$sfile" .jsonl)
+  sid="${base#*_}"
+else
+  sid="sess-$$"
+  sfile="${sess_dir}/2026-12-19_${sid}.jsonl"
+fi
+msg_count=0
+if [ -f "$sfile" ]; then msg_count=1; fi
+printf '{"type":"extension_ui_request","id":"st1","method":"setStatus","statusKey":"analysis-v1","statusText":"ready"}\n'
+while IFS= read -r line; do
+  req_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionFile":"%s","sessionId":"%s","model":{"provider":"opencode-go","id":"deepseek-v4.1-flash","baseUrl":"https://opencode.ai/inference/go/openai/v1","api":"openai-completions"},"thinkingLevel":"high","autoCompactionEnabled":false,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0,"messageCount":%d}}\n' "$req_id" "$sfile" "$sid" "$msg_count"
+      ;;
+    *'"type":"set_model"'*)
+      printf '{"type":"response","id":"%s","command":"set_model","success":true,"data":{}}\n' "$req_id"
+      ;;
+    *'"type":"set_thinking_level"'*)
+      printf '{"type":"response","id":"%s","command":"set_thinking_level","success":true,"data":{}}\n' "$req_id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '%s\n' "$line" >> "` + promptLog + `"
+      printf '{"type":"session","id":"%s"}\n{"type":"model_change","provider":"opencode-go","modelId":"deepseek-v4.1-flash"}\n' "$sid" > "$sfile"
+      msg_count=1
+      printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{}}\n' "$req_id"
+      printf '{"type":"agent_start"}\n'
+      printf '{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}]}\n'
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestPlaybookInboxContinuesRevokedFreshSessionAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	analysisRoot := filepath.Join(root, "analysis")
+	promptLog := filepath.Join(root, "prompts.log")
+	bin := writeFakePiBinary(t, root, promptLog)
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	t.Setenv("OPENCODE_API_KEY", "synthetic")
+
+	const hostedModel = "opencode-go/deepseek-v4.1-flash"
+	dbPath := filepath.Join(dataDir, "zavod.sqlite")
+
+	startNode := func(drv domain.HarnessDriver) (*store.Store, *engine.Engine) {
+		t.Helper()
+		st, err := store.OpenSeeded(ctx, dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eng, err := engine.New(engine.Config{
+			NodeName:      "test-node",
+			NodeRole:      domain.NodeRoleLocal,
+			Store:         st,
+			Workspace:     workspace.New(dataDir),
+			Drivers:       map[string]domain.HarnessDriver{"pi": drv},
+			ProcessKiller: &recordingKiller{},
+		})
+		if err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		if err := eng.Start(ctx); err != nil {
+			_ = st.Close()
+			t.Fatal(err)
+		}
+		return st, eng
+	}
+
+	piDrv1 := pi.New(pi.Config{BinaryPath: bin, AnalysisRoot: analysisRoot, CloseGrace: 50 * time.Millisecond})
+	defer piDrv1.Close()
+	heldDrv := &holdFirstFreshSendDriver{
+		Driver:     piDrv1,
+		beforeSend: make(chan struct{}),
+		release:    make(chan struct{}),
+	}
+	st1, eng1 := startNode(heldDrv)
+
+	inboxDir := t.TempDir()
+	inboxFile := filepath.Join(inboxDir, "zavod-inbox.json")
+	if err := os.WriteFile(inboxFile, []byte(`[{"id":"A1","version":"1","title":"Task","body":"automatic-inbox-body"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := eng1.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: hostedModel, ThinkingLevel: "high", ProjectPaths: []string{inboxDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	if _, err := eng1.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: ownerID, Mode: domain.InputModeSend, Text: "owner seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "owner seed idle", func() bool {
+		s, err := st1.GetSession(ctx, ownerID)
+		return err == nil && s.Status == domain.SessionStatusIdle
+	})
+
+	read1 := func() domain.SessionSchedules {
+		t.Helper()
+		state, err := eng1.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	change1 := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		state := read1()
+		c.ExpectedSeq = state.Seq
+		body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": ownerID, "body": c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng1.AcceptCommand(ctx, domain.IntakeSubmission{
+			Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()},
+			Request: body,
+		}); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+		return read1()
+	}
+
+	saved := change1(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Review", Text: "Analyze"}})
+	enabled := change1(domain.ScheduleChange{Action: "enable"})
+	draft := change1(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Inbox", Zone: "UTC", At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: enabled.InboxTargets[0].BindingID,
+	}})
+	rule := draft.Rules[0]
+	change1(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 2})
+
+	first := change1(domain.ScheduleChange{Action: "check", RuleID: rule.ID})
+	bgID := first.Results[0].TargetSessionID
+
+	select {
+	case <-heldDrv.beforeSend:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background session did not reach SendInput")
+	}
+	// Pause the rule after RecordOpenedNativeSession persisted the unwritten JSONL path.
+	change1(domain.ScheduleChange{Action: "pause", RuleID: rule.ID})
+	close(heldDrv.release)
+
+	waitUntil(t, 5*time.Second, "background revoked before first write", func() bool {
+		cur := read1()
+		return len(cur.Results) == 1 && cur.Results[0].Analysis.Status == "blocked"
+	})
+	bgBeforeRestart, err := st1.GetSession(ctx, bgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bgBeforeRestart.NativeSessionID == "" {
+		t.Fatal("expected recorded NativeSessionID before restart")
+	}
+	if _, err := os.Stat(bgBeforeRestart.NativeSessionID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected unwritten native session file, stat err = %v", err)
+	}
+
+	// Simulate node restart.
+	if err := eng1.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	piDrv2 := pi.New(pi.Config{BinaryPath: bin, AnalysisRoot: analysisRoot, CloseGrace: 50 * time.Millisecond})
+	defer piDrv2.Close()
+	st2, eng2 := startNode(piDrv2)
+
+	res, err := eng2.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: bgID, Mode: domain.InputModeSend, Text: "manual-continuation-prompt",
+	})
+	if err != nil || res.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("manual continuation after restart = %+v, err = %v", res, err)
+	}
+	waitUntil(t, 5*time.Second, "manual continuation idle", func() bool {
+		s, err := st2.GetSession(ctx, bgID)
+		return err == nil && s.Status == domain.SessionStatusIdle
+	})
+	bgAfterContinue, err := st2.GetSession(ctx, bgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bgAfterContinue.ID != bgID || bgAfterContinue.Analysis == nil || !bgAfterContinue.Analysis.Fresh {
+		t.Fatalf("lost session identity or restrictions: %+v", bgAfterContinue)
+	}
+	promptsRaw, err := os.ReadFile(promptLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(promptsRaw), "manual-continuation-prompt") || strings.Contains(string(promptsRaw), "automatic-inbox-body") {
+		t.Fatalf("unexpected prompts sent to Pi:\n%s", string(promptsRaw))
+	}
+
+	// Control: once a turn was delivered, a missing native session file after restart must NOT be replaced.
+	if err := eng2.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(bgAfterContinue.NativeSessionID); err != nil {
+		t.Fatal(err)
+	}
+
+	piDrv3 := pi.New(pi.Config{BinaryPath: bin, AnalysisRoot: analysisRoot, CloseGrace: 50 * time.Millisecond})
+	defer piDrv3.Close()
+	st3, eng3 := startNode(piDrv3)
+	defer func() {
+		_ = eng3.Shutdown(ctx)
+		_ = st3.Close()
+	}()
+	if _, err := eng3.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: uuid.NewString(), SessionID: bgID, Mode: domain.InputModeSend, Text: "must fail after missing delivered history",
+	}); !errors.Is(err, domain.ErrNativeSessionNotFound) {
+		t.Fatalf("expected ErrNativeSessionNotFound after delivered history vanished, got %v", err)
+	}
+}

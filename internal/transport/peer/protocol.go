@@ -90,6 +90,7 @@ const (
 	MethodUpdateForgeConfig          = "update_forge_config"
 	MethodLoginForgeHost             = "login_forge_host"
 	MethodLogoutForgeHost            = "logout_forge_host"
+	MethodSessionSchedules           = "session_schedules"
 	MethodRefreshSessionCRQs         = "refresh_session_crqs"
 	MethodSetSessionCRQLink          = "set_session_crq_link"
 	MethodSearchSessionFiles         = "search_session_files"
@@ -114,11 +115,12 @@ const (
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
 type Envelope struct {
-	Type    FrameType       `json:"type"`
-	ID      string          `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Payload json.RawMessage `json:"payload,omitempty"`
-	Error   *RPCError       `json:"error,omitempty"`
+	Operator bool            `json:"operator,omitempty"`
+	Type     FrameType       `json:"type"`
+	ID       string          `json:"id,omitempty"`
+	Method   string          `json:"method,omitempty"`
+	Payload  json.RawMessage `json:"payload,omitempty"`
+	Error    *RPCError       `json:"error,omitempty"`
 }
 
 // RPCError preserves domain error categories across the peer tunnel.
@@ -130,21 +132,23 @@ type RPCError struct {
 }
 
 type helloPayload struct {
-	NodeInfo      domain.NodeInfo `json:"nodeInfo"`
-	BinaryFrames  bool            `json:"binaryFrames,omitempty"`
-	HistoryPages  bool            `json:"historyPages,omitempty"`
-	FileStreams   bool            `json:"fileStreams,omitempty"`
-	Bidirectional bool            `json:"bidirectional,omitempty"`
+	ScheduleVersion int             `json:"scheduleVersion,omitempty"`
+	NodeInfo        domain.NodeInfo `json:"nodeInfo"`
+	BinaryFrames    bool            `json:"binaryFrames,omitempty"`
+	HistoryPages    bool            `json:"historyPages,omitempty"`
+	FileStreams     bool            `json:"fileStreams,omitempty"`
+	Bidirectional   bool            `json:"bidirectional,omitempty"`
 }
 
 type helloAckPayload struct {
-	PeerID        string           `json:"peerId"`
-	HubNodeID     string           `json:"hubNodeId,omitempty"`
-	NodeInfo      *domain.NodeInfo `json:"nodeInfo,omitempty"`
-	BinaryFrames  bool             `json:"binaryFrames,omitempty"`
-	HistoryPages  bool             `json:"historyPages,omitempty"`
-	FileStreams   bool             `json:"fileStreams,omitempty"`
-	Bidirectional bool             `json:"bidirectional,omitempty"`
+	ScheduleVersion int              `json:"scheduleVersion,omitempty"`
+	PeerID          string           `json:"peerId"`
+	HubNodeID       string           `json:"hubNodeId,omitempty"`
+	NodeInfo        *domain.NodeInfo `json:"nodeInfo,omitempty"`
+	BinaryFrames    bool             `json:"binaryFrames,omitempty"`
+	HistoryPages    bool             `json:"historyPages,omitempty"`
+	FileStreams     bool             `json:"fileStreams,omitempty"`
+	Bidirectional   bool             `json:"bidirectional,omitempty"`
 }
 
 type sessionIDReq struct {

@@ -7,6 +7,12 @@ import type { TurnStatus, XRayMessage } from "./xray.js";
 export const RESTART_PROCESS_HINT =
   "Если процесс с тех пор не перезапускали, перезапустите его перед новой отправкой.";
 export const NO_AUTO_RETRY_NOTE = "Автоматический повтор не выполняется.";
+
+// Session previews on older nodes carry only the sanitized text, without a code.
+export function piFailureLabel(message?: string): string | undefined {
+  if (message === "Pi reported a failed turn") return "Не удалось получить ответ модели";
+  if (message === "Analysis does not support tools.") return "Инструменты недоступны в режиме анализа";
+}
 const UNCERTAIN_RECEIPT_NOTE = "Квитанция отправки была неопределённой.";
 const ACK_NOT_APPLIED_NOTE = "Применение сообщения этим не доказано.";
 const CHECK_HISTORY_BEFORE_RETRY_NOTE =
@@ -57,6 +63,7 @@ const SAFE_REASON_TEXT = new Map<string, string>([
   ["transport_closed", "Соединение с процессом исполнителя закрылось."],
   ["launch_superseded", "Запуск отменили новой командой."],
   ["launch_unavailable", "Не удалось запустить исполнителя."],
+  ["analysis_target_changed", "Условия запуска Pi изменились. Верните прежнюю установку и настройки. Когда сессия свободна и очередь пуста, нажмите на её название и выберите «Перезапустить процесс»."],
   ["process_restarted", "Процесс был перезапущен."],
   ["process_exited", "Процесс завершился."],
   ["attachment_verification_failed", "Не прошла проверка вложения."],

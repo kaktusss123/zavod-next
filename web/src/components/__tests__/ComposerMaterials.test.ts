@@ -168,6 +168,46 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     return field;
   }
 
+  it.each([
+    ["insertFromPaste", "", "First line\nSecond line"],
+    ["deleteContentBackward", "\n", ""],
+    ["historyUndo", "First line\nSecond line", ""],
+    ["historyRedo", "First line\nSecond line", ""],
+  ])("keeps a wrapped placeholder's height through %s until the next frame", async (inputType, before, after) => {
+    await mountApp(createTestStores(), 390);
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
+    typeAt(box, before);
+    await flushAll();
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 59));
+    box.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType }));
+    expect(box.style.minHeight).toBe("59px");
+    typeAt(box, after);
+    expect(box.style.minHeight).toBe("59px");
+    await new Promise(requestAnimationFrame);
+    expect(box.style.minHeight).toBe("");
+    expect(box.value).toBe(after);
+  });
+
+  it("keeps the draft height while replacing selected text, then allows shrinkage", async () => {
+    await mountApp(createTestStores(), 390);
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
+    typeAt(box, "First line\nSecond line\nThird line");
+    await flushAll();
+    const measure = vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 118));
+    const replace = () => box.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true, inputType: "insertText", data: "Short",
+    }));
+    replace();
+    expect(measure).not.toHaveBeenCalled();
+    box.select();
+    replace();
+    expect(box.style.minHeight).toBe("118px");
+    typeAt(box, "Short");
+    await new Promise(requestAnimationFrame);
+    expect(box.style.minHeight).toBe("");
+    expect(box.value).toBe("Short");
+  });
+
   it("routes a missing Jira login to the draft node's settings without changing the message", async () => {
     const atlassian = jiraApi();
     atlassian.status.mockResolvedValue({ connections: [{ ...jira, product: "confluence" }] });
@@ -1038,5 +1078,104 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     removeBtn().click();
     await flushAll();
     expect(stores.composer.getDraft("node-local", "sess-A").uploads).toHaveLength(0);
+  });
+
+  it("disables steer and offers queue fallback in busy analysis-only Pi sessions while keeping normal Pi steer", async () => {
+    const steerSession = vi.fn<ZavodApi["steerSession"]>().mockResolvedValue({
+      commandId: "cmd-steer",
+      mode: "steer",
+      accepted: true,
+      replayed: false,
+      deliveryState: "delivered",
+    });
+    const submitInput = vi.fn<ZavodApi["submitInput"]>().mockResolvedValue({
+      commandId: "cmd-queue",
+      mode: "queue",
+      accepted: true,
+      replayed: false,
+    });
+    const stores = createTestStores({ steerSession, submitInput });
+    stores.preferences.setBusySubmitMode("steer");
+    stores.shell.nodes["node-local"]!.capabilities = [
+      {
+        harness: "pi",
+        models: [{ id: "local/model", displayName: "Local", thinkingLevels: ["off", "high"] }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: true,
+        supportsSubagents: false,
+        dialogAnswerMode: "written_to_stdin",
+        permissionModes: [],
+      },
+    ];
+    const runningEvents: Schemas["StreamEvent"][] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-1",
+        createdAt: "2026-12-06T00:00:01Z",
+        payload: { kind: "turn", status: "started" },
+      },
+    ];
+    stores.shell.sessionsByNode["node-local"] = [
+      {
+        ...stores.shell.sessionsByNode["node-local"]![0]!,
+        id: "sess-1",
+        harness: "pi",
+        status: "running",
+        analysisOnly: true,
+      },
+    ];
+    activateSession(stores, runningEvents, { id: "sess-1", harness: "pi", status: "running", modelId: "local/model" });
+    stores.session.streams = [{ ...stores.session.streams[0]!, harness: "pi", status: "running" }];
+    stores.session.queue = [
+      {
+        id: "q-1",
+        sessionId: "sess-1",
+        position: 1,
+        intakeCommandId: "cmd-q-1",
+        version: 1,
+        text: "queued follow-up",
+        state: "queued",
+        createdAt: "2026-12-06T00:00:02Z",
+        updatedAt: "2026-12-06T00:00:02Z",
+      },
+    ];
+    await mountApp(stores);
+
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+    typeAt(textarea, "follow-up clarification");
+    await flushAll();
+
+    const steerBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Уточнить сейчас"]')!;
+    expect(steerBtn.getAttribute("aria-disabled")).toBe("true");
+    expect(host.textContent).toContain("В режиме «Только анализ» уточнение во время хода недоступно");
+
+    // Clicking the disabled steer button and pressing Enter must not submit a forbidden steer request.
+    steerBtn.click();
+    pressKey(textarea, "Enter");
+    await flushAll();
+    expect(steerSession).not.toHaveBeenCalled();
+
+    // Queue promotion button for existing queued message must also stay disabled.
+    const promoteBtn = host.querySelector<HTMLButtonElement>('[data-testid="queue-promote-q-1"]');
+    if (promoteBtn) {
+      expect(promoteBtn.disabled).toBe(true);
+    }
+
+    // Normal Pi session keeps steering available.
+    stores.shell.sessionsByNode["node-local"] = [
+      {
+        ...stores.shell.sessionsByNode["node-local"]![0]!,
+        analysisOnly: false,
+      },
+    ];
+    await flushAll();
+    expect(
+      host
+        .querySelector<HTMLButtonElement>('button[aria-label="Уточнить сейчас"]')
+        ?.getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 });

@@ -143,6 +143,7 @@ WITH raw_hits AS (
 	FROM session_search_fts f
 	JOIN sessions s ON s.id = f.session_id
 	WHERE session_search_fts MATCH ?
+ AND (?=0 OR NOT EXISTS (SELECT 1 FROM session_schedule_access a WHERE a.session_id=s.id AND a.analysis<>''))
 	  AND s.deleted_at IS NULL
 	  AND s.kind <> 'subagent'
 	  AND (? = 1 OR s.archived_at IS NULL)
@@ -207,7 +208,7 @@ LIMIT ?`
 		includeArchivedInt = 1
 	}
 
-	rows, err := tx.QueryContext(ctx, searchSQL, ftsQuery, includeArchivedInt, rawLimit)
+	rows, err := tx.QueryContext(ctx, searchSQL, ftsQuery, boolToInt64(domain.IsAgent(ctx)), includeArchivedInt, rawLimit)
 	if err != nil {
 		return domain.SessionSearchResult{}, fmt.Errorf("fts5 search sessions: %w", err)
 	}

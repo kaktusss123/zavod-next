@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -69,32 +70,10 @@ func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p do
 			return mapSQLiteErr(err, "read project binding id")
 		}
 
-		hasLease, err := q.HasRuntimeLease(ctx, sessionID)
-		if err != nil {
-			return fmt.Errorf("check runtime lease on attach: %w", err)
-		}
-		if preparingLaunch || hasLease != 0 {
-			if err := q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
-				SandboxRestartRequired: 1,
-				UpdatedAt:              formatTime(now),
-				ID:                     sessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "mark sandbox_restart_required")
-			}
-		} else {
-			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-				UpdatedAt: formatTime(now),
-				ID:        sessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "touch session updated_at")
-			}
-		}
-
-		sess, err := getSessionAtTx(ctx, tx, q, sessionID, now)
+		restartReq, err := touchProjectSessionTx(ctx, tx, q, sessionID, preparingLaunch, now)
 		if err != nil {
 			return err
 		}
-		restartReq := sess.SandboxRestartRequired
 		attached = p
 
 		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
@@ -104,7 +83,10 @@ func (s *Store) AttachProjectCommand(ctx context.Context, sessionID string, p do
 			ProjectName:            attached.Name,
 			SandboxRestartRequired: &restartReq,
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: sessionID, Seq: ev.Seq})
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, ResultID: attached.BindingID, Seq: ev.Seq}
 	})
@@ -143,32 +125,10 @@ func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier 
 		}
 
 		now := s.now()
-		hasLease, err := q.HasRuntimeLease(ctx, sessionID)
-		if err != nil {
-			return fmt.Errorf("check runtime lease on detach: %w", err)
-		}
-		if preparingLaunch || hasLease != 0 {
-			if err := q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
-				SandboxRestartRequired: 1,
-				UpdatedAt:              formatTime(now),
-				ID:                     sessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "mark sandbox_restart_required")
-			}
-		} else {
-			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
-				UpdatedAt: formatTime(now),
-				ID:        sessionID,
-			}); err != nil {
-				return mapSQLiteErr(err, "touch session updated_at")
-			}
-		}
-
-		sess, err := getSessionAtTx(ctx, tx, q, sessionID, now)
+		restartReq, err := touchProjectSessionTx(ctx, tx, q, sessionID, preparingLaunch, now)
 		if err != nil {
 			return err
 		}
-		restartReq := sess.SandboxRestartRequired
 
 		ev, err = s.appendEventTx(ctx, q, sessionID, rootStreamID(sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
 			Kind:                   domain.StreamEventKindSession,
@@ -176,11 +136,35 @@ func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier 
 			ProjectName:            projectName,
 			SandboxRestartRequired: &restartReq,
 		}, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: sessionID, Seq: ev.Seq})
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, ResultID: identifier, Seq: ev.Seq}
 	})
 	return ev, err
+}
+
+// Project roots are part of an ordinary launch. Analysis processes have
+// no workspace tools and receive only the selected observation as data.
+func touchProjectSessionTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, preparing bool, now time.Time) (bool, error) {
+	sess, err := getSessionAtTx(ctx, tx, q, id, now)
+	if err != nil {
+		return false, err
+	}
+	hasLease, err := q.HasRuntimeLease(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("check runtime lease on project change: %w", err)
+	}
+	restart := sess.Analysis == nil && (preparing || hasLease != 0 || sess.SandboxRestartRequired)
+	err = q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
+		ID: id, UpdatedAt: formatTime(now), SandboxRestartRequired: boolToInt64(restart),
+	})
+	if err != nil {
+		return false, mapSQLiteErr(err, "update project restart state")
+	}
+	return restart, nil
 }
 
 func (s *Store) ListProjects(ctx context.Context, sessionID string) ([]domain.ProjectRef, error) {
@@ -208,7 +192,7 @@ func (s *Store) ListProjects(ctx context.Context, sessionID string) ([]domain.Pr
 }
 
 func (s *Store) ListProjectPaths(ctx context.Context) ([]string, error) {
-	paths, err := db.New(s.readers).ListProjectPaths(ctx)
+	paths, err := db.New(s.readers).ListProjectPaths(ctx, boolToInt64(!domain.IsAgent(ctx)))
 	if err != nil {
 		return nil, fmt.Errorf("list project paths: %w", err)
 	}
@@ -221,12 +205,15 @@ FROM session_projects sp
 JOIN sessions s ON s.id = sp.session_id
 WHERE s.deleted_at IS NULL
   AND sp.canonical_path <> ''
+  AND (? OR NOT EXISTS (
+    SELECT 1 FROM session_schedule_access a WHERE a.session_id = sp.session_id AND a.analysis <> ''
+  ))
 `
 
 // ListRecentProjects returns distinct non-deleted project paths ordered by most recent
 // session or attachment timestamp using parsed UTC instants (avoiding RFC3339Nano string-sort skew).
 func (s *Store) ListRecentProjects(ctx context.Context, limit int) ([]domain.RecentProjectRecord, error) {
-	rows, err := s.readers.QueryContext(ctx, listRecentProjectsQuery)
+	rows, err := s.readers.QueryContext(ctx, listRecentProjectsQuery, !domain.IsAgent(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("list recent projects: %w", err)
 	}

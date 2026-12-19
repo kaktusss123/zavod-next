@@ -574,6 +574,14 @@ func (s *Session) emitTurnFinish(turn *activeTurn, result turnResult, dialogs []
 	s.endThinking(turn, "")
 	s.endText(turn, "")
 	payload := result.payload()
+	if s.spec.Analysis != nil && payload.ErrorCode == "pi_turn_failed" {
+		if payload.ErrorMessage == "Analysis does not support tools." {
+			payload.ErrorCode = "tools_rejected"
+		} else {
+			// Provider diagnostics may echo credentials or request contents.
+			payload.ErrorMessage = "Pi reported a failed turn"
+		}
+	}
 	payload.Usage = turn.usage
 	rs := domain.NewLaunchRuntimeSettings(s.spec)
 	if sent != nil {

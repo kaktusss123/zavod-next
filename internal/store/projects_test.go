@@ -4,12 +4,114 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func TestAnalysisProjectScope(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	create := func(name string) string {
+		t.Helper()
+		c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: name, Harness: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Session.ID
+	}
+	ordinary, protected := create("manual"), create("observing")
+	if _, err := s.UpdateSchedule(ctx, protected, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(id string, ev domain.StreamEvent, want bool) {
+		t.Helper()
+		var payload domain.SessionEventPayload
+		if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+			t.Fatal(err)
+		}
+		sess, err := s.GetSession(ctx, id)
+		if err != nil || sess.SandboxRestartRequired != want || payload.SandboxRestartRequired == nil || *payload.SandboxRestartRequired != want {
+			t.Errorf("restart flag for %s: stored=%v event=%s err=%v, want %v", id, sess.SandboxRestartRequired, ev.PayloadJSON, err, want)
+		}
+	}
+	for _, item := range []struct{ id, name string }{
+		{ordinary, "common"}, {protected, "common"}, {protected, "private"}, {protected, "temporary"},
+	} {
+		_, ev, err := s.AttachProject(ctx, item.id, domain.ProjectRef{Name: item.name, CanonicalPath: "/repo/" + item.name}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(item.id, ev, item.id == ordinary)
+	}
+	ev, err := s.DetachProject(ctx, protected, "temporary", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(protected, ev, false)
+	// A common path is still a valid suggestion through an ordinary association.
+	if _, err = s.UpdateSchedule(ctx, protected, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: false}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := s.ListProjectPaths(ctx)
+	if err != nil || !slices.Equal(paths, []string{"/repo/common", "/repo/private"}) {
+		t.Errorf("operator paths: %v, %v", paths, err)
+	}
+	agent := domain.AgentContext(ctx)
+	paths, err = s.ListProjectPaths(agent)
+	if err != nil || !slices.Equal(paths, []string{"/repo/common"}) {
+		t.Errorf("agent paths: %v, %v", paths, err)
+	}
+	recent, err := s.ListRecentProjects(agent, 10)
+	if err != nil || len(recent) != 1 || recent[0].CanonicalPath != "/repo/common" {
+		t.Errorf("agent suggestions: %+v %v", recent, err)
+	}
+}
+
+func TestProjectChangesRefreshAvailableScheduleTargets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	const id = "schedule-targets"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: id, Title: "Targets", Harness: "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertTargets := func(event domain.StreamEvent, count int) {
+		t.Helper()
+		view, err := s.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !view.Enabled || view.Seq != event.Seq || len(view.GitTargets) != count {
+			t.Fatalf("after project event %d, want %d targets at the same revision, got %+v", event.Seq, count, view)
+		}
+	}
+	ref, attached, err := s.AttachProject(ctx, id, domain.ProjectRef{
+		Name: "repo", CanonicalPath: "/project/repo", Kind: domain.ProjectKindRepo,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTargets(attached, 1)
+	detached, err := s.DetachProject(ctx, id, ref.Name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTargets(detached, 0)
+}
 
 func TestAttachProjectDisambiguationAndConcurrencyInWriteTx(t *testing.T) {
 	t.Parallel()

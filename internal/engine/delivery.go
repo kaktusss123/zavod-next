@@ -55,6 +55,9 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
+	if sess.Analysis != nil && (domain.IsAgent(ctx) || cmd.Mode == domain.InputModeSteer || len(cmd.Attachments) > 0 || len(cmd.SecretFileIDs) > 0 || cmd.Origin != "") {
+		return domain.SubmitInputResult{}, domain.ErrForbidden
+	}
 	secretRefs, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, sess.ID, cmd.SecretFileIDs)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -396,7 +399,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
-	if cmd.Origin != domain.MessageOriginUpdateResume &&
+	if sess.Analysis == nil && cmd.Origin != domain.MessageOriginUpdateResume &&
 		cmd.Origin != domain.MessageOriginSubagentWake &&
 		sess.Kind != domain.SessionKindSubagent &&
 		!sess.TitleManual {
@@ -411,11 +414,25 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	return e.runDirectSend(ctx, work)
 }
 
+func launchFailureCode(err error, fallback string) string {
+	switch {
+	case errors.Is(err, domain.ErrPayloadTooLarge):
+		return domain.DeliveryErrorPayloadTooLarge
+	case errors.Is(err, domain.ErrAnalysisTargetChanged):
+		return domain.DeliveryErrorAnalysisTargetChanged
+	default:
+		return fallback
+	}
+}
+
 type directSendWork struct {
+	analysisRule *domain.Schedule
+	versions     []domain.ScheduleVersion
 	cmd          domain.SubmitInputCmd
 	session      domain.Session
 	rt           *sessionRuntime
 	stopGen      uint64
+	ownerStopGen uint64
 	turnID       string
 	paused       bool
 	attemptID    string
@@ -451,11 +468,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			&work.handoffPath, &work.handoffBrief, baseDriverText, cmd.Attachments,
 		)
 		if err != nil {
-			code := "launch_unavailable"
-			if errors.Is(err, domain.ErrPayloadTooLarge) {
-				code = domain.DeliveryErrorPayloadTooLarge
-			}
-			e.finishUnsentIntake(work.attemptID, code)
+			e.finishUnsentIntake(work.attemptID, launchFailureCode(err, "launch_unavailable"))
 			return domain.SubmitInputResult{}, err
 		}
 	}
@@ -477,14 +490,15 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return domain.SubmitInputResult{}, err
 	}
 
-	if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
-		finCtx, cancelFin := newFinalizationContext()
-		defer cancelFin()
-		e.finishUnsentIntake(work.attemptID, "write_not_authorized")
-		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
-		return domain.SubmitInputResult{}, err
+	if work.analysisRule == nil {
+		if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+			finCtx, cancelFin := newFinalizationContext()
+			defer cancelFin()
+			e.finishUnsentIntake(work.attemptID, "write_not_authorized")
+			e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+			return domain.SubmitInputResult{}, err
+		}
 	}
-
 	guard := e.deliveryGuard(rt, launchID, work.attemptID, func() error {
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
@@ -498,6 +512,31 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return nil
 	})
 
+	if work.analysisRule != nil {
+		validate := guard.BeforeWrite
+		guard.BeforeWrite = func() error {
+			if err := validate(); err != nil {
+				return err
+			}
+			return e.verifyObservation(ctx, work)
+		}
+		marked := false
+		attempt := guard.WithWriteAttempt
+		guard.WithWriteAttempt = func(write func()) error {
+			e.commitPublishMu.Lock()
+			defer e.commitPublishMu.Unlock()
+			if err := e.checkAnalysisWrite(ctx, work); err != nil {
+				return err
+			}
+			if !marked {
+				if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+					return err
+				}
+				marked = true
+			}
+			return attempt(write)
+		}
+	}
 	turnSess := work.session
 	if freshSess, gErr := e.store.GetSession(ctx, cmd.SessionID); gErr == nil {
 		turnSess = freshSess
@@ -516,6 +555,15 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		},
 	}, guard)
 
+	if errors.Is(outcome.Err, errAnalysisRevoked) {
+		outcome.ErrorCode = "revoked"
+	}
+	if errors.Is(outcome.Err, errInboxUnavailable) {
+		outcome.ErrorCode = "source_unavailable"
+	}
+	if errors.Is(outcome.Err, errObservationChanged) {
+		outcome.ErrorCode = "source_changed"
+	}
 	state := normalizeDeliveryState(outcome.State)
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()

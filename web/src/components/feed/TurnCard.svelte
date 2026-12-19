@@ -10,7 +10,7 @@
   } from "../../lib/activeToolSeries.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
-  import { formatMessageTime } from "../../lib/deliveryPresentation.js";
+  import { formatMessageTime, piFailureLabel } from "../../lib/deliveryPresentation.js";
   import { answerBlocks } from "../../lib/markdown.js";
   import {
     computeConfirmedElapsedMs,
@@ -951,7 +951,7 @@
       {@const isPrimary = segment.message.id === primaryUserMessageId}
       {@const primaryExecutionObserved =
         isPrimary && hasSinglePrimaryUserMessage && turnHasObservedExecution}
-      {#if segment.message.origin === "update_resume"}
+      {#if segment.message.origin === "update_resume" || segment.message.origin === "schedule_analysis"}
         <UpdateResumeDivider
           segmentId={segment.id}
           message={segment.message}
@@ -1450,12 +1450,12 @@
         <Badge tone="warning">Прервано</Badge>
       {:else if turn.status === "failed"}
         <Badge tone="danger">
-          Ошибка{turn.errorCode ? `: ${turn.errorCode}` : ""}
+          Ошибка{turn.errorCode && !piFailureLabel(turn.errorMessage) ? `: ${turn.errorCode}` : ""}
         </Badge>
       {/if}
 
       {#if turn.errorMessage}
-        <span class="text-status-danger">{turn.errorMessage}</span>
+        <span class="text-status-danger">{piFailureLabel(turn.errorMessage) ?? turn.errorMessage}</span>
       {/if}
     </div>
   {/if}

@@ -126,6 +126,11 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) error {
 		!rt.releaseDue(time.Now(), e.idleTimeoutFor(rt.kind)) || !e.admitWorker() {
 		return nil
 	}
+	e.closeIdleLocked(rt, ds, launchID)
+	return nil
+}
+
+func (e *Engine) closeIdleLocked(rt *sessionRuntime, ds domain.DriverSession, launchID int64) {
 	// No stopGen bump: a concurrent send waits for the close barrier and
 	// opens the same native session. The archive revision remains valid.
 	done := make(chan struct{})
@@ -139,5 +144,4 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) error {
 		defer e.wg.Done()
 		e.closeRetiredSession(rt, ds, launchID, done)
 	}()
-	return nil
 }

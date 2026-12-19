@@ -211,6 +211,21 @@ func (e ChangeRequestState) Valid() bool {
 	}
 }
 
+// Defines values for ChangeScheduleCommandOperation.
+const (
+	ChangeScheduleCommandOperationChangeSchedule ChangeScheduleCommandOperation = "change_schedule"
+)
+
+// Valid indicates whether the value is a known member of the ChangeScheduleCommandOperation enum.
+func (e ChangeScheduleCommandOperation) Valid() bool {
+	switch e {
+	case ChangeScheduleCommandOperationChangeSchedule:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CommandIntakeReceiptState.
 const (
 	CommandIntakeReceiptStateAccepted  CommandIntakeReceiptState = "accepted"
@@ -882,13 +897,16 @@ func (e MessageEventPayloadRole) Valid() bool {
 
 // Defines values for MessageOrigin.
 const (
-	MessageOriginSubagentWake MessageOrigin = "subagent_wake"
-	MessageOriginUpdateResume MessageOrigin = "update_resume"
+	MessageOriginScheduleAnalysis MessageOrigin = "schedule_analysis"
+	MessageOriginSubagentWake     MessageOrigin = "subagent_wake"
+	MessageOriginUpdateResume     MessageOrigin = "update_resume"
 )
 
 // Valid indicates whether the value is a known member of the MessageOrigin enum.
 func (e MessageOrigin) Valid() bool {
 	switch e {
+	case MessageOriginScheduleAnalysis:
+		return true
 	case MessageOriginSubagentWake:
 		return true
 	case MessageOriginUpdateResume:
@@ -1588,6 +1606,117 @@ func (e RuntimeSettingsScope) Valid() bool {
 	}
 }
 
+// Defines values for ScheduleChangeAction.
+const (
+	ScheduleChangeActionAck             ScheduleChangeAction = "ack"
+	ScheduleChangeActionApproveAnalysis ScheduleChangeAction = "approve_analysis"
+	ScheduleChangeActionCancel          ScheduleChangeAction = "cancel"
+	ScheduleChangeActionCheck           ScheduleChangeAction = "check"
+	ScheduleChangeActionCreate          ScheduleChangeAction = "create"
+	ScheduleChangeActionDisable         ScheduleChangeAction = "disable"
+	ScheduleChangeActionDismiss         ScheduleChangeAction = "dismiss"
+	ScheduleChangeActionEdit            ScheduleChangeAction = "edit"
+	ScheduleChangeActionEnable          ScheduleChangeAction = "enable"
+	ScheduleChangeActionPause           ScheduleChangeAction = "pause"
+	ScheduleChangeActionResume          ScheduleChangeAction = "resume"
+	ScheduleChangeActionRevokeAnalysis  ScheduleChangeAction = "revoke_analysis"
+	ScheduleChangeActionRunPlaybook     ScheduleChangeAction = "run_playbook"
+	ScheduleChangeActionSavePlaybook    ScheduleChangeAction = "save_playbook"
+	ScheduleChangeActionWatch           ScheduleChangeAction = "watch"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleChangeAction enum.
+func (e ScheduleChangeAction) Valid() bool {
+	switch e {
+	case ScheduleChangeActionAck:
+		return true
+	case ScheduleChangeActionApproveAnalysis:
+		return true
+	case ScheduleChangeActionCancel:
+		return true
+	case ScheduleChangeActionCheck:
+		return true
+	case ScheduleChangeActionCreate:
+		return true
+	case ScheduleChangeActionDisable:
+		return true
+	case ScheduleChangeActionDismiss:
+		return true
+	case ScheduleChangeActionEdit:
+		return true
+	case ScheduleChangeActionEnable:
+		return true
+	case ScheduleChangeActionPause:
+		return true
+	case ScheduleChangeActionResume:
+		return true
+	case ScheduleChangeActionRevokeAnalysis:
+		return true
+	case ScheduleChangeActionRunPlaybook:
+		return true
+	case ScheduleChangeActionSavePlaybook:
+		return true
+	case ScheduleChangeActionWatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleResultOutcome.
+const (
+	ScheduleResultOutcomeChanged     ScheduleResultOutcome = "changed"
+	ScheduleResultOutcomeMissing     ScheduleResultOutcome = "missing"
+	ScheduleResultOutcomePlaybook    ScheduleResultOutcome = "playbook"
+	ScheduleResultOutcomeReminder    ScheduleResultOutcome = "reminder"
+	ScheduleResultOutcomeReviewed    ScheduleResultOutcome = "reviewed"
+	ScheduleResultOutcomeUnavailable ScheduleResultOutcome = "unavailable"
+	ScheduleResultOutcomeUnchanged   ScheduleResultOutcome = "unchanged"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleResultOutcome enum.
+func (e ScheduleResultOutcome) Valid() bool {
+	switch e {
+	case ScheduleResultOutcomeChanged:
+		return true
+	case ScheduleResultOutcomeMissing:
+		return true
+	case ScheduleResultOutcomePlaybook:
+		return true
+	case ScheduleResultOutcomeReminder:
+		return true
+	case ScheduleResultOutcomeReviewed:
+		return true
+	case ScheduleResultOutcomeUnavailable:
+		return true
+	case ScheduleResultOutcomeUnchanged:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleResultTrigger.
+const (
+	ScheduleResultTriggerInbox  ScheduleResultTrigger = "inbox"
+	ScheduleResultTriggerManual ScheduleResultTrigger = "manual"
+	ScheduleResultTriggerTimer  ScheduleResultTrigger = "timer"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleResultTrigger enum.
+func (e ScheduleResultTrigger) Valid() bool {
+	switch e {
+	case ScheduleResultTriggerInbox:
+		return true
+	case ScheduleResultTriggerManual:
+		return true
+	case ScheduleResultTriggerTimer:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SecretFileSourceKind.
 const (
 	SecretFileSourceKindManual     SecretFileSourceKind = "manual"
@@ -1732,6 +1861,48 @@ const (
 func (e SessionResyncRequiredFrameType) Valid() bool {
 	switch e {
 	case SessionResyncRequiredFrameTypeSessionResyncRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionSchedulesRulesLastCheckStatus.
+const (
+	SessionSchedulesRulesLastCheckStatusOk          SessionSchedulesRulesLastCheckStatus = "ok"
+	SessionSchedulesRulesLastCheckStatusUnavailable SessionSchedulesRulesLastCheckStatus = "unavailable"
+)
+
+// Valid indicates whether the value is a known member of the SessionSchedulesRulesLastCheckStatus enum.
+func (e SessionSchedulesRulesLastCheckStatus) Valid() bool {
+	switch e {
+	case SessionSchedulesRulesLastCheckStatusOk:
+		return true
+	case SessionSchedulesRulesLastCheckStatusUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionSchedulesRulesState.
+const (
+	SessionSchedulesRulesStateActive    SessionSchedulesRulesState = "active"
+	SessionSchedulesRulesStateCancelled SessionSchedulesRulesState = "cancelled"
+	SessionSchedulesRulesStateCompleted SessionSchedulesRulesState = "completed"
+	SessionSchedulesRulesStatePaused    SessionSchedulesRulesState = "paused"
+)
+
+// Valid indicates whether the value is a known member of the SessionSchedulesRulesState enum.
+func (e SessionSchedulesRulesState) Valid() bool {
+	switch e {
+	case SessionSchedulesRulesStateActive:
+		return true
+	case SessionSchedulesRulesStateCancelled:
+		return true
+	case SessionSchedulesRulesStateCompleted:
+		return true
+	case SessionSchedulesRulesStatePaused:
 		return true
 	default:
 		return false
@@ -2406,6 +2577,17 @@ type AutoRenameSettings struct {
 	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
 }
 
+// Background defines model for Background.
+type Background struct {
+	ObjectId        string `json:"objectId"`
+	ObjectVersion   string `json:"objectVersion"`
+	OwnerSessionId  string `json:"ownerSessionId"`
+	PlaybookVersion int    `json:"playbookVersion"`
+	ResultSeq       int64  `json:"resultSeq"`
+	RuleId          string `json:"ruleId"`
+	TurnId          string `json:"turnId"`
+}
+
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
 	// Availability Node probe result. Omitted by older nodes. Unverified permits launch without confirmed sign-in.
@@ -2464,6 +2646,16 @@ type ChangeRequestSource string
 
 // ChangeRequestState defines model for ChangeRequestState.
 type ChangeRequestState string
+
+// ChangeScheduleCommand defines model for ChangeScheduleCommand.
+type ChangeScheduleCommand struct {
+	Body      ScheduleChange                 `json:"body"`
+	Operation ChangeScheduleCommandOperation `json:"operation"`
+	SessionId string                         `json:"sessionId"`
+}
+
+// ChangeScheduleCommandOperation defines model for ChangeScheduleCommand.Operation.
+type ChangeScheduleCommandOperation string
 
 // ChildOutcome Structured outcome reported for a specific child stream recipient.
 type ChildOutcome struct {
@@ -3574,6 +3766,15 @@ type PlanEventPayload struct {
 // PlanEventPayloadKind defines model for PlanEventPayload.Kind.
 type PlanEventPayloadKind string
 
+// Playbook defines model for Playbook.
+type Playbook struct {
+	Id      *string `json:"id,omitempty"`
+	Name    string  `json:"name"`
+	RunPlan *string `json:"runPlan,omitempty"`
+	Text    string  `json:"text"`
+	Version *int    `json:"version,omitempty"`
+}
+
 // ProjectBranches defines model for ProjectBranches.
 type ProjectBranches struct {
 	// Branches Full local and remote-tracking branch refs.
@@ -3863,6 +4064,85 @@ type RuntimeSettings struct {
 // RuntimeSettingsScope Observation scope for `RuntimeSettings.observed`.
 type RuntimeSettingsScope string
 
+// ScheduleChange defines model for ScheduleChange.
+type ScheduleChange struct {
+	Action          ScheduleChangeAction `json:"action"`
+	ExpectedSeq     int64                `json:"expectedSeq"`
+	Limit           *int                 `json:"limit,omitempty"`
+	Plan            *string              `json:"plan,omitempty"`
+	Playbook        *Playbook            `json:"playbook,omitempty"`
+	PlaybookId      *string              `json:"playbookId,omitempty"`
+	PlaybookVersion *int                 `json:"playbookVersion,omitempty"`
+	ResultSeq       *int64               `json:"resultSeq,omitempty"`
+	RuleId          *string              `json:"ruleId,omitempty"`
+	Spec            *ScheduleSpec        `json:"spec,omitempty"`
+	VersionId       *string              `json:"versionId,omitempty"`
+}
+
+// ScheduleChangeAction defines model for ScheduleChange.Action.
+type ScheduleChangeAction string
+
+// ScheduleResult defines model for ScheduleResult.
+type ScheduleResult struct {
+	Analysis *struct {
+		AttemptId *string `json:"attemptId,omitempty"`
+		Reason    *string `json:"reason,omitempty"`
+		Status    string  `json:"status"`
+		TurnId    *string `json:"turnId,omitempty"`
+	} `json:"analysis,omitempty"`
+	BindingId *string   `json:"bindingId,omitempty"`
+	CheckedAt time.Time `json:"checkedAt"`
+	DueAt     time.Time `json:"dueAt"`
+	Head      *string   `json:"head,omitempty"`
+	Hidden    *bool     `json:"hidden,omitempty"`
+	Object    *struct {
+		Id      string `json:"id"`
+		Version string `json:"version"`
+	} `json:"object,omitempty"`
+	Outcome         ScheduleResultOutcome  `json:"outcome"`
+	Playbook        *Playbook              `json:"playbook,omitempty"`
+	ProjectName     *string                `json:"projectName,omitempty"`
+	Reason          string                 `json:"reason"`
+	ReviewUrl       *string                `json:"reviewUrl,omitempty"`
+	RuleId          string                 `json:"ruleId"`
+	Seq             *int64                 `json:"seq,omitempty"`
+	StartedAt       *time.Time             `json:"startedAt,omitempty"`
+	TargetSessionId *string                `json:"targetSessionId,omitempty"`
+	Trigger         *ScheduleResultTrigger `json:"trigger,omitempty"`
+	UpdatedVersion  *string                `json:"updatedVersion,omitempty"`
+	Versions        []struct {
+		Acknowledged *bool      `json:"acknowledged,omitempty"`
+		Id           string     `json:"id"`
+		State        *string    `json:"state,omitempty"`
+		SubmittedAt  *time.Time `json:"submittedAt,omitempty"`
+	} `json:"versions,omitempty"`
+}
+
+// ScheduleResultOutcome defines model for ScheduleResult.Outcome.
+type ScheduleResultOutcome string
+
+// ScheduleResultTrigger defines model for ScheduleResult.Trigger.
+type ScheduleResultTrigger string
+
+// ScheduleSpec defines model for ScheduleSpec.
+type ScheduleSpec struct {
+	// At Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
+	At string `json:"at"`
+
+	// BindingId Project binding for Git or local inbox
+	BindingId       *string `json:"bindingId,omitempty"`
+	Daily           bool    `json:"daily"`
+	PlaybookId      *string `json:"playbookId,omitempty"`
+	PlaybookVersion *int    `json:"playbookVersion,omitempty"`
+	Reason          string  `json:"reason"`
+
+	// ReviewUrl Exact manually linked GitHub PR from reviewTargets
+	ReviewUrl *string `json:"reviewUrl,omitempty"`
+
+	// Zone IANA time zone
+	Zone string `json:"zone"`
+}
+
 // SecretFile Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths.
 type SecretFile struct {
 	CreatedAt        time.Time            `json:"createdAt"`
@@ -4073,6 +4353,79 @@ type SessionResyncRequiredFrame struct {
 // SessionResyncRequiredFrameType defines model for SessionResyncRequiredFrame.Type.
 type SessionResyncRequiredFrameType string
 
+// SessionSchedules defines model for SessionSchedules.
+type SessionSchedules struct {
+	AnalysisOnly   *bool   `json:"analysisOnly,omitempty"`
+	AnalysisReason *string `json:"analysisReason,omitempty"`
+	AnalysisTarget *struct {
+		Endpoint      string `json:"endpoint"`
+		Instruction   string `json:"instruction"`
+		ModelId       string `json:"modelId"`
+		ThinkingLevel string `json:"thinkingLevel"`
+	} `json:"analysisTarget,omitempty"`
+	Archived   bool        `json:"archived"`
+	Background *Background `json:"background,omitempty"`
+	Enabled    bool        `json:"enabled"`
+	GitTargets []struct {
+		BindingId string `json:"bindingId"`
+		Name      string `json:"name"`
+	} `json:"gitTargets,omitempty"`
+	InboxTargets []struct {
+		BindingId string `json:"bindingId"`
+		Name      string `json:"name"`
+	} `json:"inboxTargets,omitempty"`
+	NodeEpoch     string           `json:"nodeEpoch"`
+	NodeId        string           `json:"nodeId"`
+	Playbooks     []Playbook       `json:"playbooks"`
+	Problem       *ScheduleResult  `json:"problem,omitempty"`
+	Results       []ScheduleResult `json:"results"`
+	ReviewTargets []string         `json:"reviewTargets"`
+	Rules         []struct {
+		Alert    *string `json:"alert,omitempty"`
+		Analysis *struct {
+			Limit     int  `json:"limit"`
+			Remaining int  `json:"remaining"`
+			Reserved  *int `json:"reserved,omitempty"`
+			Revoked   bool `json:"revoked"`
+		} `json:"analysis,omitempty"`
+		AnalysisPlan *string   `json:"analysisPlan,omitempty"`
+		Id           string    `json:"id"`
+		Instruction  *Playbook `json:"instruction,omitempty"`
+		LastCheck    *struct {
+			CheckedAt   time.Time                            `json:"checkedAt"`
+			Duplicates  int                                  `json:"duplicates"`
+			NewCount    int                                  `json:"newCount"`
+			Reason      *string                              `json:"reason,omitempty"`
+			Status      SessionSchedulesRulesLastCheckStatus `json:"status"`
+			Unprocessed int                                  `json:"unprocessed"`
+			Updated     int                                  `json:"updated"`
+		} `json:"lastCheck,omitempty"`
+		NextAt *time.Time `json:"nextAt,omitempty"`
+
+		// Revision Sequence of the last change to this rule
+		Revision  int64                      `json:"revision"`
+		SessionId string                     `json:"sessionId"`
+		Spec      ScheduleSpec               `json:"spec"`
+		State     SessionSchedulesRulesState `json:"state"`
+		Watch     *struct {
+			Head        string  `json:"head"`
+			InitialHead string  `json:"initialHead"`
+			ProjectName *string `json:"projectName,omitempty"`
+			Unavailable bool    `json:"unavailable"`
+		} `json:"watch,omitempty"`
+	} `json:"rules"`
+	Seq               int64  `json:"seq"`
+	SessionId         string `json:"sessionId"`
+	SupportsPlaybooks *bool  `json:"supportsPlaybooks,omitempty"`
+	SupportsWatch     *bool  `json:"supportsWatch,omitempty"`
+}
+
+// SessionSchedulesRulesLastCheckStatus defines model for SessionSchedules.Rules.LastCheck.Status.
+type SessionSchedulesRulesLastCheckStatus string
+
+// SessionSchedulesRulesState defines model for SessionSchedules.Rules.State.
+type SessionSchedulesRulesState string
+
 // SessionSearchHit defines model for SessionSearchHit.
 type SessionSearchHit struct {
 	Archived  bool          `json:"archived"`
@@ -4150,12 +4503,15 @@ type SessionSubscriptionErrorFrameType string
 
 // SessionSummary Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
 type SessionSummary struct {
+	AnalysisOnly *bool `json:"analysisOnly,omitempty"`
+
 	// Archive Snapshot-derived hint for archive eligibility and conditional archiving.
 	// When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
 	// The owning node always re-validates archive eligibility on write, including live engine transitions.
 	// Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
 	Archive    *ArchivePolicy `json:"archive,omitempty"`
 	ArchivedAt *time.Time     `json:"archivedAt,omitempty"`
+	Background *Background    `json:"background,omitempty"`
 
 	// ChangeRequests Known GitHub pull requests and GitLab merge requests linked to this session.
 	ChangeRequests []ChangeRequest `json:"changeRequests,omitempty"`
@@ -4186,6 +4542,12 @@ type SessionSummary struct {
 
 	// RunningSubagentCount Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
 	RunningSubagentCount *int32 `json:"runningSubagentCount,omitempty"`
+
+	// ScheduleAlert Most important undismissed schedule notification. No private details.
+	ScheduleAlert *string `json:"scheduleAlert,omitempty"`
+
+	// ScheduleSeq Present only when the owner supports scoped schedules. Zero until first change.
+	ScheduleSeq *int64 `json:"scheduleSeq,omitempty"`
 
 	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
 	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
@@ -4938,6 +5300,12 @@ type DetachProjectParams struct {
 	Name string `form:"name" json:"name"`
 }
 
+// GetSessionSchedulesParams defines parameters for GetSessionSchedules.
+type GetSessionSchedulesParams struct {
+	// Before Read the previous page of results before this sequence.
+	Before *int64 `form:"before,omitempty" json:"before,omitempty"`
+}
+
 // SteerSessionParams defines parameters for SteerSession.
 type SteerSessionParams struct {
 	// IdempotencyKey Client-generated intake command ID (e.g. UUIDv7) reused on retry
@@ -5613,6 +5981,40 @@ func (t *CommandRequest) MergeDisconnectPeerCommand(v DisconnectPeerCommand) err
 	return err
 }
 
+// AsChangeScheduleCommand returns the union data inside the CommandRequest as a ChangeScheduleCommand
+func (t CommandRequest) AsChangeScheduleCommand() (ChangeScheduleCommand, error) {
+	var body ChangeScheduleCommand
+	err := runtime.JSONUnmarshal(t.union, &body)
+	return body, err
+}
+
+// FromChangeScheduleCommand overwrites any union data inside the CommandRequest as the provided ChangeScheduleCommand
+func (t *CommandRequest) FromChangeScheduleCommand(v ChangeScheduleCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"change_schedule"}`))
+	t.union = b
+	return err
+}
+
+// MergeChangeScheduleCommand performs a merge with any union data inside the CommandRequest, using the provided ChangeScheduleCommand
+func (t *CommandRequest) MergeChangeScheduleCommand(v ChangeScheduleCommand) error {
+	b, err := runtime.JSONMarshal(v)
+	if err != nil {
+		return err
+	}
+	b, err = runtime.JSONMerge(b, []byte(`{"operation":"change_schedule"}`))
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsCreateSecretFileCommand returns the union data inside the CommandRequest as a CreateSecretFileCommand
 func (t CommandRequest) AsCreateSecretFileCommand() (CreateSecretFileCommand, error) {
 	var body CreateSecretFileCommand
@@ -5731,6 +6133,8 @@ func (t CommandRequest) ValueByDiscriminator() (any, error) {
 	switch discriminator {
 	case "attach_project":
 		return t.AsAttachProjectCommand()
+	case "change_schedule":
+		return t.AsChangeScheduleCommand()
 	case "connect_peer":
 		return t.AsConnectPeerCommand()
 	case "create_peer_invite":
@@ -7043,6 +7447,9 @@ type ServerInterface interface {
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// GetSessionSchedules Read the owner's notification rules, manual GitHub links and recent results
+	// (GET /api/nodes/{nodeId}/sessions/{id}/schedules)
+	GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionSchedulesParams)
 	// ListSecretFiles List active session-scoped secret file metadata (never returns bytes or paths)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/secrets)
 	ListSecretFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -7408,6 +7815,12 @@ func (_ Unimplemented) RegenerateSessionTitle(w http.ResponseWriter, r *http.Req
 // RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 // (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 func (_ Unimplemented) RestartSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetSessionSchedules Read the owner's notification rules, manual GitHub links and recent results
+// (GET /api/nodes/{nodeId}/sessions/{id}/schedules)
+func (_ Unimplemented) GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionSchedulesParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -9874,6 +10287,57 @@ func (siw *ServerInterfaceWrapper) RestartSession(w http.ResponseWriter, r *http
 	handler.ServeHTTP(w, r)
 }
 
+// GetSessionSchedules operation middleware
+func (siw *ServerInterfaceWrapper) GetSessionSchedules(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSessionSchedulesParams
+
+	// ------------- Optional query parameter "before" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "before", r.URL.Query(), &params.Before, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "before"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "before", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSessionSchedules(w, r, nodeId, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // ListSecretFiles operation middleware
 func (siw *ServerInterfaceWrapper) ListSecretFiles(w http.ResponseWriter, r *http.Request) {
 
@@ -10536,6 +11000,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/forge/auth/logout", wrapper.LogoutForgeHost)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/schedules", wrapper.GetSessionSchedules)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/crqs/refresh", wrapper.RefreshSessionChangeRequests)
@@ -16027,6 +16494,86 @@ func (response RestartSession503JSONResponse) VisitRestartSessionResponse(w http
 	return err
 }
 
+type GetSessionSchedulesRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Params GetSessionSchedulesParams
+}
+
+type GetSessionSchedulesResponseObject interface {
+	VisitGetSessionSchedulesResponse(w http.ResponseWriter) error
+}
+
+type GetSessionSchedules200JSONResponse SessionSchedules
+
+func (response GetSessionSchedules200JSONResponse) VisitGetSessionSchedulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionSchedules400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetSessionSchedules400JSONResponse) VisitGetSessionSchedulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionSchedules401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSessionSchedules401JSONResponse) VisitGetSessionSchedulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionSchedules404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSessionSchedules404JSONResponse) VisitGetSessionSchedulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionSchedules503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetSessionSchedules503JSONResponse) VisitGetSessionSchedulesResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type ListSecretFilesRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -17555,6 +18102,9 @@ type StrictServerInterface interface {
 	// RestartSession Replace the CLI with the current project roots while preserving the queue pause setting
 	// (POST /api/nodes/{nodeId}/sessions/{id}/restart)
 	RestartSession(ctx context.Context, request RestartSessionRequestObject) (RestartSessionResponseObject, error)
+	// GetSessionSchedules Read the owner's notification rules, manual GitHub links and recent results
+	// (GET /api/nodes/{nodeId}/sessions/{id}/schedules)
+	GetSessionSchedules(ctx context.Context, request GetSessionSchedulesRequestObject) (GetSessionSchedulesResponseObject, error)
 	// ListSecretFiles List active session-scoped secret file metadata (never returns bytes or paths)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/secrets)
 	ListSecretFiles(ctx context.Context, request ListSecretFilesRequestObject) (ListSecretFilesResponseObject, error)
@@ -19241,6 +19791,34 @@ func (sh *strictHandler) RestartSession(w http.ResponseWriter, r *http.Request, 
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(RestartSessionResponseObject); ok {
 		if err := validResponse.VisitRestartSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSessionSchedules operation middleware
+func (sh *strictHandler) GetSessionSchedules(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionSchedulesParams) {
+	var request GetSessionSchedulesRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSessionSchedules(ctx, request.(GetSessionSchedulesRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSessionSchedules")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionSchedulesResponseObject); ok {
+		if err := validResponse.VisitGetSessionSchedulesResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

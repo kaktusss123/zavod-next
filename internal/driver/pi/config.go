@@ -15,6 +15,8 @@ const (
 // Config configures a Pi RPC driver.
 type Config struct {
 	BinaryPath string
+	// AnalysisRoot holds empty working directories for new analysis histories.
+	AnalysisRoot string
 	// ExtraEnv injects additional environment variables into the scrubbed child env.
 	ExtraEnv                 map[string]string
 	InitTimeout              time.Duration

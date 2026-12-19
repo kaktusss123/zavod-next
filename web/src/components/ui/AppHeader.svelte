@@ -6,7 +6,8 @@
     Session,
     SessionSummary,
   } from "../../gen/client.js";
-  import type { AtlassianApi } from "../../lib/api.js";
+  import SessionSchedules from "../feed/SessionSchedules.svelte";
+  import type { AtlassianApi, ZavodApi } from "../../lib/api.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
   import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
@@ -32,6 +33,10 @@
     snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
+    hasScheduleSession?: (nodeId: string, sessionId: string) => boolean;
+    onScheduleLink?: (nodeId: string, sessionId: string) => void;
+    onOpenTurn?: (turnId: string) => boolean;
+    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
     summarySynced: boolean;
@@ -62,6 +67,10 @@
     snooze,
     firstSend,
     summary,
+    scheduleApi,
+    hasScheduleSession,
+    onScheduleLink,
+    onOpenTurn,
     signals,
     wsConnected,
     summarySynced,
@@ -195,6 +204,9 @@
 
   const leftToggleDetail = $derived.by(() => {
     const parts: string[] = [];
+    if (signals.background) parts.push(`Фон · ${signals.background.length}`);
+    if (signals.schedules) parts.push(`Поручения · ${signals.schedules.length}`);
+    if (signals.scheduleFailure) parts.push("Есть сбой проверки");
     if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
     if (signals.error > 0) parts.push(`Ошибки: ${signals.error}`);
     if (signals.result > 0) parts.push(`Есть результат: ${signals.result}`);
@@ -298,7 +310,7 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label="Открыть список сессий"
+          aria-label={(signals.schedules ? `Открыть список сессий, сессий с сигналами — ${signals.schedules.length}${signals.scheduleFailure ? ", есть сбой проверки" : ""}` : "Открыть список сессий") + (signals.background ? `, фоновых — ${signals.background.length}` : "")}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -311,9 +323,9 @@
           onblur={() => {
             leftToggleKeyboardFocus = false;
           }}
-          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
+          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex flex-col items-center justify-center gap-1 rounded-md cursor-pointer {layout.isPhone
             ? 'is-phone h-11 w-11'
-            : 'h-7 w-7'}"
+            : signals.background || signals.schedules ? 'h-11 w-9' : 'h-7 w-7'}"
         >
           <span class="relative inline-flex h-4 w-4 items-center justify-center">
             <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={16} />
@@ -321,33 +333,42 @@
             {#if signals.waiting > 0}
               <span
                 data-testid="sidebar-signal-waiting"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
+                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
               >
                 {signals.waiting > 99 ? "99+" : signals.waiting}
               </span>
             {:else if signals.error > 0}
               <span
                 data-testid="sidebar-signal-error"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
+                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
               >
                 {signals.error > 99 ? "99+" : signals.error}
               </span>
             {:else if signals.result > 0}
               <span
                 data-testid="sidebar-signal-result"
-                class="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent"
+                class="pointer-events-none absolute -top-0.5 -right-2 h-2 w-2 rounded-full bg-accent"
               ></span>
             {/if}
 
-            {#if hasOfflineSignal}
-              <span
-                data-testid="sidebar-signal-offline"
-                class="zavod-header-offline-badge pointer-events-none absolute -right-2 -bottom-1.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full"
-              >
-                <Icon name="wifi-off" size={8} />
-              </span>
-            {/if}
           </span>
+          {#if signals.background || signals.schedules || hasOfflineSignal}
+            <span class="pointer-events-none inline-flex items-center gap-1 text-[10px] leading-3 font-medium tabular-nums">
+              {#if signals.schedules}
+                <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
+                  <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
+                </span>
+              {/if}
+              {#if signals.background}
+                <span data-testid="sidebar-background-count" class="text-accent">Ф{signals.background.length > 9 ? "9+" : signals.background.length}</span>
+              {/if}
+              {#if hasOfflineSignal}
+                <span data-testid="sidebar-signal-offline" class="zavod-header-offline-badge inline-flex h-3 w-3 items-center justify-center rounded-full">
+                  <Icon name="wifi-off" size={8} />
+                </span>
+              {/if}
+            </span>
+          {/if}
         </button>
       </Tooltip>
     </div>
@@ -474,7 +495,22 @@
   {#if showRightToggle || hasActiveSession}
     <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
       {#if hasActiveSession && session}
-        <div class="inline-flex" use:measureTaskControl>
+        <div class="inline-flex items-center gap-1" use:measureTaskControl>
+          {#if scheduleApi && node && summary && summary.id === session.id && summary.nodeId === node.nodeId && session.kind !== "subagent"}
+            {#key JSON.stringify([node.nodeId, node.nodeEpoch, session.id])}
+              <SessionSchedules
+                api={scheduleApi}
+                {onOpenTurn}
+                {hasScheduleSession}
+                {onScheduleLink}
+                {summary}
+                owner={nodeDisplayName ?? node.name}
+                epoch={node.nodeEpoch}
+                online={node.state === "online" && wsConnected && summarySynced}
+                compact={layout.isPhone || layout.centerWidth < 760}
+              />
+            {/key}
+          {/if}
           {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
             {#if session.task}
               <HeaderTaskChip

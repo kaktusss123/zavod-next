@@ -1,6 +1,9 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrBadRequest indicates invalid client input or schema validation failure.
@@ -11,6 +14,9 @@ var (
 
 	// ErrForbidden indicates an access attempt outside authorized session boundaries.
 	ErrForbidden = errors.New("forbidden")
+
+	// The configured runtime is valid, but differs from the approved target.
+	ErrAnalysisTargetChanged = fmt.Errorf("%w: analysis target changed", ErrForbidden)
 
 	// ErrNotFound indicates that the requested entity does not exist.
 	ErrNotFound = errors.New("not found")

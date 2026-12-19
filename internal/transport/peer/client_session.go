@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,14 +28,15 @@ type clientSubEntry struct {
 // localResponder serves incoming caller frames (RPCs and shell/session subscriptions)
 // against the local EngineService, serializing all outgoing frames through writeFrameFn.
 type localResponder struct {
-	devices      func(context.Context, DeviceRequest) (DeviceResponse, error)
-	ctx          context.Context
-	engine       domain.EngineService
-	writeFrameFn func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error
-	closeNowFn   func()
-	writeTimeout time.Duration
-	binaryFrames bool
-	historyPages bool
+	devices         func(context.Context, DeviceRequest) (DeviceResponse, error)
+	ctx             context.Context
+	engine          domain.EngineService
+	writeFrameFn    func(ctx context.Context, gate <-chan struct{}, messageType websocket.MessageType, raw []byte) error
+	closeNowFn      func()
+	writeTimeout    time.Duration
+	binaryFrames    bool
+	historyPages    bool
+	scheduleVersion int
 
 	subMu       sync.Mutex
 	stopped     bool
@@ -169,6 +171,7 @@ func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData
 	if s.isStopped() {
 		return
 	}
+	ctx = s.accessContext(ctx, req.Operator)
 	result, err := s.dispatchRPC(ctx, req.Method, req.Payload, uploadData)
 	resp := Envelope{
 		Type: FrameRPCResponse,
@@ -317,6 +320,9 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 			}
 		}
+		if domain.IsLegacyPeer(ctx) {
+			ctx = domain.AgentContext(ctx)
+		}
 		return svc.SearchSessions(ctx, req.Query, req.Limit, req.IncludeArchived)
 
 	case MethodListSessions:
@@ -330,7 +336,8 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 			}
 		}
-		return svc.ListSessions(ctx, filter)
+		rows, err := svc.ListSessions(ctx, filter)
+		return s.scheduleSummaries(rows), err
 
 	case MethodGetSessionDetail:
 		svc, ok := eng.(domain.SessionReadService)
@@ -444,6 +451,7 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		snap := sub.Snapshot()
 		sub.Close()
+		snap.Items = s.scheduleSummaries(snap.Items)
 		return snap, nil
 
 	case MethodCreateSession, MethodCreatePreparedSession:
@@ -808,6 +816,24 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.LogoutForgeHost(ctx, cmd)
 
+	case MethodSessionSchedules:
+		svc, ok := eng.(domain.ScheduleReader)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req scheduleRequest
+		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil || req.SessionID == "" {
+			return nil, domain.ErrBadRequest
+		}
+		if req.ReadVersion >= playbookVersion && s.scheduleVersion < playbookVersion {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		schedules, err := readPeerSchedules(ctx, svc, req)
+		if err != nil {
+			return nil, err
+		}
+		return schedules, nil
+
 	case MethodRefreshSessionCRQs:
 		svc, ok := eng.(domain.ForgeService)
 		if !ok {
@@ -1071,7 +1097,9 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 	}
 	defer sub.Close()
 
-	snapPayload, err := marshalPayload(sub.Snapshot())
+	snapshot := sub.Snapshot()
+	snapshot.Items = s.scheduleSummaries(snapshot.Items)
+	snapPayload, err := marshalPayload(snapshot)
 	if err != nil {
 		return false
 	}
@@ -1090,6 +1118,14 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 			if !ok {
 				return sub.NeedsResync()
 			}
+			if s.scheduleVersion < playbookVersion {
+				for _, row := range delta.Upserts {
+					if s.hiddenSession(row) {
+						delta.RemovedIDs = append(slices.Clone(delta.RemovedIDs), row.ID)
+					}
+				}
+			}
+			delta.Upserts = s.scheduleSummaries(delta.Upserts)
 			raw, err := marshalPayload(delta)
 			if err != nil {
 				return false
@@ -1150,6 +1186,7 @@ func (s *localResponder) startSessionSub(parentCtx context.Context, env Envelope
 }
 
 func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubEntry, env Envelope) {
+	subCtx = s.accessContext(subCtx, env.Operator)
 	defer func() {
 		entry.cancel()
 		s.subMu.Lock()

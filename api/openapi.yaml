@@ -1038,6 +1038,33 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/schedules:
+    get:
+      operationId: getSessionSchedules
+      summary: Read the owner's notification rules, manual GitHub links and recent results
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: before
+          in: query
+          description: Read the previous page of results before this sequence.
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: Current rules, pending alerts and up to 100 results before the requested sequence, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSchedules'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/crqs/refresh:
     post:
       operationId: refreshSessionChangeRequests
@@ -3265,6 +3292,15 @@ components:
         - createdAt
         - updatedAt
       properties:
+        analysisOnly: { type: boolean }
+        background: { $ref: '#/components/schemas/Background' }
+        scheduleSeq:
+          type: integer
+          format: int64
+          description: Present only when the owner supports scoped schedules. Zero until first change.
+        scheduleAlert:
+          type: string
+          description: Most important undismissed schedule notification. No private details.
         id:
           type: string
         nodeId:
@@ -3849,6 +3885,7 @@ components:
         - $ref: '#/components/schemas/RevokePeerInviteCommand'
         - $ref: '#/components/schemas/ConnectPeerCommand'
         - $ref: '#/components/schemas/DisconnectPeerCommand'
+        - $ref: '#/components/schemas/ChangeScheduleCommand'
         - $ref: '#/components/schemas/CreateSecretFileCommand'
         - $ref: '#/components/schemas/UpdateSecretFileCommand'
         - $ref: '#/components/schemas/DeleteSecretFileCommand'
@@ -3872,6 +3909,7 @@ components:
           revoke_peer_invite: '#/components/schemas/RevokePeerInviteCommand'
           connect_peer: '#/components/schemas/ConnectPeerCommand'
           disconnect_peer: '#/components/schemas/DisconnectPeerCommand'
+          change_schedule: '#/components/schemas/ChangeScheduleCommand'
           create_secret_file: '#/components/schemas/CreateSecretFileCommand'
           update_secret_file: '#/components/schemas/UpdateSecretFileCommand'
           delete_secret_file: '#/components/schemas/DeleteSecretFileCommand'
@@ -4092,6 +4130,210 @@ components:
           minLength: 1
         body:
           $ref: '#/components/schemas/DetachCommandProject'
+
+    ChangeScheduleCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation: { type: string, enum: [change_schedule] }
+        sessionId: { type: string, minLength: 1 }
+        body:
+          $ref: '#/components/schemas/ScheduleChange'
+
+    ScheduleChange:
+      type: object
+      additionalProperties: false
+      required: [action, expectedSeq]
+      properties:
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, save_playbook, run_playbook] }
+        playbook: { $ref: '#/components/schemas/Playbook' }
+        playbookId: { type: string }
+        playbookVersion: { type: integer }
+        plan: { type: string }
+        limit: { type: integer, minimum: 1, maximum: 10 }
+        resultSeq: { type: integer, format: int64, minimum: 1 }
+        versionId: { type: string }
+        expectedSeq: { type: integer, format: int64, minimum: 0 }
+        ruleId: { type: string }
+        spec:
+          $ref: '#/components/schemas/ScheduleSpec'
+
+    ScheduleSpec:
+      type: object
+      additionalProperties: false
+      required: [at, zone, daily, reason]
+      properties:
+        at:
+          type: string
+          description: Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
+        zone: { type: string, description: IANA time zone }
+        daily: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+        reviewUrl: { type: string, description: Exact manually linked GitHub PR from reviewTargets }
+        bindingId: { type: string, description: Project binding for Git or local inbox }
+        playbookId: { type: string }
+        playbookVersion: { type: integer }
+
+    SessionSchedules:
+      type: object
+      required: [nodeId, nodeEpoch, sessionId, seq, enabled, archived, reviewTargets, rules, results, playbooks]
+      properties:
+        nodeId: { type: string }
+        nodeEpoch: { type: string }
+        sessionId: { type: string }
+        seq: { type: integer, format: int64 }
+        enabled: { type: boolean }
+        archived: { type: boolean }
+        supportsWatch: { type: boolean }
+        analysisOnly: { type: boolean }
+        background: { $ref: '#/components/schemas/Background' }
+        analysisReason: { type: string }
+        analysisTarget:
+          type: object
+          required: [modelId, thinkingLevel, endpoint, instruction]
+          properties:
+            modelId: { type: string }
+            thinkingLevel: { type: string }
+            endpoint: { type: string }
+            instruction: { type: string }
+        gitTargets:
+          type: array
+          items:
+            type: object
+            required: [bindingId, name]
+            properties:
+              bindingId: { type: string }
+              name: { type: string }
+        reviewTargets:
+          type: array
+          items: { type: string }
+        rules:
+          type: array
+          items:
+            type: object
+            required: [id, sessionId, revision, spec, state]
+            properties:
+              analysisPlan: { type: string }
+              instruction: { $ref: '#/components/schemas/Playbook' }
+              lastCheck:
+                type: object
+                required: [checkedAt, status, newCount, duplicates, updated, unprocessed]
+                properties:
+                  checkedAt: { type: string, format: date-time }
+                  status: { type: string, enum: [ok, unavailable] }
+                  reason: { type: string }
+                  newCount: { type: integer }
+                  duplicates: { type: integer }
+                  updated: { type: integer }
+                  unprocessed: { type: integer }
+              analysis:
+                type: object
+                required: [limit, remaining, revoked]
+                properties:
+                  limit: { type: integer }
+                  remaining: { type: integer }
+                  reserved: { type: integer }
+                  revoked: { type: boolean }
+              revision: { type: integer, format: int64, description: Sequence of the last change to this rule }
+              id: { type: string }
+              sessionId: { type: string }
+              spec:
+                $ref: '#/components/schemas/ScheduleSpec'
+              state: { type: string, enum: [active, paused, completed, cancelled] }
+              nextAt: { type: string, format: date-time }
+              alert: { type: string }
+              watch:
+                type: object
+                required: [initialHead, head, unavailable]
+                properties:
+                  initialHead: { type: string }
+                  head: { type: string }
+                  projectName: { type: string }
+                  unavailable: { type: boolean }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/ScheduleResult' }
+        problem: { $ref: '#/components/schemas/ScheduleResult' }
+        supportsPlaybooks: { type: boolean }
+        playbooks:
+          type: array
+          items: { $ref: '#/components/schemas/Playbook' }
+        inboxTargets:
+          type: array
+          items:
+            type: object
+            required: [bindingId, name]
+            properties:
+              bindingId: { type: string }
+              name: { type: string }
+
+    Background:
+      type: object
+      required: [ownerSessionId, ruleId, resultSeq, turnId, objectId, objectVersion, playbookVersion]
+      properties:
+        ownerSessionId: { type: string }
+        ruleId: { type: string }
+        resultSeq: { type: integer, format: int64 }
+        turnId: { type: string }
+        objectId: { type: string }
+        objectVersion: { type: string }
+        playbookVersion: { type: integer }
+
+    Playbook:
+      type: object
+      required: [name, text]
+      properties:
+        id: { type: string }
+        version: { type: integer }
+        name: { type: string }
+        text: { type: string }
+        runPlan: { type: string }
+
+    ScheduleResult:
+      type: object
+      required: [ruleId, reason, dueAt, checkedAt, outcome]
+      properties:
+        playbook: { $ref: '#/components/schemas/Playbook' }
+        targetSessionId: { type: string }
+        bindingId: { type: string }
+        trigger: { type: string, enum: [manual, timer, inbox] }
+        updatedVersion: { type: string }
+        object:
+          type: object
+          required: [id, version]
+          properties:
+            id: { type: string }
+            version: { type: string }
+        ruleId: { type: string }
+        reason: { type: string }
+        reviewUrl: { type: string }
+        head: { type: string }
+        dueAt: { type: string, format: date-time }
+        checkedAt: { type: string, format: date-time }
+        analysis:
+          type: object
+          required: [status]
+          properties:
+            status: { type: string }
+            reason: { type: string }
+            attemptId: { type: string }
+            turnId: { type: string }
+        outcome: { type: string, enum: [reminder, missing, reviewed, unavailable, changed, unchanged, playbook] }
+        seq: { type: integer, format: int64 }
+        startedAt: { type: string, format: date-time }
+        projectName: { type: string }
+        hidden: { type: boolean }
+        versions:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
+              state: { type: string }
+              submittedAt: { type: string, format: date-time }
+              acknowledged: { type: boolean }
 
     CreateSecretFileCommand:
       type: object
@@ -5075,7 +5317,7 @@ components:
     MessageOrigin:
       type: string
       description: Optional system origin for synthetic user-role messages generated by Zavod.
-      enum: [update_resume, subagent_wake]
+      enum: [update_resume, subagent_wake, schedule_analysis]
 
     MessageEventPayload:
       type: object

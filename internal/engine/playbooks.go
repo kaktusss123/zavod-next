@@ -1,0 +1,257 @@
+package engine
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+func fingerprint(value any) string {
+	data, _ := json.Marshal(value)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, target domain.AnalysisTarget) string {
+	b.RunPlan = ""
+	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, target})
+}
+
+func currentBook(s domain.SessionSchedules, id string, version int) *domain.Playbook {
+	for _, b := range s.Playbooks {
+		if b.ID == id && b.Version == version {
+			return &b
+		}
+	}
+	return nil
+}
+
+func inboxProject(s domain.SessionSchedules, id string) *domain.ProjectRef {
+	for _, p := range s.InboxTargets {
+		if p.BindingID == id {
+			return &p.Project
+		}
+	}
+	return nil
+}
+
+func saveBook(s domain.SessionSchedules, b *domain.Playbook) (domain.ScheduleUpdate, error) {
+	u := domain.ScheduleUpdate{Enabled: s.Enabled}
+	if b == nil || b.RunPlan != "" || strings.TrimSpace(b.Text) == "" || strings.TrimSpace(b.Name) == "" || utf8.RuneCountInString(b.Name) > 100 || utf8.RuneCountInString(b.Text) > 4000 || strings.ContainsAny(b.Name, "\r\n") || strings.ContainsRune(b.Name+b.Text, 0) {
+		return u, domain.ErrBadRequest
+	}
+	book := *b
+	if book.ID == "" && book.Version == 0 {
+		if len(s.Playbooks) >= 32 {
+			return u, domain.ErrConflict
+		}
+		book.ID = newID()
+	} else if currentBook(s, book.ID, book.Version) == nil {
+		return u, domain.ErrConflict
+	}
+	book.Version++
+	book.Name = strings.TrimSpace(book.Name)
+	u.Book = &book
+	return u, nil
+}
+
+func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
+	operator := intake != nil && !domain.IsAgent(ctx)
+	if domain.IsLegacyPeer(ctx) || intake != nil && !operator || !s.SupportsPlaybooks || !operator && (c.Action != "create" || !s.Enabled || s.Archived || s.AnalysisOnly) {
+		return domain.ErrForbidden
+	}
+	if c.ExpectedSeq != s.Seq {
+		return domain.ErrConflict
+	}
+	if c.VersionID != "" || c.ResultSeq != 0 && c.Action != "dismiss" || c.Limit != 0 && c.Action != "approve_analysis" ||
+		c.Plan != "" && c.Action != "approve_analysis" && c.Action != "run_playbook" ||
+		(c.Action == "create" || c.Action == "edit") != (c.Spec != nil) ||
+		(c.Action == "save_playbook") != (c.Playbook != nil) ||
+		c.Action != "run_playbook" && (c.PlaybookID != "" || c.PlaybookVersion != 0) {
+		return domain.ErrBadRequest
+	}
+	if s.Archived && c.Action != "cancel" && c.Action != "pause" && c.Action != "revoke_analysis" && c.Action != "dismiss" {
+		return domain.ErrConflict
+	}
+	if (c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "create") != (c.RuleID == "") {
+		return domain.ErrBadRequest
+	}
+	if c.RuleID != "" && r.Instruction == nil {
+		return domain.ErrConflict
+	}
+	if c.Action == "check" {
+		if r.Spec.BindingID == "" {
+			return domain.ErrBadRequest
+		}
+		return e.runPlaybook(ctx, s, r, intake, true)
+	}
+	if c.Action == "approve_analysis" || c.Action == "run_playbook" {
+		return e.confirmPlaybook(ctx, s, r, c, intake)
+	}
+	return e.applySchedule(ctx, s.SessionID, intake, func(now domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		u := domain.ScheduleUpdate{Enabled: now.Enabled}
+		if now.Seq != s.Seq || now.Archived != s.Archived || now.NodeEpoch != s.NodeEpoch || now.Enabled != s.Enabled {
+			return u, domain.ErrConflict
+		}
+		if c.Action == "save_playbook" {
+			return saveBook(now, c.Playbook)
+		}
+		if c.Action == "dismiss" {
+			if c.ResultSeq > 0 {
+				u.Mark = &c
+				return u, nil
+			}
+			r.Alert = ""
+			u.Rule = &r
+			return u, nil
+		}
+		if r.State == domain.ScheduleCancelled || r.State == domain.ScheduleCompleted {
+			return u, domain.ErrConflict
+		}
+		switch c.Action {
+		case "create", "edit":
+			if !now.Enabled || c.Spec.ReviewURL != "" || !c.Spec.Daily || currentBook(now, c.Spec.PlaybookID, c.Spec.PlaybookVersion) == nil {
+				return u, domain.ErrBadRequest
+			}
+			if _, err := c.Spec.Next(time.Now()); err != nil {
+				return u, err
+			}
+			if c.Spec.BindingID != "" && inboxProject(now, c.Spec.BindingID) == nil {
+				return u, domain.ErrForbidden
+			}
+			if c.Action == "create" {
+				count := 0
+				for _, rule := range now.Rules {
+					if rule.State == domain.ScheduleActive || rule.State == domain.SchedulePaused || rule.Alert != "" {
+						count++
+					}
+				}
+				if count >= 32 {
+					return u, domain.ErrConflict
+				}
+				r.ID, r.SessionID = newID(), now.SessionID
+			} else if c.Spec.BindingID != r.Spec.BindingID {
+				return u, domain.ErrBadRequest
+			}
+			r.Spec = *c.Spec
+		case "pause", "revoke_analysis":
+			if r.State != domain.ScheduleActive {
+				return u, domain.ErrConflict
+			}
+		case "cancel":
+		default:
+			return u, domain.ErrForbidden
+		}
+		r.State, r.NextAt = domain.SchedulePaused, nil
+		if c.Action == "cancel" {
+			r.State = domain.ScheduleCancelled
+		}
+		if r.Analysis != nil {
+			r.Analysis.Revoked = true
+		}
+		u.Rule = &r
+		return u, nil
+	})
+}
+
+func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
+	id := state.SessionID
+	manual := c.Action == "run_playbook"
+	b := r.Instruction
+	if manual {
+		b = currentBook(state, c.PlaybookID, c.PlaybookVersion)
+	}
+	if b == nil || c.Plan == "" || !manual && (!state.Enabled || r.State != domain.SchedulePaused || c.Limit < 1 || c.Limit > 10) {
+		return domain.ErrConflict
+	}
+	before, err := e.store.GetSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	d, ok := e.drivers[before.Harness].(domain.AnalysisDriver)
+	if !ok {
+		return domain.ErrForbidden
+	}
+	target, err := d.AnalysisTarget(before)
+	if err != nil || playPlan(state, r, *b, target) != c.Plan {
+		return domain.ErrConflict
+	}
+	var closed <-chan struct{}
+	e.commitPublishMu.Lock()
+	defer func() {
+		e.commitPublishMu.Unlock()
+		waitForRetirement(ctx, closed)
+	}()
+	owner, err := e.store.GetSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !samePlayOwner(before, owner) || owner.Analysis != nil && *owner.Analysis != target || e.analysisBlock(ctx, owner) != "" {
+		return domain.ErrConflict
+	}
+	first := owner.Analysis == nil && r.Spec.BindingID == ""
+	var cmd domain.SubmitInputCmd
+	var result domain.ScheduleResult
+	err = e.applyScheduleLocked(ctx, id, intake, func(s domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		u := domain.ScheduleUpdate{Enabled: s.Enabled}
+		if s.Seq != c.ExpectedSeq || s.Archived || s.NodeEpoch != state.NodeEpoch || s.Enabled != state.Enabled {
+			return u, domain.ErrConflict
+		}
+		if first {
+			u.Target = &target
+		}
+		if manual {
+			owner.Analysis = &target
+			r.SessionID = id
+			r.Instruction = b
+			r.Spec = domain.ScheduleSpec{PlaybookID: b.ID, PlaybookVersion: b.Version, Reason: b.Name}
+			r.Playback.Target = &target
+			run, input := newPlayRun(s, r, id, nil, "manual", time.Now())
+			result, cmd = run.Result, input
+			u.Runs = []domain.PlaybookRun{run}
+			return u, nil
+		}
+		if r.Spec.BindingID != "" && inboxProject(s, r.Spec.BindingID) == nil {
+			return u, domain.ErrForbidden
+		}
+		used := 0
+		if r.Analysis != nil {
+			if r.Analysis.Reserved != 0 {
+				return u, domain.ErrConflict
+			}
+			used = r.Analysis.Limit - r.Analysis.Remaining
+		}
+		if c.Limit <= used {
+			return u, domain.ErrConflict
+		}
+		next, err := r.Spec.Next(time.Now())
+		if err != nil {
+			return u, err
+		}
+		r.State, r.NextAt = domain.ScheduleActive, &next
+		r.Analysis = &domain.AnalysisGrant{Limit: c.Limit, Remaining: c.Limit - used, Plan: c.Plan}
+		r.Playback.Generation = newID()
+		r.Playback.Target = &target
+		u.Rule = &r
+		return u, nil
+	})
+	if err != nil {
+		return err
+	}
+	if first {
+		closed = e.retireForAnalysis(id)
+	}
+	if manual {
+		e.startObservationLocked(owner, r, result, cmd)
+	}
+	return nil
+}
+
+func samePlayOwner(a, b domain.Session) bool {
+	return a.ID == b.ID && a.NativeSessionID == b.NativeSessionID && a.ModelID == b.ModelID && a.ThinkingLevel == b.ThinkingLevel && a.ServiceTier == b.ServiceTier && a.Harness == b.Harness
+}

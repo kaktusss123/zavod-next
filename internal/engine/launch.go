@@ -135,6 +135,12 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, domain.ErrNotFound
 	}
 
+	if freshSess.Analysis != nil && freshSess.Analysis.Fresh {
+		dir, err := e.workspace.EnsureSessionDir(freshSess.ID)
+		if err != nil || dir != freshSess.WorkspaceDir {
+			return nil, 0, domain.ErrForbidden
+		}
+	}
 	var allowMissingNativeSession bool
 	if freshSess.NativeSessionID != "" {
 		allowMissingNativeSession, err = e.store.CanReplaceMissingNativeSession(ctx, sess.ID, preWriteAttemptID)
@@ -179,6 +185,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	e.syncAgentManifest(sess.ID)
 
 	spec := domain.LaunchSpec{
+		Analysis:                  freshSess.Analysis,
 		SessionID:                 freshSess.ID,
 		LaunchAttemptID:           res.LaunchAttemptID,
 		Harness:                   freshSess.Harness,

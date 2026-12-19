@@ -180,6 +180,32 @@ describe("canonical root turnId resolution and steer availability", () => {
     expect(
       resolveSteerAvailability({
         session: running,
+        capabilities: { supportsSteer: true },
+        analysisOnly: true,
+        activeRootTurnId: confirmedTurnId,
+      }),
+    ).toEqual({
+      ok: false,
+      reasonCode: "harness_unsupported",
+      reason: "В режиме «Только анализ» уточнение во время хода недоступно",
+    });
+
+    expect(
+      resolveClarificationTarget({
+        session: running,
+        capabilities: { supportsSteer: true },
+        analysisOnly: true,
+        activeRootTurnId: confirmedTurnId,
+      }),
+    ).toEqual({
+      kind: "queue_only",
+      reason: "В режиме «Только анализ» уточнение во время хода недоступно",
+      activeTurnId: "root-t1",
+    });
+
+    expect(
+      resolveSteerAvailability({
+        session: running,
         capabilities: { supportsSteer: false },
         activeRootTurnId: confirmedTurnId,
       }),
