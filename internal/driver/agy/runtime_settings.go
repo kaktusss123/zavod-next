@@ -94,8 +94,7 @@ func (s *Session) revokeAutoApproveIfIncompatibleLocked(prevBase, mode string) {
 	if activeBase == "" {
 		activeBase = prevBase
 	}
-	if s.autoApproveBase == "" ||
-		(mode != "" && mode != activeBase && mode != s.autoApproveBase) {
+	if s.autoApproveBase == "" || (mode != "" && mode != activeBase) {
 		s.revokeAutoApproveLocked()
 	}
 }

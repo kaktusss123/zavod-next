@@ -147,6 +147,43 @@ func TestConfigOptionUpdateRefreshesAutoApproveBase(t *testing.T) {
 	if gotAutoApproveAfter {
 		t.Fatal("autoApprove must be revoked when currentValue drifts to plan")
 	}
+
+	// Dropping "auto" from options while reporting "default" must invalidate
+	// a pending activation bound to the prior "auto" base.
+	s.mu.Lock()
+	s.autoApproveBase = "auto"
+	s.autoApproveMode = ""
+	s.autoApprove = false
+	s.modeRevision = 1
+	s.observed = &domain.ExecutionSettings{PermissionMode: "default"}
+	s.mu.Unlock()
+	s.handleNotification("session/update", configUpdateRaw("native-1",
+		`[{"id":"mode","category":"mode","currentValue":"default","options":[{"value":"default"},{"value":"plan"}]}]`))
+	s.mu.Lock()
+	gotBaseAfterShift := s.autoApproveBase
+	gotRevAfterShift := s.modeRevision
+	s.mu.Unlock()
+	if gotBaseAfterShift != "default" || gotRevAfterShift != 2 {
+		t.Fatalf("pending base shift: base=%q rev=%d, want default / 2", gotBaseAfterShift, gotRevAfterShift)
+	}
+
+	// Dropping "auto" while reporting "default" must also revoke active
+	// autoApprove pinned to "auto".
+	s.mu.Lock()
+	s.autoApproveBase = "auto"
+	s.autoApproveMode = "auto"
+	s.autoApprove = true
+	s.observed = &domain.ExecutionSettings{PermissionMode: "auto"}
+	s.mu.Unlock()
+	s.handleNotification("session/update", configUpdateRaw("native-1",
+		`[{"id":"mode","category":"mode","currentValue":"default","options":[{"value":"default"},{"value":"plan"}]}]`))
+	s.mu.Lock()
+	gotAutoAfterShift := s.autoApprove
+	gotModeAfterShift := s.autoApproveMode
+	s.mu.Unlock()
+	if gotAutoAfterShift || gotModeAfterShift != "" {
+		t.Fatalf("active autoApprove must be revoked when mode drops from auto to default (auto=%v, mode=%q)", gotAutoAfterShift, gotModeAfterShift)
+	}
 }
 
 func TestZavodAutoApproveRequiresCompatibleNativeReply(t *testing.T) {
@@ -361,6 +398,8 @@ func TestZavodAutoApproveStartupOrderAndConflicts(t *testing.T) {
 		}{
 			{"plan revokes auto", "auto", "auto", "plan", false},
 			{"default revokes auto", "auto", "auto", "default", false},
+			{"base shifted to default revokes auto", "default", "auto", "default", false},
+			{"preferred auto differs from pinned default", "auto", "default", "auto", false},
 			{"fallback default stays active", "auto", "default", "default", true},
 			{"omitted mode stays active", "auto", "auto", "", true},
 		} {
