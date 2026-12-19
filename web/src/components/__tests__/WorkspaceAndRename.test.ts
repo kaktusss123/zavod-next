@@ -33,6 +33,25 @@ describe("Rename WS authority and WorkspaceTab writeDisabledReason", () => {
     vi.restoreAllMocks();
   });
 
+  it("explains project access only in a restricted conversation without disabling manual attachment", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    layout.openRight();
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    const panel = () => host.querySelector('#zavod-details [data-testid="workspace-scroll-list"]')!;
+    try {
+      await flushAll();
+      expect(panel().textContent).not.toContain("Pi не читает файлы");
+      stores.shell.sessionsByNode["node-local"][0].analysisOnly = true;
+      await flushAll();
+      expect(panel().textContent).toContain("Pi не читает файлы");
+      expect(panel().querySelector<HTMLButtonElement>('[data-testid="workspace-attach-toggle"]')!.disabled).toBe(false);
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("keeps the newer WS session title when an earlier delayed rename PATCH resolves last", async () => {
     const p1 = deferred<Session>();
     const p2 = deferred<Session>();

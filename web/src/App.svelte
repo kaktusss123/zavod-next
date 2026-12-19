@@ -822,6 +822,14 @@
     hasConfirmedNodeCatalog(app.shell.nodeList, app.shell.localNodeId),
   );
 
+  const needsAgentSetup = $derived.by(() => {
+    const id = app.firstSend.draft.nodeId;
+    if (isSessionRoute || !id || app.firstSend.attempt || app.ws.status !== "connected") return false;
+    if (app.shell.loadingNodes || app.shell.error || !app.shell.isNodeCatalogConfirmed(id)) return false;
+    const node = app.shell.getNode(id);
+    return node?.state === "online" && node.capabilities.length === 0;
+  });
+
   // Reconcile a restored first-send attempt link after catalog confirmation
   // without auto-recreating or auto-sending on reload.
   let lastAutoReconcileKey: string | null = null;
@@ -2645,6 +2653,25 @@
               </Button>
             </div>
           </div>
+        {:else if needsAgentSetup}
+          <div class="zavod-column-track pt-2">
+            <div class="zavod-column-shell flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-bg-surface px-3 py-2 text-xs text-text-secondary">
+              <span role="status" class="min-w-0 flex-[1_1_16rem]">
+                На этой машине нет доступных агентов. Установите агента или укажите путь к программе.
+              </span>
+              <Button
+                variant="secondary"
+                class="max-sm:min-h-11"
+                data-testid="draft-agent-settings"
+                onclick={(event) => {
+                  shellFocus.rememberModalOpen("canvas", event.currentTarget, "settings");
+                  openSettingsModal(undefined, "agents", null, true);
+                }}
+              >
+                Настройки агентов
+              </Button>
+            </div>
+          </div>
         {/if}
 
         <Composer
@@ -2715,6 +2742,7 @@
       {#key app.session.openGeneration}
         <FloatingDetails
           bind:this={floatingDetailsRef}
+          analysisOnly={activeAnalysisOnly}
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
@@ -2743,6 +2771,7 @@
       {#key app.session.openGeneration}
         <RightInspector
           bind:this={rightInspectorRef}
+          analysisOnly={activeAnalysisOnly}
           session={app.session}
           subagentSession={app.subagentSession}
           dialogStore={app.dialogs}

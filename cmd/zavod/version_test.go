@@ -16,12 +16,15 @@ func TestVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ctx := context.Background()
 
-	if err := run(ctx, []string{"version"}, &stdout, &stderr); err != nil {
-		t.Fatal(err)
-	}
 	want := fmt.Sprintf("zavod %s (commit=%s built=%s)\n", info.Version, info.Commit, info.BuiltAt)
-	if got := stdout.String(); got != want {
-		t.Fatalf("version = %q, want %q", got, want)
+	for _, name := range []string{"version", "--version"} {
+		stdout.Reset()
+		if err := run(ctx, []string{name}, &stdout, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		if got := stdout.String(); got != want {
+			t.Fatalf("%s = %q, want %q", name, got, want)
+		}
 	}
 
 	stdout.Reset()

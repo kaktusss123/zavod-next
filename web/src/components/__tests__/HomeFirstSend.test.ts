@@ -658,6 +658,35 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     expect(textarea.value).toBe("Другой локальный текст");
   });
 
+  it("takes a draft with no installed agents to settings and keeps the text when an agent appears", async () => {
+    const available = createTestStores().shell.nodes["node-local"];
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue({
+      localNodeId: available.nodeId,
+      nodes: [{ ...available, capabilities: [] }],
+    });
+    const stores = createColdStartStores(listNodes);
+    await mountApp(stores, { viewportWidth: 390 });
+    const setup = () => host.querySelector<HTMLButtonElement>('[data-testid="draft-agent-settings"]');
+    expect(setup()).toBeNull();
+    await stores.shell.loadNodes();
+    await flushAll();
+    setInputValue(textareaEl(host), "Keep my instructions");
+    await flushAll();
+    expect(sendButton(host).disabled).toBe(true);
+    expect(setup()).not.toBeNull();
+    setup()!.click();
+    await flushAll();
+    expect(document.querySelector('[data-testid="settings-section-agents"]')).not.toBeNull();
+    stores.shell.handleFrame({
+      type: "node.capabilities",
+      nodeId: available.nodeId,
+      capabilities: available.capabilities,
+    });
+    await flushAll();
+    expect(setup()).toBeNull();
+    expect(textareaEl(host).value).toBe("Keep my instructions");
+  });
+
   it("ignores provisional WS-only nodes until REST confirms localNodeId, shows catalog errors, and flags early files", async () => {
     const localNode = createTestStores().shell.nodes["node-local"];
     const remoteNode = makeRemoteNode(localNode, "node-remote", "remote-vm");
