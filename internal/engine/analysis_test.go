@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -145,5 +147,102 @@ func TestAnalysisConsentScope(t *testing.T) {
 	e := &Engine{}
 	if err := e.changeAnalysis(domain.AgentContext(t.Context()), "session", domain.ScheduleChange{Action: "approve_analysis", Plan: plan}, &domain.IntakeIdentity{}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatal(err)
+	}
+}
+
+type shellOwnerStubStore struct {
+	domain.Store
+	meta      domain.NodeMeta
+	summaries map[string]domain.SessionSummary
+	errs      map[string]error
+}
+
+func (s *shellOwnerStubStore) NodeMeta(context.Context) (domain.NodeMeta, error) {
+	return s.meta, nil
+}
+
+func (s *shellOwnerStubStore) GetShellSession(_ context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+	if err := s.errs[sessionID]; err != nil {
+		return domain.SessionSummary{}, err
+	}
+	summary, ok := s.summaries[sessionID]
+	if !ok {
+		return domain.SessionSummary{}, domain.ErrNotFound
+	}
+	summary.NodeID = nodeID
+	return summary, nil
+}
+
+func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
+	st := &shellOwnerStubStore{
+		meta: domain.NodeMeta{NodeID: "node-1", NodeEpoch: "ep-1"},
+		summaries: map[string]domain.SessionSummary{
+			"child": {ID: "child", Kind: domain.SessionKindUser, Background: &domain.Background{OwnerSessionID: "owner"}},
+			"owner": {ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "analysis_completed"},
+		},
+		errs: map[string]error{},
+	}
+	broker := NewEventBroker(8, 8)
+	e := &Engine{
+		cfg:      Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
+		store:    st,
+		broker:   broker,
+		sessions: map[string]*sessionRuntime{},
+	}
+	// Mark both child and owner as generating titles to prove each card gets its own flag.
+	e.sessions["child"] = &sessionRuntime{sessionID: "child", autoRenameInFlight: true}
+	e.sessions["owner"] = &sessionRuntime{sessionID: "owner", manualRenameInFlight: true}
+
+	sub := broker.prepareShellSub()
+	broker.activateShellSub(sub, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 1})
+	defer sub.Close()
+
+	// 1. Upsert child includes both child and owner in a single delta with independent TitleGenerating flags.
+	e.publishShellUpsert("child", 2)
+	delta := <-sub.Events()
+	if delta.Seq != 2 || len(delta.Upserts) != 2 ||
+		delta.Upserts[0].ID != "child" || !delta.Upserts[0].TitleGenerating ||
+		delta.Upserts[1].ID != "owner" || !delta.Upserts[1].TitleGenerating {
+		t.Fatalf("unexpected combined upsert delta: %+v", delta)
+	}
+
+	// 2. Deleted owner (ErrNotFound) omits owner without invalidating the subscription.
+	delete(st.summaries, "owner")
+	e.publishShellUpsert("child", 3)
+	delta = <-sub.Events()
+	if delta.Seq != 3 || len(delta.Upserts) != 1 || delta.Upserts[0].ID != "child" || sub.NeedsResync() {
+		t.Fatalf("deleted owner upsert delta: %+v (resync=%v)", delta, sub.NeedsResync())
+	}
+
+	// 3. Removal with deleted owner omits owner without invalidating the subscription.
+	e.publishShellRemoval("child", 4, "owner")
+	delta = <-sub.Events()
+	if delta.Seq != 4 || len(delta.Upserts) != 0 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" || sub.NeedsResync() {
+		t.Fatalf("deleted owner removal delta: %+v (resync=%v)", delta, sub.NeedsResync())
+	}
+
+	// 4. Removal with live owner puts both RemovedIDs and owner Upsert in one delta with owner's TitleGenerating.
+	st.summaries["owner"] = domain.SessionSummary{ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "analysis_blocked"}
+	e.publishShellRemoval("child", 5, "owner")
+	delta = <-sub.Events()
+	if delta.Seq != 5 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" ||
+		len(delta.Upserts) != 1 || delta.Upserts[0].ID != "owner" || !delta.Upserts[0].TitleGenerating {
+		t.Fatalf("live owner removal delta: %+v", delta)
+	}
+
+	// 5. Real owner read error on upsert forces shell resync.
+	st.errs["owner"] = errors.New("sqlite busy")
+	e.publishShellUpsert("child", 6)
+	if _, ok := <-sub.Events(); ok || !sub.NeedsResync() {
+		t.Fatalf("expected resync on owner read error during upsert (ok=%v resync=%v)", ok, sub.NeedsResync())
+	}
+
+	// 6. Real owner read error on removal also forces shell resync.
+	sub2 := broker.prepareShellSub()
+	broker.activateShellSub(sub2, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 6})
+	defer sub2.Close()
+	e.publishShellRemoval("child", 7, "owner")
+	if _, ok := <-sub2.Events(); ok || !sub2.NeedsResync() {
+		t.Fatalf("expected resync on owner read error during removal (ok=%v resync=%v)", ok, sub2.NeedsResync())
 	}
 }

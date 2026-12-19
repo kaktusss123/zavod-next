@@ -1084,3 +1084,33 @@ it("supports explicit retry after proven not_sent, explicit update analysis, sta
     expect(dialog.textContent).toContain("нажмите «Проверить сейчас»");
   } finally { await unmount(component); }
 });
+
+it("refreshes pending isolated analysis from scheduleSeq updates without background polling", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { api, component, view, refresh, dialog } = await open();
+    try {
+      const stamp = "2027-01-01T10:00:00Z";
+      view.results = [{
+        seq: 7, ruleId: "w1", reason: "Watch", outcome: "changed", targetSessionId: "bg-child",
+        dueAt: stamp, checkedAt: stamp,
+        analysis: { status: "delivered", deliveryState: "delivered", attemptId: "a1", turnId: "t1" },
+      }];
+      await refresh();
+      const callsAfterOpen = api.getSessionSchedules.mock.calls.length;
+      expect(dialog.textContent).toContain("Pi принял команду");
+
+      // Waiting well past the old 1.5s interval must not trigger any polling fetch.
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(api.getSessionSchedules).toHaveBeenCalledTimes(callsAfterOpen);
+
+      // A shell delta bumping owner's scheduleSeq refreshes the dialog immediately.
+      view.results[0]!.analysis = { status: "completed", deliveryState: "delivered", attemptId: "a1", turnId: "t1" };
+      await refresh();
+      expect(api.getSessionSchedules).toHaveBeenCalledTimes(callsAfterOpen + 1);
+      expect(dialog.textContent).toContain("Разбор завершён");
+    } finally { await unmount(component); }
+  } finally {
+    vi.useRealTimers();
+  }
+});

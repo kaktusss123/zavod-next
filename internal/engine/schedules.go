@@ -134,8 +134,10 @@ func (e *Engine) applyScheduleLocked(ctx context.Context, id string, intake *dom
 	return nil
 }
 
-// Each shell delta describes one session. Preserve the transaction's sequence
-// order when one commit updates multiple sessions.
+// publishSessionAndShell broadcasts a contiguous batch of events for one
+// session and emits one ShellDelta at its final seq (including a background
+// session's live owner summary when present). Preserve the transaction's
+// sequence order when one commit updates multiple sessions.
 func (e *Engine) publishEventsBySession(events ...domain.StreamEvent) int64 {
 	var lastSeq int64
 	for len(events) > 0 {

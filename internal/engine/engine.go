@@ -703,6 +703,21 @@ func (e *Engine) publishSessionAndShell(events ...domain.StreamEvent) int64 {
 	return last.Seq
 }
 
+func (e *Engine) loadRelatedShellSummary(ctx context.Context, nodeID, sessionID string) (*domain.SessionSummary, error) {
+	summary, err := e.store.GetShellSession(ctx, nodeID, sessionID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if summary.Kind == domain.SessionKindSubagent {
+		return nil, nil
+	}
+	summary.TitleGenerating = e.isTitleGenerating(sessionID)
+	return &summary, nil
+}
+
 func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 	if sessionID == "" {
 		return
@@ -733,15 +748,29 @@ func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 		return
 	}
 	summary.TitleGenerating = e.isTitleGenerating(sessionID)
+	upserts := []domain.SessionSummary{summary}
+	if summary.Background != nil {
+		if ownerID := summary.Background.OwnerSessionID; ownerID != "" && ownerID != sessionID {
+			ownerSummary, err := e.loadRelatedShellSummary(ctx, meta.NodeID, ownerID)
+			if err != nil {
+				e.cfg.Logger.Warn("load background owner shell summary after commit; forcing shell resync", "sessionId", sessionID, "ownerSessionId", ownerID, "seq", seq, "err", err)
+				e.broker.InvalidateShell()
+				return
+			}
+			if ownerSummary != nil {
+				upserts = append(upserts, *ownerSummary)
+			}
+		}
+	}
 	e.broker.PublishShell(domain.ShellDelta{
 		NodeID:    meta.NodeID,
 		NodeEpoch: meta.NodeEpoch,
 		Seq:       seq,
-		Upserts:   []domain.SessionSummary{summary},
+		Upserts:   upserts,
 	})
 }
 
-func (e *Engine) publishShellRemoval(sessionID string, seq int64) {
+func (e *Engine) publishShellRemoval(sessionID string, seq int64, ownerID string) {
 	if sessionID == "" {
 		return
 	}
@@ -758,10 +787,23 @@ func (e *Engine) publishShellRemoval(sessionID string, seq int64) {
 		e.broker.InvalidateShell()
 		return
 	}
+	var upserts []domain.SessionSummary
+	if ownerID != "" && ownerID != sessionID {
+		ownerSummary, err := e.loadRelatedShellSummary(ctx, meta.NodeID, ownerID)
+		if err != nil {
+			e.cfg.Logger.Warn("load background owner shell summary after delete; forcing shell resync", "sessionId", sessionID, "ownerSessionId", ownerID, "seq", seq, "err", err)
+			e.broker.InvalidateShell()
+			return
+		}
+		if ownerSummary != nil {
+			upserts = []domain.SessionSummary{*ownerSummary}
+		}
+	}
 	e.broker.PublishShell(domain.ShellDelta{
 		NodeID:     meta.NodeID,
 		NodeEpoch:  meta.NodeEpoch,
 		Seq:        seq,
+		Upserts:    upserts,
 		RemovedIDs: []string{sessionID},
 	})
 }

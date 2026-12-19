@@ -184,4 +184,18 @@ func TestPlaybookPeerBoundary(t *testing.T) {
 	if len(current.scheduleSummaries(rows)) != 2 || !domain.IsAgent(current.accessContext(ctx, false)) {
 		t.Fatal("incorrect projection on current hub")
 	}
+	// Combined background+owner upserts still hide the background row from pre-isolation peers
+	// while keeping the owner card (and stripping unknown alerts on pre-watch hubs).
+	alertSeq := int64(42)
+	mixed := []domain.SessionSummary{
+		{ID: "target", AnalysisOnly: true, Background: &domain.Background{OwnerSessionID: "owner"}},
+		{ID: "owner", ScheduleSeq: &alertSeq, ScheduleAlert: "analysis_completed"},
+	}
+	if got := old.scheduleSummaries(mixed); len(got) != 1 || got[0].ID != "owner" || got[0].ScheduleAlert != "analysis_completed" {
+		t.Fatalf("version %d filtered mixed delta unexpectedly: %+v", analysisVersion, got)
+	}
+	preWatch := localResponder{scheduleVersion: 1}
+	if got := preWatch.scheduleSummaries(mixed); len(got) != 1 || got[0].ID != "owner" || got[0].ScheduleAlert != "" || got[0].ScheduleSeq != nil {
+		t.Fatalf("pre-watch peer leaked schedule alert: %+v", got)
+	}
 }

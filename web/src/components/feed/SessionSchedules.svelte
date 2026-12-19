@@ -199,17 +199,8 @@
     }
   }
 
-  $effect(() => {
-    // A background turn publishes its own shell update, not the owner's.
-    if (!open || !online || busy || !view?.results.some(r => r.targetSessionId && r.targetSessionId !== summary.id && pendingAnalysis(r))) return;
-    const timer = setTimeout(() => void load(), 1500);
-    return () => clearTimeout(timer);
-  });
-
   const readKey = $derived(open && online && supported && JSON.stringify([
     summary.scheduleSeq, summary.archivedAt, summary.changeRequests?.map((link) => [link.source, link.url]),
-    // A removal updates the shell even when the owner did not publish a turn.
-    view?.results.filter(r => missing(r.targetSessionId)).map(r => r.seq) ?? [],
   ]));
   $effect(() => {
     if (readKey) {

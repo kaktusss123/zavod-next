@@ -1614,3 +1614,295 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 		t.Fatalf("expected free changed signal for commit-3, got %+v", afterH3.Results[0])
 	}
 }
+
+func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	probe := &watchHeadProbe{Inspector: workspace.New(dataDir)}
+	h1 := "commit-1"
+	probe.head.Store(&h1)
+	drv := newGuardedAnalysisDriver()
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.New(engine.Config{
+		NodeName: "shell-owner-node", NodeRole: domain.NodeRoleLocal, Store: st,
+		Workspace: probe, Drivers: map[string]domain.HarnessDriver{"pi": drv},
+		ProcessKiller: &recordingKiller{},
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = eng.Shutdown(context.Background())
+		_ = st.Close()
+	}()
+
+	repoDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: "local/fixture",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	if _, _, err := st.AttachProject(ctx, ownerID, domain.ProjectRef{
+		Name: "repo", Kind: domain.ProjectKindRepo, CanonicalPath: repoDir,
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: ownerID, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	mustChange := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, c); err != nil {
+			t.Fatalf("change %+v: %v", c, err)
+		}
+		v, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := mustChange(domain.ScheduleChange{Action: "enable"})
+	proj := v.GitTargets[0]
+	v = mustChange(domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{
+		Reason: "Watch repo", Zone: "UTC", At: time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04"), Daily: false, BindingID: proj.BindingID,
+	}})
+	watchRule := v.Rules[0]
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: watchRule.ID, Plan: watchRule.AnalysisPlan, Limit: 3})
+
+	shellSub, err := eng.SubscribeShell(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shellSub.Close()
+
+	waitDelta := func(label string, match func(domain.ShellDelta) bool) domain.ShellDelta {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case d, ok := <-shellSub.Events():
+				if !ok {
+					t.Fatalf("%s: shell subscription closed unexpectedly (needsResync=%v)", label, shellSub.NeedsResync())
+				}
+				if match(d) {
+					return d
+				}
+			case <-deadline:
+				t.Fatalf("%s: timed out waiting for matching ShellDelta", label)
+			}
+		}
+	}
+
+	// 1. Trigger watch -> child completes turn -> single ShellDelta contains both child and owner with completed alert & latest seq.
+	h2 := "commit-2"
+	probe.head.Store(&h2)
+	mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
+	waitUntil(t, 5*time.Second, "watch first delivery", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) > 0 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	afterStart, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	childID := afterStart.Results[0].TargetSessionID
+	if err := drv.latestSession(childID).completeLatestTurn(ctx, "Done 1"); err != nil {
+		t.Fatal(err)
+	}
+	afterDone, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDelta("owner completed", func(d domain.ShellDelta) bool {
+		var sawChild, sawOwner bool
+		for _, u := range d.Upserts {
+			if u.ID == childID {
+				sawChild = true
+			}
+			if u.ID == ownerID && u.ScheduleAlert == "analysis_completed" && u.ScheduleSeq != nil && *u.ScheduleSeq == afterDone.Seq {
+				sawOwner = true
+			}
+		}
+		return sawChild && sawOwner
+	})
+
+	// 2. Second commit -> child turn fails -> single ShellDelta updates owner to analysis_failed with matching seq.
+	h3 := "commit-3"
+	probe.head.Store(&h3)
+	mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
+	waitUntil(t, 5*time.Second, "watch second delivery", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && len(cur.Results) >= 2 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	childSess := drv.latestSession(childID)
+	inputs := childSess.inputs()
+	failPayload, err := json.Marshal(domain.TurnEventPayload{
+		Kind:      domain.StreamEventKindTurn,
+		Status:    domain.TurnStatusFailed,
+		ErrorCode: "pi_turn_failed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := childSess.sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:    "root",
+		TurnID:      inputs[len(inputs)-1].TurnID,
+		Kind:        domain.StreamEventKindTurn,
+		PayloadJSON: failPayload,
+		CreatedAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterFail, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDelta("owner failed", func(d domain.ShellDelta) bool {
+		var sawChild, sawOwner bool
+		for _, u := range d.Upserts {
+			if u.ID == childID {
+				sawChild = true
+			}
+			if u.ID == ownerID && u.ScheduleAlert == "analysis_failed" && u.ScheduleSeq != nil && *u.ScheduleSeq == afterFail.Seq {
+				sawOwner = true
+			}
+		}
+		return sawChild && sawOwner
+	})
+
+	// 3. Delete background child -> single deletion ShellDelta removes child AND upserts owner with updated seq and non-running alert.
+	if err := eng.DeleteSession(ctx, childID); err != nil {
+		t.Fatal(err)
+	}
+	afterDel, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delDelta := waitDelta("owner updated on child delete", func(d domain.ShellDelta) bool {
+		var removedChild, updatedOwner bool
+		for _, id := range d.RemovedIDs {
+			if id == childID {
+				removedChild = true
+			}
+		}
+		for _, u := range d.Upserts {
+			if u.ID == ownerID && u.ScheduleSeq != nil && *u.ScheduleSeq == afterDel.Seq && u.ScheduleAlert != "analysis_running" {
+				updatedOwner = true
+			}
+		}
+		return removedChild && updatedOwner
+	})
+	if delDelta.Seq != afterDel.Seq {
+		t.Fatalf("delete delta seq = %d, want owner schedule seq %d", delDelta.Seq, afterDel.Seq)
+	}
+
+	// 4. Archived owner still receives live owner upsert; deleted owner never reappears in Upserts.
+	// Create a fresh owner, archive it while child finishes, then delete owner before deleting child.
+	created2, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner 2", Harness: "pi", ModelID: "local/fixture", ProjectPaths: []string{repoDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner2 := created2.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: owner2, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "seed2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(owner2).completeLatestTurn(ctx, "ok2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, owner2, domain.ScheduleChange{
+		Action: "save_playbook", Playbook: &domain.Playbook{Name: "Once", Text: "Check"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	v2, err := eng.SessionSchedules(ctx, owner2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book2 := v2.Playbooks[0]
+	if err := acceptScheduleChangeErr(ctx, eng, owner2, domain.ScheduleChange{
+		Action: "run_playbook", PlaybookID: book2.ID, PlaybookVersion: book2.Version, Plan: book2.RunPlan,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "manual child2 delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, owner2)
+		return err == nil && len(cur.Results) == 1 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	v2Run, err := eng.SessionSchedules(ctx, owner2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child2 := v2Run.Results[0].TargetSessionID
+
+	archived := true
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: owner2, Archived: &archived}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(child2).completeLatestTurn(ctx, "Done 2"); err != nil {
+		t.Fatal(err)
+	}
+	v2Done, err := eng.SessionSchedules(ctx, owner2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDelta("archived owner updated on child completion", func(d domain.ShellDelta) bool {
+		for _, u := range d.Upserts {
+			if u.ID == owner2 && u.ArchivedAt != nil && u.ScheduleSeq != nil && *u.ScheduleSeq == v2Done.Seq {
+				return true
+			}
+		}
+		return false
+	})
+
+	// Delete owner2, then delete child2: child2 removal delta must NOT re-upsert deleted owner2.
+	if err := eng.DeleteSession(ctx, owner2); err != nil {
+		t.Fatal(err)
+	}
+	waitDelta("owner2 deleted", func(d domain.ShellDelta) bool {
+		for _, id := range d.RemovedIDs {
+			if id == owner2 {
+				return true
+			}
+		}
+		return false
+	})
+	if err := eng.DeleteSession(ctx, child2); err != nil {
+		t.Fatal(err)
+	}
+	child2Del := waitDelta("child2 deleted after owner2 deleted", func(d domain.ShellDelta) bool {
+		for _, id := range d.RemovedIDs {
+			if id == child2 {
+				return true
+			}
+		}
+		return false
+	})
+	for _, u := range child2Del.Upserts {
+		if u.ID == owner2 {
+			t.Fatalf("deleted owner %s reappeared in child deletion delta: %+v", owner2, child2Del)
+		}
+	}
+}
