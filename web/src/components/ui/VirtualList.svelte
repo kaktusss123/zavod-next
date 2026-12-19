@@ -234,11 +234,17 @@
     const heightChanged =
       lastClientHeight > 0 && el.clientHeight !== lastClientHeight;
     if (widthChanged || heightChanged) {
+      // Growing the viewport clamps the bottom by at most its height delta.
+      // A larger upward move in the same frame can be the reader scrolling.
+      const clamp = Math.max(0, el.clientHeight - lastClientHeight);
+      const movedUp = !widthChanged && pinnedToBottom && currentTop < lastScrollTop - clamp - 1;
       lastClientWidth = el.clientWidth;
       lastClientHeight = el.clientHeight;
-      lastScrollTop = currentTop;
       onLayoutChange?.();
-      return;
+      if (!movedUp) {
+        lastScrollTop = currentTop;
+        return;
+      }
     }
     // Ignore trailing native scroll events that report the exact scrollTop
     // already applied programmatically (or layout growth without user motion).
@@ -479,7 +485,9 @@
       if (nextHeight !== prevHeight) {
         prevHeight = nextHeight;
         if (followBottom && pinnedToBottom) {
-          scrollToBottom();
+          // The resize callback can run before the matching scroll event.
+          if (el.scrollTop < lastScrollTop - 1) handleScroll();
+          if (pinnedToBottom) scrollToBottom();
         }
       }
     });

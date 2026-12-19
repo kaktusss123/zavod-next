@@ -379,6 +379,55 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
     }
   });
 
+  it.each(["scroll first", "resize first", "resize only"])(
+    "preserves reading intent when the composer changes height before the next frame (%s)",
+    async (order) => {
+      const items = Array.from({ length: 10 }, (_, i) => ({ id: String(i), label: "Turn" }));
+      for (const item of items) heightsByTurnId.set(item.id, 200);
+      const onUserScroll = vi.fn();
+      const component = mount(VirtualList<TestTurn>, {
+        target: host,
+        props: {
+          items,
+          estimateSize: () => 200,
+          getItemKey: (item) => item.id,
+          followBottom: true,
+          onUserScroll,
+          row: createRawSnippet<[TestTurn, number]>((getItem) => ({
+            render: () => `<div data-turn-id="${getItem().id}">Turn</div>`,
+          })),
+        },
+      });
+      try {
+        flushSync();
+        const el = component.getScrollElement()!;
+        let height = 1000;
+        let top = 1000;
+        Object.defineProperties(el, {
+          clientHeight: { configurable: true, get: () => height },
+          scrollHeight: { configurable: true, get: () => 2000 },
+          scrollTop: {
+            configurable: true, get: () => top,
+            set(value: number) { top = Math.min(value, 2000 - height); },
+          },
+        });
+        component.setProgrammaticScrollTop(1000);
+        height = 1023;
+        const reading = order !== "resize only";
+        el.scrollTop = reading ? 477 : 977;
+        if (order !== "resize first") el.dispatchEvent(new Event("scroll"));
+        MockResizeObserver.trigger(el, height);
+        el.dispatchEvent(new Event("scroll"));
+        flushSync();
+        expect(el.scrollTop).toBe(reading ? 477 : 977);
+        expect(component.isPinnedToBottom()).toBe(!reading);
+        expect(onUserScroll).toHaveBeenCalledTimes(reading ? 1 : 0);
+      } finally {
+        await unmount(component);
+      }
+    },
+  );
+
   it("stays pinned when an async scroll event fires after scrollHeight grows > 64px with unchanged scrollTop", async () => {
     const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
     const initialItems = Array.from({ length: 10 }, (_, idx) => ({
