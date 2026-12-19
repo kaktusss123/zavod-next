@@ -19,10 +19,14 @@ const (
 func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
 	needsSnooze := intakePatchContainsSnooze(submission.Request)
 	needsTask := intakeContainsSessionTask(submission.Request)
-	if needsSnooze || needsTask {
+	needsPlaybooks := intakeUsesPlaybook(submission.Request)
+	if needsSnooze || needsTask || needsPlaybooks {
 		conn, ok := h.getPeer(submission.Address.NodeID)
 		if !ok {
 			return domain.IntakeReceipt{}, domain.ErrNodeOffline
+		}
+		if needsPlaybooks && conn.scheduleVersion < playbookVersion {
+			return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
 		}
 		info := conn.nodeInfoSnapshot()
 		if needsSnooze && !info.SupportsServerSnooze {
@@ -33,6 +37,19 @@ func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmiss
 		}
 	}
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
+}
+
+// Older owners may silently discard new fields and create a reminder.
+func intakeUsesPlaybook(raw json.RawMessage) bool {
+	var env struct {
+		Operation domain.IntakeOperation
+		Body      domain.ScheduleChange
+	}
+	if json.Unmarshal(raw, &env) != nil || env.Operation != domain.IntakeSchedule {
+		return false
+	}
+	c := env.Body
+	return c.Action == "save_playbook" || c.Action == "run_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.Spec != nil && c.Spec.PlaybookID != ""
 }
 
 func intakePreparesProjects(raw json.RawMessage) bool {

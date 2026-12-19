@@ -12,15 +12,20 @@ import (
 
 // ScheduleSpec describes a notification or a watch with one initial deadline.
 type ScheduleSpec struct {
-	BindingID string `json:"bindingId,omitempty" jsonschema:"For a Git watch only, select a bindingId from gitTargets."`
-	Reason    string `json:"reason" jsonschema:"Short reason for the notification."`
-	At        string `json:"at" jsonschema:"Local YYYY-MM-DDTHH:MM for one occurrence or HH:MM for daily. Seconds optional."`
-	Zone      string `json:"zone" jsonschema:"Explicit IANA time zone such as Europe/Moscow."`
-	Daily     bool   `json:"daily"`
-	ReviewURL string `json:"reviewUrl,omitempty" jsonschema:"Use a PR from reviewTargets. Watch new reviews or check for missing review on a timed rule."`
+	PlaybookID      string `json:"playbookId,omitempty"`
+	PlaybookVersion int    `json:"playbookVersion,omitempty"`
+	BindingID       string `json:"bindingId,omitempty" jsonschema:"Select gitTargets for Git watches or inboxTargets for daily inbox playbooks."`
+	Reason          string `json:"reason" jsonschema:"Short reason for the notification."`
+	At              string `json:"at" jsonschema:"Local YYYY-MM-DDTHH:MM for one occurrence or HH:MM for daily. Seconds optional."`
+	Zone            string `json:"zone" jsonschema:"Explicit IANA time zone such as Europe/Moscow."`
+	Daily           bool   `json:"daily"`
+	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Use a PR from reviewTargets. Watch new reviews or check for missing review on a timed rule."`
 }
 
 type Schedule struct {
+	Playback     Playback       `json:"-"`
+	LastCheck    *InboxCheck    `json:"lastCheck,omitempty"`
+	Instruction  *Playbook      `json:"instruction,omitempty"`
 	AnalysisPlan string         `json:"analysisPlan,omitempty"`
 	Analysis     *AnalysisGrant `json:"analysis,omitempty"`
 	Watch        *ScheduleWatch `json:"watch,omitempty"`
@@ -76,51 +81,67 @@ type GitTarget struct {
 }
 
 type ScheduleResult struct {
-	Analysis    *AnalysisRun      `json:"analysis,omitempty"`
-	StartedAt   *time.Time        `json:"startedAt,omitempty"`
-	Seq         int64             `json:"seq,omitempty"`
-	ProjectName string            `json:"projectName,omitempty"`
-	Versions    []ScheduleVersion `json:"versions,omitempty"`
-	Hidden      bool              `json:"hidden,omitempty"`
-	RuleID      string            `json:"ruleId"`
-	Reason      string            `json:"reason"`
-	ReviewURL   string            `json:"reviewUrl,omitempty"`
-	DueAt       time.Time         `json:"dueAt"`
-	CheckedAt   time.Time         `json:"checkedAt"`
-	Outcome     string            `json:"outcome"`
-	Head        string            `json:"head,omitempty"`
+	Trigger         string            `json:"trigger,omitempty"`
+	Playbook        *Playbook         `json:"playbook,omitempty"`
+	TargetSessionID string            `json:"targetSessionId,omitempty"`
+	BindingID       string            `json:"bindingId,omitempty"`
+	Object          *InboxRef         `json:"object,omitempty"`
+	UpdatedVersion  string            `json:"updatedVersion,omitempty"`
+	Analysis        *AnalysisRun      `json:"analysis,omitempty"`
+	StartedAt       *time.Time        `json:"startedAt,omitempty"`
+	Seq             int64             `json:"seq,omitempty"`
+	ProjectName     string            `json:"projectName,omitempty"`
+	Versions        []ScheduleVersion `json:"versions,omitempty"`
+	Hidden          bool              `json:"hidden,omitempty"`
+	RuleID          string            `json:"ruleId"`
+	Reason          string            `json:"reason"`
+	ReviewURL       string            `json:"reviewUrl,omitempty"`
+	DueAt           time.Time         `json:"dueAt"`
+	CheckedAt       time.Time         `json:"checkedAt"`
+	Outcome         string            `json:"outcome"`
+	Head            string            `json:"head,omitempty"`
 }
 
 type SessionSchedules struct {
-	AnalysisOnly   bool             `json:"analysisOnly,omitempty"`
-	AnalysisTarget *AnalysisTarget  `json:"analysisTarget,omitempty"`
-	AnalysisReason string           `json:"analysisReason,omitempty"`
-	SupportsWatch  bool             `json:"supportsWatch,omitempty"`
-	GitTargets     []GitTarget      `json:"gitTargets,omitempty"`
-	Archived       bool             `json:"archived"`
-	NodeID         string           `json:"nodeId"`
-	NodeEpoch      string           `json:"nodeEpoch"`
-	SessionID      string           `json:"sessionId"`
-	Enabled        bool             `json:"enabled"`
-	Seq            int64            `json:"seq"`
-	ReviewTargets  []string         `json:"reviewTargets"`
-	Rules          []Schedule       `json:"rules"`
-	Results        []ScheduleResult `json:"results"`
+	SupportsPlaybooks bool             `json:"supportsPlaybooks,omitempty"`
+	Playbooks         []Playbook       `json:"playbooks,omitempty"`
+	InboxTargets      []GitTarget      `json:"inboxTargets,omitempty"`
+	Background        *Background      `json:"background,omitempty"`
+	Problem           *ScheduleResult  `json:"problem,omitempty"`
+	AnalysisOnly      bool             `json:"analysisOnly,omitempty"`
+	AnalysisTarget    *AnalysisTarget  `json:"analysisTarget,omitempty"`
+	AnalysisReason    string           `json:"analysisReason,omitempty"`
+	SupportsWatch     bool             `json:"supportsWatch,omitempty"`
+	GitTargets        []GitTarget      `json:"gitTargets,omitempty"`
+	Archived          bool             `json:"archived"`
+	NodeID            string           `json:"nodeId"`
+	NodeEpoch         string           `json:"nodeEpoch"`
+	SessionID         string           `json:"sessionId"`
+	Enabled           bool             `json:"enabled"`
+	Seq               int64            `json:"seq"`
+	ReviewTargets     []string         `json:"reviewTargets"`
+	Rules             []Schedule       `json:"rules"`
+	Results           []ScheduleResult `json:"results"`
 }
 
 type ScheduleChange struct {
-	Plan        string        `json:"plan,omitempty"`
-	Limit       int           `json:"limit,omitempty"`
-	Action      string        `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
-	ResultSeq   int64         `json:"resultSeq,omitempty" jsonschema:"Operator only."`
-	VersionID   string        `json:"versionId,omitempty" jsonschema:"Operator only."`
-	ExpectedSeq int64         `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
-	RuleID      string        `json:"ruleId,omitempty" jsonschema:"Required except for create and watch."`
-	Spec        *ScheduleSpec `json:"spec,omitempty" jsonschema:"Required for create, watch and edit only."`
+	Playbook        *Playbook     `json:"playbook,omitempty"`
+	PlaybookID      string        `json:"playbookId,omitempty"`
+	PlaybookVersion int           `json:"playbookVersion,omitempty"`
+	Plan            string        `json:"plan,omitempty"`
+	Limit           int           `json:"limit,omitempty"`
+	Action          string        `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
+	ResultSeq       int64         `json:"resultSeq,omitempty" jsonschema:"Operator only."`
+	VersionID       string        `json:"versionId,omitempty" jsonschema:"Operator only."`
+	ExpectedSeq     int64         `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
+	RuleID          string        `json:"ruleId,omitempty" jsonschema:"Required except for create and watch."`
+	Spec            *ScheduleSpec `json:"spec,omitempty" jsonschema:"Required for create, watch and edit only."`
 }
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
+	Book    *Playbook
+	Runs    []PlaybookRun
 	Input   *BeginDirectInputReq
 	Target  *AnalysisTarget
 	Quiet   bool

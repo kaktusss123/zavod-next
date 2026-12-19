@@ -550,6 +550,9 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	if errors.Is(outcome.Err, errAnalysisRevoked) {
 		outcome.ErrorCode = "revoked"
 	}
+	if errors.Is(outcome.Err, errInboxUnavailable) {
+		outcome.ErrorCode = "source_unavailable"
+	}
 	if errors.Is(outcome.Err, errObservationChanged) {
 		outcome.ErrorCode = "source_changed"
 	}

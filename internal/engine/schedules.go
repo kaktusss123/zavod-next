@@ -69,6 +69,28 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
+	if domain.IsLegacyPeer(ctx) || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID != "" || c.Spec.PlaybookVersion != 0) || c.RuleID != "" {
+		state, err := e.schedules.ScheduleState(ctx, id)
+		if err != nil {
+			return err
+		}
+		if domain.IsLegacyPeer(ctx) && (state.Background != nil || len(state.Playbooks) > 0) {
+			return domain.ErrUnsupportedCapability
+		}
+		var selected domain.Schedule
+		for _, r := range state.Rules {
+			if r.ID == c.RuleID {
+				selected = r
+				break
+			}
+		}
+		if c.Action == "save_playbook" || c.Action == "run_playbook" || selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "" {
+			return e.changePlaybook(ctx, state, selected, c, intake)
+		}
+		if c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && c.Spec.PlaybookVersion != 0 {
+			return domain.ErrBadRequest
+		}
+	}
 	if c.Action == "approve_analysis" || c.Action == "revoke_analysis" {
 		return e.changeAnalysis(ctx, id, c, intake)
 	}
@@ -98,7 +120,16 @@ func (e *Engine) applyScheduleLocked(ctx context.Context, id string, intake *dom
 		return err
 	}
 	if len(events) != 0 {
-		e.publishSessionAndShell(events...)
+		// Each shell delta describes one session. Preserve the transaction's
+		// sequence order when a check creates multiple independent conversations.
+		for len(events) > 0 {
+			n := 1
+			for n < len(events) && events[n].SessionID == events[0].SessionID {
+				n++
+			}
+			e.publishSessionAndShell(events[:n]...)
+			events = events[n:]
+		}
 		e.wakeSchedules()
 	}
 	return nil
@@ -342,6 +373,14 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 		return time.Time{}, err
 	}
 	if !state.Enabled || state.Archived || state.Seq != seq {
+		return time.Time{}, domain.ErrConflict
+	}
+	if rule.Spec.PlaybookID != "" {
+		for _, current := range state.Rules {
+			if current.ID == rule.ID {
+				return time.Time{}, e.runPlaybook(ctx, state, current, intake, false)
+			}
+		}
 		return time.Time{}, domain.ErrConflict
 	}
 	if rule.Watch != nil {

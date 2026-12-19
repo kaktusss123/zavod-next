@@ -87,14 +87,14 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 
 // Address the result directly, including after cancellation and beyond the
 // window of recent rules. An acknowledgement cannot dismiss a newer signal.
-func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) error {
+func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) (string, error) {
 	raw, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq})
 	if err != nil {
-		return mapSQLiteErr(err, "read observation")
+		return "", mapSQLiteErr(err, "read observation")
 	}
 	var result domain.ScheduleResult
 	if err = json.Unmarshal([]byte(raw), &result); err != nil {
-		return err
+		return "", err
 	}
 	if c.Action == "dismiss" {
 		result.Hidden = true
@@ -107,19 +107,22 @@ func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.Sc
 			}
 		}
 		if !found {
-			return domain.ErrNotFound
+			return "", domain.ErrNotFound
 		}
 	}
 	b, err := json.Marshal(result)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err = q.SaveWatchMark(ctx, db.SaveWatchMarkParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq, Result: string(b), Hide: boolToInt64(result.Hidden)}); err != nil {
-		return err
+		return "", err
+	}
+	if result.TargetSessionID != "" && result.TargetSessionID != id {
+		return result.TargetSessionID, nil
 	}
 	alert, err := watchAlert(ctx, q, c.RuleID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return q.SetWatchAlert(ctx, db.SetWatchAlertParams{SessionID: id, ID: c.RuleID, Alert: alert, Seq: seq})
+	return "", q.SetWatchAlert(ctx, db.SetWatchAlertParams{SessionID: id, ID: c.RuleID, Alert: alert, Seq: seq})
 }

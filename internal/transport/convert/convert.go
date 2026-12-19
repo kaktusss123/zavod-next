@@ -280,7 +280,12 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	if k := api.SessionKind(s.Kind); k.Valid() {
 		kind = &k
 	}
+	var bg *api.Background
+	if b := s.Background; b != nil {
+		bg = &api.Background{OwnerSessionId: b.OwnerSessionID, RuleId: b.RuleID, ResultSeq: b.ResultSeq, TurnId: b.TurnID, ObjectId: b.ObjectID, ObjectVersion: b.ObjectVersion, PlaybookVersion: b.PlaybookVersion}
+	}
 	return api.SessionSummary{
+		Background:           bg,
 		ScheduleSeq:          s.ScheduleSeq,
 		ScheduleAlert:        strPtr(s.ScheduleAlert),
 		AnalysisOnly:         &s.AnalysisOnly,

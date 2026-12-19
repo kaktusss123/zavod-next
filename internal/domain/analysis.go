@@ -3,6 +3,14 @@ package domain
 import "context"
 
 type agentAccess struct{}
+type legacyPeer struct{}
+
+// WithoutPlaybooks marks requests from hubs that cannot represent the
+// origin, isolation or consent of background work.
+func WithoutPlaybooks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacyPeer{}, true)
+}
+func IsLegacyPeer(ctx context.Context) bool { return ctx.Value(legacyPeer{}) == true }
 
 // AgentContext is assigned by the server, never decoded from tool arguments.
 func AgentContext(ctx context.Context) context.Context {
@@ -13,6 +21,7 @@ func IsAgent(ctx context.Context) bool { return ctx.Value(agentAccess{}) == true
 // AnalysisTarget identifies the approved process and the existing conversation.
 // It never contains provider credentials or the user's launch environment.
 type AnalysisTarget struct {
+	Fresh         bool   `json:"fresh,omitempty"`
 	ModelID       string `json:"modelId"`
 	ThinkingLevel string `json:"thinkingLevel"`
 	Endpoint      string `json:"endpoint"`
@@ -26,6 +35,7 @@ type AnalysisDriver interface {
 }
 
 type AnalysisGrant struct {
+	Reserved  int    `json:"reserved,omitempty"`
 	Pending   string `json:"pending,omitempty"`
 	Plan      string `json:"plan"`
 	Limit     int    `json:"limit"`

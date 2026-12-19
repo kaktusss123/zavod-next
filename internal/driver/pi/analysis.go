@@ -105,7 +105,7 @@ func (d *Driver) AnalysisTarget(sess domain.Session) (domain.AnalysisTarget, err
 	if sess.ServiceTier != "" {
 		return domain.AnalysisTarget{}, domain.ErrForbidden
 	}
-	target, err := d.target(sess.WorkspaceDir, sess.NativeSessionID, sess.ModelID, sess.ThinkingLevel)
+	target, err := d.target(sess.WorkspaceDir, sess.NativeSessionID, sess.ModelID, sess.ThinkingLevel, sess.Analysis != nil && sess.Analysis.Fresh)
 	if err == nil && sess.Analysis == nil {
 		err = checkHistoryModel(sess.NativeSessionID, sess.ModelID)
 	}
@@ -144,11 +144,20 @@ func checkHistoryModel(file, model string) error {
 	return nil
 }
 
-func (d *Driver) target(workspace, file, model, level string) (domain.AnalysisTarget, error) {
+// A fresh target pins the process and provider before the first history
+// exists. Its private JSONL path is recorded by RecordOpenedNativeSession.
+func (d *Driver) NewAnalysisTarget(sess domain.Session) (domain.AnalysisTarget, error) {
+	if sess.ServiceTier != "" {
+		return domain.AnalysisTarget{}, domain.ErrForbidden
+	}
+	return d.target("", "", sess.ModelID, sess.ThinkingLevel, true)
+}
+
+func (d *Driver) target(workspace, file, model, level string, fresh bool) (domain.AnalysisTarget, error) {
 	var zero domain.AnalysisTarget
 	bin := os.Getenv("ZAVOD_ANALYSIS_PI")
 	spec := d.currentLaunchSpec()
-	if !filepath.IsAbs(bin) || bin != d.cfg.BinaryPath || len(spec.Command) != 0 || len(spec.Env) != 0 || file == "" {
+	if !filepath.IsAbs(bin) || bin != d.cfg.BinaryPath || len(spec.Command) != 0 || len(spec.Env) != 0 || file == "" && !fresh {
 		return zero, domain.ErrForbidden
 	}
 	info, err := os.Stat(bin)
@@ -165,32 +174,41 @@ func (d *Driver) target(workspace, file, model, level string) (domain.AnalysisTa
 	if model == hostedModel && level != "high" {
 		return zero, domain.ErrForbidden
 	}
-	root, err := filepath.EvalSymlinks(workspace)
-	if err != nil || validateSessionFile(filepath.Join(root, ".zavod", "pi-sessions"), file, true) != nil {
-		return zero, domain.ErrForbidden
-	}
-	if actual, err := filepath.EvalSymlinks(file); err != nil || actual != file {
-		return zero, domain.ErrForbidden
-	}
-	f, err := os.Open(file)
-	if err != nil {
-		return zero, domain.ErrForbidden
-	}
-	defer func() { _ = f.Close() }()
 	var header struct{ Type, ID string }
-	first, err := bufio.NewReader(io.LimitReader(f, 64<<10)).ReadBytes('\n')
-	if err != nil || json.Unmarshal(first, &header) != nil || header.Type != "session" || header.ID == "" {
-		return zero, domain.ErrForbidden
+	if file != "" {
+		root, err := filepath.EvalSymlinks(workspace)
+		if err != nil || validateSessionFile(filepath.Join(root, ".zavod", "pi-sessions"), file, true) != nil {
+			return zero, domain.ErrForbidden
+		}
+		if actual, err := filepath.EvalSymlinks(file); err != nil || actual != file {
+			return zero, domain.ErrForbidden
+		}
+		f, err := os.Open(file)
+		if err != nil {
+			return zero, domain.ErrForbidden
+		}
+		defer func() { _ = f.Close() }()
+		first, err := bufio.NewReader(io.LimitReader(f, 64<<10)).ReadBytes('\n')
+		if err != nil || json.Unmarshal(first, &header) != nil || header.Type != "session" || header.ID == "" {
+			return zero, domain.ErrForbidden
+		}
+		if fresh && !strings.HasSuffix(file, "_"+header.ID+".jsonl") {
+			return zero, domain.ErrForbidden
+		}
+	}
+	if fresh {
+		file = ""
+		header.ID = ""
 	}
 	identity, err := json.Marshal([]any{bin, info.Size(), info.ModTime().UnixNano(), p, file, analysisExtension})
 	if err != nil {
 		return zero, err
 	}
-	return domain.AnalysisTarget{ModelID: model, ThinkingLevel: level, Endpoint: p.BaseURL, HistoryID: header.ID, Identity: fmt.Sprintf("%x", sha256.Sum256(identity)), Instruction: analysisInstruction}, nil
+	return domain.AnalysisTarget{Fresh: fresh, ModelID: model, ThinkingLevel: level, Endpoint: p.BaseURL, HistoryID: header.ID, Identity: fmt.Sprintf("%x", sha256.Sum256(identity)), Instruction: analysisInstruction}, nil
 }
 
 func (d *Driver) checkTarget(spec domain.LaunchSpec) error {
-	t, err := d.target(spec.WorkspaceDir, spec.NativeSessionID, spec.ModelID, spec.ThinkingLevel)
+	t, err := d.target(spec.WorkspaceDir, spec.NativeSessionID, spec.ModelID, spec.ThinkingLevel, spec.Analysis != nil && spec.Analysis.Fresh)
 	if err != nil || spec.Analysis == nil || t != *spec.Analysis {
 		return domain.ErrForbidden
 	}
@@ -281,7 +299,28 @@ func (s *Session) checkAnalysis(ctx context.Context) error {
 	if err := s.rpc.request(ctx, "get_state", nil, &state); err != nil {
 		return domain.ErrForbidden
 	}
-	if !s.analysisReady.Load() || state.SessionFile != s.spec.NativeSessionID || state.SessionID != t.HistoryID || state.MessageCount < 1 ||
+	if t.Fresh {
+		dir := filepath.Join(s.spec.WorkspaceDir, ".zavod", "pi-sessions")
+		if state.SessionID == "" || !strings.HasSuffix(state.SessionFile, "_"+state.SessionID+".jsonl") ||
+			validateSessionFile(dir, state.SessionFile, state.MessageCount > 0) != nil {
+			return domain.ErrForbidden
+		}
+		if s.nativeID == "" {
+			if s.spec.NativeSessionID == "" {
+				if state.MessageCount != 0 {
+					return domain.ErrForbidden
+				}
+			} else if state.SessionFile != s.spec.NativeSessionID || state.MessageCount < 1 {
+				return domain.ErrForbidden
+			}
+			s.nativeID = state.SessionFile
+		} else if state.SessionFile != s.nativeID || state.MessageCount == 0 && s.spec.NativeSessionID != "" {
+			return domain.ErrForbidden
+		}
+	} else if state.SessionFile != s.spec.NativeSessionID || state.SessionID != t.HistoryID || state.MessageCount < 1 {
+		return domain.ErrForbidden
+	}
+	if !s.analysisReady.Load() ||
 		state.Model.Provider+"/"+state.Model.ID != t.ModelID || state.Model.BaseURL != t.Endpoint || state.Model.API != "openai-completions" || state.ThinkingLevel != t.ThinkingLevel ||
 		state.AutoCompactionEnabled == nil || *state.AutoCompactionEnabled || state.IsStreaming == nil || *state.IsStreaming || state.IsCompacting == nil || *state.IsCompacting || state.PendingMessageCount == nil || *state.PendingMessageCount != 0 {
 		return domain.ErrForbidden

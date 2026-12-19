@@ -1498,6 +1498,7 @@ export interface components {
         /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
             analysisOnly?: boolean;
+            background?: components["schemas"]["Background"];
             /**
              * Format: int64
              * @description Present only when the owner supports scoped schedules. Zero until first change.
@@ -1938,7 +1939,10 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis";
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "save_playbook" | "run_playbook";
+            playbook?: components["schemas"]["Playbook"];
+            playbookId?: string;
+            playbookVersion?: number;
             plan?: string;
             limit?: number;
             /** Format: int64 */
@@ -1958,8 +1962,10 @@ export interface components {
             reason: string;
             /** @description Exact manually linked GitHub PR from reviewTargets */
             reviewUrl?: string;
-            /** @description Exact local Git binding from gitTargets for a watch */
+            /** @description Project binding for Git or local inbox */
             bindingId?: string;
+            playbookId?: string;
+            playbookVersion?: number;
         };
         SessionSchedules: {
             nodeId: string;
@@ -1971,6 +1977,7 @@ export interface components {
             archived: boolean;
             supportsWatch?: boolean;
             analysisOnly?: boolean;
+            background?: components["schemas"]["Background"];
             analysisReason?: string;
             analysisTarget?: {
                 modelId: string;
@@ -1985,9 +1992,22 @@ export interface components {
             reviewTargets: string[];
             rules: {
                 analysisPlan?: string;
+                instruction?: components["schemas"]["Playbook"];
+                lastCheck?: {
+                    /** Format: date-time */
+                    checkedAt: string;
+                    /** @enum {string} */
+                    status: "ok" | "unavailable";
+                    reason?: string;
+                    newCount: number;
+                    duplicates: number;
+                    updated: number;
+                    unprocessed: number;
+                };
                 analysis?: {
                     limit: number;
                     remaining: number;
+                    reserved?: number;
                     revoked: boolean;
                 };
                 /**
@@ -2010,36 +2030,71 @@ export interface components {
                     unavailable: boolean;
                 };
             }[];
-            results: {
-                ruleId: string;
-                reason: string;
-                reviewUrl?: string;
-                head?: string;
+            results: components["schemas"]["ScheduleResult"][];
+            problem?: components["schemas"]["ScheduleResult"];
+            supportsPlaybooks?: boolean;
+            playbooks: components["schemas"]["Playbook"][];
+            inboxTargets?: {
+                bindingId: string;
+                name: string;
+            }[];
+        };
+        Background: {
+            ownerSessionId: string;
+            ruleId: string;
+            /** Format: int64 */
+            resultSeq: number;
+            turnId: string;
+            objectId: string;
+            objectVersion: string;
+            playbookVersion: number;
+        };
+        Playbook: {
+            id?: string;
+            version?: number;
+            name: string;
+            text: string;
+            runPlan?: string;
+        };
+        ScheduleResult: {
+            playbook?: components["schemas"]["Playbook"];
+            targetSessionId?: string;
+            bindingId?: string;
+            /** @enum {string} */
+            trigger?: "manual" | "timer" | "inbox";
+            updatedVersion?: string;
+            object?: {
+                id: string;
+                version: string;
+            };
+            ruleId: string;
+            reason: string;
+            reviewUrl?: string;
+            head?: string;
+            /** Format: date-time */
+            dueAt: string;
+            /** Format: date-time */
+            checkedAt: string;
+            analysis?: {
+                status: string;
+                reason?: string;
+                attemptId?: string;
+                turnId?: string;
+            };
+            /** @enum {string} */
+            outcome: "reminder" | "missing" | "reviewed" | "unavailable" | "changed" | "unchanged" | "playbook";
+            /** Format: int64 */
+            seq?: number;
+            /** Format: date-time */
+            startedAt?: string;
+            projectName?: string;
+            hidden?: boolean;
+            versions?: {
+                id: string;
+                state?: string;
                 /** Format: date-time */
-                dueAt: string;
-                /** Format: date-time */
-                checkedAt: string;
-                analysis?: {
-                    status: string;
-                    reason?: string;
-                    attemptId?: string;
-                    turnId?: string;
-                };
-                /** @enum {string} */
-                outcome: "reminder" | "missing" | "reviewed" | "unavailable" | "changed" | "unchanged";
-                /** Format: int64 */
-                seq?: number;
-                /** Format: date-time */
-                startedAt?: string;
-                projectName?: string;
-                hidden?: boolean;
-                versions?: {
-                    id: string;
-                    state?: string;
-                    /** Format: date-time */
-                    submittedAt?: string;
-                    acknowledged?: boolean;
-                }[];
+                submittedAt?: string;
+                acknowledged?: boolean;
             }[];
         };
         CreateSecretFileCommand: {

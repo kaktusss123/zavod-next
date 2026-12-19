@@ -266,7 +266,11 @@
       return;
     }
     if (pinnedToBottom) {
-      if (currentTop < lastScrollTop - 1 && distanceFromBottom > 64) {
+      // A temporary clamp can arrive after both content and viewport grow.
+      // Keep the previous bottom as the anchor so small upward steps add up.
+      const up = lastScrollTop - currentTop;
+      if (up > 0 && up <= 64) return;
+      if (up > 64 && distanceFromBottom > 64) {
         updatePinned(false);
       }
     } else if (distanceFromBottom <= 64) {

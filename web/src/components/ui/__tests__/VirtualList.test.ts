@@ -428,6 +428,48 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
     },
   );
 
+  it.each([
+    { first: 634, final: 586, content: 3376, clamp: 23, growth: 0 },
+    { first: 900, final: 900, content: 2400, clamp: 2, growth: 665 },
+  ])("keeps the previous bottom through a transient $clamp px clamp", async ({first, final, content, clamp, growth}) => {
+    const items = Array.from({length:10}, (_, i)=>({id:String(i), label:"Turn"}));
+    const component = mount(VirtualList<TestTurn>, {
+      target: host, props: {
+        items, followBottom: true, estimateSize: () => 200,
+        getItemKey: (item) => item.id,
+        row: createRawSnippet<[TestTurn, number]>((getItem) => ({
+          render: () => `<div data-turn-id="${getItem().id}">Turn</div>`,
+        })),
+      },
+    });
+    try {
+      flushSync();
+      const el = component.getScrollElement()!;
+      let height = first;
+      let size = content;
+      let top = size - height;
+      Object.defineProperties(el, {
+        clientHeight: { configurable:true, get:()=>height },
+        scrollHeight: { configurable:true, get:()=>size },
+        scrollTop: { configurable:true, get:()=>top, set(value:number){top=Math.min(value,size-height);} },
+      });
+      component.setProgrammaticScrollTop(top);
+      // The browser reports the intermediate clamp only after the final layout.
+      top -= clamp;
+      height = final;
+      size += growth;
+      el.dispatchEvent(new Event("scroll"));
+      expect(component.isPinnedToBottom()).toBe(true);
+      MockResizeObserver.trigger(el, height);
+      component.setProgrammaticScrollTop(size-height);
+      for(let i=0;i<9;i++){
+        top -= 8;
+        el.dispatchEvent(new Event("scroll"));
+      }
+      expect(component.isPinnedToBottom()).toBe(false);
+    } finally { await unmount(component); }
+  });
+
   it("stays pinned when an async scroll event fires after scrollHeight grows > 64px with unchanged scrollTop", async () => {
     const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
     const initialItems = Array.from({ length: 10 }, (_, idx) => ({

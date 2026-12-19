@@ -18,8 +18,7 @@ func analysisPlan(state domain.SessionSchedules, r domain.Schedule, target domai
 }
 
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {
-	if !state.Enabled || state.Archived || domain.IsAgent(ctx) ||
-		!slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Watch != nil && r.State == domain.ScheduleActive }) {
+	if state.Archived || domain.IsAgent(ctx) || state.Background != nil || len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Watch != nil && r.State == domain.ScheduleActive })) {
 		return
 	}
 	s, err := e.store.GetSession(ctx, state.SessionID)
@@ -41,7 +40,16 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 		return
 	}
 	state.AnalysisTarget = &t
+	for i, b := range state.Playbooks {
+		state.Playbooks[i].RunPlan = playPlan(*state, domain.Schedule{}, b, t)
+	}
+	if !state.Enabled {
+		return
+	}
 	for i, r := range state.Rules {
+		if r.Instruction != nil && r.State == domain.SchedulePaused && (r.Spec.BindingID == "" || inboxProject(*state, r.Spec.BindingID) != nil) {
+			state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t)
+		}
 		if r.Watch != nil && r.State == domain.ScheduleActive && !r.Watch.Unavailable && sameTarget(*state, *state, r.Spec) {
 			state.Rules[i].AnalysisPlan = analysisPlan(*state, r, t)
 		}
@@ -170,6 +178,12 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 	if err != nil || !first {
 		return err
 	}
+	closed = e.retireForAnalysis(id)
+	return nil
+}
+
+func (e *Engine) retireForAnalysis(id string) <-chan struct{} {
+	var closed <-chan struct{}
 	rt := e.getOrCreateRuntime(id)
 	rt.lockWriteState()
 	rt.autoRenameTriggered = true
@@ -180,7 +194,7 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 	}
 	rt.unlockWriteState()
 	e.broker.InvalidateSession(id, domain.ResyncReasonEpochChanged)
-	return nil
+	return closed
 }
 
 func analysisReason(state domain.SessionSchedules, r domain.Schedule) string {
@@ -262,7 +276,10 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 func observationInput(state domain.SessionSchedules, r domain.Schedule, result domain.ScheduleResult) (domain.SubmitInputCmd, *domain.BeginDirectInputReq) {
 	run := result.Analysis
 	raw, _ := json.Marshal(map[string]any{"goal": r.Spec.Reason, "project": result.ProjectName, "reviewUrl": result.ReviewURL, "initialHead": r.Watch.InitialHead, "head": result.Head, "versions": result.Versions})
-	cmd := domain.SubmitInputCmd{SessionID: state.SessionID, CommandID: newID(), Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "Observation data (JSON):\n" + string(raw)}
+	return analysisInput(state, state.SessionID, run, "Observation data (JSON):\n"+string(raw))
+}
+func analysisInput(state domain.SessionSchedules, target string, run *domain.AnalysisRun, text string) (domain.SubmitInputCmd, *domain.BeginDirectInputReq) {
+	cmd := domain.SubmitInputCmd{SessionID: target, CommandID: newID(), Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: text}
 	hash, _ := cmd.RequestBodyHash()
 	cmd.Intake = &domain.IntakeIdentity{Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: cmd.CommandID}, Operation: domain.IntakeInput, Fingerprint: hash}
 	return cmd, &domain.BeginDirectInputReq{
@@ -275,6 +292,7 @@ func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, res
 	run := result.Analysis
 	rt := e.getOrCreateRuntime(s.ID)
 	rt.mu.Lock()
+	rt.syncFromStoreLocked(s)
 	rt.turnActive, rt.turnID, rt.recordedTurnID = true, run.TurnID, run.TurnID
 	gen := rt.stopGen
 	rt.mu.Unlock()
@@ -290,6 +308,9 @@ var errObservationChanged = errors.New("observation changed or unavailable")
 func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if w.analysisRule.Spec.PlaybookID != "" {
+		return e.verifyPlaySource(ctx, w)
+	}
 	state, err := e.schedules.ScheduleState(ctx, w.session.ID)
 	r := w.analysisRule
 	if err != nil || state.Archived {
@@ -323,6 +344,9 @@ func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error 
 }
 
 func (e *Engine) checkAnalysisWrite(ctx context.Context, w directSendWork) error {
+	if w.analysisRule.Spec.PlaybookID != "" {
+		return e.checkPlayWrite(ctx, w)
+	}
 	state, err := e.schedules.ScheduleState(ctx, w.session.ID)
 	if err != nil || !state.Enabled || state.Archived || state.AnalysisTarget == nil || *state.AnalysisTarget != *w.session.Analysis {
 		return domain.ErrForbidden

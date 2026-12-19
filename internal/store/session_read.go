@@ -74,10 +74,14 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 		}
 
+		signals, err := scheduleSignals(ctx, tx, q, "")
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		items = make([]domain.SessionSummary, 0, min(len(rows), f.Limit))
 		for _, r := range rows {
-			if protected[r.ID] {
+			if protected[r.ID] || domain.IsLegacyPeer(ctx) && signals[r.ID].Background != "" {
 				continue
 			}
 			if f.ParentSessionID != "" && r.ParentSessionID != f.ParentSessionID {
@@ -108,6 +112,9 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 			if len(projNames) > 0 {
 				summary.ProjectNames = projNames
+			}
+			if signal, ok := signals[r.ID]; ok {
+				applyScheduleSignal(&summary, signal)
 			}
 			items = append(items, summary)
 			if len(items) >= f.Limit {

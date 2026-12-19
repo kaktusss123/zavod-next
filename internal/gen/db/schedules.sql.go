@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const addScheduleResult = `-- name: AddScheduleResult :exec
@@ -63,6 +64,20 @@ func (q *Queries) DeferWatchPoll(ctx context.Context, arg DeferWatchPollParams) 
 	return err
 }
 
+const finishPlaybookAttempt = `-- name: FinishPlaybookAttempt :exec
+UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL
+`
+
+type FinishPlaybookAttemptParams struct {
+	Charge    sql.NullInt64
+	AttemptID string
+}
+
+func (q *Queries) FinishPlaybookAttempt(ctx context.Context, arg FinishPlaybookAttemptParams) error {
+	_, err := q.db.ExecContext(ctx, finishPlaybookAttempt, arg.Charge, arg.AttemptID)
+	return err
+}
+
 const invalidateScheduleChecks = `-- name: InvalidateScheduleChecks :exec
 UPDATE session_schedule_access SET seq=? WHERE session_id=?
 `
@@ -116,8 +131,11 @@ func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResul
 }
 
 const listScheduleSignals = `-- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq, a.analysis,
- CAST(CASE WHEN a.analysis='' THEN '' ELSE COALESCE((
+SELECT a.session_id, a.seq, a.analysis, a.background,
+ CAST(CASE WHEN a.background<>'' THEN COALESCE((
+   SELECT json_extract(result,'$.analysis') FROM session_schedule_results
+   WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'),'')
+   WHEN a.analysis='' THEN '' ELSE COALESCE((
    SELECT json_extract(r.result,'$.analysis') FROM stream_events e
    CROSS JOIN session_schedule_results r ON r.session_id=e.session_id
     AND CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)=e.turn_id
@@ -131,19 +149,22 @@ SELECT a.session_id, a.seq, a.analysis,
    ORDER BY e.seq DESC LIMIT 1),(
    SELECT json_extract(result,'$.analysis') FROM session_schedule_results
     WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
- CAST(COALESCE((SELECT r.alert FROM session_schedules r
+ CAST(CASE WHEN a.background<>'' THEN CASE WHEN EXISTS(
+   SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
+ ) THEN 'changed' ELSE '' END ELSE COALESCE((SELECT r.alert FROM session_schedules r
    WHERE r.session_id=a.session_id AND r.alert<>''
-   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') AS TEXT) AS alert
+   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') END AS TEXT) AS alert
 FROM session_schedule_access a
 WHERE ?1 = '' OR a.session_id=?1
 `
 
 type ListScheduleSignalsRow struct {
-	SessionID string
-	Seq       int64
-	Analysis  string
-	Run       string
-	Alert     string
+	SessionID  string
+	Seq        int64
+	Analysis   string
+	Background string
+	Run        string
+	Alert      string
 }
 
 func (q *Queries) ListScheduleSignals(ctx context.Context, target interface{}) ([]ListScheduleSignalsRow, error) {
@@ -159,6 +180,7 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, target interface{}) (
 			&i.SessionID,
 			&i.Seq,
 			&i.Analysis,
+			&i.Background,
 			&i.Run,
 			&i.Alert,
 		); err != nil {
@@ -176,7 +198,7 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, target interface{}) (
 }
 
 const listSchedules = `-- name: ListSchedules :many
-SELECT main.id, main.session_id, main.spec, main.state, main.due_at, main.alert, main.seq, main.watch FROM session_schedules main
+SELECT main.id, main.session_id, main.spec, main.state, main.due_at, main.alert, main.seq, main.watch, main.playback FROM session_schedules main
 WHERE main.session_id=?1
   AND (state IN ('active','paused') OR alert<>'' OR main.id IN (
     SELECT recent.id FROM session_schedules recent WHERE recent.session_id=?1
@@ -203,6 +225,7 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 			&i.Alert,
 			&i.Seq,
 			&i.Watch,
+			&i.Playback,
 		); err != nil {
 			return nil, err
 		}
@@ -219,7 +242,7 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 
 const nextSchedule = `-- name: NextSchedule :one
 WITH deferred AS (SELECT CAST(?2 AS TEXT) AS revisions)
-SELECT r.id, r.session_id, r.spec, r.state, r.due_at, r.alert, r.seq, r.watch, a.seq AS access_seq
+SELECT r.id, r.session_id, r.spec, r.state, r.due_at, r.alert, r.seq, r.watch, r.playback, a.seq AS access_seq
 FROM session_schedules r
 JOIN session_schedule_access a ON a.session_id=r.session_id
 JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
@@ -246,6 +269,7 @@ type NextScheduleRow struct {
 	Alert     string
 	Seq       int64
 	Watch     string
+	Playback  string
 	AccessSeq int64
 }
 
@@ -261,6 +285,7 @@ func (q *Queries) NextSchedule(ctx context.Context, arg NextScheduleParams) (Nex
 		&i.Alert,
 		&i.Seq,
 		&i.Watch,
+		&i.Playback,
 		&i.AccessSeq,
 	)
 	return i, err
@@ -371,7 +396,7 @@ func (q *Queries) SaveWatchMark(ctx context.Context, arg SaveWatchMarkParams) er
 }
 
 const scheduleAccess = `-- name: ScheduleAccess :one
-SELECT session_id, node_id, node_epoch, enabled, seq, analysis FROM session_schedule_access WHERE session_id = ?
+SELECT session_id, node_id, node_epoch, enabled, seq, analysis, background FROM session_schedule_access WHERE session_id = ?
 `
 
 func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (SessionScheduleAccess, error) {
@@ -384,6 +409,7 @@ func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (Session
 		&i.Enabled,
 		&i.Seq,
 		&i.Analysis,
+		&i.Background,
 	)
 	return i, err
 }
@@ -437,7 +463,7 @@ func (q *Queries) ScheduleWatchResult(ctx context.Context, arg ScheduleWatchResu
 }
 
 const setWatchAlert = `-- name: SetWatchAlert :exec
-UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND watch<>''
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL))
 `
 
 type SetWatchAlertParams struct {
@@ -477,7 +503,11 @@ func (q *Queries) SettleAnalysis(ctx context.Context, arg SettleAnalysisParams) 
 }
 
 const signalAnalysisChange = `-- name: SignalAnalysisChange :exec
-UPDATE session_schedule_access SET seq=? WHERE session_id=? AND analysis<>''
+UPDATE session_schedule_access SET seq=?1
+WHERE (session_schedule_access.session_id=?2 AND analysis<>'') OR session_schedule_access.session_id=(
+ SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
+ WHERE a.session_id=?2 AND background<>''
+)
 `
 
 type SignalAnalysisChangeParams struct {

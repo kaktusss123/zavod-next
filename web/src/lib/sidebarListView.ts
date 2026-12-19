@@ -67,7 +67,7 @@ export function buildSidebarSessionLists(
     for (const item of sessionsByNode[node.nodeId] ?? []) {
       if (isArchivedGroupItem(item)) {
         rawArchived.push(item);
-      } else {
+      } else if (!item.background) {
         activeSessions.push(item);
       }
     }

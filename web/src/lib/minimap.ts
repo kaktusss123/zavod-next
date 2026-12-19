@@ -90,7 +90,7 @@ export function buildMinimapMarks(turns: readonly XRayTurn[]): readonly MinimapM
     const primaryUser =
       turn.userMessages.find((m) => m.inputMode !== "steer") ?? turn.userMessages[0];
     let question =
-      primaryUser.origin === "schedule_analysis" ? "Авторазбор по наблюдению" :
+      primaryUser.origin === "schedule_analysis" ? (primaryUser.text.startsWith("Playbook ") ? "Разбор по инструкции" : "Авторазбор по наблюдению") :
       primaryUser.origin === "update_resume"
         ? primaryUser.text.includes("restarted the agent process")
           ? "Автопродолжение после перезапуска"

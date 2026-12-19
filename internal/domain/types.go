@@ -322,9 +322,10 @@ type Session struct {
 }
 
 type SessionSummary struct {
-	AnalysisOnly         bool   `json:",omitempty"`
-	ScheduleSeq          *int64 `json:",omitempty"`
-	ScheduleAlert        string `json:",omitempty"`
+	Background           *Background `json:",omitempty"`
+	AnalysisOnly         bool        `json:",omitempty"`
+	ScheduleSeq          *int64      `json:",omitempty"`
+	ScheduleAlert        string      `json:",omitempty"`
 	ID                   string
 	NodeID               string
 	Title                string

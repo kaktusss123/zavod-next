@@ -171,9 +171,7 @@ func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData
 	if s.isStopped() {
 		return
 	}
-	if !req.Operator || s.scheduleVersion < analysisVersion {
-		ctx = domain.AgentContext(ctx)
-	}
+	ctx = s.accessContext(ctx, req.Operator)
 	result, err := s.dispatchRPC(ctx, req.Method, req.Payload, uploadData)
 	resp := Envelope{
 		Type: FrameRPCResponse,
@@ -321,6 +319,9 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
 			}
+		}
+		if domain.IsLegacyPeer(ctx) {
+			ctx = domain.AgentContext(ctx)
 		}
 		return svc.SearchSessions(ctx, req.Query, req.Limit, req.IncludeArchived)
 
@@ -824,6 +825,9 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil || req.SessionID == "" {
 			return nil, domain.ErrBadRequest
 		}
+		if req.ReadVersion >= playbookVersion && s.scheduleVersion < playbookVersion {
+			return nil, domain.ErrUnsupportedCapability
+		}
 		schedules, err := readPeerSchedules(ctx, svc, req)
 		if err != nil {
 			return nil, err
@@ -1114,9 +1118,9 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 			if !ok {
 				return sub.NeedsResync()
 			}
-			if s.scheduleVersion < analysisVersion {
+			if s.scheduleVersion < playbookVersion {
 				for _, row := range delta.Upserts {
-					if row.AnalysisOnly {
+					if s.hiddenSession(row) {
 						delta.RemovedIDs = append(slices.Clone(delta.RemovedIDs), row.ID)
 					}
 				}
@@ -1182,9 +1186,7 @@ func (s *localResponder) startSessionSub(parentCtx context.Context, env Envelope
 }
 
 func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubEntry, env Envelope) {
-	if !env.Operator || s.scheduleVersion < analysisVersion {
-		subCtx = domain.AgentContext(subCtx)
-	}
+	subCtx = s.accessContext(subCtx, env.Operator)
 	defer func() {
 		entry.cancel()
 		s.subMu.Lock()

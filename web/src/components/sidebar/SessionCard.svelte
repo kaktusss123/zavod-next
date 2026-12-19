@@ -830,6 +830,9 @@
               </span>
             </div>
 
+            {#if item.background}
+              <div class="mt-1 truncate text-xs text-text-secondary">Фон · {item.background.objectId} · инструкция v{item.background.playbookVersion}</div>
+            {/if}
             {#if item.scheduleAlert && freshness === "fresh"}
               <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {['unavailable','analysis_failed','analysis_uncertain'].includes(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">
                 <Icon name="bell" size={12} />

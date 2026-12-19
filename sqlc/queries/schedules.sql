@@ -18,8 +18,15 @@ SET watch=json_remove(json_set(watch, '$.Grant.remaining',
 WHERE session_id=sqlc.arg(session_id) AND watch<>''
  AND json_extract(watch, '$.Grant.pending')=sqlc.arg(attempt_id);
 
+-- name: FinishPlaybookAttempt :exec
+UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL;
+
 -- name: SignalAnalysisChange :exec
-UPDATE session_schedule_access SET seq=? WHERE session_id=? AND analysis<>'';
+UPDATE session_schedule_access SET seq=sqlc.arg(seq)
+WHERE (session_schedule_access.session_id=sqlc.arg(session_id) AND analysis<>'') OR session_schedule_access.session_id=(
+ SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
+ WHERE a.session_id=sqlc.arg(session_id) AND background<>''
+);
 
 -- name: RecordScheduleChange :exec
 INSERT INTO session_schedule_access(session_id, node_id, node_epoch, enabled, seq)
@@ -72,7 +79,7 @@ UPDATE session_schedule_results SET result=sqlc.arg(result), signal=CASE WHEN CA
 WHERE seq=sqlc.arg(seq) AND session_id=sqlc.arg(session_id) AND watch_id=sqlc.arg(watch_id);
 
 -- name: SetWatchAlert :exec
-UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND watch<>'';
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL));
 
 -- name: ClearWatchFailure :exec
 UPDATE session_schedule_results SET signal='', result=json_set(result,'$.hidden',json('true'))
@@ -92,8 +99,11 @@ UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
 UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 
 -- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq, a.analysis,
- CAST(CASE WHEN a.analysis='' THEN '' ELSE COALESCE((
+SELECT a.session_id, a.seq, a.analysis, a.background,
+ CAST(CASE WHEN a.background<>'' THEN COALESCE((
+   SELECT json_extract(result,'$.analysis') FROM session_schedule_results
+   WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'),'')
+   WHEN a.analysis='' THEN '' ELSE COALESCE((
    SELECT json_extract(r.result,'$.analysis') FROM stream_events e
    CROSS JOIN session_schedule_results r ON r.session_id=e.session_id
     AND CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)=e.turn_id
@@ -107,9 +117,11 @@ SELECT a.session_id, a.seq, a.analysis,
    ORDER BY e.seq DESC LIMIT 1),(
    SELECT json_extract(result,'$.analysis') FROM session_schedule_results
     WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
- CAST(COALESCE((SELECT r.alert FROM session_schedules r
+ CAST(CASE WHEN a.background<>'' THEN CASE WHEN EXISTS(
+   SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
+ ) THEN 'changed' ELSE '' END ELSE COALESCE((SELECT r.alert FROM session_schedules r
    WHERE r.session_id=a.session_id AND r.alert<>''
-   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') AS TEXT) AS alert
+   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') END AS TEXT) AS alert
 FROM session_schedule_access a
 WHERE sqlc.arg(target) = '' OR a.session_id=sqlc.arg(target);
 

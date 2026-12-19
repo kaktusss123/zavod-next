@@ -2276,7 +2276,8 @@
       firstSend={app.firstSend}
       summary={activeSessionSummary}
       scheduleApi={app.api}
-      onOpenTurn={(turnId) => streamFeedRef?.jumpToTurn(turnId) ?? false}
+      onScheduleLink={handleSelectSession}
+      onOpenTurn={(turnId) => !app.session.loading && !!streamFeedRef?.jumpToTurn(turnId)}
       signals={sidebarSignals}
       wsConnected={app.ws.status === "connected"}
       summarySynced={activeNodeSummarySynced}

@@ -1,6 +1,12 @@
+<script module lang="ts">
+  // Consumed once by the destination header on the same node.
+  let destination: {node: string; session: string; turn?: string; result?: number} | undefined;
+</script>
+
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import { untrack } from "svelte";
+  import Playbooks from "./Playbooks.svelte";
+  import { onMount, tick, untrack } from "svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
   import Icon from "../ui/Icon.svelte";
@@ -9,13 +15,14 @@
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, epoch, owner, online, compact, onOpenTurn }: {
+  let { api, summary, epoch, owner, online, compact, onScheduleLink, onOpenTurn }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
     summary: SessionSummary;
     epoch?: string;
     owner: string;
     online: boolean;
     compact: boolean;
+    onScheduleLink?: (node: string, session: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
   } = $props();
 
@@ -52,6 +59,7 @@
     unsupported: "авторазбор доступен только в Pi", history_required: "сначала отправьте сообщение в Pi",
     pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
     pi_command_rejected: "Pi отклонил команду",
+    source_unavailable: "файл недоступен",
     source_changed: "версия изменилась или источник недоступен",
     process_restarted: "процесс перезапущен", launch_unavailable: "Pi не готов к безопасному запуску",
     launch_superseded: "запуск остановлен", queue_paused: "очередь на паузе",
@@ -65,6 +73,41 @@
     if (id && onOpenTurn?.(id)) open = false;
     else error = "Ход пока не загружен. Сверьте историю сессии.";
   }
+  function follow(session: string, turn?: string, result?: number) {
+    if (session === summary.id) return openTurn(turn);
+    if (!onScheduleLink || !online) return;
+    open = false;
+    destination = {node:summary.nodeId,session,turn,result};
+    onScheduleLink(summary.nodeId,session);
+  }
+
+  let jump = $state<string>();
+  let focusResult = $state<number>();
+  onMount(() => {
+    const link = destination;
+    destination = undefined;
+    if (link?.node !== summary.nodeId || link.session !== summary.id) return;
+    if (link.result) {
+      focusResult = link.result;
+      before = link.result + 1;
+      open = true;
+    } else jump = link.turn;
+  });
+  $effect(() => {
+    if (jump && onOpenTurn?.(jump)) jump = undefined;
+  });
+  $effect(() => {
+    if (open && view && focusResult) {
+      const seq = focusResult;
+      focusResult = undefined;
+      void tick().then(() => {
+        const el = document.getElementById("schedule-result-"+seq);
+        if (el) el.focus();
+        else error = "Исходный результат недоступен.";
+      });
+    }
+  });
+
   let limits = $state<Record<string, number>>({});
   let open = $state(false);
   let view = $state<ScheduleView>();
@@ -85,8 +128,8 @@
   const target = $derived(draft?.spec.bindingId || draft?.spec.reviewUrl);
   const noProject = $derived(draft?.spec.bindingId && !view?.gitTargets?.some((p) => p.bindingId === draft?.spec.bindingId));
   const live = (rule: Rule) => rule.state === "active" || rule.state === "paused";
-  const openRules = $derived(view?.rules.filter(live) ?? []);
-  const alerts = $derived(view?.rules.filter((rule) => !live(rule) && rule.alert) ?? []);
+  const openRules = $derived(view?.rules.filter(r => !r.instruction && live(r)) ?? []);
+  const alerts = $derived(view?.rules.filter((rule) => !rule.instruction && !live(rule) && rule.alert) ?? []);
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
 
   function formatTime(iso: string, timeZone?: string) {
@@ -118,6 +161,14 @@
       }
     }
   }
+
+  $effect(() => {
+    // A background turn publishes its own shell update, not the owner's.
+    if (!open || !online || busy || !view?.results.some(r => r.trigger === "inbox" &&
+      ["preparing","dispatching","delivered"].includes(r.analysis?.status ?? ""))) return;
+    const timer = setTimeout(() => void load(), 1500);
+    return () => clearTimeout(timer);
+  });
 
   const readKey = $derived(open && online && supported && JSON.stringify([
     summary.scheduleSeq, summary.archivedAt, summary.changeRequests?.map((link) => [link.source, link.url]),
@@ -160,9 +211,6 @@
     if (!api.changeSchedule || !view || busy || !online || !supported) return;
     const writing = action === "create" || action === "edit" || action === "watch";
     if (writing && (!draft || conflict || unlinked || noProject || !canSchedule || (draft.watch && !target))) return;
-    checked = "";
-    busy = true;
-    error = "";
     const body: Change = { action, expectedSeq: view.seq, ruleId: rule?.id };
     if (action === "approve_analysis" && rule?.analysisPlan) {
       body.plan = rule.analysisPlan;
@@ -177,14 +225,26 @@
       body.spec = { ...draft.spec, reason: draft.spec.reason.trim(), zone: draft.spec.zone.trim() };
       body.ruleId = draft.base?.id;
     }
+    await submit(body);
+  }
+
+  async function submit(body: Change) {
+    if (!api.changeSchedule || !view || busy || !online || !supported) return false;
+    checked = "";
+    busy = true;
+    error = "";
+    const action = body.action;
     try {
       await api.changeSchedule(summary.nodeId, summary.id, body);
       if (body.plan) delete limits[body.plan];
-      if (!result) before = undefined;
-      if (action === "check" && rule) checked = rule.id;
+      if (!body.resultSeq) before = undefined;
+      if (action === "check" && body.ruleId) checked = body.ruleId;
       draft = undefined;
+      return true;
     } catch (err) {
-      if (action === "approve_analysis" && err instanceof ApiError) {
+      if (action === "run_playbook" && err instanceof ApiError && [400,403,409,422].includes(err.status)) {
+        error = "Ход не запущен. Проверьте занятость, очередь, настройки Pi и редакцию.";
+      } else if (action === "approve_analysis" && err instanceof ApiError) {
         error = "Разрешение не выдано. Дождитесь завершения работы, проверьте настройки Pi и сверьте условия.";
       } else if (err instanceof ApiError && err.status === 400) {
         if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
@@ -198,6 +258,7 @@
       } else {
         error = "Исход команды неизвестен. Проверьте состояние перед повтором.";
       }
+      return false;
     } finally {
       await load();
       busy = false;
@@ -212,7 +273,7 @@
     class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {alert && ['unavailable','analysis_failed','analysis_uncertain'].includes(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
   >
     <Icon name="bell" size={16} />
-    {#if !compact}{summary.analysisOnly ? "Только анализ" : "Поручения"}{/if}
+    {#if summary.background}Фон{:else if !compact}{summary.analysisOnly ? "Только анализ" : "Поручения"}{/if}
     {#if alert}<span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current"></span>{/if}
   </Dialog.Trigger>
   <Dialog.Portal>
@@ -353,19 +414,40 @@
                 </div>
               </form>
             {:else}
+              {#if view.problem}
+                {@const problem = view.problem}
+                <section class="space-y-2 rounded-lg border border-status-danger/60 p-3">
+                  <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
+                  {#if problem.analysis}{analysisText(problem.analysis)} · {formatTime(problem.checkedAt)}{/if}
+                  <div class="flex flex-wrap gap-1">
+                    {#if problem.analysis?.turnId}<button onclick={() => openTurn(problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
+                    <button disabled={busy} onclick={() => change("dismiss",undefined,problem)}>Скрыть этот сигнал</button>
+                  </div>
+                </section>
+              {/if}
+              {#if view.background}
+                {@const bg = view.background}
+                <div class="space-y-2">
+                  <strong>Фон · {bg.objectId} · версия {bg.objectVersion} · инструкция v{bg.playbookVersion}</strong>
+                  <div class="flex flex-wrap gap-1">
+                    <button onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
+                    <button class="primary" onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>К правилу и результату</button>
+                  </div>
+                </div>
+              {/if}
               {#if view.analysisOnly}
                 <div class="space-y-1">
                   <strong>Только анализ</strong>
                   <p>Остановить текущий ход можно в чате. Продолжайте там же вручную без инструментов. Отзыв отключает только будущие разборы.</p>
                 </div>
               {:else}
-                <p>Только уведомления в этой сессии. Без вызовов модели.</p>
+                <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
               {#if view.analysisReason && openRules.some((r) => r.watch)}
                 <p>Авторазбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
               {#if !view.enabled && !view.analysisOnly}
-                <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.{#if view.supportsWatch} Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.{/if}</p>
+                <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.{#if view.supportsWatch}{" "}Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.{/if}{#if view.supportsPlaybooks}{" "}Сможет подготовить правило для инструкции на паузе.{/if}</p>
               {/if}
               {#if !view.supportsWatch}<p>Для наблюдения за изменениями обновите Завод на этой машине.</p>{/if}
               <div class="flex flex-wrap gap-2">
@@ -378,6 +460,9 @@
                   <button onclick={() => before ? historyPage() : historyTitle?.focus()}>К истории</button>
                 {/if}
               </div>
+              {#if view.supportsPlaybooks}
+                <Playbooks {view} {owner} title={summary.title || summary.id} {busy} {reasons} {formatTime} send={submit} />
+              {/if}
               {#if !view.enabled && openRules.length}<p>Проверки выключены. При включении просроченные поручения сработают по одному разу.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
                 {@const last = rule.watch && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
@@ -468,7 +553,17 @@
                 <h3 class="font-medium" bind:this={historyTitle} tabindex="-1">История · время на этом устройстве</h3>
                 {#if before}<button onclick={() => historyPage()}>К последним</button>{/if}
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
-                  <section class="space-y-1 border-t border-border-subtle pt-2">
+                  <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
+                    {#if result.playbook}
+                      <h4 class="font-medium">{result.object?.id ?? result.reason} · {result.trigger === "manual" ? "Вручную" : result.trigger === "timer" ? "По расписанию" : "Новые задачи"} · v{result.playbook.version}</h4>
+                      <details><summary class="cursor-pointer">{result.playbook.name} · текст v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
+                      {#if result.object}<p>{result.projectName} / zavod-inbox.json · версия {result.object.version}</p>{/if}
+                      {#if result.updatedVersion}<div class="text-accent">Данные изменились · версия {result.updatedVersion}. Повторного запуска нет.</div>{/if}
+                      <p>{formatTime(result.checkedAt)} · {result.reason}</p>
+                      {#if result.ruleId && view.rules.some(r=>r.id===result.ruleId && (r.state!=="cancelled" || r.alert))}
+                        <button onclick={() => document.getElementById("schedule-rule-"+result.ruleId)?.scrollIntoView()}>К правилу</button>
+                      {/if}
+                    {:else}
                     <h4 class={result.outcome === "unavailable" ? "text-status-danger" : "font-medium"}>
                       {result.reason} ·
                       {#if result.outcome === "changed"}{result.reviewUrl ? "Новое ревью" : "Изменился HEAD"}
@@ -478,12 +573,13 @@
                     <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
                     {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
+                    {/if}
                     {#if result.analysis}
                       <div class={["failed","uncertain","interrupted","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(result.analysis)}
                       </div>
                       {#if result.analysis.turnId && onOpenTurn}
-                        <button onclick={() => openTurn(result.analysis?.turnId)}>Открыть ход</button>
+                        <button onclick={() => follow(result.targetSessionId ?? summary.id,result.analysis?.turnId)}>Открыть ход</button>
                       {:else}
                         <button onclick={() => open = false}>Продолжить вручную</button>
                       {/if}
@@ -499,7 +595,7 @@
                         {/if}
                       </div>
                     {/each}
-                    {#if result.startedAt && !result.hidden}
+                    {#if (result.startedAt || (result.playbook && result.ruleId)) && !result.hidden}
                       <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
                     {/if}
                   </section>
@@ -527,9 +623,10 @@
 </Dialog.Root>
 
 <style>
-  .schedule-body p { color: var(--color-text-secondary); font-size: 0.8rem; line-height: 1.45; }
-  .schedule-body label { display: grid; gap: 5px; }
-  .schedule-body button, .schedule-body input, .schedule-body select {
+  .schedule-body :global(textarea) { min-width: 0; width: 100%; border: 1px solid var(--color-border-default); border-radius: 7px; padding: 8px; }
+  .schedule-body :global(p) { color: var(--color-text-secondary); font-size: 0.8rem; line-height: 1.45; }
+  .schedule-body :global(label) { display: grid; gap: 5px; }
+  .schedule-body :global(button), .schedule-body :global(input), .schedule-body :global(select) {
     min-height: 34px;
     border: 1px solid var(--color-border-default);
     border-radius: 7px;
@@ -537,12 +634,12 @@
     padding: 6px 10px;
     font-size: 0.8125rem;
   }
-  .schedule-body input, .schedule-body select { min-width: 0; width: 100%; color-scheme: dark; }
-  .schedule-body button { cursor: pointer; }
-  .schedule-body button:disabled { cursor: default; opacity: .5; }
-  .schedule-body button:hover:not(:disabled) { background-color: var(--color-bg-hover); }
-  .schedule-body .primary { color: var(--color-accent); border-color: currentColor; }
+  .schedule-body :global(input), .schedule-body :global(select) { min-width: 0; width: 100%; color-scheme: dark; }
+  .schedule-body :global(button) { cursor: pointer; }
+  .schedule-body :global(button):disabled { cursor: default; opacity: .5; }
+  .schedule-body :global(button):hover:not(:disabled) { background-color: var(--color-bg-hover); }
+  .schedule-body :global(.primary) { color: var(--color-accent); border-color: currentColor; }
   @media (pointer: coarse) {
-    .schedule-body button, .schedule-body input, .schedule-body select { min-height: 44px; }
+    .schedule-body :global(button), .schedule-body :global(input), .schedule-body :global(select) { min-height: 44px; }
   }
 </style>

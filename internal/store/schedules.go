@@ -81,6 +81,9 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 				r.Alert = "analysis_running"
 			}
 		}
+		if r.Background != "" && !json.Valid([]byte(r.Background)) {
+			return nil, domain.ErrForbidden
+		}
 		signals[r.SessionID] = r
 	}
 	return signals, nil
@@ -88,6 +91,9 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 
 func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleSignalsRow) {
 	if summary.Kind != domain.SessionKindSubagent {
+		if signal.Background != "" {
+			_ = json.Unmarshal([]byte(signal.Background), &summary.Background)
+		}
 		summary.AnalysisOnly = signal.Analysis != ""
 		summary.ScheduleSeq = &signal.Seq
 		summary.ScheduleAlert = signal.Alert
@@ -127,11 +133,36 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			if err := json.Unmarshal([]byte(raw.Result), &res); err != nil {
 				return err
 			}
-			if err := projectAnalysis(ctx, tx, q, id, res.Analysis); err != nil {
+			if domain.IsAgent(ctx) && res.Playbook != nil {
+				continue
+			}
+			target := id
+			if res.TargetSessionID != "" {
+				target = res.TargetSessionID
+			}
+			if err := projectAnalysis(ctx, tx, q, target, res.Analysis); err != nil {
 				return err
+			}
+			if res.Object != nil {
+				for _, r := range state.Rules {
+					if r.ID != res.RuleID {
+						continue
+					}
+					if p, ok := r.Playback.Positions[res.Object.ID]; ok && p.Fingerprint != p.Original {
+						res.UpdatedVersion = p.Version
+					}
+					break
+				}
 			}
 			res.Seq = raw.Seq
 			state.Results = append(state.Results, res)
+		}
+		if domain.IsAgent(ctx) {
+			redactPlaybooks(&state)
+			return nil
+		}
+		if before == 0 && state.AnalysisOnly {
+			return loadProblem(ctx, tx, q, &state)
 		}
 		return nil
 	})
@@ -166,6 +197,11 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 			return state, domain.ErrForbidden
 		}
 	}
+	if access.Background != "" {
+		if err = json.Unmarshal([]byte(access.Background), &state.Background); err != nil {
+			return state, err
+		}
+	}
 	state.Seq = access.Seq
 	state.Enabled = access.Enabled != 0 && access.NodeID == meta.NodeID && access.NodeEpoch == meta.NodeEpoch
 	links, err := listSessionChangeRequestsQuery(ctx, tx, id)
@@ -188,12 +224,16 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 		return state, err
 	}
 	for _, row := range projects {
-		if row.BindingID == "" || (row.Kind != string(domain.ProjectKindRepo) && row.Kind != string(domain.ProjectKindWorktree)) {
+		if row.BindingID == "" {
 			continue
 		}
 		p, err := projectFromRow(row)
 		if err != nil {
 			return state, err
+		}
+		state.InboxTargets = append(state.InboxTargets, domain.GitTarget{BindingID: p.BindingID, Name: p.Name, Project: p})
+		if p.Kind != domain.ProjectKindRepo && p.Kind != domain.ProjectKindWorktree {
+			continue
 		}
 		state.GitTargets = append(state.GitTargets, domain.GitTarget{BindingID: p.BindingID, Name: p.Name, Project: p})
 	}
@@ -207,9 +247,15 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 		if err != nil {
 			return state, err
 		}
+		if item.Spec.PlaybookID != "" {
+			if err = loadPlayback(ctx, tx, &item, r.Playback); err != nil {
+				return state, err
+			}
+		}
 		state.Rules = append(state.Rules, item)
 	}
-	return state, nil
+	err = loadPlaybooks(ctx, tx, &state)
+	return state, err
 }
 
 func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, watch string) (domain.Schedule, error) {
@@ -265,6 +311,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) ([]domain.StreamEvent, error) {
 	var event domain.StreamEvent
 	var input *domain.StreamEvent
+	var batch []domain.StreamEvent
 	var ruleID string
 	var receiptSeq int64
 	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeSchedule, func(tx *sql.Tx, q *db.Queries) error {
@@ -312,14 +359,45 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 				return domain.ErrConflict
 			}
 		}
+		if !change.Enabled && state.Enabled {
+			if _, err = tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',due_at=0,seq=?, playback=json_set(playback,'$.Grant.revoked',json('true')) WHERE session_id=? AND playback<>'' AND state='active'`, event.Seq, id); err != nil {
+				return err
+			}
+		}
 		if !change.Enabled && state.Enabled && state.AnalysisOnly {
 			if err := q.RevokeAnalyses(ctx, id); err != nil {
 				return err
 			}
 		}
+		if change.Book != nil {
+			b := change.Book
+			_, err = tx.ExecContext(ctx, "INSERT INTO session_playbooks VALUES(?,?,?,?,?)", id, b.ID, b.Version, b.Name, b.Text)
+			return err
+		}
 		if change.Mark != nil {
 			ruleID = change.Mark.RuleID
-			return markWatchResult(ctx, q, id, change.Mark, event.Seq)
+			target, err := markWatchResult(ctx, q, id, change.Mark, event.Seq)
+			if err != nil || target == "" {
+				return err
+			}
+			if _, err = q.GetSessionByID(ctx, target); errors.Is(err, sql.ErrNoRows) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			updated, err := s.appendEventTx(ctx, q, target, rootStreamID(target), "", domain.StreamEventKindSession, domain.SessionEventPayload{Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated}, s.now())
+			if err != nil {
+				return err
+			}
+			batch = []domain.StreamEvent{event, updated}
+			return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: target, Seq: updated.Seq})
+		}
+		if len(change.Runs) > 0 || change.Rule != nil && change.Rule.Spec.PlaybookID != "" {
+			if change.Rule != nil {
+				ruleID = change.Rule.ID
+			}
+			batch, err = s.savePlayback(ctx, tx, q, state, event, change)
+			return err
 		}
 		if change.Rule != nil {
 			ruleID = change.Rule.ID
@@ -338,6 +416,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 	})
 	if err != nil || event.Seq == 0 {
 		return nil, err
+	}
+	if len(batch) > 0 {
+		return batch, nil
 	}
 	if input != nil {
 		return []domain.StreamEvent{event, *input}, nil

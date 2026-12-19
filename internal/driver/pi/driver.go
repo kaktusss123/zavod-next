@@ -132,8 +132,14 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	}
 	if spec.Analysis == nil {
 		cwd = effectivePiCwd(cwd, spec.Projects)
-	} else if spec.NativeSessionID == "" {
+	} else if spec.NativeSessionID == "" && !spec.Analysis.Fresh {
 		return nil, domain.ErrForbidden
+	}
+	if spec.Analysis != nil && spec.Analysis.Fresh && spec.NativeSessionID == "" {
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil || len(entries) != 0 {
+			return nil, domain.ErrForbidden
+		}
 	}
 	args := []string{"--session-dir", dir}
 	nativeID := spec.NativeSessionID
@@ -217,7 +223,9 @@ func (s *Session) open(ctx context.Context, dir, nativeID, provider, modelID str
 		if err := s.checkAnalysis(ctx); err != nil {
 			return err
 		}
-		s.nativeID = nativeID
+		if !s.spec.Analysis.Fresh {
+			s.nativeID = nativeID
+		}
 		s.activeModelID = s.spec.ModelID
 		s.activeThinkingLevel = s.spec.Analysis.ThinkingLevel
 		return s.upsertRoot(ctx, s.activeModelID)

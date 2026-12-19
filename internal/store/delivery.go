@@ -476,6 +476,9 @@ func (s *Store) appendDeliveryEventTx(
 	// The pending attempt belongs to a single approval. Consume it once, in
 	// the same transaction as either normal delivery or crash recovery.
 	if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain || state == domain.DeliveryStateNotSent {
+		if err := q.FinishPlaybookAttempt(ctx, db.FinishPlaybookAttemptParams{AttemptID: attempt.AttemptID, Charge: sql.NullInt64{Valid: true, Int64: boolToInt64(state != domain.DeliveryStateNotSent)}}); err != nil {
+			return domain.StreamEvent{}, err
+		}
 		if err := q.SettleAnalysis(ctx, db.SettleAnalysisParams{
 			SessionID: attempt.SessionID, AttemptID: attempt.AttemptID, Charge: boolToInt64(state != domain.DeliveryStateNotSent),
 		}); err != nil {

@@ -129,3 +129,30 @@ func TestScheduleReadLegacyOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPlaybookPeerBoundary(t *testing.T) {
+	ctx := t.Context()
+	rows := []domain.SessionSummary{{ID: "owner"}, {ID: "target", AnalysisOnly: true, Background: &domain.Background{OwnerSessionID: "owner"}}}
+	old := localResponder{scheduleVersion: analysisVersion}
+	if visible := old.scheduleSummaries(rows); len(visible) != 1 || visible[0].ID != "owner" || rows[1].ID != "target" {
+		t.Fatalf("legacy shell: %+v", visible)
+	}
+	svc := &scheduleReadEngine{state: domain.SessionSchedules{SupportsPlaybooks: true, Playbooks: []domain.Playbook{{ID: "book", Text: "Private"}}}}
+	old.engine = svc
+	if _, err := readPeerSchedules(ctx, svc, scheduleRequest{SessionID: "owner", ReadVersion: analysisVersion}); !errors.Is(err, domain.ErrUnsupportedCapability) {
+		t.Fatalf("legacy page: %v", err)
+	}
+	if _, err := old.dispatchRPC(ctx, MethodSessionSchedules, []byte(`{"sessionId":"owner","readVersion":4}`), nil); !errors.Is(err, domain.ErrUnsupportedCapability) {
+		t.Fatalf("forged version: %v", err)
+	}
+	if !domain.IsLegacyPeer(old.accessContext(ctx, true)) {
+		t.Fatal("operator lost negotiated capabilities")
+	}
+	if !intakeUsesPlaybook([]byte(`{"operation":"change_schedule","body":{"action":"create","spec":{"playbookId":"book","playbookVersion":1}}}`)) {
+		t.Fatal("draft would become a reminder on an older node")
+	}
+	current := localResponder{scheduleVersion: playbookVersion}
+	if len(current.scheduleSummaries(rows)) != 2 || !domain.IsAgent(current.accessContext(ctx, false)) {
+		t.Fatal("incorrect projection on current hub")
+	}
+}

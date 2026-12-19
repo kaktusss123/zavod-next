@@ -1620,6 +1620,8 @@ const (
 	ScheduleChangeActionPause           ScheduleChangeAction = "pause"
 	ScheduleChangeActionResume          ScheduleChangeAction = "resume"
 	ScheduleChangeActionRevokeAnalysis  ScheduleChangeAction = "revoke_analysis"
+	ScheduleChangeActionRunPlaybook     ScheduleChangeAction = "run_playbook"
+	ScheduleChangeActionSavePlaybook    ScheduleChangeAction = "save_playbook"
 	ScheduleChangeActionWatch           ScheduleChangeAction = "watch"
 )
 
@@ -1650,7 +1652,65 @@ func (e ScheduleChangeAction) Valid() bool {
 		return true
 	case ScheduleChangeActionRevokeAnalysis:
 		return true
+	case ScheduleChangeActionRunPlaybook:
+		return true
+	case ScheduleChangeActionSavePlaybook:
+		return true
 	case ScheduleChangeActionWatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleResultOutcome.
+const (
+	ScheduleResultOutcomeChanged     ScheduleResultOutcome = "changed"
+	ScheduleResultOutcomeMissing     ScheduleResultOutcome = "missing"
+	ScheduleResultOutcomePlaybook    ScheduleResultOutcome = "playbook"
+	ScheduleResultOutcomeReminder    ScheduleResultOutcome = "reminder"
+	ScheduleResultOutcomeReviewed    ScheduleResultOutcome = "reviewed"
+	ScheduleResultOutcomeUnavailable ScheduleResultOutcome = "unavailable"
+	ScheduleResultOutcomeUnchanged   ScheduleResultOutcome = "unchanged"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleResultOutcome enum.
+func (e ScheduleResultOutcome) Valid() bool {
+	switch e {
+	case ScheduleResultOutcomeChanged:
+		return true
+	case ScheduleResultOutcomeMissing:
+		return true
+	case ScheduleResultOutcomePlaybook:
+		return true
+	case ScheduleResultOutcomeReminder:
+		return true
+	case ScheduleResultOutcomeReviewed:
+		return true
+	case ScheduleResultOutcomeUnavailable:
+		return true
+	case ScheduleResultOutcomeUnchanged:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleResultTrigger.
+const (
+	ScheduleResultTriggerInbox  ScheduleResultTrigger = "inbox"
+	ScheduleResultTriggerManual ScheduleResultTrigger = "manual"
+	ScheduleResultTriggerTimer  ScheduleResultTrigger = "timer"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleResultTrigger enum.
+func (e ScheduleResultTrigger) Valid() bool {
+	switch e {
+	case ScheduleResultTriggerInbox:
+		return true
+	case ScheduleResultTriggerManual:
+		return true
+	case ScheduleResultTriggerTimer:
 		return true
 	default:
 		return false
@@ -1807,30 +1867,18 @@ func (e SessionResyncRequiredFrameType) Valid() bool {
 	}
 }
 
-// Defines values for SessionSchedulesResultsOutcome.
+// Defines values for SessionSchedulesRulesLastCheckStatus.
 const (
-	SessionSchedulesResultsOutcomeChanged     SessionSchedulesResultsOutcome = "changed"
-	SessionSchedulesResultsOutcomeMissing     SessionSchedulesResultsOutcome = "missing"
-	SessionSchedulesResultsOutcomeReminder    SessionSchedulesResultsOutcome = "reminder"
-	SessionSchedulesResultsOutcomeReviewed    SessionSchedulesResultsOutcome = "reviewed"
-	SessionSchedulesResultsOutcomeUnavailable SessionSchedulesResultsOutcome = "unavailable"
-	SessionSchedulesResultsOutcomeUnchanged   SessionSchedulesResultsOutcome = "unchanged"
+	SessionSchedulesRulesLastCheckStatusOk          SessionSchedulesRulesLastCheckStatus = "ok"
+	SessionSchedulesRulesLastCheckStatusUnavailable SessionSchedulesRulesLastCheckStatus = "unavailable"
 )
 
-// Valid indicates whether the value is a known member of the SessionSchedulesResultsOutcome enum.
-func (e SessionSchedulesResultsOutcome) Valid() bool {
+// Valid indicates whether the value is a known member of the SessionSchedulesRulesLastCheckStatus enum.
+func (e SessionSchedulesRulesLastCheckStatus) Valid() bool {
 	switch e {
-	case SessionSchedulesResultsOutcomeChanged:
+	case SessionSchedulesRulesLastCheckStatusOk:
 		return true
-	case SessionSchedulesResultsOutcomeMissing:
-		return true
-	case SessionSchedulesResultsOutcomeReminder:
-		return true
-	case SessionSchedulesResultsOutcomeReviewed:
-		return true
-	case SessionSchedulesResultsOutcomeUnavailable:
-		return true
-	case SessionSchedulesResultsOutcomeUnchanged:
+	case SessionSchedulesRulesLastCheckStatusUnavailable:
 		return true
 	default:
 		return false
@@ -2527,6 +2575,17 @@ type AutoRenameSettings struct {
 	Harness       *string `json:"harness,omitempty"`
 	ModelId       *string `json:"modelId,omitempty"`
 	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+}
+
+// Background defines model for Background.
+type Background struct {
+	ObjectId        string `json:"objectId"`
+	ObjectVersion   string `json:"objectVersion"`
+	OwnerSessionId  string `json:"ownerSessionId"`
+	PlaybookVersion int    `json:"playbookVersion"`
+	ResultSeq       int64  `json:"resultSeq"`
+	RuleId          string `json:"ruleId"`
+	TurnId          string `json:"turnId"`
 }
 
 // Capabilities defines model for Capabilities.
@@ -3707,6 +3766,15 @@ type PlanEventPayload struct {
 // PlanEventPayloadKind defines model for PlanEventPayload.Kind.
 type PlanEventPayloadKind string
 
+// Playbook defines model for Playbook.
+type Playbook struct {
+	Id      *string `json:"id,omitempty"`
+	Name    string  `json:"name"`
+	RunPlan *string `json:"runPlan,omitempty"`
+	Text    string  `json:"text"`
+	Version *int    `json:"version,omitempty"`
+}
+
 // ProjectBranches defines model for ProjectBranches.
 type ProjectBranches struct {
 	// Branches Full local and remote-tracking branch refs.
@@ -3998,28 +4066,75 @@ type RuntimeSettingsScope string
 
 // ScheduleChange defines model for ScheduleChange.
 type ScheduleChange struct {
-	Action      ScheduleChangeAction `json:"action"`
-	ExpectedSeq int64                `json:"expectedSeq"`
-	Limit       *int                 `json:"limit,omitempty"`
-	Plan        *string              `json:"plan,omitempty"`
-	ResultSeq   *int64               `json:"resultSeq,omitempty"`
-	RuleId      *string              `json:"ruleId,omitempty"`
-	Spec        *ScheduleSpec        `json:"spec,omitempty"`
-	VersionId   *string              `json:"versionId,omitempty"`
+	Action          ScheduleChangeAction `json:"action"`
+	ExpectedSeq     int64                `json:"expectedSeq"`
+	Limit           *int                 `json:"limit,omitempty"`
+	Plan            *string              `json:"plan,omitempty"`
+	Playbook        *Playbook            `json:"playbook,omitempty"`
+	PlaybookId      *string              `json:"playbookId,omitempty"`
+	PlaybookVersion *int                 `json:"playbookVersion,omitempty"`
+	ResultSeq       *int64               `json:"resultSeq,omitempty"`
+	RuleId          *string              `json:"ruleId,omitempty"`
+	Spec            *ScheduleSpec        `json:"spec,omitempty"`
+	VersionId       *string              `json:"versionId,omitempty"`
 }
 
 // ScheduleChangeAction defines model for ScheduleChange.Action.
 type ScheduleChangeAction string
+
+// ScheduleResult defines model for ScheduleResult.
+type ScheduleResult struct {
+	Analysis *struct {
+		AttemptId *string `json:"attemptId,omitempty"`
+		Reason    *string `json:"reason,omitempty"`
+		Status    string  `json:"status"`
+		TurnId    *string `json:"turnId,omitempty"`
+	} `json:"analysis,omitempty"`
+	BindingId *string   `json:"bindingId,omitempty"`
+	CheckedAt time.Time `json:"checkedAt"`
+	DueAt     time.Time `json:"dueAt"`
+	Head      *string   `json:"head,omitempty"`
+	Hidden    *bool     `json:"hidden,omitempty"`
+	Object    *struct {
+		Id      string `json:"id"`
+		Version string `json:"version"`
+	} `json:"object,omitempty"`
+	Outcome         ScheduleResultOutcome  `json:"outcome"`
+	Playbook        *Playbook              `json:"playbook,omitempty"`
+	ProjectName     *string                `json:"projectName,omitempty"`
+	Reason          string                 `json:"reason"`
+	ReviewUrl       *string                `json:"reviewUrl,omitempty"`
+	RuleId          string                 `json:"ruleId"`
+	Seq             *int64                 `json:"seq,omitempty"`
+	StartedAt       *time.Time             `json:"startedAt,omitempty"`
+	TargetSessionId *string                `json:"targetSessionId,omitempty"`
+	Trigger         *ScheduleResultTrigger `json:"trigger,omitempty"`
+	UpdatedVersion  *string                `json:"updatedVersion,omitempty"`
+	Versions        []struct {
+		Acknowledged *bool      `json:"acknowledged,omitempty"`
+		Id           string     `json:"id"`
+		State        *string    `json:"state,omitempty"`
+		SubmittedAt  *time.Time `json:"submittedAt,omitempty"`
+	} `json:"versions,omitempty"`
+}
+
+// ScheduleResultOutcome defines model for ScheduleResult.Outcome.
+type ScheduleResultOutcome string
+
+// ScheduleResultTrigger defines model for ScheduleResult.Trigger.
+type ScheduleResultTrigger string
 
 // ScheduleSpec defines model for ScheduleSpec.
 type ScheduleSpec struct {
 	// At Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
 	At string `json:"at"`
 
-	// BindingId Exact local Git binding from gitTargets for a watch
-	BindingId *string `json:"bindingId,omitempty"`
-	Daily     bool    `json:"daily"`
-	Reason    string  `json:"reason"`
+	// BindingId Project binding for Git or local inbox
+	BindingId       *string `json:"bindingId,omitempty"`
+	Daily           bool    `json:"daily"`
+	PlaybookId      *string `json:"playbookId,omitempty"`
+	PlaybookVersion *int    `json:"playbookVersion,omitempty"`
+	Reason          string  `json:"reason"`
 
 	// ReviewUrl Exact manually linked GitHub PR from reviewTargets
 	ReviewUrl *string `json:"reviewUrl,omitempty"`
@@ -4248,50 +4363,44 @@ type SessionSchedules struct {
 		ModelId       string `json:"modelId"`
 		ThinkingLevel string `json:"thinkingLevel"`
 	} `json:"analysisTarget,omitempty"`
-	Archived   bool `json:"archived"`
-	Enabled    bool `json:"enabled"`
+	Archived   bool        `json:"archived"`
+	Background *Background `json:"background,omitempty"`
+	Enabled    bool        `json:"enabled"`
 	GitTargets []struct {
 		BindingId string `json:"bindingId"`
 		Name      string `json:"name"`
 	} `json:"gitTargets,omitempty"`
-	NodeEpoch string `json:"nodeEpoch"`
-	NodeId    string `json:"nodeId"`
-	Results   []struct {
-		Analysis *struct {
-			AttemptId *string `json:"attemptId,omitempty"`
-			Reason    *string `json:"reason,omitempty"`
-			Status    string  `json:"status"`
-			TurnId    *string `json:"turnId,omitempty"`
-		} `json:"analysis,omitempty"`
-		CheckedAt   time.Time                      `json:"checkedAt"`
-		DueAt       time.Time                      `json:"dueAt"`
-		Head        *string                        `json:"head,omitempty"`
-		Hidden      *bool                          `json:"hidden,omitempty"`
-		Outcome     SessionSchedulesResultsOutcome `json:"outcome"`
-		ProjectName *string                        `json:"projectName,omitempty"`
-		Reason      string                         `json:"reason"`
-		ReviewUrl   *string                        `json:"reviewUrl,omitempty"`
-		RuleId      string                         `json:"ruleId"`
-		Seq         *int64                         `json:"seq,omitempty"`
-		StartedAt   *time.Time                     `json:"startedAt,omitempty"`
-		Versions    []struct {
-			Acknowledged *bool      `json:"acknowledged,omitempty"`
-			Id           string     `json:"id"`
-			State        *string    `json:"state,omitempty"`
-			SubmittedAt  *time.Time `json:"submittedAt,omitempty"`
-		} `json:"versions,omitempty"`
-	} `json:"results"`
-	ReviewTargets []string `json:"reviewTargets"`
+	InboxTargets []struct {
+		BindingId string `json:"bindingId"`
+		Name      string `json:"name"`
+	} `json:"inboxTargets,omitempty"`
+	NodeEpoch     string           `json:"nodeEpoch"`
+	NodeId        string           `json:"nodeId"`
+	Playbooks     []Playbook       `json:"playbooks"`
+	Problem       *ScheduleResult  `json:"problem,omitempty"`
+	Results       []ScheduleResult `json:"results"`
+	ReviewTargets []string         `json:"reviewTargets"`
 	Rules         []struct {
 		Alert    *string `json:"alert,omitempty"`
 		Analysis *struct {
 			Limit     int  `json:"limit"`
 			Remaining int  `json:"remaining"`
+			Reserved  *int `json:"reserved,omitempty"`
 			Revoked   bool `json:"revoked"`
 		} `json:"analysis,omitempty"`
-		AnalysisPlan *string    `json:"analysisPlan,omitempty"`
-		Id           string     `json:"id"`
-		NextAt       *time.Time `json:"nextAt,omitempty"`
+		AnalysisPlan *string   `json:"analysisPlan,omitempty"`
+		Id           string    `json:"id"`
+		Instruction  *Playbook `json:"instruction,omitempty"`
+		LastCheck    *struct {
+			CheckedAt   time.Time                            `json:"checkedAt"`
+			Duplicates  int                                  `json:"duplicates"`
+			NewCount    int                                  `json:"newCount"`
+			Reason      *string                              `json:"reason,omitempty"`
+			Status      SessionSchedulesRulesLastCheckStatus `json:"status"`
+			Unprocessed int                                  `json:"unprocessed"`
+			Updated     int                                  `json:"updated"`
+		} `json:"lastCheck,omitempty"`
+		NextAt *time.Time `json:"nextAt,omitempty"`
 
 		// Revision Sequence of the last change to this rule
 		Revision  int64                      `json:"revision"`
@@ -4305,13 +4414,14 @@ type SessionSchedules struct {
 			Unavailable bool    `json:"unavailable"`
 		} `json:"watch,omitempty"`
 	} `json:"rules"`
-	Seq           int64  `json:"seq"`
-	SessionId     string `json:"sessionId"`
-	SupportsWatch *bool  `json:"supportsWatch,omitempty"`
+	Seq               int64  `json:"seq"`
+	SessionId         string `json:"sessionId"`
+	SupportsPlaybooks *bool  `json:"supportsPlaybooks,omitempty"`
+	SupportsWatch     *bool  `json:"supportsWatch,omitempty"`
 }
 
-// SessionSchedulesResultsOutcome defines model for SessionSchedules.Results.Outcome.
-type SessionSchedulesResultsOutcome string
+// SessionSchedulesRulesLastCheckStatus defines model for SessionSchedules.Rules.LastCheck.Status.
+type SessionSchedulesRulesLastCheckStatus string
 
 // SessionSchedulesRulesState defines model for SessionSchedules.Rules.State.
 type SessionSchedulesRulesState string
@@ -4401,6 +4511,7 @@ type SessionSummary struct {
 	// Restoring (`guardedArchive.action: restore` or legacy `archived: false`) is not blocked by these reasons.
 	Archive    *ArchivePolicy `json:"archive,omitempty"`
 	ArchivedAt *time.Time     `json:"archivedAt,omitempty"`
+	Background *Background    `json:"background,omitempty"`
 
 	// ChangeRequests Known GitHub pull requests and GitLab merge requests linked to this session.
 	ChangeRequests []ChangeRequest `json:"changeRequests,omitempty"`

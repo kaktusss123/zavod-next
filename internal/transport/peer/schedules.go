@@ -10,12 +10,26 @@ import (
 
 const watchReadVersion = 2
 const analysisVersion = 3
+const playbookVersion = 4
+
+func (s *localResponder) hiddenSession(r domain.SessionSummary) bool {
+	return s.scheduleVersion < analysisVersion && r.AnalysisOnly || s.scheduleVersion < playbookVersion && r.Background != nil
+}
+func (s *localResponder) accessContext(ctx context.Context, operator bool) context.Context {
+	if s.scheduleVersion < playbookVersion {
+		ctx = domain.WithoutPlaybooks(ctx)
+	}
+	if !operator || s.scheduleVersion < analysisVersion {
+		return domain.AgentContext(ctx)
+	}
+	return ctx
+}
 
 // A legacy hub labels every unknown signal as a reminder. Its UI already
 // understands a missing revision as "unsupported". Never change shared rows.
 func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []domain.SessionSummary {
-	if s.scheduleVersion < analysisVersion && slices.ContainsFunc(items, func(r domain.SessionSummary) bool { return r.AnalysisOnly }) {
-		items = slices.DeleteFunc(slices.Clone(items), func(r domain.SessionSummary) bool { return r.AnalysisOnly })
+	if slices.ContainsFunc(items, s.hiddenSession) {
+		items = slices.DeleteFunc(slices.Clone(items), s.hiddenSession)
 	}
 	if s.scheduleVersion >= watchReadVersion {
 		return items
@@ -45,7 +59,7 @@ type scheduleRequest struct {
 }
 
 func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req scheduleRequest) (domain.SessionSchedules, error) {
-	if req.ReadVersion != analysisVersion && req.ReadVersion != watchReadVersion && (req.ReadVersion != 0 || req.Before != 0) {
+	if req.ReadVersion != playbookVersion && req.ReadVersion != analysisVersion && req.ReadVersion != watchReadVersion && (req.ReadVersion != 0 || req.Before != 0) {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
 	var state domain.SessionSchedules
@@ -60,6 +74,12 @@ func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req sched
 	}
 	if req.ReadVersion < analysisVersion && state.AnalysisOnly {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	if req.ReadVersion < playbookVersion {
+		if state.Background != nil || len(state.Playbooks) > 0 || slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Spec.PlaybookID != "" }) || slices.ContainsFunc(state.Results, func(r domain.ScheduleResult) bool { return r.Playbook != nil }) {
+			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+		}
+		state.SupportsPlaybooks, state.InboxTargets, state.Problem = false, nil, nil
 	}
 	if req.ReadVersion >= watchReadVersion {
 		return state, nil
@@ -92,7 +112,9 @@ func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string, before in
 	}
 	var state domain.SessionSchedules
 	req := scheduleRequest{SessionID: id, Before: before, ReadVersion: watchReadVersion}
-	if pc.scheduleVersion >= analysisVersion {
+	if pc.scheduleVersion >= playbookVersion {
+		req.ReadVersion = playbookVersion
+	} else if pc.scheduleVersion >= analysisVersion {
 		req.ReadVersion = analysisVersion
 	}
 	err := h.callStrictRPCOnPeer(ctx, pc, MethodSessionSchedules, req, nil, &state)

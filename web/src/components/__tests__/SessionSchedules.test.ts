@@ -12,7 +12,7 @@ const summary: SessionSummary = {
 async function open(online = true, seq: number | null = 7, epoch = "v1") {
   const view: Schemas["SessionSchedules"] = {
     nodeId: "work", sessionId: summary.id, nodeEpoch: epoch, seq: 7, enabled: false,
-    archived: false, rules: [], results: [], reviewTargets: [],
+    archived: false, playbooks: [], rules: [], results: [], reviewTargets: [],
   };
   const source = writable({ ...summary, scheduleSeq: seq ?? undefined });
   const current = fromStore(source);
@@ -295,4 +295,70 @@ it("rejects a stale owner even when the session ID matches", async () => {
   } finally {
     await unmount(component);
   }
+});
+
+it("requires a separate manual confirmation and rejects a stale plan even while disabled", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.supportsPlaybooks = true;
+    view.playbooks = [{ id: "p", name: "Daily", text: "Summarize", version: 1, runPlan: "first" }];
+    await refresh();
+    button("Выполнить один раз").click();
+    await flushAll();
+    expect(dialog.textContent).toContain("Только анализ");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    view.playbooks[0]!.runPlan = "second";
+    await refresh();
+    expect(button("Подтвердить один ход")).toBeUndefined();
+    button("Назад").click();
+    await flushAll();
+    button("Выполнить один раз").click();
+    await flushAll();
+    button("Подтвердить один ход").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work",summary.id,{
+      expectedSeq:9,action:"run_playbook",playbookId:"p",playbookVersion:1,plan:"second",
+    });
+  } finally { await unmount(component); }
+});
+
+it("keeps the previous problem reachable past the latest success", async () => {
+  const { api, component, view, refresh, button } = await open();
+  try {
+    view.problem = { ruleId:"old", reason:"Previous", seq:3, dueAt:"2027-01-01",checkedAt:"2027-01-01",outcome:"changed",analysis:{turnId:"bad",status:"failed"} };
+    view.results = [{ ...view.problem,seq:5,analysis:{turnId:"new",status:"completed"} }];
+    await refresh();
+    expect(button("К проблемному ходу")).toBeTruthy();
+    button("Скрыть этот сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work",summary.id,{action:"dismiss",ruleId:"old",resultSeq:3,expectedSeq:8});
+  } finally { await unmount(component); }
+});
+
+it("does not silently change a detached inbox into a same-session rule", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    view.playbooks = [{ id:"p",name:"Summarize",version:1,text:"Summarize each task" }];
+    view.inboxTargets = [{bindingId:"project",name:"Tasks"}];
+    await refresh();
+    button("Ежедневно").click();
+    await flushAll();
+    let select=dialog.querySelector<HTMLSelectElement>("select")!;
+    select.value="project";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushAll();
+    view.inboxTargets=[];
+    await refresh();
+    select=dialog.querySelector<HTMLSelectElement>("select")!;
+    expect(select.selectedOptions[0]?.disabled).toBe(true);
+    expect(select.value).toBe("project");
+    expect(button("Сохранить на паузе").disabled).toBe(true);
+    expect(dialog.textContent).toContain("Проект отсоединён");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    select.value="";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushAll();
+    expect(button("Сохранить на паузе").disabled).toBe(false);
+  } finally { await unmount(component); }
 });
