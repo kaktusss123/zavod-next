@@ -287,10 +287,17 @@ export function extractEffectiveTurnSettings(
     const model = normalizeModelIdentity(harness, observed.provider, observed.modelId);
     if (!model.modelId) return undefined;
     const target = { provider: model.provider, modelId: model.modelId };
+    const sessionModel = sessionObserved
+      ? normalizeModelIdentity(harness, sessionObserved.provider, sessionObserved.modelId)
+      : undefined;
+    const sessionContradictsTarget =
+      sessionModel?.modelId !== undefined && !sameModelIdentity(target, sessionModel);
     const thinking =
       presentString(observed.thinkingLevel) ??
-      matchingThinkingFrom(harness, target, sessionObserved) ??
-      matchingThinkingFrom(harness, target, sent);
+      (sessionContradictsTarget
+        ? undefined
+        : matchingThinkingFrom(harness, target, sessionObserved) ??
+          matchingThinkingFrom(harness, target, sent));
     return makeEffectiveSettings(harness, model.provider, model.modelId, thinking);
   }
 
@@ -384,25 +391,28 @@ export function buildHandoffTransition(
   payload: HandoffEventPayload,
   prevEffective?: EffectiveTurnSettings,
 ): TurnSettingsTransition {
+  // Prefer the previous actually executed turn on fromHarness over payload.from*
+  // (which comes from SQLite sessions.* and may reflect an unexecuted PATCH before handoff).
   const prevMatchesFrom =
-    prevEffective !== undefined && prevEffective.harness === payload.fromHarness;
-  const explicitFrom = normalizeModelIdentity(
-    payload.fromHarness,
-    undefined,
-    payload.fromModelId,
-  );
-  const fromModelId = explicitFrom.modelId ?? (prevMatchesFrom ? prevEffective.modelId : undefined);
-  const fromProvider = explicitFrom.modelId
-    ? explicitFrom.provider
-    : prevMatchesFrom
-      ? prevEffective.provider
-      : undefined;
-  const prevModelMatchesFrom =
-    prevMatchesFrom &&
-    (!explicitFrom.modelId || sameModelIdentity(prevEffective, explicitFrom));
-  const fromThinkingLevel =
-    presentString(payload.fromThinkingLevel) ??
-    (prevModelMatchesFrom ? prevEffective.thinkingLevel : undefined);
+    prevEffective !== undefined &&
+    prevEffective.harness === payload.fromHarness &&
+    prevEffective.modelId !== undefined;
+  const from: EffectiveTurnSettings = prevMatchesFrom
+    ? prevEffective
+    : (() => {
+        const explicitFrom = normalizeModelIdentity(
+          payload.fromHarness,
+          undefined,
+          payload.fromModelId,
+        );
+        const fromThinkingLevel = presentString(payload.fromThinkingLevel);
+        return {
+          harness: payload.fromHarness,
+          ...(explicitFrom.provider ? { provider: explicitFrom.provider } : {}),
+          ...(explicitFrom.modelId ? { modelId: explicitFrom.modelId } : {}),
+          ...(fromThinkingLevel ? { thinkingLevel: fromThinkingLevel } : {}),
+        };
+      })();
 
   const normalizedTo = normalizeModelIdentity(
     payload.toHarness,
@@ -412,12 +422,7 @@ export function buildHandoffTransition(
   const toThinkingLevel = presentString(payload.toThinkingLevel);
 
   return {
-    from: {
-      harness: payload.fromHarness,
-      ...(fromProvider ? { provider: fromProvider } : {}),
-      ...(fromModelId ? { modelId: fromModelId } : {}),
-      ...(fromThinkingLevel ? { thinkingLevel: fromThinkingLevel } : {}),
-    },
+    from,
     to: {
       harness: payload.toHarness,
       ...(normalizedTo.provider ? { provider: normalizedTo.provider } : {}),
@@ -430,8 +435,8 @@ export function buildHandoffTransition(
 /**
  * Checks whether a turn immediately following a committed handoff event still
  * matches the handoff's target settings, so a single handoff renders one divider.
- * Unspecified optional fields on the handoff target (`toModelId`, `toThinkingLevel`)
- * accept the target runtime's native defaults without emitting a second divider.
+ * Unspecified optional fields on either side (`toModelId`, `toThinkingLevel`, or
+ * a target observation omitting `thinkingLevel`) do not trigger a duplicate divider.
  */
 export function matchesHandoffTarget(
   handoffTo: EffectiveTurnSettings,
@@ -444,6 +449,7 @@ export function matchesHandoffTarget(
   }
   if (
     handoffTo.thinkingLevel &&
+    turnEffective.thinkingLevel &&
     handoffTo.thinkingLevel !== turnEffective.thinkingLevel
   ) {
     return false;

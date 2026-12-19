@@ -253,6 +253,68 @@ describe("Session handoff UX components and draft submit flow", () => {
       unmount(omittedComp);
     }
 
+    // Handoff with toThinkingLevel followed by a target turn whose observation omits thinkingLevel
+    // (e.g. old Pi node or agy without thought_level) must also render ONE divider, and an unexecuted
+    // PATCH recorded in payload.from* must not override the previous actually executed turn.
+    const targetOmitsThinkingEvents: StreamEvent[] = [
+      events[0],
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "root",
+        createdAt: "2026-12-17T10:02:00Z",
+        payload: {
+          kind: "handoff",
+          fromHarness: "agy",
+          toHarness: "codex",
+          fromModelId: "patched-unexecuted-model",
+          fromThinkingLevel: "high",
+          toModelId: "gpt-5.4",
+          toThinkingLevel: "high",
+          strategy: "full",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-12-17T10:03:00Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" },
+            observed: { modelId: "gpt-5.4" },
+            scope: "thread",
+          },
+        },
+      },
+    ];
+    const targetOmitsComp = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "root",
+        sessionId: "sess-1",
+        events: targetOmitsThinkingEvents,
+        streams: [rootStream],
+        capabilities: [CODEX_CAP, AGY_CAP],
+      },
+    });
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0].querySelector('[data-transition-label="from"]')?.textContent?.trim()).toBe(
+        "Gemini 3 Pro · low",
+      );
+      expect(dividers[0].querySelector('[data-transition-label="to"]')?.textContent?.trim()).toBe(
+        "GPT-5.4 · high",
+      );
+    } finally {
+      unmount(targetOmitsComp);
+    }
+
     // Setting draft.pendingHandoff before sending must NOT render any divider in App's feed,
     // even when rootTurns already has a completed turn (the old preview trigger).
     const stores = createTestStores();

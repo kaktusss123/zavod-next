@@ -699,7 +699,7 @@ describe("projectStreamTurns settings transition boundaries", () => {
           },
         },
       },
-      // Mismatched response model must NOT inherit start-time sessionObserved thinkingLevel.
+      // Mismatched response model must NOT inherit start-time sessionObserved or thinking-only sent.
       {
         turnId: "m4",
         payload: {
@@ -707,6 +707,7 @@ describe("projectStreamTurns settings transition boundaries", () => {
           status: "started",
           runtimeSettings: {
             launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            sent: { harness: "pi", thinkingLevel: "high" },
             observed: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "high" },
             scope: "session",
           },
@@ -719,6 +720,7 @@ describe("projectStreamTurns settings transition boundaries", () => {
           status: "completed",
           runtimeSettings: {
             launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            sent: { harness: "pi", thinkingLevel: "high" },
             observed: { harness: "pi", provider: "actual", modelId: "other-model" },
             scope: "response",
           },
@@ -787,6 +789,40 @@ describe("projectStreamTurns settings transition boundaries", () => {
       from: { harness: "agy", modelId: "gemini-neon", thinkingLevel: "xhigh" },
       to: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
     });
+    // Prefer the previous actually executed turn over an unexecuted PATCH recorded in payload.from*.
+    const patchedBeforeHandoff = buildHandoffTransition(
+      {
+        kind: "handoff",
+        fromHarness: "agy",
+        toHarness: "codex",
+        fromModelId: "gemini-pro-patched",
+        fromThinkingLevel: "low",
+        toModelId: "gpt-6.3-astra",
+        toThinkingLevel: "persistent",
+        strategy: "full",
+      },
+      prevEffective,
+    );
+    expect(patchedBeforeHandoff).toEqual({
+      from: { harness: "agy", modelId: "gemini-neon", thinkingLevel: "xhigh" },
+      to: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
+    });
+    // Without a preceding executed turn on fromHarness, payload.from* is used verbatim.
+    expect(
+      buildHandoffTransition({
+        kind: "handoff",
+        fromHarness: "agy",
+        toHarness: "codex",
+        fromModelId: "gemini-pro",
+        fromThinkingLevel: "medium",
+        toModelId: "gpt-6.3-astra",
+        toThinkingLevel: "persistent",
+        strategy: "full",
+      }),
+    ).toEqual({
+      from: { harness: "agy", modelId: "gemini-pro", thinkingLevel: "medium" },
+      to: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
+    });
     const piHandoff = buildHandoffTransition({
       kind: "handoff",
       fromHarness: "agy",
@@ -812,6 +848,13 @@ describe("projectStreamTurns settings transition boundaries", () => {
           final: false,
           seq: 5,
         }),
+      ),
+    ).toBe(true);
+    // Target turn omitting thinkingLevel (old Pi node / agy without thought_level) does not trigger a duplicate divider.
+    expect(
+      matchesHandoffTarget(
+        { harness: "pi", provider: "openai", modelId: "gpt-5.4", thinkingLevel: "high" },
+        { harness: "pi", provider: "openai", modelId: "gpt-5.4" },
       ),
     ).toBe(true);
     // Explicit toThinkingLevel mismatch triggers a follow-up transition.
