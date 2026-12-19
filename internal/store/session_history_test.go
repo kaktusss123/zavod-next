@@ -481,3 +481,61 @@ func TestReadSessionHistoryCompactionPreservesCrossPageFinalizerChildOutcomesAnd
 		t.Fatalf("tc-sec events = %+v, want 1 redacted completed tool", secTools)
 	}
 }
+
+func TestHistoryCompactorSurvivesEntriesGrowth(t *testing.T) {
+	add := func(c *historyEventCompactor, seq *int64, kind domain.StreamEventKind, payload any) {
+		t.Helper()
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*seq++
+		if !c.tryAdd(domain.StreamEvent{Seq: *seq, SessionID: "s1", StreamID: "root", TurnID: "t1", Kind: kind, PayloadJSON: raw}) {
+			t.Fatalf("tryAdd rejected %s at seq %d", kind, *seq)
+		}
+	}
+	decode := func(raw json.RawMessage, dst any) {
+		t.Helper()
+		if err := json.Unmarshal(raw, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Thinking: deltas survive slice reallocation on an intervening context event.
+	tc, seq := newHistoryEventCompactor(), int64(0)
+	add(tc, &seq, domain.StreamEventKindThinking, domain.ThinkingEventPayload{Kind: domain.StreamEventKindThinking, Delta: true, Text: "a "})
+	add(tc, &seq, domain.StreamEventKindThinking, domain.ThinkingEventPayload{Kind: domain.StreamEventKindThinking, Delta: true, Text: "b "})
+	tc.entries = tc.entries[:len(tc.entries):len(tc.entries)]
+	add(tc, &seq, domain.StreamEventKindContext, domain.ContextEventPayload{Kind: domain.StreamEventKindContext, ContextUsed: 42, ContextLimit: 1000})
+	add(tc, &seq, domain.StreamEventKindThinking, domain.ThinkingEventPayload{Kind: domain.StreamEventKindThinking, Delta: true, Text: "c"})
+	add(tc, &seq, domain.StreamEventKindThinking, domain.ThinkingEventPayload{Kind: domain.StreamEventKindThinking, Delta: false, Finished: true})
+	thOut, err := tc.build()
+	if err != nil || len(thOut) != 2 || thOut[0].Seq != 1 || thOut[1].Seq != 3 {
+		t.Fatalf("thinking build = %d events (err=%v), want 2 ordered events", len(thOut), err)
+	}
+	var th domain.ThinkingEventPayload
+	var ctxEv domain.ContextEventPayload
+	decode(thOut[0].PayloadJSON, &th)
+	decode(thOut[1].PayloadJSON, &ctxEv)
+	if th.Text != "a b c" || !th.Finished || ctxEv.ContextUsed != 42 {
+		t.Fatalf("thinking=%+v context=%+v, want text='a b c' finished=true context=42", th, ctxEv)
+	}
+
+	// Message by ID: deltas survive slice reallocation on an intervening context event.
+	mc, seq := newHistoryEventCompactor(), int64(0)
+	add(mc, &seq, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Delta: true, Text: "x "})
+	add(mc, &seq, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Delta: true, Text: "y "})
+	mc.entries = mc.entries[:len(mc.entries):len(mc.entries)]
+	add(mc, &seq, domain.StreamEventKindContext, domain.ContextEventPayload{Kind: domain.StreamEventKindContext, ContextUsed: 99, ContextLimit: 1000})
+	add(mc, &seq, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Delta: true, Text: "z"})
+	msgOut, err := mc.build()
+	if err != nil || len(msgOut) != 2 || msgOut[0].Seq != 1 || msgOut[1].Seq != 3 {
+		t.Fatalf("message build = %d events (err=%v), want 2 ordered events", len(msgOut), err)
+	}
+	var msg domain.MessageEventPayload
+	decode(msgOut[0].PayloadJSON, &msg)
+	decode(msgOut[1].PayloadJSON, &ctxEv)
+	if msg.MessageID != "m1" || msg.Text != "x y z" || !msg.Delta || ctxEv.ContextUsed != 99 {
+		t.Fatalf("message=%+v context=%+v, want m1 'x y z' delta=true context=99", msg, ctxEv)
+	}
+}
