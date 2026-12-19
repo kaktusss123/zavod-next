@@ -208,6 +208,51 @@ describe("Session handoff UX components and draft submit flow", () => {
       unmount(feedComp);
     }
 
+    // Handoff omitting toThinkingLevel followed by a target turn running with a runtime default
+    // thinkingLevel must still render ONE divider (not a duplicate Model -> Model · high divider).
+    const omittedThinkingEvents: StreamEvent[] = [
+      events[0],
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "root",
+        createdAt: "2026-12-17T10:02:00Z",
+        payload: {
+          kind: "handoff",
+          fromHarness: "agy",
+          toHarness: "codex",
+          fromModelId: "gemini-3-pro",
+          fromThinkingLevel: "low",
+          toModelId: "gpt-5.4",
+          strategy: "full",
+        },
+      },
+      events[2],
+    ];
+    const omittedComp = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "root",
+        sessionId: "sess-1",
+        events: omittedThinkingEvents,
+        streams: [rootStream],
+        capabilities: [CODEX_CAP, AGY_CAP],
+      },
+    });
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0].querySelector('[data-transition-label="from"]')?.textContent?.trim()).toBe(
+        "Gemini 3 Pro · low",
+      );
+      expect(dividers[0].querySelector('[data-transition-label="to"]')?.textContent?.trim()).toBe(
+        "GPT-5.4",
+      );
+    } finally {
+      unmount(omittedComp);
+    }
+
     // Setting draft.pendingHandoff before sending must NOT render any divider in App's feed,
     // even when rootTurns already has a completed turn (the old preview trigger).
     const stores = createTestStores();

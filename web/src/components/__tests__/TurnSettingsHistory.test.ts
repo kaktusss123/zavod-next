@@ -529,4 +529,140 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
       unmount(component);
     }
   });
+
+  it("ignores not_sent/rejected attempts without breaking next-turn transition, and blocks dividers on uncertain deliveries", () => {
+    const events: StreamEvent[] = [
+      // Turn 1: completed on gpt-6.2-sol / medium
+      makeEvent(1, "t1", {
+        kind: "message",
+        role: "user",
+        text: "Turn 1",
+        deliveryAttemptId: "att-1",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(2, "t1", {
+        kind: "turn",
+        status: "completed",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+        },
+      }),
+      // Attempt 2: late Codex turn/start rejection -> emits rejected evidence + failed turn with sent runtimeSettings.
+      // Must NOT render a divider AND must NOT suppress t3's real transition from t1.
+      makeEvent(3, "t2-rej", {
+        kind: "message",
+        role: "user",
+        text: "Rejected send",
+        deliveryAttemptId: "att-2",
+        deliveryState: "not_sent",
+        inputMode: "send",
+      }),
+      makeEvent(4, "t2-rej", {
+        kind: "turn",
+        status: "started",
+        deliveryAttemptId: "att-2",
+        deliveryEvidence: "rejected",
+        errorCode: "codex_rpc_error",
+      }),
+      makeEvent(5, "t2-rej", {
+        kind: "turn",
+        status: "failed",
+        errorCode: "codex_rpc_error",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "bad-model", thinkingLevel: "high" },
+        },
+      }),
+      // Attempt 3: plain not_sent without runtimeSettings (e.g. payload_too_large).
+      makeEvent(6, "t2-nosend", {
+        kind: "message",
+        role: "user",
+        text: "Too large",
+        deliveryAttemptId: "att-3",
+        deliveryState: "not_sent",
+        inputMode: "send",
+      }),
+      // Turn 4: actual execution on gpt-6.3-astra / persistent -> MUST show t1 -> t4 divider.
+      makeEvent(7, "t4", {
+        kind: "message",
+        role: "user",
+        text: "Real send",
+        deliveryAttemptId: "att-4",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(8, "t4", {
+        kind: "turn",
+        status: "started",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
+        },
+      }),
+      // Attempt 5: agy written receipt that settles as deliveryState=uncertain (turn.status stays undefined).
+      // Must NOT render a divider AND must reset baseline so t6 does not jump across it.
+      makeEvent(9, "t5-unc", {
+        kind: "message",
+        role: "user",
+        text: "Uncertain write",
+        deliveryAttemptId: "att-5",
+        deliveryState: "uncertain",
+        inputMode: "send",
+      }),
+      makeEvent(
+        10,
+        "t5-unc",
+        {
+          kind: "turn",
+          status: "started",
+          deliveryAttemptId: "att-5",
+          deliveryEvidence: "written",
+          runtimeSettings: {
+            launch: { harness: "agy", modelId: "gemini-neon", thinkingLevel: "medium" },
+            observed: { modelId: "gemini-neon", thinkingLevel: "xhigh" },
+            scope: "session",
+          },
+        },
+        "",
+      ),
+      // Turn 6 after uncertain turn: must NOT jump across t5-unc.
+      makeEvent(11, "t6", {
+        kind: "message",
+        role: "user",
+        text: "After uncertain",
+        deliveryAttemptId: "att-6",
+        deliveryState: "delivered",
+        inputMode: "send",
+      }),
+      makeEvent(12, "t6", {
+        kind: "turn",
+        status: "started",
+        runtimeSettings: {
+          launch: { harness: "codex", modelId: "gpt-6.2-sol", thinkingLevel: "medium" },
+          sent: { modelId: "gpt-5-nano" },
+        },
+      }),
+    ];
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: { streamId: "root", sessionId: "sess-1", events, streams: [ROOT_STREAM] },
+    });
+
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0].querySelector('[data-transition-label="from"]')?.textContent?.trim()).toBe(
+        "gpt-6.2-sol · medium",
+      );
+      expect(dividers[0].querySelector('[data-transition-label="to"]')?.textContent?.trim()).toBe(
+        "gpt-6.3-astra · persistent",
+      );
+    } finally {
+      unmount(component);
+    }
+  });
 });

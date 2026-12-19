@@ -13,6 +13,13 @@ export interface TurnRuntimeSettingsSnapshot {
   readonly settings: RuntimeSettings;
   readonly final: boolean;
   readonly seq: number;
+  /**
+   * Session-scoped observation recorded on an earlier event of the same turn
+   * (e.g. Pi `agent_start`), preserved across a final `scope: "response"`
+   * snapshot so thinking-level transitions stay stable when provider
+   * `message_end` frames omit `thinkingLevel`.
+   */
+  readonly sessionObserved?: ExecutionSettings;
 }
 
 export interface ProvenResponseSettings {
@@ -29,8 +36,6 @@ export interface EffectiveTurnSettings {
   readonly provider?: string;
   readonly modelId?: string;
   readonly thinkingLevel?: string;
-  readonly serviceTier?: string;
-  readonly permissionMode?: string;
 }
 
 export interface TurnSettingsTransition {
@@ -94,6 +99,11 @@ export function hasRuntimeSettings(
  * merging fields across snapshots. A final snapshot always replaces a start
  * snapshot (even if less complete), and a start/receipt snapshot never rolls
  * back an already-recorded final snapshot.
+ *
+ * When a turn transitions from a `scope: "session"` start snapshot to a final
+ * `scope: "response"` snapshot, the turn's start-time `sessionObserved` is
+ * retained as a separate metadata field for divider stability (without mutating
+ * `settings.observed`). Any non-response final snapshot clears it.
  */
 export function selectTurnRuntimeSettings(
   current: TurnRuntimeSettingsSnapshot | undefined,
@@ -106,7 +116,22 @@ export function selectTurnRuntimeSettings(
     if (current.final && !final) return current;
     if (current.final === final && seq < current.seq) return current;
   }
-  return { settings: incoming, final, seq };
+
+  let sessionObserved: ExecutionSettings | undefined;
+  if (incoming.scope === "session" && incoming.observed) {
+    sessionObserved = incoming.observed;
+  } else if (final && incoming.scope === "response" && incoming.observed) {
+    sessionObserved =
+      current?.sessionObserved ??
+      (current?.settings.scope === "session" ? current.settings.observed : undefined);
+  }
+
+  return {
+    settings: incoming,
+    final,
+    seq,
+    ...(sessionObserved ? { sessionObserved } : {}),
+  };
 }
 
 export function formatExecutionModel(
@@ -160,6 +185,76 @@ export function extractProvenResponseSettings(
   };
 }
 
+function normalizeModelIdentity(
+  harness: string,
+  provider?: string,
+  modelId?: string,
+): { readonly provider?: string; readonly modelId?: string } {
+  const cleanProvider = presentString(provider);
+  const cleanModel = presentString(modelId);
+  if (!cleanModel) {
+    return cleanProvider ? { provider: cleanProvider } : {};
+  }
+  // Pi LaunchSpec/TurnSettings/handoff carry composite "provider/model" IDs
+  // (split on the first slash), while Pi observations split provider and modelId.
+  if (!cleanProvider && harness === "pi") {
+    const slash = cleanModel.indexOf("/");
+    if (slash > 0 && slash < cleanModel.length - 1) {
+      return {
+        provider: cleanModel.slice(0, slash),
+        modelId: cleanModel.slice(slash + 1),
+      };
+    }
+  }
+  return {
+    ...(cleanProvider ? { provider: cleanProvider } : {}),
+    modelId: cleanModel,
+  };
+}
+
+function sameModelIdentity(
+  a: Pick<EffectiveTurnSettings, "provider" | "modelId">,
+  b: Pick<EffectiveTurnSettings, "provider" | "modelId">,
+): boolean {
+  if (a.modelId !== b.modelId) return false;
+  if (a.provider !== undefined && b.provider !== undefined && a.provider !== b.provider) {
+    return false;
+  }
+  return true;
+}
+
+function makeEffectiveSettings(
+  harness: string,
+  provider: string | undefined,
+  modelId: string | undefined,
+  thinkingLevel: string | undefined,
+): EffectiveTurnSettings | undefined {
+  const normalized = normalizeModelIdentity(harness, provider, modelId);
+  if (!normalized.modelId) return undefined;
+  const thinking = presentString(thinkingLevel);
+  return {
+    harness,
+    ...(normalized.provider ? { provider: normalized.provider } : {}),
+    modelId: normalized.modelId,
+    ...(thinking ? { thinkingLevel: thinking } : {}),
+  };
+}
+
+function matchingThinkingFrom(
+  harness: string,
+  target: { readonly provider?: string; readonly modelId: string },
+  fallback?: ExecutionSettings,
+): string | undefined {
+  if (!fallback) return undefined;
+  const fallbackThinking = presentString(fallback.thinkingLevel);
+  if (!fallbackThinking) return undefined;
+  const fallbackModel = normalizeModelIdentity(harness, fallback.provider, fallback.modelId);
+  if (fallbackModel.modelId && !sameModelIdentity(target, fallbackModel)) {
+    return undefined;
+  }
+  return fallbackThinking;
+}
+
 /**
  * Resolves the effective settings a turn actually ran (or started) with across
  * all harnesses:
@@ -167,13 +262,16 @@ export function extractProvenResponseSettings(
  *   2. session-scoped observed settings (agy configOptions, Pi active session)
  *   3. per-turn wire settings (`sent`, e.g. Codex `turn/start`)
  *   4. thread-scoped observed settings (Codex default thread model/effort)
- *   5. process launch settings only when no fresher layer recorded a model
+ *
+ * Immutable process `launch` settings are intentionally never used as a model
+ * fallback because a reused process keeps its initial `launch` across live
+ * switches; only `launch.harness` supplies the process's invariant harness name.
  */
 export function extractEffectiveTurnSettings(
   snapshot?: TurnRuntimeSettingsSnapshot,
 ): EffectiveTurnSettings | undefined {
   if (!snapshot) return undefined;
-  const { settings } = snapshot;
+  const { settings, sessionObserved } = snapshot;
   const observed = isRuntimeSettingsScope(settings.scope) ? settings.observed : undefined;
   const scope = observed ? settings.scope : undefined;
   const sent = settings.sent;
@@ -186,110 +284,54 @@ export function extractEffectiveTurnSettings(
   if (!harness) return undefined;
 
   if (scope === "response" && observed) {
-    const modelId = presentString(observed.modelId);
-    if (!modelId) return undefined;
-    const provider = presentString(observed.provider);
-    const thinkingLevel = presentString(observed.thinkingLevel);
-    const serviceTier = presentString(observed.serviceTier);
-    const permissionMode = presentString(observed.permissionMode);
-    return {
-      harness,
-      ...(provider ? { provider } : {}),
-      modelId,
-      ...(thinkingLevel ? { thinkingLevel } : {}),
-      ...(serviceTier ? { serviceTier } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
-    };
+    const model = normalizeModelIdentity(harness, observed.provider, observed.modelId);
+    if (!model.modelId) return undefined;
+    const target = { provider: model.provider, modelId: model.modelId };
+    const thinking =
+      presentString(observed.thinkingLevel) ??
+      matchingThinkingFrom(harness, target, sessionObserved) ??
+      matchingThinkingFrom(harness, target, sent);
+    return makeEffectiveSettings(harness, model.provider, model.modelId, thinking);
   }
 
   if (scope === "session" && observed) {
-    const observedModel = presentString(observed.modelId);
-    const modelId = observedModel ?? presentString(sent?.modelId);
-    if (modelId) {
-      const provider = observedModel
-        ? presentString(observed.provider)
-        : presentString(sent?.provider);
-      const thinkingLevel =
-        presentString(observed.thinkingLevel) ?? presentString(sent?.thinkingLevel);
-      const serviceTier =
-        presentString(observed.serviceTier) ?? presentString(sent?.serviceTier);
-      const permissionMode =
-        presentString(observed.permissionMode) ?? presentString(sent?.permissionMode);
-      return {
-        harness,
-        ...(provider ? { provider } : {}),
-        modelId,
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-        ...(serviceTier ? { serviceTier } : {}),
-        ...(permissionMode ? { permissionMode } : {}),
-      };
+    const observedModel = normalizeModelIdentity(harness, observed.provider, observed.modelId);
+    if (observedModel.modelId) {
+      const target = { provider: observedModel.provider, modelId: observedModel.modelId };
+      const thinking =
+        presentString(observed.thinkingLevel) ??
+        matchingThinkingFrom(harness, target, sent);
+      return makeEffectiveSettings(harness, observedModel.provider, observedModel.modelId, thinking);
     }
+    const sentModel = normalizeModelIdentity(harness, sent?.provider, sent?.modelId);
+    if (sentModel.modelId) {
+      return makeEffectiveSettings(harness, sentModel.provider, sentModel.modelId, sent?.thinkingLevel);
+    }
+    return undefined;
   }
 
-  const sentModel = presentString(sent?.modelId);
-  if (sentModel) {
-    const provider = presentString(sent?.provider);
+  const sentModel = normalizeModelIdentity(harness, sent?.provider, sent?.modelId);
+  if (sentModel.modelId) {
+    const target = { provider: sentModel.provider, modelId: sentModel.modelId };
     const threadObs = scope === "thread" ? observed : undefined;
-    const threadObsModel = presentString(threadObs?.modelId);
-    const threadMatchesSent =
-      threadObs !== undefined && (!threadObsModel || threadObsModel === sentModel);
-    const thinkingLevel =
+    const thinking =
       presentString(sent?.thinkingLevel) ??
-      (threadMatchesSent ? presentString(threadObs?.thinkingLevel) : undefined);
-    const serviceTier =
-      presentString(sent?.serviceTier) ??
-      (threadMatchesSent ? presentString(threadObs?.serviceTier) : undefined);
-    const permissionMode =
-      presentString(sent?.permissionMode) ??
-      (threadMatchesSent ? presentString(threadObs?.permissionMode) : undefined);
-    return {
-      harness,
-      ...(provider ? { provider } : {}),
-      modelId: sentModel,
-      ...(thinkingLevel ? { thinkingLevel } : {}),
-      ...(serviceTier ? { serviceTier } : {}),
-      ...(permissionMode ? { permissionMode } : {}),
-    };
+      matchingThinkingFrom(harness, target, threadObs);
+    return makeEffectiveSettings(harness, sentModel.provider, sentModel.modelId, thinking);
   }
 
   if (scope === "thread" && observed) {
-    const modelId = presentString(observed.modelId);
-    if (modelId) {
-      const provider = presentString(observed.provider);
-      const thinkingLevel =
-        presentString(sent?.thinkingLevel) ?? presentString(observed.thinkingLevel);
-      const serviceTier =
-        presentString(sent?.serviceTier) ?? presentString(observed.serviceTier);
-      const permissionMode =
-        presentString(sent?.permissionMode) ?? presentString(observed.permissionMode);
-      return {
-        harness,
-        ...(provider ? { provider } : {}),
-        modelId,
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-        ...(serviceTier ? { serviceTier } : {}),
-        ...(permissionMode ? { permissionMode } : {}),
-      };
+    const threadModel = normalizeModelIdentity(harness, observed.provider, observed.modelId);
+    if (threadModel.modelId) {
+      const target = { provider: threadModel.provider, modelId: threadModel.modelId };
+      const thinking =
+        matchingThinkingFrom(harness, target, sent) ??
+        presentString(observed.thinkingLevel);
+      return makeEffectiveSettings(harness, threadModel.provider, threadModel.modelId, thinking);
     }
   }
 
-  const launchModel = presentString(launch?.modelId);
-  if (!launchModel) return undefined;
-  const provider = presentString(launch?.provider);
-  const thinkingLevel =
-    presentString(sent?.thinkingLevel) ?? presentString(launch?.thinkingLevel);
-  const serviceTier =
-    presentString(sent?.serviceTier) ?? presentString(launch?.serviceTier);
-  const permissionMode =
-    presentString(sent?.permissionMode) ?? presentString(launch?.permissionMode);
-  return {
-    harness,
-    ...(provider ? { provider } : {}),
-    modelId: launchModel,
-    ...(thinkingLevel ? { thinkingLevel } : {}),
-    ...(serviceTier ? { serviceTier } : {}),
-    ...(permissionMode ? { permissionMode } : {}),
-  };
+  return undefined;
 }
 
 export function computeEffectiveSettingsTransition(
@@ -298,14 +340,9 @@ export function computeEffectiveSettingsTransition(
 ): TurnSettingsTransition | undefined {
   if (!from || !to) return undefined;
 
-  const providerChanged =
-    from.provider !== undefined &&
-    to.provider !== undefined &&
-    from.provider !== to.provider;
   const changed =
     from.harness !== to.harness ||
-    from.modelId !== to.modelId ||
-    providerChanged ||
+    !sameModelIdentity(from, to) ||
     from.thinkingLevel !== to.thinkingLevel;
   return changed ? { from, to } : undefined;
 }
@@ -345,22 +382,33 @@ export function sameTurnSettingsTransition(
 
 export function buildHandoffTransition(
   payload: HandoffEventPayload,
-  prevTurnSnapshot?: TurnRuntimeSettingsSnapshot,
+  prevEffective?: EffectiveTurnSettings,
 ): TurnSettingsTransition {
-  const prev = extractEffectiveTurnSettings(prevTurnSnapshot);
-  const prevMatchesFrom = prev !== undefined && prev.harness === payload.fromHarness;
-  const explicitFromModel = presentString(payload.fromModelId);
-  const fromModelId = explicitFromModel ?? (prevMatchesFrom ? prev.modelId : undefined);
-  const fromProvider = !explicitFromModel && prevMatchesFrom ? prev.provider : undefined;
+  const prevMatchesFrom =
+    prevEffective !== undefined && prevEffective.harness === payload.fromHarness;
+  const explicitFrom = normalizeModelIdentity(
+    payload.fromHarness,
+    undefined,
+    payload.fromModelId,
+  );
+  const fromModelId = explicitFrom.modelId ?? (prevMatchesFrom ? prevEffective.modelId : undefined);
+  const fromProvider = explicitFrom.modelId
+    ? explicitFrom.provider
+    : prevMatchesFrom
+      ? prevEffective.provider
+      : undefined;
   const prevModelMatchesFrom =
     prevMatchesFrom &&
-    (!explicitFromModel ||
-      prev.modelId === explicitFromModel ||
-      formatExecutionModel(prev) === explicitFromModel);
+    (!explicitFrom.modelId || sameModelIdentity(prevEffective, explicitFrom));
   const fromThinkingLevel =
     presentString(payload.fromThinkingLevel) ??
-    (prevModelMatchesFrom ? prev.thinkingLevel : undefined);
-  const toModelId = presentString(payload.toModelId);
+    (prevModelMatchesFrom ? prevEffective.thinkingLevel : undefined);
+
+  const normalizedTo = normalizeModelIdentity(
+    payload.toHarness,
+    undefined,
+    payload.toModelId,
+  );
   const toThinkingLevel = presentString(payload.toThinkingLevel);
 
   return {
@@ -372,7 +420,8 @@ export function buildHandoffTransition(
     },
     to: {
       harness: payload.toHarness,
-      ...(toModelId ? { modelId: toModelId } : {}),
+      ...(normalizedTo.provider ? { provider: normalizedTo.provider } : {}),
+      ...(normalizedTo.modelId ? { modelId: normalizedTo.modelId } : {}),
       ...(toThinkingLevel ? { thinkingLevel: toThinkingLevel } : {}),
     },
   };
@@ -380,9 +429,9 @@ export function buildHandoffTransition(
 
 /**
  * Checks whether a turn immediately following a committed handoff event still
- * matches the handoff's target settings (accounting for composite "provider/model"
- * IDs in `HandoffEventPayload.toModelId` vs split `(provider, modelId)` in turn
- * observations), so a normal handoff renders one divider rather than two.
+ * matches the handoff's target settings, so a single handoff renders one divider.
+ * Unspecified optional fields on the handoff target (`toModelId`, `toThinkingLevel`)
+ * accept the target runtime's native defaults without emitting a second divider.
  */
 export function matchesHandoffTarget(
   handoffTo: EffectiveTurnSettings,
@@ -390,10 +439,14 @@ export function matchesHandoffTarget(
 ): boolean {
   if (!turnEffective) return true;
   if (handoffTo.harness !== turnEffective.harness) return false;
-  if (!handoffTo.modelId) return true;
-  const modelMatches =
-    handoffTo.modelId === turnEffective.modelId ||
-    (!handoffTo.provider && handoffTo.modelId === formatExecutionModel(turnEffective));
-  if (!modelMatches) return false;
-  return handoffTo.thinkingLevel === turnEffective.thinkingLevel;
+  if (handoffTo.modelId && !sameModelIdentity(handoffTo, turnEffective)) {
+    return false;
+  }
+  if (
+    handoffTo.thinkingLevel &&
+    handoffTo.thinkingLevel !== turnEffective.thinkingLevel
+  ) {
+    return false;
+  }
+  return true;
 }

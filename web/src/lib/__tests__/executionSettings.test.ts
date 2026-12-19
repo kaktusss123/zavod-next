@@ -191,7 +191,7 @@ describe("projectStreamTurns execution settings selection", () => {
     });
   });
 
-  it("clears previous observed settings when a later final snapshot has only launch", () => {
+  it("clears previous observed settings and divider when a later final snapshot has only launch", () => {
     const events = makeEvents([
       ...provenTurn("t1", BASE),
       ...provenTurn("t2", { ...BASE, modelId: "gpt-5.4" }),
@@ -211,9 +211,10 @@ describe("projectStreamTurns execution settings selection", () => {
     expect(turns[1].runtimeSettings?.settings.observed).toBeUndefined();
     expect(turns[1].runtimeSettings?.settings.launch?.modelId).toBe("gpt-5.4");
     expect(extractProvenResponseSettings(turns[1].runtimeSettings)).toBeUndefined();
+    expect(extractEffectiveTurnSettings(turns[1].runtimeSettings)).toBeUndefined();
     expect(
-      computeTurnSettingsTransition(turns[0].runtimeSettings, turns[1].runtimeSettings)?.to.modelId,
-    ).toBe("gpt-5.4");
+      computeTurnSettingsTransition(turns[0].runtimeSettings, turns[1].runtimeSettings),
+    ).toBeUndefined();
   });
 
   it("emits transition immediately on started turn while keeping proven response final-only and never rolling back a final snapshot", () => {
@@ -256,7 +257,6 @@ describe("projectStreamTurns execution settings selection", () => {
         provider: "openai",
         modelId: "gpt-5.2",
         thinkingLevel: "high",
-        permissionMode: "workspace_write",
       },
       to: {
         harness: "codex",
@@ -411,6 +411,11 @@ describe("projectStreamTurns settings transition boundaries", () => {
 
   it.each([
     { name: "missing runtimeSettings", mid: undefined as RuntimeSettings | undefined },
+    { name: "launch only (stale process startup)", mid: { launch: BASE } as RuntimeSettings },
+    {
+      name: "partial session without modelId (agy race)",
+      mid: { launch: BASE, observed: { permissionMode: "auto" }, scope: "session" } as RuntimeSettings,
+    },
     {
       name: "ambiguous response without modelId",
       mid: {
@@ -419,7 +424,7 @@ describe("projectStreamTurns settings transition boundaries", () => {
         scope: "response",
       } as RuntimeSettings,
     },
-  ])("does not jump over intermediate turn with $name", ({ mid }) => {
+  ])("does not jump over intermediate turn or fabricate launch revert with $name", ({ mid }) => {
     const events = makeEvents([
       ...provenTurn("t1", BASE),
       { turnId: "t2", payload: { kind: "message", role: "user", text: "Middle" } },
@@ -584,8 +589,180 @@ describe("projectStreamTurns settings transition boundaries", () => {
     expect(computeTurnSettingsTransition(piTurns[1].runtimeSettings, piTurns[2].runtimeSettings)).toBeUndefined();
   });
 
-  it("builds handoff transitions with thinking fallback, target matching, and displayName formatting", () => {
-    const prevSnapshot: TurnRuntimeSettingsSnapshot = {
+  it("normalizes Pi composite sent vs split observed and keeps thinking stable when message_end omits thinkingLevel", () => {
+    // 1. Composite sent ("openai/gpt-5.2") matches split observed ({ provider: "openai", modelId: "gpt-5.2" }).
+    const compositeVsSplit = makeEvents([
+      {
+        turnId: "p1",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5.2", thinkingLevel: "low" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5.2", thinkingLevel: "low" },
+            scope: "response",
+          },
+        },
+      },
+      {
+        turnId: "p2",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5.2", thinkingLevel: "low" },
+            sent: { harness: "pi", modelId: "openai/gpt-5.2", thinkingLevel: "low" },
+          },
+        },
+      },
+      {
+        turnId: "p3",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5.2", thinkingLevel: "low" },
+            sent: { harness: "pi", modelId: "azure/gpt-5.2", thinkingLevel: "low" },
+          },
+        },
+      },
+    ]);
+    const cvTurns = projectStreamTurns(compositeVsSplit, "root");
+    expect(computeTurnSettingsTransition(cvTurns[0].runtimeSettings, cvTurns[1].runtimeSettings)).toBeUndefined();
+    expect(computeTurnSettingsTransition(cvTurns[1].runtimeSettings, cvTurns[2].runtimeSettings)).toEqual({
+      from: { harness: "pi", provider: "openai", modelId: "gpt-5.2", thinkingLevel: "low" },
+      to: { harness: "pi", provider: "azure", modelId: "gpt-5.2", thinkingLevel: "low" },
+    });
+
+    // 2. Pi model-only message_end (omitting thinkingLevel) preserves the turn's own session thinkingLevel
+    //    when model matches, so unchanged follow-ups do not flicker and thinking switches persist after completion.
+    const modelOnlyEvents = makeEvents([
+      {
+        turnId: "m1",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "low" },
+            scope: "session",
+          },
+        },
+      },
+      {
+        turnId: "m1",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5" },
+            scope: "response",
+          },
+        },
+      },
+      {
+        turnId: "m2",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "low" },
+            scope: "session",
+          },
+        },
+      },
+      {
+        turnId: "m3",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            sent: { harness: "pi", thinkingLevel: "high" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "high" },
+            scope: "session",
+          },
+        },
+      },
+      {
+        turnId: "m3",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            sent: { harness: "pi", thinkingLevel: "high" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5" },
+            scope: "response",
+          },
+        },
+      },
+      // Mismatched response model must NOT inherit start-time sessionObserved thinkingLevel.
+      {
+        turnId: "m4",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            observed: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "high" },
+            scope: "session",
+          },
+        },
+      },
+      {
+        turnId: "m4",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "pi", modelId: "openai/gpt-5", thinkingLevel: "low" },
+            observed: { harness: "pi", provider: "actual", modelId: "other-model" },
+            scope: "response",
+          },
+        },
+      },
+    ]);
+    const moTurns = projectStreamTurns(modelOnlyEvents, "root");
+    // TurnSettingsPanel honesty stays intact: response without thinkingLevel is still NOT fully proven.
+    expect(extractProvenResponseSettings(moTurns[0].runtimeSettings)).toBeUndefined();
+    // Unchanged m2 does not flicker.
+    expect(computeTurnSettingsTransition(moTurns[0].runtimeSettings, moTurns[1].runtimeSettings)).toBeUndefined();
+    // Thinking-only switch m1 -> m3 persists even after m3 completes without thinkingLevel in message_end.
+    expect(computeTurnSettingsTransition(moTurns[1].runtimeSettings, moTurns[2].runtimeSettings)).toEqual({
+      from: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "low" },
+      to: { harness: "pi", provider: "openai", modelId: "gpt-5", thinkingLevel: "high" },
+    });
+    // m4 observed a different model -> does not carry over "high" from openai/gpt-5.
+    expect(extractEffectiveTurnSettings(moTurns[3].runtimeSettings)).toEqual({
+      harness: "pi",
+      provider: "actual",
+      modelId: "other-model",
+    });
+
+    // 3. In scope: "session", sent.thinkingLevel from a mismatched sent.modelId is NOT merged onto observed.modelId.
+    expect(
+      extractEffectiveTurnSettings({
+        settings: {
+          launch: { harness: "pi", modelId: "openai/gpt-5" },
+          sent: { harness: "pi", modelId: "openai/old-model", thinkingLevel: "high" },
+          observed: { harness: "pi", provider: "openai", modelId: "gpt-5" },
+          scope: "session",
+        },
+        final: false,
+        seq: 10,
+      }),
+    ).toEqual({
+      harness: "pi",
+      provider: "openai",
+      modelId: "gpt-5",
+    });
+  });
+
+  it("builds handoff transitions with thinking fallback, target matching (including omitted toThinkingLevel), and displayName formatting", () => {
+    const prevEffective = extractEffectiveTurnSettings({
       settings: {
         launch: { harness: "agy", modelId: "gemini-neon", thinkingLevel: "xhigh" },
         observed: { modelId: "gemini-neon", thinkingLevel: "xhigh" },
@@ -593,7 +770,7 @@ describe("projectStreamTurns settings transition boundaries", () => {
       },
       final: true,
       seq: 2,
-    };
+    });
     const legacyHandoff = buildHandoffTransition(
       {
         kind: "handoff",
@@ -604,15 +781,29 @@ describe("projectStreamTurns settings transition boundaries", () => {
         toThinkingLevel: "persistent",
         strategy: "full",
       },
-      prevSnapshot,
+      prevEffective,
     );
     expect(legacyHandoff).toEqual({
       from: { harness: "agy", modelId: "gemini-neon", thinkingLevel: "xhigh" },
       to: { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "persistent" },
     });
+    const piHandoff = buildHandoffTransition({
+      kind: "handoff",
+      fromHarness: "agy",
+      toHarness: "pi",
+      fromModelId: "gemini-neon",
+      toModelId: "openai/gpt-5.4",
+      strategy: "full",
+    });
+    expect(piHandoff.to).toEqual({
+      harness: "pi",
+      provider: "openai",
+      modelId: "gpt-5.4",
+    });
+    // Omitted toThinkingLevel matches a target turn running with runtime default thinkingLevel.
     expect(
       matchesHandoffTarget(
-        { harness: "pi", modelId: "openai/gpt-5.4", thinkingLevel: "high" },
+        piHandoff.to,
         extractEffectiveTurnSettings({
           settings: {
             observed: { harness: "pi", provider: "openai", modelId: "gpt-5.4", thinkingLevel: "high" },
@@ -623,6 +814,13 @@ describe("projectStreamTurns settings transition boundaries", () => {
         }),
       ),
     ).toBe(true);
+    // Explicit toThinkingLevel mismatch triggers a follow-up transition.
+    expect(
+      matchesHandoffTarget(
+        { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "low" },
+        { harness: "codex", modelId: "gpt-6.3-astra", thinkingLevel: "high" },
+      ),
+    ).toBe(false);
     expect(
       formatTransitionModel(
         { harness: "codex", modelId: "gpt-6.3-astra" },

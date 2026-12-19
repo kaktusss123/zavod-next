@@ -14,10 +14,10 @@
   import {
     buildHandoffTransition,
     computeEffectiveSettingsTransition,
-    computeTurnSettingsTransition,
     extractEffectiveTurnSettings,
     matchesHandoffTarget,
     sameTurnSettingsTransition,
+    type EffectiveTurnSettings,
     type TurnSettingsTransition,
   } from "../../lib/executionSettings.js";
   import {
@@ -240,6 +240,35 @@
     Extract<FeedRow, { kind: "turn" }>
   > = Object.create(null);
 
+  function classifyTurnForTransition(
+    turn: XRayTurn,
+  ): "unexecuted" | "uncertain" | "executed" {
+    const primaryDelivery = turn.deliveryAttemptId
+      ? turn.userMessages.find((m) => m.deliveryAttemptId === turn.deliveryAttemptId)?.delivery
+      : turn.userMessages[0]?.delivery;
+    const outcome = primaryDelivery?.outcome;
+    if (
+      turn.status === "uncertain" ||
+      turn.deliveryState === "uncertain" ||
+      outcome === "uncertain"
+    ) {
+      return "uncertain";
+    }
+    const hasStartedOrCompletedTurn =
+      turn.status === "started" ||
+      turn.status === "completed" ||
+      turn.status === "interrupted";
+    if (
+      !hasStartedOrCompletedTurn &&
+      (turn.deliveryState === "not_sent" ||
+        outcome === "not_sent" ||
+        outcome === "rejected")
+    ) {
+      return "unexecuted";
+    }
+    return "executed";
+  }
+
   const feedRows = $derived.by<FeedRow[]>(() => {
     const rootHandoffEvents = isRootStream
       ? (indexedHandoffEvents ?? events).filter(
@@ -256,15 +285,15 @@
 
     let hi = 0;
     let lastHandoff: TurnSettingsTransition | undefined;
+    let lastExecutedSettings: EffectiveTurnSettings | undefined;
     for (let turnIndex = 0; turnIndex < turns.length; turnIndex += 1) {
       const turn = turns[turnIndex];
       const turnSeq = turn.firstSeq ?? Number.MAX_SAFE_INTEGER;
-      const prevTurn = turnIndex > 0 ? turns[turnIndex - 1] : undefined;
       while (hi < rootHandoffEvents.length && rootHandoffEvents[hi].seq < turnSeq) {
         const hev = rootHandoffEvents[hi];
         const handoffTransition = buildHandoffTransition(
           hev.payload,
-          lastHandoff ? undefined : prevTurn?.runtimeSettings,
+          lastHandoff ? undefined : lastExecutedSettings,
         );
         rows.push({
           kind: "handoff",
@@ -277,20 +306,26 @@
       }
 
       let transition: TurnSettingsTransition | undefined;
-      if (isRootStream && turn.status !== "uncertain") {
-        if (lastHandoff) {
+      if (isRootStream) {
+        const turnKind = classifyTurnForTransition(turn);
+        if (turnKind === "executed") {
           const turnEffective = extractEffectiveTurnSettings(turn.runtimeSettings);
-          if (!matchesHandoffTarget(lastHandoff.to, turnEffective)) {
-            transition = computeEffectiveSettingsTransition(lastHandoff.to, turnEffective);
+          if (lastHandoff) {
+            if (!matchesHandoffTarget(lastHandoff.to, turnEffective)) {
+              transition = computeEffectiveSettingsTransition(lastHandoff.to, turnEffective);
+            }
+            lastHandoff = undefined;
+          } else if (lastExecutedSettings) {
+            transition = computeEffectiveSettingsTransition(lastExecutedSettings, turnEffective);
           }
-        } else if (prevTurn && prevTurn.status !== "uncertain") {
-          transition = computeTurnSettingsTransition(
-            prevTurn.runtimeSettings,
-            turn.runtimeSettings,
-          );
+          lastExecutedSettings = turnEffective;
+        } else if (turnKind === "uncertain") {
+          lastHandoff = undefined;
+          lastExecutedSettings = undefined;
         }
+        // "unexecuted" (proven not_sent / rejected before start) neither renders a divider
+        // nor clobbers lastExecutedSettings / lastHandoff for the next real turn.
       }
-      lastHandoff = undefined;
 
       const prev = prevTurnRowsById[turn.id];
       const row: Extract<FeedRow, { kind: "turn" }> =
@@ -310,8 +345,7 @@
       rows.push(row);
     }
 
-    const lastTurn = turns.length > 0 ? turns[turns.length - 1] : undefined;
-    let tailHandoffPrev = lastTurn?.runtimeSettings;
+    let tailHandoffPrev = lastHandoff ? undefined : lastExecutedSettings;
     while (hi < rootHandoffEvents.length) {
       const hev = rootHandoffEvents[hi];
       rows.push({
