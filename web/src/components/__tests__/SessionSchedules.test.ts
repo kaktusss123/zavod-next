@@ -617,3 +617,189 @@ it("keeps open playbook editor intact when checking, pausing, or dismissing a ru
     expect(dialog.querySelector("textarea")).toBeNull();
   } finally { await unmount(component); }
 });
+
+it("locks form fields while a submission is in flight and restores editing on conflict or rule action", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    const book = { id: "p", name: "Review", version: 1, text: "Old v1" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
+    view.rules = [{
+      id: "r1", sessionId: summary.id, revision: 1, state: "active", alert: "unavailable",
+      spec: { reason: "Inbox rule", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
+      instruction: book,
+    }];
+    await refresh();
+
+    // 1. Playbook instruction draft: disabled while save_playbook is pending, editable again after 409 conflict.
+    button("Изменить текст").click();
+    await flushAll();
+    const nameInput = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
+    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    textArea.value = "Локальная правка v2";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    let rejectSave!: (err: unknown) => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((_res, rej) => { rejectSave = rej; }));
+    button("Сохранить инструкцию").click();
+    await flushAll();
+
+    const bookFieldset = dialog.querySelector<HTMLFieldSetElement>("form fieldset");
+    expect(bookFieldset?.disabled).toBe(true);
+    expect(nameInput.matches(":disabled")).toBe(true);
+    expect(textArea.matches(":disabled")).toBe(true);
+    expect(button("Закрыть форму").matches(":disabled")).toBe(true);
+
+    view.playbooks = [{ ...book, version: 2, text: "Удалённая v2" }];
+    view.seq++;
+    rejectSave(new ApiError(409, "conflict", "Stale version"));
+    await flushAll();
+
+    expect(bookFieldset?.disabled).toBe(false);
+    expect(nameInput.matches(":disabled")).toBe(false);
+    expect(textArea.matches(":disabled")).toBe(false);
+    expect(textArea.value).toBe("Локальная правка v2");
+    expect(button("Править поверх v2").matches(":disabled")).toBe(false);
+    expect(button("Как новую").matches(":disabled")).toBe(false);
+
+    // Clicking rule actions while instruction editor is open disables the editor during flight and keeps it editable after.
+    button("Править поверх v2").click();
+    await flushAll();
+    let resolveCheck!: () => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((res) => { resolveCheck = res; }));
+    button("Проверить сейчас").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(true);
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.matches(":disabled")).toBe(true);
+    view.seq++;
+    resolveCheck();
+    await flushAll();
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.matches(":disabled")).toBe(false);
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Локальная правка v2");
+
+    api.changeSchedule.mockImplementation(async (_n, _s, body) => {
+      view.seq++;
+      if (body.action === "pause") {
+        view.rules[0]!.state = "paused";
+        view.rules[0]!.revision++;
+      } else if (body.action === "dismiss") {
+        view.rules[0]!.alert = undefined;
+      } else if (body.action === "save_playbook" && body.playbook) {
+        view.playbooks = [{ ...body.playbook, id: "p", version: 3 }];
+      }
+    });
+    button("Скрыть сигнал").click();
+    await flushAll();
+    button("Пауза").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Локальная правка v2");
+    button("Сохранить инструкцию").click();
+    await flushAll();
+    expect(dialog.querySelector("textarea")).toBeNull();
+
+    // 2. Playbook schedule form: inputs and select are disabled while create is pending.
+    button("Ежедневно").click();
+    await flushAll();
+    let resolvePlaySchedule!: () => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((res) => { resolvePlaySchedule = res; }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.matches(":disabled")).toBe(true);
+    expect(dialog.querySelector<HTMLSelectElement>("select")?.matches(":disabled")).toBe(true);
+    view.seq++;
+    resolvePlaySchedule();
+    await flushAll();
+    expect(dialog.querySelector("form")).toBeNull();
+
+    // 3. Ordinary schedule form: fields are disabled while pending and restored with text on 409.
+    button("Новое поручение").click();
+    await flushAll();
+    const reason = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
+    reason.value = "Проверить релиз";
+    reason.dispatchEvent(new Event("input", { bubbles: true }));
+    const at = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
+    at.value = "2099-01-01T10:00";
+    at.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    let rejectRule!: (err: unknown) => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((_res, rej) => { rejectRule = rej; }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(true);
+    expect(reason.matches(":disabled")).toBe(true);
+    expect(dialog.querySelector<HTMLSelectElement>("select")?.matches(":disabled")).toBe(true);
+
+    rejectRule(new ApiError(409, "conflict", "Stale seq"));
+    await flushAll();
+    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(false);
+    expect(reason.matches(":disabled")).toBe(false);
+    expect(reason.value).toBe("Проверить релиз");
+  } finally { await unmount(component); }
+});
+
+it("resets watch analysis limits on reconnect while preserving ordinary and playbook drafts", async () => {
+  const { component, view, refresh, setOnline, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsWatch = view.supportsPlaybooks = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Explain" };
+    const book = { id: "p", name: "Daily", version: 1, text: "Summarize" };
+    view.playbooks = [book];
+    view.rules = [{
+      id: "w1", sessionId: summary.id, revision: 1, state: "active",
+      spec: { bindingId: "repo", reason: "Watch HEAD", zone: "UTC", at: "10:00", daily: false },
+      watch: { initialHead: "A", head: "A", projectName: "repo", unavailable: false },
+      analysisPlan: "watch-plan-1",
+    }];
+    await refresh();
+
+    const limitInput = () => dialog.querySelector<HTMLInputElement>('input[type="number"]')!;
+    limitInput().value = "6";
+    limitInput().dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(limitInput().value).toBe("6");
+
+    // Open playbook instruction draft alongside the watch card, then disconnect/reconnect.
+    button("Новая инструкция").click();
+    await flushAll();
+    const bookName = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
+    bookName.value = "Черновик инструкции";
+    bookName.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    await setOnline(false);
+    await setOnline(true);
+
+    expect(limitInput().value).toBe("1");
+    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='100']")?.value).toBe("Черновик инструкции");
+    button("Закрыть форму").click();
+    await flushAll();
+
+    // Playbook schedule draft survives reconnect.
+    button("Ежедневно").click();
+    await flushAll();
+    const playRuleReason = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
+    playRuleReason.value = "Утренний разбор";
+    playRuleReason.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    await setOnline(false);
+    await setOnline(true);
+    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.value).toBe("Утренний разбор");
+    button("Назад").click();
+    await flushAll();
+
+    // Ordinary schedule draft survives reconnect.
+    button("Новое поручение").click();
+    await flushAll();
+    const ordinaryReason = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
+    ordinaryReason.value = "Проверить деплой";
+    ordinaryReason.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    await setOnline(false);
+    await setOnline(true);
+    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.value).toBe("Проверить деплой");
+  } finally { await unmount(component); }
+});

@@ -86,27 +86,29 @@
   {#if draft}
     {@const latest = current(draft.id)}
     {@const conflict = draft.id && latest?.version !== draft.version}
-    <form class="space-y-2" onsubmit={e => { e.preventDefault(); if (!conflict) void submit({action:"save_playbook",playbook:draft}); }}>
-      <label>Название<input required maxlength="100" bind:value={draft.name} /></label>
-      <label>Текст инструкции<textarea required rows="4" maxlength="4000" bind:value={draft.text}></textarea></label>
-      <p>Сохранение не запускает Pi. В действующих правилах останется прежняя редакция.</p>
-      {#if conflict}
-        <p role="alert">Редакция изменилась. Ваш черновик остался в форме.</p>
-        {#if latest}
-          {#key latest.version}
-            <details class="space-y-2">
-              <summary class="cursor-pointer py-1 text-accent">Сравнить с v{latest.version} · {latest.name}</summary>
-              <div class="max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-white/5 p-2">{latest.text}</div>
-              <p>В следующую редакцию войдут название и текст из формы. Перенесите нужные изменения вручную.</p>
-              <button type="button" onclick={() => { if (draft) draft.version = latest.version; }}>Править поверх v{latest.version}</button>
-            </details>
-          {/key}
+    <form onsubmit={e => { e.preventDefault(); if (!conflict) void submit({action:"save_playbook",playbook:draft}); }}>
+      <fieldset disabled={busy} class="m-0 min-w-0 space-y-2 border-0 p-0">
+        <label>Название<input required maxlength="100" bind:value={draft.name} /></label>
+        <label>Текст инструкции<textarea required rows="4" maxlength="4000" bind:value={draft.text}></textarea></label>
+        <p>Сохранение не запускает Pi. В действующих правилах останется прежняя редакция.</p>
+        {#if conflict}
+          <p role="alert">Редакция изменилась. Ваш черновик остался в форме.</p>
+          {#if latest}
+            {#key latest.version}
+              <details class="space-y-2">
+                <summary class="cursor-pointer py-1 text-accent">Сравнить с v{latest.version} · {latest.name}</summary>
+                <div class="max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-white/5 p-2">{latest.text}</div>
+                <p>В следующую редакцию войдут название и текст из формы. Перенесите нужные изменения вручную.</p>
+                <button type="button" onclick={() => { if (draft) draft.version = latest.version; }}>Править поверх v{latest.version}</button>
+              </details>
+            {/key}
+          {/if}
+          <button type="button" onclick={() => { if (draft) draft = {name:draft.name, text:draft.text}; }}>Как новую</button>
+        {:else}
+          <button class="primary" disabled={busy || !draft.text.trim() || !draft.name.trim()}>Сохранить инструкцию</button>
         {/if}
-        <button type="button" onclick={() => { if (draft) draft = {name:draft.name, text:draft.text}; }}>Как новую</button>
-      {:else}
-        <button class="primary" disabled={busy || !draft.text.trim() || !draft.name.trim()}>Сохранить инструкцию</button>
-      {/if}
-      <button type="button" onclick={() => draft = undefined}>Закрыть форму</button>
+        <button type="button" onclick={() => draft = undefined}>Закрыть форму</button>
+      </fieldset>
     </form>
   {:else if once}
     <div class="space-y-2">
@@ -123,29 +125,31 @@
     {@const spec = schedule.spec}
     {@const detached = !!spec.bindingId && !project(spec.bindingId)}
     {@const stale = current(spec.playbookId)?.version !== spec.playbookVersion || (schedule.base && view.rules.find(r=>r.id===schedule?.base?.id)?.revision !== schedule.base.revision)}
-    <form class="space-y-2" onsubmit={e => { e.preventDefault(); if (detached || stale) return; void submit({action:schedule?.base ? "edit" : "create",ruleId:schedule?.base?.id,spec}); }}>
-      <strong>{current(spec.playbookId)?.name} · v{spec.playbookVersion}</strong>
-      <label>Название правила<input required maxlength="300" bind:value={spec.reason} /></label>
-      <label>Где выполнять
-        {#key detached}
-        <select disabled={!!schedule.base} value={spec.bindingId ?? ""} onchange={e => spec.bindingId = e.currentTarget.value || undefined}>
-          {#if detached}<option disabled selected value={spec.bindingId}>Проект отсоединён</option>{/if}
-          <option value="">В этом разговоре, без файла</option>
-          {#each view.inboxTargets ?? [] as p (p.bindingId)}
-            <option value={p.bindingId}>Новые задачи · {p.name} / zavod-inbox.json</option>
-          {/each}
-        </select>
-        {/key}
-      </label>
-      <div class="grid grid-cols-2 gap-2">
-        <label>Ежедневно в<input type="time" step="1" required bind:value={spec.at} /></label>
-        <label>Часовой пояс<input required bind:value={spec.zone} /></label>
-      </div>
-      <p>Сохраним на паузе. Для запуска потребуется отдельное разрешение. После перерыва проверим один раз.</p>
-      {#if detached}<p role="alert">Проект отсоединён. {schedule.base ? "Создайте новое правило для другого объекта." : "Выберите место запуска заново."}</p>{/if}
-      {#if stale}<p role="alert">Условия изменились, откройте правило заново.</p>{/if}
-      <button class="primary" disabled={busy || !enabled || detached || !!stale || !spec.reason.trim()}>Сохранить на паузе</button>
-      <button type="button" onclick={() => schedule = undefined}>Назад</button>
+    <form onsubmit={e => { e.preventDefault(); if (detached || stale) return; void submit({action:schedule?.base ? "edit" : "create",ruleId:schedule?.base?.id,spec}); }}>
+      <fieldset disabled={busy} class="m-0 min-w-0 space-y-2 border-0 p-0">
+        <strong>{current(spec.playbookId)?.name} · v{spec.playbookVersion}</strong>
+        <label>Название правила<input required maxlength="300" bind:value={spec.reason} /></label>
+        <label>Где выполнять
+          {#key detached}
+          <select disabled={!!schedule.base} value={spec.bindingId ?? ""} onchange={e => spec.bindingId = e.currentTarget.value || undefined}>
+            {#if detached}<option disabled selected value={spec.bindingId}>Проект отсоединён</option>{/if}
+            <option value="">В этом разговоре, без файла</option>
+            {#each view.inboxTargets ?? [] as p (p.bindingId)}
+              <option value={p.bindingId}>Новые задачи · {p.name} / zavod-inbox.json</option>
+            {/each}
+          </select>
+          {/key}
+        </label>
+        <div class="grid grid-cols-2 gap-2">
+          <label>Ежедневно в<input type="time" step="1" required bind:value={spec.at} /></label>
+          <label>Часовой пояс<input required bind:value={spec.zone} /></label>
+        </div>
+        <p>Сохраним на паузе. Для запуска потребуется отдельное разрешение. После перерыва проверим один раз.</p>
+        {#if detached}<p role="alert">Проект отсоединён. {schedule.base ? "Создайте новое правило для другого объекта." : "Выберите место запуска заново."}</p>{/if}
+        {#if stale}<p role="alert">Условия изменились, откройте правило заново.</p>{/if}
+        <button class="primary" disabled={busy || !enabled || detached || !!stale || !spec.reason.trim()}>Сохранить на паузе</button>
+        <button type="button" onclick={() => schedule = undefined}>Назад</button>
+      </fieldset>
     </form>
   {:else}
     {#if view.analysisReason && view.playbooks.length}<p>Запуск недоступен · {reasons[view.analysisReason] ?? view.analysisReason}</p>{/if}

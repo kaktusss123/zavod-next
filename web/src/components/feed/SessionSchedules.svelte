@@ -194,12 +194,12 @@
     } else {
       readVersion++;
       view = undefined;
+      limits = {};
       error = "";
       if (!open) {
         draft = undefined;
         playbookDraft = undefined;
         playbookSchedule = undefined;
-        limits = {};
         before = undefined;
         checked = "";
       }
@@ -322,8 +322,9 @@
           {#if view}
             {#if view.archived}<p>Сессия в архиве. Проверки приостановлены.</p>{/if}
             {#if draft && canSchedule}
-              <form class="space-y-3" onsubmit={(event) => { event.preventDefault(); void change(draft?.base ? "edit" : draft?.watch ? "watch" : "create"); }}>
-                {#if draft.watch}
+              <form onsubmit={(event) => { event.preventDefault(); void change(draft?.base ? "edit" : draft?.watch ? "watch" : "create"); }}>
+                <fieldset disabled={busy} class="m-0 min-w-0 space-y-3 border-0 p-0">
+                  {#if draft.watch}
                   <label>Объект наблюдения
                     <select required disabled={!!draft.base} value={target ?? ""} onchange={(event) => {
                       if (!draft || !view) return;
@@ -431,6 +432,7 @@
                   <button type="submit" class="primary" disabled={busy || !draft.spec.reason.trim() || !!conflict || !!unlinked || !!noProject || (draft.watch && !target)}>Сохранить</button>
                   <button type="button" disabled={busy} onclick={() => { draft = undefined; error = ""; }}>К списку</button>
                 </div>
+                </fieldset>
               </form>
             {:else}
               {#if view.problem}
