@@ -1688,13 +1688,19 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	watchRule := v.Rules[0]
 	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: watchRule.ID, Plan: watchRule.AnalysisPlan, Limit: 3})
 
-	shellSub, err := eng.SubscribeShell(ctx)
-	if err != nil {
-		t.Fatal(err)
+	// Subscribe to the commits being checked. Background startup and fixtures
+	// do not need a live projection and can trigger unrelated resyncs under -race.
+	subscribe := func() domain.ShellSubscription {
+		t.Helper()
+		sub, err := eng.SubscribeShell(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(sub.Close)
+		return sub
 	}
-	defer shellSub.Close()
 
-	waitDelta := func(label string, match func(domain.ShellDelta) bool) domain.ShellDelta {
+	waitDelta := func(shellSub domain.ShellSubscription, label string, match func(domain.ShellDelta) bool) domain.ShellDelta {
 		t.Helper()
 		deadline := time.After(5 * time.Second)
 		for {
@@ -1712,7 +1718,29 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 		}
 	}
 
-	// 1. Trigger watch -> child completes turn -> single ShellDelta contains both child and owner with completed alert & latest seq.
+	checkTurn := func(sub domain.ShellSubscription, view domain.SessionSchedules, want domain.SessionResultStatus, archived bool) {
+		t.Helper()
+		run := view.Results[0]
+		if run.Analysis == nil || run.Analysis.TurnID == "" || run.Analysis.Status != string(want) {
+			t.Fatalf("unexpected analysis after turn: %+v", run.Analysis)
+		}
+		waitDelta(sub, "owner and child "+string(want), func(d domain.ShellDelta) bool {
+			var child, owner bool
+			for _, u := range d.Upserts {
+				switch u.ID {
+				case run.TargetSessionID:
+					child = u.Result != nil && u.Result.TurnID == run.Analysis.TurnID && u.Result.Status == want
+				case view.SessionID:
+					owner = (u.ArchivedAt != nil) == archived && u.ScheduleSeq != nil && *u.ScheduleSeq == view.Seq
+					if !archived {
+						owner = owner && u.ScheduleAlert == "analysis_"+string(want)
+					}
+				}
+			}
+			return child && owner
+		})
+	}
+
 	h2 := "commit-2"
 	probe.head.Store(&h2)
 	mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
@@ -1725,6 +1753,7 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	childID := afterStart.Results[0].TargetSessionID
+	first := subscribe()
 	if err := drv.latestSession(childID).completeLatestTurn(ctx, "Done 1"); err != nil {
 		t.Fatal(err)
 	}
@@ -1732,20 +1761,9 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitDelta("owner completed", func(d domain.ShellDelta) bool {
-		var sawChild, sawOwner bool
-		for _, u := range d.Upserts {
-			if u.ID == childID {
-				sawChild = true
-			}
-			if u.ID == ownerID && u.ScheduleAlert == "analysis_completed" && u.ScheduleSeq != nil && *u.ScheduleSeq == afterDone.Seq {
-				sawOwner = true
-			}
-		}
-		return sawChild && sawOwner
-	})
+	checkTurn(first, afterDone, domain.SessionResultStatusCompleted, false)
+	first.Close()
 
-	// 2. Second commit -> child turn fails -> single ShellDelta updates owner to analysis_failed with matching seq.
 	h3 := "commit-3"
 	probe.head.Store(&h3)
 	mustChange(domain.ScheduleChange{Action: "check", RuleID: watchRule.ID})
@@ -1763,6 +1781,7 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	second := subscribe()
 	if err := childSess.sink.OnEvent(ctx, domain.NewStreamEvent{
 		StreamID:    "root",
 		TurnID:      inputs[len(inputs)-1].TurnID,
@@ -1776,20 +1795,9 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitDelta("owner failed", func(d domain.ShellDelta) bool {
-		var sawChild, sawOwner bool
-		for _, u := range d.Upserts {
-			if u.ID == childID {
-				sawChild = true
-			}
-			if u.ID == ownerID && u.ScheduleAlert == "analysis_failed" && u.ScheduleSeq != nil && *u.ScheduleSeq == afterFail.Seq {
-				sawOwner = true
-			}
-		}
-		return sawChild && sawOwner
-	})
+	checkTurn(second, afterFail, domain.SessionResultStatusFailed, false)
 
-	// 3. Delete background child -> single deletion ShellDelta removes child AND upserts owner with updated seq and non-running alert.
+	// A deleted analysis that reached the model must not be labeled as a blocked launch.
 	if err := eng.DeleteSession(ctx, childID); err != nil {
 		t.Fatal(err)
 	}
@@ -1797,7 +1805,7 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	delDelta := waitDelta("owner updated on child delete", func(d domain.ShellDelta) bool {
+	delDelta := waitDelta(second, "owner updated on child delete", func(d domain.ShellDelta) bool {
 		var removedChild, updatedOwner bool
 		for _, id := range d.RemovedIDs {
 			if id == childID {
@@ -1805,7 +1813,10 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 			}
 		}
 		for _, u := range d.Upserts {
-			if u.ID == ownerID && u.ScheduleSeq != nil && *u.ScheduleSeq == afterDel.Seq && u.ScheduleAlert != "analysis_running" {
+			if u.ID == ownerID && u.ScheduleSeq != nil && *u.ScheduleSeq == afterDel.Seq {
+				if u.ScheduleAlert != "analysis_deleted" {
+					t.Fatalf("owner alert after deleting a delivered analysis = %q", u.ScheduleAlert)
+				}
 				updatedOwner = true
 			}
 		}
@@ -1815,7 +1826,8 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 		t.Fatalf("delete delta seq = %d, want owner schedule seq %d", delDelta.Seq, afterDel.Seq)
 	}
 
-	// 4. Archived owner still receives live owner upsert; deleted owner never reappears in Upserts.
+	second.Close()
+
 	// Create a fresh owner, archive it while child finishes, then delete owner before deleting child.
 	created2, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 		Title: "Owner 2", Harness: "pi", ModelID: "local/fixture", ProjectPaths: []string{repoDir},
@@ -1861,6 +1873,7 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: owner2, Archived: &archived}); err != nil {
 		t.Fatal(err)
 	}
+	last := subscribe()
 	if err := drv.latestSession(child2).completeLatestTurn(ctx, "Done 2"); err != nil {
 		t.Fatal(err)
 	}
@@ -1868,20 +1881,13 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitDelta("archived owner updated on child completion", func(d domain.ShellDelta) bool {
-		for _, u := range d.Upserts {
-			if u.ID == owner2 && u.ArchivedAt != nil && u.ScheduleSeq != nil && *u.ScheduleSeq == v2Done.Seq {
-				return true
-			}
-		}
-		return false
-	})
+	checkTurn(last, v2Done, domain.SessionResultStatusCompleted, true)
 
 	// Delete owner2, then delete child2: child2 removal delta must NOT re-upsert deleted owner2.
 	if err := eng.DeleteSession(ctx, owner2); err != nil {
 		t.Fatal(err)
 	}
-	waitDelta("owner2 deleted", func(d domain.ShellDelta) bool {
+	waitDelta(last, "owner2 deleted", func(d domain.ShellDelta) bool {
 		for _, id := range d.RemovedIDs {
 			if id == owner2 {
 				return true
@@ -1892,7 +1898,7 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	if err := eng.DeleteSession(ctx, child2); err != nil {
 		t.Fatal(err)
 	}
-	child2Del := waitDelta("child2 deleted after owner2 deleted", func(d domain.ShellDelta) bool {
+	child2Del := waitDelta(last, "child2 deleted after owner2 deleted", func(d domain.ShellDelta) bool {
 		for _, id := range d.RemovedIDs {
 			if id == child2 {
 				return true

@@ -7,6 +7,7 @@ import type {
 } from "../gen/client.js";
 import type { WSConnectionStatus } from "../stores/ws.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
+import { isScheduleFailure } from "./schedulePresentation.js";
 
 export type SessionStatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
 
@@ -599,7 +600,7 @@ export function computeSidebarSignals(
   return {
     byNode,
     ...(background.length ? { background: background.sort((a,b) => Date.parse(b.updatedAt)-Date.parse(a.updatedAt)) } : {}),
-    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => s.scheduleAlert === "unavailable" || s.scheduleAlert === "analysis_failed" || s.scheduleAlert === "analysis_uncertain") } : {}),
+    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => isScheduleFailure(s.scheduleAlert)) } : {}),
     waiting,
     running,
     result,

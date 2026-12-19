@@ -100,9 +100,7 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 				}
 			case r.Alert != domain.ScheduleChanged:
 				// Keep unrelated notifications ahead of ordinary completions.
-			case run.Status == "deleted":
-				r.Alert = "analysis_blocked"
-			case run.Status == "completed" || run.Status == "blocked":
+			case run.Status == "completed" || run.Status == "blocked" || run.Status == "deleted":
 				r.Alert = "analysis_" + run.Status
 			default:
 				r.Alert = "analysis_running"

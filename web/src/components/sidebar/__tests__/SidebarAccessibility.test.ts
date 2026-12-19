@@ -102,6 +102,21 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     vi.restoreAllMocks();
   });
 
+  it("uses the same neutral label in the list and header for an unfamiliar schedule signal", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    stores.shell.sessionsByNode["node-local"][0].scheduleAlert = "future_signal";
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      expect(host.querySelector('[data-testid="card-schedule-alert"]')?.textContent).toContain("Сигнал поручения");
+      expect(host.querySelector('[data-testid="session-schedules"]')?.getAttribute("aria-label")).toBe("Поручения. Сигнал поручения");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("shows schedule signals across 12 sessions including snoozed ones and restores the manual list", async () => {
     const stores = createTestStores();
     stores.shell.sessionsByNode["node-local"] = Array.from({ length: 12 }, (_, i) =>

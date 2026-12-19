@@ -156,13 +156,16 @@ type shellOwnerStubStore struct {
 	meta      domain.NodeMeta
 	summaries map[string]domain.SessionSummary
 	errs      map[string]error
+	deadlines []time.Time
 }
 
 func (s *shellOwnerStubStore) NodeMeta(context.Context) (domain.NodeMeta, error) {
 	return s.meta, nil
 }
 
-func (s *shellOwnerStubStore) GetShellSession(_ context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+func (s *shellOwnerStubStore) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+	deadline, _ := ctx.Deadline()
+	s.deadlines = append(s.deadlines, deadline)
 	if err := s.errs[sessionID]; err != nil {
 		return domain.SessionSummary{}, err
 	}
@@ -195,12 +198,36 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 	e.sessions["owner"] = &sessionRuntime{sessionID: "owner", manualRenameInFlight: true}
 
 	sub := broker.prepareShellSub()
-	broker.activateShellSub(sub, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 1})
+	broker.activateShellSub(sub, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 0})
 	defer sub.Close()
+	nextDelta := func() domain.ShellDelta {
+		t.Helper()
+		select {
+		case d, ok := <-sub.Events():
+			if !ok {
+				t.Fatal("unexpected shell invalidation")
+			}
+			return d
+		default:
+			t.Fatal("no delta published")
+			return domain.ShellDelta{}
+		}
+	}
+
+	// Ordinary sessions still cost a single read. Both cards of an analysis
+	// must share one deadline while the publisher holds commitPublishMu.
+	e.publishShellUpsert("owner", 1)
+	if delta := nextDelta(); len(delta.Upserts) != 1 || len(st.deadlines) != 1 {
+		t.Fatalf("ordinary session: %+v, reads=%d", delta, len(st.deadlines))
+	}
+	st.deadlines = nil
 
 	// 1. Upsert child includes both child and owner in a single delta with independent TitleGenerating flags.
 	e.publishShellUpsert("child", 2)
-	delta := <-sub.Events()
+	delta := nextDelta()
+	if len(st.deadlines) != 2 || st.deadlines[0].IsZero() || !st.deadlines[0].Equal(st.deadlines[1]) {
+		t.Fatalf("expected shared deadline on child and owner: %v", st.deadlines)
+	}
 	if delta.Seq != 2 || len(delta.Upserts) != 2 ||
 		delta.Upserts[0].ID != "child" || !delta.Upserts[0].TitleGenerating ||
 		delta.Upserts[1].ID != "owner" || !delta.Upserts[1].TitleGenerating {
@@ -210,14 +237,14 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 	// 2. Deleted owner (ErrNotFound) omits owner without invalidating the subscription.
 	delete(st.summaries, "owner")
 	e.publishShellUpsert("child", 3)
-	delta = <-sub.Events()
+	delta = nextDelta()
 	if delta.Seq != 3 || len(delta.Upserts) != 1 || delta.Upserts[0].ID != "child" || sub.NeedsResync() {
 		t.Fatalf("deleted owner upsert delta: %+v (resync=%v)", delta, sub.NeedsResync())
 	}
 
 	// 3. Removal with deleted owner omits owner without invalidating the subscription.
 	e.publishShellRemoval("child", 4, "owner")
-	delta = <-sub.Events()
+	delta = nextDelta()
 	if delta.Seq != 4 || len(delta.Upserts) != 0 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" || sub.NeedsResync() {
 		t.Fatalf("deleted owner removal delta: %+v (resync=%v)", delta, sub.NeedsResync())
 	}
@@ -225,14 +252,14 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 	// 4. Removal with live owner puts both RemovedIDs and owner Upsert in one delta with owner's TitleGenerating.
 	st.summaries["owner"] = domain.SessionSummary{ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "analysis_blocked"}
 	e.publishShellRemoval("child", 5, "owner")
-	delta = <-sub.Events()
+	delta = nextDelta()
 	if delta.Seq != 5 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" ||
 		len(delta.Upserts) != 1 || delta.Upserts[0].ID != "owner" || !delta.Upserts[0].TitleGenerating {
 		t.Fatalf("live owner removal delta: %+v", delta)
 	}
 
 	// 5. Real owner read error on upsert forces shell resync.
-	st.errs["owner"] = errors.New("sqlite busy")
+	st.errs["owner"] = context.DeadlineExceeded
 	e.publishShellUpsert("child", 6)
 	if _, ok := <-sub.Events(); ok || !sub.NeedsResync() {
 		t.Fatalf("expected resync on owner read error during upsert (ok=%v resync=%v)", ok, sub.NeedsResync())

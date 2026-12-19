@@ -32,7 +32,7 @@ func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []doma
 	if slices.ContainsFunc(items, s.hiddenSession) {
 		items = slices.DeleteFunc(slices.Clone(items), s.hiddenSession)
 	}
-	if s.scheduleVersion >= watchReadVersion {
+	if s.scheduleVersion >= isolatedAnalysisVersion {
 		return items
 	}
 	var filtered []domain.SessionSummary
@@ -40,6 +40,14 @@ func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []doma
 		switch item.ScheduleAlert {
 		case "", domain.ScheduleReminder, domain.ScheduleMissing, domain.ScheduleUnavailable:
 			continue
+		case domain.ScheduleChanged, domain.ScheduleUnchanged:
+			if s.scheduleVersion >= watchReadVersion {
+				continue
+			}
+		case "analysis_running", "analysis_failed", "analysis_completed", "analysis_uncertain", "analysis_blocked":
+			if s.scheduleVersion >= analysisVersion {
+				continue
+			}
 		}
 		if filtered == nil {
 			filtered = slices.Clone(items)

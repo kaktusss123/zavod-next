@@ -20,6 +20,32 @@ func (e *scheduleReadEngine) SessionSchedules(context.Context, string) (domain.S
 	return e.state, nil
 }
 
+func TestScheduleSignalVersion(t *testing.T) {
+	seq := int64(42)
+	for alert, minVersion := range map[string]int{
+		"changed":            watchReadVersion,
+		"analysis_completed": analysisVersion,
+		"analysis_limit":     isolatedAnalysisVersion,
+		"analysis_deleted":   isolatedAnalysisVersion,
+	} {
+		rows := []domain.SessionSummary{{ID: "owner", ScheduleSeq: &seq, ScheduleAlert: alert}}
+		for v := 1; v <= isolatedAnalysisVersion; v++ {
+			s := localResponder{scheduleVersion: v}
+			got := s.scheduleSummaries(rows)
+			if len(got) != 1 || rows[0].ScheduleAlert != alert || rows[0].ScheduleSeq == nil {
+				t.Fatalf("version %d dropped or modified the source of %q", v, alert)
+			}
+			if v < minVersion {
+				if got[0].ScheduleAlert != "" || got[0].ScheduleSeq != nil {
+					t.Errorf("version %d was sent unsupported %q", v, alert)
+				}
+			} else if got[0].ScheduleAlert != alert || got[0].ScheduleSeq == nil {
+				t.Errorf("version %d lost supported %q", v, alert)
+			}
+		}
+	}
+}
+
 func TestLegacyShellDoesNotDescribeWatchesAsTimers(t *testing.T) {
 	seq := int64(3)
 	rows := []domain.SessionSummary{

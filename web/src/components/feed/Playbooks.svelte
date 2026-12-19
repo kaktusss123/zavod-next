@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { pendingAnalysis } from "../../lib/schedulePresentation.js";
+  import { formatTime, pendingAnalysis, reasons } from "../../lib/schedulePresentation.js";
   import type { Schemas } from "../../gen/client.js";
 
   type View = Schemas["SessionSchedules"];
@@ -12,19 +12,15 @@
     owner,
     title,
     busy,
-    reasons,
     analysisIssue,
     send,
-    formatTime,
     draft = $bindable<Book | undefined>(),
     schedule = $bindable<{ spec: Schemas["ScheduleSpec"]; base?: Rule } | undefined>(),
   }: {
     view: View;
     owner: string;
-    formatTime: (iso: string, timeZone?: string) => string;
     title: string;
     busy: boolean;
-    reasons: Record<string, string>;
     analysisIssue: Snippet<[Rule]>;
     send: (body: Change) => Promise<boolean>;
     draft?: Book;

@@ -10,7 +10,16 @@
   import { onMount, tick, untrack } from "svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
-  import { backgroundLabel, pendingAnalysis, scheduleTriggers } from "../../lib/schedulePresentation.js";
+  import {
+    analysisText,
+    backgroundLabel,
+    formatTime,
+    isScheduleFailure,
+    pendingAnalysis,
+    reasons,
+    scheduleLabel,
+    scheduleTriggers,
+  } from "../../lib/schedulePresentation.js";
   import { formatSafeDeliveryReason } from "../../lib/deliveryPresentation.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -32,64 +41,6 @@
   } = $props();
 
   const states = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
-  const outcomes: Record<string, string> = {
-    analysis_failed: "Ошибка разбора",
-    analysis_blocked: "Разбор не запущен",
-    analysis_running: "Разбор начат",
-    analysis_completed: "Разбор завершён",
-    analysis_uncertain: "Проверьте исход разбора",
-    analysis_limit: "Лимит исчерпан",
-    reviewed: "Ревью получено",
-    missing: "Нет ревью текущей версии",
-    reminder: "Напоминание",
-    unavailable: "Сбой проверки",
-    changed: "Новая версия",
-    unchanged: "К сроку изменений нет",
-  };
-  const phases: Record<string, string> = {
-    preparing: "Подготовка разбора",
-    dispatching: "Передаём команду Pi",
-    delivered: "Pi принял команду · ждём итог",
-    uncertain: "Исход неизвестен · проверьте историю",
-    blocked: "Разбор не запущен",
-    completed: "Разбор завершён",
-    failed: "Ошибка разбора",
-    interrupted: "Разбор прерван",
-  };
-  const reasons: Record<string, string> = {
-    limit: "лимит исчерпан", reserved: "лимит временно зарезервирован",
-    session_limit: "достигнут лимит фоновых разговоров для правила",
-    rule_paused: "правило на паузе", project_detached: "проект отсоединён",
-    target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
-    revoked: "разрешение отозвано", busy: "сессия занята",
-    dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
-    uncertain: "нужно сверить доставку", configuration: "проверьте модель, уровень рассуждений и адрес сервиса Pi",
-    pi_installation: "на машине владельца не настроен запуск Pi",
-    plan_changed: "условия изменились", session_changed: "сессия изменилась",
-    analysis_target_changed: "условия запуска Pi изменились",
-    analysis_profile_changed: "для этого разбора верните прежние модель, уровень и адрес сервиса Pi",
-    before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
-    unsupported: "на этой машине нет исполнителя Pi", history_required: "сначала отправьте сообщение в рабочем разговоре",
-    pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
-    pi_command_rejected: "Pi отклонил команду",
-    source_unavailable: "файл недоступен",
-    source_changed: "версия изменилась или источник недоступен",
-    process_restarted: "процесс перезапущен", launch_unavailable: "Pi не готов к безопасному запуску",
-    launch_superseded: "запуск остановлен", queue_paused: "очередь на паузе",
-    analysis_interrupted: "сбой до передачи команды", write_not_authorized: "передача отменена",
-    forbidden: "проверьте разрешение, готовность Pi и настройки модели",
-  };
-  function analysisText(run: NonNullable<Result["analysis"]>) {
-    if (run.status === "deleted") {
-      if (run.reason === "not_sent") return "Разговор удалён до передачи · ход не списан";
-      if (run.reason === "delivered") return "Разговор удалён · команда передана · учтён 1 ход";
-      return "Разговор удалён · передача не подтверждена · учтён 1 ход без повтора";
-    }
-    if (run.status === "blocked" && run.deliveryState === "not_sent") {
-      return "Передача не состоялась · ход не списан" + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
-    }
-    return (phases[run.status] ?? run.status) + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
-  }
   function missing(session?: string) {
     return !!session && session !== summary.id && hasScheduleSession?.(summary.nodeId, session) === false;
   }
@@ -161,17 +112,6 @@
   const openRules = $derived(view?.rules.filter(r => !r.instruction && live(r)) ?? []);
   const alerts = $derived(view?.rules.filter((rule) => !rule.instruction && !live(rule) && rule.alert) ?? []);
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
-
-  function formatTime(iso: string, timeZone?: string) {
-    try {
-      return new Date(iso).toLocaleString("ru-RU", {
-        timeZone, dateStyle: "medium", timeStyle: "medium",
-      });
-    } catch {
-      // The node may have newer time zone data than the browser.
-      return iso;
-    }
-  }
 
   async function load() {
     if (!api.getSessionSchedules || !open || !online || !supported) return;
@@ -354,9 +294,9 @@
 
 <Dialog.Root bind:open>
   <Dialog.Trigger
-    aria-label={alert ? `Поручения. ${outcomes[alert]}` : "Поручения"}
+    aria-label={alert ? `Поручения. ${scheduleLabel(alert)}` : "Поручения"}
     data-testid="session-schedules"
-    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {alert && ['unavailable','analysis_failed','analysis_uncertain'].includes(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
+    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {isScheduleFailure(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
   >
     <Icon name="bell" size={16} />
     {#if summary.background}Фон{:else if !compact}{summary.analysisOnly ? "Только анализ" : "Поручения"}{/if}
@@ -601,8 +541,6 @@
                   {owner}
                   title={summary.title || summary.id}
                   {busy}
-                  {reasons}
-                  {formatTime}
                   {analysisIssue}
                   send={submit}
                   bind:draft={playbookDraft}
@@ -680,7 +618,7 @@
                     <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}</p>
                   {/if}
                   {#if rule.alert && !(rule.watch && rule.alert === "unavailable") && !(last?.analysis && rule.alert === "changed")}
-                    <div class={rule.alert === "unavailable" ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : outcomes[rule.alert]}</div>
+                    <div class={isScheduleFailure(rule.alert) ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}</div>
                   {/if}
                   <div class="flex flex-wrap gap-1.5 pt-1">
                     {#if rule.alert && !rule.watch}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
@@ -714,7 +652,7 @@
                       {result.reason} ·
                       {#if result.outcome === "changed"}{result.reviewUrl ? "Новое ревью" : "Изменился HEAD"}
                       {:else if result.outcome === "unavailable" && !result.startedAt}Не удалось проверить ревью
-                      {:else}{outcomes[result.outcome]}{/if}
+                      {:else}{scheduleLabel(result.outcome)}{/if}
                     </h4>
                     <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}

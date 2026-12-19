@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
-  import { backgroundLabel } from "../../lib/schedulePresentation.js";
+  import { backgroundLabel, isScheduleFailure, scheduleLabel } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
@@ -409,11 +409,6 @@
       : [],
   );
 
-  const scheduleLabels: Record<string, string> = {
-    unavailable: "Сбой проверки", missing: "Нет ревью", changed: "Новая версия", unchanged: "Без изменений",
-    analysis_failed: "Ошибка разбора", analysis_blocked: "Разбор не запущен", analysis_running: "Разбор начат",
-    analysis_completed: "Разбор завершён", analysis_uncertain: "Проверьте исход разбора", analysis_limit: "Лимит исчерпан",
-  };
 </script>
 
 {#snippet taskReference(task: Schemas["SessionTask"])}
@@ -835,9 +830,9 @@
               <div class="mt-1 truncate text-xs text-text-secondary">{backgroundLabel(item.background)}</div>
             {/if}
             {#if item.scheduleAlert && freshness === "fresh"}
-              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {['unavailable','analysis_failed','analysis_uncertain'].includes(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">
+              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {isScheduleFailure(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">
                 <Icon name="bell" size={12} />
-                {scheduleLabels[item.scheduleAlert] ?? "Напоминание"}
+                {scheduleLabel(item.scheduleAlert, true)}
               </span>
             {/if}
 

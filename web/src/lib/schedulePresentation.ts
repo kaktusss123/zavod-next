@@ -1,5 +1,89 @@
 import type { Schemas } from "../gen/client.js";
 
+const outcomes: Record<string, string> = {
+  analysis_failed: "Ошибка разбора",
+  analysis_blocked: "Разбор не запущен",
+  analysis_running: "Разбор начат",
+  analysis_completed: "Разбор завершён",
+  analysis_deleted: "Разбор удалён",
+  analysis_uncertain: "Проверьте исход разбора",
+  analysis_limit: "Лимит исчерпан",
+  reviewed: "Ревью получено",
+  missing: "Нет ревью текущей версии",
+  reminder: "Напоминание",
+  unavailable: "Сбой проверки",
+  changed: "Новая версия",
+  unchanged: "К сроку изменений нет",
+};
+
+export function scheduleLabel(signal: string, compact = false): string {
+  if (compact && signal === "missing") return "Нет ревью";
+  if (compact && signal === "unchanged") return "Без изменений";
+  return outcomes[signal] ?? "Сигнал поручения";
+}
+
+export function isScheduleFailure(signal?: string): boolean {
+  return signal === "unavailable" || signal === "analysis_failed" || signal === "analysis_uncertain";
+}
+
+const phases: Record<string, string> = {
+  preparing: "Подготовка разбора",
+  dispatching: "Передаём команду Pi",
+  delivered: "Pi принял команду · ждём итог",
+  uncertain: "Исход неизвестен · проверьте историю",
+  blocked: "Разбор не запущен",
+  completed: "Разбор завершён",
+  failed: "Ошибка разбора",
+  interrupted: "Разбор прерван",
+};
+
+export const reasons: Readonly<Record<string, string>> = {
+  limit: "лимит исчерпан", reserved: "лимит временно зарезервирован",
+  session_limit: "достигнут лимит фоновых разговоров для правила",
+  rule_paused: "правило на паузе", project_detached: "проект отсоединён",
+  target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
+  revoked: "разрешение отозвано", busy: "сессия занята",
+  dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
+  uncertain: "нужно сверить доставку", configuration: "проверьте модель, уровень рассуждений и адрес сервиса Pi",
+  pi_installation: "на машине владельца не настроен запуск Pi",
+  plan_changed: "условия изменились", session_changed: "сессия изменилась",
+  analysis_target_changed: "условия запуска Pi изменились",
+  analysis_profile_changed: "для этого разбора верните прежние модель, уровень и адрес сервиса Pi",
+  before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
+  unsupported: "на этой машине нет исполнителя Pi", history_required: "сначала отправьте сообщение в рабочем разговоре",
+  pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
+  pi_command_rejected: "Pi отклонил команду",
+  source_unavailable: "файл недоступен",
+  source_changed: "версия изменилась или источник недоступен",
+  process_restarted: "процесс перезапущен", launch_unavailable: "Pi не готов к безопасному запуску",
+  launch_superseded: "запуск остановлен", queue_paused: "очередь на паузе",
+  analysis_interrupted: "сбой до передачи команды", write_not_authorized: "передача отменена",
+  forbidden: "проверьте разрешение, готовность Pi и настройки модели",
+};
+
+export function analysisText(run: NonNullable<Schemas["SessionSchedules"]["results"][number]["analysis"]>) {
+  if (run.status === "deleted") {
+    if (run.reason === "not_sent") return "Разговор удалён до передачи · ход не списан";
+    if (run.reason === "delivered") return "Разговор удалён · команда передана · учтён 1 ход";
+    return "Разговор удалён · передача не подтверждена · учтён 1 ход без повтора";
+  }
+  if (run.status === "blocked" && run.deliveryState === "not_sent") {
+    return "Передача не состоялась · ход не списан" + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
+  }
+  return (phases[run.status] ?? run.status) + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
+}
+
+export function formatTime(iso: string, timeZone?: string) {
+  try {
+    return new Date(iso).toLocaleString("ru-RU", {
+      timeZone, dateStyle: "medium", timeStyle: "medium",
+    });
+  } catch {
+    // The node may have newer time zone data than the browser.
+    return iso;
+  }
+}
+
 export const scheduleTriggers: Readonly<Record<string, string>> = {
   manual: "Вручную",
   timer: "По расписанию",
