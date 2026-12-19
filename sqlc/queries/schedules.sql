@@ -46,3 +46,14 @@ SELECT a.session_id, a.seq,
    ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') AS TEXT) AS alert
 FROM session_schedule_access a
 WHERE sqlc.arg(target) = '' OR a.session_id=sqlc.arg(target);
+
+-- name: ScheduleToolName :one
+SELECT CAST(json_extract(payload_json, '$.name') AS TEXT) AS name
+FROM stream_events
+WHERE stream_id = sqlc.arg(stream_id) AND turn_id = sqlc.arg(turn_id)
+  AND session_id = sqlc.arg(session_id)
+  AND kind = 'tool_call' AND CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.name') IN ('zavod_schedules', 'zavod_schedule_change')
+      ELSE 0 END
+  AND json_extract(payload_json, '$.toolCallId') = sqlc.arg(tool_call_id)
+LIMIT 1;

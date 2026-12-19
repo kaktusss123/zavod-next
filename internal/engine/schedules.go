@@ -116,7 +116,12 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	switch c.Action {
 	case "edit", "create":
-		if rule.Spec != *c.Spec {
+		// An agent may adjust timing, but replacing the subject would also
+		// acknowledge an operator's outstanding alert.
+		if rule.Alert != "" && (rule.Spec.Reason != c.Spec.Reason || rule.Spec.ReviewURL != c.Spec.ReviewURL) {
+			if !operator {
+				return update, fmt.Errorf("%w: operator must dismiss the alert before replacing its subject", domain.ErrForbidden)
+			}
 			rule.Alert = ""
 		}
 		rule.Spec = *c.Spec

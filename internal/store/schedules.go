@@ -6,11 +6,52 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
+
+func scheduleToolName(tool *domain.ToolCallEventPayload) string {
+	if tool == nil {
+		return ""
+	}
+	for _, label := range []string{tool.Name, tool.Summary} {
+		name := strings.ToLower(label)
+		if strings.Contains(name, "zavod_schedule_change") {
+			return "zavod_schedule_change"
+		}
+		if strings.Contains(name, "zavod_schedule") {
+			return "zavod_schedules"
+		}
+	}
+	return ""
+}
+
+// Keep reasons and results out of tool history, including partial updates.
+// Only a real secret marker should make a permission dialog unanswerable.
+func scheduleToolHistory(ctx context.Context, q *db.Queries, sessionID string, info parsedEventSecret, name string, raw json.RawMessage) (json.RawMessage, error) {
+	if !info.hasKey {
+		name = scheduleToolName(info.toolCall)
+	} else if name == "" {
+		var err error
+		name, err = q.ScheduleToolName(ctx, db.ScheduleToolNameParams{
+			SessionID: sessionID, StreamID: info.key.streamID, TurnID: info.key.turnID, ToolCallID: info.key.toolCallID,
+		})
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("resolve schedule tool update: %w", err)
+		}
+	}
+	if name == "" {
+		return raw, nil
+	}
+	tool := info.toolCall
+	return json.Marshal(domain.ToolCallEventPayload{
+		Kind: domain.StreamEventKindToolCall, ToolCallID: tool.ToolCallID,
+		Name: name, Category: tool.Category, Status: tool.Status,
+	})
+}
 
 func scheduleSignals(ctx context.Context, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
 	rows, err := q.ListScheduleSignals(ctx, target)

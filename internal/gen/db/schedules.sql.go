@@ -211,6 +211,37 @@ func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (Session
 	return i, err
 }
 
+const scheduleToolName = `-- name: ScheduleToolName :one
+SELECT CAST(json_extract(payload_json, '$.name') AS TEXT) AS name
+FROM stream_events
+WHERE stream_id = ?1 AND turn_id = ?2
+  AND session_id = ?3
+  AND kind = 'tool_call' AND CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.name') IN ('zavod_schedules', 'zavod_schedule_change')
+      ELSE 0 END
+  AND json_extract(payload_json, '$.toolCallId') = ?4
+LIMIT 1
+`
+
+type ScheduleToolNameParams struct {
+	StreamID   string
+	TurnID     string
+	SessionID  string
+	ToolCallID string
+}
+
+func (q *Queries) ScheduleToolName(ctx context.Context, arg ScheduleToolNameParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, scheduleToolName,
+		arg.StreamID,
+		arg.TurnID,
+		arg.SessionID,
+		arg.ToolCallID,
+	)
+	var name string
+	err := row.Scan(&name)
+	return name, err
+}
+
 const writeSchedule = `-- name: WriteSchedule :execrows
 INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq)
 VALUES (?, ?, ?, ?, ?, ?, ?)

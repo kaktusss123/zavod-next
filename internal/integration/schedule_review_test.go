@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ func (p *scheduleReviewProbe) CheckReview(ctx context.Context, _ string) (string
 }
 
 func TestScheduleReviewAlert(t *testing.T) {
-	for _, action := range []string{"reviewed", "edit", "cancel", "disable"} {
+	for _, action := range []string{"reviewed", "reschedule", "cancel", "disable"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := t.Context()
 			st, err := store.Open(ctx, ":memory:")
@@ -86,10 +87,16 @@ func TestScheduleReviewAlert(t *testing.T) {
 			}
 			state := read()
 			switch action {
-			case "edit", "cancel":
+			case "reschedule", "cancel":
 				c := domain.ScheduleChange{Action: action, RuleID: rule.ID, ExpectedSeq: state.Seq}
-				if action == "edit" {
+				if action == "reschedule" {
+					c.Action = "edit"
 					c.Spec = &domain.ScheduleSpec{Reason: "report", At: time.Now().UTC().Add(time.Hour).Format("15:04"), Zone: "UTC", Daily: true}
+					if _, err = eng.OwnSchedules(ctx, id, &c); !errors.Is(err, domain.ErrForbidden) {
+						t.Fatalf("agent replaced unread alert: %v", err)
+					}
+					c.Spec.ReviewURL = url
+					c.Spec.Reason = spec.Reason
 				}
 				if _, err = eng.OwnSchedules(ctx, id, &c); err != nil {
 					t.Fatal(err)
@@ -120,8 +127,11 @@ func TestScheduleReviewAlert(t *testing.T) {
 			} else if len(state.Results) != 1 {
 				t.Fatalf("stale completion %+v", state)
 			}
-			if (action == "reviewed" || action == "edit") && state.Rules[0].Alert != "" {
+			if action == "reviewed" && state.Rules[0].Alert != "" {
 				t.Fatalf("stale alert after %s: %+v", action, state.Rules[0])
+			}
+			if action != "reviewed" && state.Rules[0].Alert != "missing" {
+				t.Fatalf("lost alert after %s: %+v", action, state.Rules[0])
 			}
 			if state.Results[len(state.Results)-1].Outcome != "missing" {
 				t.Fatal("lost history")
