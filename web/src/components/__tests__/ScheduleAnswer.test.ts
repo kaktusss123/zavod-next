@@ -12,7 +12,10 @@ const reply = {
   ],
 } satisfies Schemas["SessionMessagesResponse"];
 
-async function setup(page: Schemas["SessionMessagesResponse"]) {
+async function setup(
+  page: Schemas["SessionMessagesResponse"],
+  patch?: (view: Schemas["SessionSchedules"]) => void,
+) {
   const summary = { ...makeSession(), nodeId: "work", scheduleSeq: 10, queuedCount: 0, pendingDialogsCount: 0 };
   const view: Schemas["SessionSchedules"] = {
     nodeId: "work", sessionId: summary.id, nodeEpoch: "epoch", seq: 10, enabled: false,
@@ -22,6 +25,7 @@ async function setup(page: Schemas["SessionMessagesResponse"]) {
       dueAt: "2027-01-01", checkedAt: "2027-01-01", analysis: {status: "completed", turnId: "turn"},
     }],
   };
+  patch?.(view);
   const add = vi.fn(() => true);
   const read = vi.fn(async () => page);
   const component = mount(SessionSchedules, {target: document.body, props: {
@@ -53,7 +57,100 @@ it("previews only the selected answer and inserts a quotation only after an expl
     expect(dialog.textContent).toContain("Не удалось добавить цитату");
     button("Добавить в черновик")!.click();
     await flushAll();
-    expect(add).toHaveBeenLastCalledWith("work", summary.id, expect.stringContaining("> Первая\n> Вторая"));
+    expect(add).toHaveBeenLastCalledWith(
+      "work",
+      summary.id,
+      "Цитата из фонового разбора\n> Первая\n> Вторая\n\n",
+    );
+  } finally { await unmount(component); }
+});
+
+it("adds exact selected Git project, full SHA and #seq to preview and quote even when reply omits SHA and rule HEAD moved on", async () => {
+  const oldHead = "1111111111111111111111111111111111111111";
+  const currentRuleHead = "9999999999999999999999999999999999999999";
+  const replyWithoutSha: Schemas["SessionMessagesResponse"] = {
+    ...reply,
+    messages: [
+      { seq: 15, kind: "message", role: "assistant", turnId: "turn-old", text: "Появился новый коммит.\nНужно проверить ветку.", createdAt: "2027-01-01" },
+    ],
+  };
+  const { component, add, dialog, summary } = await setup(replyWithoutSha, (view) => {
+    view.enabled = true;
+    view.rules = [{
+      id: "watch", sessionId: view.sessionId, revision: 5, state: "active",
+      spec: { bindingId: "proj-1", reason: "Release", zone: "UTC", at: "2027-01-01T10:00", daily: false },
+      watch: { initialHead: "0000000000000000000000000000000000000000", head: currentRuleHead, projectName: "CurrentRuleName", unavailable: false },
+    }];
+    view.results = [{
+      ruleId: "watch", reason: "Release", outcome: "changed", seq: 12, targetSessionId: "analysis",
+      projectName: "Untrusted\nRepo\u2028Name", head: oldHead,
+      dueAt: "2027-01-01", checkedAt: "2027-01-01", analysis: { status: "completed", turnId: "turn-old" },
+    }];
+  });
+  try {
+    const historyCard = dialog.querySelector("#schedule-result-12")!;
+    const cardButton = (name: string) => [...historyCard.querySelectorAll("button")].find(b => b.textContent?.trim() === name)!;
+    expect(add).not.toHaveBeenCalled();
+
+    cardButton("Показать разбор").click();
+    await flushAll();
+
+    // Preview shows exact selected result's sanitized project, FULL SHA, #seq, and no-code disclaimer, never current rule HEAD.
+    expect(historyCard.textContent).toContain("Git HEAD · Untrusted Repo Name");
+    expect(historyCard.textContent).toContain(oldHead);
+    expect(historyCard.textContent).toContain("#12");
+    expect(historyCard.textContent).not.toContain(currentRuleHead);
+    expect(historyCard.textContent).not.toContain("CurrentRuleName");
+    expect(historyCard.textContent).toContain("Pi видит название проекта и версии без кода. Проверьте изменения в рабочем разговоре.");
+    expect(historyCard.textContent).toContain("другим агентам");
+    expect(add).not.toHaveBeenCalled();
+
+    cardButton("Добавить в черновик").click();
+    await flushAll();
+    expect(add).toHaveBeenLastCalledWith(
+      "work",
+      summary.id,
+      `Цитата из фонового разбора\n> Git HEAD · Untrusted Repo Name · ${oldHead} · #12\n> Появился новый коммит.\n> Нужно проверить ветку.\n\n`,
+    );
+  } finally { await unmount(component); }
+});
+
+it("does not add Git metadata or no-code note for GitHub PR or inbox playbook results", async () => {
+  const { component, add, dialog, summary } = await setup(reply, (view) => {
+    view.results = [
+      {
+        ruleId: "pr-watch", reason: "PR", outcome: "changed", seq: 10, targetSessionId: "analysis",
+        reviewUrl: "https://github.com/org/repo/pull/7",
+        head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        dueAt: "2027-01-01", checkedAt: "2027-01-01", analysis: { status: "completed", turnId: "turn" },
+      },
+      {
+        ruleId: "pb-rule", reason: "Inbox", outcome: "playbook", trigger: "inbox", seq: 11, targetSessionId: "analysis",
+        projectName: "TasksProject",
+        playbook: { id: "b1", name: "Triage", version: 1, text: "Check" },
+        object: { id: "T-1", version: "1" },
+        dueAt: "2027-01-01", checkedAt: "2027-01-01", analysis: { status: "completed", turnId: "turn" },
+      },
+    ];
+  });
+  try {
+    for (const seq of [10, 11]) {
+      const activeDialog = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
+      const card = activeDialog.querySelector(`#schedule-result-${seq}`)!;
+      const btn = (name: string) => [...card.querySelectorAll("button")].find(b => b.textContent?.trim() === name)!;
+      btn("Показать разбор").click();
+      await flushAll();
+      expect(card.textContent).not.toContain("Pi видит название проекта и версии без кода");
+      btn("Добавить в черновик").click();
+      await flushAll();
+      expect(add).toHaveBeenLastCalledWith(
+        "work",
+        summary.id,
+        "Цитата из фонового разбора\n> Первая\n> Вторая\n\n",
+      );
+      document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
+      await flushAll();
+    }
   } finally { await unmount(component); }
 });
 

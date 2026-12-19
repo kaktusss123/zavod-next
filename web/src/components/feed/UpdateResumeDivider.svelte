@@ -3,6 +3,7 @@
     resolveUserMessageDeliveryView,
     type DeliveryNoticeTone,
   } from "../../lib/deliveryPresentation.js";
+  import { scheduleTriggers } from "../../lib/schedulePresentation.js";
   import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -22,8 +23,9 @@
 
   function observationLabel(text: string) {
     if (text.startsWith("Playbook ")) {
-      return text.split("\n")[0]?.slice(9).replace(/ \(inbox\)$/, " · Новые задачи")
-        .replace(/ \(manual\)$/, " · Вручную").replace(/ \(timer\)$/, " · По расписанию");
+      return text.split("\n")[0]?.slice(9).replace(/ \(([a-z_]+)\)$/, (match, trigger: string) =>
+        trigger in scheduleTriggers ? ` · ${scheduleTriggers[trigger]}` : match,
+      );
     }
     const prefix = "Observation data (JSON):\n";
     if (text.startsWith(prefix)) {

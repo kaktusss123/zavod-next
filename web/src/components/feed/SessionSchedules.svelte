@@ -10,7 +10,7 @@
   import { onMount, tick, untrack } from "svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
-  import { backgroundLabel, pendingAnalysis } from "../../lib/schedulePresentation.js";
+  import { backgroundLabel, pendingAnalysis, scheduleTriggers } from "../../lib/schedulePresentation.js";
   import { formatSafeDeliveryReason } from "../../lib/deliveryPresentation.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -45,13 +45,6 @@
     unavailable: "Сбой проверки",
     changed: "Новая версия",
     unchanged: "К сроку изменений нет",
-  };
-  const triggers: Record<string, string> = {
-    manual: "Вручную",
-    timer: "По расписанию",
-    inbox: "Новые задачи",
-    inbox_retry: "Повтор разбора",
-    inbox_update: "Разбор обновления",
   };
   const phases: Record<string, string> = {
     preparing: "Подготовка разбора",
@@ -346,6 +339,9 @@
     {#key result.seq}
       <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
         target={result.targetSessionId} seq={result.seq} turn={result.analysis.turnId}
+        git={!result.playbook && !result.reviewUrl && result.projectName && result.head
+          ? { project: result.projectName, head: result.head }
+          : undefined}
         insert={onQuote && !view?.archived && !busy ? (text) => {
           if (!onQuote?.(summary.nodeId, summary.id, text)) return false;
           quoted = true;
@@ -547,7 +543,7 @@
                   {#if view.replacementPlan && view.analysisTarget}
                     {#key view.replacementPlan}
                       <p>Установка Pi изменилась на машине «{owner}». Подтвердите её, чтобы продолжить с прежней историей без инструментов.</p>
-                      <p>Отзовём прежнее разрешение на авторазбор, если оно выдано для другой установки; разрешение правила для текущей установки Pi сохранится. Подтверждение не запускает модель.</p>
+                      <p>Отзовём разрешения для прежней установки. Разрешение правила для текущей установки Pi сохранится. Подтверждение не запускает модель.</p>
                       <button class="primary" disabled={busy} onclick={() => change("confirm_analysis_target")}>Подтвердить новую установку Pi</button>
                     {/key}
                   {:else if view.analysisReason}
@@ -705,7 +701,7 @@
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
                   <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
                     {#if result.playbook}
-                      <h4 class="font-medium">{result.object?.id ?? result.reason} · {triggers[result.trigger ?? ""] ?? "Новые задачи"} · v{result.playbook.version}</h4>
+                      <h4 class="font-medium">{result.object?.id ?? result.reason} · {scheduleTriggers[result.trigger ?? ""] ?? "Новые задачи"} · v{result.playbook.version}</h4>
                       <details><summary class="cursor-pointer">{result.playbook.name} · текст v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
                       {#if result.object}<p>{result.projectName} / zavod-inbox.json · версия {result.object.version}{#if result.previousResultSeq} · после #{result.previousResultSeq}{/if}</p>{/if}
                       {#if result.updatedVersion}<div class="text-accent">Обнаружена новая версия · {result.updatedVersion}. Автоматического перезапуска нет.</div>{/if}

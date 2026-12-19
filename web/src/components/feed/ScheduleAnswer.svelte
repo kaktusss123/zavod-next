@@ -1,19 +1,28 @@
 <script lang="ts">
   import type { ZavodApi } from "../../lib/api.js";
 
-  let { read, node, epoch, target, seq, turn, insert }: {
+  let { read, node, epoch, target, seq, turn, git, insert }: {
     read: NonNullable<ZavodApi["getScheduleMessages"]>;
     node: string;
     epoch: string;
     target: string;
     seq: number;
     turn: string;
+    git?: { project: string; head: string };
     insert?: (quote: string) => boolean;
   } = $props();
 
   let loading = $state(false);
   let answer = $state("");
   let error = $state("");
+
+  const oneLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
+  const gitMeta = $derived.by(() => {
+    if (!git) return undefined;
+    const project = oneLine(git.project);
+    const head = oneLine(git.head);
+    return project && head ? { project, head } : undefined;
+  });
 
   async function toggle() {
     if (loading) return;
@@ -40,7 +49,8 @@
 
   function add() {
     const quote = answer.split(/\r\n?|\n|\u2028|\u2029/).map(line => "> " + line).join("\n");
-    if (!insert?.("Цитата из фонового разбора\n" + quote)) {
+    const header = gitMeta ? `> Git HEAD · ${gitMeta.project} · ${gitMeta.head} · #${seq}\n` : "";
+    if (!insert?.("Цитата из фонового разбора\n" + header + quote + "\n\n")) {
       error = "Не удалось добавить цитату. Проверьте состояние отправки и повторите попытку.";
     }
   }
@@ -50,7 +60,13 @@
   {loading ? "Загрузка…" : answer ? "Свернуть разбор" : "Показать разбор"}
 </button>
 {#if answer}
-  <blockquote class="my-2 whitespace-pre-wrap border-l-2 border-accent pl-3">{answer}</blockquote>
+  {#if gitMeta}
+    <div class="my-2 space-y-1 text-xs text-text-secondary break-words [overflow-wrap:anywhere]">
+      <div>Git HEAD · {gitMeta.project} · <code class="break-all select-all">{gitMeta.head}</code> · #{seq}</div>
+      <p>Pi видит название проекта и версии без кода. Проверьте изменения в рабочем разговоре.</p>
+    </div>
+  {/if}
+  <blockquote class="my-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] border-l-2 border-accent pl-3">{answer}</blockquote>
   {#if insert}
     <p>Проверьте цитату перед отправкой. В обычной истории она будет доступна другим агентам, в том числе на связанных машинах.</p>
     <button class="primary" onclick={add}>Добавить в черновик</button>

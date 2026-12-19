@@ -440,7 +440,8 @@ it("confirms only the offered replacement on a protected target, never a new aut
     await refresh();
     expect(dialog.textContent).toContain("Фон · Наблюдение");
     expect(dialog.textContent).not.toContain("инструкция v0");
-    expect(dialog.textContent).toContain("прежнее разрешение");
+    expect(dialog.textContent).toContain("Отзовём разрешения для прежней установки");
+    expect(dialog.textContent).toContain("Разрешение правила для текущей установки Pi сохранится");
     expect(dialog.textContent).toContain("local/model");
     expect(api.changeSchedule).not.toHaveBeenCalled();
     button("Подтвердить новую установку Pi").click();
