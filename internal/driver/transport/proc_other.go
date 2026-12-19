@@ -3,6 +3,7 @@
 package transport
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 	"syscall"
@@ -21,7 +22,11 @@ func signalProcessGroup(pgid int, sig syscall.Signal) error {
 		return nil
 	}
 	if errors.Is(err, syscall.EPERM) {
-		if live, checkErr := process.GroupAlive(pgid, 0); checkErr == nil && !live {
+		// Darwin can reject signals while the last member is still exiting.
+		// Only a confirmed empty group makes the denial harmless.
+		ctx, cancel := context.WithTimeout(context.Background(), closeRetryDelay)
+		defer cancel()
+		if process.WaitGroupExit(ctx, pgid) == nil {
 			return nil
 		}
 	}
