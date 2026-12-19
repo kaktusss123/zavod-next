@@ -119,6 +119,32 @@ describe("sessionList domain rules", () => {
         "running",
       ),
     ).toBe(false);
+    expect(
+      matchesSessionFilter(
+        {
+          ...withResult,
+          status: "idle",
+          runningSubagentCount: 1,
+          pendingDialogsCount: 1,
+        },
+        "Mac",
+        "",
+        "waiting_input",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSessionFilter(
+        {
+          ...withResult,
+          status: "idle",
+          runningSubagentCount: 1,
+          pendingDialogsCount: 1,
+        },
+        "Mac",
+        "",
+        "running",
+      ),
+    ).toBe(false);
 
     expect(
       classifySessionTone({

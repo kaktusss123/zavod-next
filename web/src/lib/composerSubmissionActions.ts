@@ -330,15 +330,16 @@ export async function executeSessionSubmission(
   const startRestartEpoch =
     host.getRestartEpoch?.(submission.nodeId, submission.sessionId) ?? 0;
   const current = host.readDraft(key) ?? defaultSessionDraft();
-  const wasUncertain = current.outcomeUncertain;
+  const sameCommand = current.pendingSubmission?.commandId === submission.commandId;
+  const wasUncertain = sameCommand && current.outcomeUncertain;
 
   host.writeDraft(key, {
     ...current,
     ...IDLE_SUBMISSION_FIELDS,
     pendingSubmission: submission,
     submitting: true,
-    deliveryAttemptId: current.deliveryAttemptId,
-    outcomeUncertain: current.outcomeUncertain,
+    deliveryAttemptId: sameCommand ? current.deliveryAttemptId : null,
+    outcomeUncertain: wasUncertain,
   });
 
   try {

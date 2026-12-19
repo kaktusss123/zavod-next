@@ -456,6 +456,10 @@ export function matchesSessionFilter(
 ): boolean {
   if (statusFilter === "uncertain") {
     if (!item.hasUncertain) return false;
+  } else if (statusFilter === "waiting_input") {
+    if (classifySessionTone(item) !== "attention") {
+      return false;
+    }
   } else if (statusFilter === "running") {
     if (
       item.status !== "running" &&
