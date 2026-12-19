@@ -147,6 +147,18 @@ func checkHistoryModel(file, model string) error {
 // A fresh target pins the process and provider before the first history
 // exists. Its private JSONL path is recorded by RecordOpenedNativeSession.
 func (d *Driver) NewAnalysisTarget(sess domain.Session) (domain.AnalysisTarget, error) {
+	// A different harness owns the working thread. Offer the node's
+	// independent Pi profile without inheriting that thread or its options.
+	if sess.Harness == "codex" || sess.Harness == "agy" {
+		model := os.Getenv("ZAVOD_ANALYSIS_MODEL")
+		if model == "" && os.Getenv("ZAVOD_ANALYSIS_URL") == "" {
+			return d.target("", "", hostedModel, "high", true)
+		}
+		if model == hostedModel {
+			return domain.AnalysisTarget{}, domain.ErrForbidden
+		}
+		return d.target("", "", model, "off", true)
+	}
 	if sess.ServiceTier != "" {
 		return domain.AnalysisTarget{}, domain.ErrForbidden
 	}

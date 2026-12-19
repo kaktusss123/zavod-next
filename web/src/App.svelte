@@ -200,6 +200,7 @@
   let composerRef = $state<{
     handleStopSession(): boolean;
     hasOpenOverlay(): boolean;
+    appendScheduleQuote(node: string, id: string, text: string): boolean;
   } | null>(null);
   let composerGliding = $state(false);
   let visualViewportHeight = $state<number | null>(null);
@@ -2286,6 +2287,7 @@
       firstSend={app.firstSend}
       summary={activeSessionSummary}
       scheduleApi={app.api}
+      onQuote={(node, session, text) => composerRef?.appendScheduleQuote(node, session, text) ?? false}
       hasScheduleSession={(nodeId, sessionId) => !!app.shell.getSessionSummary(nodeId, sessionId)}
       onScheduleLink={handleSelectSession}
       onOpenTurn={(turnId) => !app.session.loading && !!streamFeedRef?.jumpToTurn(turnId)}

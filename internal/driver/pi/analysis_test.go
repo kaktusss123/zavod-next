@@ -82,6 +82,45 @@ func TestAnalysisProfile(t *testing.T) {
 	}
 }
 
+func TestSeparateAnalysisForOtherHarnesses(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "pi")
+	if err := os.WriteFile(bin, []byte("test Pi"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "http://127.0.0.1:9180/v1"
+	const models = `{"providers":{"local":{"baseUrl":"http://127.0.0.1:9180/v1","api":"openai-completions","models":[{"id":"fixture"}]}}}`
+	if err := os.WriteFile(filepath.Join(dir, "models.json"), []byte(models), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin)
+	t.Setenv("OPENCODE_API_KEY", "test-only")
+	d := New(Config{BinaryPath: bin})
+	for _, harness := range []string{"agy", "codex"} {
+		owner := domain.Session{Harness: harness, ModelID: "work", ServiceTier: "fast", ThinkingLevel: "xhigh", NativeSessionID: "work-thread"}
+		t.Setenv("ZAVOD_ANALYSIS_MODEL", "")
+		t.Setenv("ZAVOD_ANALYSIS_URL", "")
+		target, err := d.NewAnalysisTarget(owner)
+		if err != nil || !target.Fresh || target.HistoryID != "" || target.Endpoint != hostedEndpoint ||
+			target.ModelID != hostedModel || target.ThinkingLevel != "high" {
+			t.Fatalf("independent offer for %s: %+v, %v", harness, target, err)
+		}
+		t.Setenv("ZAVOD_ANALYSIS_URL", endpoint)
+		for _, name := range []string{"", "local/absent", hostedModel} {
+			t.Setenv("ZAVOD_ANALYSIS_MODEL", name)
+			if _, err = d.NewAnalysisTarget(owner); !errors.Is(err, domain.ErrForbidden) {
+				t.Fatalf("local setting %q reached a different provider: %v", name, err)
+			}
+		}
+		t.Setenv("ZAVOD_ANALYSIS_MODEL", "local/fixture")
+		target, err = d.NewAnalysisTarget(owner)
+		if err != nil || target.ModelID != "local/fixture" || target.Endpoint != endpoint || target.ThinkingLevel != "off" {
+			t.Fatalf("local offer for %s: %+v, %v", harness, target, err)
+		}
+	}
+}
+
 func TestFreshAnalysisRestart(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "pi")
