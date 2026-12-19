@@ -168,19 +168,22 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     return field;
   }
 
-  it("keeps the height of a wrapped placeholder until the first insertion finishes", async () => {
+  it.each([
+    ["insertFromPaste", "", "First line\nSecond line"],
+    ["deleteContentBackward", "\n", ""],
+  ])("keeps a wrapped placeholder's height through %s until the next frame", async (inputType, before, after) => {
     await mountApp(createTestStores(), 390);
     const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
-    expect(box.value).toBe("");
+    typeAt(box, before);
+    await flushAll();
     vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 59));
-    const text = "First line\nSecond line";
-    box.dispatchEvent(new InputEvent("beforeinput", {
-      bubbles: true, inputType: "insertFromPaste", data: text,
-    }));
+    box.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType }));
     expect(box.style.minHeight).toBe("59px");
-    typeAt(box, text);
+    typeAt(box, after);
+    expect(box.style.minHeight).toBe("59px");
+    await new Promise(requestAnimationFrame);
     expect(box.style.minHeight).toBe("");
-    expect(box.value).toBe(text);
+    expect(box.value).toBe(after);
   });
 
   it("keeps the draft height while replacing selected text, then allows shrinkage", async () => {
@@ -198,6 +201,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     replace();
     expect(box.style.minHeight).toBe("118px");
     typeAt(box, "Short");
+    await new Promise(requestAnimationFrame);
     expect(box.style.minHeight).toBe("");
     expect(box.value).toBe("Short");
   });

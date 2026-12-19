@@ -1683,17 +1683,14 @@
         }}
         onbeforeinput={(e) => {
           const box = e.currentTarget;
-          if (!e.inputType?.startsWith("insert")) return;
-          if (box.value && box.selectionStart === box.selectionEnd) return;
-          // A wrapped placeholder or selection can disappear before the new
-          // text is laid out. That brief shrink clamps the feed's scrollTop
-          // even if the field ends up exactly as tall as it was before.
+          if (box.value && box.selectionStart === box.selectionEnd && !e.inputType?.startsWith("delete")) return;
+          // Switching between text and a wrapped placeholder, or replacing a
+          // selection, can briefly shrink the field and clamp the feed offset.
+          // Hold through rapid edits in this frame, even if input is cancelled.
           box.style.minHeight = box.getBoundingClientRect().height + "px";
-          // A cancelled edit may never emit input.
           requestAnimationFrame(() => { box.style.minHeight = ""; });
         }}
         oninput={(e) => {
-          e.currentTarget.style.minHeight = "";
           if (textareaReadonly) return;
           setActiveDraftText(e.currentTarget.value);
           syncTextareaCursor();
