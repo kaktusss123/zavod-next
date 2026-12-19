@@ -6,6 +6,37 @@ import (
 	"testing"
 )
 
+func TestReviewRefreshesAccessOnlyOnAuthFailure(t *testing.T) {
+	const url = "https://github.com/sample/project/pull/17"
+	failure := "HTTP 502: Bad Gateway"
+	runner := &fakeRunner{bins: map[string]string{"gh": "gh"}, handler: func(req ExecRequest) ExecResult {
+		if len(req.Args) > 0 && req.Args[0] == "api" {
+			return ExecResult{ExitCode: 1, Stderr: []byte(failure)}
+		}
+		return ExecResult{Stdout: []byte("github.com\n  ✓ Logged in to github.com account example (keyring)\n")}
+	}}
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ProbeStatus(t.Context(), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ReviewSnapshot(t.Context(), url); err != errReviewUnknown {
+		t.Fatalf("temporary failure: %v", err)
+	}
+	if _, ok := client.CachedStatus(); !ok {
+		t.Fatal("temporary review failure invalidated the status cache")
+	}
+	failure = "HTTP 401: Bad credentials"
+	if _, _, err := client.CheckReview(t.Context(), url); err != errReviewUnknown {
+		t.Fatalf("auth failure: %v", err)
+	}
+	if _, ok := client.CachedStatus(); ok {
+		t.Fatal("access status is stale after a review authentication failure")
+	}
+}
+
 func TestGitHubReview(t *testing.T) {
 	const target = "https://github.com/sample/project/pull/17"
 	const head = "0123456789012345678901234567890123456789"

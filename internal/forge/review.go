@@ -87,8 +87,17 @@ func (c *Client) readReviews(ctx context.Context, target string, watch bool) (do
 		Env:    buildEnvFromConfig(cfg, domain.ForgeProviderGitHub),
 	})
 	_, current := c.snapshotConfig()
+	if ctx.Err() != nil || current != gen {
+		return domain.SourceSnapshot{}, errReviewUnknown
+	}
+	if res.Err != nil || res.ExitCode != 0 {
+		if looksLikeQueryAuthError(strings.ToLower(combinedOutput(res))) {
+			c.expireStatusCache(gen)
+		}
+		return domain.SourceSnapshot{}, errReviewUnknown
+	}
 	var reply reviewResponse
-	if res.Err != nil || res.ExitCode != 0 || ctx.Err() != nil || current != gen || json.Unmarshal(res.Stdout, &reply) != nil || len(reply.Errors) > 0 {
+	if json.Unmarshal(res.Stdout, &reply) != nil || len(reply.Errors) > 0 {
 		return domain.SourceSnapshot{}, errReviewUnknown
 	}
 	item := reply.Data.Repository.PullRequest
