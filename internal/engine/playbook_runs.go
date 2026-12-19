@@ -166,7 +166,12 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			if reason != "" {
 				budget = 0
 			}
+			previous := r.LastCheck
 			items := selectInbox(&r, rows, budget, now)
+			// Keep the check and retry available after the user dismisses
+			// the cap. Only signal a change in the number of skipped items.
+			dismissedCap := reason == "session_limit" && r.Alert == "" &&
+				previous != nil && previous.Reason == reason && previous.Unprocessed == r.LastCheck.Unprocessed
 			if r.Alert == domain.ScheduleUnavailable || r.Alert == "analysis_blocked" || r.Alert == "analysis_limit" {
 				r.Alert = ""
 			}
@@ -174,7 +179,9 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 				r.Alert = domain.ScheduleChanged
 			}
 			if r.LastCheck.Unprocessed > 0 && reason != "" {
-				r.Alert = "analysis_blocked"
+				if !dismissedCap {
+					r.Alert = "analysis_blocked"
+				}
 				r.LastCheck.Reason = reason
 			}
 			for _, item := range items {

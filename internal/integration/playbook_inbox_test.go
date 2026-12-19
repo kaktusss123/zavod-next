@@ -951,6 +951,10 @@ func TestPlaybookInboxFiniteCapAndExplicitRetryAfterNotSent(t *testing.T) {
 	if c := afterCheck.Rules[0].LastCheck; c == nil || c.NewCount != 0 || c.Updated != 1 || c.Unprocessed != 1 || c.Reason != "session_limit" {
 		t.Fatalf("expected session_limit for A2, got %+v", c)
 	}
+	if afterCheck.Rules[0].Alert != "analysis_blocked" {
+		t.Fatal("missing first conversation limit alert")
+	}
+	mustChange(eng1, domain.ScheduleChange{Action: "dismiss", RuleID: ruleID})
 	sessions, err := st1.ListSessions(ctx, domain.SessionListFilter{})
 	if err != nil || len(sessions) != 2 {
 		t.Fatalf("expected strictly 2 sessions (owner + 1 bg), got %d, err=%v", len(sessions), err)
@@ -969,8 +973,15 @@ func TestPlaybookInboxFiniteCapAndExplicitRetryAfterNotSent(t *testing.T) {
 		_ = eng2.Shutdown(ctx)
 		_ = st2.Close()
 	}()
+	recheck := mustChange(eng2, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if r := recheck.Rules[0]; r.Alert != "" || r.LastCheck == nil || r.LastCheck.Reason != "session_limit" {
+		t.Fatalf("unchanged inbox should keep a dismissed cap visible only on the rule: %+v", r)
+	}
 	writeInbox(`[{"id":"A1","version":"2","title":"First","body":"alpha-v2"},{"id":"A2","version":"1","title":"Second","body":"beta-v1"},{"id":"A3","version":"1","title":"Third","body":"gamma-v1"}]`)
 	afterRestart := mustChange(eng2, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if afterRestart.Rules[0].Alert != "analysis_blocked" {
+		t.Fatal("a higher number of skipped tasks should signal the cap again")
+	}
 	sessions, err = st2.ListSessions(ctx, domain.SessionListFilter{})
 	if err != nil || len(sessions) != 2 {
 		t.Fatalf("cap broken after restart: %d sessions, err=%v", len(sessions), err)
