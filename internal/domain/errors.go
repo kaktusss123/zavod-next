@@ -15,7 +15,9 @@ var (
 	// ErrForbidden indicates an access attempt outside authorized session boundaries.
 	ErrForbidden = errors.New("forbidden")
 
-	ErrAnalysisInstallation = fmt.Errorf("%w: Pi installation not configured for analysis", ErrForbidden)
+	ErrAnalysisInstallation   = fmt.Errorf("%w: Pi installation not configured for analysis", ErrForbidden)
+	ErrAnalysisPathMismatch   = fmt.Errorf("%w: Pi executable paths differ", ErrAnalysisInstallation)
+	ErrAnalysisLaunchOverride = fmt.Errorf("%w: Pi launch settings overridden", ErrAnalysisInstallation)
 
 	// The configured runtime is valid, but differs from the approved target.
 	ErrAnalysisTargetChanged = fmt.Errorf("%w: analysis target changed", ErrForbidden)

@@ -529,7 +529,7 @@
               {#if !view.analysisOnly && view.analysisReason}
                 <p>Разбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
-              {#if view.analysisReason === "pi_installation" || view.analysisReason === "configuration"}
+              {#if view.analysisReason?.startsWith("pi_") || view.analysisReason === "configuration"}
                 <AnalysisSetup {owner} harness={summary.harness} />
               {/if}
               {#if !view.enabled && !view.analysisOnly}

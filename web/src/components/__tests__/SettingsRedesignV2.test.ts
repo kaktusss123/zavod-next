@@ -202,9 +202,12 @@ describe("Settings redesign v2 contracts", () => {
     }
   });
 
-  it("renders pi without permission mode selector or rules section, keeping only launch & env", async () => {
+  it("renders pi without permission mode selector or rules section, including guidance on unavailable models", async () => {
     const prefs = new PreferencesStore({ storage: createMemoryStorage() });
     const node = makeRichNode();
+    const pi = node.capabilities.find((cap) => cap.harness === "pi")!;
+    pi.availability = "unavailable";
+    pi.models = [];
     prefs.serverSyncLoaded = true;
     prefs.serverSyncNodeId = node.nodeId;
 
@@ -246,6 +249,8 @@ describe("Settings redesign v2 contracts", () => {
       )!;
       expect(piCmd).not.toBeNull();
       expect(piCmd.value).toBe("proxychains4 pi");
+      expect(document.querySelector('[data-testid="settings-harness-row-pi"]')?.textContent)
+        .toContain("Не удалось получить список моделей Pi");
     } finally {
       await unmount(comp);
       prefs.destroy();

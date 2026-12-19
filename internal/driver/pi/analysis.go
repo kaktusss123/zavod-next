@@ -173,8 +173,14 @@ func (d *Driver) target(workspace, file, model, level string, fresh bool) (domai
 	if file == "" && !fresh {
 		return zero, domain.ErrForbidden
 	}
-	if !filepath.IsAbs(bin) || bin != d.cfg.BinaryPath || len(spec.Command) != 0 || len(spec.Env) != 0 {
+	if !filepath.IsAbs(bin) {
 		return zero, domain.ErrAnalysisInstallation
+	}
+	if bin != d.cfg.BinaryPath {
+		return zero, domain.ErrAnalysisPathMismatch
+	}
+	if !spec.IsEmpty() {
+		return zero, domain.ErrAnalysisLaunchOverride
 	}
 	info, err := os.Stat(bin)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {

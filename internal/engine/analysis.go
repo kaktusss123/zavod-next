@@ -37,10 +37,16 @@ func (e *Engine) separateTarget(owner domain.Session) (domain.AnalysisTarget, st
 }
 
 func analysisSetupReason(err error) string {
-	if errors.Is(err, domain.ErrAnalysisInstallation) {
+	switch {
+	case errors.Is(err, domain.ErrAnalysisPathMismatch):
+		return "pi_path_mismatch"
+	case errors.Is(err, domain.ErrAnalysisLaunchOverride):
+		return "pi_launch_override"
+	case errors.Is(err, domain.ErrAnalysisInstallation):
 		return "pi_installation"
+	default:
+		return "configuration"
 	}
-	return "configuration"
 }
 
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {

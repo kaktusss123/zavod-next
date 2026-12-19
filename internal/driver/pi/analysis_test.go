@@ -76,6 +76,20 @@ func TestAnalysisProfile(t *testing.T) {
 	if err := d.checkTarget(spec); !errors.Is(err, domain.ErrForbidden) || !errors.Is(err, domain.ErrAnalysisTargetChanged) {
 		t.Fatalf("a replacement must be distinguishable from an unavailable installation: %v", err)
 	}
+	for _, launch := range []domain.HarnessLaunchSpec{
+		{Command: []string{bin}},
+		{Env: map[string]string{"PI_TEST": "private"}},
+	} {
+		d.ApplyLaunchSpec(launch)
+		if _, err := d.NewAnalysisTarget(session); !errors.Is(err, domain.ErrAnalysisLaunchOverride) || !errors.Is(err, domain.ErrAnalysisInstallation) {
+			t.Fatalf("expected a launch override, got %v", err)
+		}
+	}
+	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{})
+	t.Setenv("ZAVOD_ANALYSIS_PI", bin+".other")
+	if _, err := d.NewAnalysisTarget(session); !errors.Is(err, domain.ErrAnalysisPathMismatch) || !errors.Is(err, domain.ErrAnalysisInstallation) {
+		t.Fatalf("expected a different executable path, got %v", err)
+	}
 	t.Setenv("ZAVOD_ANALYSIS_PI", "")
 	if _, err := d.NewAnalysisTarget(session); !errors.Is(err, domain.ErrAnalysisInstallation) || !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("missing launcher should explain the unavailable offer: %v", err)

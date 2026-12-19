@@ -130,7 +130,7 @@ it("explains server setup once for both watches and manual playbooks without off
     view.playbooks = [{ id: "p", name: "Daily", text: "Summarize", version: 1 }];
     view.analysisReason = "pi_installation";
     await refresh("pi");
-    expect(dialog.textContent).toContain("запуск Pi");
+    expect(dialog.textContent).toContain("проверьте запуск Pi");
     expect(dialog.textContent?.match(/Как настроить разборы/g)).toHaveLength(1);
     expect(button("Выполнить один раз").disabled).toBe(true);
     expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_PI");
@@ -141,6 +141,16 @@ it("explains server setup once for both watches and manual playbooks without off
     expect(dialog.textContent).not.toContain("Настроить авторазбор");
     view.enabled = false;
     view.rules = [];
+    for (const [reason, hint] of [
+      ["pi_path_mismatch", "один и тот же абсолютный путь"],
+      ["pi_launch_override", "очистите команду и переменные окружения Pi"],
+    ] as const) {
+      view.analysisReason = reason;
+      await refresh("pi");
+      expect(dialog.textContent).toContain(hint);
+      expect(dialog.textContent).not.toContain(reason);
+      expect(dialog.textContent?.match(/Как настроить разборы/g)).toHaveLength(1);
+    }
     view.analysisReason = "configuration";
     await refresh("agy");
     expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_URL");
