@@ -55,6 +55,7 @@ func loadPlayback(ctx context.Context, tx *sql.Tx, r *domain.Schedule, raw strin
 	r.Instruction = &b
 	r.LastCheck, r.Analysis = r.Playback.Check, r.Playback.Grant
 	if g := r.Analysis; g != nil {
+		// Persisted JSON counters are a snapshot before new attempts; recompute remaining, reserved, and created on read from playbook_attempts and Positions.
 		rows, err := tx.QueryContext(ctx, "SELECT attempt_id,charge FROM playbook_attempts WHERE rule_id=? AND (charge IS NULL OR charge=1)", r.ID)
 		if err != nil {
 			return err
@@ -144,7 +145,7 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 			row := db.AddScheduleResultParams{Seq: event.Seq, SessionID: owner, Result: string(raw), WatchID: res.RuleID}
 			if res.Object != nil {
 				row.Signal = "background"
-			} else if res.RuleID != "" {
+			} else {
 				row.Signal = domain.ScheduleChanged
 			}
 			if err = q.AddScheduleResult(ctx, row); err != nil {

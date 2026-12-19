@@ -214,7 +214,7 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
       ELSE 0 END
    ORDER BY e.seq DESC LIMIT 1),(
    SELECT CASE WHEN json_extract(result,'$.analysis') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
-   FROM session_schedule_results WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),
+   FROM session_schedule_results WHERE session_id=a.session_id AND watch_id<>'' AND signal='changed' ORDER BY seq DESC LIMIT 1),
    CASE WHEN a.background<>'' THEN (
     SELECT json_set(result,'$.seq',seq) FROM session_schedule_results
     WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background') END,'') AS TEXT) AS run,

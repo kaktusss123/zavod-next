@@ -177,7 +177,8 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		return update, fmt.Errorf("%w: refresh schedules before changing them", domain.ErrConflict)
 	}
 	create := c.Action == "create" || c.Action == "watch"
-	if (create || c.Action == "edit") != (c.Spec != nil) || (grant || create) != (c.RuleID == "") {
+	manualDismiss := c.Action == "dismiss" && c.RuleID == "" && c.ResultSeq > 0 && c.VersionID == ""
+	if (create || c.Action == "edit") != (c.Spec != nil) || (grant || create || manualDismiss) != (c.RuleID == "") {
 		return update, domain.ErrBadRequest
 	}
 	if c.Action == "ack" || c.ResultSeq != 0 || c.VersionID != "" {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -117,5 +118,30 @@ func TestPlaybookFollowUpModeRejectsUncertainAndDeleted(t *testing.T) {
 				t.Fatalf("followUpMode = (%q, %v), want (%q, %v)", got, ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+func TestScheduleChangeManualDismissValidation(t *testing.T) {
+	state := domain.SessionSchedules{SessionID: "owner", Seq: 5, Enabled: false}
+	now := time.Now().UTC()
+
+	// Operator may dismiss a rule-less manual result by exact resultSeq even when disabled.
+	upd, err := scheduleChange(state, domain.ScheduleChange{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12}, true, now)
+	if err != nil || upd.Mark == nil || upd.Mark.ResultSeq != 12 || upd.Mark.RuleID != "" || upd.Enabled {
+		t.Fatalf("operator manual dismiss = (%+v, %v), want mark seq=12 enabled=false", upd, err)
+	}
+	// MCP / non-operator is always forbidden from dismissing.
+	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12}, false, now); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("non-operator dismiss = %v, want ErrForbidden", err)
+	}
+	// Missing resultSeq, versionId on dismiss, or ack without ruleId are rejected.
+	for _, bad := range []domain.ScheduleChange{
+		{Action: "dismiss", ExpectedSeq: 5},
+		{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12, VersionID: "v1"},
+		{Action: "ack", ExpectedSeq: 5, ResultSeq: 12, VersionID: "v1"},
+	} {
+		if _, err := scheduleChange(state, bad, true, now); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("bad change %+v: got %v, want ErrBadRequest", bad, err)
+		}
 	}
 }

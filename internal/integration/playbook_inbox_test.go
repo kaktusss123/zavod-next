@@ -1613,6 +1613,59 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 	if afterH3.Results[0].RuleID != watchRule.ID || afterH3.Results[0].Outcome != domain.ScheduleChanged || afterH3.Results[0].Head != "commit-3" {
 		t.Fatalf("expected free changed signal for commit-3, got %+v", afterH3.Results[0])
 	}
+
+	// Mixed signals + authority check: manual failure takes priority over the watch signal,
+	// MCP cannot dismiss, wrong/missing ruleId is rejected, and exact manual dismiss restores the watch signal.
+	gitSeq := afterH3.Results[0].Seq
+	mustChange(domain.ScheduleChange{Action: "dismiss", RuleID: resRule.ID})
+	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "analysis_blocked" {
+		t.Fatalf("watch alert before manual failure = %q (err=%v), want analysis_blocked", row.ScheduleAlert, err)
+	}
+	book := saved.Playbooks[0]
+	cur, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevCount := len(cur.Results)
+	mustChange(domain.ScheduleChange{Action: "run_playbook", PlaybookID: book.ID, PlaybookVersion: book.Version, Plan: cur.Playbooks[0].RunPlan})
+	var manualRes domain.ScheduleResult
+	waitUntil(t, 5*time.Second, "manual run delivered", func() bool {
+		latest, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil || len(latest.Results) <= prevCount || latest.Results[0].Analysis == nil || latest.Results[0].Analysis.DeliveryState != string(domain.DeliveryStateDelivered) {
+			return false
+		}
+		manualRes = latest.Results[0]
+		return true
+	})
+	failRaw, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusFailed, ErrorCode: "pi_turn_failed"})
+	if err := drv.latestSession(manualRes.TargetSessionID).sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID: "root", TurnID: manualRes.Analysis.TurnID, Kind: domain.StreamEventKindTurn, PayloadJSON: failRaw, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "analysis_failed" {
+		t.Fatalf("manual failure shell alert = %q (err=%v), want analysis_failed", row.ScheduleAlert, err)
+	}
+	cur, err = eng.SessionSchedules(ctx, ownerID)
+	if err != nil || cur.Problem == nil || cur.Problem.Seq != manualRes.Seq || cur.Problem.RuleID != "" {
+		t.Fatalf("expected manual Problem seq=%d, got %+v (err=%v)", manualRes.Seq, cur.Problem, err)
+	}
+	if _, err := eng.OwnSchedules(ctx, ownerID, &domain.ScheduleChange{Action: "dismiss", ExpectedSeq: cur.Seq, ResultSeq: manualRes.Seq}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("MCP dismiss = %v, want ErrForbidden", err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{Action: "dismiss", ResultSeq: gitSeq}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("rule-less dismiss of git signal = %v, want ErrNotFound", err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{Action: "dismiss", RuleID: watchRule.ID, ResultSeq: manualRes.Seq}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("rule-scoped dismiss of manual result = %v, want ErrNotFound", err)
+	}
+	afterDismiss := mustChange(domain.ScheduleChange{Action: "dismiss", ResultSeq: manualRes.Seq})
+	if afterDismiss.Problem != nil {
+		t.Fatalf("problem persisted after manual dismiss: %+v", afterDismiss.Problem)
+	}
+	if row, err := st.GetShellSession(ctx, "", ownerID); err != nil || row.ScheduleAlert != "analysis_blocked" {
+		t.Fatalf("after manual dismiss, shell alert = %q (err=%v), want analysis_blocked", row.ScheduleAlert, err)
+	}
 }
 
 func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {

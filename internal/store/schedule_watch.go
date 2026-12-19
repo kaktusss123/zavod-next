@@ -97,6 +97,9 @@ func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.Sc
 	if err = json.Unmarshal([]byte(raw), &result); err != nil {
 		return "", err
 	}
+	if c.RuleID == "" && (c.Action != "dismiss" || result.RuleID != "" || result.Playbook == nil) {
+		return "", domain.ErrBadRequest
+	}
 	if c.Action == "dismiss" {
 		result.Hidden = true
 	} else {
@@ -117,6 +120,9 @@ func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.Sc
 	}
 	if err = q.SaveWatchMark(ctx, db.SaveWatchMarkParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq, Result: string(b), Hide: boolToInt64(result.Hidden)}); err != nil {
 		return "", err
+	}
+	if c.RuleID == "" {
+		return "", nil
 	}
 	if result.TargetSessionID != "" && result.TargetSessionID != id && result.Object != nil {
 		return result.TargetSessionID, nil

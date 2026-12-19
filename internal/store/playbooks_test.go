@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -606,4 +607,265 @@ func TestDeletedManualPlaybookDelivery(t *testing.T) {
 			t.Fatalf("missing intake = %+v, want interrupted/before_intake", got)
 		}
 	})
+}
+
+func TestRestoreEpochRevokesGrantsAndKeepsSameEpochEnable(t *testing.T) {
+	ctx := t.Context()
+	setup := func(t *testing.T) (*Store, string, *domain.Playbook) {
+		t.Helper()
+		s := openTestStore(t)
+		c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := c.Session.ID
+		book := &domain.Playbook{ID: "b1", Name: "Daily", Text: "Check daily", Version: 1}
+		writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Book: book})
+		future := time.Now().UTC().Add(time.Hour)
+		daily := &domain.Schedule{
+			ID: "daily", State: domain.ScheduleActive, NextAt: &future,
+			Spec:     domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, Daily: true, At: "09:00", Zone: "UTC", Reason: "Daily"},
+			Analysis: &domain.AnalysisGrant{Limit: 2, Remaining: 2, Plan: "plan-daily"},
+		}
+		watch := &domain.Schedule{
+			ID: "watch", State: domain.ScheduleActive, NextAt: &future, PollAt: future,
+			Spec:     domain.ScheduleSpec{BindingID: "repo", At: future.Format("2006-01-02T15:04"), Zone: "UTC", Reason: "Watch"},
+			Watch:    &domain.ScheduleWatch{InitialHead: "A", Head: "A", ProjectName: "repo"},
+			Analysis: &domain.AnalysisGrant{Limit: 2, Remaining: 2, Plan: "plan-watch"},
+		}
+		writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: daily})
+		writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: watch})
+		return s, id, book
+	}
+	rotateEpoch := func(t *testing.T, s *Store, nextEpoch string) {
+		t.Helper()
+		res, err := s.writer.ExecContext(ctx, "UPDATE node_meta SET node_epoch=?", nextEpoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("expected 1 node_meta row updated, got %d", n)
+		}
+	}
+	findRule := func(t *testing.T, view domain.SessionSchedules, ruleID string) domain.Schedule {
+		t.Helper()
+		for _, r := range view.Rules {
+			if r.ID == ruleID {
+				return r
+			}
+		}
+		t.Fatalf("rule %s not found in %+v", ruleID, view.Rules)
+		return domain.Schedule{}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		newEpoch  bool
+		preStep   string
+		wantKept  bool
+		enableTwo bool
+	}{
+		{"same-epoch repeated enable keeps grants", false, "", true, false},
+		{"same-epoch disable then enable revokes grants", false, "disable", false, false},
+		{"new-epoch enable revokes grants and wakes watches", true, "", false, false},
+		{"new-epoch disable then enable revokes grants", true, "disable", false, false},
+		{"new-epoch save playbook then enable revokes grants", true, "save", false, false},
+		{"new-epoch manual run then enable revokes grants", true, "manual", false, false},
+		{"new-epoch double enable keeps grants revoked", true, "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, id, book := setup(t)
+			if tc.newEpoch {
+				rotateEpoch(t, s, "restored-epoch-2")
+				reopened, err := s.SessionSchedules(ctx, id)
+				if err != nil || reopened.Enabled {
+					t.Fatalf("reopened after new epoch must be disabled: %+v, err=%v", reopened, err)
+				}
+			}
+			switch tc.preStep {
+			case "disable":
+				writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: false})
+				if tc.newEpoch {
+					afterDisable, err := s.SessionSchedules(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if d := findRule(t, afterDisable, "daily"); d.State != domain.SchedulePaused || !d.Analysis.Revoked {
+						t.Fatalf("standalone disable on new epoch must revoke daily rule immediately: %+v", d)
+					}
+				}
+			case "save":
+				writeInboxUpdate(t, s, id, domain.ScheduleUpdate{
+					Enabled: false,
+					Book:    &domain.Playbook{ID: "b2", Name: "Second", Text: "Other", Version: 1},
+				})
+			case "manual":
+				st, err := s.SessionSchedules(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := inboxInput(st, "manual-after-restore")
+				run := isolatedRun(req, "")
+				run.Result.Trigger, run.Result.Playbook = "manual", book
+				writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: false, Runs: []domain.ScheduleRun{run}})
+			}
+			writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+			if tc.enableTwo {
+				writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+			}
+			view, err := s.SessionSchedules(ctx, id)
+			if err != nil || !view.Enabled {
+				t.Fatalf("after enable: enabled=%v, err=%v", view.Enabled, err)
+			}
+			daily := findRule(t, view, "daily")
+			watch := findRule(t, view, "watch")
+			if tc.wantKept {
+				if daily.State != domain.ScheduleActive || daily.Analysis.Revoked || watch.State != domain.ScheduleActive || watch.Analysis.Revoked {
+					t.Fatalf("expected active unrevoked grants, got daily=%+v watch=%+v", daily, watch)
+				}
+				return
+			}
+			if daily.State != domain.SchedulePaused || daily.NextAt != nil || !daily.Analysis.Revoked || daily.Analysis.Remaining != 2 {
+				t.Fatalf("expected paused revoked daily rule preserving budget, got %+v", daily)
+			}
+			if watch.State != domain.ScheduleActive || !watch.Analysis.Revoked || watch.Analysis.Remaining != 2 {
+				t.Fatalf("expected active free watch with revoked paid grant, got %+v", watch)
+			}
+			if !watch.PollAt.Equal(time.Unix(0, 0).UTC()) {
+				t.Fatalf("expected watch woken (due_at=0) on enable, got pollAt=%v", watch.PollAt)
+			}
+		})
+	}
+}
+
+func TestManualPlaybookFailureSignalsAndDismiss(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c1, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner1", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner2", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner1, owner2 := c1.Session.ID, c2.Session.ID
+	book := &domain.Playbook{ID: "b1", Name: "Manual", Text: "Check once", Version: 1}
+	writeInboxUpdate(t, s, owner1, domain.ScheduleUpdate{Enabled: false, Book: book})
+	writeInboxUpdate(t, s, owner2, domain.ScheduleUpdate{Enabled: false, Book: book})
+
+	runManual := func(owner, child string) (int64, *domain.BeginDirectInputReq) {
+		t.Helper()
+		st, err := s.SessionSchedules(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := inboxInput(st, child)
+		run := isolatedRun(req, "")
+		run.Result.Trigger, run.Result.Playbook = "manual", book
+		run.Result.Reason = book.Name
+		seq := writeInboxUpdate(t, s, owner, domain.ScheduleUpdate{Enabled: st.Enabled, Runs: []domain.ScheduleRun{run}})
+		return seq, req
+	}
+	finishTurn := func(req *domain.BeginDirectInputReq, status string) {
+		t.Helper()
+		if _, err := s.FinishDelivery(ctx, req.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AppendEvents(ctx, req.SessionID, []domain.NewStreamEvent{{
+			StreamID: rootStreamID(req.SessionID), TurnID: req.TurnID, Kind: domain.StreamEventKindTurn,
+			PayloadJSON: []byte(`{"kind":"turn","status":"` + status + `"}`),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkOwner := func(owner, wantAlert string, wantProblemSeq int64) {
+		t.Helper()
+		row, err := s.GetShellSession(ctx, "", owner)
+		if err != nil || row.ScheduleAlert != wantAlert {
+			t.Fatalf("owner %s shell alert = %q, want %q (err=%v)", owner, row.ScheduleAlert, wantAlert, err)
+		}
+		view, err := s.SessionSchedules(ctx, owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantProblemSeq == 0 {
+			if view.Problem != nil {
+				t.Fatalf("owner %s unexpected problem: %+v", owner, view.Problem)
+			}
+		} else if view.Problem == nil || view.Problem.Seq != wantProblemSeq || view.Problem.RuleID != "" {
+			t.Fatalf("owner %s problem = %+v, want seq=%d ruleId=''", owner, view.Problem, wantProblemSeq)
+		}
+	}
+
+	// 1. Successful manual run on disabled owner produces no signal.
+	_, okReq1 := runManual(owner1, "m-ok-1")
+	finishTurn(okReq1, "completed")
+	checkOwner(owner1, "", 0)
+
+	// 2. Failed manual run on disabled owner surfaces analysis_failed and Problem even with zero rules.
+	failSeq, failReq := runManual(owner1, "m-fail")
+	finishTurn(failReq, "failed")
+	checkOwner(owner1, "analysis_failed", failSeq)
+
+	// 3. Another session's manual failure is isolated.
+	otherSeq, otherReq := runManual(owner2, "m-other-fail")
+	finishTurn(otherReq, "failed")
+	checkOwner(owner2, "analysis_failed", otherSeq)
+
+	// 4. Subsequent successful manual run does not hide the failed one.
+	_, okReq2 := runManual(owner1, "m-ok-2")
+	finishTurn(okReq2, "completed")
+	checkOwner(owner1, "analysis_failed", failSeq)
+
+	// 5. Uncertain manual run takes priority over the earlier failed one.
+	uncSeq, uncReq := runManual(owner1, "m-unc")
+	if _, err := s.FinishDelivery(ctx, uncReq.AttemptID, domain.DeliveryStateUncertain, "drop"); err != nil {
+		t.Fatal(err)
+	}
+	checkOwner(owner1, "analysis_uncertain", uncSeq)
+
+	// 6. Agent view must not expose manual results or Problem.
+	agentView, err := s.SessionSchedules(domain.AgentContext(ctx), owner1)
+	if err != nil || len(agentView.Results) != 0 || agentView.Problem != nil {
+		t.Fatalf("agent view leaked manual playbook state: %+v, err=%v", agentView, err)
+	}
+
+	// 7. Mismatched ruleId dismiss is rejected; exact manual dismiss reveals previous failure without enabling automation.
+	if _, err := s.UpdateSchedule(ctx, owner1, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: false, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "other-rule", ResultSeq: uncSeq}}, nil
+	}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("dismiss manual result with ruleId: got %v, want ErrNotFound", err)
+	}
+	writeInboxUpdate(t, s, owner1, domain.ScheduleUpdate{Enabled: false, Mark: &domain.ScheduleChange{Action: "dismiss", ResultSeq: uncSeq}})
+	checkOwner(owner1, "analysis_failed", failSeq)
+
+	// 8. Dismissing failSeq clears owner1 without disturbing owner2 or erasing history.
+	writeInboxUpdate(t, s, owner1, domain.ScheduleUpdate{Enabled: false, Mark: &domain.ScheduleChange{Action: "dismiss", ResultSeq: failSeq}})
+	checkOwner(owner1, "", 0)
+	checkOwner(owner2, "analysis_failed", otherSeq)
+	finalView, err := s.SessionSchedules(ctx, owner1)
+	if err != nil || finalView.Enabled || len(finalView.Results) != 4 {
+		t.Fatalf("owner1 final view = %+v, err=%v", finalView, err)
+	}
+
+	// 9. Unrelated Git changed observation is not shadowed by a later completed manual run.
+	watchRule := &domain.Schedule{
+		ID: "git-watch", State: domain.ScheduleActive,
+		Spec:  domain.ScheduleSpec{BindingID: "repo", At: "2027-01-01T10:00", Zone: "UTC", Reason: "Git"},
+		Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "B", ProjectName: "repo"},
+	}
+	gitSeq := writeInboxUpdate(t, s, owner1, domain.ScheduleUpdate{
+		Enabled: true, Rule: watchRule,
+		Result: &domain.ScheduleResult{RuleID: "git-watch", Reason: "Git", Outcome: domain.ScheduleChanged, Head: "B"},
+	})
+	checkOwner(owner1, domain.ScheduleChanged, 0)
+	_, okReq3 := runManual(owner1, "m-ok-3")
+	finishTurn(okReq3, "completed")
+	checkOwner(owner1, domain.ScheduleChanged, 0)
+	if _, err := s.UpdateSchedule(ctx, owner1, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", ResultSeq: gitSeq}}, nil
+	}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("rule-less dismiss of git observation: got %v, want ErrNotFound", err)
+	}
 }

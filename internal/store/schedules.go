@@ -213,7 +213,7 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			redactPlaybooks(&state)
 			return nil
 		}
-		if before == 0 && (state.AnalysisOnly || len(state.Rules) > 0) {
+		if before == 0 && (state.AnalysisOnly || len(state.Rules) > 0 || len(state.Results) > 0) {
 			return loadProblem(ctx, tx, q, &state)
 		}
 		return nil
@@ -471,7 +471,14 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			batch, err = s.replaceAnalysisTx(ctx, tx, q, state, *change.Replacement, string(raw), event)
 			return err
 		}
-		if !change.Enabled && state.Enabled {
+		if change.Enabled != state.Enabled {
+			if err := revokeGrants(ctx, tx, id, "", event.Seq, nil); err != nil {
+				return err
+			}
+			if !change.Enabled {
+				return nil
+			}
+		} else if !change.Enabled && change.Book == nil && change.Mark == nil && len(change.Runs) == 0 && change.Rule == nil {
 			return revokeGrants(ctx, tx, id, "", event.Seq, nil)
 		}
 		if change.Book != nil {
