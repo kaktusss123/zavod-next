@@ -349,3 +349,185 @@ func TestAnalysisLegacyDeliveryBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceAnalysisPreservesMatchingCurrentRuleGrant(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	ownerCreated, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := ownerCreated.Session.ID
+	book := &domain.Playbook{ID: "book", Name: "Inbox", Text: "Analyze", Version: 1}
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: true, Book: book})
+	state, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t1 := domain.AnalysisTarget{Fresh: true, ModelID: "local/m", ThinkingLevel: "off", Endpoint: "http://127.0.0.1:8080/v1", Instruction: "inst", Identity: "id-1"}
+	t2 := t1
+	t2.Identity = "id-2"
+	t3 := t1
+	t3.Identity = "id-3"
+
+	rule := &domain.Schedule{
+		ID: "inbox-rule", State: domain.ScheduleActive,
+		Spec:     domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, Daily: true, At: "09:00", Zone: "UTC", BindingID: "proj"},
+		Analysis: &domain.AnalysisGrant{Limit: 6, Remaining: 6, Plan: "plan-1"},
+		Playback: domain.Playback{Target: &t1, Scope: "scope-1", Positions: map[string]domain.InboxPosition{
+			"A": {SessionID: "bg-a", Original: "hA", Fingerprint: "hA", Version: "1"},
+			"B": {SessionID: "bg-b", Original: "hB", Fingerprint: "hB", Version: "1"},
+		}},
+	}
+	mkRun := func(child, itemID string) domain.ScheduleRun {
+		req := inboxInput(state, child)
+		return domain.ScheduleRun{
+			Input:  req,
+			Create: &domain.CreateSessionCmd{SessionID: child, Harness: "pi", Kind: domain.SessionKindUser, Title: itemID},
+			Target: &t1,
+			Result: domain.ScheduleResult{
+				RuleID: rule.ID, Trigger: "inbox", TargetSessionID: child, Playbook: book,
+				Object:   &domain.InboxRef{ID: itemID, Version: "1"},
+				Analysis: &domain.AnalysisRun{AttemptID: req.AttemptID, TurnID: req.TurnID},
+			},
+		}
+	}
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{
+		Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{mkRun("bg-a", "A"), mkRun("bg-b", "B")},
+	})
+
+	// 1. Confirm A on new installation T2 -> rule still had T1, so grant MUST be revoked and paused.
+	if _, err := s.UpdateSchedule(ctx, "bg-a", nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: v.Enabled, Replacement: &t2}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterA, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := afterA.Rules[0]; r.State != domain.SchedulePaused || !r.Analysis.Revoked {
+		t.Fatalf("expected revoked paused rule after confirming A on T2, got %+v", r)
+	}
+
+	// 2. Re-approve rule on T2 (now Playback.Target == T2). Also attach a local grant on bg-b to verify local revoke still fires.
+	renewed := afterA.Rules[0]
+	renewed.State = domain.ScheduleActive
+	renewed.Analysis.Revoked = false
+	renewed.Analysis.Plan = "plan-2"
+	renewed.Playback.Target = &t2
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: true, Rule: &renewed})
+	writeInboxUpdate(t, s, "bg-b", domain.ScheduleUpdate{
+		Enabled: true,
+		Rule: &domain.Schedule{
+			ID: "local-watch-on-b", SessionID: "bg-b", State: domain.ScheduleActive,
+			Watch:    &domain.ScheduleWatch{Head: "H1"},
+			Analysis: &domain.AnalysisGrant{Plan: "local-plan", Limit: 2, Remaining: 2},
+		},
+	})
+	ownerSeqBeforeB, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Confirm B on T2 -> owner rule ALREADY targets exact T2, so owner grant stays active; B's local grant is revoked; owner seq bumps.
+	if _, err := s.UpdateSchedule(ctx, "bg-b", nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: v.Enabled, Replacement: &t2}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterB, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterB.Seq <= ownerSeqBeforeB.Seq {
+		t.Fatalf("expected owner scheduleSeq to bump after confirming B: before=%d after=%d", ownerSeqBeforeB.Seq, afterB.Seq)
+	}
+	if r := afterB.Rules[0]; r.State != domain.ScheduleActive || r.Analysis.Revoked {
+		t.Fatalf("confirming sibling B for already-approved current installation wrongly revoked rule: %+v", r)
+	}
+	viewB, err := s.SessionSchedules(ctx, "bg-b")
+	if err != nil || len(viewB.Rules) != 1 || !viewB.Rules[0].Analysis.Revoked {
+		t.Fatalf("local grant on B must still be revoked: %+v, err=%v", viewB.Rules, err)
+	}
+
+	// 4. Even a single profile field mismatch (same identity, different thinkingLevel) MUST revoke.
+	diffLevel := t2
+	diffLevel.ThinkingLevel = "high"
+	if _, err := s.UpdateSchedule(ctx, "bg-b", nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: v.Enabled, Replacement: &diffLevel}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterDiff, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := afterDiff.Rules[0]; r.State != domain.SchedulePaused || !r.Analysis.Revoked {
+		t.Fatalf("expected grant revoked on single-field profile mismatch, got %+v", r)
+	}
+
+	// Re-approve on T2, then reinstall to T3 -> confirming B MUST revoke the T2 grant.
+	reT2 := afterDiff.Rules[0]
+	reT2.State = domain.ScheduleActive
+	reT2.Analysis.Revoked = false
+	reT2.Playback.Target = &t2
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: true, Rule: &reT2})
+	if _, err := s.UpdateSchedule(ctx, "bg-b", nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: v.Enabled, Replacement: &t3}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterT3, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := afterT3.Rules[0]; r.State != domain.SchedulePaused || !r.Analysis.Revoked {
+		t.Fatalf("expected T2 grant revoked when confirming B on T3, got %+v", r)
+	}
+
+	// 5. Re-approve on T3, then explicitly disable schedules on owner -> MUST still revoke unconditionally.
+	renewedT3 := afterT3.Rules[0]
+	renewedT3.State = domain.ScheduleActive
+	renewedT3.Analysis.Revoked = false
+	renewedT3.Playback.Target = &t3
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: true, Rule: &renewedT3})
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: false})
+	afterDisable, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := afterDisable.Rules[0]; r.State != domain.SchedulePaused || !r.Analysis.Revoked {
+		t.Fatalf("explicit owner disable must revoke rule grant: %+v", r)
+	}
+
+	// 6. Watch rule linked to a background session still revokes on replacement.
+	writeInboxUpdate(t, s, ownerID, domain.ScheduleUpdate{Enabled: true})
+	ownerForWatch, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watchReq := inboxInput(ownerForWatch, "watch-bg")
+	watchObs := isolatedObservation(watchReq)
+	watchObs.Runs[0].Target = &t1
+	writeInboxUpdate(t, s, ownerID, watchObs)
+	if _, err := s.UpdateSchedule(ctx, "watch-bg", nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: v.Enabled, Replacement: &t2}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	afterWatch, err := s.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundWatch *domain.Schedule
+	for i := range afterWatch.Rules {
+		if afterWatch.Rules[i].ID == "watch" {
+			foundWatch = &afterWatch.Rules[i]
+		}
+	}
+	if foundWatch == nil || !foundWatch.Analysis.Revoked {
+		t.Fatalf("watch rule must revoke on replacement: %+v", foundWatch)
+	}
+}

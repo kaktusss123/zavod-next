@@ -1114,3 +1114,50 @@ it("refreshes pending isolated analysis from scheduleSeq updates without backgro
     vi.useRealTimers();
   }
 });
+
+it("offers «Проверить установку Pi» on follow-up analysis_target_changed for a live target only", async () => {
+  let missingTarget = false;
+  const { component, view, refresh, dialog, onScheduleLink } = await open(true, 7, "v1", (_node, id) => !(missingTarget && id === "bg-b"));
+  try {
+    const book = { id: "p", name: "Inbox", version: 1, text: "Check" };
+    const stamp = "2027-01-01T10:00:00Z";
+    view.enabled = view.supportsPlaybooks = true;
+    view.playbooks = [book];
+    view.results = [
+      {
+        seq: 21, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-b",
+        projectName: "Tasks", object: { id: "B", version: "1" }, updatedVersion: "2", playbook: book,
+        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "completed", deliveryState: "delivered", attemptId: "a2", turnId: "t2" },
+        followUp: { mode: "update", version: "2", playbookVersion: 1, reason: "analysis_target_changed" },
+      },
+      {
+        seq: 20, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-c",
+        projectName: "Tasks", object: { id: "C", version: "1" }, updatedVersion: "2", playbook: book,
+        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
+        analysis: { status: "completed", deliveryState: "delivered", attemptId: "a3", turnId: "t3" },
+        followUp: { mode: "update", version: "2", playbookVersion: 1, reason: "analysis_profile_changed" },
+      },
+    ];
+    await refresh();
+
+    const cardB = dialog.querySelector("#schedule-result-21")!;
+    const cardC = dialog.querySelector("#schedule-result-20")!;
+    expect(cardB.textContent).toContain("Разбор обновления недоступен · условия запуска Pi изменились");
+    const btnB = [...cardB.querySelectorAll("button")].find(b => b.textContent?.trim() === "Проверить установку Pi");
+    expect(btnB).toBeDefined();
+    expect([...cardC.querySelectorAll("button")].find(b => b.textContent?.trim() === "Проверить установку Pi")).toBeUndefined();
+
+    btnB!.click();
+    await flushAll();
+    expect(onScheduleLink).toHaveBeenCalledWith("work", "bg-b");
+
+    // Reopen with missing target: button must not appear.
+    missingTarget = true;
+    document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
+    await flushAll();
+    const reopenedB = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!.querySelector("#schedule-result-21")!;
+    expect(reopenedB.textContent).toContain("Фоновый разговор недоступен");
+    expect([...reopenedB.querySelectorAll("button")].find(b => b.textContent?.trim() === "Проверить установку Pi")).toBeUndefined();
+  } finally { await unmount(component); }
+});

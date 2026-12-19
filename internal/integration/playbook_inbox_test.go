@@ -1906,3 +1906,194 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 		}
 	}
 }
+
+type replaceableInboxDriver struct {
+	*scriptedDriver
+	identity atomic.Pointer[string]
+}
+
+func (d *replaceableInboxDriver) targetFor(s domain.Session) domain.AnalysisTarget {
+	return domain.AnalysisTarget{
+		Fresh: true, ModelID: s.ModelID, ThinkingLevel: s.ThinkingLevel,
+		Endpoint: "http://127.0.0.1:8080/v1", Identity: *d.identity.Load(),
+	}
+}
+
+func (d *replaceableInboxDriver) AnalysisTarget(s domain.Session) (domain.AnalysisTarget, error) {
+	return d.targetFor(s), nil
+}
+
+func (d *replaceableInboxDriver) NewAnalysisTarget(s domain.Session) (domain.AnalysisTarget, error) {
+	return d.targetFor(s), nil
+}
+
+func TestPiReinstallPairRecoveryPreservesCurrentGrant(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	drv := &replaceableInboxDriver{scriptedDriver: newGuardedAnalysisDriver().scriptedDriver}
+	id1, id2, id3 := "pi-install-1", "pi-install-2", "pi-install-3"
+	drv.identity.Store(&id1)
+
+	st, err := store.OpenSeeded(ctx, filepath.Join(dataDir, "zavod.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := engine.New(engine.Config{
+		NodeName: "pair-node", NodeRole: domain.NodeRoleLocal, Store: st,
+		Workspace: workspace.New(dataDir), Drivers: map[string]domain.HarnessDriver{"pi": drv},
+		ProcessKiller: &recordingKiller{},
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		_ = st.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = eng.Shutdown(context.Background())
+		_ = st.Close()
+	}()
+
+	projDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	inboxFile := filepath.Join(projDir, "zavod-inbox.json")
+	writeInbox := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(inboxFile, []byte(raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeInbox(`[{"id":"A","version":"v1","title":"Item A","body":"Body A"},{"id":"B","version":"v1","title":"Item B","body":"Body B"}]`)
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Owner", Harness: "pi", ModelID: "local/fixture", ProjectPaths: []string{projDir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := created.Session.ID
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: ownerID, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "seed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(ownerID).completeLatestTurn(ctx, "ok"); err != nil {
+		t.Fatal(err)
+	}
+
+	mustChange := func(sid string, c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, sid, c); err != nil {
+			t.Fatalf("change(%s, %+v): %v", sid, c, err)
+		}
+		v, err := eng.SessionSchedules(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+
+	mustChange(ownerID, domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Triage", Text: "Inspect"}})
+	v := mustChange(ownerID, domain.ScheduleChange{Action: "enable"})
+	book, binding := v.Playbooks[0], v.InboxTargets[0].BindingID
+	v = mustChange(ownerID, domain.ScheduleChange{
+		Action: "create", Spec: &domain.ScheduleSpec{
+			Reason: "Inbox", Zone: "UTC", At: "09:00", Daily: true,
+			BindingID: binding, PlaybookID: book.ID, PlaybookVersion: book.Version,
+		},
+	})
+	ruleID := v.Rules[0].ID
+	mustChange(ownerID, domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: v.Rules[0].AnalysisPlan, Limit: 6})
+	mustChange(ownerID, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+
+	waitUntil(t, 5*time.Second, "both A and B delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil || len(cur.Results) < 2 {
+			return false
+		}
+		for _, res := range cur.Results[:2] {
+			if res.Analysis == nil || res.Analysis.DeliveryState != string(domain.DeliveryStateDelivered) {
+				return false
+			}
+		}
+		return true
+	})
+	v, err = eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets := map[string]string{}
+	for _, res := range v.Results {
+		if res.Object != nil {
+			targets[res.Object.ID] = res.TargetSessionID
+			if err := drv.latestSession(res.TargetSessionID).completeLatestTurn(ctx, "done "+res.Object.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	aID, bID := targets["A"], targets["B"]
+
+	// Simulate Pi reinstall -> id2. Confirm A first -> must revoke rule grant.
+	drv.identity.Store(&id2)
+	viewA, err := eng.SessionSchedules(ctx, aID)
+	if err != nil || viewA.ReplacementPlan == "" {
+		t.Fatalf("expected replacement plan on A: %+v, err=%v", viewA, err)
+	}
+	mustChange(aID, domain.ScheduleChange{Action: "confirm_analysis_target", Plan: viewA.ReplacementPlan})
+	afterA, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil || afterA.Rules[0].State != domain.SchedulePaused || !afterA.Rules[0].Analysis.Revoked {
+		t.Fatalf("expected paused revoked rule after confirming A: %+v, err=%v", afterA.Rules, err)
+	}
+
+	// Re-approve rule on id2, then update both A and B in inbox.
+	mustChange(ownerID, domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: afterA.Rules[0].AnalysisPlan, Limit: 6})
+	writeInbox(`[{"id":"A","version":"v2","title":"Item A","body":"Body A2"},{"id":"B","version":"v2","title":"Item B","body":"Body B2"}]`)
+	afterCheck := mustChange(ownerID, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	followUps := map[string]*domain.PlaybookFollowUp{}
+	for _, res := range afterCheck.Results {
+		if res.Object != nil {
+			followUps[res.Object.ID] = res.FollowUp
+		}
+	}
+	if followUps["A"] == nil || followUps["A"].Plan == "" {
+		t.Fatalf("expected allowed follow-up plan for confirmed A: %+v", followUps["A"])
+	}
+	if followUps["B"] == nil || followUps["B"].Reason != domain.DeliveryErrorAnalysisTargetChanged || followUps["B"].Plan != "" {
+		t.Fatalf("expected analysis_target_changed refusal for unconfirmed B: %+v", followUps["B"])
+	}
+
+	// Confirm B on id2 -> rule MUST stay active and unrevoked, and B now gets a follow-up plan.
+	viewB, err := eng.SessionSchedules(ctx, bID)
+	if err != nil || viewB.ReplacementPlan == "" {
+		t.Fatalf("expected replacement plan on B: %+v, err=%v", viewB, err)
+	}
+	mustChange(bID, domain.ScheduleChange{Action: "confirm_analysis_target", Plan: viewB.ReplacementPlan})
+	afterB, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := afterB.Rules[0]; r.State != domain.ScheduleActive || r.Analysis.Revoked || r.Analysis.Remaining != 4 {
+		t.Fatalf("confirming B on already-approved id2 must preserve active grant: %+v", r)
+	}
+	for _, res := range afterB.Results {
+		if res.Object != nil && (res.FollowUp == nil || res.FollowUp.Plan == "") {
+			t.Fatalf("expected allowed follow-up for %s after confirming B, got %+v", res.Object.ID, res.FollowUp)
+		}
+	}
+
+	// Second reinstall -> id3. Confirming B first on id3 MUST revoke the id2 grant.
+	drv.identity.Store(&id3)
+	viewB3, err := eng.SessionSchedules(ctx, bID)
+	if err != nil || viewB3.ReplacementPlan == "" {
+		t.Fatalf("expected replacement plan on B for id3: %+v, err=%v", viewB3, err)
+	}
+	mustChange(bID, domain.ScheduleChange{Action: "confirm_analysis_target", Plan: viewB3.ReplacementPlan})
+	afterB3, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil || afterB3.Rules[0].State != domain.SchedulePaused || !afterB3.Rules[0].Analysis.Revoked {
+		t.Fatalf("expected paused revoked rule after reinstalling to id3 and confirming B: %+v, err=%v", afterB3.Rules, err)
+	}
+}

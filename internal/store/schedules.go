@@ -404,17 +404,17 @@ func (s *Store) NextSchedule(ctx context.Context, lane string, sleeping map[stri
 
 // The transition sees the current owner, grant and linked objects under
 // the same writer transaction that records the event and command receipt.
-// Replace only an existing restricted profile. Revoke the previous
-// permissions before exposing the new identity. A linked rule and its
-// owner revision change in this same transaction.
-func (s *Store) replaceAnalysisTx(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, installed string, event domain.StreamEvent) ([]domain.StreamEvent, error) {
+// Replace only an existing restricted profile. Revoke previous permissions
+// before exposing the new identity; keep an already-reapproved linked
+// playbook grant only when its full target profile matches exactly.
+func (s *Store) replaceAnalysisTx(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, replacement domain.AnalysisTarget, installed string, event domain.StreamEvent) ([]domain.StreamEvent, error) {
 	if !state.AnalysisOnly || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) {
 		return nil, domain.ErrForbidden
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis<>''", installed, state.SessionID); err != nil {
 		return nil, err
 	}
-	if err := revokeGrants(ctx, tx, state.SessionID, "", event.Seq); err != nil {
+	if err := revokeGrants(ctx, tx, state.SessionID, "", event.Seq, nil); err != nil {
 		return nil, err
 	}
 	bg := state.Background
@@ -430,14 +430,32 @@ func (s *Store) replaceAnalysisTx(ctx context.Context, tx *sql.Tx, q *db.Queries
 	if err != nil {
 		return nil, err
 	}
-	if err := revokeGrants(ctx, tx, bg.OwnerSessionID, bg.RuleID, update.Seq); err != nil {
+	if err := revokeGrants(ctx, tx, bg.OwnerSessionID, bg.RuleID, update.Seq, &replacement); err != nil {
 		return nil, err
 	}
 	return []domain.StreamEvent{event, update}, nil
 }
 
 // Removing approval stops paid playbooks. Free source observations continue.
-func revokeGrants(ctx context.Context, tx *sql.Tx, owner, rule string, seq int64) error {
+// When keepTarget is set for a linked rule, preserve a playback grant that
+// already targets the exact same full installation profile.
+func revokeGrants(ctx context.Context, tx *sql.Tx, owner, rule string, seq int64, keepTarget *domain.AnalysisTarget) error {
+	if keepTarget != nil && keepTarget.Fresh && keepTarget.Identity != "" && rule != "" {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT playback FROM session_schedules WHERE session_id=? AND id=?`, owner, rule).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if raw != "" {
+			var pb domain.Playback
+			if json.Unmarshal([]byte(raw), &pb) == nil && pb.Target != nil && *pb.Target == *keepTarget {
+				return nil
+			}
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE session_schedules SET seq=?,
  state=CASE WHEN state='active' THEN 'paused' ELSE state END, due_at=0,
  playback=json_set(playback,'$.Grant.revoked',json('true'))
@@ -494,11 +512,11 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			if err != nil {
 				return err
 			}
-			batch, err = s.replaceAnalysisTx(ctx, tx, q, state, string(raw), event)
+			batch, err = s.replaceAnalysisTx(ctx, tx, q, state, *change.Replacement, string(raw), event)
 			return err
 		}
 		if !change.Enabled && state.Enabled {
-			return revokeGrants(ctx, tx, id, "", event.Seq)
+			return revokeGrants(ctx, tx, id, "", event.Seq, nil)
 		}
 		if change.Book != nil {
 			b := change.Book

@@ -547,7 +547,7 @@
                   {#if view.replacementPlan && view.analysisTarget}
                     {#key view.replacementPlan}
                       <p>Установка Pi изменилась на машине «{owner}». Подтвердите её, чтобы продолжить с прежней историей без инструментов.</p>
-                      <p>Отзовём прежнее разрешение на авторазбор. Подтверждение не запускает модель.</p>
+                      <p>Отзовём прежнее разрешение на авторазбор, если оно выдано для другой установки; разрешение правила для текущей установки Pi сохранится. Подтверждение не запускает модель.</p>
                       <button class="primary" disabled={busy} onclick={() => change("confirm_analysis_target")}>Подтвердить новую установку Pi</button>
                     {/key}
                   {:else if view.analysisReason}
@@ -762,6 +762,9 @@
                           </button>
                         {:else if fu.reason}
                           <p>{fu.mode === "retry" ? "Повтор недоступен" : "Разбор обновления недоступен"} · {reasons[fu.reason] ?? fu.reason}</p>
+                          {#if fu.reason === "analysis_target_changed" && result.targetSessionId && result.targetSessionId !== summary.id && onScheduleLink && !missing(result.targetSessionId)}
+                            <button disabled={busy} onclick={() => follow(result.targetSessionId!)}>Проверить установку Pi</button>
+                          {/if}
                         {/if}
                       {/if}
                     {/if}
