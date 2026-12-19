@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  captureReadingAnchor,
   computeAnchorScrollDelta,
   computeTextFingerprint,
   findAnchorElement,
@@ -32,6 +33,20 @@ function buildFeedDom(paragraphs: string[]): HTMLDivElement {
   turnEl.appendChild(segmentEl);
   scrollEl.appendChild(turnEl);
   return scrollEl;
+}
+
+function mockRect(top: number, height: number): DOMRect {
+  return {
+    top,
+    bottom: top + height,
+    left: 0,
+    right: 700,
+    width: 700,
+    height,
+    x: 0,
+    y: top,
+    toJSON: () => ({}),
+  } as DOMRect;
 }
 
 function makeAnchor(blockIndex: number, text: string): ReadingAnchor {
@@ -151,19 +166,6 @@ describe("feedReadingAnchor and feedReadingSelection", () => {
     host.appendChild(scrollEl);
     const p = scrollEl.querySelector("p")!;
 
-    const mockRect = (top: number, height: number): DOMRect =>
-      ({
-        top,
-        bottom: top + height,
-        left: 0,
-        right: 700,
-        width: 700,
-        height,
-        x: 0,
-        y: top,
-        toJSON: () => ({}),
-      }) as DOMRect;
-
     scrollEl.getBoundingClientRect = () => mockRect(50, 700);
 
     // 1. Short paragraph grew from 50px to 76px on narrowing; saved offset -12.59px stays exact
@@ -242,5 +244,66 @@ describe("feedReadingAnchor and feedReadingSelection", () => {
     linkB.blur();
     linkB.href = "https://example.test/different";
     expect(restoreFocusTargetInFeed(scrollEl, target!)).toBe(false);
+  });
+
+  it("anchors user_message metadata when text scrolls past the top edge so expanding settings does not shift scroll", () => {
+    const scrollEl = buildFeedDom(["Assistant reply below."]);
+    const turnEl = scrollEl.querySelector<HTMLElement>("[data-turn-id]")!;
+    const assistantSeg = scrollEl.querySelector<HTMLElement>("[data-segment-id]")!;
+    const replyP = assistantSeg.querySelector<HTMLElement>("p")!;
+
+    const userSeg = document.createElement("div");
+    userSeg.dataset.segmentId = "msg-1";
+    userSeg.dataset.segmentKind = "user_message";
+    const body = document.createElement("div");
+    body.dataset.messageBody = "true";
+    body.textContent = "Long user prompt scrolled past the header.";
+    const metaRow = document.createElement("div");
+    metaRow.className = "zavod-msg-meta";
+    metaRow.textContent = "18:40";
+    userSeg.append(body, metaRow);
+    turnEl.prepend(userSeg);
+    host.appendChild(scrollEl);
+
+    scrollEl.getBoundingClientRect = () => mockRect(56, 700);
+    turnEl.getBoundingClientRect = () => mockRect(-140, 400);
+    userSeg.getBoundingClientRect = () => mockRect(-140, 234);
+    assistantSeg.getBoundingClientRect = () => mockRect(110, 120);
+    replyP.getBoundingClientRect = () => mockRect(112, 48);
+
+    // Text visible -> index 0 stays on the text body.
+    body.getBoundingClientRect = () => mockRect(-140, 210);
+    metaRow.getBoundingClientRect = () => mockRect(76, 22);
+    expect(captureReadingAnchor(scrollEl, null)).toMatchObject({ segmentId: "msg-1", blockIndex: 0 });
+
+    // Text scrolled above top while .zavod-msg-meta stays visible -> anchors to index 1 (metaRow),
+    // so expanding/closing an inline settings panel keeps zero scroll delta.
+    body.getBoundingClientRect = () => mockRect(-155, 210);
+    metaRow.getBoundingClientRect = () => mockRect(72, 22);
+    const metaAnchor = captureReadingAnchor(scrollEl, null)!;
+    expect(metaAnchor).toMatchObject({ segmentId: "msg-1", blockIndex: 1 });
+
+    const panel = document.createElement("div");
+    panel.textContent = "Сохранённые настройки ввода deepseek/deepseek-v4-pro";
+    metaRow.appendChild(panel);
+    metaRow.getBoundingClientRect = () => mockRect(72, 300);
+    replyP.getBoundingClientRect = () => mockRect(386, 48);
+    const openMatch = findAnchorElement(scrollEl, metaAnchor)!;
+    expect(openMatch.element).toBe(metaRow);
+    expect(computeAnchorScrollDelta(scrollEl, openMatch, metaAnchor)).toBe(0);
+
+    panel.remove();
+    metaRow.getBoundingClientRect = () => mockRect(72, 22);
+    replyP.getBoundingClientRect = () => mockRect(112, 48);
+    const closedMatch = findAnchorElement(scrollEl, metaAnchor)!;
+    expect(closedMatch).toMatchObject({ element: metaRow, exact: true });
+    expect(computeAnchorScrollDelta(scrollEl, closedMatch, metaAnchor)).toBe(0);
+
+    // Without [data-message-body], the whole segment stays the anchor.
+    body.remove();
+    userSeg.getBoundingClientRect = () => mockRect(20, 74);
+    const segAnchor = captureReadingAnchor(scrollEl, null)!;
+    expect(segAnchor).toMatchObject({ segmentId: "msg-1", blockIndex: 0 });
+    expect(findAnchorElement(scrollEl, segAnchor)?.element).toBe(userSeg);
   });
 });
