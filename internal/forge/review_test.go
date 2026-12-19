@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -22,14 +23,14 @@ func TestReviewRefreshesAccessOnlyOnAuthFailure(t *testing.T) {
 	if _, err := client.ProbeStatus(t.Context(), nil, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.ReviewSnapshot(t.Context(), url); err != errReviewUnknown {
+	if _, err := client.ReviewSnapshot(t.Context(), url); !errors.Is(err, errReviewUnknown) {
 		t.Fatalf("temporary failure: %v", err)
 	}
 	if _, ok := client.CachedStatus(); !ok {
 		t.Fatal("temporary review failure invalidated the status cache")
 	}
 	failure = "HTTP 401: Bad credentials"
-	if _, _, err := client.CheckReview(t.Context(), url); err != errReviewUnknown {
+	if _, _, err := client.CheckReview(t.Context(), url); !errors.Is(err, errReviewUnknown) {
 		t.Fatalf("auth failure: %v", err)
 	}
 	if _, ok := client.CachedStatus(); ok {
