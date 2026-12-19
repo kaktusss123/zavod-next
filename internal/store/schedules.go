@@ -82,7 +82,7 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 			switch {
 			case run.Status == "failed":
 				r.Alert = "analysis_failed"
-			case run.Status == "uncertain" || run.Status == "interrupted":
+			case run.Status == "uncertain" || run.Status == "interrupted" || run.Status == "deleted" && run.Reason == "uncertain":
 				r.Alert = "analysis_uncertain"
 			case r.Alert == "analysis_limit":
 				if run.Status == "preparing" || run.Status == "dispatching" || run.Status == "delivered" {
@@ -90,6 +90,8 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 				}
 			case r.Alert != domain.ScheduleChanged:
 				// Keep unrelated notifications ahead of ordinary completions.
+			case run.Status == "deleted":
+				r.Alert = "analysis_blocked"
 			case run.Status == "completed" || run.Status == "blocked":
 				r.Alert = "analysis_" + run.Status
 			default:
@@ -435,22 +437,13 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}); err != nil {
 			return err
 		}
-		if change.Target != nil {
-			raw, err := json.Marshal(change.Target)
+		if change.Replacement != nil {
+			raw, err := json.Marshal(change.Replacement)
 			if err != nil {
 				return err
 			}
-			if state.AnalysisOnly {
-				batch, err = s.replaceAnalysisTx(ctx, tx, q, state, string(raw), event)
-				return err
-			}
-			count, err := q.RestrictSession(ctx, db.RestrictSessionParams{SessionID: id, Analysis: string(raw)})
-			if err != nil {
-				return err
-			}
-			if count != 1 {
-				return domain.ErrConflict
-			}
+			batch, err = s.replaceAnalysisTx(ctx, tx, q, state, string(raw), event)
+			return err
 		}
 		if !change.Enabled && state.Enabled {
 			return revokeGrants(ctx, tx, id, "", event.Seq)

@@ -67,6 +67,7 @@ func withoutAnalysisOffers(state *domain.SessionSchedules) {
 	state.Rules = slices.Clone(state.Rules)
 	for i := range state.Rules {
 		state.Rules[i].AnalysisPlan = ""
+		state.Rules[i].AnalysisIssue = nil
 	}
 }
 

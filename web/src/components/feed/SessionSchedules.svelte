@@ -120,7 +120,8 @@
       focusResult = link.result;
       before = link.result + 1;
       open = true;
-    } else jump = link.turn;
+    } else if (link.turn) jump = link.turn;
+    else open = true;
   });
   $effect(() => {
     if (jump && onOpenTurn?.(jump)) jump = undefined;
@@ -317,6 +318,27 @@
     }
   }
 </script>
+
+{#snippet analysisIssue(rule: Rule)}
+  {#if rule.analysisIssue}
+    {@const issue = rule.analysisIssue}
+    {@const target = issue.targetSessionId}
+    <div class="space-y-1 text-status-danger" role="status">
+      {#if issue.reason === "analysis_target_changed"}
+        <p>Изменились условия запуска Pi. Проверьте их в разговоре разбора, затем заново разрешите авторазбор.</p>
+        {#if target && onScheduleLink && !missing(target)}
+          <button disabled={busy} onclick={() => follow(target)}>Проверить установку Pi</button>
+        {/if}
+      {:else if issue.reason === "plan_changed"}
+        <p>Условия изменились. {rule.watch ? "Отключите разборы" : "Поставьте правило на паузу"} и подтвердите их заново.</p>
+      {:else if issue.reason === "target_archived"}
+        <p>Верните разговор разбора из архива, чтобы продолжить.</p>
+      {:else}
+        <p>Разговор разбора недоступен. Проверьте историю и обновите список.</p>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet answer(result: Result)}
   {#if api.getScheduleMessages && epoch && result.seq && result.targetSessionId && result.targetSessionId !== summary.id &&
@@ -563,6 +585,7 @@
                   {busy}
                   {reasons}
                   {formatTime}
+                  {analysisIssue}
                   send={submit}
                   bind:draft={playbookDraft}
                   bind:schedule={playbookSchedule}
@@ -594,6 +617,7 @@
                       {/if}
                       {@render answer(last)}
                     {/if}
+                    {@render analysisIssue(rule)}
                     {#if grant && !grant.revoked && grant.remaining}
                       <button disabled={busy} onclick={() => change("revoke_analysis", rule)}>Отключить разборы</button>
                     {:else if rule.analysisPlan && view.analysisTarget}

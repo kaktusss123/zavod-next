@@ -88,7 +88,7 @@ func (e *Engine) confirmReplacement(ctx context.Context, id string, c domain.Sch
 		if state.Seq != c.ExpectedSeq || state.Archived || !state.AnalysisOnly || c.Plan != replacementPlan(state, installed) {
 			return domain.ScheduleUpdate{}, domain.ErrConflict
 		}
-		return domain.ScheduleUpdate{Enabled: state.Enabled, Target: &installed}, nil
+		return domain.ScheduleUpdate{Enabled: state.Enabled, Replacement: &installed}, nil
 	})
 	if err == nil {
 		closed = e.retireForAnalysis(id)

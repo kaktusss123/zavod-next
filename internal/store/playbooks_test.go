@@ -2,8 +2,9 @@ package store
 
 import (
 	"errors"
-	"github.com/kaktusss123/zavod-next/internal/domain"
 	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
 func inboxInput(state domain.SessionSchedules, target string) *domain.BeginDirectInputReq {
@@ -119,10 +120,9 @@ func TestPlaybookMixedSignals(t *testing.T) {
 	if _, err = s.FinishDelivery(ctx, req.AttemptID, domain.DeliveryStateUncertain, ""); err != nil {
 		t.Fatal(err)
 	}
-	manual := inboxInput(state, id)
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Target: &domain.AnalysisTarget{ModelID: "test/local"}, Runs: []domain.ScheduleRun{{
-		Input: manual, Result: domain.ScheduleResult{Playbook: book, Trigger: "manual", TargetSessionID: id, Analysis: &domain.AnalysisRun{TurnID: manual.TurnID, AttemptID: manual.AttemptID}},
-	}}})
+	manual := isolatedRun(inboxInput(state, "manual"), "")
+	manual.Result.Trigger, manual.Result.Playbook = "manual", book
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Runs: []domain.ScheduleRun{manual}})
 	assertAlert := func(sid, want string) {
 		t.Helper()
 		row, err := s.GetShellSession(ctx, "", sid)
@@ -142,10 +142,9 @@ func TestPlaybookMixedSignals(t *testing.T) {
 	if err != nil || len(view.Results) != 2 || view.Results[1].Analysis.Status != "uncertain" || view.Rules[0].Analysis.Remaining != 1 {
 		t.Fatalf("owner: %+v %v", view, err)
 	}
-	// An older watch has no explicit target and must remain visible independently.
-	watch := inboxInput(state, id+"-watch")
-	watch.SessionID = id
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &domain.Schedule{ID: "watch", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: watch.AttemptID}}, Runs: []domain.ScheduleRun{{Input: watch, Result: domain.ScheduleResult{RuleID: "watch", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: watch.TurnID, AttemptID: watch.AttemptID}}}}})
+	// An isolated watch must remain visible independently from the inbox.
+	watch := inboxInput(state, "watch-child")
+	writeInboxUpdate(t, s, id, isolatedObservation(watch))
 	if _, err = s.FinishDelivery(ctx, watch.AttemptID, domain.DeliveryStateUncertain, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -425,17 +424,17 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 	}
 	id := c.Session.ID
 	book := &domain.Playbook{ID: "book", Name: "Daily", Text: "Summary", Version: 1}
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Book: book, Target: &domain.AnalysisTarget{ModelID: "test/local"}})
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Book: book})
 	state, err := s.SessionSchedules(ctx, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Reserve two runs under limit=2.
-	req1 := inboxInput(state, id)
+	req1 := inboxInput(state, "target")
 	req1.CommandID, req1.AttemptID, req1.TurnID = "cmd-1", "att-1", "turn-1"
 	req1.Intake.Address.CommandID = "cmd-1"
-	req2 := inboxInput(state, id)
+	req2 := inboxInput(state, "second")
 	req2.CommandID, req2.AttemptID, req2.TurnID = "cmd-2", "att-2", "turn-2"
 	req2.Intake.Address.CommandID = "cmd-2"
 	rule := &domain.Schedule{
@@ -443,10 +442,12 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 		Spec:     domain.ScheduleSpec{PlaybookID: book.ID, PlaybookVersion: 1, Daily: true, At: "09:00", Zone: "UTC", Reason: "Daily"},
 		Analysis: &domain.AnalysisGrant{Limit: 2, Remaining: 2},
 	}
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{
-		{Input: req1, Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req1.AttemptID, TurnID: req1.TurnID}}},
-		{Input: req2, Result: domain.ScheduleResult{RuleID: rule.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req2.AttemptID, TurnID: req2.TurnID}}},
-	}})
+	timed := func(req *domain.BeginDirectInputReq) domain.ScheduleRun {
+		run := isolatedRun(req, rule.ID)
+		run.Result.Trigger, run.Result.Playbook = "timer", book
+		return run
+	}
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{timed(req1), timed(req2)}})
 
 	// Attempt 1 delivered (spent=1, reserved=1) -> must NOT pause while attempt 2 is reserved.
 	if _, err := s.FinishDelivery(ctx, req1.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
@@ -467,13 +468,13 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 	}
 
 	// Attempt 3 delivered (spent=2 == limit, reserved=0) -> pauses immediately with analysis_limit.
-	req3 := inboxInput(view, id)
+	req3 := inboxInput(view, req1.SessionID)
 	req3.CommandID, req3.AttemptID, req3.TurnID = "cmd-3", "att-3", "turn-3"
 	req3.Intake.Address.CommandID = "cmd-3"
 	rule3 := view.Rules[0]
-	seq3 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &rule3, Runs: []domain.ScheduleRun{
-		{Input: req3, Result: domain.ScheduleResult{RuleID: rule3.ID, Trigger: "timer", TargetSessionID: id, Playbook: book, Analysis: &domain.AnalysisRun{AttemptID: req3.AttemptID, TurnID: req3.TurnID}}},
-	}})
+	run3 := timed(req3)
+	run3.Create = nil
+	seq3 := writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &rule3, Runs: []domain.ScheduleRun{run3}})
 	if _, err := s.FinishDelivery(ctx, req3.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -490,8 +491,8 @@ func TestPlaybookExhaustionSettlesOnceAndDistinguishesReserve(t *testing.T) {
 		t.Fatalf("while streaming, alert = %q (err=%v), want analysis_running", row.ScheduleAlert, err)
 	}
 	// Once turn-3 completes, shell alert surfaces single analysis_limit.
-	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
-		StreamID: rootStreamID(id), TurnID: req3.TurnID, Kind: domain.StreamEventKindTurn,
+	if _, err := s.AppendEvents(ctx, req3.SessionID, []domain.NewStreamEvent{{
+		StreamID: rootStreamID(req3.SessionID), TurnID: req3.TurnID, Kind: domain.StreamEventKindTurn,
 		PayloadJSON: []byte(`{"kind":"turn","status":"completed"}`),
 	}}); err != nil {
 		t.Fatal(err)

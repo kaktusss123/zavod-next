@@ -242,21 +242,7 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 				Client:    forgeClient,
 				snap:      domain.SourceSnapshot{Head: "H1"},
 			}
-			drv := inboxDriver{newScriptedDriver("pi")}
-			drv.onSend = func(s *scriptedSession, _ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
-				if err := guard.BeforeWrite(); err != nil {
-					return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
-				}
-				if err := guard.WithWriteAttempt(func() {
-					s.mu.Lock()
-					defer s.mu.Unlock()
-					s.sentInputs = append(s.sentInputs, input)
-				}); err != nil {
-					return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
-				}
-				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
-			}
-
+			drv := newGuardedAnalysisDriver()
 			eng, err := engine.New(engine.Config{
 				NodeName:      "test-node",
 				NodeRole:      domain.NodeRoleLocal,
@@ -321,19 +307,9 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 				}
 				return state
 			}
+			work := drv.latestSession(id)
 			tryChange := func(c domain.ScheduleChange) error {
-				t.Helper()
-				state := read()
-				c.ExpectedSeq = state.Seq
-				req, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": id, "body": c})
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = eng.AcceptCommand(ctx, domain.IntakeSubmission{
-					Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()},
-					Request: req,
-				})
-				return err
+				return acceptScheduleChangeErr(ctx, eng, id, c)
 			}
 
 			if err := tryChange(domain.ScheduleChange{Action: "enable"}); err != nil {
@@ -428,10 +404,18 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 				cur := read()
 				return len(cur.Results) == 2 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.Status == "delivered"
 			})
-			if err := drv.latestSession(id).completeLatestTurn(ctx, "Explained"); err != nil {
+			target := read().Results[0].TargetSessionID
+			child := drv.latestSession(target)
+			if child == nil || child == work || len(child.projects) != 0 || len(work.inputs()) != 1 {
+				t.Fatal("watch did not use a separate analysis session")
+			}
+			if err := child.completeLatestTurn(ctx, "Explained"); err != nil {
 				t.Fatal(err)
 			}
 			afterNext := read()
+			if afterNext.AnalysisOnly || afterNext.Results[0].Analysis.Status != "completed" || drv.latestSession(id) != work {
+				t.Fatalf("wrong destination: %+v", afterNext.Results[0])
+			}
 			if drv.sendCount.Load() != 2 || afterNext.Rules[0].Analysis.Remaining != 2 {
 				t.Fatalf("after post-approval change: sendCount=%d grant=%+v", drv.sendCount.Load(), afterNext.Rules[0].Analysis)
 			}

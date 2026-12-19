@@ -7,6 +7,147 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func isolatedRun(req *domain.BeginDirectInputReq, ruleID string) domain.ScheduleRun {
+	return domain.ScheduleRun{
+		Create: &domain.CreateSessionCmd{SessionID: req.SessionID, Title: "Analysis", Harness: "pi", Kind: domain.SessionKindUser},
+		Target: &domain.AnalysisTarget{Fresh: true, ModelID: "test/local"}, Input: req,
+		Result: domain.ScheduleResult{RuleID: ruleID, TargetSessionID: req.SessionID, Outcome: domain.ScheduleChanged, Head: "B",
+			Analysis: &domain.AnalysisRun{Status: "preparing", AttemptID: req.AttemptID, TurnID: req.TurnID}},
+	}
+}
+
+func isolatedObservation(req *domain.BeginDirectInputReq) domain.ScheduleUpdate {
+	rule := &domain.Schedule{ID: "watch", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "B"},
+		Playback: domain.Playback{SessionID: req.SessionID}, Analysis: &domain.AnalysisGrant{Plan: "plan", Limit: 1, Remaining: 1, Pending: req.AttemptID}}
+	return domain.ScheduleUpdate{Enabled: true, Rule: rule, Runs: []domain.ScheduleRun{isolatedRun(req, rule.ID)}}
+}
+
+// Upgraded installations may still contain histories marked read-only by
+// a previous version. New schedule mutations must not create this state.
+func seedRestrictedHistory(t *testing.T, s *Store, id string) {
+	t.Helper()
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+	if _, err := s.writer.ExecContext(t.Context(), `UPDATE session_schedule_access SET analysis='{"modelId":"local/model"}' WHERE session_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnalysisNeverRestrictsWorkingSession(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi", Title: "Work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	state, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true, Replacement: &domain.AnalysisTarget{ModelID: "test/local"}}, nil
+	})
+	if !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("replacing an ordinary profile: %v", err)
+	}
+	_, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		u := isolatedObservation(inboxInput(state, id))
+		u.Runs[0].Create = nil
+		return u, nil
+	})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("delivery to working session: %v", err)
+	}
+	view, err := s.SessionSchedules(ctx, id)
+	if err != nil || view.Seq != state.Seq || view.AnalysisOnly || len(view.Results) > 0 {
+		t.Fatalf("working session modified: %+v %v", view, err)
+	}
+}
+
+func TestAnalysisDeletedTargetSettlesWatch(t *testing.T) {
+	for _, possible := range []bool{false, true} {
+		t.Run(map[bool]string{false: "not sent", true: "uncertain"}[possible], func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t)
+			c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Owner"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := s.SessionSchedules(ctx, c.Session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := inboxInput(state, "isolated")
+			writeInboxUpdate(t, s, state.SessionID, isolatedObservation(req))
+			want := 1
+			if possible {
+				ok, err := s.MarkIntakeWritePossible(ctx, req.Intake.Address)
+				if err != nil || !ok {
+					t.Fatalf("mark: %v %v", ok, err)
+				}
+				want = 0
+			}
+			if _, err := s.DeleteSession(ctx, req.SessionID); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				view, err := s.SessionSchedules(ctx, state.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				grant := view.Rules[0].Analysis
+				if !grant.Revoked || grant.Pending != "" || grant.Remaining != want || view.Rules[0].Playback.SessionID != "" || view.Results[0].Analysis.Status != "deleted" {
+					t.Fatalf("grant=%+v, delivery=%+v", grant, view.Results[0].Analysis)
+				}
+				summary, err := s.GetShellSession(ctx, "", state.SessionID)
+				if err != nil || summary.ScheduleAlert == "analysis_running" {
+					t.Fatalf("deleted analysis still running: %+v, %v", summary.ScheduleAlert, err)
+				}
+				if _, err := s.MarkInflightUncertain(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestAnalysisDeletingDailyTargetPausesSingleRule(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi", Title: "Owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	b := &domain.Playbook{ID: "b", Name: "Daily", Text: "Text", Version: 1}
+	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Book: b})
+	state, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one", "two"} {
+		target := "child-" + name
+		r := &domain.Schedule{ID: name, State: domain.ScheduleActive, Spec: domain.ScheduleSpec{PlaybookID: b.ID, PlaybookVersion: 1, Daily: true},
+			Analysis: &domain.AnalysisGrant{Limit: 3, Remaining: 3}, Playback: domain.Playback{SessionID: target}}
+		run := isolatedRun(inboxInput(state, target), name)
+		run.Result.Trigger, run.Result.Playbook = "timer", b
+		writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: r, Runs: []domain.ScheduleRun{run}})
+	}
+	if _, err := s.DeleteSession(ctx, "child-one"); err != nil {
+		t.Fatal(err)
+	}
+	state, err = s.SessionSchedules(ctx, id)
+	if err != nil || len(state.Rules) != 2 {
+		t.Fatalf("state: %v %v", state, err)
+	}
+	for _, r := range state.Rules {
+		deleted := r.ID == "one"
+		if deleted != r.Analysis.Revoked || deleted != (r.Playback.SessionID == "") || deleted != (r.State == domain.SchedulePaused) {
+			t.Fatalf("wrong grant after deletion: %+v", r)
+		}
+	}
+}
+
 func TestAnalysisObservationSharesInputTransaction(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
@@ -28,16 +169,8 @@ func TestAnalysisObservationSharesInputTransaction(t *testing.T) {
 	check := key("check", domain.IntakeSchedule)
 	input := key("input", domain.IntakeInput)
 	save := func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		return domain.ScheduleUpdate{
-			Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"},
-			Rule: &domain.Schedule{ID: "rule", SessionID: id, State: domain.ScheduleActive,
-				Watch:    &domain.ScheduleWatch{InitialHead: "A", Head: "B"},
-				Analysis: &domain.AnalysisGrant{Plan: "plan", Limit: 1, Remaining: 1, Pending: "attempt"}},
-			Runs: []domain.ScheduleRun{{Result: domain.ScheduleResult{RuleID: "rule", Outcome: domain.ScheduleChanged, Head: "B",
-				Analysis: &domain.AnalysisRun{Status: "preparing", AttemptID: "attempt", TurnID: "turn", Plan: "plan"}},
-				Input: &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend,
-					Origin: domain.MessageOriginScheduleAnalysis, Text: "Git HEAD changed", Intake: input}}},
-		}, nil
+		return isolatedObservation(&domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: "child", TurnID: "turn", AttemptID: "attempt",
+			Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "Git HEAD changed", Intake: input}), nil
 	}
 
 	// A reserved result without a matching input would be an orphan on restart.
@@ -63,11 +196,13 @@ func TestAnalysisObservationSharesInputTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[1].Seq != events[0].Seq+1 || events[0].Kind != domain.StreamEventKindSession || events[1].Kind != domain.StreamEventKindMessage {
+	if len(events) != 3 || events[1].Seq != events[0].Seq+1 || events[2].Seq != events[1].Seq+1 ||
+		events[0].Kind != domain.StreamEventKindSession || events[1].Kind != domain.StreamEventKindSession || events[2].Kind != domain.StreamEventKindMessage ||
+		events[0].SessionID != id || events[1].SessionID != "child" || events[2].SessionID != "child" {
 		t.Fatalf("missing or unordered events: %+v", events)
 	}
 	view, err := s.SessionSchedules(ctx, id)
-	if err != nil || len(view.Results) != 1 || view.Results[0].Analysis == nil || view.Results[0].Analysis.Status != string(domain.DeliveryStateDispatching) {
+	if err != nil || view.AnalysisOnly || len(view.Results) != 1 || view.Results[0].TargetSessionID != "child" || view.Results[0].Analysis == nil || view.Results[0].Analysis.Status != string(domain.DeliveryStateDispatching) {
 		t.Fatalf("first visible outcome: %+v, %v", view, err)
 	}
 	if _, _, err = s.GetIntakeReceipt(ctx, check.Address); err != nil {
@@ -90,13 +225,10 @@ func TestAnalysisProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 			}
 			id := c.Session.ID
 			events, err := s.UpdateSchedule(ctx, id, nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-				identity := &domain.IntakeIdentity{Address: domain.IntakeAddress{NodeID: v.NodeID, NodeEpoch: v.NodeEpoch, CommandID: "input"}, Operation: domain.IntakeInput, Fingerprint: "hash"}
-				return domain.ScheduleUpdate{
-					Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"},
-					Rule: &domain.Schedule{ID: "one", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"}, Analysis: &domain.AnalysisGrant{Limit: 1, Remaining: 1, Pending: "attempt"}},
-					Runs: []domain.ScheduleRun{{Result: domain.ScheduleResult{RuleID: "one", Outcome: domain.ScheduleChanged, Analysis: &domain.AnalysisRun{TurnID: "turn", AttemptID: "attempt"}},
-						Input: &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "New change", Intake: identity}}},
-				}, nil
+				req := inboxInput(v, "child")
+				req.AttemptID = "attempt"
+				req.TurnID = "turn"
+				return isolatedObservation(req), nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -107,7 +239,7 @@ func TestAnalysisProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 			want := "analysis_uncertain"
 			if state == domain.DeliveryStateDelivered {
 				want = "analysis_failed"
-				if _, err = s.AppendEvents(ctx, id, []domain.NewStreamEvent{{Kind: domain.StreamEventKindTurn, TurnID: "turn", PayloadJSON: []byte(`{"kind":"turn","status":"failed"}`)}}); err != nil {
+				if _, err = s.AppendEvents(ctx, "child", []domain.NewStreamEvent{{Kind: domain.StreamEventKindTurn, TurnID: "turn", PayloadJSON: []byte(`{"kind":"turn","status":"failed"}`)}}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -128,7 +260,7 @@ func TestAnalysisProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 			}
 			check(want)
 			if _, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-				return domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "one", ResultSeq: events[0].Seq}}, nil
+				return domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{Action: "dismiss", RuleID: "watch", ResultSeq: events[0].Seq}}, nil
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -137,7 +269,7 @@ func TestAnalysisProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 	}
 }
 
-func TestAnalysisDeliveryBudget(t *testing.T) {
+func TestAnalysisLegacyDeliveryBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		state     domain.DeliveryState
@@ -158,8 +290,9 @@ func TestAnalysisDeliveryBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := c.Session.ID
+			seedRestrictedHistory(t, s, id)
 			_, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-				return domain.ScheduleUpdate{Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"},
+				return domain.ScheduleUpdate{Enabled: true,
 					Rule: &domain.Schedule{ID: "rule", SessionID: id, State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "B"},
 						Analysis: &domain.AnalysisGrant{Plan: "same", Limit: 2, Remaining: 2, Pending: tc.pending}}}, nil
 			})

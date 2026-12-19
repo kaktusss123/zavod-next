@@ -33,8 +33,7 @@ func (inboxDriver) NewAnalysisTarget(s domain.Session) (domain.AnalysisTarget, e
 	return domain.AnalysisTarget{ModelID: s.ModelID, Fresh: true}, nil
 }
 
-func TestPlaybookInbox(t *testing.T) {
-	ctx := t.Context()
+func newGuardedAnalysisDriver() inboxDriver {
 	drv := inboxDriver{newScriptedDriver("pi")}
 	// Exercise both the source recheck and the final consent check at write time.
 	drv.onSend = func(s *scriptedSession, _ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
@@ -50,6 +49,76 @@ func TestPlaybookInbox(t *testing.T) {
 		}
 		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 	}
+	return drv
+}
+
+func TestPlaybookManualRetainsWorkingSession(t *testing.T) {
+	ctx := t.Context()
+	drv := newGuardedAnalysisDriver()
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Working", Harness: "pi", ModelID: "local/fixture", ProjectPaths: []string{t.TempDir()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	send := func(text string) *scriptedSession {
+		t.Helper()
+		_, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		work := drv.latestSession(id)
+		if err := work.completeLatestTurn(ctx, "Ready"); err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+	work := send("owner message")
+	before, err := st.GetSession(ctx, id)
+	if err != nil || before.NativeSessionID == "" || len(work.projects) != 1 {
+		t.Fatalf("initial session: %v", err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Summary", Text: "Check one fact"}}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := eng.SessionSchedules(ctx, id)
+	if err != nil || state.Enabled || len(state.Playbooks) != 1 {
+		t.Fatalf("unexpected starting state: %v", err)
+	}
+	b := state.Playbooks[0]
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "run_playbook", PlaybookID: b.ID, PlaybookVersion: b.Version, Plan: b.RunPlan}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "manual run delivery", func() bool {
+		cur, err := eng.SessionSchedules(ctx, id)
+		return err == nil && len(cur.Results) == 1 && cur.Results[0].Analysis != nil && cur.Results[0].Analysis.Status == "delivered"
+	})
+	state, err = eng.SessionSchedules(ctx, id)
+	if err != nil || state.Enabled || state.AnalysisOnly || len(state.Rules) != 0 {
+		t.Fatalf("manual run altered owner: %+v, %v", state, err)
+	}
+	bg := drv.latestSession(state.Results[0].TargetSessionID)
+	if bg == nil || bg == work || len(bg.projects) != 0 || len(bg.inputs()) != 1 || !strings.Contains(bg.inputs()[0].Text, b.Text) || strings.Contains(bg.inputs()[0].Text, "owner message") {
+		t.Fatal("expected a separate instruction without owner context")
+	}
+	if err := bg.completeLatestTurn(ctx, "private analysis"); err != nil {
+		t.Fatal(err)
+	}
+	if send("run tests") != work || len(work.inputs()) != 2 {
+		t.Fatal("owner process replaced or extra inputs delivered")
+	}
+	after, err := st.GetSession(ctx, id)
+	if err != nil || after.Analysis != nil || before.NativeSessionID != after.NativeSessionID || before.WorkspaceDir != after.WorkspaceDir || before.PermissionMode != after.PermissionMode {
+		t.Fatalf("owner context changed: %v", err)
+	}
+}
+
+func TestPlaybookInbox(t *testing.T) {
+	ctx := t.Context()
+	drv := newGuardedAnalysisDriver()
 	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
 	defer func() {
 		_ = eng.Shutdown(ctx)
@@ -200,30 +269,27 @@ func TestPlaybookInbox(t *testing.T) {
 	}
 	verify(change(check), 0, 0)
 
-	// A same-session rule retires the owner's ordinary Pi process. Its
-	// acknowledgement must leave an idle session ready for archiving.
-	same := change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+	// Approval must not replace the working process or delay archiving.
+	work := drv.latestSession(id)
+	timed := change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
 		Reason: "Daily summary", Zone: "UTC", At: time.Now().UTC().Add(11 * time.Hour).Format("15:04"), Daily: true,
 		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1,
 	}})
-	for _, daily := range same.Rules {
+	for _, daily := range timed.Rules {
 		if daily.ID == rule.ID {
 			continue
 		}
-		drv.mu.Lock()
-		drv.onClose = func(_ *scriptedSession, _ context.Context) error {
-			time.Sleep(50 * time.Millisecond)
-			return nil
+		approved := change(domain.ScheduleChange{Action: "approve_analysis", RuleID: daily.ID, Plan: daily.AnalysisPlan, Limit: 1})
+		if approved.AnalysisOnly || work != drv.latestSession(id) {
+			t.Fatal("approval changed the owner")
 		}
-		drv.mu.Unlock()
-		change(domain.ScheduleChange{Action: "approve_analysis", RuleID: daily.ID, Plan: daily.AnalysisPlan, Limit: 1})
 		hide := true
 		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Archived: &hide}); err != nil {
 			t.Fatalf("archive immediately after approval: %v", err)
 		}
 		return
 	}
-	t.Fatal("same-session playbook rule missing")
+	t.Fatal("timed playbook rule missing")
 }
 
 type delayedFreshInboxDriver struct {

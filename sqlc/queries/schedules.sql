@@ -1,9 +1,6 @@
 -- name: ScheduleAccess :one
 SELECT * FROM session_schedule_access WHERE session_id = ?;
 
--- name: RestrictSession :execrows
-UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis='';
-
 -- name: ProtectedSessions :many
 SELECT session_id FROM session_schedule_access WHERE analysis<>'';
 
@@ -11,16 +8,17 @@ SELECT session_id FROM session_schedule_access WHERE analysis<>'';
 UPDATE session_schedules
 SET watch=json_remove(json_set(watch, '$.Grant.remaining',
     json_extract(watch, '$.Grant.remaining') - CAST(sqlc.arg(charge) AS INTEGER)), '$.Grant.pending')
-WHERE session_schedules.session_id IN (sqlc.arg(session_id), (
- SELECT json_extract(a.background,'$.ownerSessionId') FROM session_schedule_access a
- WHERE a.session_id=sqlc.arg(session_id) AND a.background<>''
+-- Legacy attempts ran in the owner. Isolated deliveries are linked by
+-- rule_id even after the background conversation is gone.
+WHERE (session_schedules.session_id=sqlc.arg(session_id) OR id=(
+ SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=sqlc.arg(attempt_id)
 )) AND watch<>''
  AND json_extract(watch, '$.Grant.pending')=sqlc.arg(attempt_id);
 
 -- name: FinishPlaybookAttempt :exec
 UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL;
 
--- name: SettleDeletedPlaybookAttempts :exec
+-- name: SettleDeletedPlaybookAttempts :many
 -- Deletion keeps the intake, but cascades the target's delivery attempts.
 -- A missing receipt cannot prove that no write occurred.
 UPDATE playbook_attempts
@@ -38,7 +36,25 @@ WHERE charge IS NULL AND attempt_id IN (
  SELECT p.attempt_id FROM playbook_attempts p WHERE sqlc.arg(session_id)='' AND p.charge IS NULL
 ) AND NOT EXISTS (
  SELECT 1 FROM delivery_attempts d WHERE d.attempt_id=playbook_attempts.attempt_id
-);
+) RETURNING attempt_id,charge;
+
+-- name: ExhaustedPlaybooks :many
+-- An empty attempt ID selects all rules only at startup. On normal delivery
+-- the primary key restricts the work to at most one rule.
+SELECT s.id, s.session_id FROM session_schedules s
+WHERE s.id IN (
+ SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=sqlc.arg(attempt_id)
+ UNION ALL
+ SELECT r.id FROM session_schedules r WHERE sqlc.arg(attempt_id)=''
+)
+AND s.state='active' AND s.playback<>''
+AND json_extract(s.playback,'$.Grant.revoked')=0
+AND (SELECT COUNT(*) FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge=1)
+    >= json_extract(s.playback,'$.Grant.limit')
+AND NOT EXISTS (SELECT 1 FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge IS NULL);
+
+-- name: PauseExhaustedPlaybook :exec
+UPDATE session_schedules SET state='paused', due_at=0, alert='analysis_limit', seq=? WHERE id=?;
 
 -- name: SignalAnalysisChange :exec
 UPDATE session_schedule_access SET seq=sqlc.arg(seq)
@@ -46,6 +62,20 @@ WHERE (session_schedule_access.session_id=sqlc.arg(session_id) AND analysis<>'')
  SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
  WHERE a.session_id=sqlc.arg(session_id) AND background<>''
 );
+
+-- name: DetachDeletedAnalysis :exec
+-- A single-destination rule may start a new history only with a fresh grant.
+-- Inbox positions are tombstones and must keep counting toward the limit.
+UPDATE session_schedules SET seq=sqlc.arg(seq),
+ state=CASE WHEN playback<>'' AND state='active' THEN 'paused' ELSE state END,
+ due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
+ watch=CASE WHEN watch<>'' THEN json_remove(json_set(watch,'$.Grant.revoked',json('true')),'$.AnalysisSessionID') ELSE watch END,
+ playback=CASE WHEN playback<>'' THEN json_remove(json_set(playback,'$.Grant.revoked',json('true')),'$.SessionID') ELSE playback END
+WHERE id=(
+ SELECT json_extract(a.background,'$.ruleId') FROM session_schedule_access a
+ WHERE a.session_id=sqlc.arg(session_id) AND a.background<>''
+) AND (json_extract(NULLIF(watch,''),'$.AnalysisSessionID')=sqlc.arg(session_id)
+ OR json_extract(NULLIF(playback,''),'$.SessionID')=sqlc.arg(session_id));
 
 -- name: RecordScheduleChange :exec
 INSERT INTO session_schedule_access(session_id, node_id, node_epoch, enabled, seq)

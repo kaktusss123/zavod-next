@@ -4438,6 +4438,10 @@ type SessionSchedules struct {
 			Reserved  *int `json:"reserved,omitempty"`
 			Revoked   bool `json:"revoked"`
 		} `json:"analysis,omitempty"`
+		AnalysisIssue *struct {
+			Reason          string  `json:"reason"`
+			TargetSessionId *string `json:"targetSessionId,omitempty"`
+		} `json:"analysisIssue,omitempty"`
 		AnalysisPlan *string   `json:"analysisPlan,omitempty"`
 		Id           string    `json:"id"`
 		Instruction  *Playbook `json:"instruction,omitempty"`

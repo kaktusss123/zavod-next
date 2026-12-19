@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { pendingAnalysis } from "../../lib/schedulePresentation.js";
   import type { Schemas } from "../../gen/client.js";
 
@@ -12,6 +13,7 @@
     title,
     busy,
     reasons,
+    analysisIssue,
     send,
     formatTime,
     draft = $bindable<Book | undefined>(),
@@ -23,6 +25,7 @@
     title: string;
     busy: boolean;
     reasons: Record<string, string>;
+    analysisIssue: Snippet<[Rule]>;
     send: (body: Change) => Promise<boolean>;
     draft?: Book;
     schedule?: { spec: Schemas["ScheduleSpec"]; base?: Rule };
@@ -209,6 +212,7 @@
           {#if check.reason}<div class="text-status-danger">Пропуск · {reasons[check.reason] ?? check.reason}</div>{/if}
         {/if}
       {/if}
+      {@render analysisIssue(rule)}
       {#if enabled && rule.state === "paused"}
         {#if maxReached}
           <div class="space-y-1.5">
@@ -219,7 +223,8 @@
           </div>
         {:else if plan}
           {#key plan}
-            {@const limit = limits[plan] ?? Math.min(10, Math.max(used + 1, file ? created + 1 : used + 1))}
+            {@const minimum = Math.min(10, Math.max(used + 1, created))}
+            {@const limit = limits[plan] ?? Math.min(10, Math.max(minimum, created + 1))}
             <details class="space-y-2">
               <summary class="cursor-pointer py-1 text-accent">Условия и разрешение</summary>
               {@render terms(book,file)}
@@ -235,10 +240,11 @@
                   <button type="button" disabled={busy} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
                 {/if}
               {/if}
-              <label>Общий лимит ходов ({used + 1}–10)
-                <input type="number" min={used+1} max="10" value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
+              {#if created > used + 1}<p>Новый лимит учитывает все созданные разговоры, включая непереданные разборы.</p>{/if}
+              <label>Общий лимит ходов ({minimum}–10)
+                <input type="number" min={minimum} max="10" value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
               </label>
-              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit <= used || limit > 10 || reserved > 0 || running}
+              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < minimum || limit > 10 || reserved > 0 || running}
                 onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
             </details>
           {/key}

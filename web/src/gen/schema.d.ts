@@ -1995,6 +1995,10 @@ export interface components {
             reviewTargets: string[];
             rules: {
                 analysisPlan?: string;
+                analysisIssue?: {
+                    reason: string;
+                    targetSessionId?: string;
+                };
                 instruction?: components["schemas"]["Playbook"];
                 lastCheck?: {
                     /** Format: date-time */

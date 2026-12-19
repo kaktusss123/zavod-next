@@ -24,11 +24,7 @@ func TestAnalysisProjectScope(t *testing.T) {
 		return c.Session.ID
 	}
 	ordinary, protected := create("manual"), create("observing")
-	if _, err := s.UpdateSchedule(ctx, protected, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		return domain.ScheduleUpdate{Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"}}, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedRestrictedHistory(t, s, protected)
 
 	check := func(id string, ev domain.StreamEvent, want bool) {
 		t.Helper()

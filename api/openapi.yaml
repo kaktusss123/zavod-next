@@ -4219,6 +4219,12 @@ components:
             required: [id, sessionId, revision, spec, state]
             properties:
               analysisPlan: { type: string }
+              analysisIssue:
+                type: object
+                required: [reason]
+                properties:
+                  reason: { type: string }
+                  targetSessionId: { type: string }
               instruction: { $ref: '#/components/schemas/Playbook' }
               lastCheck:
                 type: object

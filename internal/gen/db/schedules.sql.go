@@ -64,6 +64,75 @@ func (q *Queries) DeferWatchPoll(ctx context.Context, arg DeferWatchPollParams) 
 	return err
 }
 
+const detachDeletedAnalysis = `-- name: DetachDeletedAnalysis :exec
+UPDATE session_schedules SET seq=?1,
+ state=CASE WHEN playback<>'' AND state='active' THEN 'paused' ELSE state END,
+ due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
+ watch=CASE WHEN watch<>'' THEN json_remove(json_set(watch,'$.Grant.revoked',json('true')),'$.AnalysisSessionID') ELSE watch END,
+ playback=CASE WHEN playback<>'' THEN json_remove(json_set(playback,'$.Grant.revoked',json('true')),'$.SessionID') ELSE playback END
+WHERE id=(
+ SELECT json_extract(a.background,'$.ruleId') FROM session_schedule_access a
+ WHERE a.session_id=?2 AND a.background<>''
+) AND (json_extract(NULLIF(watch,''),'$.AnalysisSessionID')=?2
+ OR json_extract(NULLIF(playback,''),'$.SessionID')=?2)
+`
+
+type DetachDeletedAnalysisParams struct {
+	Seq       int64
+	SessionID string
+}
+
+// A single-destination rule may start a new history only with a fresh grant.
+// Inbox positions are tombstones and must keep counting toward the limit.
+func (q *Queries) DetachDeletedAnalysis(ctx context.Context, arg DetachDeletedAnalysisParams) error {
+	_, err := q.db.ExecContext(ctx, detachDeletedAnalysis, arg.Seq, arg.SessionID)
+	return err
+}
+
+const exhaustedPlaybooks = `-- name: ExhaustedPlaybooks :many
+SELECT s.id, s.session_id FROM session_schedules s
+WHERE s.id IN (
+ SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=?1
+ UNION ALL
+ SELECT r.id FROM session_schedules r WHERE ?1=''
+)
+AND s.state='active' AND s.playback<>''
+AND json_extract(s.playback,'$.Grant.revoked')=0
+AND (SELECT COUNT(*) FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge=1)
+    >= json_extract(s.playback,'$.Grant.limit')
+AND NOT EXISTS (SELECT 1 FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge IS NULL)
+`
+
+type ExhaustedPlaybooksRow struct {
+	ID        string
+	SessionID string
+}
+
+// An empty attempt ID selects all rules only at startup. On normal delivery
+// the primary key restricts the work to at most one rule.
+func (q *Queries) ExhaustedPlaybooks(ctx context.Context, attemptID string) ([]ExhaustedPlaybooksRow, error) {
+	rows, err := q.db.QueryContext(ctx, exhaustedPlaybooks, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExhaustedPlaybooksRow{}
+	for rows.Next() {
+		var i ExhaustedPlaybooksRow
+		if err := rows.Scan(&i.ID, &i.SessionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const finishPlaybookAttempt = `-- name: FinishPlaybookAttempt :exec
 UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL
 `
@@ -292,6 +361,20 @@ func (q *Queries) NextSchedule(ctx context.Context, arg NextScheduleParams) (Nex
 	return i, err
 }
 
+const pauseExhaustedPlaybook = `-- name: PauseExhaustedPlaybook :exec
+UPDATE session_schedules SET state='paused', due_at=0, alert='analysis_limit', seq=? WHERE id=?
+`
+
+type PauseExhaustedPlaybookParams struct {
+	Seq int64
+	ID  string
+}
+
+func (q *Queries) PauseExhaustedPlaybook(ctx context.Context, arg PauseExhaustedPlaybookParams) error {
+	_, err := q.db.ExecContext(ctx, pauseExhaustedPlaybook, arg.Seq, arg.ID)
+	return err
+}
+
 const protectedSessions = `-- name: ProtectedSessions :many
 SELECT session_id FROM session_schedule_access WHERE analysis<>''
 `
@@ -343,23 +426,6 @@ func (q *Queries) RecordScheduleChange(ctx context.Context, arg RecordScheduleCh
 		arg.Seq,
 	)
 	return err
-}
-
-const restrictSession = `-- name: RestrictSession :execrows
-UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis=''
-`
-
-type RestrictSessionParams struct {
-	Analysis  string
-	SessionID string
-}
-
-func (q *Queries) RestrictSession(ctx context.Context, arg RestrictSessionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, restrictSession, arg.Analysis, arg.SessionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
 }
 
 const saveWatchMark = `-- name: SaveWatchMark :exec
@@ -478,9 +544,8 @@ const settleAnalysis = `-- name: SettleAnalysis :exec
 UPDATE session_schedules
 SET watch=json_remove(json_set(watch, '$.Grant.remaining',
     json_extract(watch, '$.Grant.remaining') - CAST(?1 AS INTEGER)), '$.Grant.pending')
-WHERE session_schedules.session_id IN (?2, (
- SELECT json_extract(a.background,'$.ownerSessionId') FROM session_schedule_access a
- WHERE a.session_id=?2 AND a.background<>''
+WHERE (session_schedules.session_id=?2 OR id=(
+ SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=?3
 )) AND watch<>''
  AND json_extract(watch, '$.Grant.pending')=?3
 `
@@ -491,12 +556,14 @@ type SettleAnalysisParams struct {
 	AttemptID string
 }
 
+// Legacy attempts ran in the owner. Isolated deliveries are linked by
+// rule_id even after the background conversation is gone.
 func (q *Queries) SettleAnalysis(ctx context.Context, arg SettleAnalysisParams) error {
 	_, err := q.db.ExecContext(ctx, settleAnalysis, arg.Charge, arg.SessionID, arg.AttemptID)
 	return err
 }
 
-const settleDeletedPlaybookAttempts = `-- name: SettleDeletedPlaybookAttempts :exec
+const settleDeletedPlaybookAttempts = `-- name: SettleDeletedPlaybookAttempts :many
 UPDATE playbook_attempts
 SET charge=CASE WHEN EXISTS (
  SELECT 1 FROM command_intake c
@@ -512,14 +579,37 @@ WHERE charge IS NULL AND attempt_id IN (
  SELECT p.attempt_id FROM playbook_attempts p WHERE ?1='' AND p.charge IS NULL
 ) AND NOT EXISTS (
  SELECT 1 FROM delivery_attempts d WHERE d.attempt_id=playbook_attempts.attempt_id
-)
+) RETURNING attempt_id,charge
 `
+
+type SettleDeletedPlaybookAttemptsRow struct {
+	AttemptID string
+	Charge    sql.NullInt64
+}
 
 // Deletion keeps the intake, but cascades the target's delivery attempts.
 // A missing receipt cannot prove that no write occurred.
-func (q *Queries) SettleDeletedPlaybookAttempts(ctx context.Context, sessionID string) error {
-	_, err := q.db.ExecContext(ctx, settleDeletedPlaybookAttempts, sessionID)
-	return err
+func (q *Queries) SettleDeletedPlaybookAttempts(ctx context.Context, sessionID string) ([]SettleDeletedPlaybookAttemptsRow, error) {
+	rows, err := q.db.QueryContext(ctx, settleDeletedPlaybookAttempts, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SettleDeletedPlaybookAttemptsRow{}
+	for rows.Next() {
+		var i SettleDeletedPlaybookAttemptsRow
+		if err := rows.Scan(&i.AttemptID, &i.Charge); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const signalAnalysisChange = `-- name: SignalAnalysisChange :exec

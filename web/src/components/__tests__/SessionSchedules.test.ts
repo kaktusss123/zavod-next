@@ -23,6 +23,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
     getSessionSchedules: vi.fn(async () => structuredClone(view)),
     changeSchedule: vi.fn(async (_nodeId: string, _sessionId: string, _body: Schemas["ScheduleChange"]) => { view.enabled = true; }),
   };
+  const onScheduleLink = vi.fn();
   const component = mount(SessionSchedules, {
     target: document.body,
     props: {
@@ -33,6 +34,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
       get online() { return currentOnline.current; },
       compact: true,
       hasScheduleSession,
+      onScheduleLink,
     },
   });
   await flushAll();
@@ -50,7 +52,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1", hasSche
     await flushAll();
   };
   const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
-  return { api, dialog, component, view, refresh, setOnline, button };
+  return { api, dialog, component, view, refresh, setOnline, button, onScheduleLink };
 }
 
 it("keeps the working session intact on approval and withdrawal and explains the separate context", async () => {
@@ -849,6 +851,34 @@ it("resets watch analysis limits on reconnect while preserving ordinary and play
   } finally { await unmount(component); }
 });
 
+it("routes both kinds of reused history to the affected conversation for recovery", async () => {
+  const { api, component, view, refresh, dialog, onScheduleLink } = await open();
+  try {
+    view.enabled = view.supportsWatch = view.supportsPlaybooks = true;
+    const book = { id: "p", name: "Daily", version: 1, text: "Summarize" };
+    view.playbooks = [book];
+    view.rules = [
+      { id: "w", sessionId: summary.id, revision: 3, state: "active",
+        spec: { bindingId: "project", reason: "Observe", zone: "UTC", at: "10:00", daily: false },
+        watch: { initialHead: "A", head: "B", projectName: "repo", unavailable: false },
+        analysis: { limit: 2, remaining: 1, revoked: false },
+        analysisIssue: { reason: "analysis_target_changed", targetSessionId: "first" } },
+      { id: "p1", sessionId: summary.id, revision: 2, state: "paused",
+        spec: { reason: "Daily", zone: "UTC", at: "10:00", daily: true, playbookId: "p", playbookVersion: 1 },
+        instruction: book, analysis: { limit: 2, remaining: 1, revoked: true },
+        analysisIssue: { reason: "analysis_target_changed", targetSessionId: "second" } },
+    ];
+    await refresh();
+    const links = [...dialog.querySelectorAll("button")].filter(b => b.textContent?.includes("Проверить установку Pi"));
+    expect(links).toHaveLength(2);
+    expect(dialog.textContent).not.toContain("Разрешить авторазбор");
+    links.find(b => b.closest("#schedule-rule-p1"))!.click();
+    await flushAll();
+    expect(onScheduleLink).toHaveBeenCalledWith("work", "second");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+  } finally { await unmount(component); }
+});
+
 it("handles 10/10 exhaustion without invalid min/max inputs and offers creating a new rule", async () => {
   const { api, component, view, refresh, dialog } = await open();
   try {
@@ -898,6 +928,18 @@ it("handles 10/10 exhaustion without invalid min/max inputs and offers creating 
     expect(limitInput.max).toBe("10");
     const approveBtn = [...rResCard.querySelectorAll("button")].find((b) => b.textContent?.includes("Разрешить авторазбор"))!;
     expect(approveBtn.disabled).toBe(true);
+
+    view.rules[1]!.analysis = { limit: 3, remaining: 3, reserved: 0, created: 3, revoked: true };
+    await refresh();
+    expect(limitInput.min).toBe("3");
+    limitInput.value = "2";
+    limitInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(approveBtn.disabled).toBe(true);
+    limitInput.value = "3";
+    limitInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(approveBtn.disabled).toBe(false);
 
     // Clicking "Создать новое правило" from 10/10 opens create form (no ruleId) with latest book version.
     const newRuleBtn = [...r10Card.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Создать новое правило · v2")!;

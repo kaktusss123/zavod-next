@@ -54,6 +54,38 @@ func TestAnalysisChecksCurrentSourceAfterStartup(t *testing.T) {
 	check(false)
 }
 
+func TestAnalysisReplacementIsBoundToHistory(t *testing.T) {
+	old := domain.AnalysisTarget{ModelID: "lab/model", Endpoint: "local", HistoryID: "one", Identity: "old"}
+	state := domain.SessionSchedules{NodeID: "work", NodeEpoch: "v1", SessionID: "id", AnalysisOnly: true, AnalysisTarget: &old}
+	if replacementPlan(state, old) != "" {
+		t.Fatal("unchanged process got a replacement offer")
+	}
+	next := old
+	next.Identity = "updated"
+	plan := replacementPlan(state, next)
+	if plan == "" {
+		t.Fatal("missing replacement")
+	}
+	for _, edit := range []func(*domain.AnalysisTarget){
+		func(p *domain.AnalysisTarget) { p.ModelID = "different" },
+		func(p *domain.AnalysisTarget) { p.ThinkingLevel = "high" },
+		func(p *domain.AnalysisTarget) { p.Endpoint = "other" },
+		func(p *domain.AnalysisTarget) { p.HistoryID = "two" },
+		func(p *domain.AnalysisTarget) { p.Instruction = "different" },
+		func(p *domain.AnalysisTarget) { p.Fresh = true },
+	} {
+		p := next
+		edit(&p)
+		if replacementPlan(state, p) != "" {
+			t.Fatal("incompatible replacement")
+		}
+	}
+	next.Identity = "updated-again"
+	if replacementPlan(state, next) == plan {
+		t.Fatal("reused an earlier offer")
+	}
+}
+
 func TestAnalysisConsentScope(t *testing.T) {
 	state := domain.SessionSchedules{NodeID: "node", NodeEpoch: "epoch", SessionID: "session", Enabled: true}
 	r := domain.Schedule{ID: "rule", Spec: domain.ScheduleSpec{BindingID: "project", Reason: "question"}}

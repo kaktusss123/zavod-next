@@ -22,21 +22,29 @@ type ScheduleSpec struct {
 	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Use a PR from reviewTargets. Watch new reviews or check for missing review on a timed rule."`
 }
 
+// AnalysisIssue explains why the current rule cannot use its existing grant
+// or offer a new one. It is only presented to the operator.
+type AnalysisIssue struct {
+	Reason          string `json:"reason"`
+	TargetSessionID string `json:"targetSessionId,omitempty"`
+}
+
 type Schedule struct {
-	Playback     Playback       `json:"-"`
-	LastCheck    *InboxCheck    `json:"lastCheck,omitempty"`
-	Instruction  *Playbook      `json:"instruction,omitempty"`
-	AnalysisPlan string         `json:"analysisPlan,omitempty"`
-	Analysis     *AnalysisGrant `json:"analysis,omitempty"`
-	Watch        *ScheduleWatch `json:"watch,omitempty"`
-	PollAt       time.Time      `json:"-"`
-	Revision     int64          `json:"revision"`
-	ID           string         `json:"id"`
-	SessionID    string         `json:"sessionId"`
-	Spec         ScheduleSpec   `json:"spec"`
-	State        string         `json:"state"`
-	NextAt       *time.Time     `json:"nextAt,omitempty"`
-	Alert        string         `json:"alert,omitempty"`
+	AnalysisIssue *AnalysisIssue `json:"analysisIssue,omitempty"`
+	Playback      Playback       `json:"-"`
+	LastCheck     *InboxCheck    `json:"lastCheck,omitempty"`
+	Instruction   *Playbook      `json:"instruction,omitempty"`
+	AnalysisPlan  string         `json:"analysisPlan,omitempty"`
+	Analysis      *AnalysisGrant `json:"analysis,omitempty"`
+	Watch         *ScheduleWatch `json:"watch,omitempty"`
+	PollAt        time.Time      `json:"-"`
+	Revision      int64          `json:"revision"`
+	ID            string         `json:"id"`
+	SessionID     string         `json:"sessionId"`
+	Spec          ScheduleSpec   `json:"spec"`
+	State         string         `json:"state"`
+	NextAt        *time.Time     `json:"nextAt,omitempty"`
+	Alert         string         `json:"alert,omitempty"`
 }
 
 const (
@@ -143,14 +151,14 @@ type ScheduleChange struct {
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
-	Book    *Playbook
-	Runs    []ScheduleRun
-	Target  *AnalysisTarget
-	Quiet   bool
-	Mark    *ScheduleChange
-	Enabled bool
-	Rule    *Schedule
-	Result  *ScheduleResult
+	Book        *Playbook
+	Runs        []ScheduleRun
+	Replacement *AnalysisTarget
+	Quiet       bool
+	Mark        *ScheduleChange
+	Enabled     bool
+	Rule        *Schedule
+	Result      *ScheduleResult
 }
 
 type OwnScheduleService interface {

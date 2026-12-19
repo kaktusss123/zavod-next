@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -123,9 +122,6 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 			}
 			observation = &change.Runs[0].Result
 		}
-		if len(r.Playback.Positions) > 10 {
-			return nil, domain.ErrConflict
-		}
 		if err := saveSchedule(ctx, q, owner, event.Seq, r, observation); err != nil {
 			return nil, err
 		}
@@ -162,8 +158,8 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 			continue
 		}
 		target := res.TargetSessionID
-		if target == "" && watch {
-			target = owner // Earlier observations recorded no explicit target.
+		if target == "" || target == owner {
+			return nil, domain.ErrConflict
 		}
 		if req.Intake == nil || req.SessionID != target || req.Mode != domain.InputModeSend ||
 			req.Origin != domain.MessageOriginScheduleAnalysis || res.Analysis == nil ||
@@ -188,19 +184,17 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 				r.Playback.Positions[res.Object.ID] = pos
 			}
 		}
-		if target != owner {
-			var ev domain.StreamEvent
-			var err error
-			if run.Create != nil {
-				ev, err = s.createBackground(ctx, tx, q, state, run, event.Seq)
-			} else {
-				ev, err = s.reuseBackground(ctx, tx, q, owner, run, event.Seq)
-			}
-			if err != nil {
-				return nil, err
-			}
-			events = append(events, ev)
+		var ev domain.StreamEvent
+		var err error
+		if run.Create != nil {
+			ev, err = s.createBackground(ctx, tx, q, state, run, event.Seq)
+		} else {
+			ev, err = s.reuseBackground(ctx, tx, q, owner, run, event.Seq)
 		}
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, ev)
 		lease, err := s.beginDirectInputTx(ctx, q, *req)
 		if err != nil {
 			return nil, err
@@ -279,75 +273,48 @@ func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, 
 	return ev, nil
 }
 
-// Pause any active playbook rule whose actual charged runs have reached its
-// limit with zero temporary reserves left, raising a single analysis_limit signal.
-func (s *Store) settleExhaustedPlaybookRulesTx(
-	ctx context.Context,
-	tx *sql.Tx,
-	q *db.Queries,
-	ruleID string,
-	sameSessionID string,
-	sameSessionSeq int64,
-	now time.Time,
-	emitOwnerEvent bool,
-) ([]domain.StreamEvent, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, session_id, playback FROM session_schedules
- WHERE playback<>'' AND state='active' AND (?='' OR id=?)`, ruleID, ruleID)
+// A deadline never runs again once the last charge settles. For deletion,
+// the caller has already invalidated the owner at the deletion sequence.
+func (s *Store) pauseExhaustedTx(ctx context.Context, q *db.Queries, attemptID string, deletionSeq int64) ([]domain.StreamEvent, error) {
+	rows, err := q.ExhaustedPlaybooks(ctx, attemptID)
 	if err != nil {
 		return nil, err
 	}
-	type candidate struct {
-		id, sessionID, playback string
-	}
-	var items []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.id, &c.sessionID, &c.playback); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		items = append(items, c)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
-	}
-	_ = rows.Close()
-
 	var events []domain.StreamEvent
-	for _, c := range items {
-		var pb domain.Playback
-		if err := json.Unmarshal([]byte(c.playback), &pb); err != nil || pb.Grant == nil || pb.Grant.Revoked || pb.Grant.Limit <= 0 {
-			continue
-		}
-		var spent, reserved int
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN charge=1 THEN 1 ELSE 0 END), 0),
- COALESCE(SUM(CASE WHEN charge IS NULL THEN 1 ELSE 0 END), 0)
- FROM playbook_attempts WHERE rule_id=?`, c.id).Scan(&spent, &reserved); err != nil {
-			return nil, err
-		}
-		if spent < pb.Grant.Limit || reserved > 0 {
-			continue
-		}
-		ruleSeq := sameSessionSeq
-		if emitOwnerEvent && c.sessionID != sameSessionID {
-			ev, err := s.appendEventTx(ctx, q, c.sessionID, rootStreamID(c.sessionID), "", domain.StreamEventKindSession, domain.SessionEventPayload{
-				Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated,
-			}, now)
+	for _, r := range rows {
+		seq := deletionSeq
+		if seq == 0 {
+			ev, err := s.invalidateSchedulesTx(ctx, q, r.SessionID)
 			if err != nil {
 				return nil, err
 			}
-			if err := q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: c.sessionID, Seq: ev.Seq}); err != nil {
-				return nil, err
-			}
-			ruleSeq = ev.Seq
+			seq = ev.Seq
 			events = append(events, ev)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused', due_at=0, alert='analysis_limit', seq=? WHERE id=? AND session_id=? AND state='active'`, ruleSeq, c.id, c.sessionID); err != nil {
+		if err := q.PauseExhaustedPlaybook(ctx, db.PauseExhaustedPlaybookParams{Seq: seq, ID: r.ID}); err != nil {
 			return nil, err
 		}
 	}
 	return events, nil
+}
+
+func (s *Store) settleDeletedTx(ctx context.Context, q *db.Queries, id string, seq int64) error {
+	rows, err := q.SettleDeletedPlaybookAttempts(ctx, id)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if err := q.SettleAnalysis(ctx, db.SettleAnalysisParams{SessionID: id, AttemptID: r.AttemptID, Charge: r.Charge.Int64}); err != nil {
+			return err
+		}
+		// Recovery checks all rules once after reconciling in-flight attempts.
+		if seq != 0 && r.Charge.Int64 != 0 {
+			if _, err := s.pauseExhaustedTx(ctx, q, r.AttemptID, seq); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Store) invalidateSchedulesTx(ctx context.Context, q *db.Queries, id string) (domain.StreamEvent, error) {

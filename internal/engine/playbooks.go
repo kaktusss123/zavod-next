@@ -199,7 +199,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if err != nil {
 		return err
 	}
-	if !samePlayOwner(before, owner) || e.analysisBlock(ctx, owner) != "" {
+	if !samePlayOwner(before, owner) || e.analysisBlock(ctx, owner) != "" || e.checkTargetLocked(ctx, r.Playback.SessionID, target) != "" {
 		return domain.ErrConflict
 	}
 	r.Playback.Scope = scope
@@ -232,7 +232,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 			}
 			used = r.Analysis.Limit - r.Analysis.Remaining
 		}
-		if c.Limit <= used {
+		if c.Limit <= used || c.Limit < min(10, len(r.Playback.Positions)) {
 			return u, domain.ErrConflict
 		}
 		next, err := r.Spec.Next(time.Now())

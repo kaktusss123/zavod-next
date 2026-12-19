@@ -454,16 +454,11 @@ func (s *Store) FinishDelivery(
 			events = append(events, queueEv)
 		}
 		if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain {
-			var ruleID string
-			if err := tx.QueryRowContext(ctx, "SELECT rule_id FROM playbook_attempts WHERE attempt_id=?", attemptID).Scan(&ruleID); err == nil && ruleID != "" {
-				ownerEvents, err := s.settleExhaustedPlaybookRulesTx(ctx, tx, q, ruleID, attemptRow.SessionID, turnEv.Seq, now, true)
-				if err != nil {
-					return err
-				}
-				events = append(events, ownerEvents...)
-			} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			ownerEvents, err := s.pauseExhaustedTx(ctx, q, attemptID, 0)
+			if err != nil {
 				return err
 			}
+			events = append(events, ownerEvents...)
 		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
@@ -523,7 +518,7 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 
 	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		// Repair reservations left behind by earlier versions on deletion.
-		if err := q.SettleDeletedPlaybookAttempts(ctx, ""); err != nil {
+		if err := s.settleDeletedTx(ctx, q, "", 0); err != nil {
 			return fmt.Errorf("repair deleted playbook attempts: %w", err)
 		}
 		now := s.now()
@@ -564,7 +559,7 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 				return err
 			}
 		}
-		if _, err := s.settleExhaustedPlaybookRulesTx(ctx, tx, q, "", "", 0, now, true); err != nil {
+		if _, err := s.pauseExhaustedTx(ctx, q, "", 0); err != nil {
 			return err
 		}
 		for _, row := range expired {
