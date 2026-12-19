@@ -43,7 +43,7 @@ export function parseSessionHash(hash: string): SessionRoute | null {
 }
 
 export function getEmptyRouteUrl(): string {
-  return `${window.location.pathname}${window.location.search}`;
+  return `/${window.location.search}`;
 }
 
 export function syncSessionHash(
@@ -54,27 +54,30 @@ export function syncSessionHash(
   navState: NavHistoryState | null = null,
   forcePush = false,
 ): void {
+  const needsPathReset = window.location.pathname !== "/";
   if (nodeId && sessionId && !isNotFound) {
     const nextHash = formatSessionHash(nodeId, sessionId);
-    const hashChanged = window.location.hash !== nextHash;
+    const nextUrl = `/${window.location.search}${nextHash}`;
+    const routeChanged = window.location.hash !== nextHash || needsPathReset;
 
     if (mode === "push") {
-      if (hashChanged || forcePush) {
-        window.history.pushState(navState, "", nextHash);
+      if (routeChanged || forcePush) {
+        window.history.pushState(navState, "", nextUrl);
       }
-    } else if (hashChanged) {
-      window.history.replaceState(navState, "", nextHash);
+    } else if (routeChanged) {
+      window.history.replaceState(navState, "", nextUrl);
     }
     return;
   }
 
   const hasSessionHash = parseSessionHash(window.location.hash) !== null;
   if (mode === "push") {
-    if (hasSessionHash || forcePush) {
-      const targetUrl = hasSessionHash ? getEmptyRouteUrl() : window.location.href;
+    if (hasSessionHash || needsPathReset || forcePush) {
+      const targetUrl =
+        hasSessionHash || needsPathReset ? getEmptyRouteUrl() : window.location.href;
       window.history.pushState(navState, "", targetUrl);
     }
-  } else if (hasSessionHash) {
+  } else if (hasSessionHash || needsPathReset) {
     window.history.replaceState(navState, "", getEmptyRouteUrl());
   }
 }

@@ -56,6 +56,22 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			}
 			title = sanitized.Title
 		}
+		shouldWakeSnooze := false
+		if role == domain.StreamRoleSubagent && status == domain.StreamStatusRunning && st.HasPendingDialog {
+			prevRow, prevErr := q.GetSessionStream(ctx, db.GetSessionStreamParams{
+				SessionID: st.SessionID,
+				ID:        streamID,
+			})
+			switch {
+			case errors.Is(prevErr, sql.ErrNoRows):
+				shouldWakeSnooze = true
+			case prevErr != nil:
+				return mapSQLiteErr(prevErr, "get previous stream state")
+			default:
+				shouldWakeSnooze = prevRow.Status != string(domain.StreamStatusRunning) || prevRow.HasPendingDialog == 0
+			}
+		}
+
 		row, err := q.UpsertStream(ctx, db.UpsertStreamParams{
 			ID:                  streamID,
 			SessionID:           st.SessionID,
@@ -82,7 +98,13 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		if role != domain.StreamRoleSubagent {
 			return nil
 		}
-		storedEvent, err := s.appendStreamLifecycleTx(ctx, q, row, s.now())
+		now := s.now()
+		if shouldWakeSnooze {
+			if _, err := clearSessionSnoozeTx(ctx, q, row.SessionID, formatTime(now)); err != nil {
+				return err
+			}
+		}
+		storedEvent, err := s.appendStreamLifecycleTx(ctx, q, row, now)
 		if err != nil {
 			return err
 		}

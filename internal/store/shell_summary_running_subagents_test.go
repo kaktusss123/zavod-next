@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -148,5 +149,173 @@ func TestShellSummaryRunningSubagentCount(t *testing.T) {
 	joined := strings.Join(details, "\n")
 	if !strings.Contains(joined, "idx_streams_session_role_status") {
 		t.Fatalf("expected query plan to use idx_streams_session_role_status, got:\n%s", joined)
+	}
+}
+
+func TestShellSummarySuppressesResultAndProjectsSubagentDialogs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTestStore(t)
+
+	const sessionID = "sess-ext-subagent"
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: sessionID, Title: "Parent session", Harness: "agy",
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, _, err := st.UpdateSessionRuntime(ctx, sessionID, domain.SessionStatusRunning, nil); err != nil {
+		t.Fatalf("UpdateSessionRuntime(running): %v", err)
+	}
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return raw
+	}
+	if _, err := st.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{{
+		StreamID: "root",
+		TurnID:   "turn-1",
+		Kind:     domain.StreamEventKindMessage,
+		PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage,
+			Role: "assistant",
+			Text: "Waiting for subagent report",
+		}),
+	}}); err != nil {
+		t.Fatalf("AppendEvents(assistant): %v", err)
+	}
+	if _, _, err := st.CompleteRootTurn(ctx, sessionID, domain.NewStreamEvent{
+		StreamID: "root",
+		TurnID:   "turn-1",
+		Kind:     domain.StreamEventKindTurn,
+		PayloadJSON: mustJSON(domain.TurnEventPayload{
+			Kind:   domain.StreamEventKindTurn,
+			Status: domain.TurnStatusCompleted,
+		}),
+	}, domain.SessionStatusIdle, false); err != nil {
+		t.Fatalf("CompleteRootTurn: %v", err)
+	}
+
+	// Without running subagents, idle parent exposes confirmed result.
+	beforeSub, err := st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil {
+		t.Fatalf("GetShellSession(before subagent): %v", err)
+	}
+	if beforeSub.Status != domain.SessionStatusIdle || beforeSub.Result == nil || beforeSub.Result.TurnID != "turn-1" {
+		t.Fatalf("summary before subagent = %+v, want idle with turn-1 result", beforeSub)
+	}
+
+	// Starting a running subagent suppresses Result on the idle parent summary.
+	now := time.Now().UTC()
+	subStream := domain.Stream{
+		ID:              "ext:child-1",
+		SessionID:       sessionID,
+		ParentStreamID:  rootStreamID(sessionID),
+		Role:            domain.StreamRoleSubagent,
+		Title:           "Astra review",
+		Harness:         "codex",
+		Status:          domain.StreamStatusRunning,
+		StartedAt:       now,
+		TargetNodeID:    "node-1",
+		TargetSessionID: "child-1",
+	}
+	if _, err := st.UpsertStream(ctx, subStream); err != nil {
+		t.Fatalf("UpsertStream(start): %v", err)
+	}
+	whileRunning, err := st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil {
+		t.Fatalf("GetShellSession(while subagent running): %v", err)
+	}
+	if whileRunning.Status != domain.SessionStatusIdle {
+		t.Fatalf("Status = %q, want idle", whileRunning.Status)
+	}
+	if whileRunning.RunningSubagentCount == nil || *whileRunning.RunningSubagentCount != 1 {
+		t.Fatalf("RunningSubagentCount = %v, want 1", whileRunning.RunningSubagentCount)
+	}
+	if whileRunning.Result != nil {
+		t.Fatalf("Result = %+v, want nil while subagent is running", whileRunning.Result)
+	}
+	if whileRunning.Archive == nil || whileRunning.Archive.BlockedBy != domain.ArchiveBlockReasonRunning {
+		t.Fatalf("Archive = %+v, want blockedBy=running", whileRunning.Archive)
+	}
+
+	// Snooze parent, then mirror a pending dialog on the running subagent:
+	// parent summary must surface PendingDialogsCount=1, blockedBy=dialog, and auto-wake snooze.
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: sessionID,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("PatchSession(snooze): %v", err)
+	}
+	subStream.HasPendingDialog = true
+	if _, err := st.UpsertStream(ctx, subStream); err != nil {
+		t.Fatalf("UpsertStream(pending dialog): %v", err)
+	}
+	withDialog, err := st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil {
+		t.Fatalf("GetShellSession(pending dialog): %v", err)
+	}
+	if withDialog.PendingDialogsCount != 1 {
+		t.Fatalf("PendingDialogsCount = %d, want 1", withDialog.PendingDialogsCount)
+	}
+	if withDialog.Archive == nil || withDialog.Archive.BlockedBy != domain.ArchiveBlockReasonDialog {
+		t.Fatalf("Archive = %+v, want blockedBy=dialog", withDialog.Archive)
+	}
+	if withDialog.SnoozeIndefinite || withDialog.SnoozedUntil != nil {
+		t.Fatalf("expected subagent pending dialog transition to wake snooze, got %+v", withDialog)
+	}
+
+	// Manual re-snooze while the same dialog stays pending must not be cleared by an unrelated stream title update.
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: sessionID,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatalf("PatchSession(re-snooze): %v", err)
+	}
+	subStream.Title = "Astra review updated"
+	if _, err := st.UpsertStream(ctx, subStream); err != nil {
+		t.Fatalf("UpsertStream(title only): %v", err)
+	}
+	stillSnoozed, err := st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil {
+		t.Fatalf("GetShellSession(still snoozed): %v", err)
+	}
+	if !stillSnoozed.SnoozeIndefinite {
+		t.Fatalf("expected manual snooze to persist across unrelated stream update")
+	}
+
+	// Clearing the dialog returns PendingDialogsCount to 0 and blockedBy to running; Result stays suppressed.
+	subStream.HasPendingDialog = false
+	if _, err := st.UpsertStream(ctx, subStream); err != nil {
+		t.Fatalf("UpsertStream(clear dialog): %v", err)
+	}
+	dialogCleared, err := st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil {
+		t.Fatalf("GetShellSession(dialog cleared): %v", err)
+	}
+	if dialogCleared.PendingDialogsCount != 0 || dialogCleared.Result != nil || dialogCleared.Archive == nil || dialogCleared.Archive.BlockedBy != domain.ArchiveBlockReasonRunning {
+		t.Fatalf("summary after dialog cleared = %+v, want pending=0, result=nil, blockedBy=running", dialogCleared)
+	}
+
+	// Completing the subagent restores Result visibility and unblocks archive.
+	finished := now.Add(time.Second)
+	subStream.Status = domain.StreamStatusCompleted
+	subStream.FinishedAt = &finished
+	if _, err := st.UpsertStream(ctx, subStream); err != nil {
+		t.Fatalf("UpsertStream(complete): %v", err)
+	}
+	afterSub, err := st.GetShellSession(ctx, "node-1", sessionID)
+	if err != nil {
+		t.Fatalf("GetShellSession(after subagent complete): %v", err)
+	}
+	if afterSub.RunningSubagentCount == nil || *afterSub.RunningSubagentCount != 0 {
+		t.Fatalf("RunningSubagentCount = %v, want 0", afterSub.RunningSubagentCount)
+	}
+	if afterSub.Result == nil || afterSub.Result.TurnID != "turn-1" {
+		t.Fatalf("Result = %+v, want restored turn-1 result", afterSub.Result)
+	}
+	if afterSub.Archive == nil || afterSub.Archive.BlockedBy != "" {
+		t.Fatalf("Archive = %+v, want unblocked", afterSub.Archive)
 	}
 }

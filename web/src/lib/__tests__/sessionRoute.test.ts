@@ -61,4 +61,22 @@ describe("sessionRoute", () => {
     expect(pushSpy).toHaveBeenCalledTimes(1);
     expect(window.location.hash).toBe("");
   });
+
+  it("normalizes non-root pathnames back to '/' when syncing session or empty routes", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mnt/data/ai-network/report.html?view=1#/nodes/node-1/sessions/sess-1",
+    );
+
+    syncSessionHash("node-1", "sess-1", false, "replace");
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.search).toBe("?view=1");
+    expect(window.location.hash).toBe("#/nodes/node-1/sessions/sess-1");
+
+    window.history.replaceState(null, "", "/mnt/data/ai-network/report.html");
+    syncSessionHash(null, null, false, "replace");
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.hash).toBe("");
+  });
 });

@@ -120,7 +120,9 @@
   const isRunningSession = $derived(
     summary
       ? classifySessionTone(summary) === "running"
-      : session.status === "running" || session.status === "stopping",
+      : session.status === "running" ||
+          session.status === "stopping" ||
+          sessionStore.subagentStreams.some((s) => s.status === "running"),
   );
   let snoozeNowMs = $state(Date.now());
   const activeSnooze = $derived(

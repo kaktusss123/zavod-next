@@ -170,7 +170,7 @@ describe("In-memory session command reconciliation across races and late HTTP", 
     }
   });
 
-  it("keeps draft across HTTP dispatching and settles identically across HTTP-before-WS and WS-before-HTTP terminal outcomes", async () => {
+  it("clears draft on HTTP dispatching and settles identically across HTTP-before-WS and WS-before-HTTP terminal outcomes", async () => {
     const makeUserEvent = (
       seq: number,
       commandId: string,
@@ -210,7 +210,8 @@ describe("In-memory session command reconciliation across races and late HTTP", 
       },
     });
 
-    // 1. HTTP-before-WS: HTTP dispatching preserves draft, then WS delivered clears it.
+    // 1. HTTP-before-WS: HTTP dispatching clears unmodified draft while retaining pendingSubmission;
+    //    WS not_sent/uncertain restores the payload if the user has not typed a new draft.
     for (const outcome of ["delivered", "not_sent", "uncertain"] as const) {
       const req = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
       const submitInput = vi.fn<ZavodApi["submitInput"]>().mockReturnValueOnce(req.promise);
@@ -228,9 +229,9 @@ describe("In-memory session command reconciliation across races and late HTTP", 
       });
       await p;
 
-      // While Phase 2 is in flight, draft text and pendingSubmission remain intact.
+      // Once Phase 1 is accepted into the feed, composer clears immediately while pendingSubmission stays tracked.
       expect(composer.getDraft("node-1", "sess-1")).toMatchObject({
-        text: `Draft ${outcome}`,
+        text: "",
         submitting: false,
         outcomeUncertain: false,
       });
@@ -318,30 +319,34 @@ describe("In-memory session command reconciliation across races and late HTTP", 
       }
     }
 
-    // 3. Concurrent user edit while dispatching is preserved when WS delivered settles the earlier command.
-    const reqEdit = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
-    const submitEdit = vi.fn<ZavodApi["submitInput"]>().mockReturnValueOnce(reqEdit.promise);
-    const composerEdit = new ComposerStore(createMockApi({ submitInput: submitEdit }), () => "cmd-edit");
-    composerEdit.setDraftText("node-1", "sess-1", "First message");
-    const pEdit = composerEdit.submitInput("node-1", "sess-1", "send");
-    reqEdit.resolve({
-      commandId: "cmd-edit",
-      mode: "send",
-      accepted: true,
-      replayed: false,
-      deliveryAttemptId: "att-edit",
-      deliveryState: "dispatching",
-    });
-    await pEdit;
-    composerEdit.setDraftText("node-1", "sess-1", "Second message typed while dispatching");
-    composerEdit.reconcileWithSession("node-1", "sess-1", [], [
-      makeUserEvent(3, "cmd-edit", "att-edit", "delivered"),
-    ]);
-    expect(composerEdit.getDraft("node-1", "sess-1")).toMatchObject({
-      text: "Second message typed while dispatching",
-      pendingSubmission: null,
-      outcomeUncertain: false,
-    });
+    // 3. Concurrent user edit while dispatching is preserved on both delivered and not_sent outcomes.
+    for (const outcome of ["delivered", "not_sent"] as const) {
+      const reqEdit = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
+      const submitEdit = vi.fn<ZavodApi["submitInput"]>().mockReturnValueOnce(reqEdit.promise);
+      const composerEdit = new ComposerStore(createMockApi({ submitInput: submitEdit }), () => `cmd-edit-${outcome}`);
+      composerEdit.setDraftText("node-1", "sess-1", "First message");
+      const pEdit = composerEdit.submitInput("node-1", "sess-1", "send");
+      reqEdit.resolve({
+        commandId: `cmd-edit-${outcome}`,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: `att-edit-${outcome}`,
+        deliveryState: "dispatching",
+      });
+      await pEdit;
+      expect(composerEdit.getDraft("node-1", "sess-1").text).toBe("");
+      composerEdit.setDraftText("node-1", "sess-1", "Second message typed while dispatching");
+      composerEdit.reconcileWithSession("node-1", "sess-1", [], [
+        makeUserEvent(3, `cmd-edit-${outcome}`, `att-edit-${outcome}`, "dispatching"),
+        makeTurnEvent(4, `att-edit-${outcome}`, outcome),
+      ]);
+      expect(composerEdit.getDraft("node-1", "sess-1")).toMatchObject({
+        text: "Second message typed while dispatching",
+        pendingSubmission: null,
+        outcomeUncertain: false,
+      });
+    }
 
     // 4. Queue mode settles immediately on HTTP accepted without waiting for delivered.
     const submitQueue = vi.fn<ZavodApi["submitInput"]>().mockResolvedValueOnce({

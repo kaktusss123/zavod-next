@@ -71,9 +71,17 @@ export function sessionAddressKey(nodeId: string, sessionId: string): string {
   return `${nodeId}\u0000${sessionId}`;
 }
 
+export function hasRunningSubagents(item: SessionSummary): boolean {
+  return (
+    typeof item.runningSubagentCount === "number" &&
+    Number.isFinite(item.runningSubagentCount) &&
+    item.runningSubagentCount > 0
+  );
+}
+
 /**
  * Classifies card visual/semantic tone strictly from confirmed summary facts.
- * Priority: waiting/dialog > execution error > running > confirmed result > calm.
+ * Priority: waiting/dialog > execution error > running (including active subagents) > confirmed result > calm.
  * Never infers a completed result from `idle` alone.
  */
 export function classifySessionTone(item: SessionSummary): SessionTone {
@@ -83,7 +91,11 @@ export function classifySessionTone(item: SessionSummary): SessionTone {
   if (item.status === "error") {
     return "error";
   }
-  if (item.status === "running" || item.status === "stopping") {
+  if (
+    item.status === "running" ||
+    item.status === "stopping" ||
+    hasRunningSubagents(item)
+  ) {
     return "running";
   }
   if (item.result?.turnId) {
@@ -444,6 +456,13 @@ export function matchesSessionFilter(
 ): boolean {
   if (statusFilter === "uncertain") {
     if (!item.hasUncertain) return false;
+  } else if (statusFilter === "running") {
+    if (
+      item.status !== "running" &&
+      !(classifySessionTone(item) === "running" && item.status !== "stopping")
+    ) {
+      return false;
+    }
   } else if (statusFilter !== "all" && item.status !== statusFilter) {
     return false;
   }
