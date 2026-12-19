@@ -75,9 +75,10 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 	}
 
 	sent, err := pc.writeChecked(ctx, Envelope{
-		Type:    FrameSubSessionStart,
-		ID:      subID,
-		Payload: payload,
+		Operator: pc.scheduleVersion >= analysisVersion && !domain.IsAgent(ctx),
+		Type:     FrameSubSessionStart,
+		ID:       subID,
+		Payload:  payload,
 	})
 	if err != nil {
 		pc.removeSessionSub(subID, false)
@@ -594,7 +595,7 @@ func (h *Hub) callRPCRawWithTimeout(ctx context.Context, pc *peerConn, timeout t
 		return nil, domain.ErrNodeOffline
 	}
 
-	env := Envelope{Type: FrameRPCRequest, ID: reqID, Method: method, Payload: rawReq}
+	env := Envelope{Operator: pc.scheduleVersion >= analysisVersion && !domain.IsAgent(ctx), Type: FrameRPCRequest, ID: reqID, Method: method, Payload: rawReq}
 	sent, writeErr := pc.writeRPCRequest(ctx, env, uploadData)
 	if writeErr != nil {
 		pc.removePendingRPC(reqID)

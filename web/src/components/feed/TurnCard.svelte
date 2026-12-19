@@ -951,7 +951,7 @@
       {@const isPrimary = segment.message.id === primaryUserMessageId}
       {@const primaryExecutionObserved =
         isPrimary && hasSinglePrimaryUserMessage && turnHasObservedExecution}
-      {#if segment.message.origin === "update_resume"}
+      {#if segment.message.origin === "update_resume" || segment.message.origin === "schedule_analysis"}
         <UpdateResumeDivider
           segmentId={segment.id}
           message={segment.message}

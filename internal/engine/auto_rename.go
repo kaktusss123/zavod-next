@@ -301,6 +301,9 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 	if err != nil {
 		return domain.Session{}, err
 	}
+	if initialSess.Analysis != nil {
+		return domain.Session{}, domain.ErrForbidden
+	}
 	expectedTitle := initialSess.Title
 
 	runCtx, cancel := context.WithTimeout(ctx, autoRenameTimeout)

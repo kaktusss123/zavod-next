@@ -262,6 +262,7 @@ type SessionScheduleAccess struct {
 	NodeEpoch string
 	Enabled   int64
 	Seq       int64
+	Analysis  string
 }
 
 type SessionScheduleResult struct {

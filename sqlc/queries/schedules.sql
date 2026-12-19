@@ -1,6 +1,26 @@
 -- name: ScheduleAccess :one
 SELECT * FROM session_schedule_access WHERE session_id = ?;
 
+-- name: RestrictSession :execrows
+UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis='';
+
+-- name: ProtectedSessions :many
+SELECT session_id FROM session_schedule_access WHERE analysis<>'';
+
+-- name: RevokeAnalyses :exec
+UPDATE session_schedules SET watch=json_set(watch, '$.Grant.revoked', json('true'))
+WHERE session_id=? AND watch<>'' AND json_type(watch, '$.Grant')='object';
+
+-- name: SettleAnalysis :exec
+UPDATE session_schedules
+SET watch=json_remove(json_set(watch, '$.Grant.remaining',
+    json_extract(watch, '$.Grant.remaining') - CAST(sqlc.arg(charge) AS INTEGER)), '$.Grant.pending')
+WHERE session_id=sqlc.arg(session_id) AND watch<>''
+ AND json_extract(watch, '$.Grant.pending')=sqlc.arg(attempt_id);
+
+-- name: SignalAnalysisChange :exec
+UPDATE session_schedule_access SET seq=? WHERE session_id=? AND analysis<>'';
+
 -- name: RecordScheduleChange :exec
 INSERT INTO session_schedule_access(session_id, node_id, node_epoch, enabled, seq)
 VALUES (?, ?, ?, ?, ?)
@@ -72,7 +92,10 @@ UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
 UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 
 -- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq,
+SELECT a.session_id, a.seq, a.analysis,
+ CAST(CASE WHEN a.analysis='' THEN '' ELSE COALESCE((
+   SELECT json_extract(result,'$.analysis') FROM session_schedule_results
+    WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
  CAST(COALESCE((SELECT r.alert FROM session_schedules r
    WHERE r.session_id=a.session_id AND r.alert<>''
    ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') AS TEXT) AS alert

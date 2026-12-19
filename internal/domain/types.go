@@ -289,6 +289,7 @@ type NodeInfo struct {
 }
 
 type Session struct {
+	Analysis               *AnalysisTarget `json:"-"`
 	ID                     string
 	Title                  string
 	TitleManual            bool        `json:"-"`
@@ -321,6 +322,7 @@ type Session struct {
 }
 
 type SessionSummary struct {
+	AnalysisOnly         bool   `json:",omitempty"`
 	ScheduleSeq          *int64 `json:",omitempty"`
 	ScheduleAlert        string `json:",omitempty"`
 	ID                   string
@@ -660,6 +662,7 @@ type DeliveryOutcome struct {
 }
 
 type LaunchSpec struct {
+	Analysis        *AnalysisTarget `json:"-"`
 	SessionID       string
 	LaunchAttemptID int64
 	Harness         string

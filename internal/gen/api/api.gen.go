@@ -897,13 +897,16 @@ func (e MessageEventPayloadRole) Valid() bool {
 
 // Defines values for MessageOrigin.
 const (
-	MessageOriginSubagentWake MessageOrigin = "subagent_wake"
-	MessageOriginUpdateResume MessageOrigin = "update_resume"
+	MessageOriginScheduleAnalysis MessageOrigin = "schedule_analysis"
+	MessageOriginSubagentWake     MessageOrigin = "subagent_wake"
+	MessageOriginUpdateResume     MessageOrigin = "update_resume"
 )
 
 // Valid indicates whether the value is a known member of the MessageOrigin enum.
 func (e MessageOrigin) Valid() bool {
 	switch e {
+	case MessageOriginScheduleAnalysis:
+		return true
 	case MessageOriginSubagentWake:
 		return true
 	case MessageOriginUpdateResume:
@@ -1605,23 +1608,27 @@ func (e RuntimeSettingsScope) Valid() bool {
 
 // Defines values for ScheduleChangeAction.
 const (
-	ScheduleChangeActionAck     ScheduleChangeAction = "ack"
-	ScheduleChangeActionCancel  ScheduleChangeAction = "cancel"
-	ScheduleChangeActionCheck   ScheduleChangeAction = "check"
-	ScheduleChangeActionCreate  ScheduleChangeAction = "create"
-	ScheduleChangeActionDisable ScheduleChangeAction = "disable"
-	ScheduleChangeActionDismiss ScheduleChangeAction = "dismiss"
-	ScheduleChangeActionEdit    ScheduleChangeAction = "edit"
-	ScheduleChangeActionEnable  ScheduleChangeAction = "enable"
-	ScheduleChangeActionPause   ScheduleChangeAction = "pause"
-	ScheduleChangeActionResume  ScheduleChangeAction = "resume"
-	ScheduleChangeActionWatch   ScheduleChangeAction = "watch"
+	ScheduleChangeActionAck             ScheduleChangeAction = "ack"
+	ScheduleChangeActionApproveAnalysis ScheduleChangeAction = "approve_analysis"
+	ScheduleChangeActionCancel          ScheduleChangeAction = "cancel"
+	ScheduleChangeActionCheck           ScheduleChangeAction = "check"
+	ScheduleChangeActionCreate          ScheduleChangeAction = "create"
+	ScheduleChangeActionDisable         ScheduleChangeAction = "disable"
+	ScheduleChangeActionDismiss         ScheduleChangeAction = "dismiss"
+	ScheduleChangeActionEdit            ScheduleChangeAction = "edit"
+	ScheduleChangeActionEnable          ScheduleChangeAction = "enable"
+	ScheduleChangeActionPause           ScheduleChangeAction = "pause"
+	ScheduleChangeActionResume          ScheduleChangeAction = "resume"
+	ScheduleChangeActionRevokeAnalysis  ScheduleChangeAction = "revoke_analysis"
+	ScheduleChangeActionWatch           ScheduleChangeAction = "watch"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleChangeAction enum.
 func (e ScheduleChangeAction) Valid() bool {
 	switch e {
 	case ScheduleChangeActionAck:
+		return true
+	case ScheduleChangeActionApproveAnalysis:
 		return true
 	case ScheduleChangeActionCancel:
 		return true
@@ -1640,6 +1647,8 @@ func (e ScheduleChangeAction) Valid() bool {
 	case ScheduleChangeActionPause:
 		return true
 	case ScheduleChangeActionResume:
+		return true
+	case ScheduleChangeActionRevokeAnalysis:
 		return true
 	case ScheduleChangeActionWatch:
 		return true
@@ -3991,6 +4000,8 @@ type RuntimeSettingsScope string
 type ScheduleChange struct {
 	Action      ScheduleChangeAction `json:"action"`
 	ExpectedSeq int64                `json:"expectedSeq"`
+	Limit       *int                 `json:"limit,omitempty"`
+	Plan        *string              `json:"plan,omitempty"`
 	ResultSeq   *int64               `json:"resultSeq,omitempty"`
 	RuleId      *string              `json:"ruleId,omitempty"`
 	Spec        *ScheduleSpec        `json:"spec,omitempty"`
@@ -4229,6 +4240,14 @@ type SessionResyncRequiredFrameType string
 
 // SessionSchedules defines model for SessionSchedules.
 type SessionSchedules struct {
+	AnalysisOnly   *bool   `json:"analysisOnly,omitempty"`
+	AnalysisReason *string `json:"analysisReason,omitempty"`
+	AnalysisTarget *struct {
+		Endpoint      string `json:"endpoint"`
+		Instruction   string `json:"instruction"`
+		ModelId       string `json:"modelId"`
+		ThinkingLevel string `json:"thinkingLevel"`
+	} `json:"analysisTarget,omitempty"`
 	Archived   bool `json:"archived"`
 	Enabled    bool `json:"enabled"`
 	GitTargets []struct {
@@ -4238,6 +4257,12 @@ type SessionSchedules struct {
 	NodeEpoch string `json:"nodeEpoch"`
 	NodeId    string `json:"nodeId"`
 	Results   []struct {
+		Analysis *struct {
+			AttemptId *string `json:"attemptId,omitempty"`
+			Reason    *string `json:"reason,omitempty"`
+			Status    string  `json:"status"`
+			TurnId    *string `json:"turnId,omitempty"`
+		} `json:"analysis,omitempty"`
 		CheckedAt   time.Time                      `json:"checkedAt"`
 		DueAt       time.Time                      `json:"dueAt"`
 		Head        *string                        `json:"head,omitempty"`
@@ -4258,9 +4283,15 @@ type SessionSchedules struct {
 	} `json:"results"`
 	ReviewTargets []string `json:"reviewTargets"`
 	Rules         []struct {
-		Alert  *string    `json:"alert,omitempty"`
-		Id     string     `json:"id"`
-		NextAt *time.Time `json:"nextAt,omitempty"`
+		Alert    *string `json:"alert,omitempty"`
+		Analysis *struct {
+			Limit     int  `json:"limit"`
+			Remaining int  `json:"remaining"`
+			Revoked   bool `json:"revoked"`
+		} `json:"analysis,omitempty"`
+		AnalysisPlan *string    `json:"analysisPlan,omitempty"`
+		Id           string     `json:"id"`
+		NextAt       *time.Time `json:"nextAt,omitempty"`
 
 		// Revision Sequence of the last change to this rule
 		Revision  int64                      `json:"revision"`
@@ -4362,6 +4393,8 @@ type SessionSubscriptionErrorFrameType string
 
 // SessionSummary Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
 type SessionSummary struct {
+	AnalysisOnly *bool `json:"analysisOnly,omitempty"`
+
 	// Archive Snapshot-derived hint for archive eligibility and conditional archiving.
 	// When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
 	// The owning node always re-validates archive eligibility on write, including live engine transitions.

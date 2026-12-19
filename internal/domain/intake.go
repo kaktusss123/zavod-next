@@ -101,6 +101,7 @@ type PendingIntake struct {
 }
 
 type AcceptedInput struct {
+	Origin      MessageOrigin
 	TurnID      string
 	Text        string
 	Attachments []AttachmentRef

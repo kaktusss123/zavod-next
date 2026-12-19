@@ -245,7 +245,7 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 			return err
 		}
 		summary.Task = task
-		signals, err := scheduleSignals(ctx, q, sessionID)
+		signals, err := scheduleSignals(ctx, tx, q, sessionID)
 		if err != nil {
 			return err
 		}
@@ -283,7 +283,7 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return err
 		}
 
-		signals, err := scheduleSignals(ctx, q, "")
+		signals, err := scheduleSignals(ctx, tx, q, "")
 		if err != nil {
 			return err
 		}
@@ -715,6 +715,18 @@ func getSessionAtTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID 
 	sess, err := sessionFromRow(row)
 	if err != nil {
 		return domain.Session{}, err
+	}
+	access, err := q.ScheduleAccess(ctx, sessionID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return domain.Session{}, err
+	}
+	if access.Analysis != "" {
+		if domain.IsAgent(ctx) {
+			return domain.Session{}, domain.ErrForbidden
+		}
+		if err = json.Unmarshal([]byte(access.Analysis), &sess.Analysis); err != nil || sess.Analysis == nil {
+			return domain.Session{}, domain.ErrForbidden
+		}
 	}
 	if err := attachSessionSnoozeTx(ctx, q, &sess, now); err != nil {
 		return domain.Session{}, err

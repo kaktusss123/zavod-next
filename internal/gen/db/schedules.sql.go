@@ -116,7 +116,10 @@ func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResul
 }
 
 const listScheduleSignals = `-- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq,
+SELECT a.session_id, a.seq, a.analysis,
+ CAST(CASE WHEN a.analysis='' THEN '' ELSE COALESCE((
+   SELECT json_extract(result,'$.analysis') FROM session_schedule_results
+    WHERE session_id=a.session_id AND signal='changed' ORDER BY seq DESC LIMIT 1),'') END AS TEXT) AS run,
  CAST(COALESCE((SELECT r.alert FROM session_schedules r
    WHERE r.session_id=a.session_id AND r.alert<>''
    ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),'') AS TEXT) AS alert
@@ -127,6 +130,8 @@ WHERE ?1 = '' OR a.session_id=?1
 type ListScheduleSignalsRow struct {
 	SessionID string
 	Seq       int64
+	Analysis  string
+	Run       string
 	Alert     string
 }
 
@@ -139,7 +144,13 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, target interface{}) (
 	items := []ListScheduleSignalsRow{}
 	for rows.Next() {
 		var i ListScheduleSignalsRow
-		if err := rows.Scan(&i.SessionID, &i.Seq, &i.Alert); err != nil {
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.Seq,
+			&i.Analysis,
+			&i.Run,
+			&i.Alert,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -244,6 +255,33 @@ func (q *Queries) NextSchedule(ctx context.Context, arg NextScheduleParams) (Nex
 	return i, err
 }
 
+const protectedSessions = `-- name: ProtectedSessions :many
+SELECT session_id FROM session_schedule_access WHERE analysis<>''
+`
+
+func (q *Queries) ProtectedSessions(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, protectedSessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordScheduleChange = `-- name: RecordScheduleChange :exec
 INSERT INTO session_schedule_access(session_id, node_id, node_epoch, enabled, seq)
 VALUES (?, ?, ?, ?, ?)
@@ -267,6 +305,33 @@ func (q *Queries) RecordScheduleChange(ctx context.Context, arg RecordScheduleCh
 		arg.Enabled,
 		arg.Seq,
 	)
+	return err
+}
+
+const restrictSession = `-- name: RestrictSession :execrows
+UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis=''
+`
+
+type RestrictSessionParams struct {
+	Analysis  string
+	SessionID string
+}
+
+func (q *Queries) RestrictSession(ctx context.Context, arg RestrictSessionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, restrictSession, arg.Analysis, arg.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeAnalyses = `-- name: RevokeAnalyses :exec
+UPDATE session_schedules SET watch=json_set(watch, '$.Grant.revoked', json('true'))
+WHERE session_id=? AND watch<>'' AND json_type(watch, '$.Grant')='object'
+`
+
+func (q *Queries) RevokeAnalyses(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, revokeAnalyses, sessionID)
 	return err
 }
 
@@ -295,7 +360,7 @@ func (q *Queries) SaveWatchMark(ctx context.Context, arg SaveWatchMarkParams) er
 }
 
 const scheduleAccess = `-- name: ScheduleAccess :one
-SELECT session_id, node_id, node_epoch, enabled, seq FROM session_schedule_access WHERE session_id = ?
+SELECT session_id, node_id, node_epoch, enabled, seq, analysis FROM session_schedule_access WHERE session_id = ?
 `
 
 func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (SessionScheduleAccess, error) {
@@ -307,6 +372,7 @@ func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (Session
 		&i.NodeEpoch,
 		&i.Enabled,
 		&i.Seq,
+		&i.Analysis,
 	)
 	return i, err
 }
@@ -377,6 +443,39 @@ func (q *Queries) SetWatchAlert(ctx context.Context, arg SetWatchAlertParams) er
 		arg.SessionID,
 		arg.ID,
 	)
+	return err
+}
+
+const settleAnalysis = `-- name: SettleAnalysis :exec
+UPDATE session_schedules
+SET watch=json_remove(json_set(watch, '$.Grant.remaining',
+    json_extract(watch, '$.Grant.remaining') - CAST(?1 AS INTEGER)), '$.Grant.pending')
+WHERE session_id=?2 AND watch<>''
+ AND json_extract(watch, '$.Grant.pending')=?3
+`
+
+type SettleAnalysisParams struct {
+	Charge    int64
+	SessionID string
+	AttemptID string
+}
+
+func (q *Queries) SettleAnalysis(ctx context.Context, arg SettleAnalysisParams) error {
+	_, err := q.db.ExecContext(ctx, settleAnalysis, arg.Charge, arg.SessionID, arg.AttemptID)
+	return err
+}
+
+const signalAnalysisChange = `-- name: SignalAnalysisChange :exec
+UPDATE session_schedule_access SET seq=? WHERE session_id=? AND analysis<>''
+`
+
+type SignalAnalysisChangeParams struct {
+	Seq       int64
+	SessionID string
+}
+
+func (q *Queries) SignalAnalysisChange(ctx context.Context, arg SignalAnalysisChangeParams) error {
+	_, err := q.db.ExecContext(ctx, signalAnalysisChange, arg.Seq, arg.SessionID)
 	return err
 }
 

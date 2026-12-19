@@ -410,6 +410,11 @@
       : [],
   );
 
+  const scheduleLabels: Record<string, string> = {
+    unavailable: "Сбой проверки", missing: "Нет ревью", changed: "Новая версия", unchanged: "Без изменений",
+    analysis_failed: "Ошибка разбора", analysis_blocked: "Разбор не запущен", analysis_running: "Разбор начат",
+    analysis_completed: "Разбор завершён", analysis_uncertain: "Проверьте исход разбора",
+  };
 </script>
 
 {#snippet taskReference(task: Schemas["SessionTask"])}
@@ -828,9 +833,9 @@
             </div>
 
             {#if item.scheduleAlert && freshness === "fresh"}
-              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {item.scheduleAlert === 'unavailable' ? 'text-status-danger' : 'text-accent'}">
+              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {['unavailable','analysis_failed','analysis_uncertain'].includes(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">
                 <Icon name="bell" size={12} />
-                {item.scheduleAlert === "unavailable" ? "Сбой проверки" : item.scheduleAlert === "missing" ? "Нет ревью" : item.scheduleAlert === "changed" ? "Новая версия" : item.scheduleAlert === "unchanged" ? "Без изменений" : "Напоминание"}
+                {scheduleLabels[item.scheduleAlert] ?? "Напоминание"}
               </span>
             {/if}
 

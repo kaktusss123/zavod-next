@@ -33,6 +33,7 @@
     snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
+    onOpenTurn?: (turnId: string) => boolean;
     scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
@@ -65,6 +66,7 @@
     firstSend,
     summary,
     scheduleApi,
+    onOpenTurn,
     signals,
     wsConnected,
     summarySynced,
@@ -489,6 +491,7 @@
             {#key JSON.stringify([node.nodeId, node.nodeEpoch, session.id])}
               <SessionSchedules
                 api={scheduleApi}
+                {onOpenTurn}
                 {summary}
                 owner={nodeDisplayName ?? node.name}
                 epoch={node.nodeEpoch}

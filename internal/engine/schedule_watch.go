@@ -46,6 +46,13 @@ func (e *Engine) readSource(ctx context.Context, state domain.SessionSchedules, 
 	return domain.SourceSnapshot{}, domain.ErrForbidden
 }
 
+func (e *Engine) watchLane(spec domain.ScheduleSpec) *scheduleLane {
+	if spec.BindingID != "" {
+		return e.scheduleLanes["git"]
+	}
+	return e.scheduleLanes["github"]
+}
+
 func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
 	state, err := e.schedules.ScheduleState(ctx, id)
 	if err != nil {
@@ -55,11 +62,7 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 	if err != nil {
 		return err
 	}
-	lane := "github"
-	if candidate.Rule.Spec.BindingID != "" {
-		lane = "git"
-	}
-	return e.scheduleLanes[lane].run(ctx, func() error {
+	return e.watchLane(candidate.Rule.Spec).run(ctx, func() error {
 		if c.Action == "check" {
 			_, err := e.checkSchedule(ctx, *candidate.Rule, c.ExpectedSeq, intake, true)
 			return err
@@ -117,15 +120,7 @@ func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, 
 	if !manual && update.Quiet && next.Head == rule.Watch.Head && len(next.Seen) == len(rule.Watch.Seen) {
 		return update.Rule.PollAt, nil
 	}
-	return time.Time{}, e.applySchedule(ctx, rule.SessionID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		if current.NodeID != state.NodeID || current.NodeEpoch != state.NodeEpoch || current.Seq != state.Seq || !current.Enabled || current.Archived {
-			return domain.ScheduleUpdate{}, domain.ErrConflict
-		}
-		if err == nil && !sameTarget(state, current, rule.Spec) {
-			return domain.ScheduleUpdate{}, domain.ErrConflict
-		}
-		return update, nil
-	})
+	return time.Time{}, e.commitObservation(ctx, state, update, intake)
 }
 
 // One decision for a poll, a manual recheck and the first deadline. A negative

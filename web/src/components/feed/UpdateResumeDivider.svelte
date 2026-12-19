@@ -21,6 +21,7 @@
   }: Props = $props();
 
   const label = $derived(
+    message.origin === "schedule_analysis" ? "Авторазбор по наблюдению" :
     message.text.includes("restarted the agent process")
       ? "Автопродолжение после перезапуска"
       : "Автопродолжение после обновления",
@@ -51,7 +52,7 @@
 <div
   data-segment-id={segmentId}
   data-segment-kind="user_message"
-  data-message-origin="update_resume"
+  data-message-origin={message.origin}
   data-message-id={message.id}
   data-delivery-attempt-id={message.deliveryAttemptId}
   data-delivery-outcome={message.delivery?.outcome}
@@ -73,6 +74,12 @@
     <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
   </div>
 
+  {#if message.origin === "schedule_analysis"}
+    <details class="max-w-full text-xs text-text-secondary">
+      <summary class="cursor-pointer">Данные наблюдения</summary>
+      <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</pre>
+    </details>
+  {/if}
   {#if showDeliveryIssue && view.headline}
     <div
       role={view.role}

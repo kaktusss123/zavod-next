@@ -15,12 +15,13 @@ import (
 // survives unavailable sources and disappears after the first decision.
 type storedWatch struct {
 	domain.ScheduleWatch
+	Grant     *domain.AnalysisGrant
 	Published []string
 	Deadline  *time.Time
 }
 
 func marshalWatch(r *domain.Schedule) (string, error) {
-	raw, err := json.Marshal(storedWatch{*r.Watch, r.Watch.Seen, r.NextAt})
+	raw, err := json.Marshal(storedWatch{*r.Watch, r.Analysis, r.Watch.Seen, r.NextAt})
 	return string(raw), err
 }
 

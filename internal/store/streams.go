@@ -419,6 +419,9 @@ func (s *Store) ReadEventsAfter(
 			return mapSQLiteErr(err, "read events after session lookup")
 		}
 
+		if err := checkAnalysisAccess(ctx, q, sessionID); err != nil {
+			return err
+		}
 		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
 		if err != nil {
 			return err

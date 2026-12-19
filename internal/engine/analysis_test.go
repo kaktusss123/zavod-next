@@ -1,0 +1,84 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+type sourceCheck struct {
+	scheduleStore
+	domain.WorkspaceInspector
+	domain.ForgeClient
+	snap domain.SourceSnapshot
+	err  error
+}
+
+func (p *sourceCheck) ScheduleState(context.Context, string) (domain.SessionSchedules, error) {
+	return domain.SessionSchedules{Enabled: true, GitTargets: []domain.GitTarget{{BindingID: "repo"}}, ReviewTargets: []string{"pr"}}, nil
+}
+func (p *sourceCheck) ProjectHead(context.Context, domain.ProjectRef) (string, error) {
+	return p.snap.Head, p.err
+}
+func (p *sourceCheck) ReviewSnapshot(context.Context, string) (domain.SourceSnapshot, error) {
+	return p.snap, p.err
+}
+
+func TestAnalysisChecksCurrentSourceAfterStartup(t *testing.T) {
+	s := &sourceCheck{snap: domain.SourceSnapshot{Head: "B"}}
+	e := &Engine{schedules: s, workspace: s, forge: s, scheduleLanes: newScheduleLanes()}
+	r := domain.Schedule{Spec: domain.ScheduleSpec{BindingID: "repo"}, Watch: &domain.ScheduleWatch{Head: "B"}}
+	work := directSendWork{analysisRule: &r}
+	check := func(allowed bool) {
+		t.Helper()
+		err := e.verifyObservation(t.Context(), work)
+		if (allowed && err != nil) || (!allowed && !errors.Is(err, errObservationChanged)) {
+			t.Fatalf("allowed=%v: %v", allowed, err)
+		}
+	}
+	check(true)
+	s.snap.Head = "C"
+	check(false)
+	s.snap.Head = "B"
+	s.err = errors.New("incomplete source")
+	check(false)
+	s.err = nil
+	r.Spec = domain.ScheduleSpec{ReviewURL: "pr"}
+	work.versions = []domain.ScheduleVersion{{ID: "1", State: "approved"}}
+	check(false)
+	s.snap.Versions = []domain.ScheduleVersion{{ID: "1", State: "approved"}}
+	check(true)
+	s.snap.Versions[0].State = "dismissed"
+	check(false)
+}
+
+func TestAnalysisConsentScope(t *testing.T) {
+	state := domain.SessionSchedules{NodeID: "node", NodeEpoch: "epoch", SessionID: "session", Enabled: true}
+	r := domain.Schedule{ID: "rule", Spec: domain.ScheduleSpec{BindingID: "project", Reason: "question"}}
+	target := domain.AnalysisTarget{Instruction: "inspect", ModelID: "provider/model", HistoryID: "history"}
+	plan := analysisPlan(state, r, target)
+	for _, edit := range []func(*domain.SessionSchedules, *domain.Schedule, *domain.AnalysisTarget){
+		func(s *domain.SessionSchedules, _ *domain.Schedule, _ *domain.AnalysisTarget) { s.SessionID = "other" },
+		func(s *domain.SessionSchedules, _ *domain.Schedule, _ *domain.AnalysisTarget) { s.NodeEpoch = "other" },
+		func(_ *domain.SessionSchedules, r *domain.Schedule, _ *domain.AnalysisTarget) {
+			r.Spec.BindingID = "other"
+		},
+		func(_ *domain.SessionSchedules, _ *domain.Schedule, t *domain.AnalysisTarget) {
+			t.Instruction = "other"
+		},
+		func(_ *domain.SessionSchedules, _ *domain.Schedule, t *domain.AnalysisTarget) { t.ModelID = "other" },
+		func(_ *domain.SessionSchedules, _ *domain.Schedule, t *domain.AnalysisTarget) { t.HistoryID = "other" },
+	} {
+		a, b, c := state, r, target
+		edit(&a, &b, &c)
+		if analysisPlan(a, b, c) == plan {
+			t.Fatal("consent survived scope change")
+		}
+	}
+	e := &Engine{}
+	if err := e.changeAnalysis(domain.AgentContext(t.Context()), "session", domain.ScheduleChange{Action: "approve_analysis", Plan: plan}, &domain.IntakeIdentity{}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatal(err)
+	}
+}

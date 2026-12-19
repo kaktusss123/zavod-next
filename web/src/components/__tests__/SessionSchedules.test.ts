@@ -38,6 +38,41 @@ async function open(online = true, seq: number | null = 7, epoch = "v1") {
   return { api, dialog, component, view, refresh, button };
 }
 
+it("binds analysis to the offered plan, shows refusals and keeps the restriction after withdrawal", async () => {
+  const { api, dialog, component, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    view.supportsWatch = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:1234", instruction: "Explain the change" };
+    view.rules = [{ id: "watch", sessionId: summary.id, revision: 1, state: "active",
+      spec: { bindingId: "project", reason: "Observe", zone: "UTC", at: "10:00", daily: false },
+      watch: { initialHead: "A", head: "B", projectName: "repo", unavailable: false }, analysisPlan: "approved-plan" }];
+    await refresh();
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain("без инструментов");
+    button("Разрешить авторазбор · лимит 1").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      action: "approve_analysis", expectedSeq: 8, ruleId: "watch", plan: "approved-plan", limit: 1,
+    });
+    view.analysisOnly = true;
+    view.rules[0]!.analysis = { limit: 1, remaining: 1, revoked: false };
+    view.results = [{ ruleId: "watch", reason: "Observe", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
+      analysis: { status: "blocked", reason: "source_changed" } }];
+    await refresh();
+    expect(dialog.textContent).toContain("версия изменилась");
+    button("Отключить разборы").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, { action: "revoke_analysis", expectedSeq: 9, ruleId: "watch" });
+    view.enabled = false;
+    view.rules[0]!.analysis.revoked = true;
+    await refresh();
+    expect(dialog.textContent).toContain("Только анализ");
+  } finally {
+    await unmount(component);
+  }
+});
+
 it("requires explicit operator consent and uses the schedule revision from the owner", async () => {
   const { component, api, dialog } = await open();
   try {

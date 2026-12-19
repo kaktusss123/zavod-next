@@ -174,6 +174,9 @@ func (s *Store) BeginDirectInput(
 		operation = domain.IntakeSteer
 	}
 	err := s.withIntakeTx(ctx, req.Intake, operation, func(q *db.Queries) error {
+		if err := checkAnalysisAccess(ctx, q, req.SessionID); err != nil {
+			return err
+		}
 		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
 		if err != nil {
 			return err
@@ -277,12 +280,15 @@ func (s *Store) BeginDirectInput(
 			CreatedAt:     now,
 		}
 
-		restored, err := restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
-		if err != nil {
-			return err
-		}
-		if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
-			return err
+		restored := false
+		if effectiveOrigin != domain.MessageOriginScheduleAnalysis {
+			restored, err = restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
+			if err != nil {
+				return err
+			}
+			if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
+				return err
+			}
 		}
 		clearedEmptyPause := false
 		// StopSession always sets queue_paused=true even when the queue is empty
@@ -457,6 +463,15 @@ func (s *Store) appendDeliveryEventTx(
 	errCode string,
 	now time.Time,
 ) (domain.StreamEvent, error) {
+	// The pending attempt belongs to a single approval. Consume it once, in
+	// the same transaction as either normal delivery or crash recovery.
+	if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain || state == domain.DeliveryStateNotSent {
+		if err := q.SettleAnalysis(ctx, db.SettleAnalysisParams{
+			SessionID: attempt.SessionID, AttemptID: attempt.AttemptID, Charge: boolToInt64(state != domain.DeliveryStateNotSent),
+		}); err != nil {
+			return domain.StreamEvent{}, err
+		}
+	}
 	streamID := rootStreamID(attempt.SessionID)
 	turnID := ""
 	msg, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{

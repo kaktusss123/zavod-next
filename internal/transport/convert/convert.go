@@ -283,6 +283,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	return api.SessionSummary{
 		ScheduleSeq:          s.ScheduleSeq,
 		ScheduleAlert:        strPtr(s.ScheduleAlert),
+		AnalysisOnly:         &s.AnalysisOnly,
 		Id:                   s.ID,
 		NodeId:               s.NodeID,
 		Title:                s.Title,

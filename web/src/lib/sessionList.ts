@@ -592,7 +592,7 @@ export function computeSidebarSignals(
 
   return {
     byNode,
-    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => s.scheduleAlert === "unavailable") } : {}),
+    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => s.scheduleAlert === "unavailable" || s.scheduleAlert === "analysis_failed" || s.scheduleAlert === "analysis_uncertain") } : {}),
     waiting,
     running,
     result,

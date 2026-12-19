@@ -2276,6 +2276,7 @@
       firstSend={app.firstSend}
       summary={activeSessionSummary}
       scheduleApi={app.api}
+      onOpenTurn={(turnId) => streamFeedRef?.jumpToTurn(turnId) ?? false}
       signals={sidebarSignals}
       wsConnected={app.ws.status === "connected"}
       summarySynced={activeNodeSummarySynced}
@@ -2664,6 +2665,7 @@
 
         <Composer
           bind:this={composerRef}
+          analysisOnly={isSessionRoute && activeSessionSummary?.id === app.session.activeSessionId && activeSessionSummary?.nodeId === app.session.activeNodeId && activeSessionSummary?.analysisOnly}
           {questionOpen}
           mode={isSessionRoute ? "session" : "draft"}
           nodeId={app.session.activeNodeId}

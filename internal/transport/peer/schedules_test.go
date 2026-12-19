@@ -49,6 +49,23 @@ func TestLegacyShellDoesNotDescribeWatchesAsTimers(t *testing.T) {
 	}
 }
 
+func TestAnalysisRequiresOwnerAndHubSupport(t *testing.T) {
+	svc := &scheduleReadEngine{state: domain.SessionSchedules{AnalysisOnly: true}}
+	rows := []domain.SessionSummary{{ID: "private", AnalysisOnly: true}, {ID: "ordinary"}}
+	for _, v := range []int{0, watchReadVersion, analysisVersion} {
+		s := localResponder{scheduleVersion: v}
+		got := s.scheduleSummaries(rows)
+		view, err := readPeerSchedules(t.Context(), svc, scheduleRequest{SessionID: "private", ReadVersion: v})
+		if v == analysisVersion {
+			if err != nil || !view.AnalysisOnly || len(got) != 2 {
+				t.Fatalf("current operator: %+v %v", view, err)
+			}
+		} else if !errors.Is(err, domain.ErrUnsupportedCapability) || len(got) != 1 || got[0].ID != "ordinary" {
+			t.Fatalf("legacy projection v%d: %+v %v", v, got, err)
+		}
+	}
+}
+
 func TestScheduleReadVersion(t *testing.T) {
 	const legacy = `{"sessionId":"s"}`
 	const current = `{"sessionId":"s","readVersion":2}`

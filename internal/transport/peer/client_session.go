@@ -7,6 +7,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -169,6 +170,9 @@ func (s *localResponder) writeFrame(ctx context.Context, gate <-chan struct{}, m
 func (s *localResponder) handleRPC(ctx context.Context, req Envelope, uploadData []byte) {
 	if s.isStopped() {
 		return
+	}
+	if !req.Operator || s.scheduleVersion < analysisVersion {
+		ctx = domain.AgentContext(ctx)
 	}
 	result, err := s.dispatchRPC(ctx, req.Method, req.Payload, uploadData)
 	resp := Envelope{
@@ -1110,6 +1114,13 @@ func (s *localResponder) forwardShellSub(subCtx context.Context) (needsResync bo
 			if !ok {
 				return sub.NeedsResync()
 			}
+			if s.scheduleVersion < analysisVersion {
+				for _, row := range delta.Upserts {
+					if row.AnalysisOnly {
+						delta.RemovedIDs = append(slices.Clone(delta.RemovedIDs), row.ID)
+					}
+				}
+			}
 			delta.Upserts = s.scheduleSummaries(delta.Upserts)
 			raw, err := marshalPayload(delta)
 			if err != nil {
@@ -1171,6 +1182,9 @@ func (s *localResponder) startSessionSub(parentCtx context.Context, env Envelope
 }
 
 func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubEntry, env Envelope) {
+	if !env.Operator || s.scheduleVersion < analysisVersion {
+		subCtx = domain.AgentContext(subCtx)
+	}
 	defer func() {
 		entry.cancel()
 		s.subMu.Lock()

@@ -179,6 +179,7 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 	e.syncAgentManifest(sess.ID)
 
 	spec := domain.LaunchSpec{
+		Analysis:                  freshSess.Analysis,
 		SessionID:                 freshSess.ID,
 		LaunchAttemptID:           res.LaunchAttemptID,
 		Harness:                   freshSess.Harness,

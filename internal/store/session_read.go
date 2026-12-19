@@ -25,6 +25,16 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 		if err != nil {
 			return fmt.Errorf("get node meta: %w", err)
 		}
+		protected := make(map[string]bool)
+		if domain.IsAgent(ctx) {
+			ids, err := q.ProtectedSessions(ctx)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				protected[id] = true
+			}
+		}
 		var rows []db.ShellSessionSummary
 		if f.IncludeSubagents || f.ParentSessionID != "" {
 			rows, err = q.ListAllShellSessions(ctx)
@@ -67,6 +77,9 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 		now := s.now()
 		items = make([]domain.SessionSummary, 0, min(len(rows), f.Limit))
 		for _, r := range rows {
+			if protected[r.ID] {
+				continue
+			}
 			if f.ParentSessionID != "" && r.ParentSessionID != f.ParentSessionID {
 				continue
 			}

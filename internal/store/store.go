@@ -362,6 +362,11 @@ func (s *Store) appendEventWithSecretMetaTx(
 		PayloadJSON: raw,
 		CreatedAt:   createdAt.UTC(),
 	}
+	if kind == domain.StreamEventKindTurn {
+		if err := q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
+			return domain.StreamEvent{}, err
+		}
+	}
 	if err := s.applyResultProjectionTx(ctx, q, ev); err != nil {
 		return domain.StreamEvent{}, err
 	}

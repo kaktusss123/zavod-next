@@ -106,6 +106,7 @@
   import SessionSubmissionAlerts from "./SessionSubmissionAlerts.svelte";
 
   interface Props {
+    analysisOnly?: boolean;
     mode: "draft" | "session";
     nodeId: string | null;
     session: Session | null;
@@ -143,6 +144,7 @@
   }
 
   let {
+    analysisOnly = false,
     mode,
     nodeId,
     session,
@@ -490,7 +492,7 @@
         }),
   );
 
-  const attachDisabled = $derived(modeView.attachDisabledReason !== undefined);
+  const attachDisabled = $derived(analysisOnly || modeView.attachDisabledReason !== undefined);
   const paramsDisabled = $derived(modeView.paramsDisabledReason !== undefined);
   const canSubmitDraft = $derived(
     mode === "draft" && modeView.submitDisabledReason === undefined,
@@ -1345,7 +1347,7 @@
 
   function syncTextareaCursor(): void {
     captureTextareaSelection();
-    popup.syncCursor(textareaEl, textareaReadonly || editingPreview);
+    popup.syncCursor(textareaEl, analysisOnly || textareaReadonly || editingPreview);
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -1699,7 +1701,7 @@
         aria-activedescendant={activePopupOpen && activePopupItems[popup.activeIndex]
           ? `${popupListId}-option-${popup.activeIndex}`
           : undefined}
-        placeholder={editingPreview ? "Напишите черновик…" : modeView.placeholder}
+        placeholder={analysisOnly ? "Продолжить без инструментов…" : editingPreview ? "Напишите черновик…" : modeView.placeholder}
         class="composer-textarea block w-full [field-sizing:content] {centered
           ? 'min-h-[3.70875rem]'
           : 'min-h-[2.25rem]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[0.5rem] border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-[1rem] leading-[1.48] text-[#e9ebe3] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
@@ -1712,6 +1714,7 @@
           : 'flex-wrap'}"
       >
         <div class="flex min-w-0 items-center gap-[0.3125rem] {isPhone ? 'shrink-0' : ''}">
+          {#if !analysisOnly}
           <input
             bind:this={fileInputEl}
             type="file"
@@ -1762,12 +1765,13 @@
             onChange={(nextMode) => handleParamChange("permissionMode", nextMode)}
           />
 
+          {/if}
           {#if mode === "session" && nodeId && activeSessionId}
             {@const selectedSecretCount = sessionDraft.selectedSecretFileIds.length}
             {@const knownSecretCount = sessionSecrets?.items.length ?? 0}
             {@const secretsDisabledReason = sessionWriteDisabledReason ?? undefined}
             {@const secretsDisabled = secretsDisabledReason !== undefined}
-            {#if secretPanelOpen || selectedSecretCount > 0 || knownSecretCount > 0}
+            {#if secretPanelOpen || selectedSecretCount > 0 || (!analysisOnly && knownSecretCount > 0)}
               <Tooltip
                 text="Секретные файлы задачи"
                 detail={secretsDisabled
@@ -1817,6 +1821,12 @@
             ? 'flex-1 justify-end gap-1'
             : 'shrink-0 gap-1.5'}"
         >
+          {#if analysisOnly}
+            <span data-testid="composer-analysis" class="min-w-0 text-right text-xs text-text-secondary" title={session?.modelId}>
+              <span class="block text-text-primary">Только анализ</span>
+              <span class="block truncate">{session?.modelId}</span>
+            </span>
+          {:else}
           <ComposerModelMenu
             bind:open={() => activeMenu === "model", (v) => setMenuOpen("model", v)}
             {mode}
@@ -1836,6 +1846,7 @@
             onChange={(field, value) => handleParamChange(field, value)}
           />
 
+          {/if}
           <ComposerActionControl
             bind:menuOpen={actionMenuOpen}
             actions={actionsState}

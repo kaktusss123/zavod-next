@@ -9,17 +9,23 @@
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, epoch, owner, online, compact }: {
+  let { api, summary, epoch, owner, online, compact, onOpenTurn }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
     summary: SessionSummary;
     epoch?: string;
     owner: string;
     online: boolean;
     compact: boolean;
+    onOpenTurn?: (turnId: string) => boolean;
   } = $props();
 
   const states = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
   const outcomes: Record<string, string> = {
+    analysis_failed: "Ошибка разбора",
+    analysis_blocked: "Разбор не запущен",
+    analysis_running: "Разбор начат",
+    analysis_completed: "Разбор завершён",
+    analysis_uncertain: "Проверьте исход разбора",
     reviewed: "Ревью получено",
     missing: "Нет ревью текущей версии",
     reminder: "Напоминание",
@@ -27,6 +33,39 @@
     changed: "Новая версия",
     unchanged: "К сроку изменений нет",
   };
+  const phases: Record<string, string> = {
+    preparing: "Подготовка разбора",
+    dispatching: "Передаём команду Pi",
+    delivered: "Pi принял команду · ждём итог",
+    uncertain: "Исход неизвестен · проверьте историю",
+    blocked: "Разбор не запущен",
+    completed: "Разбор завершён",
+    failed: "Ошибка разбора",
+    interrupted: "Разбор прерван",
+  };
+  const reasons: Record<string, string> = {
+    limit: "лимит исчерпан", revoked: "разрешение отозвано", busy: "сессия занята",
+    dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
+    uncertain: "нужно сверить доставку", configuration: "проверьте доверие к Pi, модель и адрес на машине",
+    plan_changed: "условия изменились", session_changed: "сессия изменилась",
+    before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
+    unsupported: "авторазбор доступен только в Pi", history_required: "сначала отправьте сообщение в Pi",
+    pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
+    pi_command_rejected: "Pi отклонил команду",
+    source_changed: "версия изменилась или источник недоступен",
+    process_restarted: "процесс перезапущен", launch_unavailable: "Pi не готов к безопасному запуску",
+    launch_superseded: "запуск остановлен", queue_paused: "очередь на паузе",
+    analysis_interrupted: "сбой до передачи команды", write_not_authorized: "передача отменена",
+    forbidden: "проверьте разрешение, готовность Pi и настройки модели",
+  };
+  function analysisText(run: NonNullable<Result["analysis"]>) {
+    return (phases[run.status] ?? run.status) + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
+  }
+  function openTurn(id?: string) {
+    if (id && onOpenTurn?.(id)) open = false;
+    else error = "Ход пока не загружен. Сверьте историю сессии.";
+  }
+  let limit = $state(1);
   let open = $state(false);
   let view = $state<ScheduleView>();
   let busy = $state(false);
@@ -124,6 +163,10 @@
     busy = true;
     error = "";
     const body: Change = { action, expectedSeq: view.seq, ruleId: rule?.id };
+    if (action === "approve_analysis") {
+      body.plan = rule?.analysisPlan;
+      body.limit = limit;
+    }
     if (result) {
       body.ruleId = result.ruleId;
       body.resultSeq = result.seq;
@@ -139,7 +182,9 @@
       if (action === "check" && rule) checked = rule.id;
       draft = undefined;
     } catch (err) {
-      if (err instanceof ApiError && err.status === 400) {
+      if (action === "approve_analysis" && err instanceof ApiError) {
+        error = "Разрешение не выдано. Дождитесь завершения работы, проверьте настройки Pi и сверьте условия.";
+      } else if (err instanceof ApiError && err.status === 400) {
         if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
         else if (err.message.includes("time zone")) error = "Неизвестный часовой пояс. Укажите, например, Europe/Moscow.";
         else if (err.message.includes("ambiguous")) error = "Это время повторяется при переводе часов. Выберите другое время.";
@@ -162,10 +207,10 @@
   <Dialog.Trigger
     aria-label={alert ? `Поручения. ${outcomes[alert]}` : "Поручения"}
     data-testid="session-schedules"
-    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {alert === 'unavailable' ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
+    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {alert && ['unavailable','analysis_failed','analysis_uncertain'].includes(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
   >
     <Icon name="bell" size={16} />
-    {#if !compact}Поручения{/if}
+    {#if !compact}{summary.analysisOnly ? "Только анализ" : "Поручения"}{/if}
     {#if alert}<span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current"></span>{/if}
   </Dialog.Trigger>
   <Dialog.Portal>
@@ -306,8 +351,18 @@
                 </div>
               </form>
             {:else}
-              <p>Только уведомления в этой сессии. Без вызовов модели.</p>
-              {#if !view.enabled}
+              {#if view.analysisOnly}
+                <div class="space-y-1">
+                  <strong>Только анализ</strong>
+                  <p>Остановить текущий ход можно в чате. Продолжайте там же вручную без инструментов. Отзыв отключает только будущие разборы.</p>
+                </div>
+              {:else}
+                <p>Только уведомления в этой сессии. Без вызовов модели.</p>
+              {/if}
+              {#if view.analysisReason && openRules.some((r) => r.watch)}
+                <p>Авторазбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
+              {/if}
+              {#if !view.enabled && !view.analysisOnly}
                 <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.{#if view.supportsWatch} Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.{/if}</p>
               {/if}
               {#if !view.supportsWatch}<p>Для наблюдения за изменениями обновите Завод на этой машине.</p>{/if}
@@ -333,6 +388,43 @@
                   {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
                   {#if rule.watch}
                     <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
+                    {@const grant = rule.analysis}
+                    {@const last = view.results.find((item) => item.ruleId === rule.id && !item.hidden)}
+                    {#if grant}
+                      <div>Авторазбор · {grant.revoked ? "отключён" : grant.remaining ? `осталось ${grant.remaining} из ${grant.limit}` : "лимит исчерпан"}</div>
+                    {/if}
+                    {#if !before && last?.analysis}
+                      <div role="status" class={["failed","uncertain","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
+                        {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
+                      </div>
+                      {#if last.analysis.turnId && onOpenTurn}
+                        <button onclick={() => openTurn(last.analysis?.turnId)}>К ходу</button>
+                      {/if}
+                    {/if}
+                    {#if grant && !grant.revoked && grant.remaining}
+                      <button disabled={busy} onclick={() => change("revoke_analysis", rule)}>Отключить разборы</button>
+                    {:else if rule.analysisPlan && view.analysisTarget}
+                      {#key rule.analysisPlan}
+                        {@const model = view.analysisTarget}
+                        <details class="space-y-2">
+                          <summary class="cursor-pointer py-2 text-accent">Настроить авторазбор</summary>
+                          <p>Только будущие изменения этого объекта. На каждое — до одного хода Pi в этой сессии. При отказе повтора нет. Лимит тратится при передаче или неизвестном исходе.</p>
+                          <div>{owner} · Pi · {model.modelId} · {model.thinkingLevel}</div>
+                          <p>{model.endpoint}</p>
+                          <p>Модель получит историю разговора, причину наблюдения, объект и версии. Задача — кратко объяснить изменение и открытые вопросы.</p>
+                          <strong>Сессия останется в режиме «Только анализ» даже после отзыва. Ручной ввод без инструментов, MCP и смены модели. Другие агенты потеряют доступ к истории.</strong>
+                          <details>
+                            <summary class="cursor-pointer py-2">Инструкция и версия плана</summary>
+                            <p>{model.instruction}</p>
+                            <p>План {rule.analysisPlan} · правило {rule.id} · объект {rule.spec.bindingId ?? rule.spec.reviewUrl} · машина {view.nodeId} · сессия {view.sessionId}</p>
+                          </details>
+                          <label>Лимит ходов (1–10)
+                            <input type="number" min="1" max="10" bind:value={limit} />
+                          </label>
+                          <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < 1 || limit > 10} onclick={() => change("approve_analysis", rule)}>Разрешить авторазбор · лимит {limit}</button>
+                        </details>
+                      {/key}
+                    {/if}
                     {#if rule.watch.unavailable}
                       <div class="text-status-danger">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
                     {/if}
@@ -345,7 +437,7 @@
                     {#if rule.nextAt}<p>Следующая проверка · {formatTime(rule.nextAt, rule.spec.zone)}</p>{/if}
                   {/if}
                   {#if rule.state === "paused"}
-                    <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{#if rule.watch && rule.nextAt} Если срок прошёл, учтём его один раз.{/if}</p>
+                    <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}</p>
                   {/if}
                   {#if rule.alert && !(rule.watch && rule.alert === "unavailable")}
                     <div class={rule.alert === "unavailable" ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : outcomes[rule.alert]}</div>
@@ -377,6 +469,16 @@
                     <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
                     {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
+                    {#if result.analysis}
+                      <div class={["failed","uncertain","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
+                        {analysisText(result.analysis)}
+                      </div>
+                      {#if result.analysis.turnId && onOpenTurn}
+                        <button onclick={() => openTurn(result.analysis?.turnId)}>Открыть ход</button>
+                      {:else}
+                        <button onclick={() => open = false}>Продолжить вручную</button>
+                      {/if}
+                    {/if}
                     {#each result.versions ?? [] as version (version.id)}
                       <div class="flex flex-wrap items-center gap-1">
                         <code class="select-all">{version.id}</code>

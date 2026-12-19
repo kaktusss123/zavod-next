@@ -9,10 +9,14 @@ import (
 )
 
 const watchReadVersion = 2
+const analysisVersion = 3
 
 // A legacy hub labels every unknown signal as a reminder. Its UI already
 // understands a missing revision as "unsupported". Never change shared rows.
 func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []domain.SessionSummary {
+	if s.scheduleVersion < analysisVersion && slices.ContainsFunc(items, func(r domain.SessionSummary) bool { return r.AnalysisOnly }) {
+		items = slices.DeleteFunc(slices.Clone(items), func(r domain.SessionSummary) bool { return r.AnalysisOnly })
+	}
 	if s.scheduleVersion >= watchReadVersion {
 		return items
 	}
@@ -41,18 +45,24 @@ type scheduleRequest struct {
 }
 
 func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req scheduleRequest) (domain.SessionSchedules, error) {
-	if req.ReadVersion == watchReadVersion {
-		if req.Before != 0 {
-			return svc.SchedulePage(ctx, req.SessionID, req.Before)
-		}
-		return svc.SessionSchedules(ctx, req.SessionID)
-	}
-	if req.ReadVersion != 0 || req.Before != 0 {
+	if req.ReadVersion != analysisVersion && req.ReadVersion != watchReadVersion && (req.ReadVersion != 0 || req.Before != 0) {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
-	state, err := svc.SessionSchedules(ctx, req.SessionID)
+	var state domain.SessionSchedules
+	var err error
+	if req.Before != 0 {
+		state, err = svc.SchedulePage(ctx, req.SessionID, req.Before)
+	} else {
+		state, err = svc.SessionSchedules(ctx, req.SessionID)
+	}
 	if err != nil {
 		return domain.SessionSchedules{}, err
+	}
+	if req.ReadVersion < analysisVersion && state.AnalysisOnly {
+		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	if req.ReadVersion >= watchReadVersion {
+		return state, nil
 	}
 	// Older hubs silently discard watch fields and display a one-shot timer.
 	// Inspect the actual page, including results whose rule has aged out.
@@ -82,6 +92,9 @@ func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string, before in
 	}
 	var state domain.SessionSchedules
 	req := scheduleRequest{SessionID: id, Before: before, ReadVersion: watchReadVersion}
+	if pc.scheduleVersion >= analysisVersion {
+		req.ReadVersion = analysisVersion
+	}
 	err := h.callStrictRPCOnPeer(ctx, pc, MethodSessionSchedules, req, nil, &state)
 	// Pre-watch owners reject unknown request fields. Retry only the compatible
 	// read, never a command or a paginated query.

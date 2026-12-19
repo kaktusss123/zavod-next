@@ -21,15 +21,17 @@ type ScheduleSpec struct {
 }
 
 type Schedule struct {
-	Watch     *ScheduleWatch `json:"watch,omitempty"`
-	PollAt    time.Time      `json:"-"`
-	Revision  int64          `json:"revision"`
-	ID        string         `json:"id"`
-	SessionID string         `json:"sessionId"`
-	Spec      ScheduleSpec   `json:"spec"`
-	State     string         `json:"state"`
-	NextAt    *time.Time     `json:"nextAt,omitempty"`
-	Alert     string         `json:"alert,omitempty"`
+	AnalysisPlan string         `json:"analysisPlan,omitempty"`
+	Analysis     *AnalysisGrant `json:"analysis,omitempty"`
+	Watch        *ScheduleWatch `json:"watch,omitempty"`
+	PollAt       time.Time      `json:"-"`
+	Revision     int64          `json:"revision"`
+	ID           string         `json:"id"`
+	SessionID    string         `json:"sessionId"`
+	Spec         ScheduleSpec   `json:"spec"`
+	State        string         `json:"state"`
+	NextAt       *time.Time     `json:"nextAt,omitempty"`
+	Alert        string         `json:"alert,omitempty"`
 }
 
 const (
@@ -74,6 +76,7 @@ type GitTarget struct {
 }
 
 type ScheduleResult struct {
+	Analysis    *AnalysisRun      `json:"analysis,omitempty"`
 	StartedAt   *time.Time        `json:"startedAt,omitempty"`
 	Seq         int64             `json:"seq,omitempty"`
 	ProjectName string            `json:"projectName,omitempty"`
@@ -89,20 +92,25 @@ type ScheduleResult struct {
 }
 
 type SessionSchedules struct {
-	SupportsWatch bool             `json:"supportsWatch,omitempty"`
-	GitTargets    []GitTarget      `json:"gitTargets,omitempty"`
-	Archived      bool             `json:"archived"`
-	NodeID        string           `json:"nodeId"`
-	NodeEpoch     string           `json:"nodeEpoch"`
-	SessionID     string           `json:"sessionId"`
-	Enabled       bool             `json:"enabled"`
-	Seq           int64            `json:"seq"`
-	ReviewTargets []string         `json:"reviewTargets"`
-	Rules         []Schedule       `json:"rules"`
-	Results       []ScheduleResult `json:"results"`
+	AnalysisOnly   bool             `json:"analysisOnly,omitempty"`
+	AnalysisTarget *AnalysisTarget  `json:"analysisTarget,omitempty"`
+	AnalysisReason string           `json:"analysisReason,omitempty"`
+	SupportsWatch  bool             `json:"supportsWatch,omitempty"`
+	GitTargets     []GitTarget      `json:"gitTargets,omitempty"`
+	Archived       bool             `json:"archived"`
+	NodeID         string           `json:"nodeId"`
+	NodeEpoch      string           `json:"nodeEpoch"`
+	SessionID      string           `json:"sessionId"`
+	Enabled        bool             `json:"enabled"`
+	Seq            int64            `json:"seq"`
+	ReviewTargets  []string         `json:"reviewTargets"`
+	Rules          []Schedule       `json:"rules"`
+	Results        []ScheduleResult `json:"results"`
 }
 
 type ScheduleChange struct {
+	Plan        string        `json:"plan,omitempty"`
+	Limit       int           `json:"limit,omitempty"`
 	Action      string        `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
 	ResultSeq   int64         `json:"resultSeq,omitempty" jsonschema:"Operator only."`
 	VersionID   string        `json:"versionId,omitempty" jsonschema:"Operator only."`
@@ -113,6 +121,7 @@ type ScheduleChange struct {
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
+	Target  *AnalysisTarget
 	Quiet   bool
 	Mark    *ScheduleChange
 	Enabled bool

@@ -26,7 +26,11 @@ func (e *Engine) SessionSchedules(ctx context.Context, id string) (domain.Sessio
 	if e.schedules == nil {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
-	return e.schedules.SessionSchedules(ctx, id)
+	state, err := e.schedules.SessionSchedules(ctx, id)
+	if err == nil {
+		e.analysisOffer(ctx, &state)
+	}
+	return state, err
 }
 
 func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
@@ -42,6 +46,7 @@ func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (dom
 // OwnSchedules is only for the local bridge. It receives the caller identity
 // from the bridge, never a target node or session supplied in tool arguments.
 func (e *Engine) OwnSchedules(ctx context.Context, id string, change *domain.ScheduleChange) (domain.SessionSchedules, error) {
+	ctx = domain.AgentContext(ctx)
 	if change != nil {
 		if err := e.changeSchedule(ctx, id, *change, nil); err != nil {
 			return domain.SessionSchedules{}, err
@@ -64,6 +69,12 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
+	if c.Action == "approve_analysis" || c.Action == "revoke_analysis" {
+		return e.changeAnalysis(ctx, id, c, intake)
+	}
+	if c.Limit != 0 || c.Plan != "" {
+		return domain.ErrBadRequest
+	}
 	if c.Action == "watch" || c.Action == "check" {
 		return e.watchCommand(ctx, id, c, intake)
 	}
@@ -75,6 +86,9 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 func (e *Engine) applySchedule(ctx context.Context, id string, intake *domain.IntakeIdentity, transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) error {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
+	return e.applyScheduleLocked(ctx, id, intake, transition)
+}
+func (e *Engine) applyScheduleLocked(ctx context.Context, id string, intake *domain.IntakeIdentity, transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) error {
 	if e.isAdmissionClosed() {
 		return domain.ErrLaunchSuperseded
 	}
@@ -92,7 +106,7 @@ func (e *Engine) applySchedule(ctx context.Context, id string, intake *domain.In
 func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {
 	update := domain.ScheduleUpdate{Enabled: state.Enabled}
 	grant := c.Action == "enable" || c.Action == "disable"
-	if !operator && (!state.Enabled || state.Archived || grant || c.Action == "dismiss" || c.Action == "ack") {
+	if !operator && (state.AnalysisOnly || !state.Enabled || state.Archived || grant || c.Action == "dismiss" || c.Action == "ack") {
 		return update, domain.ErrForbidden
 	}
 	if c.ExpectedSeq != state.Seq {
@@ -211,6 +225,9 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	if (c.Spec != nil || c.Action == "resume") && rule.Spec.BindingID != "" && gitTarget(state, rule.Spec.BindingID) == nil {
 		return update, domain.ErrForbidden
+	}
+	if rule.Analysis != nil && (c.Action == "edit" || c.Action == "cancel" || c.Action == "pause") {
+		rule.Analysis.Revoked = true
 	}
 	update.Rule = &rule
 	return update, nil

@@ -53,13 +53,30 @@ func scheduleToolHistory(ctx context.Context, q *db.Queries, sessionID string, i
 	})
 }
 
-func scheduleSignals(ctx context.Context, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
+func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
 	rows, err := q.ListScheduleSignals(ctx, target)
 	if err != nil {
 		return nil, err
 	}
 	signals := make(map[string]db.ListScheduleSignalsRow, len(rows))
 	for _, r := range rows {
+		if r.Alert == domain.ScheduleChanged && r.Run != "" {
+			var run domain.AnalysisRun
+			if err := json.Unmarshal([]byte(r.Run), &run); err != nil {
+				return nil, err
+			}
+			if err := projectAnalysis(ctx, tx, q, r.SessionID, &run); err != nil {
+				return nil, err
+			}
+			switch run.Status {
+			case "failed", "completed", "blocked":
+				r.Alert = "analysis_" + run.Status
+			case "uncertain", "interrupted":
+				r.Alert = "analysis_uncertain"
+			default:
+				r.Alert = "analysis_running"
+			}
+		}
 		signals[r.SessionID] = r
 	}
 	return signals, nil
@@ -67,6 +84,7 @@ func scheduleSignals(ctx context.Context, q *db.Queries, target string) (map[str
 
 func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleSignalsRow) {
 	if summary.Kind != domain.SessionKindSubagent {
+		summary.AnalysisOnly = signal.Analysis != ""
 		summary.ScheduleSeq = &signal.Seq
 		summary.ScheduleAlert = signal.Alert
 	}
@@ -105,6 +123,9 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			if err := json.Unmarshal([]byte(raw.Result), &res); err != nil {
 				return err
 			}
+			if err := projectAnalysis(ctx, tx, q, id, res.Analysis); err != nil {
+				return err
+			}
 			res.Seq = raw.Seq
 			state.Results = append(state.Results, res)
 		}
@@ -131,6 +152,15 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	access, err := q.ScheduleAccess(ctx, id)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return state, err
+	}
+	state.AnalysisOnly = access.Analysis != ""
+	if state.AnalysisOnly && domain.IsAgent(ctx) {
+		return state, domain.ErrForbidden
+	}
+	if state.AnalysisOnly {
+		if err = json.Unmarshal([]byte(access.Analysis), &state.AnalysisTarget); err != nil || state.AnalysisTarget == nil {
+			return state, domain.ErrForbidden
+		}
 	}
 	state.Seq = access.Seq
 	state.Enabled = access.Enabled != 0 && access.NodeID == meta.NodeID && access.NodeEpoch == meta.NodeEpoch
@@ -186,6 +216,7 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 		if err := json.Unmarshal([]byte(watch), &w); err != nil {
 			return r, err
 		}
+		r.Analysis = w.Grant
 		r.Watch = &w.ScheduleWatch
 		r.Watch.Seen = w.Published
 		r.NextAt = w.Deadline
@@ -262,6 +293,24 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			SessionID: id, NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, Enabled: boolToInt64(change.Enabled), Seq: event.Seq,
 		}); err != nil {
 			return err
+		}
+		if change.Target != nil {
+			raw, err := json.Marshal(change.Target)
+			if err != nil {
+				return err
+			}
+			count, err := q.RestrictSession(ctx, db.RestrictSessionParams{SessionID: id, Analysis: string(raw)})
+			if err != nil {
+				return err
+			}
+			if count != 1 {
+				return domain.ErrConflict
+			}
+		}
+		if !change.Enabled && state.Enabled && state.AnalysisOnly {
+			if err := q.RevokeAnalyses(ctx, id); err != nil {
+				return err
+			}
 		}
 		if change.Mark != nil {
 			ruleID = change.Mark.RuleID
