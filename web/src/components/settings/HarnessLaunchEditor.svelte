@@ -85,7 +85,7 @@
     <div class="flex flex-wrap items-baseline gap-2">
       <span class="text-xs font-medium text-text-secondary">Запуск и окружение</span>
       {#if !launchLoadError && !(isOnline && (!launchLoaded || launchLoading))}
-        <span class="truncate font-mono text-[0.6875rem] text-text-faint">
+        <span class="font-mono text-[0.6875rem] text-text-muted [overflow-wrap:anywhere]">
           {launchSummaryText}
         </span>
       {/if}

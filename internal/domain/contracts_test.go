@@ -572,6 +572,8 @@ func TestConflictReasonParsingAndError(t *testing.T) {
 		{"idempotency_key_conflict", domain.ConflictReasonIdempotencyKeyConflict},
 		{"restart_required", domain.ConflictReasonRestartRequired},
 		{"worktree_branch_busy", domain.ConflictReasonWorktreeBranchBusy},
+		{"schedule_limit", domain.ConflictReasonScheduleLimit},
+		{"playbook_limit", domain.ConflictReasonPlaybookLimit},
 	}
 	for _, tc := range valid {
 		got, ok := domain.ParseConflictReason(tc.raw)

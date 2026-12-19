@@ -816,8 +816,17 @@ it("locks form fields while a submission is in flight and restores editing on co
 
     rejectRule(new ApiError(409, "conflict", "Stale seq"));
     await flushAll();
+    expect(dialog.textContent).toContain("Данные изменились");
+    expect(dialog.textContent).not.toContain("32 поручения");
     expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(false);
     expect(reason.matches(":disabled")).toBe(false);
+    expect(reason.value).toBe("Проверить релиз");
+
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "Full", { reason: "schedule_limit" }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(dialog.textContent).toContain("32 поручения");
+    expect(dialog.textContent).not.toContain("Данные изменились");
     expect(reason.value).toBe("Проверить релиз");
   } finally { await unmount(component); }
 });

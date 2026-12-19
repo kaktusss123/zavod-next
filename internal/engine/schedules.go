@@ -149,6 +149,19 @@ func (e *Engine) publishEventsBySession(events ...domain.StreamEvent) int64 {
 	return lastSeq
 }
 
+func checkScheduleCapacity(rules []domain.Schedule) error {
+	open := 0
+	for _, r := range rules {
+		if r.State == domain.ScheduleActive || r.State == domain.SchedulePaused || r.Alert != "" {
+			open++
+		}
+	}
+	if open >= 32 {
+		return &domain.ConflictError{Reason: domain.ConflictReasonScheduleLimit, Message: "at most 32 open schedules or alerts"}
+	}
+	return nil
+}
+
 func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {
 	update := domain.ScheduleUpdate{Enabled: state.Enabled}
 	grant := c.Action == "enable" || c.Action == "disable"
@@ -185,14 +198,8 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	rule := domain.Schedule{ID: newID(), SessionID: state.SessionID, State: domain.ScheduleActive}
 	if create {
-		open := 0
-		for _, r := range state.Rules {
-			if r.State == domain.ScheduleActive || r.State == domain.SchedulePaused || r.Alert != "" {
-				open++
-			}
-		}
-		if open >= 32 {
-			return update, fmt.Errorf("%w: at most 32 open schedules or alerts", domain.ErrConflict)
+		if err := checkScheduleCapacity(state.Rules); err != nil {
+			return update, err
 		}
 	} else {
 		idx := slices.IndexFunc(state.Rules, func(r domain.Schedule) bool { return r.ID == c.RuleID })

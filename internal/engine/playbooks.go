@@ -48,7 +48,7 @@ func saveBook(s domain.SessionSchedules, b *domain.Playbook) (domain.ScheduleUpd
 	book := *b
 	if book.ID == "" && book.Version == 0 {
 		if len(s.Playbooks) >= 32 {
-			return u, domain.ErrConflict
+			return u, &domain.ConflictError{Reason: domain.ConflictReasonPlaybookLimit, Message: "at most 32 playbooks"}
 		}
 		book.ID = newID()
 	} else if currentBook(s, book.ID, book.Version) == nil {
@@ -134,14 +134,8 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 				return u, domain.ErrForbidden
 			}
 			if c.Action == "create" {
-				count := 0
-				for _, rule := range now.Rules {
-					if rule.State == domain.ScheduleActive || rule.State == domain.SchedulePaused || rule.Alert != "" {
-						count++
-					}
-				}
-				if count >= 32 {
-					return u, domain.ErrConflict
+				if err := checkScheduleCapacity(now.Rules); err != nil {
+					return u, err
 				}
 				r.ID, r.SessionID = newID(), now.SessionID
 			} else if c.Spec.BindingID != r.Spec.BindingID {
