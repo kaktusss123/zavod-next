@@ -3208,11 +3208,12 @@ type GuardedArchiveAction string
 
 // HandoffEventPayload Session timeline marker emitted when the active harness is switched in place via session handoff.
 type HandoffEventPayload struct {
-	FromHarness      string                  `json:"fromHarness"`
-	FromModelId      *string                 `json:"fromModelId,omitempty"`
-	IncludedMessages *int                    `json:"includedMessages,omitempty"`
-	Kind             HandoffEventPayloadKind `json:"kind"`
-	OmittedMessages  *int                    `json:"omittedMessages,omitempty"`
+	FromHarness       string                  `json:"fromHarness"`
+	FromModelId       *string                 `json:"fromModelId,omitempty"`
+	FromThinkingLevel *string                 `json:"fromThinkingLevel,omitempty"`
+	IncludedMessages  *int                    `json:"includedMessages,omitempty"`
+	Kind              HandoffEventPayloadKind `json:"kind"`
+	OmittedMessages   *int                    `json:"omittedMessages,omitempty"`
 
 	// Strategy Whether the target harness starts a fresh native thread with a full brief or resumes its previous native thread with a delta brief.
 	Strategy         HandoffStrategy `json:"strategy"`

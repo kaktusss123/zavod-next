@@ -237,9 +237,9 @@ func (s *Session) beginTurnFinish(turn *activeTurn, result turnResult) {
 	// Close new steer acceptance for every finish path before releasing s.mu.
 	turn.settling = true
 	if !turn.hasPossibleSteerLocked() {
-		dialogs, sent := s.detachTurnLocked(turn)
+		dialogs, sent, sessionObs := s.detachTurnLocked(turn)
 		s.mu.Unlock()
-		s.emitTurnFinish(turn, result, dialogs, sent)
+		s.emitTurnFinish(turn, result, dialogs, sent, sessionObs)
 		return
 	}
 	// Cancel any steer that has not started writing bytes yet without

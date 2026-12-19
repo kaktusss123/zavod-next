@@ -1240,29 +1240,6 @@
       ? draft.pendingSubmission
       : null;
   });
-  const activeHandoffPreview = $derived.by(() => {
-    const nodeId = app.session.activeNodeId;
-    const sessionId = app.session.activeSessionId;
-    const sess = app.session.session;
-    if (!nodeId || !sessionId || !sess || rootTurns.length === 0) return null;
-    const pending = app.composer.getDraft(nodeId, sessionId).pendingHandoff;
-    if (!pending || pending.harness === sess.harness) return null;
-    const resolveModelLabel = (
-      harness: string,
-      modelId: string | null | undefined,
-    ): string | null => {
-      if (!modelId) return null;
-      const cap = activeNode?.capabilities.find((c) => c.harness === harness);
-      return cap?.models.find((m) => m.id === modelId)?.displayName ?? modelId;
-    };
-    return {
-      mode: "preview" as const,
-      fromHarness: sess.harness,
-      fromModelLabel: resolveModelLabel(sess.harness, sess.modelId),
-      toHarness: pending.harness,
-      toModelLabel: resolveModelLabel(pending.harness, pending.modelId),
-    };
-  });
   const hasFeedContent = $derived(
     hasHistory || hasQueueFeedContent || Boolean(activeOptimisticPending),
   );
@@ -2470,15 +2447,7 @@
                 queueFeed={feedQueue}
                 optimisticPending={activeOptimisticPending}
                 startupSteps={liveSessionStartupSteps}
-                handoffPreview={activeHandoffPreview}
-                onCancelHandoffPreview={() => {
-                  if (app.session.activeNodeId && app.session.activeSessionId) {
-                    app.composer.clearPendingHandoff(
-                      app.session.activeNodeId,
-                      app.session.activeSessionId,
-                    );
-                  }
-                }}
+                capabilities={activeNode?.capabilities}
                 hidePlanStrip={hasDialogSurface || showFloatingDetails}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 layoutShiftPx={layout.floatingShiftPx}
@@ -2511,6 +2480,7 @@
             events={cached.events}
             streams={cached.streams}
             sessionStatus={cached.session.status}
+            capabilities={activeNode?.capabilities}
             reserveScrollbarGutter={layout.scrollbarWidth > 0}
             isPhone={layout.isPhone}
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}

@@ -25,14 +25,15 @@ type turnWrite struct {
 }
 
 type activeTurn struct {
-	id         string
-	ref        *rpcTurn
-	stopping   bool
-	settling   bool
-	settleDone chan struct{}
-	writes     map[*turnWrite]struct{}
-	steers     []*steerAttempt
-	sent       *domain.ExecutionSettings // guarded by Session.mu
+	id              string
+	ref             *rpcTurn
+	stopping        bool
+	settling        bool
+	settleDone      chan struct{}
+	writes          map[*turnWrite]struct{}
+	steers          []*steerAttempt
+	sent            *domain.ExecutionSettings // guarded by Session.mu
+	sessionObserved *domain.ExecutionSettings // guarded by Session.mu
 
 	// Only the stdout reader updates observations until settling starts.
 	// onExit runs after the stdout reader drains.
@@ -166,6 +167,11 @@ func (s *Session) SendInput(ctx context.Context, input domain.TurnInput, guard d
 			return outcome
 		}
 	}
+	s.mu.Lock()
+	if s.turn == turn && !turn.settling {
+		turn.sessionObserved = sessionObservedSettings(s.activeModelID, s.activeThinkingLevel)
+	}
+	s.mu.Unlock()
 	return s.send(ctx, turn, "prompt", params, guard)
 }
 

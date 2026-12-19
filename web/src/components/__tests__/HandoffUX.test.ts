@@ -1,20 +1,29 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Capabilities, NodeInfo, Session } from "../../gen/client.js";
+import App from "../../App.svelte";
+import type { Capabilities, NodeInfo, Session, StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import { resolveComposerActions } from "../../lib/composerActions.js";
 import { ComposerStore, defaultSessionDraft } from "../../stores/composer.svelte.js";
+import { LayoutStore } from "../../stores/layout.svelte.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import { SessionStore } from "../../stores/session.svelte.js";
 import { FirstSendStore } from "../../stores/firstSend.svelte.js";
 import Composer from "../feed/Composer.svelte";
 import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
-import HandoffDivider from "../feed/HandoffDivider.svelte";
+import StreamFeed from "../feed/StreamFeed.svelte";
 import {
   buildSessionComposerView,
   type ComposerParamsView,
 } from "../feed/composerViewModel.js";
+import { installReadingGeometryMock } from "./readingFixtures.js";
+import {
+  activateSession,
+  createTestStores,
+  flushAll,
+  makeRootStream,
+} from "./shellFixtures.js";
 
 const CODEX_CAP: Capabilities = {
   harness: "codex",
@@ -112,95 +121,236 @@ describe("Session handoff UX components and draft submit flow", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders HandoffDivider for committed (full & delta) and preview with cancel action", () => {
-    const fullComp = mount(HandoffDivider, {
-      target: host,
-      props: {
-        handoff: {
-          mode: "committed",
-          payload: {
-            kind: "handoff",
-            fromHarness: "codex",
-            toHarness: "agy",
-            strategy: "full",
+  it("renders committed handoff through unified TurnSettingsDivider with model displayName and thinkingLevel, and never shows a premature preview divider", async () => {
+    const geometry = installReadingGeometryMock();
+    const rootStream = makeRootStream({ id: "root", sessionId: "sess-1", harness: "codex" });
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "root",
+        turnId: "t1",
+        createdAt: "2026-12-17T10:01:00Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "agy", modelId: "gemini-3-pro", thinkingLevel: "low" },
+            observed: { modelId: "gemini-3-pro", thinkingLevel: "low" },
+            scope: "session",
           },
         },
       },
-    });
-    flushSync();
-
-    const fullEl = host.querySelector<HTMLElement>('[data-testid="handoff-divider"]')!;
-    expect(fullEl).not.toBeNull();
-    expect(fullEl.getAttribute("data-handoff-strategy")).toBe("full");
-    expect(fullEl.textContent).toContain("Codex");
-    expect(fullEl.textContent).toContain("agy");
-    expect(fullEl.textContent).toContain("Передача контекста (полный)");
-    unmount(fullComp);
-
-    const deltaComp = mount(HandoffDivider, {
-      target: host,
-      props: {
-        handoff: {
-          mode: "committed",
-          payload: {
-            kind: "handoff",
-            fromHarness: "agy",
-            toHarness: "codex",
-            strategy: "delta",
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "root",
+        createdAt: "2026-12-17T10:02:00Z",
+        payload: {
+          kind: "handoff",
+          fromHarness: "agy",
+          toHarness: "codex",
+          fromModelId: "gemini-3-pro",
+          fromThinkingLevel: "low",
+          toModelId: "gpt-5.4",
+          toThinkingLevel: "high",
+          strategy: "full",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-12-17T10:03:00Z",
+        payload: {
+          kind: "turn",
+          status: "started",
+          runtimeSettings: {
+            launch: { harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" },
+            sent: { modelId: "gpt-5.4", thinkingLevel: "high" },
           },
         },
       },
-    });
-    flushSync();
-    expect(host.textContent).toContain("Передача контекста (дельта)");
-    unmount(deltaComp);
+    ];
 
-    const onCancel = vi.fn();
-    const previewComp = mount(HandoffDivider, {
+    const feedComp = mount(StreamFeed, {
       target: host,
       props: {
-        handoff: {
-          mode: "preview",
-          fromHarness: "codex",
-          fromModelLabel: "GPT-5.4",
-          toHarness: "agy",
-          toModelLabel: "Gemini 3 Pro",
-        },
-        onCancel,
+        streamId: "root",
+        sessionId: "sess-1",
+        events,
+        streams: [rootStream],
+        capabilities: [CODEX_CAP, AGY_CAP],
       },
     });
-    flushSync();
+    try {
+      flushSync();
 
-    const previewEl = host.querySelector<HTMLElement>('[data-testid="handoff-preview-divider"]')!;
-    expect(previewEl).not.toBeNull();
-    expect(previewEl.textContent).toContain("Codex · GPT-5.4");
-    expect(previewEl.textContent).toContain("agy · Gemini 3 Pro");
-    expect(previewEl.textContent).toContain("Переход при отправке");
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      const el = dividers[0];
+      expect(el.getAttribute("data-handoff-strategy")).toBe("full");
+      const fromLabel = el.querySelector<HTMLElement>('[data-transition-label="from"]');
+      const toLabel = el.querySelector<HTMLElement>('[data-transition-label="to"]');
+      expect(fromLabel?.textContent?.trim()).toBe("Gemini 3 Pro · low");
+      expect(toLabel?.textContent?.trim()).toBe("GPT-5.4 · high");
+      // No harness text label next to icons (executor names remain tooltip-only),
+      // no context-transfer suffix, no preview/cancel controls.
+      expect(fromLabel?.textContent).not.toContain("agy");
+      expect(toLabel?.textContent).not.toContain("Codex");
+      expect(el.textContent).not.toContain("Передача контекста");
+      expect(el.textContent).not.toContain("Переход при отправке");
+      expect(el.textContent).not.toContain("Отменить");
+      expect(el.querySelectorAll('[role="img"][aria-label="agy"]')).toHaveLength(1);
+      expect(el.querySelectorAll('[role="img"][aria-label="codex"]')).toHaveLength(1);
+    } finally {
+      unmount(feedComp);
+    }
 
-    const cancelBtn = previewEl.querySelector<HTMLButtonElement>('[data-testid="handoff-preview-cancel"]')!;
-    expect(cancelBtn).not.toBeNull();
-    cancelBtn.click();
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    unmount(previewComp);
-
-    const phonePreviewComp = mount(HandoffDivider, {
+    // Handoff omitting toThinkingLevel followed by a target turn running with a runtime default
+    // thinkingLevel must still render ONE divider (not a duplicate Model -> Model · high divider).
+    const omittedThinkingEvents: StreamEvent[] = [
+      events[0],
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "root",
+        createdAt: "2026-12-17T10:02:00Z",
+        payload: {
+          kind: "handoff",
+          fromHarness: "agy",
+          toHarness: "codex",
+          fromModelId: "gemini-3-pro",
+          fromThinkingLevel: "low",
+          toModelId: "gpt-5.4",
+          strategy: "full",
+        },
+      },
+      events[2],
+    ];
+    const omittedComp = mount(StreamFeed, {
       target: host,
       props: {
-        handoff: {
-          mode: "preview",
-          fromHarness: "codex",
-          fromModelLabel: "GPT-5.4",
-          toHarness: "agy",
-          toModelLabel: "Gemini 3 Pro",
-        },
-        isPhone: true,
-        onCancel,
+        streamId: "root",
+        sessionId: "sess-1",
+        events: omittedThinkingEvents,
+        streams: [rootStream],
+        capabilities: [CODEX_CAP, AGY_CAP],
       },
     });
-    flushSync();
-    const phoneCancelBtn = host.querySelector<HTMLButtonElement>('[data-testid="handoff-preview-cancel"]')!;
-    expect(phoneCancelBtn.className).toContain("min-h-[44px]");
-    unmount(phonePreviewComp);
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0].querySelector('[data-transition-label="from"]')?.textContent?.trim()).toBe(
+        "Gemini 3 Pro · low",
+      );
+      expect(dividers[0].querySelector('[data-transition-label="to"]')?.textContent?.trim()).toBe(
+        "GPT-5.4",
+      );
+    } finally {
+      unmount(omittedComp);
+    }
+
+    // Handoff with toThinkingLevel followed by a target turn whose observation omits thinkingLevel
+    // (e.g. old Pi node or agy without thought_level) must also render ONE divider, and an unexecuted
+    // PATCH recorded in payload.from* must not override the previous actually executed turn.
+    const targetOmitsThinkingEvents: StreamEvent[] = [
+      events[0],
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "root",
+        createdAt: "2026-12-17T10:02:00Z",
+        payload: {
+          kind: "handoff",
+          fromHarness: "agy",
+          toHarness: "codex",
+          fromModelId: "patched-unexecuted-model",
+          fromThinkingLevel: "high",
+          toModelId: "gpt-5.4",
+          toThinkingLevel: "high",
+          strategy: "full",
+        },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: "root",
+        turnId: "t2",
+        createdAt: "2026-12-17T10:03:00Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          runtimeSettings: {
+            launch: { harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" },
+            observed: { modelId: "gpt-5.4" },
+            scope: "thread",
+          },
+        },
+      },
+    ];
+    const targetOmitsComp = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "root",
+        sessionId: "sess-1",
+        events: targetOmitsThinkingEvents,
+        streams: [rootStream],
+        capabilities: [CODEX_CAP, AGY_CAP],
+      },
+    });
+    try {
+      flushSync();
+      const dividers = host.querySelectorAll<HTMLElement>('[data-testid="turn-settings-divider"]');
+      expect(dividers).toHaveLength(1);
+      expect(dividers[0].querySelector('[data-transition-label="from"]')?.textContent?.trim()).toBe(
+        "Gemini 3 Pro · low",
+      );
+      expect(dividers[0].querySelector('[data-transition-label="to"]')?.textContent?.trim()).toBe(
+        "GPT-5.4 · high",
+      );
+    } finally {
+      unmount(targetOmitsComp);
+    }
+
+    // Setting draft.pendingHandoff before sending must NOT render any divider in App's feed,
+    // even when rootTurns already has a completed turn (the old preview trigger).
+    const stores = createTestStores();
+    const initialEvents: StreamEvent[] = [
+      { ...events[0], streamId: "sess-1:root" },
+    ];
+    activateSession(stores, initialEvents);
+    stores.session.streams = [makeRootStream({ id: "sess-1:root", sessionId: "sess-1", harness: "agy" })];
+    stores.session.session = makeSession({ harness: "agy", modelId: "gemini-3-pro", thinkingLevel: "low" });
+    stores.shell.nodes = { local: makeNode() };
+    stores.composer.setPendingHandoff("local", "sess-1", {
+      harness: "codex",
+      modelId: "gpt-5.4",
+      thinkingLevel: "high",
+      serviceTier: null,
+      permissionMode: "workspace-write",
+    });
+
+    const layout = new LayoutStore({ viewportWidth: 1280, storage: null });
+    const appComp = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+    try {
+      await flushAll();
+      // Positive control: the completed turn actually rendered in the feed.
+      expect(host.querySelector('[data-turn-id="t1"]')).not.toBeNull();
+      expect(host.querySelectorAll('[data-testid="turn-settings-divider"]')).toHaveLength(0);
+      expect(host.querySelector('[data-testid="handoff-preview-divider"]')).toBeNull();
+      expect(host.querySelector('[data-testid="handoff-preview-cancel"]')).toBeNull();
+      expect(host.textContent).not.toContain("Переход при отправке");
+    } finally {
+      unmount(appComp);
+      geometry.restore();
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("shows executor rail in ComposerModelMenu session mode when >1 ready harnesses are available", () => {

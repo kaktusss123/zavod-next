@@ -426,18 +426,19 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 		included := max(p.IncludedMessages, 0)
 		omitted := max(p.OmittedMessages, 0)
 		err := out.FromHandoffEventPayload(api.HandoffEventPayload{
-			Kind:             api.HandoffEventPayloadKindHandoff,
-			FromHarness:      p.FromHarness,
-			ToHarness:        p.ToHarness,
-			FromModelId:      strPtr(p.FromModelID),
-			ToModelId:        strPtr(p.ToModelID),
-			ToThinkingLevel:  strPtr(p.ToThinkingLevel),
-			ToServiceTier:    strPtr(p.ToServiceTier),
-			ToPermissionMode: strPtr(p.ToPermissionMode),
-			Strategy:         strategy,
-			TranscriptPath:   strPtr(p.TranscriptPath),
-			IncludedMessages: &included,
-			OmittedMessages:  &omitted,
+			Kind:              api.HandoffEventPayloadKindHandoff,
+			FromHarness:       p.FromHarness,
+			ToHarness:         p.ToHarness,
+			FromModelId:       strPtr(p.FromModelID),
+			FromThinkingLevel: strPtr(p.FromThinkingLevel),
+			ToModelId:         strPtr(p.ToModelID),
+			ToThinkingLevel:   strPtr(p.ToThinkingLevel),
+			ToServiceTier:     strPtr(p.ToServiceTier),
+			ToPermissionMode:  strPtr(p.ToPermissionMode),
+			Strategy:          strategy,
+			TranscriptPath:    strPtr(p.TranscriptPath),
+			IncludedMessages:  &included,
+			OmittedMessages:   &omitted,
 		})
 		return out, err
 

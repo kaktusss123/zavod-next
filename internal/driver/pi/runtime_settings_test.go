@@ -254,15 +254,22 @@ func TestRuntimeSettingsSubprocessReuseAndSteer(t *testing.T) {
 	spec := launchSpec(t)
 	spec.Harness, spec.ModelID, spec.ThinkingLevel = HarnessName, "example/models/fast", "low"
 	s := startSession(t, New(cfg), spec, sink)
-	launchOnly := domain.NewLaunchRuntimeSettings(spec)
+	sessionSnap := domain.NewLaunchRuntimeSettings(spec)
+	sessionSnap.Observed = &domain.ExecutionSettings{
+		Harness:       HarnessName,
+		Provider:      "example",
+		ModelID:       "models/fast",
+		ThinkingLevel: "low",
+	}
+	sessionSnap.Scope = domain.RuntimeSettingsScopeSession
 
 	// Turn 1: launch reflects LaunchSpec; startup set_model/set_thinking_level do not populate sent;
-	// observed comes from assistant message_end rather than get_state or LaunchSpec.
+	// turn start carries session-scoped observed state and terminal upgrades to response-proven observed.
 	if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t1", Text: "observed"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
 		t.Fatalf("t1 send: %+v", got)
 	}
-	if got := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON); !reflect.DeepEqual(got.RuntimeSettings, launchOnly) {
-		t.Fatalf("t1 start = %+v", got.RuntimeSettings)
+	if got := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON); !reflect.DeepEqual(got.RuntimeSettings, sessionSnap) {
+		t.Fatalf("t1 start = %+v, want %+v", got.RuntimeSettings, sessionSnap)
 	}
 	_, t1Term := collectTurnUntilTerminal(t, sink, "t1")
 	wantT1 := domain.NewLaunchRuntimeSettings(spec)
@@ -277,18 +284,18 @@ func TestRuntimeSettingsSubprocessReuseAndSteer(t *testing.T) {
 		t.Fatalf("t1 terminal = %+v, want %+v", t1Term.RuntimeSettings, wantT1)
 	}
 
-	// Turn 2 on the reused process: launch stays original, observed resets.
+	// Turn 2 on the reused process: launch stays original, response observation resets back to session scope.
 	if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t2", Text: "ordinary"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
 		t.Fatalf("t2 send: %+v", got)
 	}
-	if got := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON); !reflect.DeepEqual(got.RuntimeSettings, launchOnly) {
-		t.Fatalf("t2 start = %+v", got.RuntimeSettings)
+	if got := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON); !reflect.DeepEqual(got.RuntimeSettings, sessionSnap) {
+		t.Fatalf("t2 start = %+v, want %+v", got.RuntimeSettings, sessionSnap)
 	}
-	if _, t2Term := collectTurnUntilTerminal(t, sink, "t2"); !reflect.DeepEqual(t2Term.RuntimeSettings, launchOnly) {
-		t.Fatalf("t2 terminal = %+v, want launch only", t2Term.RuntimeSettings)
+	if _, t2Term := collectTurnUntilTerminal(t, sink, "t2"); !reflect.DeepEqual(t2Term.RuntimeSettings, sessionSnap) {
+		t.Fatalf("t2 terminal = %+v, want %+v", t2Term.RuntimeSettings, sessionSnap)
 	}
 
-	// Turn 3 with steer: steer does not emit a second started event or alter launch.
+	// Turn 3 with steer: steer does not emit a second started event or alter launch/session snapshot.
 	if got := s.SendInput(t.Context(), domain.TurnInput{TurnID: "t3", Text: "hold"}, domain.DeliveryGuard{}); got.State != domain.DeliveryStateDelivered {
 		t.Fatalf("t3 send: %+v", got)
 	}
@@ -297,7 +304,7 @@ func TestRuntimeSettingsSubprocessReuseAndSteer(t *testing.T) {
 		t.Fatalf("t3 steer: %+v", got)
 	}
 	next := decode[domain.TurnEventPayload](t, receive(t, sink.events).PayloadJSON)
-	if next.Status != domain.TurnStatusCompleted || !reflect.DeepEqual(next.RuntimeSettings, launchOnly) {
-		t.Fatalf("t3 after steer = %+v, want completed with launch only", next)
+	if next.Status != domain.TurnStatusCompleted || !reflect.DeepEqual(next.RuntimeSettings, sessionSnap) {
+		t.Fatalf("t3 after steer = %+v, want completed with session snapshot", next)
 	}
 }

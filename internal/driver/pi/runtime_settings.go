@@ -22,6 +22,28 @@ func (s *optionalString) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// sessionObservedSettings builds a session-scoped observation from the active
+// Pi model and thinking level confirmed via get_state or live setter RPCs.
+// Composite "provider/model" IDs split on the first slash to match message_end.
+func sessionObservedSettings(activeModelID, activeThinkingLevel string) *domain.ExecutionSettings {
+	model := strings.TrimSpace(activeModelID)
+	thinking := strings.TrimSpace(activeThinkingLevel)
+	if model == "" && thinking == "" {
+		return nil
+	}
+	obs := domain.ExecutionSettings{
+		Harness:       HarnessName,
+		ThinkingLevel: thinking,
+	}
+	if provider, modelID, ok := strings.Cut(model, "/"); ok && provider != "" && modelID != "" {
+		obs.Provider = provider
+		obs.ModelID = modelID
+	} else {
+		obs.ModelID = model
+	}
+	return &obs
+}
+
 // recordObserved updates the turn's response-proven execution settings from an
 // assistant message_end frame.
 func (t *activeTurn) recordObserved(msg assistantMessage) {
