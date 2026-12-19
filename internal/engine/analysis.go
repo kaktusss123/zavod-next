@@ -230,6 +230,7 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 			reason = e.analysisBlock(ctx, s)
 		}
 	}
+	var cmd domain.SubmitInputCmd
 	if active {
 		res.Analysis = &domain.AnalysisRun{Status: "blocked", Reason: reason, Plan: r.Analysis.Plan}
 		if reason == "" {
@@ -237,6 +238,7 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 			res.Analysis.AttemptID = newID()
 			res.Analysis.TurnID = newID()
 			r.Analysis.Pending = res.Analysis.AttemptID
+			cmd, u.Input = observationInput(state, *r, *res)
 		}
 	}
 	err := e.applyScheduleLocked(ctx, state.SessionID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -248,33 +250,32 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 		}
 		return u, nil
 	})
-	if err != nil || !active || reason != "" {
+	if err != nil || u.Input == nil {
 		return err
 	}
-	e.acceptObservationLocked(ctx, state, s, *r, *res)
+	e.startObservationLocked(s, *r, *res, cmd)
 	return nil
 }
 
-func (e *Engine) acceptObservationLocked(ctx context.Context, state domain.SessionSchedules, s domain.Session, r domain.Schedule, result domain.ScheduleResult) {
+func observationInput(state domain.SessionSchedules, r domain.Schedule, result domain.ScheduleResult) (domain.SubmitInputCmd, *domain.BeginDirectInputReq) {
+	run := result.Analysis
+	raw, _ := json.Marshal(map[string]any{"goal": r.Spec.Reason, "project": result.ProjectName, "reviewUrl": result.ReviewURL, "initialHead": r.Watch.InitialHead, "head": result.Head, "versions": result.Versions})
+	cmd := domain.SubmitInputCmd{SessionID: state.SessionID, CommandID: newID(), Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "Observation data (JSON):\n" + string(raw)}
+	hash, _ := cmd.RequestBodyHash()
+	cmd.Intake = &domain.IntakeIdentity{Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: cmd.CommandID}, Operation: domain.IntakeInput, Fingerprint: hash}
+	return cmd, &domain.BeginDirectInputReq{
+		Intake: cmd.Intake, CommandID: cmd.CommandID, BodyHash: hash, SessionID: cmd.SessionID, StreamID: rootStreamID(cmd.SessionID),
+		TurnID: run.TurnID, AttemptID: run.AttemptID, Mode: cmd.Mode, Text: cmd.Text, Origin: cmd.Origin,
+	}
+}
+
+func (e *Engine) startObservationLocked(s domain.Session, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd) {
 	run := result.Analysis
 	rt := e.getOrCreateRuntime(s.ID)
 	rt.mu.Lock()
-	rt.turnActive, rt.turnID = true, run.TurnID
+	rt.turnActive, rt.turnID, rt.recordedTurnID = true, run.TurnID, run.TurnID
 	gen := rt.stopGen
 	rt.mu.Unlock()
-	raw, _ := json.Marshal(map[string]any{"goal": r.Spec.Reason, "project": result.ProjectName, "reviewUrl": result.ReviewURL, "initialHead": r.Watch.InitialHead, "head": result.Head, "versions": result.Versions})
-	cmd := domain.SubmitInputCmd{SessionID: s.ID, CommandID: newID(), Mode: domain.InputModeSend, Origin: domain.MessageOriginScheduleAnalysis, Text: "Observation data (JSON):\n" + string(raw)}
-	hash, _ := cmd.RequestBodyHash()
-	cmd.Intake = &domain.IntakeIdentity{Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: cmd.CommandID}, Operation: domain.IntakeInput, Fingerprint: hash}
-	lease, err := e.store.BeginDirectInput(ctx, domain.BeginDirectInputReq{Intake: cmd.Intake, CommandID: cmd.CommandID, BodyHash: hash, SessionID: s.ID, StreamID: rootStreamID(s.ID), TurnID: run.TurnID, AttemptID: run.AttemptID, Mode: cmd.Mode, Text: cmd.Text, Origin: cmd.Origin})
-	if err != nil || lease.Replayed {
-		rt.releaseTurn(run.TurnID)
-		return
-	}
-	rt.mu.Lock()
-	rt.recordedTurnID = run.TurnID
-	rt.mu.Unlock()
-	e.publishDirectInputLeaseEvents(lease)
 	work := directSendWork{cmd: cmd, session: s, rt: rt, stopGen: gen, turnID: run.TurnID, attemptID: run.AttemptID, analysisRule: &r, versions: result.Versions}
 	e.startIntakeWorkLocked(func(ctx context.Context) { _, _ = e.runDirectSend(ctx, work) })
 }

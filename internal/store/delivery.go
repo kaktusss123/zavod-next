@@ -168,12 +168,22 @@ func (s *Store) BeginDirectInput(
 	req domain.BeginDirectInputReq,
 ) (domain.DirectInputLease, error) {
 	var lease domain.DirectInputLease
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		var err error
+		lease, err = s.beginDirectInputTx(ctx, q, req)
+		return err
+	})
+	return lease, err
+}
+
+func (s *Store) beginDirectInputTx(ctx context.Context, q *db.Queries, req domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
+	var lease domain.DirectInputLease
 
 	operation := domain.IntakeInput
 	if req.Mode == domain.InputModeSteer {
 		operation = domain.IntakeSteer
 	}
-	err := s.withIntakeTx(ctx, req.Intake, operation, func(q *db.Queries) error {
+	err := s.applyIntakeTx(ctx, q, req.Intake, operation, func() error {
 		if err := checkAnalysisAccess(ctx, q, req.SessionID); err != nil {
 			return err
 		}

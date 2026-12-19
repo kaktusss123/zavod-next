@@ -86,54 +86,63 @@ func (s *Store) withIntakeTxSQL(
 	mutate func(*sql.Tx, *db.Queries) error,
 	result func() domain.IntakeResult,
 ) error {
+	return s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		return s.applyIntakeTx(ctx, q, identity, operation, func() error {
+			return mutate(tx, q)
+		}, result)
+	})
+}
+
+// A schedule check and the input it causes have distinct command identities
+// but must commit together. Apply each receipt against the caller's transaction.
+func (s *Store) applyIntakeTx(ctx context.Context, q *db.Queries, identity *domain.IntakeIdentity,
+	operation domain.IntakeOperation, mutate func() error, result func() domain.IntakeResult) error {
 	if identity == nil {
-		return s.withWriterTxSQL(ctx, mutate)
+		return mutate()
 	}
 	if identity.Operation != operation {
 		return fmt.Errorf("command operation %q cannot commit through %q", identity.Operation, operation)
 	}
 
-	return s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
-		meta, err := q.GetNodeMeta(ctx)
+	meta, err := q.GetNodeMeta(ctx)
+	if err != nil {
+		return fmt.Errorf("load command owner: %w", err)
+	}
+	if meta.NodeID != identity.Address.NodeID || meta.NodeEpoch != identity.Address.NodeEpoch {
+		return fmt.Errorf("%w: command belongs to a different node generation", domain.ErrConflict)
+	}
+	key := identity.Address.CommandID
+	if _, err := q.GetCommandIntake(ctx, key); err == nil {
+		return domain.IntakeConflict()
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("check command key: %w", err)
+	}
+	occupied, err := q.HasOldCommandKey(ctx, key)
+	if err != nil {
+		return fmt.Errorf("check old command key: %w", err)
+	}
+	if occupied.Bool {
+		return domain.IntakeConflict()
+	}
+	if err := mutate(); err != nil {
+		return err
+	}
+	r := result()
+	if r.State == "" {
+		r.State = domain.IntakeApplied
+	}
+	var fence int64
+	if r.State == domain.IntakeAccepted && r.SessionID != "" {
+		fence, err = q.GetSessionIntakeFence(ctx, r.SessionID)
 		if err != nil {
-			return fmt.Errorf("load command owner: %w", err)
+			return mapSQLiteErr(err, "get command target generation")
 		}
-		if meta.NodeID != identity.Address.NodeID || meta.NodeEpoch != identity.Address.NodeEpoch {
-			return fmt.Errorf("%w: command belongs to a different node generation", domain.ErrConflict)
-		}
-		key := identity.Address.CommandID
-		if _, err := q.GetCommandIntake(ctx, key); err == nil {
-			return domain.IntakeConflict()
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("check command key: %w", err)
-		}
-		occupied, err := q.HasOldCommandKey(ctx, key)
-		if err != nil {
-			return fmt.Errorf("check old command key: %w", err)
-		}
-		if occupied.Bool {
-			return domain.IntakeConflict()
-		}
-		if err := mutate(tx, q); err != nil {
-			return err
-		}
-		r := result()
-		if r.State == "" {
-			r.State = domain.IntakeApplied
-		}
-		var fence int64
-		if r.State == domain.IntakeAccepted && r.SessionID != "" {
-			fence, err = q.GetSessionIntakeFence(ctx, r.SessionID)
-			if err != nil {
-				return mapSQLiteErr(err, "get command target generation")
-			}
-		}
-		return mapSQLiteErr(q.InsertCommandIntake(ctx, db.InsertCommandIntakeParams{
-			CommandID: key, NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, Operation: string(operation), SessionID: r.SessionID, Fingerprint: identity.Fingerprint,
-			State: string(r.State), ResultID: r.ResultID, AttemptID: r.AttemptID,
-			DeliveryState: string(r.DeliveryState), Seq: r.Seq, Reason: r.Reason, TargetDeleted: boolToInt64(r.TargetDeleted), CreatedAt: formatTime(s.now()), Fence: fence,
-		}), "insert command receipt")
-	})
+	}
+	return mapSQLiteErr(q.InsertCommandIntake(ctx, db.InsertCommandIntakeParams{
+		CommandID: key, NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, Operation: string(operation), SessionID: r.SessionID, Fingerprint: identity.Fingerprint,
+		State: string(r.State), ResultID: r.ResultID, AttemptID: r.AttemptID,
+		DeliveryState: string(r.DeliveryState), Seq: r.Seq, Reason: r.Reason, TargetDeleted: boolToInt64(r.TargetDeleted), CreatedAt: formatTime(s.now()), Fence: fence,
+	}), "insert command receipt")
 }
 
 func checkNewCommandKey(ctx context.Context, q *db.Queries, key string) error {

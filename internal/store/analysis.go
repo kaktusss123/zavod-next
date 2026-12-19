@@ -25,6 +25,32 @@ func checkAnalysisAccess(ctx context.Context, q *db.Queries, id string) error {
 	return nil
 }
 
+// An observer must never see a reserved result without its delivery attempt.
+// A failed intake also rolls back the source position and schedule receipt.
+func (s *Store) beginObservationTx(ctx context.Context, q *db.Queries, id string, change domain.ScheduleUpdate) (*domain.StreamEvent, error) {
+	req := change.Input
+	if change.Result == nil || change.Result.Analysis == nil || change.Result.Analysis.AttemptID == "" {
+		if req != nil {
+			return nil, domain.ErrConflict
+		}
+		return nil, nil
+	}
+	run := change.Result.Analysis
+	if req == nil || req.Intake == nil || req.SessionID != id || req.Mode != domain.InputModeSend || req.Origin != domain.MessageOriginScheduleAnalysis ||
+		req.TurnID == "" || req.TurnID != run.TurnID || req.AttemptID != run.AttemptID ||
+		change.Rule.Analysis == nil || change.Rule.Analysis.Pending != req.AttemptID {
+		return nil, domain.ErrConflict
+	}
+	lease, err := s.beginDirectInputTx(ctx, q, *req)
+	if err != nil {
+		return nil, err
+	}
+	if lease.Replayed || lease.Event == nil {
+		return nil, domain.ErrConflict
+	}
+	return lease.Event, nil
+}
+
 // Delivery and completion are independent. Never infer success from an ACK.
 func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, run *domain.AnalysisRun) error {
 	if run == nil || run.AttemptID == "" {

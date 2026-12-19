@@ -7,6 +7,78 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestAnalysisObservationSharesInputTransaction(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi", Title: "Watch Git"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	before, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(command string, operation domain.IntakeOperation) *domain.IntakeIdentity {
+		return &domain.IntakeIdentity{
+			Address:   domain.IntakeAddress{NodeID: before.NodeID, NodeEpoch: before.NodeEpoch, CommandID: command},
+			Operation: operation, Fingerprint: "hash",
+		}
+	}
+	check := key("check", domain.IntakeSchedule)
+	input := key("input", domain.IntakeInput)
+	save := func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{
+			Enabled: true, Target: &domain.AnalysisTarget{ModelID: "local/model"},
+			Rule: &domain.Schedule{ID: "rule", SessionID: id, State: domain.ScheduleActive,
+				Watch:    &domain.ScheduleWatch{InitialHead: "A", Head: "B"},
+				Analysis: &domain.AnalysisGrant{Plan: "plan", Limit: 1, Remaining: 1, Pending: "attempt"}},
+			Result: &domain.ScheduleResult{RuleID: "rule", Outcome: domain.ScheduleChanged, Head: "B",
+				Analysis: &domain.AnalysisRun{Status: "preparing", AttemptID: "attempt", TurnID: "turn", Plan: "plan"}},
+			Input: &domain.BeginDirectInputReq{CommandID: "input", BodyHash: "hash", SessionID: id, TurnID: "turn", AttemptID: "attempt", Mode: domain.InputModeSend,
+				Origin: domain.MessageOriginScheduleAnalysis, Text: "Git HEAD changed", Intake: input},
+		}, nil
+	}
+
+	// A reserved result without a matching input would be an orphan on restart.
+	_, err = s.UpdateSchedule(ctx, id, check, func(view domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		u, err := save(view)
+		u.Input = nil
+		return u, err
+	})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("missing input: %v", err)
+	}
+
+	// A refused input must roll back the watch position and the outer check receipt.
+	input.Address.NodeEpoch = "stale"
+	if _, err = s.UpdateSchedule(ctx, id, check, save); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale epoch: %v", err)
+	}
+	if view, err := s.SessionSchedules(ctx, id); err != nil || view.Seq != before.Seq || view.AnalysisOnly || len(view.Results) != 0 || len(view.Rules) != 0 {
+		t.Fatalf("partially committed observation: %+v, %v", view, err)
+	}
+	input.Address.NodeEpoch = before.NodeEpoch
+	events, err := s.UpdateSchedule(ctx, id, check, save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].Seq != events[0].Seq+1 || events[0].Kind != domain.StreamEventKindSession || events[1].Kind != domain.StreamEventKindMessage {
+		t.Fatalf("missing or unordered events: %+v", events)
+	}
+	view, err := s.SessionSchedules(ctx, id)
+	if err != nil || len(view.Results) != 1 || view.Results[0].Analysis == nil || view.Results[0].Analysis.Status != string(domain.DeliveryStateDispatching) {
+		t.Fatalf("first visible outcome: %+v, %v", view, err)
+	}
+	if _, _, err = s.GetIntakeReceipt(ctx, check.Address); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.PendingIntakeWork(ctx)
+	if err != nil || len(pending) != 1 || pending[0].Address != input.Address || pending[0].AttemptID != "attempt" || pending[0].ResultID != "" || pending[0].WritePossible || !pending[0].TargetCurrent {
+		t.Fatalf("unexpected input recovery: %+v, %v", pending, err)
+	}
+}
+
 func TestAnalysisDeliveryBudget(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

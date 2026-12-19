@@ -15,7 +15,7 @@ type scheduleStore interface {
 	ScheduleState(context.Context, string) (domain.SessionSchedules, error)
 	WakeWatches(context.Context) error
 	NextSchedule(context.Context, string, map[string]int64) (*domain.Schedule, int64, error)
-	UpdateSchedule(context.Context, string, *domain.IntakeIdentity, func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) (domain.StreamEvent, error)
+	UpdateSchedule(context.Context, string, *domain.IntakeIdentity, func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) ([]domain.StreamEvent, error)
 }
 
 type reviewChecker interface {
@@ -88,16 +88,17 @@ func (e *Engine) applySchedule(ctx context.Context, id string, intake *domain.In
 	defer e.commitPublishMu.Unlock()
 	return e.applyScheduleLocked(ctx, id, intake, transition)
 }
+
 func (e *Engine) applyScheduleLocked(ctx context.Context, id string, intake *domain.IntakeIdentity, transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) error {
 	if e.isAdmissionClosed() {
 		return domain.ErrLaunchSuperseded
 	}
-	ev, err := e.schedules.UpdateSchedule(ctx, id, intake, transition)
+	events, err := e.schedules.UpdateSchedule(ctx, id, intake, transition)
 	if err != nil {
 		return err
 	}
-	if ev.Seq != 0 {
-		e.publishSessionAndShell(ev)
+	if len(events) != 0 {
+		e.publishSessionAndShell(events...)
 		e.wakeSchedules()
 	}
 	return nil

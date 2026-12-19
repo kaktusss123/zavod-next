@@ -158,9 +158,12 @@ func checkReminderDuringReview(t *testing.T, st *store.Store, eng *engine.Engine
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(grant) != 1 {
+		t.Fatalf("expected one permission change, got %d events", len(grant))
+	}
 	due := time.Now().UTC().Add(2 * time.Second).Truncate(time.Second)
 	_, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
-		Action: "create", ExpectedSeq: grant.Seq,
+		Action: "create", ExpectedSeq: grant[0].Seq,
 		Spec: &domain.ScheduleSpec{Reason: "independent", At: due.Format("2006-01-02T15:04:05"), Zone: "UTC"},
 	})
 	if err != nil {

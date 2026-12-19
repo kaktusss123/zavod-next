@@ -258,8 +258,9 @@ func (s *Store) NextSchedule(ctx context.Context, lane string, sleeping map[stri
 // The transition sees the current owner, grant and linked objects under
 // the same writer transaction that records the event and command receipt.
 func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.IntakeIdentity,
-	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) (domain.StreamEvent, error) {
+	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) ([]domain.StreamEvent, error) {
 	var event domain.StreamEvent
+	var input *domain.StreamEvent
 	var ruleID string
 	var receiptSeq int64
 	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeSchedule, func(tx *sql.Tx, q *db.Queries) error {
@@ -318,7 +319,11 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		if change.Rule != nil {
 			ruleID = change.Rule.ID
-			return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
+			if err := saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result); err != nil {
+				return err
+			}
+			input, err = s.beginObservationTx(ctx, q, id, change)
+			return err
 		}
 		if change.Enabled && !state.Enabled {
 			return q.WakeWatches(ctx, id)
@@ -327,5 +332,11 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: id, ResultID: ruleID, Seq: receiptSeq}
 	})
-	return event, err
+	if err != nil || event.Seq == 0 {
+		return nil, err
+	}
+	if input != nil {
+		return []domain.StreamEvent{event, *input}, nil
+	}
+	return []domain.StreamEvent{event}, nil
 }

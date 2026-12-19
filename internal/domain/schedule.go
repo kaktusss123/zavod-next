@@ -121,6 +121,7 @@ type ScheduleChange struct {
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
+	Input   *BeginDirectInputReq
 	Target  *AnalysisTarget
 	Quiet   bool
 	Mark    *ScheduleChange
