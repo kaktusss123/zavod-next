@@ -1284,6 +1284,15 @@
     padding: 0 2px;
   }
 
+  /* Shift the jump-to-bottom control into the left margin while a right-aligned turn settings panel is open. */
+  [data-testid="stream-feed"]
+    :global(
+      .zavod-feed-scroll:has(.zavod-msg-meta [data-settings-toggle="true"][aria-expanded="true"])
+        ~ .zavod-jump-bottom-wrap
+    ) {
+    left: 2rem;
+  }
+
   .zavod-plan-return-pill {
     position: absolute;
     bottom: 3.5rem;

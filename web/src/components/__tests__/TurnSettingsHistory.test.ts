@@ -146,7 +146,10 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
       expect(t1Panel?.textContent).toContain("Запуск процесса");
       expect(t1Panel?.textContent).toContain("Подтверждено в ответе");
       expect(t1Panel?.textContent).not.toContain(";");
-      t1Panel!.querySelector<HTMLButtonElement>('[aria-label="Закрыть параметры"]')!.click();
+      const t1Close = t1Panel!.querySelector<HTMLButtonElement>('[aria-label="Закрыть параметры"]')!;
+      const t1Content = t1Panel!.querySelector<HTMLElement>("[data-settings-row]")?.parentElement;
+      expect(Array.from(t1Panel!.children)).toEqual([t1Content, t1Close]);
+      t1Close.click();
       flushSync();
       expect(t1Toggle?.getAttribute("aria-expanded")).toBe("false");
       expect(document.activeElement).toBe(t1Toggle);
