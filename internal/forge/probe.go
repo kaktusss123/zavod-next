@@ -28,7 +28,8 @@ func (c *Client) ProbeStatus(
 
 	if !force {
 		c.statusMu.RLock()
-		if c.statusGen == gen && c.cachedStatus != nil && c.now().Before(c.statusExpireAt) && statusCoversExtraHosts(*c.cachedStatus, extraHosts) {
+		now := c.now()
+		if c.statusGen == gen && c.cachedStatus != nil && now.Before(c.statusExpireAt) && statusFreshForExtraHosts(*c.cachedStatus, extraHosts, now) {
 			snap := cloneNodeForgeStatus(*c.cachedStatus)
 			c.statusMu.RUnlock()
 			return snap, nil
@@ -576,19 +577,13 @@ func firstMeaningfulErrorLine(raw string) string {
 			}
 			continue
 		}
-		if specificErr == "" && (strings.Contains(lower, "error:") ||
-			strings.Contains(lower, "proxyconnect") ||
-			strings.Contains(lower, "no such host") ||
+		if specificErr == "" && (looksLikeNetworkOrProxyError(lower) ||
+			strings.Contains(lower, "error:") ||
 			strings.Contains(lower, "failed") ||
 			strings.Contains(lower, "invalid") ||
 			strings.Contains(lower, "unauthorized") ||
 			strings.Contains(lower, "401") ||
-			strings.Contains(lower, "403") ||
-			strings.Contains(lower, "429") ||
-			strings.Contains(lower, "500") ||
-			strings.Contains(lower, "502") ||
-			strings.Contains(lower, "503") ||
-			strings.Contains(lower, "504")) {
+			strings.Contains(lower, "403")) {
 			specificErr = trimmed
 		}
 		if fallback == "" {
@@ -865,18 +860,19 @@ func mergeOrderedHosts(provider domain.ForgeProvider, configured, fromRepos []st
 	return hosts, repoSet
 }
 
-func statusCoversExtraHosts(status domain.NodeForgeStatus, extra map[domain.ForgeProvider][]string) bool {
+func statusFreshForExtraHosts(status domain.NodeForgeStatus, extra map[domain.ForgeProvider][]string, now time.Time) bool {
 	if len(extra) == 0 {
 		return true
 	}
-	byProvider := make(map[domain.ForgeProvider]map[string]struct{}, len(status.Providers))
+	byProvider := make(map[domain.ForgeProvider]map[string]domain.ForgeHostStatusKind, len(status.Providers))
 	for _, p := range status.Providers {
-		m := make(map[string]struct{}, len(p.Hosts))
+		m := make(map[string]domain.ForgeHostStatusKind, len(p.Hosts))
 		for _, h := range p.Hosts {
-			m[h.Host] = struct{}{}
+			m[h.Host] = h.Status
 		}
 		byProvider[p.Provider] = m
 	}
+	shortCacheFresh := now.Before(status.CheckedAt.Add(statusCacheTTL))
 	for prov, hosts := range extra {
 		known := byProvider[prov]
 		for _, raw := range hosts {
@@ -884,7 +880,13 @@ func statusCoversExtraHosts(status domain.NodeForgeStatus, extra map[domain.Forg
 			if err != nil {
 				continue
 			}
-			if _, ok := known[norm]; !ok {
+			st, ok := known[norm]
+			if !ok {
+				return false
+			}
+			// A healthy 10m cache populated by another session must not delay recovery
+			// checks beyond statusCacheTTL for an unauthenticated/unhealthy repo host.
+			if st != domain.ForgeHostStatusAuthenticated && !shortCacheFresh {
 				return false
 			}
 		}
