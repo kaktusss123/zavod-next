@@ -110,11 +110,17 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 	case domain.StreamEventKindToolCall:
 		var p domain.ToolCallEventPayload
 		if err := json.Unmarshal(ev.PayloadJSON, &p); err == nil &&
-			ev.TurnID != "" && p.ToolCallID != "" && len(p.ChildOutcomes) == 0 {
+			ev.TurnID != "" && p.ToolCallID != "" {
 			key := historyToolKey{
 				streamID:   ev.StreamID,
 				turnID:     ev.TurnID,
 				toolCallID: p.ToolCallID,
+			}
+			if len(p.ChildOutcomes) > 0 {
+				// Prevent any later update for this toolCallId from merging ahead
+				// of this ChildOutcomes event and being overwritten on replay.
+				delete(c.toolByKey, key)
+				break
 			}
 			if idx, ok := c.toolByKey[key]; ok {
 				entry := &c.entries[idx]
@@ -154,7 +160,20 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 		if err := json.Unmarshal(ev.PayloadJSON, &p); err == nil &&
 			strings.EqualFold(strings.TrimSpace(p.Role), "assistant") &&
 			!p.RestoredFromArchive {
+			// Never fold an empty non-delta finalizer into a page-local delta:
+			// turning a suffix delta into {delta:false, text:"<suffix>"} would
+			// overwrite earlier deltas from prior pages or pre-resume baseEvents.
 			msgID := strings.TrimSpace(p.MessageID)
+			if !p.Delta && p.Text == "" {
+				if msgID != "" && ev.TurnID != "" {
+					delete(c.msgByKey, historyMsgKey{
+						streamID:  ev.StreamID,
+						turnID:    ev.TurnID,
+						messageID: msgID,
+					})
+				}
+				break
+			}
 			if msgID != "" && ev.TurnID != "" {
 				key := historyMsgKey{
 					streamID:  ev.StreamID,
@@ -162,7 +181,13 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 					messageID: msgID,
 				}
 				if idx, ok := c.msgByKey[key]; ok {
-					return c.mergeMessageInto(&c.entries[idx], &p)
+					if !c.mergeMessageInto(&c.entries[idx], &p) {
+						return false
+					}
+					if c.lastStreamSlot[ev.StreamID] != idx {
+						delete(c.lastStreamSlot, ev.StreamID)
+					}
+					return true
 				}
 				if !c.canAppendNew(evBytes) {
 					return false

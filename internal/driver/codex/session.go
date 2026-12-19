@@ -42,8 +42,6 @@ type toolCallSnapshot struct {
 	name          string
 	category      domain.ToolCallCategory
 	cwd           string
-	summary       string
-	rawArgs       string
 	output        string
 	startedAt     *time.Time
 	lastDeltaEmit time.Time

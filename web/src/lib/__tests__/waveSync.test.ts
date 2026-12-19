@@ -120,4 +120,57 @@ describe("syncWaveAnimation", () => {
       restoreRAF();
     }
   });
+
+  it("coalesces burst animationstart events into a single requestAnimationFrame alignment", () => {
+    const origRAF = globalThis.requestAnimationFrame;
+    const origCancelRAF = globalThis.cancelAnimationFrame;
+    const queue: FrameRequestCallback[] = [];
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queue.push(cb);
+      return queue.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    const container = document.createElement("span");
+    const child = document.createElement("span");
+    container.appendChild(child);
+    document.body.appendChild(container);
+
+    const barAnim = { animationName: "zavod-tick-wave", startTime: 4200 };
+    const getAnims = vi.fn(() => [barAnim] as unknown as Animation[]);
+    container.getAnimations = getAnims;
+
+    const action = syncWaveAnimation(container, {
+      active: true,
+      animationName: "zavod-tick-wave",
+      count: 60,
+    });
+
+    try {
+      // Flush initial mount rAF.
+      expect(queue).toHaveLength(1);
+      queue.shift()!(16);
+      expect(getAnims).toHaveBeenCalledTimes(1);
+
+      // Dispatch 30 bubbling animationstart events in the same frame.
+      barAnim.startTime = 7700;
+      for (let i = 0; i < 30; i += 1) {
+        const ev = new Event("animationstart", { bubbles: true });
+        Object.defineProperty(ev, "animationName", { value: "zavod-tick-wave" });
+        child.dispatchEvent(ev);
+      }
+
+      // Only one rAF should be scheduled and getAnimations should not be called synchronously.
+      expect(queue).toHaveLength(1);
+      expect(getAnims).toHaveBeenCalledTimes(1);
+
+      queue.shift()!(32);
+      expect(getAnims).toHaveBeenCalledTimes(2);
+      expect(barAnim.startTime).toBe(0);
+    } finally {
+      action.destroy();
+      globalThis.requestAnimationFrame = origRAF;
+      globalThis.cancelAnimationFrame = origCancelRAF;
+    }
+  });
 });

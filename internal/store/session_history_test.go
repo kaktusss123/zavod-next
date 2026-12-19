@@ -329,3 +329,155 @@ func TestReadSessionHistoryCompactsSupersededEventsPreservingOrderAndBoundaries(
 		t.Fatalf("m2 = %+v, want merged delta 'Done now.'", m2)
 	}
 }
+
+func TestReadSessionHistoryCompactionPreservesCrossPageFinalizerChildOutcomesAndRedaction(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// 1. Incremental resume (afterSeq > 0) across a split streaming assistant message
+	// finalized with an empty non-delta event must NOT turn the suffix into a
+	// non-delta replacement that overwrites the prefix from before the resume cursor.
+	prefixEvents, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindMessage, PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-split", Delta: true, Text: "Prefix ",
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeSeq := prefixEvents[0].Seq
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Suffix deltas + empty finalizer and ChildOutcomes interleaving (without a
+	// newly registered secret that would force a baseline reset to afterSeq=0).
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindMessage, PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-split", Delta: true, Text: "suffix ",
+		})},
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindMessage, PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-split", Delta: true, Text: "text.",
+		})},
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindMessage, PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-split", Delta: false, Text: "",
+		})},
+		// Tool call enters toolByKey, then receives ChildOutcomes, then receives a later failed update.
+		// The failed update MUST stay after ChildOutcomes so replay preserves status=failed.
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-child", Name: "wait", Status: domain.ToolCallStatusRunning,
+		})},
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-child", Name: "wait", Status: domain.ToolCallStatusCompleted,
+			ChildOutcomes: []domain.ChildOutcome{{ChildStreamID: "c1", Status: domain.StreamStatusCompleted}},
+		})},
+		{StreamID: root, TurnID: "t-split", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-child", Name: "wait", Status: domain.ToolCallStatusFailed, Error: "late failure",
+		})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var resumed []domain.StreamEvent
+	var gotBaseSeq int64 = -1
+	if err := s.ReadSessionHistory(ctx, id, meta.NodeEpoch, resumeSeq, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			gotBaseSeq = page.BaseSeq
+		}
+		resumed = append(resumed, page.Events...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if gotBaseSeq != resumeSeq {
+		t.Fatalf("header BaseSeq = %d, want incremental resume %d", gotBaseSeq, resumeSeq)
+	}
+
+	var msgs []domain.MessageEventPayload
+	var childTools []domain.ToolCallEventPayload
+	for _, ev := range resumed {
+		switch ev.Kind {
+		case domain.StreamEventKindMessage:
+			var m domain.MessageEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &m); err != nil {
+				t.Fatal(err)
+			}
+			msgs = append(msgs, m)
+		case domain.StreamEventKindToolCall:
+			var tc domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+				t.Fatal(err)
+			}
+			if tc.ToolCallID == "tc-child" {
+				childTools = append(childTools, tc)
+			}
+		}
+	}
+
+	// Expect merged delta ("suffix text.", delta=true) followed by empty finalizer ("", delta=false).
+	if len(msgs) != 2 || !msgs[0].Delta || msgs[0].Text != "suffix text." || msgs[1].Delta || msgs[1].Text != "" {
+		t.Fatalf("resumed messages = %+v, want [delta:'suffix text.', finalizer:'']", msgs)
+	}
+	// Expect tc-child updates in order: running -> completed(with ChildOutcomes) -> failed.
+	if len(childTools) != 3 || childTools[1].Status != domain.ToolCallStatusCompleted || len(childTools[1].ChildOutcomes) != 1 || childTools[2].Status != domain.ToolCallStatusFailed || childTools[2].Error != "late failure" {
+		t.Fatalf("tc-child events = %+v, want [running, completed+childOutcomes, failed]", childTools)
+	}
+
+	// 3. Secret-marked tool call with multiple updates must stay fully redacted after compaction.
+	secSession, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secID := secSession.Session.ID
+	secRoot := rootStreamID(secID)
+	if _, err := s.AppendEvents(ctx, secID, []domain.NewStreamEvent{
+		{StreamID: secRoot, TurnID: "t-sec", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-sec", PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-sec", Name: "bash", Status: domain.ToolCallStatusRunning,
+			Summary: "SECRET-VAL-1", RawArguments: `{"cmd":"SECRET-VAL-1"}`, Output: "SECRET-OUT-1",
+		})},
+		{StreamID: secRoot, TurnID: "t-sec", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-sec", PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-sec", Name: "bash", Status: domain.ToolCallStatusCompleted,
+			Summary: "SECRET-VAL-2", RawArguments: `{"cmd":"SECRET-VAL-2"}`, Output: "SECRET-OUT-2",
+		})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var secTools []domain.ToolCallEventPayload
+	if err := s.ReadSessionHistory(ctx, secID, "", 0, func(page domain.SessionHistoryPage) error {
+		for _, ev := range page.Events {
+			if strings.Contains(string(ev.PayloadJSON), "SECRET-") {
+				t.Fatalf("secret leaked in compacted history event seq=%d: %s", ev.Seq, string(ev.PayloadJSON))
+			}
+			if ev.Kind == domain.StreamEventKindToolCall {
+				var tc domain.ToolCallEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+					t.Fatal(err)
+				}
+				if tc.ToolCallID == "tc-sec" {
+					secTools = append(secTools, tc)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(secTools) != 1 || secTools[0].Name != "tool" || secTools[0].Status != domain.ToolCallStatusCompleted || secTools[0].Output != "" {
+		t.Fatalf("tc-sec events = %+v, want 1 redacted completed tool", secTools)
+	}
+}

@@ -515,6 +515,8 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 	snap.lastDeltaEmit = now
 	out, truncated := truncateOutput(snap.output)
 	lines := countLines(out)
+	// item/started already persisted summary and rawArguments; omit them here
+	// to avoid repeating large command arguments on every streaming chunk.
 	payload := domain.ToolCallEventPayload{
 		Kind:            domain.StreamEventKindToolCall,
 		ToolCallID:      n.ItemID,
@@ -526,12 +528,6 @@ func (s *Session) onToolOutputDelta(ctx context.Context, params json.RawMessage)
 		LineCount:       &lines,
 		Output:          out,
 		OutputTruncated: truncated,
-	}
-	// item/started already persisted summary and rawArguments; avoid repeating
-	// multi-hundred-kilobyte arguments on every streaming output chunk.
-	if !exists {
-		payload.Summary = snap.summary
-		payload.RawArguments = snap.rawArgs
 	}
 	s.eventMu.Unlock()
 

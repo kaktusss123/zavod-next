@@ -747,6 +747,27 @@ function isSameXRayMessage(a: XRayMessage, b: XRayMessage): boolean {
   );
 }
 
+function isSameChildOutcomes(
+  a?: readonly ChildOutcome[],
+  b?: readonly ChildOutcome[],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const oa = a[i]!;
+    const ob = b[i]!;
+    if (
+      oa.childStreamId !== ob.childStreamId ||
+      oa.status !== ob.status ||
+      oa.reason !== ob.reason ||
+      oa.message !== ob.message
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isSameXRayAction(a: XRayActionItem, b: XRayActionItem): boolean {
   if (a.kind !== b.kind || a.id !== b.id || a.seq !== b.seq) return false;
   if (a.kind === "thinking" && b.kind === "thinking") {
@@ -768,7 +789,7 @@ function isSameXRayAction(a: XRayActionItem, b: XRayActionItem): boolean {
       a.outputTruncated === b.outputTruncated &&
       a.error === b.error &&
       a.childStreamId === b.childStreamId &&
-      (a.childOutcomes?.length ?? 0) === (b.childOutcomes?.length ?? 0) &&
+      isSameChildOutcomes(a.childOutcomes, b.childOutcomes) &&
       a.secretFile?.id === b.secretFile?.id
     );
   }
@@ -1283,6 +1304,7 @@ export function projectStreamTurns(
           const shouldStartNew = !payload.delta && hasTurnContent();
           const turn = resolveTurn(ev, shouldStartNew);
           closeOpenAssistant(turn);
+          closeOpenThinking(turn);
           const legacyDelivery = deliveries.inlineByInitialSeq.get(ev.seq);
           const inputMode = legacyDelivery?.inputMode ?? payload.inputMode;
           const commandId = legacyDelivery?.commandId ?? payload.commandId;

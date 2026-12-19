@@ -387,6 +387,7 @@ describe("toolPresentation", () => {
     const cases: Array<[string, string]> = [
       ["export FOO=1; cd /repo && rg -n pattern src/", "search"],
       ["set -euo pipefail\ncd /repo\ncat README.md", "read"],
+      ["cd /repo && cd /repo && rg pattern src/", "search"],
       ["cd /a && cd /b && rg pattern src/", "bash"],
       ["python3 - <<'PY'\nprint('hello')\nPY", "bash"],
       ["rg pattern src/ && then", "bash"],
@@ -402,6 +403,21 @@ describe("toolPresentation", () => {
       // Repeated call hits memoized path with identical result.
       expect(resolveToolDisplayCategory(tool)).toBe(want);
     }
+    // Non-command rawArguments ({}) falling back to distinct summary values must not collide in cache.
+    const emptyArgsSearch = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "rg needle src/",
+      rawArguments: "{}",
+    });
+    const emptyArgsRead = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "cat README.md",
+      rawArguments: "{}",
+    });
+    expect(resolveToolDisplayCategory(emptyArgsSearch)).toBe("search");
+    expect(resolveToolDisplayCategory(emptyArgsRead)).toBe("read");
     const waitTool = makeTool({
       category: "other",
       name: "schedule",
