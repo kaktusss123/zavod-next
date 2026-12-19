@@ -9,7 +9,7 @@ const summary: SessionSummary = {
   ...makeSession(), nodeId: "work", scheduleSeq: 7, queuedCount: 0, pendingDialogsCount: 0,
 };
 
-async function open(online = true, seq: number | null = 7, epoch = "v1") {
+async function open(online = true, seq: number | null = 7, epoch = "v1", hasScheduleSession?: (node: string, id: string) => boolean) {
   const view: Schemas["SessionSchedules"] = {
     nodeId: "work", sessionId: summary.id, nodeEpoch: epoch, seq: 7, enabled: false,
     archived: false, playbooks: [], rules: [], results: [], reviewTargets: [],
@@ -22,7 +22,7 @@ async function open(online = true, seq: number | null = 7, epoch = "v1") {
   };
   const component = mount(SessionSchedules, {
     target: document.body,
-    props: { api, get summary() { return current.current; }, epoch: "v1", owner: "Work", online, compact: true },
+    props: { api, get summary() { return current.current; }, epoch: "v1", owner: "Work", online, compact: true, hasScheduleSession },
   });
   await flushAll();
   expect(api.getSessionSchedules).not.toHaveBeenCalled();
@@ -297,6 +297,37 @@ it("rejects a stale owner even when the session ID matches", async () => {
   }
 });
 
+it("keeps the local instruction through successive conflicts and requires a separate save", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.supportsPlaybooks = true;
+    const book = { id: "p", name: "Daily", text: "Summarize", version: 1 };
+    view.playbooks = [book];
+    await refresh();
+    button("Изменить текст").click();
+    await flushAll();
+    const input = dialog.querySelector("textarea")!;
+    input.value = "My changes";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const version of [2, 3]) {
+      view.playbooks = [{ ...book, version, text: `Other changes ${version}` }];
+      await refresh();
+      expect(button("Сохранить инструкцию")).toBeUndefined();
+      expect(button("Как новую")).toBeDefined();
+      expect(dialog.textContent).toContain(`Other changes ${version}`);
+      button(`Править поверх v${version}`).click();
+      await flushAll();
+      expect(input.value).toBe("My changes");
+      expect(api.changeSchedule).not.toHaveBeenCalled();
+    }
+    button("Сохранить инструкцию").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      expectedSeq: 10, action: "save_playbook", playbook: { ...book, version: 3, text: "My changes" },
+    });
+  } finally { await unmount(component); }
+});
+
 it("requires a separate manual confirmation and rejects a stale plan even while disabled", async () => {
   const { api, component, view, refresh, button, dialog } = await open();
   try {
@@ -319,6 +350,35 @@ it("requires a separate manual confirmation and rejects a stale plan even while 
     expect(api.changeSchedule).toHaveBeenCalledWith("work",summary.id,{
       expectedSeq:9,action:"run_playbook",playbookId:"p",playbookVersion:1,plan:"second",
     });
+  } finally { await unmount(component); }
+});
+
+it("offers recovery when the approved Pi installation changes, including a background session", async () => {
+  const { component, view, refresh, button, dialog } = await open(true, 7, "v1", () => false);
+  try {
+    view.analysisOnly = true;
+    view.analysisReason = "analysis_target_changed";
+    view.background = {ownerSessionId:"owner", ruleId:"r", resultSeq:3, turnId:"start", objectId:"A", objectVersion:"1", playbookVersion:1};
+    await refresh();
+    expect(dialog.textContent).toContain("Условия запуска Pi изменились");
+    expect(dialog.textContent).toContain("Перезапустить процесс");
+    expect(dialog.textContent).toContain("Разговор с правилом недоступен");
+    expect(button("К правилу и результату")).toBeUndefined();
+    expect(button("Исходный ход")).toBeTruthy();
+  } finally { await unmount(component); }
+});
+
+it("explains the charge for a removed target without inviting continuation in the owner", async () => {
+  const { component, view, refresh, button, dialog } = await open();
+  try {
+    for (const [reason, text] of [["not_sent", "ход не списан"], ["delivered", "команда передана"], ["uncertain", "передача не подтверждена"]] as const) {
+      view.results = [{ruleId:"r", targetSessionId:"target", reason:"Task", seq:3, dueAt:"2027-01-01", checkedAt:"2027-01-01", outcome:"changed", analysis:{status:"deleted",reason}}];
+      await refresh();
+      expect(dialog.textContent).toContain("Разговор удалён");
+      expect(dialog.textContent).toContain(text);
+      expect(button("Продолжить вручную")).toBeUndefined();
+      expect(button("Открыть ход")).toBeUndefined();
+    }
   } finally { await unmount(component); }
 });
 

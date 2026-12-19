@@ -58,7 +58,25 @@ func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 	}
 	a, err := q.GetDeliveryAttempt(ctx, run.AttemptID)
 	if errors.Is(err, sql.ErrNoRows) {
-		run.Status, run.Reason, run.TurnID = "interrupted", "before_intake", ""
+		run.TurnID = ""
+		var state string
+		var charge int
+		err = tx.QueryRowContext(ctx, `SELECT c.delivery_state, p.charge
+ FROM command_intake c JOIN playbook_attempts p ON c.attempt_id=p.attempt_id
+ WHERE c.session_id=? AND c.attempt_id=? AND c.attempt_id<>'' AND c.target_deleted=1`, id, run.AttemptID).Scan(&state, &charge)
+		if errors.Is(err, sql.ErrNoRows) {
+			run.Status, run.Reason = "interrupted", "before_intake"
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		run.Status, run.Reason = "deleted", string(domain.DeliveryStateUncertain)
+		if charge == 0 {
+			run.Reason = string(domain.DeliveryStateNotSent)
+		} else if state == string(domain.DeliveryStateDelivered) {
+			run.Reason = state
+		}
 		return nil
 	}
 	if err != nil {

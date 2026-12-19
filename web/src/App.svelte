@@ -2276,6 +2276,7 @@
       firstSend={app.firstSend}
       summary={activeSessionSummary}
       scheduleApi={app.api}
+      hasScheduleSession={(nodeId, sessionId) => !!app.shell.getSessionSummary(nodeId, sessionId)}
       onScheduleLink={handleSelectSession}
       onOpenTurn={(turnId) => !app.session.loading && !!streamFeedRef?.jumpToTurn(turnId)}
       signals={sidebarSignals}

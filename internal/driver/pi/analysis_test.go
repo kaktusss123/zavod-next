@@ -70,9 +70,15 @@ func TestAnalysisProfile(t *testing.T) {
 		}
 	}
 	t.Setenv("ZAVOD_ANALYSIS_URL", endpoint)
+	if err := os.WriteFile(bin, []byte("updated Pi"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.checkTarget(spec); !errors.Is(err, domain.ErrForbidden) || !errors.Is(err, domain.ErrAnalysisTargetChanged) {
+		t.Fatalf("a replacement must be distinguishable from an unavailable installation: %v", err)
+	}
 	t.Setenv("ZAVOD_ANALYSIS_PI", "")
-	if d.checkTarget(spec) == nil {
-		t.Fatal("accepted an untrusted executable")
+	if err := d.checkTarget(spec); !errors.Is(err, domain.ErrForbidden) || errors.Is(err, domain.ErrAnalysisTargetChanged) {
+		t.Fatalf("invalid configuration is not a verified replacement: %v", err)
 	}
 }
 

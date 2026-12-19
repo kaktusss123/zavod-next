@@ -181,8 +181,12 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if err != nil || playPlan(state, r, *b, target) != c.Plan {
 		return domain.ErrConflict
 	}
+	var closed <-chan struct{}
 	e.commitPublishMu.Lock()
-	defer e.commitPublishMu.Unlock()
+	defer func() {
+		e.commitPublishMu.Unlock()
+		waitForRetirement(ctx, closed)
+	}()
 	owner, err := e.store.GetSession(ctx, id)
 	if err != nil {
 		return err
@@ -240,7 +244,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 		return err
 	}
 	if first {
-		e.retireForAnalysis(id)
+		closed = e.retireForAnalysis(id)
 	}
 	if manual {
 		e.startObservationLocked(owner, r, result, cmd)

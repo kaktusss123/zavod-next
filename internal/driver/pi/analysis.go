@@ -209,8 +209,11 @@ func (d *Driver) target(workspace, file, model, level string, fresh bool) (domai
 
 func (d *Driver) checkTarget(spec domain.LaunchSpec) error {
 	t, err := d.target(spec.WorkspaceDir, spec.NativeSessionID, spec.ModelID, spec.ThinkingLevel, spec.Analysis != nil && spec.Analysis.Fresh)
-	if err != nil || spec.Analysis == nil || t != *spec.Analysis {
+	if err != nil || spec.Analysis == nil {
 		return domain.ErrForbidden
+	}
+	if t != *spec.Analysis {
+		return domain.ErrAnalysisTargetChanged
 	}
 	return nil
 }

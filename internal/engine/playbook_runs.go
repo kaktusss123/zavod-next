@@ -112,8 +112,8 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 	reason := ""
 	if !ok {
 		reason = "configuration"
-	} else if target, err := d.AnalysisTarget(owner); err != nil || target != *r.Playback.Target {
-		reason = "configuration"
+	} else {
+		_, reason = currentAnalysisTarget(d, owner, r.Playback.Target)
 	}
 	var rows []domain.InboxItem
 	var readErr error
@@ -239,7 +239,13 @@ func (e *Engine) verifyPlaySource(ctx context.Context, w directSendWork) error {
 	if !ok {
 		return errAnalysisRevoked
 	}
-	if t, err := d.AnalysisTarget(owner); err != nil || r.Playback.Target == nil || *r.Playback.Target != t {
+	if r.Playback.Target == nil {
+		return errAnalysisRevoked
+	}
+	if _, reason := currentAnalysisTarget(d, owner, r.Playback.Target); reason != "" {
+		if reason == domain.DeliveryErrorAnalysisTargetChanged {
+			return domain.ErrAnalysisTargetChanged
+		}
 		return errAnalysisRevoked
 	}
 	rows, err := e.readInbox(ctx, s, r.Spec.BindingID)

@@ -9,19 +9,21 @@
   import { onMount, tick, untrack } from "svelte";
   import type { Schemas, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
+  import { formatSafeDeliveryReason } from "../../lib/deliveryPresentation.js";
   import Icon from "../ui/Icon.svelte";
 
   type ScheduleView = Schemas["SessionSchedules"];
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, epoch, owner, online, compact, onScheduleLink, onOpenTurn }: {
+  let { api, summary, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
     summary: SessionSummary;
     epoch?: string;
     owner: string;
     online: boolean;
     compact: boolean;
+    hasScheduleSession?: (node: string, session: string) => boolean;
     onScheduleLink?: (node: string, session: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
   } = $props();
@@ -55,6 +57,7 @@
     dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
     uncertain: "нужно сверить доставку", configuration: "проверьте доверие к Pi, модель и адрес на машине",
     plan_changed: "условия изменились", session_changed: "сессия изменилась",
+    analysis_target_changed: "условия запуска Pi изменились",
     before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
     unsupported: "авторазбор доступен только в Pi", history_required: "сначала отправьте сообщение в Pi",
     pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
@@ -67,7 +70,15 @@
     forbidden: "проверьте разрешение, готовность Pi и настройки модели",
   };
   function analysisText(run: NonNullable<Result["analysis"]>) {
+    if (run.status === "deleted") {
+      if (run.reason === "not_sent") return "Разговор удалён до передачи · ход не списан";
+      if (run.reason === "delivered") return "Разговор удалён · команда передана · учтён 1 ход";
+      return "Разговор удалён · передача не подтверждена · учтён 1 ход без повтора";
+    }
     return (phases[run.status] ?? run.status) + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
+  }
+  function missing(session?: string) {
+    return !!session && session !== summary.id && hasScheduleSession?.(summary.nodeId, session) === false;
   }
   function openTurn(id?: string) {
     if (id && onOpenTurn?.(id)) open = false;
@@ -75,7 +86,7 @@
   }
   function follow(session: string, turn?: string, result?: number) {
     if (session === summary.id) return openTurn(turn);
-    if (!onScheduleLink || !online) return;
+    if (!onScheduleLink || !online || missing(session)) return;
     open = false;
     destination = {node:summary.nodeId,session,turn,result};
     onScheduleLink(summary.nodeId,session);
@@ -172,6 +183,8 @@
 
   const readKey = $derived(open && online && supported && JSON.stringify([
     summary.scheduleSeq, summary.archivedAt, summary.changeRequests?.map((link) => [link.source, link.url]),
+    // A removal updates the shell even when the owner did not publish a turn.
+    view?.results.filter(r => missing(r.targetSessionId)).map(r => r.seq) ?? [],
   ]));
   $effect(() => {
     if (readKey) {
@@ -431,19 +444,27 @@
                   <strong>Фон · {bg.objectId} · версия {bg.objectVersion} · инструкция v{bg.playbookVersion}</strong>
                   <div class="flex flex-wrap gap-1">
                     <button onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
-                    <button class="primary" onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>К правилу и результату</button>
+                    {#if missing(bg.ownerSessionId)}
+                      <span>Разговор с правилом недоступен</span>
+                    {:else}
+                      <button class="primary" onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>К правилу и результату</button>
+                    {/if}
                   </div>
                 </div>
               {/if}
               {#if view.analysisOnly}
                 <div class="space-y-1">
                   <strong>Только анализ</strong>
-                  <p>Остановить текущий ход можно в чате. Продолжайте там же вручную без инструментов. Отзыв отключает только будущие разборы.</p>
+                  {#if view.analysisReason === "analysis_target_changed"}
+                    <p role="alert">{formatSafeDeliveryReason(view.analysisReason)}</p>
+                  {:else}
+                    <p>Остановить текущий ход можно в чате. Продолжайте там же вручную без инструментов. Отзыв отключает только будущие разборы.</p>
+                  {/if}
                 </div>
               {:else}
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
-              {#if view.analysisReason && openRules.some((r) => r.watch)}
+              {#if view.analysisReason && view.analysisReason !== "analysis_target_changed" && openRules.some((r) => r.watch)}
                 <p>Авторазбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
               {#if !view.enabled && !view.analysisOnly}
@@ -580,7 +601,11 @@
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
                     {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
                     {/if}
-                    {#if result.analysis}
+                    {#if result.analysis?.status === "deleted"}
+                      <p class:text-status-danger={result.analysis.reason === "uncertain"}>{analysisText(result.analysis)}</p>
+                    {:else if missing(result.targetSessionId)}
+                      <p>Фоновый разговор недоступен</p>
+                    {:else if result.analysis}
                       <div class={["failed","uncertain","interrupted","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(result.analysis)}
                       </div>

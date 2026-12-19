@@ -33,6 +33,7 @@
     snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
+    hasScheduleSession?: (nodeId: string, sessionId: string) => boolean;
     onScheduleLink?: (nodeId: string, sessionId: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
     scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule">;
@@ -67,6 +68,7 @@
     firstSend,
     summary,
     scheduleApi,
+    hasScheduleSession,
     onScheduleLink,
     onOpenTurn,
     signals,
@@ -499,6 +501,7 @@
               <SessionSchedules
                 api={scheduleApi}
                 {onOpenTurn}
+                {hasScheduleSession}
                 {onScheduleLink}
                 {summary}
                 owner={nodeDisplayName ?? node.name}

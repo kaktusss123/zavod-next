@@ -101,6 +101,7 @@ func (e DeliveryEvidence) Valid() bool {
 const (
 	DeliveryErrorAttachmentVerificationFailed = "attachment_verification_failed"
 	DeliveryErrorPayloadTooLarge              = "payload_too_large"
+	DeliveryErrorAnalysisTargetChanged        = "analysis_target_changed"
 )
 
 type DeliverySourceKind string

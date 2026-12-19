@@ -1681,7 +1681,17 @@
         oncompositionend={() => {
           isComposing = false;
         }}
+        onbeforeinput={(e) => {
+          const box = e.currentTarget;
+          if (box.selectionStart === box.selectionEnd || !e.inputType?.startsWith("insert")) return;
+          // With field-sizing:content, replacing a selection can briefly empty
+          // the field and clamp the feed's scroll position before input fires.
+          box.style.minHeight = box.getBoundingClientRect().height + "px";
+          // A cancelled edit may never emit input.
+          requestAnimationFrame(() => { box.style.minHeight = ""; });
+        }}
         oninput={(e) => {
+          e.currentTarget.style.minHeight = "";
           if (textareaReadonly) return;
           setActiveDraftText(e.currentTarget.value);
           syncTextareaCursor();

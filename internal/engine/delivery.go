@@ -414,6 +414,17 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	return e.runDirectSend(ctx, work)
 }
 
+func launchFailureCode(err error, fallback string) string {
+	switch {
+	case errors.Is(err, domain.ErrPayloadTooLarge):
+		return domain.DeliveryErrorPayloadTooLarge
+	case errors.Is(err, domain.ErrAnalysisTargetChanged):
+		return domain.DeliveryErrorAnalysisTargetChanged
+	default:
+		return fallback
+	}
+}
+
 type directSendWork struct {
 	analysisRule *domain.Schedule
 	versions     []domain.ScheduleVersion
@@ -456,11 +467,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			&work.handoffPath, &work.handoffBrief, baseDriverText, cmd.Attachments,
 		)
 		if err != nil {
-			code := "launch_unavailable"
-			if errors.Is(err, domain.ErrPayloadTooLarge) {
-				code = domain.DeliveryErrorPayloadTooLarge
-			}
-			e.finishUnsentIntake(work.attemptID, code)
+			e.finishUnsentIntake(work.attemptID, launchFailureCode(err, "launch_unavailable"))
 			return domain.SubmitInputResult{}, err
 		}
 	}

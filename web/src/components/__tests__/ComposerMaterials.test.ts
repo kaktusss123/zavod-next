@@ -168,6 +168,25 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     return field;
   }
 
+  it("keeps the draft height while replacing selected text, then allows shrinkage", async () => {
+    await mountApp(createTestStores(), 390);
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
+    typeAt(box, "First line\nSecond line\nThird line");
+    await flushAll();
+    const measure = vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 118));
+    const replace = () => box.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true, inputType: "insertText", data: "Short",
+    }));
+    replace();
+    expect(measure).not.toHaveBeenCalled();
+    box.select();
+    replace();
+    expect(box.style.minHeight).toBe("118px");
+    typeAt(box, "Short");
+    expect(box.style.minHeight).toBe("");
+    expect(box.value).toBe("Short");
+  });
+
   it("routes a missing Jira login to the draft node's settings without changing the message", async () => {
     const atlassian = jiraApi();
     atlassian.status.mockResolvedValue({ connections: [{ ...jira, product: "confluence" }] });

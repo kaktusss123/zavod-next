@@ -510,6 +510,10 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 	var total int64
 
 	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+		// Repair reservations left behind by earlier versions on deletion.
+		if err := q.SettleDeletedPlaybookAttempts(ctx, ""); err != nil {
+			return fmt.Errorf("repair deleted playbook attempts: %w", err)
+		}
 		now := s.now()
 		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}

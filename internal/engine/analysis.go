@@ -17,8 +17,22 @@ func analysisPlan(state domain.SessionSchedules, r domain.Schedule, target domai
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
+func currentAnalysisTarget(d domain.AnalysisDriver, s domain.Session, approved *domain.AnalysisTarget) (domain.AnalysisTarget, string) {
+	t, err := d.AnalysisTarget(s)
+	if err != nil {
+		return domain.AnalysisTarget{}, "configuration"
+	}
+	if approved != nil && *approved != t {
+		return domain.AnalysisTarget{}, domain.DeliveryErrorAnalysisTargetChanged
+	}
+	return t, ""
+}
+
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {
-	if state.Archived || domain.IsAgent(ctx) || state.Background != nil || len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Watch != nil && r.State == domain.ScheduleActive })) {
+	if state.Archived || domain.IsAgent(ctx) {
+		return
+	}
+	if !state.AnalysisOnly && len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Watch != nil && r.State == domain.ScheduleActive })) {
 		return
 	}
 	s, err := e.store.GetSession(ctx, state.SessionID)
@@ -34,9 +48,9 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 		state.AnalysisReason = "history_required"
 		return
 	}
-	t, err := d.AnalysisTarget(s)
-	if err != nil || s.Analysis != nil && *s.Analysis != t {
-		state.AnalysisReason = "configuration"
+	t, reason := currentAnalysisTarget(d, s, s.Analysis)
+	if reason != "" || state.Background != nil {
+		state.AnalysisReason = reason
 		return
 	}
 	state.AnalysisTarget = &t
@@ -140,13 +154,7 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 	e.commitPublishMu.Lock()
 	defer func() {
 		e.commitPublishMu.Unlock()
-		// Return from the first grant with the ordinary process retired.
-		if closed != nil {
-			select {
-			case <-closed:
-			case <-ctx.Done():
-			}
-		}
+		waitForRetirement(ctx, closed)
 	}()
 	s, err := e.store.GetSession(ctx, id)
 	if err != nil {
@@ -180,6 +188,17 @@ func (e *Engine) changeAnalysis(ctx context.Context, id string, c domain.Schedul
 	}
 	closed = e.retireForAnalysis(id)
 	return nil
+}
+
+// Wait outside commitPublishMu. After the first grant, immediate actions
+// such as archiving must not collide with the previous idle process.
+func waitForRetirement(ctx context.Context, closed <-chan struct{}) {
+	if closed != nil {
+		select {
+		case <-closed:
+		case <-ctx.Done():
+		}
+	}
 }
 
 func (e *Engine) retireForAnalysis(id string) <-chan struct{} {
@@ -227,8 +246,8 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 			d, ok := e.drivers[s.Harness].(domain.AnalysisDriver)
 			if !ok || s.Analysis == nil {
 				reason = "configuration"
-			} else if t, err := d.AnalysisTarget(s); err != nil || t != *s.Analysis {
-				reason = "configuration"
+			} else {
+				_, reason = currentAnalysisTarget(d, s, s.Analysis)
 			}
 		}
 	}

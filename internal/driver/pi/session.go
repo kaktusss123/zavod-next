@@ -630,6 +630,8 @@ func deliveryOutcome(written bool, err error) domain.DeliveryOutcome {
 		code = domain.DeliveryErrorPayloadTooLarge
 	case errors.Is(err, domain.ErrBadRequest):
 		code = "bad_request"
+	case errors.Is(err, domain.ErrAnalysisTargetChanged):
+		code = domain.DeliveryErrorAnalysisTargetChanged
 	case errors.Is(err, domain.ErrForbidden):
 		code = "forbidden"
 	case errors.Is(err, domain.ErrLaunchSuperseded):

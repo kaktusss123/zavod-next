@@ -72,12 +72,24 @@
     {/if}
   </div>
   {#if draft}
-    <form class="space-y-2" onsubmit={e => { e.preventDefault(); void submit({action:"save_playbook",playbook:draft}); }}>
+    {@const latest = current(draft.id)}
+    {@const conflict = draft.id && latest?.version !== draft.version}
+    <form class="space-y-2" onsubmit={e => { e.preventDefault(); if (!conflict) void submit({action:"save_playbook",playbook:draft}); }}>
       <label>Название<input required maxlength="100" bind:value={draft.name} /></label>
       <label>Текст инструкции<textarea required rows="4" maxlength="4000" bind:value={draft.text}></textarea></label>
       <p>Сохранение не запускает Pi. В действующих правилах останется прежняя редакция.</p>
-      {#if draft.id && current(draft.id)?.version !== draft.version}
-        <p role="alert">Редакция изменилась. Сохраните текст как новую инструкцию.</p>
+      {#if conflict}
+        <p role="alert">Редакция изменилась. Ваш черновик остался в форме.</p>
+        {#if latest}
+          {#key latest.version}
+            <details class="space-y-2">
+              <summary class="cursor-pointer py-1 text-accent">Сравнить с v{latest.version} · {latest.name}</summary>
+              <div class="max-h-40 overflow-auto whitespace-pre-wrap rounded-md bg-white/5 p-2">{latest.text}</div>
+              <p>В следующую редакцию войдут название и текст из формы. Перенесите нужные изменения вручную.</p>
+              <button type="button" onclick={() => { if (draft) draft.version = latest.version; }}>Править поверх v{latest.version}</button>
+            </details>
+          {/key}
+        {/if}
         <button type="button" onclick={() => { if (draft) draft = {name:draft.name, text:draft.text}; }}>Как новую</button>
       {:else}
         <button class="primary" disabled={busy || !draft.text.trim() || !draft.name.trim()}>Сохранить инструкцию</button>

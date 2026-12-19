@@ -189,4 +189,29 @@ func TestPlaybookInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify(change(check), 0, 0)
+
+	// A same-session rule retires the owner's ordinary Pi process. Its
+	// acknowledgement must leave an idle session ready for archiving.
+	same := change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Daily summary", Zone: "UTC", At: time.Now().UTC().Add(11 * time.Hour).Format("15:04"), Daily: true,
+		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1,
+	}})
+	for _, daily := range same.Rules {
+		if daily.ID == rule.ID {
+			continue
+		}
+		drv.mu.Lock()
+		drv.onClose = func(_ *scriptedSession, _ context.Context) error {
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		}
+		drv.mu.Unlock()
+		change(domain.ScheduleChange{Action: "approve_analysis", RuleID: daily.ID, Plan: daily.AnalysisPlan, Limit: 1})
+		hide := true
+		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Archived: &hide}); err != nil {
+			t.Fatalf("archive immediately after approval: %v", err)
+		}
+		return
+	}
+	t.Fatal("same-session playbook rule missing")
 }

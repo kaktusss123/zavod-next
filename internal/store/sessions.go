@@ -578,6 +578,14 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 		if err := q.MarkCommandTargetsDeleted(ctx, sessionID); err != nil {
 			return fmt.Errorf("preserve command outcomes on deletion: %w", err)
 		}
+		seq, err := q.IncrementLastSeq(ctx)
+		if err != nil {
+			return fmt.Errorf("allocate deletion sequence: %w", err)
+		}
+		// The origin link is still available until the target is deleted.
+		if err = q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
+			return err
+		}
 		secretStorageNames, err := q.ListSessionSecretStorageNames(ctx, sessionID)
 		if err != nil {
 			return fmt.Errorf("list session secret files before delete: %w", err)
@@ -590,9 +598,8 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 			return fmt.Errorf("delete session %q: %w", sessionID, domain.ErrNotFound)
 		}
 
-		seq, err := q.IncrementLastSeq(ctx)
-		if err != nil {
-			return fmt.Errorf("increment seq after delete: %w", err)
+		if err = q.SettleDeletedPlaybookAttempts(ctx, sessionID); err != nil {
+			return fmt.Errorf("settle deleted playbook attempts: %w", err)
 		}
 
 		res = domain.DeleteResult{

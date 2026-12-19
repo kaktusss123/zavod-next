@@ -502,6 +502,32 @@ func (q *Queries) SettleAnalysis(ctx context.Context, arg SettleAnalysisParams) 
 	return err
 }
 
+const settleDeletedPlaybookAttempts = `-- name: SettleDeletedPlaybookAttempts :exec
+UPDATE playbook_attempts
+SET charge=CASE WHEN EXISTS (
+ SELECT 1 FROM command_intake c
+ WHERE c.attempt_id=playbook_attempts.attempt_id AND c.attempt_id<>''
+ AND c.operation='submit_input' AND c.target_deleted=1
+ AND (c.delivery_state='not_sent' OR (c.delivery_state='dispatching' AND c.write_possible=0))
+) THEN 0 ELSE 1 END
+WHERE charge IS NULL AND attempt_id IN (
+ SELECT c.attempt_id FROM command_intake c
+ WHERE c.session_id=?1 AND c.target_deleted=1 AND c.attempt_id<>''
+ UNION ALL
+ -- Only startup recovery inspects reservations for all sessions.
+ SELECT p.attempt_id FROM playbook_attempts p WHERE ?1='' AND p.charge IS NULL
+) AND NOT EXISTS (
+ SELECT 1 FROM delivery_attempts d WHERE d.attempt_id=playbook_attempts.attempt_id
+)
+`
+
+// Deletion keeps the intake, but cascades the target's delivery attempts.
+// A missing receipt cannot prove that no write occurred.
+func (q *Queries) SettleDeletedPlaybookAttempts(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, settleDeletedPlaybookAttempts, sessionID)
+	return err
+}
+
 const signalAnalysisChange = `-- name: SignalAnalysisChange :exec
 UPDATE session_schedule_access SET seq=?1
 WHERE (session_schedule_access.session_id=?2 AND analysis<>'') OR session_schedule_access.session_id=(
