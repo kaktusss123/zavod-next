@@ -83,6 +83,23 @@ func (s *Session) observedVersion() uint64 {
 	return s.observedSeq
 }
 
+func (s *Session) revokeAutoApproveLocked() {
+	s.autoApprove = false
+	s.autoApproveMode = ""
+	s.modeRevision++
+}
+
+func (s *Session) revokeAutoApproveIfIncompatibleLocked(prevBase, mode string) {
+	activeBase := s.autoApproveMode
+	if activeBase == "" {
+		activeBase = prevBase
+	}
+	if s.autoApproveBase == "" ||
+		(mode != "" && mode != activeBase && mode != s.autoApproveBase) {
+		s.revokeAutoApproveLocked()
+	}
+}
+
 func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,17 +149,11 @@ func (s *Session) applyObservedUpdate(sessionID string, update sessionUpdate) {
 	}
 	// A different native mode must not inherit the user's approval policy.
 	// An unrelated partial config snapshot need not mention mode at all.
-	activeBase := s.autoApproveMode
-	if activeBase == "" {
-		activeBase = prevBase
+	mode := ""
+	if s.observed != nil {
+		mode = s.observed.PermissionMode
 	}
-	if s.autoApproveBase == "" ||
-		(s.observed != nil && s.observed.PermissionMode != "" &&
-			s.observed.PermissionMode != activeBase && s.observed.PermissionMode != s.autoApproveBase) {
-		s.autoApprove = false
-		s.autoApproveMode = ""
-		s.modeRevision++
-	}
+	s.revokeAutoApproveIfIncompatibleLocked(prevBase, mode)
 	s.observedSeq++
 }
 
@@ -158,6 +169,9 @@ func (s *Session) reconcileObservedSetter(beforeSeq uint64, returned *domain.Exe
 			s.observed = intersectObserved(s.observed, returned)
 		} else {
 			s.observed = returned
+		}
+		if s.autoApprove && returned != nil && returned.PermissionMode != "" {
+			s.revokeAutoApproveIfIncompatibleLocked(s.autoApproveBase, returned.PermissionMode)
 		}
 		return
 	}

@@ -435,9 +435,7 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 	useConfigOption := s.modeUseConfigOption
 	modeConfigID := s.modeConfigID
 	// Revocation takes effect even when the next native setter fails.
-	s.autoApprove = false
-	s.autoApproveMode = ""
-	s.modeRevision++
+	s.revokeAutoApproveLocked()
 	revision := s.modeRevision
 	enable := mode == domain.PermissionModeZavodAutoApprove
 	if enable {
@@ -473,6 +471,17 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 
 func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpcStdioTransport, m sessionMetadata, opts sessionOptions) (string, error) {
 	nativeID := s.NativeSessionID()
+	// Activate explicit zavod-auto-approve before model/thought setters so a
+	// belated config_option_update from those setters cannot carry the prior
+	// native mode into SetPermissionMode and cause a false ErrConflict.
+	// Startup runs with s.turn == nil (stray permission requests are refused),
+	// and live auto-approval is verified again after all options complete.
+	initialAutoApprove := strings.TrimSpace(s.spec.PermissionMode) == domain.PermissionModeZavodAutoApprove
+	if initialAutoApprove {
+		if err := s.SetPermissionMode(ctx, s.spec.PermissionMode); err != nil {
+			return "", err
+		}
+	}
 
 	model, thought := opts.model.CurrentValue, opts.thought.CurrentValue
 	if model == "" {
@@ -514,8 +523,20 @@ func (s *Session) applyInitialOptions(ctx context.Context, tr *transport.JsonRpc
 	}
 	s.activeModelID = strings.TrimSpace(model)
 	s.activeThinkingLevel = strings.TrimSpace(thought)
+	autoApproveOK := s.autoApprove && !s.closed &&
+		s.autoApproveBase != "" && s.autoApproveMode != "" &&
+		(s.observed == nil || s.observed.PermissionMode == "" || s.observed.PermissionMode == s.autoApproveMode)
+	if initialAutoApprove && !autoApproveOK && s.autoApprove {
+		s.revokeAutoApproveLocked()
+	}
 	s.mu.Unlock()
 
+	if initialAutoApprove {
+		if !autoApproveOK {
+			return "", fmt.Errorf("%w: agy changed mode during initial options", domain.ErrConflict)
+		}
+		return model, nil
+	}
 	if err := s.SetPermissionMode(ctx, s.spec.PermissionMode); err != nil {
 		return "", err
 	}

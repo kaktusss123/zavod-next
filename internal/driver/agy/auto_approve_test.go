@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/store"
 )
@@ -272,4 +274,117 @@ func TestZavodAutoApproveLive(t *testing.T) {
 	if got := string(frames[len(frames)-1].Result); got != `{"outcome":{"outcome":"cancelled"}}` {
 		t.Fatalf("secret request must be refused despite wildcard and auto-approval, got %s", got)
 	}
+}
+
+func TestZavodAutoApproveStartupOrderAndConflicts(t *testing.T) {
+	t.Run("belated thought_level config update avoided, nil turn refused, and active consent revokes on default", func(t *testing.T) {
+		cfg, log := fakeConfig(t, "belated-thought-config")
+		sink := recordingSink()
+		s := startSession(t, New(cfg), domain.LaunchSpec{
+			ModelID:        "pro",
+			ThinkingLevel:  "off",
+			PermissionMode: domain.PermissionModeZavodAutoApprove,
+		}, sink).(*Session)
+
+		frames := wantMethods(t, log,
+			"initialize",
+			"session/new",
+			"session/set_mode",
+			"session/set_config_option",
+			"session/set_config_option",
+		)
+		if !strings.Contains(string(frames[2].Params), `"modeId":"auto"`) {
+			t.Fatalf("session/set_mode params = %s, want auto", frames[2].Params)
+		}
+
+		// With s.turn == nil, a stray permission request must be refused even when autoApprove is armed.
+		s.handleServerRequest(transport.IncomingRequest{
+			RawID:  json.RawMessage(`"nil-turn-perm"`),
+			IDKey:  "string:nil-turn-perm",
+			Method: permissionMethod,
+			Params: json.RawMessage(`{"sessionId":"native-1","toolCall":{"toolCallId":"tc-nil","kind":"execute","title":"Run git status","rawInput":{"CommandLine":"git status"}},"options":[{"optionId":"option-A","name":"Allow once","kind":"allow_once"}]}`),
+		})
+		select {
+		case dlg := <-sink.dialogs:
+			t.Fatalf("unexpected dialog opened with nil turn: %+v", dlg)
+		default:
+		}
+
+		check := func(turn string, wantAuto bool) {
+			t.Helper()
+			send(t, s, t.Context(), turn, "permission")
+			d := receive(t, sink.dialogs)
+			if d.AutoApproveOnce != wantAuto {
+				t.Fatalf("%s: AutoApproveOnce = %v, want %v", turn, d.AutoApproveOnce, wantAuto)
+			}
+			if res := s.RespondDialog(t.Context(), d.RequestID, []byte(`{"decision":"cancel"}`), domain.DeliveryGuard{}); res.Err != nil {
+				t.Fatal(res.Err)
+			}
+			terminal(t, sink, turn)
+		}
+
+		check("initial", true)
+		var sawRefusal bool
+		for _, frame := range readFrames(t, log) {
+			if string(frame.ID) == `"nil-turn-perm"` && string(frame.Result) == `{"outcome":{"outcome":"cancelled"}}` {
+				sawRefusal = true
+			}
+		}
+		if !sawRefusal {
+			t.Fatal("expected cancelled refusal for nil-turn permission request")
+		}
+		// Negative control: real mode change on already-active consent revokes auto-approval.
+		s.handleNotification("session/update", configUpdateRaw("native-1",
+			`[{"id":"mode","currentValue":"default","options":[{"value":"default"},{"value":"auto"},{"value":"plan"}]}]`))
+		check("after-downgrade", false)
+	})
+
+	t.Run("contradictory synchronous setter reply during startup fails closed", func(t *testing.T) {
+		cfg, _ := fakeConfig(t, "confirmed-options")
+		sink := recordingSink()
+		_, err := New(cfg).Start(t.Context(), domain.LaunchSpec{
+			ThinkingLevel:  "off",
+			PermissionMode: domain.PermissionModeZavodAutoApprove,
+		}, nil, sink)
+		if !errors.Is(err, domain.ErrConflict) {
+			t.Fatalf("Start(confirmed-options) error = %v, want ErrConflict", err)
+		}
+	})
+
+	t.Run("reconcileObservedSetter revokes active autoApprove on incompatible reply", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			base      string
+			active    string
+			replyMode string
+			wantAuto  bool
+		}{
+			{"plan revokes auto", "auto", "auto", "plan", false},
+			{"default revokes auto", "auto", "auto", "default", false},
+			{"fallback default stays active", "auto", "default", "default", true},
+			{"omitted mode stays active", "auto", "auto", "", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newSession(Config{}, domain.LaunchSpec{}, nil, "")
+				s.mu.Lock()
+				s.nativeID = "native-1"
+				s.autoApproveBase = tc.base
+				s.autoApproveMode = tc.active
+				s.autoApprove = true
+				s.observed = &domain.ExecutionSettings{ModelID: "pro", PermissionMode: tc.active}
+				s.mu.Unlock()
+
+				before := s.observedVersion()
+				s.handleNotification("session/update", modeUpdateRaw("native-1", tc.active))
+				s.reconcileObservedSetter(before, &domain.ExecutionSettings{ModelID: "pro", PermissionMode: tc.replyMode}, true, setterTargetModel, "pro")
+
+				s.mu.Lock()
+				gotAuto := s.autoApprove
+				s.mu.Unlock()
+				if gotAuto != tc.wantAuto {
+					t.Fatalf("autoApprove = %v, want %v", gotAuto, tc.wantAuto)
+				}
+			})
+		}
+	})
 }

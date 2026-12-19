@@ -102,6 +102,7 @@ func runACPHelper(t *testing.T, mode string) int {
 	var stopSecretPermPending bool
 	var latePending map[string]bool
 	curModel, curThought, curMode := "flash", "low", "default"
+	deferredConfigMode := ""
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 4096), transport.DefaultMaxWriteFrameBytes)
 	for sc.Scan() {
@@ -174,15 +175,12 @@ func runACPHelper(t *testing.T, mode string) int {
 				reply(inbound.ID, struct{}{})
 			}
 		case "session/set_config_option":
-			if mode == "config-conflict" {
+			switch mode {
+			case "config-conflict":
 				reply(inbound.ID, json.RawMessage(`{"configOptions":[{"id":"access","category":"mode","currentValue":"plan"}]}`))
-				continue
-			}
-			if mode == "mode-conflict" {
+			case "mode-conflict":
 				reply(inbound.ID, json.RawMessage(`{"modes":{"currentModeId":"plan"}}`))
-				continue
-			}
-			if mode == "confirmed-options" {
+			case "confirmed-options":
 				var params struct {
 					ConfigID string `json:"configId"`
 					Value    string `json:"value"`
@@ -207,12 +205,38 @@ func runACPHelper(t *testing.T, mode string) int {
 					{"id": "thought_level", "currentValue": curThought},
 					{"id": "mode", "currentValue": curMode},
 				}})
-			} else {
+			case "belated-thought-config":
+				deferredConfigMode = curMode
+				reply(inbound.ID, struct{}{})
+			default:
 				reply(inbound.ID, struct{}{})
 			}
 		case "session/set_mode", "session/close":
 			if mode == "reject-plan" && strings.Contains(string(inbound.Params), `"modeId":"plan"`) {
 				fail(inbound.ID, -32602, "Rejected mode")
+				continue
+			}
+			if inbound.Method == "session/set_mode" && mode == "belated-thought-config" {
+				var params struct {
+					ModeID string `json:"modeId"`
+				}
+				if err := json.Unmarshal(inbound.Params, &params); err != nil {
+					t.Fatal(err)
+				}
+				if deferredConfigMode != "" {
+					update(map[string]any{
+						"sessionUpdate": "config_option_update",
+						"configOptions": []map[string]any{{"id": "mode", "currentValue": deferredConfigMode}},
+					})
+					deferredConfigMode = ""
+				}
+				curMode = params.ModeID
+				update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": curMode})
+				reply(inbound.ID, struct{}{})
+				update(map[string]any{
+					"sessionUpdate": "config_option_update",
+					"configOptions": []map[string]any{{"id": "mode", "currentValue": curMode}},
+				})
 				continue
 			}
 			reply(inbound.ID, struct{}{})
@@ -650,6 +674,9 @@ func runACPHelper(t *testing.T, mode string) int {
 					reply(outstanding, map[string]string{"stopReason": "end_turn"})
 					outstanding = nil
 				}
+				continue
+			}
+			if string(inbound.ID) == `"nil-turn-perm"` {
 				continue
 			}
 			if stopSecretPermPending && string(inbound.ID) == `"stop-secret-perm"` {
