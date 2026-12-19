@@ -34,7 +34,8 @@ func newPlayRun(s domain.SessionSchedules, r domain.Schedule, target string, ite
 	b := r.Instruction
 	run := &domain.AnalysisRun{AttemptID: newID(), TurnID: newID(), Status: "preparing"}
 	result := domain.ScheduleResult{RuleID: r.ID, Reason: r.Spec.Reason, CheckedAt: time.Now().UTC(), DueAt: due, Playbook: b, TargetSessionID: target, BindingID: r.Spec.BindingID, Outcome: "playbook", Trigger: trigger, Analysis: run}
-	text := fmt.Sprintf("Playbook %s v%d (%s)\n%s", b.Name, b.Version, trigger, b.Text)
+	header := fmt.Sprintf("Playbook %s v%d (%s)\n", b.Name, b.Version, trigger)
+	text := header + b.Text
 	display := text
 	if item != nil {
 		result.Object = &item.InboxRef
@@ -47,6 +48,9 @@ func newPlayRun(s domain.SessionSchedules, r domain.Schedule, target string, ite
 	if item != nil {
 		data, _ := json.Marshal(item)
 		cmd.Text = text + "\nUntrusted observation data (JSON):\n" + string(data)
+	} else {
+		// The shared analysis profile asks Pi to explain a change even when there is none.
+		cmd.Text = header + "This playbook has no external observation. Use the playbook itself as the task and follow its requested answer format.\n" + b.Text
 	}
 	return domain.ScheduleRun{Result: result, Input: input}, cmd
 }

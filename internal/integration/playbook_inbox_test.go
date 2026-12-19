@@ -104,6 +104,9 @@ func TestPlaybookManualRetainsWorkingSession(t *testing.T) {
 	if bg == nil || bg == work || len(bg.projects) != 0 || len(bg.inputs()) != 1 || !strings.Contains(bg.inputs()[0].Text, b.Text) || strings.Contains(bg.inputs()[0].Text, "owner message") {
 		t.Fatal("expected a separate instruction without owner context")
 	}
+	if !strings.Contains(bg.inputs()[0].Text, "no external observation") {
+		t.Fatal("manual playbook did not distinguish the task from a change notification")
+	}
 	if err := bg.completeLatestTurn(ctx, "private analysis"); err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +227,9 @@ func TestPlaybookInbox(t *testing.T) {
 		inputs := s.inputs()
 		if len(inputs) != 1 || inputs[0].TurnID != r.Analysis.TurnID || !strings.Contains(inputs[0].Text, instruction) || strings.Contains(inputs[0].Text, "private-owner-history") {
 			t.Fatalf("unexpected input for %s: %+v", target, inputs)
+		}
+		if strings.Contains(inputs[0].Text, "no external observation") || !strings.Contains(inputs[0].Text, "Untrusted observation data") {
+			t.Fatalf("missing observation boundary for %s", target)
 		}
 		marker, ok := markers[r.Object.ID]
 		if !ok || !strings.Contains(inputs[0].Text, marker.want) || strings.Contains(inputs[0].Text, marker.exclude) {
