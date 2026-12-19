@@ -22,6 +22,7 @@ import {
   formatWaitingAgeLabel,
   getNodeSummaryFreshness,
   getSessionStatusChangedAt,
+  matchesSessionFilter,
   sanitizeSessionPreview,
   sessionAddressKey,
   stripMarkdownLinks,
@@ -85,6 +86,65 @@ describe("sessionList domain rules", () => {
     expect(classifySessionTone(withResult)).toBe("result");
 
     expect(classifySessionTone({ ...withResult, status: "running" })).toBe("running");
+
+    // Idle parent with an active subagent stays running (not blue result),
+    // while parent execution error and pending dialog still outrank running.
+    expect(
+      classifySessionTone({ ...withResult, status: "idle", runningSubagentCount: 1 }),
+    ).toBe("running");
+    expect(
+      classifySessionTone({ ...withResult, status: "error", runningSubagentCount: 1 }),
+    ).toBe("error");
+    expect(
+      classifySessionTone({
+        ...withResult,
+        status: "idle",
+        runningSubagentCount: 1,
+        pendingDialogsCount: 1,
+      }),
+    ).toBe("attention");
+    expect(
+      matchesSessionFilter(
+        { ...withResult, status: "idle", runningSubagentCount: 1 },
+        "Mac",
+        "",
+        "running",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSessionFilter(
+        { ...withResult, status: "stopping", runningSubagentCount: 1 },
+        "Mac",
+        "",
+        "running",
+      ),
+    ).toBe(false);
+    expect(
+      matchesSessionFilter(
+        {
+          ...withResult,
+          status: "idle",
+          runningSubagentCount: 1,
+          pendingDialogsCount: 1,
+        },
+        "Mac",
+        "",
+        "waiting_input",
+      ),
+    ).toBe(true);
+    expect(
+      matchesSessionFilter(
+        {
+          ...withResult,
+          status: "idle",
+          runningSubagentCount: 1,
+          pendingDialogsCount: 1,
+        },
+        "Mac",
+        "",
+        "running",
+      ),
+    ).toBe(false);
 
     expect(
       classifySessionTone({

@@ -142,6 +142,49 @@ function clearConfirmedSubmission(
   host.onInputAccepted?.(submission.nodeId, submission.sessionId);
 }
 
+function restoreDraftIfClearedOnDispatch(
+  draft: SessionDraft,
+  submission: PendingSubmission,
+): Pick<SessionDraft, "text" | "uploads" | "selectedSecretFileIds"> {
+  if (
+    !submission.fromDraft ||
+    draft.text !== "" ||
+    draft.uploads.length > 0 ||
+    draft.selectedSecretFileIds.length > 0
+  ) {
+    return {
+      text: draft.text,
+      uploads: draft.uploads,
+      selectedSecretFileIds: draft.selectedSecretFileIds,
+    };
+  }
+  if (
+    submission.draftEditSeq !== undefined &&
+    draft.draftEditSeq !== submission.draftEditSeq
+  ) {
+    return {
+      text: draft.text,
+      uploads: draft.uploads,
+      selectedSecretFileIds: draft.selectedSecretFileIds,
+    };
+  }
+  return {
+    text: submission.text,
+    uploads: submission.attachments.map((att) => ({
+      localId: att.id,
+      file: null,
+      name: att.name,
+      sizeBytes: att.sizeBytes,
+      mimeType: att.mimeType,
+      status: "accepted" as const,
+      ref: { ...att },
+      error: null,
+      reconciling: false,
+    })),
+    selectedSecretFileIds: [...(submission.secretFileIds ?? [])],
+  };
+}
+
 /**
  * Idempotently applies a submission outcome from either an HTTP acceptance
  * response or ordered WebSocket session history so both paths converge to the
@@ -160,7 +203,9 @@ export function applySubmissionOutcome(
 
   if (outcome.kind === "dispatching") {
     // Phase 1 accepted while Phase 2 is still in flight: never downgrade a
-    // terminal owner_uncertain state, and preserve the draft text untouched.
+    // terminal owner_uncertain state, and clear an unmodified draft once
+    // queued into the feed (preserving the payload on pendingSubmission for
+    // recovery if Phase 2 ends in not_sent or uncertain).
     if (draft.ownerUncertain) {
       if (nextAttemptId !== draft.deliveryAttemptId) {
         host.writeDraft(key, {
@@ -170,8 +215,16 @@ export function applySubmissionOutcome(
       }
       return;
     }
+    const latestAttachments = getAcceptedAttachments(draft.uploads);
+    const shouldClearDraft = shouldClearDraftAfterConfirm(
+      submission,
+      draft,
+      latestAttachments,
+      hasIncompleteSessionUploads(draft.uploads),
+    );
     const nextSubmitting = fromHttp ? false : draft.submitting;
     if (
+      !shouldClearDraft &&
       draft.pendingSubmission?.commandId === submission.commandId &&
       draft.pendingSubmission?.requestSeq === submission.requestSeq &&
       draft.deliveryAttemptId === nextAttemptId &&
@@ -188,6 +241,9 @@ export function applySubmissionOutcome(
     host.writeDraft(key, {
       ...draft,
       ...IDLE_SUBMISSION_FIELDS,
+      text: shouldClearDraft ? "" : draft.text,
+      uploads: shouldClearDraft ? [] : draft.uploads,
+      selectedSecretFileIds: shouldClearDraft ? [] : draft.selectedSecretFileIds,
       pendingSubmission: submission,
       submitting: nextSubmitting,
       deliveryAttemptId: nextAttemptId,
@@ -196,9 +252,11 @@ export function applySubmissionOutcome(
   }
 
   if (outcome.kind === "not_sent") {
+    const restored = restoreDraftIfClearedOnDispatch(draft, submission);
     host.writeDraft(key, {
       ...draft,
       ...IDLE_SUBMISSION_FIELDS,
+      ...restored,
       error: outcome.message,
       notSent: true,
     });
@@ -211,6 +269,7 @@ export function applySubmissionOutcome(
   }
 
   if (outcome.kind === "owner_uncertain") {
+    const restored = restoreDraftIfClearedOnDispatch(draft, submission);
     if (
       draft.pendingSubmission?.commandId === submission.commandId &&
       draft.pendingSubmission?.requestSeq === submission.requestSeq &&
@@ -218,13 +277,17 @@ export function applySubmissionOutcome(
       draft.submitting === false &&
       draft.ownerUncertain &&
       draft.outcomeUncertain &&
-      draft.error === outcome.message
+      draft.error === outcome.message &&
+      draft.text === restored.text &&
+      draft.uploads === restored.uploads &&
+      draft.selectedSecretFileIds === restored.selectedSecretFileIds
     ) {
       return;
     }
     host.writeDraft(key, {
       ...draft,
       ...IDLE_SUBMISSION_FIELDS,
+      ...restored,
       pendingSubmission: submission,
       deliveryAttemptId: nextAttemptId,
       error: outcome.message,
@@ -267,15 +330,16 @@ export async function executeSessionSubmission(
   const startRestartEpoch =
     host.getRestartEpoch?.(submission.nodeId, submission.sessionId) ?? 0;
   const current = host.readDraft(key) ?? defaultSessionDraft();
-  const wasUncertain = current.outcomeUncertain;
+  const sameCommand = current.pendingSubmission?.commandId === submission.commandId;
+  const wasUncertain = sameCommand && current.outcomeUncertain;
 
   host.writeDraft(key, {
     ...current,
     ...IDLE_SUBMISSION_FIELDS,
     pendingSubmission: submission,
     submitting: true,
-    deliveryAttemptId: current.deliveryAttemptId,
-    outcomeUncertain: current.outcomeUncertain,
+    deliveryAttemptId: sameCommand ? current.deliveryAttemptId : null,
+    outcomeUncertain: wasUncertain,
   });
 
   try {

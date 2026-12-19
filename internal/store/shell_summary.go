@@ -87,7 +87,7 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 	}
 
 	var result *domain.SessionResultPreview
-	if !isActiveSessionStatus(status) && r.ResultTurnID != "" {
+	if !isActiveSessionStatus(status) && runningSubagentCount == 0 && r.ResultTurnID != "" {
 		switch domain.SessionResultStatus(r.ResultStatus) {
 		case domain.SessionResultStatusCompleted, domain.SessionResultStatusFailed:
 			result = &domain.SessionResultPreview{

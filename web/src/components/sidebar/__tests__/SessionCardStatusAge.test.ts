@@ -433,11 +433,19 @@ describe("SessionCard completed status age", () => {
         expect(card).not.toBeNull();
         expect(card?.querySelector('[data-testid="card-status-age"]')).toBeNull();
       }
+      const subagentCard = host.querySelector<HTMLElement>(
+        '[data-testid="session-card-node-local-sess-with-subagent"]',
+      )!;
+      expect(subagentCard.dataset.tone).toBe("running");
       expect(
-        host.querySelector(
-          '[data-testid="session-card-node-local-sess-with-subagent"] [data-testid="card-activity-bars"]',
-        ),
+        subagentCard.querySelector('[data-testid="card-activity-bars"]'),
       ).not.toBeNull();
+      expect(
+        subagentCard.querySelector(
+          '[data-testid="session-snooze-btn-node-local-sess-with-subagent"]',
+        ),
+      ).toBeNull();
+      expect(subagentCard.textContent).not.toContain("Implemented and verified.");
     } finally {
       for (const comp of mounted) {
         unmount(comp);
