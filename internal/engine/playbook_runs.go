@@ -68,17 +68,15 @@ func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now
 		old, ok := r.Playback.Positions[item.ID]
 		if ok {
 			hash := fingerprint(item)
-			if old.Missing {
-				old.Missing = false
-				r.Playback.Positions[item.ID] = old
-			}
-			if old.Fingerprint == hash {
+			// A returning pending version needs a signal. Reverting to the
+			// version already handled in this conversation does not.
+			if hash != old.Original && (old.Missing || hash != old.Fingerprint) {
+				check.Updated++
+			} else {
 				check.Duplicates++
-				continue
 			}
-			old.Fingerprint, old.Version = hash, item.Version
+			old.Fingerprint, old.Version, old.Missing = hash, item.Version, false
 			r.Playback.Positions[item.ID] = old
-			check.Updated++
 			continue
 		}
 		if len(next) >= min(2, available) {

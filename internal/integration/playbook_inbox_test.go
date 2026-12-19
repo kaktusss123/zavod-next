@@ -1262,6 +1262,14 @@ func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
 	if fuV3 == nil || fuV3.Version != "3" || fuV3.Plan == "" {
 		t.Fatalf("expected v3 followUp on seq2, got %+v", v3Check.Results[0])
 	}
+	// Reverting to the processed version clears the offer and signal in the same check.
+	writeInbox(`[{"id":"T1","version":"2","title":"Task","body":"body-v2"}]`)
+	reverted := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if reverted.Rules[0].Alert != "" || reverted.Results[0].FollowUp != nil || len(reverted.Results) != 2 {
+		t.Errorf("reverted item still signalled: %+v", reverted.Rules[0])
+	}
+	writeInbox(`[{"id":"T1","version":"3","title":"Task","body":"body-v3"}]`)
+	_ = mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
 	writeInbox(`[]`)
 	v3Absent := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
 	if fuAbs := v3Absent.Results[0].FollowUp; fuAbs == nil || fuAbs.Mode != "update" || fuAbs.Plan != "" || fuAbs.Reason != "item_removed" || v3Absent.Results[0].UpdatedVersion != "" || v3Absent.Rules[0].Analysis.Created != 1 {
@@ -1275,8 +1283,8 @@ func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
 	writeInbox(`[{"id":"T1","version":"3","title":"Task","body":"body-v3"}]`)
 	v3Check = mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
 	fuV3 = v3Check.Results[0].FollowUp
-	if fuV3 == nil || fuV3.Mode != "update" || fuV3.Version != "3" || fuV3.Plan == "" {
-		t.Fatalf("expected restored v3 followUp after return, got %+v", v3Check.Results[0])
+	if fuV3 == nil || fuV3.Mode != "update" || fuV3.Version != "3" || fuV3.Plan == "" || v3Check.Rules[0].Alert != domain.ScheduleChanged {
+		t.Fatalf("expected restored v3 followUp and signal, got %+v and %q", v3Check.Results[0], v3Check.Rules[0].Alert)
 	}
 	if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
 		Action: "rerun_playbook", RuleID: ruleID, ResultSeq: seq1, VersionID: "3", Plan: fuV3.Plan,

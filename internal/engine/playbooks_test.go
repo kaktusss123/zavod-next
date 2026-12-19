@@ -36,7 +36,7 @@ func TestPlaybookPositionAndBudget(t *testing.T) {
 	batch = nil
 	check(1, 0, 0, 0, 0)
 	batch = []domain.InboxItem{first}
-	check(1, 0, 0, 1, 0)
+	check(1, 0, 1, 0, 0) // Already processed, even though the previous observation differed.
 }
 
 func TestPlaybookPlanBindsOwnerAndRevision(t *testing.T) {
@@ -173,7 +173,7 @@ func TestPlaybookSelectInboxMissingAndReturn(t *testing.T) {
 	}
 
 	// Returning the same updated item clears Missing without creating a new chat.
-	if next := selectInbox(&rule, []domain.InboxItem{v2}, 2, now); len(next) != 0 || rule.LastCheck.Updated != 0 || rule.LastCheck.Duplicates != 1 {
+	if next := selectInbox(&rule, []domain.InboxItem{v2}, 2, now); len(next) != 0 || rule.LastCheck.Updated != 1 || rule.LastCheck.Duplicates != 0 {
 		t.Fatalf("return of pending update: next=%+v check=%+v", next, rule.LastCheck)
 	}
 	if pos = rule.Playback.Positions["A"]; pos.Missing || pos.Fingerprint != h2 || pos.Original != h1 {
