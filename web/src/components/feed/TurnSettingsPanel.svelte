@@ -24,6 +24,7 @@
   }: Props = $props();
 
   let open = $state(false);
+  let toggle = $state<HTMLButtonElement>();
   const panelId = $props.id();
 
   interface SettingsField {
@@ -178,6 +179,7 @@
   <button
     type="button"
     data-settings-toggle="true"
+    bind:this={toggle}
     aria-expanded={open}
     aria-controls={panelId}
     aria-label={panelLabel}
@@ -198,6 +200,17 @@
       data-testid="turn-settings-panel"
       class="order-last mt-1.5 w-full max-w-full min-w-0 basis-full rounded-xl border border-border-default bg-bg-surface px-3 py-2.5 text-left font-sans text-[0.8125rem] leading-snug text-text-primary"
     >
+      <button
+        type="button"
+        aria-label="Закрыть параметры"
+        class="float-right -mt-2 -mr-2.5 grid size-11 cursor-pointer place-items-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
+        onclick={() => {
+          open = false;
+          toggle?.focus({ preventScroll: true });
+        }}
+      >
+        <Icon name="x" size={15} />
+      </button>
       <div class="space-y-2.5">
         {#each sections as section, index (section.key)}
           <section

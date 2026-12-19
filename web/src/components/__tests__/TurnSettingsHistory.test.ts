@@ -146,6 +146,10 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
       expect(t1Panel?.textContent).toContain("Запуск процесса");
       expect(t1Panel?.textContent).toContain("Подтверждено в ответе");
       expect(t1Panel?.textContent).not.toContain(";");
+      t1Panel!.querySelector<HTMLButtonElement>('[aria-label="Закрыть параметры"]')!.click();
+      flushSync();
+      expect(t1Toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(t1Toggle);
 
       const t2Toggles = host
         .querySelector('[data-turn-id="t2"]')
