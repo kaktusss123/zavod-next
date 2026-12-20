@@ -155,7 +155,9 @@ func (e *Engine) analysisBlock(ctx context.Context, s domain.Session) string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.syncFromStoreLocked(s)
-	if rt.dispatching || rt.queuePending || rt.queuePaused || rt.titleGeneratingLocked() || driverNeedsRestart(rt.driverSession) {
+	// A worker can still be polling an empty queue. Under commitPublishMu
+	// the checks above cover both queued messages and claimed turns.
+	if rt.queuePaused || rt.titleGeneratingLocked() || driverNeedsRestart(rt.driverSession) {
 		return "busy"
 	}
 	return ""

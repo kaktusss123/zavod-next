@@ -293,6 +293,33 @@ func (p pendingActivityStub) SessionHasPendingOrUncertainDelivery(context.Contex
 	return p.pending, p.err
 }
 
+func TestAnalysisBlockIgnoresEmptyQueueProbe(t *testing.T) {
+	sess := domain.Session{ID: "work", Kind: domain.SessionKindUser, Status: domain.SessionStatusIdle}
+	store := &shellOwnerStubStore{
+		cards: map[string][]domain.SessionSummary{sess.ID: {{ID: sess.ID, Status: sess.Status}}},
+	}
+	e := &Engine{
+		store:               store,
+		updateActivityStore: pendingActivityStub{},
+		sessions:            map[string]*sessionRuntime{},
+	}
+	rt := e.getOrCreateRuntime(sess.ID)
+	rt.dispatching = true
+	rt.queuePending = true
+	if got := e.analysisBlock(t.Context(), sess); got != "" {
+		t.Fatalf("empty queue probe blocked analysis: %q", got)
+	}
+	store.cards[sess.ID][0].QueuedCount = 1
+	if got := e.analysisBlock(t.Context(), sess); got != "queue" {
+		t.Fatalf("pending message: got %q, want queue", got)
+	}
+	store.cards[sess.ID][0].QueuedCount = 0
+	rt.turnActive = true
+	if got := e.analysisBlock(t.Context(), sess); got != "busy" {
+		t.Fatalf("claimed message: got %q, want busy", got)
+	}
+}
+
 func TestAnalysisBlockColdPersistedStatusesAndPriority(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
