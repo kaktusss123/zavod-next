@@ -46,8 +46,6 @@ type Playback struct {
 	// analysis conversation for a watch or a timed instruction.
 	Scope      string `json:",omitempty"`
 	SessionID  string `json:",omitempty"`
-	Grant      *AnalysisGrant
-	Check      *InboxCheck
 	Positions  map[string]InboxPosition
 	Target     *AnalysisTarget
 	Generation string

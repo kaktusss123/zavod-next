@@ -44,8 +44,23 @@ func redactPlaybooks(state *domain.SessionSchedules) {
 	}
 }
 
+// Store the approval, never a second copy of usage. Attempts and positions
+// determine the current budget, including across a restart.
+type storedPlayback struct {
+	domain.Playback
+	Check *domain.InboxCheck
+	Grant *playbookGrant
+}
+
+type playbookGrant struct {
+	Plan    string `json:"plan"`
+	Limit   int    `json:"limit"`
+	Revoked bool   `json:"revoked"`
+}
+
 func loadPlayback(ctx context.Context, tx *sql.Tx, r *domain.Schedule, raw string) error {
-	if err := json.Unmarshal([]byte(raw), &r.Playback); err != nil {
+	var p storedPlayback
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
 		return err
 	}
 	b := domain.Playbook{ID: r.Spec.PlaybookID, Version: r.Spec.PlaybookVersion}
@@ -53,15 +68,15 @@ func loadPlayback(ctx context.Context, tx *sql.Tx, r *domain.Schedule, raw strin
 		return err
 	}
 	r.Instruction = &b
-	r.LastCheck, r.Analysis = r.Playback.Check, r.Playback.Grant
-	if g := r.Analysis; g != nil {
-		// Persisted JSON counters are a snapshot before new attempts; recompute remaining, reserved, and created on read from playbook_attempts and Positions.
+	r.Playback, r.LastCheck = p.Playback, p.Check
+	if grant := p.Grant; grant != nil {
+		g := &domain.AnalysisGrant{Plan: grant.Plan, Limit: grant.Limit, Revoked: grant.Revoked, Remaining: grant.Limit}
+		r.Analysis = g
 		rows, err := tx.QueryContext(ctx, "SELECT attempt_id,charge FROM playbook_attempts WHERE rule_id=? AND (charge IS NULL OR charge=1)", r.ID)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = rows.Close() }()
-		g.Remaining = g.Limit
 		for rows.Next() {
 			var attempt string
 			var charge sql.NullInt64
@@ -223,8 +238,11 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 				}
 			}
 		}
-		r.Playback.Grant, r.Playback.Check = r.Analysis, r.LastCheck
-		raw, err := json.Marshal(r.Playback)
+		p := storedPlayback{Playback: r.Playback, Check: r.LastCheck}
+		if g := r.Analysis; g != nil {
+			p.Grant = &playbookGrant{Plan: g.Plan, Limit: g.Limit, Revoked: g.Revoked}
+		}
+		raw, err := json.Marshal(p)
 		if err != nil {
 			return nil, err
 		}

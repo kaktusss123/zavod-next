@@ -49,6 +49,31 @@ func reserveInbox(t *testing.T, s *Store) (domain.SessionSchedules, *domain.Begi
 	return state, req, seq
 }
 
+func TestPlaybookCountsComeFromAttemptsAndPositions(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	state, _, _ := reserveInbox(t, s)
+	var counters int
+	err := s.writer.QueryRowContext(ctx, `SELECT count(*) FROM session_schedules, json_each(playback,'$.Grant')
+ WHERE session_id=? AND key IN ('created','reserved','remaining')`, state.SessionID).Scan(&counters)
+	if err != nil || counters != 0 {
+		t.Fatalf("stored derived counters: %d, %v", counters, err)
+	}
+	// Older databases may still have a stale copy of the counters.
+	if _, err = s.writer.ExecContext(ctx, `UPDATE session_schedules SET playback=json_set(playback,
+ '$.Grant.created',9,'$.Grant.reserved',0,'$.Grant.remaining',0) WHERE session_id=?`, state.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.SessionSchedules(ctx, state.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := view.Rules[0]
+	if g := r.Analysis; g == nil || g.Remaining != 2 || g.Reserved != 1 || g.Created != len(r.Playback.Positions) {
+		t.Fatalf("stale counts after reading rule: %+v", g)
+	}
+}
+
 func TestDeletedInboxDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
