@@ -150,7 +150,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		}
 		return s
 	}
-	const instruction = "Explain the review using our billing agreement."
+	instruction := "Only run tests when the review arrives.\n" + strings.Repeat("Check the full suite. ", 16) + "\nDo not commit or publish."
 	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{Reason: instruction, ReviewURL: reviewURL}}
 	if _, err := eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("idle agent: %v", err)
@@ -171,11 +171,19 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		t.Fatalf("listing tools changed operator settings: %+v, %v", op, err)
 	}
 	req.ExpectedSeq = info.Seq
+	oversized := req
+	oversized.Spec = &domain.ScheduleSpec{Reason: strings.Repeat("a", 4001), ReviewURL: reviewURL}
+	if _, err := eng.OwnSchedules(ctx, id, &oversized); !errors.Is(err, domain.ErrBadRequest) || !strings.Contains(err.Error(), "4000") {
+		t.Errorf("expected an explicit size error before registration, got %v", err)
+	}
 	resp, err := eng.OwnSchedules(ctx, id, &req)
 	if err != nil || len(resp.Rules) != 1 {
 		t.Fatalf("registration: %+v, %v", resp, err)
 	}
 	rule := resp.Rules[0]
+	if rule.Spec.Reason != instruction {
+		t.Fatalf("registration did not return the full instruction: %q", rule.Spec.Reason)
+	}
 	req.ExpectedSeq = resp.Seq
 	if _, err = eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("duplicate wait: %v", err)
@@ -210,6 +218,9 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	finish()
 	waitUntil(t, 6*time.Second, "review after manual turn", func() bool { return len(chat.inputs()) == 3 })
 	text := chat.inputs()[2].Text
+	if strings.Contains(text, "Explain the impact") || strings.Contains(text, "Read the reviews and inline comments for these IDs") {
+		t.Fatalf("delivery imposed work beyond the instruction: %q", text)
+	}
 	for _, want := range []string{instruction, reviewURL, "review-1"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)

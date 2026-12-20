@@ -474,7 +474,7 @@
                 {@const last = (rule.watch || rule.continuation) && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
                 <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
                   <div class="flex items-start justify-between gap-2">
-                    <h3 class="font-medium">{rule.spec.reason}</h3>
+                    <h3 class="font-medium whitespace-pre-wrap">{rule.spec.reason}</h3>
                     {#if rule.state !== "completed"}
                       <span class="shrink-0 text-xs text-text-secondary">{rule.state === "active" && !canSchedule ? "Приостановлено" : scheduleStates[rule.state]}</span>
                     {/if}

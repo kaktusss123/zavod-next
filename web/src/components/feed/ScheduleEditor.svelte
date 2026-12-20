@@ -44,7 +44,8 @@
   const target = $derived(draft.spec.bindingId || draft.spec.reviewUrl);
   const unlinked = $derived(draft.spec.reviewUrl && !view.reviewTargets.includes(draft.spec.reviewUrl));
   const noProject = $derived(draft.spec.bindingId && !view.gitTargets?.some(p => p.bindingId === draft.spec.bindingId));
-  const disabled = $derived(busy || !!conflict || !!unlinked || !!noProject || (draft.watch && !target) || !draft.spec.reason.trim());
+  const tooLong = $derived([...draft.spec.reason].length > 4000);
+  const disabled = $derived(busy || !!conflict || !!unlinked || !!noProject || (draft.watch && !target) || tooLong || !draft.spec.reason.trim());
 
   function save(event: SubmitEvent) {
     event.preventDefault();
@@ -120,7 +121,9 @@
       {/if}
     {/if}
     <label>{draft.base?.continuation ? "Поручение агенту в этом разговоре" : "Причина"}
-      <input required readonly={!!draft.base?.watch && !draft.base.continuation} maxlength="300" placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason} />
+      <textarea required rows={draft.base?.continuation ? 5 : 2} readonly={!!draft.base?.watch && !draft.base.continuation}
+        placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason}></textarea>
+      {#if tooLong}<span role="alert" class="text-status-danger">Поручение не сохранено. Сократите текст до 4000 символов.</span>{/if}
     </label>
     <div class="flex flex-wrap gap-2">
       {#if !draft.watch}

@@ -58,7 +58,7 @@ type playbookInput struct {
 // fingerprints stable, including false and empty timing fields.
 type scheduleSpecInput struct {
 	WorkingInbox    bool   `json:"workingInbox,omitempty"`
-	Reason          string `json:"reason" jsonschema:"Copy the user's full request verbatim including constraints, up to 300 characters."`
+	Reason          string `json:"reason" jsonschema:"Copy the user's full request verbatim, including all constraints. Maximum 4000 characters. Never summarize or truncate to fit."`
 	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
 	Daily           bool   `json:"daily,omitempty"`
@@ -334,11 +334,11 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"Register a watch with zavod_schedule_change even at seq=0. No date is needed. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first. Use action=run_agent to read, explain, fix or test later. This snoozes the chat after your reply and resumes it with the same tools and permissions. "+
-			"Use action=notify_only for a simple reminder without a model. "+
+		"Read zavod_schedules first. Use action=run_agent to read, explain, fix or test later with this chat's tools and permissions. "+
+			"Use action=notify_only for a simple reminder without a model. Both snooze the chat after your reply. "+
 			"For new reviews on the single linked MR/PR send just {action, expectedSeq: seq, spec: {reviewUrl: reviewTargets[0], reason: <verbatim user request>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
 			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
-			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. Confirm the action, trigger and how to cancel only after saving. "+
+			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. After saving, quote the returned spec.reason exactly and confirm the action, trigger and how to cancel. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
 			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true, spec.workingInbox=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
 			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",

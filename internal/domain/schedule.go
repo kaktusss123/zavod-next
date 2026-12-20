@@ -197,8 +197,8 @@ func ReviewTarget(url string) (owner, repo, number string, ok bool) {
 }
 
 func (s ScheduleSpec) ValidateSubject() error {
-	if strings.TrimSpace(s.Reason) == "" || utf8.RuneCountInString(s.Reason) > 300 || strings.ContainsRune(s.Reason, 0) {
-		return fmt.Errorf("%w: expected a reason of 1 to 300 characters", ErrBadRequest)
+	if strings.TrimSpace(s.Reason) == "" || utf8.RuneCountInString(s.Reason) > 4000 || strings.ContainsRune(s.Reason, 0) {
+		return fmt.Errorf("%w: task not saved, provide the full instruction in 1 to 4000 characters without NUL", ErrBadRequest)
 	}
 	if _, _, _, ok := ReviewTarget(s.ReviewURL); s.ReviewURL != "" && !ok {
 		return fmt.Errorf("%w: expected a GitHub pull request URL", ErrBadRequest)

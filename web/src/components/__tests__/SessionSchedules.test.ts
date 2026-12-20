@@ -262,7 +262,7 @@ it.each([false, true])("keeps input across a check and guards concurrent edits (
     await refresh();
     button(editing ? "Изменить" : "Новое поручение").click();
     await flushAll();
-    const reason = dialog.querySelector<HTMLInputElement>("input[maxlength]")!;
+    const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "local";
     reason.dispatchEvent(new Event("input", { bubbles: true }));
     await refresh();
@@ -388,7 +388,7 @@ it("saves a notification without a deadline or a time zone", async () => {
     const target = dialog.querySelector("select")!;
     target.value = reviewUrl;
     target.dispatchEvent(new Event("change", { bubbles: true }));
-    const reason = dialog.querySelector<HTMLInputElement>("input[maxlength]")!;
+    const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "Notify";
     reason.dispatchEvent(new Event("input", { bubbles: true }));
     await flushAll();
@@ -448,7 +448,7 @@ it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft 
     await refresh();
     button("Изменить").click();
     await flushAll();
-    const text = dialog.querySelector<HTMLInputElement | HTMLTextAreaElement>("form [placeholder]")!;
+    const text = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     text.value = "Fix and test. Do not push.";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     const saved = view.rules[0];
@@ -480,6 +480,36 @@ it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft 
       action: "edit", ruleId: "w", expectedSeq: view.seq,
       spec: { reason: "Fix and test. Do not push.", reviewUrl, at: "", zone: "" },
     });
+  } finally { await unmount(component); }
+});
+
+it("retains multiline instructions and rejects excess text instead of silently clipping it", async () => {
+  const { component, dialog, view, refresh, button, api } = await open();
+  try {
+    view.enabled = view.supportsContinuation = true;
+    const suffix = "\nDo not commit or publish.";
+    const reason = "🎯".repeat(4000 - suffix.length) + suffix;
+    view.rules = [{ id: "t", revision: 7, sessionId: summary.id, state: "active", continuation: "here",
+      spec: { reason, zone: "UTC", daily: true, at: "09:00" } }];
+    await refresh();
+    expect(dialog.textContent).toContain(reason);
+    button("Изменить").click();
+    await flushAll();
+    const field = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
+    expect(field.value).toBe(reason);
+    expect(field.maxLength).toBe(-1);
+    field.value += "!";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(dialog.textContent).toContain("4000");
+    expect(button("Сохранить").disabled).toBe(true);
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    field.value = reason;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[0][2].spec?.reason).toBe(reason);
   } finally { await unmount(component); }
 });
 
@@ -1137,7 +1167,7 @@ it("locks form fields while a submission is in flight and restores editing on co
     // 3. Ordinary schedule form: fields are disabled while pending and restored with text on 409.
     button("Новое поручение").click();
     await flushAll();
-    const reason = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
+    const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "Проверить релиз";
     reason.dispatchEvent(new Event("input", { bubbles: true }));
     const at = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
@@ -1223,13 +1253,13 @@ it("resets watch analysis limits on reconnect while preserving ordinary and play
     // Ordinary schedule draft survives reconnect.
     button("Новое поручение").click();
     await flushAll();
-    const ordinaryReason = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
+    const ordinaryReason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     ordinaryReason.value = "Проверить деплой";
     ordinaryReason.dispatchEvent(new Event("input", { bubbles: true }));
     await flushAll();
     await setOnline(false);
     await setOnline(true);
-    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.value).toBe("Проверить деплой");
+    expect(dialog.querySelector<HTMLTextAreaElement>("form textarea")?.value).toBe("Проверить деплой");
   } finally { await unmount(component); }
 });
 
