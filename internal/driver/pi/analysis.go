@@ -18,6 +18,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
+	"golang.org/x/sys/unix"
 )
 
 const hostedModel = "opencode-go/deepseek-v4.1-flash"
@@ -249,18 +250,23 @@ func (d *Driver) analysisConfig(spec domain.LaunchSpec, args []string) (transpor
 	if err != nil {
 		return empty, nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(home) }
 	cfg, err := d.privateConfig(home, spec, args)
 	if err != nil {
-		cleanup()
+		_ = os.RemoveAll(home)
 		return empty, nil, err
 	}
-	return cfg, cleanup, nil
+	cwd, fresh := cfg.Dir, spec.Analysis.Fresh
+	return cfg, func() {
+		_ = os.RemoveAll(home)
+		if fresh {
+			// Only remove the empty working directory, never files at this path.
+			_ = unix.Rmdir(cwd)
+		}
+	}, nil
 }
 
-// Pi records the cwd when it creates a history and requires that directory
-// on resume. Only the empty working directory outlives a launch, never its
-// profile. Keep it separate from projects and the session's own files.
+// Pi records the absolute cwd in its history. Recreate the same empty
+// directory before resuming, separate from projects and the launch profile.
 func freshAnalysisDir(root, id string) (string, error) {
 	if root == "" || !filepath.IsLocal(id) || filepath.Base(id) != id || id == "." {
 		return "", domain.ErrForbidden
@@ -285,16 +291,6 @@ func (d *Driver) privateConfig(home string, spec domain.LaunchSpec, args []strin
 	var cfg transport.Config
 	dir := filepath.Join(home, "profile")
 	if err := os.Mkdir(dir, 0700); err != nil {
-		return cfg, err
-	}
-	cwd := filepath.Join(home, "empty")
-	if spec.Analysis.Fresh {
-		var err error
-		cwd, err = freshAnalysisDir(d.cfg.AnalysisRoot, spec.SessionID)
-		if err != nil {
-			return cfg, err
-		}
-	} else if err := os.Mkdir(cwd, 0700); err != nil {
 		return cfg, err
 	}
 	path := "/usr/bin:/bin"
@@ -335,6 +331,16 @@ func (d *Driver) privateConfig(home string, spec domain.LaunchSpec, args []strin
 		return cfg, err
 	}
 	args = append(args, "--offline", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-approve", "--extension", ext, "--provider", provider, "--model", id, "--thinking", spec.Analysis.ThinkingLevel, "--system-prompt", analysisInstruction)
+	cwd := filepath.Join(home, "empty")
+	if spec.Analysis.Fresh {
+		var err error
+		cwd, err = freshAnalysisDir(d.cfg.AnalysisRoot, spec.SessionID)
+		if err != nil {
+			return cfg, err
+		}
+	} else if err := os.Mkdir(cwd, 0700); err != nil {
+		return cfg, err
+	}
 	cfg = transport.Config{Binary: d.cfg.BinaryPath, Args: append([]string{"--mode", "rpc"}, args...), Env: env, Dir: cwd, MaxFrameBytes: d.cfg.MaxFrameBytes, MaxWriteFrameBytes: d.cfg.MaxWriteFrameBytes, CloseOnFrameError: true, CloseGrace: d.cfg.CloseGrace}
 	return cfg, nil
 }

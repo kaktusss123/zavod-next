@@ -169,7 +169,7 @@ func TestFreshAnalysisRestart(t *testing.T) {
 		return "", "", nil
 	}
 	first, home, closeFirst := start("first")
-	second, _, _ := start("second")
+	second, _, closeSecond := start("second")
 	if first == second {
 		t.Fatal("two histories share a working directory")
 	}
@@ -177,8 +177,17 @@ func TestFreshAnalysisRestart(t *testing.T) {
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatalf("retained launch profile: %v", err)
 	}
-	if err := os.Remove(first); err != nil && !os.IsNotExist(err) {
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("retained empty working directory: %v", err)
+	}
+	// Never remove a file that appeared in a working directory.
+	note := filepath.Join(second, "note")
+	if err := os.WriteFile(note, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
+	}
+	closeSecond()
+	if got, err := os.ReadFile(note); err != nil || string(got) != "keep" {
+		t.Fatalf("removed note during cleanup: %q %v", got, err)
 	}
 	// Pi stores the original cwd in its history and checks it on every resume.
 	again, newHome, _ := start("first")
