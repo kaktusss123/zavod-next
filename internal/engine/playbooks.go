@@ -17,22 +17,32 @@ func fingerprint(value any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, target *domain.AnalysisTarget, scope string) string {
-	b.RunPlan = ""
-	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, target, scope})
+func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, scope string) string {
+	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, scope})
 }
 
-// Only a new, explicitly approved inbox can open ordinary sessions.
-// Old rules always need their original restricted Pi profile.
-func (e *Engine) playTarget(owner domain.Session, r domain.Schedule) (*domain.AnalysisTarget, string) {
-	if r.Spec.WorkingInbox {
-		if owner.Analysis != nil || owner.NativeSessionID == "" || r.Spec.BindingID == "" {
-			return nil, "configuration"
-		}
-		return nil, ""
+// An inbox approval covers the source, instruction revision and the
+// current session profile. Re-read that profile at approval and delivery.
+func (e *Engine) offerInbox(ctx context.Context, state *domain.SessionSchedules) {
+	if state.Archived || state.Background != nil || domain.IsAgent(ctx) || len(state.Playbooks) == 0 {
+		return
 	}
-	t, reason := e.separateTarget(owner)
-	return &t, reason
+	s, err := e.store.GetSession(ctx, state.SessionID)
+	if err != nil || s.NativeSessionID == "" {
+		return
+	}
+	scope := ownerScope(s)
+	for i, r := range state.Rules {
+		if !state.Enabled || !r.IsInbox() || r.Instruction == nil {
+			continue
+		}
+		if r.State == domain.SchedulePaused && inboxProject(*state, r.Spec.BindingID) != nil {
+			state.Rules[i].ApprovalPlan = playPlan(*state, r, *r.Instruction, scope)
+		} else if r.State == domain.ScheduleActive && r.Playback.Scope != scope {
+			state.Rules[i].GrantChanged = true
+		}
+	}
+	e.offerBackgroundFollowUps(ctx, state, s)
 }
 
 func currentBook(s domain.SessionSchedules, id string, version int) *domain.Playbook {
@@ -55,7 +65,7 @@ func inboxProject(s domain.SessionSchedules, id string) *domain.ProjectRef {
 
 func saveBook(s domain.SessionSchedules, b *domain.Playbook) (domain.ScheduleUpdate, error) {
 	u := domain.ScheduleUpdate{Enabled: s.Enabled}
-	if b == nil || b.RunPlan != "" || strings.TrimSpace(b.Text) == "" || strings.TrimSpace(b.Name) == "" || utf8.RuneCountInString(b.Name) > 100 || utf8.RuneCountInString(b.Text) > 4000 || strings.ContainsAny(b.Name, "\r\n") || strings.ContainsRune(b.Name+b.Text, 0) {
+	if b == nil || strings.TrimSpace(b.Text) == "" || strings.TrimSpace(b.Name) == "" || utf8.RuneCountInString(b.Name) > 100 || utf8.RuneCountInString(b.Text) > 4000 || strings.ContainsAny(b.Name, "\r\n") || strings.ContainsRune(b.Name+b.Text, 0) {
 		return u, domain.ErrBadRequest
 	}
 	book := *b
@@ -75,11 +85,11 @@ func saveBook(s domain.SessionSchedules, b *domain.Playbook) (domain.ScheduleUpd
 
 func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
 	operator := intake != nil && !domain.IsAgent(ctx)
-	if domain.IsLegacyPeer(ctx) || intake != nil && !operator || !s.SupportsPlaybooks || s.Background != nil && c.Action != "save_playbook" {
+	if intake != nil && !operator || s.Background != nil && c.Action != "save_playbook" {
 		return domain.ErrForbidden
 	}
 	if !operator {
-		if s.Archived || s.AnalysisOnly {
+		if s.Archived {
 			return domain.ErrForbidden
 		}
 		if c.Action == "save_playbook" {
@@ -94,35 +104,31 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 	if c.ExpectedSeq != s.Seq {
 		return domain.ErrConflict
 	}
-	if c.VersionID != "" && c.Action != "rerun_playbook" ||
-		c.ResultSeq != 0 && c.Action != "dismiss" && c.Action != "rerun_playbook" ||
-		c.Limit != 0 && c.Action != "approve_analysis" ||
-		c.Plan != "" && c.Action != "approve_analysis" && c.Action != "run_playbook" && c.Action != "rerun_playbook" ||
+	if c.VersionID != "" && c.Action != "rerun_inbox" ||
+		c.ResultSeq != 0 && c.Action != "dismiss" && c.Action != "rerun_inbox" ||
+		c.Limit != 0 && c.Action != "approve_inbox" ||
+		c.Plan != "" && c.Action != "approve_inbox" && c.Action != "rerun_inbox" ||
 		(c.Action == "create" || c.Action == "edit") != (c.Spec != nil) ||
 		(c.Action == "save_playbook") != (c.Playbook != nil) ||
-		c.Action != "run_playbook" && (c.PlaybookID != "" || c.PlaybookVersion != 0) ||
-		c.Action == "rerun_playbook" && (c.RuleID == "" || c.ResultSeq <= 0 || c.VersionID == "" || c.Plan == "") {
+		c.Action == "rerun_inbox" && (c.RuleID == "" || c.ResultSeq <= 0 || c.VersionID == "" || c.Plan == "") {
 		return domain.ErrBadRequest
 	}
-	if s.Archived && c.Action != "cancel" && c.Action != "pause" && c.Action != "revoke_analysis" && c.Action != "dismiss" {
+	if s.Archived && c.Action != "cancel" && c.Action != "pause" && c.Action != "dismiss" {
 		return domain.ErrConflict
 	}
-	if (c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "create") != (c.RuleID == "") {
+	if (c.Action == "save_playbook" || c.Action == "create") != (c.RuleID == "") {
 		return domain.ErrBadRequest
 	}
-	if c.RuleID != "" && r.Instruction == nil {
+	if c.RuleID != "" && (!r.IsInbox() || r.Instruction == nil) {
 		return domain.ErrConflict
 	}
 	if c.Action == "check" {
-		if r.Spec.BindingID == "" {
-			return domain.ErrBadRequest
-		}
 		return e.runPlaybook(ctx, s, r, intake, true)
 	}
-	if c.Action == "rerun_playbook" {
+	if c.Action == "rerun_inbox" {
 		return e.rerunPlaybook(ctx, s, r, c, intake)
 	}
-	if c.Action == "approve_analysis" || c.Action == "run_playbook" {
+	if c.Action == "approve_inbox" {
 		return e.confirmPlaybook(ctx, s, r, c, intake)
 	}
 	return e.applySchedule(ctx, s.SessionID, intake, func(now domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -136,7 +142,7 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 			}
 			// Recording the first instruction must not turn the default
 			// access of a fresh session into an explicit opt-out.
-			now.Enabled = now.Enabled || now.Unconfigured && !domain.IsLegacySchedulePeer(ctx)
+			now.Enabled = now.Enabled || now.Unconfigured
 			return saveBook(now, c.Playbook)
 		}
 		if c.Action == "dismiss" {
@@ -144,10 +150,7 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 				u.Mark = &c
 				return u, nil
 			}
-			if r.Spec.BindingID == "" && r.Alert != "analysis_limit" && r.Alert != "analysis_blocked" {
-				return u, domain.ErrBadRequest
-			}
-			if r.Alert == domain.ScheduleChanged || r.Alert == "analysis_blocked" {
+			if r.Alert == domain.ScheduleChanged || r.Alert == "inbox_blocked" {
 				for id, pos := range r.Playback.Positions {
 					pos.UpdateDismissed = pos.Fingerprint != pos.Original
 					r.Playback.Positions[id] = pos
@@ -168,7 +171,7 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 			if _, err := c.Spec.Next(time.Now()); err != nil {
 				return u, err
 			}
-			if c.Spec.BindingID != "" && inboxProject(now, c.Spec.BindingID) == nil {
+			if inboxProject(now, c.Spec.BindingID) == nil {
 				return u, domain.ErrForbidden
 			}
 			if c.Action == "create" {
@@ -176,11 +179,11 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 					return u, err
 				}
 				r.ID, r.SessionID = newID(), now.SessionID
-			} else if c.Spec.BindingID != r.Spec.BindingID || c.Spec.WorkingInbox != r.Spec.WorkingInbox {
+			} else if c.Spec.BindingID != r.Spec.BindingID {
 				return u, domain.ErrBadRequest
 			}
 			r.Spec = *c.Spec
-		case "pause", "revoke_analysis":
+		case "pause":
 			if r.State != domain.ScheduleActive {
 				return u, domain.ErrConflict
 			}
@@ -192,8 +195,8 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 		if c.Action == "cancel" {
 			r.State = domain.ScheduleCancelled
 		}
-		if r.Analysis != nil {
-			r.Analysis.Revoked = true
+		if r.Grant != nil {
+			r.Grant.Revoked = true
 		}
 		u.Rule = &r
 		return u, nil
@@ -201,103 +204,53 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 }
 
 func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
+	if r.Instruction == nil || c.Plan == "" || !state.Enabled || r.State != domain.SchedulePaused {
+		return domain.ErrConflict
+	}
+	// Renew a cumulative ceiling without losing the positions of prior items.
+	used := 0
+	if r.Grant != nil {
+		if r.Grant.Reserved != 0 {
+			return domain.ErrConflict
+		}
+		used = r.Grant.Limit - r.Grant.Remaining
+	}
+	if c.Limit <= used || c.Limit-used > 10 || c.Limit < len(r.Playback.Positions) {
+		return domain.ErrBadRequest
+	}
 	id := state.SessionID
-	manual := c.Action == "run_playbook"
-	b := r.Instruction
-	if manual {
-		b = currentBook(state, c.PlaybookID, c.PlaybookVersion)
-	}
-	if !manual {
-		// The request carries a cumulative ceiling. Renew the existing feed
-		// without discarding its per-item conversations or granting more than ten turns.
-		maximum := 10
-		if r.Spec.BindingID != "" && r.Analysis != nil && !domain.IsLegacySchedulePeer(ctx) {
-			maximum += r.Analysis.Limit - r.Analysis.Remaining
-		}
-		if c.Limit < 1 || c.Limit > maximum {
-			return domain.ErrBadRequest
-		}
-	}
-	if b == nil || c.Plan == "" || !manual && (!state.Enabled || r.State != domain.SchedulePaused) {
-		return domain.ErrConflict
-	}
-	before, err := e.store.GetSession(ctx, id)
-	if err != nil {
-		return err
-	}
-	if state.Background != nil {
-		return domain.ErrForbidden
-	}
-	target, reason := e.playTarget(before, r)
-	scope := ownerScope(before)
-	if reason != "" || playPlan(state, r, *b, target, scope) != c.Plan {
-		return domain.ErrConflict
-	}
-	if err := e.compatibleInstallation(ctx, before); err != nil {
-		return err
-	}
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 	owner, err := e.store.GetSession(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !samePlayOwner(before, owner) || e.analysisBlock(ctx, owner) != "" || target != nil && e.checkTargetLocked(ctx, r.Playback.SessionID, *target) != "" {
+	scope := ownerScope(owner)
+	if owner.NativeSessionID == "" || playPlan(state, r, *r.Instruction, scope) != c.Plan || e.scheduleBlock(ctx, owner) != "" {
 		return domain.ErrConflict
 	}
 	r.Playback.Scope = scope
-	r.Playback.Target = target
-	var cmd domain.SubmitInputCmd
-	var result domain.ScheduleResult
-	err = e.applyScheduleLocked(ctx, id, intake, func(s domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+	return e.applyScheduleLocked(ctx, id, intake, func(s domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		u := domain.ScheduleUpdate{Enabled: s.Enabled}
 		if s.Seq != c.ExpectedSeq || s.Archived || s.NodeEpoch != state.NodeEpoch || s.Enabled != state.Enabled {
 			return u, domain.ErrConflict
 		}
-		if manual {
-			r.SessionID = id
-			r.Instruction = b
-			r.Spec = domain.ScheduleSpec{PlaybookID: b.ID, PlaybookVersion: b.Version, Reason: b.Name}
-			create := analysisDestination(owner, &r, *target)
-			run, input := newPlayRun(s, r, r.Playback.SessionID, nil, "manual", time.Now())
-			run.Create, run.Target = create, target
-			result, cmd = run.Result, input
-			u.Runs = []domain.ScheduleRun{run}
-			return u, nil
-		}
-		if r.Spec.BindingID != "" && inboxProject(s, r.Spec.BindingID) == nil {
+		if inboxProject(s, r.Spec.BindingID) == nil {
 			return u, domain.ErrForbidden
-		}
-		used := 0
-		if r.Analysis != nil {
-			if r.Analysis.Reserved != 0 {
-				return u, domain.ErrConflict
-			}
-			used = r.Analysis.Limit - r.Analysis.Remaining
-		}
-		if c.Limit <= used || c.Limit < len(r.Playback.Positions) {
-			return u, domain.ErrConflict
 		}
 		next, err := r.Spec.Next(time.Now())
 		if err != nil {
 			return u, err
 		}
 		r.State, r.NextAt = domain.ScheduleActive, &next
-		if r.Alert == "analysis_limit" || r.Alert == "analysis_blocked" {
+		if r.Alert == "inbox_limit" || r.Alert == "inbox_blocked" {
 			r.Alert = ""
 		}
-		r.Analysis = &domain.AnalysisGrant{Limit: c.Limit, Remaining: c.Limit - used, Plan: c.Plan}
+		r.Grant = &domain.InboxGrant{Limit: c.Limit, Remaining: c.Limit - used}
 		r.Playback.Generation = newID()
 		u.Rule = &r
 		return u, nil
 	})
-	if err != nil {
-		return err
-	}
-	if manual {
-		e.startObservationLocked(ctx, r, result, cmd, nil)
-	}
-	return nil
 }
 
 func samePlayOwner(a, b domain.Session) bool {

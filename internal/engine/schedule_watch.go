@@ -100,14 +100,6 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 }
 
 func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, rule domain.Schedule, intake *domain.IntakeIdentity, manual bool) (time.Time, error) {
-	// A silent intervening poll may have advanced the private review cursor
-	// without advancing the session sequence. Use the freshly read rule.
-	for _, r := range state.Rules {
-		if r.ID == rule.ID {
-			rule = r
-			break
-		}
-	}
 	if !manual && rule.PollAt.After(time.Now()) {
 		return time.Time{}, domain.ErrConflict
 	}
@@ -186,4 +178,16 @@ func observe(rule domain.Schedule, snap domain.SourceSnapshot, available bool, s
 		update.Quiet = wasUnavailable == w.Unavailable
 	}
 	return update
+}
+
+func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSchedules, u domain.ScheduleUpdate, intake *domain.IntakeIdentity) error {
+	return e.applySchedule(ctx, state.SessionID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		if current.NodeID != state.NodeID || current.NodeEpoch != state.NodeEpoch || current.Seq != state.Seq || !current.Enabled || current.Archived {
+			return domain.ScheduleUpdate{}, domain.ErrConflict
+		}
+		if !u.Rule.Watch.Unavailable && !sameTarget(state, current, u.Rule.Spec) {
+			return domain.ScheduleUpdate{}, domain.ErrConflict
+		}
+		return u, nil
+	})
 }

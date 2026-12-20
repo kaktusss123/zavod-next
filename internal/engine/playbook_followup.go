@@ -10,7 +10,7 @@ import (
 )
 
 // Shared background-target follow-up path for explicit retries after proven
-// not_sent deliveries and explicit update analyses in the same living session.
+// not_sent deliveries and explicit updates in the same session.
 func followUpPlan(
 	s domain.SessionSchedules,
 	r domain.Schedule,
@@ -19,23 +19,21 @@ func followUpPlan(
 	prevSeq int64,
 	objectID, version, hash, mode string,
 ) string {
-	b := *r.Instruction
-	b.RunPlan = ""
 	return fingerprint([]any{
 		"playbook-followup-v1",
 		s.NodeID, s.NodeEpoch, s.SessionID, target.ID,
 		r.ID, r.Revision, r.Playback.Generation,
 		proj.BindingID, proj.CanonicalPath, proj.Kind,
-		b, target.Analysis,
+		r.Instruction, ownerScope(target),
 		prevSeq, objectID, version, hash, mode,
 	})
 }
 
 func followUpMode(res domain.ScheduleResult, pos domain.InboxPosition) (string, bool) {
-	if res.Object == nil || res.Analysis == nil || res.Analysis.AttemptID == "" || res.Analysis.Status == "deleted" {
+	if res.Object == nil || res.Execution == nil || res.Execution.AttemptID == "" || res.Execution.Status == "deleted" {
 		return "", false
 	}
-	switch domain.DeliveryState(res.Analysis.DeliveryState) {
+	switch domain.DeliveryState(res.Execution.DeliveryState) {
 	case domain.DeliveryStateNotSent:
 		return "retry", true
 	case domain.DeliveryStateDelivered:
@@ -47,12 +45,12 @@ func followUpMode(res domain.ScheduleResult, pos domain.InboxPosition) (string, 
 }
 
 func sameInboxProfile(owner, target domain.Session) bool {
-	return owner.Analysis == nil && target.Analysis == nil && owner.Harness == target.Harness &&
+	return owner.Harness == target.Harness &&
 		owner.ModelID == target.ModelID && owner.ThinkingLevel == target.ThinkingLevel &&
 		owner.ServiceTier == target.ServiceTier && owner.PermissionMode == target.PermissionMode
 }
 
-func (e *Engine) verifyBackgroundTarget(ctx context.Context, owner, target domain.Session, r domain.Schedule) string {
+func verifyBackgroundTarget(owner, target domain.Session) string {
 	if target.DeletedAt != nil {
 		return "target_deleted"
 	}
@@ -62,28 +60,8 @@ func (e *Engine) verifyBackgroundTarget(ctx context.Context, owner, target domai
 	if target.Kind != domain.SessionKindUser || !target.Background {
 		return "configuration"
 	}
-	if r.Spec.WorkingInbox {
-		if r.Playback.Target != nil || !sameInboxProfile(owner, target) {
-			return "plan_changed"
-		}
-		return ""
-	}
-	approvedOwner := r.Playback.Target
-	if target.Analysis == nil || !target.Analysis.Fresh {
-		return "configuration"
-	}
-	if target.Harness != "pi" || approvedOwner == nil || *approvedOwner != *target.Analysis {
-		return domain.DeliveryErrorAnalysisTargetChanged
-	}
-	t, reason := e.separateTarget(owner)
-	if reason != "" {
-		return reason
-	}
-	if t != *target.Analysis {
-		return domain.DeliveryErrorAnalysisTargetChanged
-	}
-	if err := e.compatibleInstallation(ctx, target); err != nil {
-		return domain.DeliveryErrorAnalysisTargetChanged
+	if !sameInboxProfile(owner, target) {
+		return "plan_changed"
 	}
 	return ""
 }
@@ -109,7 +87,7 @@ func shellBlockReason(summary domain.SessionSummary) string {
 	}
 }
 
-func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.SessionSchedules, owner domain.Session, ownerReason string) {
+func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.SessionSchedules, owner domain.Session) {
 	if state.Archived || state.Background != nil || domain.IsAgent(ctx) {
 		return
 	}
@@ -140,7 +118,7 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 		if !ok || pos.SessionID != res.TargetSessionID {
 			continue
 		}
-		if pos.LastResultSeq != 0 && pos.LastResultSeq != res.Seq {
+		if pos.LastResultSeq != res.Seq {
 			continue
 		}
 		mode, ok := followUpMode(*res, pos)
@@ -166,28 +144,26 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 		case targetSummary.ArchivedAt != nil:
 			fu.Reason = "target_archived"
 		case !state.Enabled || r.State == domain.SchedulePaused:
-			if r.Analysis != nil && !r.Analysis.Revoked && r.Analysis.Remaining <= 0 && r.Analysis.Reserved == 0 {
+			if r.Grant != nil && !r.Grant.Revoked && r.Grant.Remaining <= 0 && r.Grant.Reserved == 0 {
 				fu.Reason = "limit"
 			} else {
 				fu.Reason = "rule_paused"
 			}
-		case r.State != domain.ScheduleActive || r.Analysis == nil || r.Analysis.Revoked:
+		case r.State != domain.ScheduleActive || r.Grant == nil || r.Grant.Revoked:
 			fu.Reason = "revoked"
-		case r.Analysis.Remaining <= 0:
+		case r.Grant.Remaining <= 0:
 			fu.Reason = "limit"
-		case r.Analysis.Remaining-r.Analysis.Reserved <= 0:
+		case r.Grant.Remaining-r.Grant.Reserved <= 0:
 			fu.Reason = "reserved"
 		case proj == nil:
 			fu.Reason = "project_detached"
-		case res.Analysis.Status == "uncertain" || targetReason == "uncertain" || ownerBlock == "uncertain":
+		case res.Execution.Status == "uncertain" || targetReason == "uncertain" || ownerBlock == "uncertain":
 			fu.Reason = "uncertain"
 		case pos.Missing:
 			fu.Reason = "item_removed"
 		case r.Playback.Scope != ownerScope(owner):
 			fu.Reason = "plan_changed"
-		case !r.Spec.WorkingInbox && ownerReason != "":
-			fu.Reason = ownerReason
-		case res.Analysis.Status == "delivered":
+		case res.Execution.Status == "delivered":
 			fu.Reason = "busy"
 		case targetReason != "":
 			fu.Reason = targetReason
@@ -201,8 +177,8 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			case gErr != nil:
 				fu.Reason = "unavailable"
 			default:
-				if reason := e.verifyBackgroundTarget(ctx, owner, targetSess, r); reason != "" {
-					fu.Reason = analysisIssueReason(reason, targetSess.Analysis, state.AnalysisTarget)
+				if reason := verifyBackgroundTarget(owner, targetSess); reason != "" {
+					fu.Reason = reason
 				} else {
 					fu.Plan = followUpPlan(*state, r, *proj, targetSess, res.Seq, res.Object.ID, pos.Version, pos.Fingerprint, mode)
 				}
@@ -225,7 +201,7 @@ func planBackgroundFollowUp(
 	if mode == "retry" {
 		trigger = "inbox_retry"
 	}
-	run, cmd := newPlayRun(s, *r, targetID, &item, trigger, time.Now().UTC())
+	run, cmd := newPlayRun(s, *r, targetID, item, trigger, time.Now().UTC())
 	run.Result.PreviousResultSeq = prevSeq
 	pos := r.Playback.Positions[item.ID]
 	pos.Original = itemHash
@@ -240,10 +216,10 @@ func planBackgroundFollowUp(
 }
 
 func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
-	if !state.Enabled || state.Archived || r.State != domain.ScheduleActive || r.Analysis == nil || r.Analysis.Revoked || r.Instruction == nil || r.Spec.BindingID == "" {
+	if !state.Enabled || state.Archived || r.State != domain.ScheduleActive || r.Grant == nil || r.Grant.Revoked || r.Instruction == nil || r.Spec.BindingID == "" {
 		return domain.ErrConflict
 	}
-	if r.Analysis.Remaining-r.Analysis.Reserved < 1 {
+	if r.Grant.Remaining-r.Grant.Reserved < 1 {
 		return domain.ErrConflict
 	}
 	proj := inboxProject(state, r.Spec.BindingID)
@@ -257,18 +233,18 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		}
 		return err
 	}
-	if prev.Object == nil || prev.TargetSessionID == "" || prev.TargetSessionID == state.SessionID || prev.Analysis == nil {
+	if prev.Object == nil || prev.TargetSessionID == "" || prev.TargetSessionID == state.SessionID || prev.Execution == nil {
 		return domain.ErrConflict
 	}
 	pos, ok := r.Playback.Positions[prev.Object.ID]
-	if !ok || pos.Missing || pos.SessionID != prev.TargetSessionID || (pos.LastResultSeq != 0 && pos.LastResultSeq != prev.Seq) {
+	if !ok || pos.Missing || pos.SessionID != prev.TargetSessionID || pos.LastResultSeq != prev.Seq {
 		return domain.ErrConflict
 	}
 	mode, ok := followUpMode(prev, pos)
 	if !ok {
 		return domain.ErrConflict
 	}
-	if mode == "update" && (prev.Analysis.Status == "delivered" || prev.Analysis.Status == "uncertain") {
+	if mode == "update" && (prev.Execution.Status == "delivered" || prev.Execution.Status == "uncertain") {
 		return domain.ErrConflict
 	}
 
@@ -307,7 +283,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		}
 		return err
 	}
-	if reason := e.verifyBackgroundTarget(ctx, beforeOwner, beforeTarget, r); reason != "" || r.Playback.Scope != ownerScope(beforeOwner) {
+	if reason := verifyBackgroundTarget(beforeOwner, beforeTarget); reason != "" || r.Playback.Scope != ownerScope(beforeOwner) {
 		return domain.ErrConflict
 	}
 	if followUpPlan(state, r, *proj, beforeTarget, prev.Seq, item.ID, item.Version, itemHash, mode) != c.Plan {
@@ -327,12 +303,10 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		}
 		return err
 	}
-	if !samePlayOwner(beforeOwner, owner) || !samePlayOwner(beforeTarget, targetSess) ||
-		r.Spec.WorkingInbox && targetSess.Analysis != nil ||
-		!r.Spec.WorkingInbox && (targetSess.Analysis == nil || *beforeTarget.Analysis != *targetSess.Analysis) {
+	if !samePlayOwner(beforeOwner, owner) || !samePlayOwner(beforeTarget, targetSess) {
 		return domain.ErrConflict
 	}
-	if e.analysisBlock(ctx, owner) != "" || e.analysisBlock(ctx, targetSess) != "" {
+	if e.scheduleBlock(ctx, owner) != "" || e.scheduleBlock(ctx, targetSess) != "" {
 		return domain.ErrConflict
 	}
 
@@ -344,21 +318,13 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		if latest.Seq != c.ExpectedSeq || !latest.Enabled || latest.Archived || latest.NodeEpoch != state.NodeEpoch || latest.NodeID != state.NodeID {
 			return u, domain.ErrConflict
 		}
-		var curRule domain.Schedule
-		hasRule := false
-		for _, candidate := range latest.Rules {
-			if candidate.ID == r.ID {
-				curRule = candidate
-				hasRule = true
-				break
-			}
-		}
-		if !hasRule || curRule.State != domain.ScheduleActive || curRule.Analysis == nil || curRule.Analysis.Revoked ||
+		curRule, hasRule := latest.Rule(r.ID)
+		if !hasRule || curRule.State != domain.ScheduleActive || curRule.Grant == nil || curRule.Grant.Revoked ||
 			curRule.Revision != r.Revision || curRule.Playback.Generation != r.Playback.Generation ||
 			curRule.Spec != r.Spec || curRule.Instruction == nil || *curRule.Instruction != *r.Instruction {
 			return u, domain.ErrConflict
 		}
-		if curRule.Analysis.Remaining-curRule.Analysis.Reserved < 1 {
+		if curRule.Grant.Remaining-curRule.Grant.Reserved < 1 {
 			return u, domain.ErrConflict
 		}
 		curProj := inboxProject(latest, curRule.Spec.BindingID)
@@ -366,7 +332,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 			return u, domain.ErrForbidden
 		}
 		curPos, ok := curRule.Playback.Positions[item.ID]
-		if !ok || curPos.Missing || curPos.SessionID != targetSess.ID || (curPos.LastResultSeq != 0 && curPos.LastResultSeq != prev.Seq) ||
+		if !ok || curPos.Missing || curPos.SessionID != targetSess.ID || curPos.LastResultSeq != prev.Seq ||
 			curPos.Fingerprint != itemHash || curPos.Version != item.Version {
 			return u, domain.ErrConflict
 		}

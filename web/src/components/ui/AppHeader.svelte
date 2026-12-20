@@ -36,7 +36,7 @@
     hasScheduleSession?: (nodeId: string, sessionId: string) => boolean;
     onScheduleLink?: (nodeId: string, sessionId: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
-    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule" | "setSessionChangeRequestLink">;
+    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule" | "setSessionChangeRequestLink">;
     onQuote?: (node: string, session: string, text: string) => boolean;
     signals: SidebarSignalSummary;
     wsConnected: boolean;

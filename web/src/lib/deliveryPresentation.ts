@@ -11,7 +11,6 @@ export const NO_AUTO_RETRY_NOTE = "Автоматический повтор н�
 // Session previews on older nodes carry only the sanitized text, without a code.
 export function piFailureLabel(message?: string): string | undefined {
   if (message === "Pi reported a failed turn") return "Не удалось получить ответ модели";
-  if (message === "Analysis does not support tools.") return "Инструменты недоступны в режиме анализа";
 }
 const UNCERTAIN_RECEIPT_NOTE = "Квитанция отправки была неопределённой.";
 const ACK_NOT_APPLIED_NOTE = "Применение сообщения этим не доказано.";
@@ -63,7 +62,6 @@ const SAFE_REASON_TEXT = new Map<string, string>([
   ["transport_closed", "Соединение с процессом исполнителя закрылось."],
   ["launch_superseded", "Запуск отменили новой командой."],
   ["launch_unavailable", "Не удалось запустить исполнителя."],
-  ["analysis_target_changed", "Условия запуска Pi изменились. Откройте «Поручения» в этом разговоре. Если доступно подтверждение новой установки, проверьте модель и адрес. Иначе восстановите исходные настройки Pi."],
   ["process_restarted", "Процесс был перезапущен."],
   ["process_exited", "Процесс завершился."],
   ["attachment_verification_failed", "Не прошла проверка вложения."],

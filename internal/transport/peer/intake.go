@@ -20,17 +20,9 @@ func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmiss
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
 }
 
-// Older owners may silently discard new fields or grant different rights.
-func intakeUsesPlaybook(raw json.RawMessage) bool {
-	var env struct {
-		Operation domain.IntakeOperation
-		Body      domain.ScheduleChange
-	}
-	if json.Unmarshal(raw, &env) != nil || env.Operation != domain.IntakeSchedule {
-		return false
-	}
-	c := env.Body
-	return c.Action == "approve_analysis" || c.Action == "confirm_analysis_target" || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.Spec != nil && c.Spec.PlaybookID != ""
+func scheduleCommand(raw json.RawMessage) bool {
+	var env struct{ Operation domain.IntakeOperation }
+	return json.Unmarshal(raw, &env) == nil && env.Operation == domain.IntakeSchedule
 }
 
 func intakePreparesProjects(raw json.RawMessage) bool {
@@ -135,7 +127,7 @@ func (h *Hub) commandRPC(ctx context.Context, address domain.IntakeAddress, meth
 	}
 	// Check the connection that will carry the command, even on reconnect.
 	if submission, ok := request.(domain.IntakeSubmission); ok {
-		if conn.scheduleVersion < isolatedAnalysisVersion && intakeUsesPlaybook(submission.Request) {
+		if conn.scheduleVersion != scheduleVersion && scheduleCommand(submission.Request) {
 			return receipt, domain.ErrUnsupportedCapability
 		}
 		if !info.SupportsServerSnooze && intakePatchContainsSnooze(submission.Request) {
@@ -170,6 +162,9 @@ func (s *localResponder) dispatchCommandRPC(ctx context.Context, method string, 
 		var req domain.IntakeSubmission
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return domain.IntakeReceipt{}, domain.ErrBadRequest
+		}
+		if s.scheduleVersion != scheduleVersion && scheduleCommand(req.Request) {
+			return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
 		}
 		return eng.AcceptCommand(ctx, req)
 	case methodGetCommandReceipt:

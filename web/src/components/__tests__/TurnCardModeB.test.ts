@@ -180,10 +180,10 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     unmount(invalidComp);
   });
 
-  it("shows the observation and a readable Pi failure without the internal code", async () => {
+  it("shows the scheduled instruction and a readable Pi failure without the internal code", async () => {
     const events: StreamEvent[] = [
-      makeEvent(1, { kind: "message", role: "user", origin: "schedule_analysis",
-        text: 'Observation data (JSON):\n{"goal":"Review the change","project":"zavod","head":"aaa111222333"}' }),
+      makeEvent(1, { kind: "message", role: "user", origin: "schedule",
+        text: "Session task: Review the change\nThis is the scheduled delivery of your user's instruction." }),
       makeEvent(2, { kind: "turn", status: "failed", errorCode: "pi_turn_failed", errorMessage: "Pi reported a failed turn" }),
     ];
     const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
@@ -193,7 +193,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       expect(target.textContent).toContain("Не удалось получить ответ модели");
       expect(target.textContent).not.toContain("pi_turn_failed");
       expect(target.querySelector("summary")?.textContent).toContain("Review the change");
-      expect(target.querySelector("summary")?.textContent).toContain("aaa11122");
+      expect(target.textContent).toContain("Поручение в этом разговоре");
     } finally {
       await unmount(component);
     }

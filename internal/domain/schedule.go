@@ -12,7 +12,6 @@ import (
 
 // ScheduleSpec describes a timer or a watch with an optional first deadline.
 type ScheduleSpec struct {
-	WorkingInbox    bool   `json:"workingInbox,omitempty"`
 	PlaybookID      string `json:"playbookId,omitempty"`
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
 	BindingID       string `json:"bindingId,omitempty" jsonschema:"Select gitTargets for Git watches or inboxTargets for daily inbox playbooks."`
@@ -23,39 +22,35 @@ type ScheduleSpec struct {
 	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Use a PR from reviewTargets. Watch new reviews or check for missing review on a timed rule."`
 }
 
-// AnalysisIssue explains why the current rule cannot use its existing grant
-// or offer a new one. It is only presented to the operator.
-type AnalysisIssue struct {
-	Reason          string `json:"reason"`
-	TargetSessionID string `json:"targetSessionId,omitempty"`
-}
-
-// ScheduleWork belongs to the original conversation. It is never inferred
-// from an old notification or an isolated analysis grant.
+// ScheduleWork resumes a timer or a GitHub review task in its original conversation.
 type ScheduleWork struct {
 	Scope   string          `json:"scope"`
 	Pending *ScheduleResult `json:"pending,omitempty"`
 }
 
 type Schedule struct {
-	AfterTurn     string         `json:"-"`
-	Work          *ScheduleWork  `json:"-"`
-	Continuation  string         `json:"continuation,omitempty"`
-	AnalysisIssue *AnalysisIssue `json:"analysisIssue,omitempty"`
-	Playback      Playback       `json:"-"`
-	LastCheck     *InboxCheck    `json:"lastCheck,omitempty"`
-	Instruction   *Playbook      `json:"instruction,omitempty"`
-	AnalysisPlan  string         `json:"analysisPlan,omitempty"`
-	Analysis      *AnalysisGrant `json:"analysis,omitempty"`
-	Watch         *ScheduleWatch `json:"watch,omitempty"`
-	PollAt        time.Time      `json:"-"`
-	Revision      int64          `json:"revision"`
-	ID            string         `json:"id"`
-	SessionID     string         `json:"sessionId"`
-	Spec          ScheduleSpec   `json:"spec"`
-	State         string         `json:"state"`
-	NextAt        *time.Time     `json:"nextAt,omitempty"`
-	Alert         string         `json:"alert,omitempty"`
+	AfterTurn    string         `json:"-"`
+	Work         *ScheduleWork  `json:"-"`
+	Continuation string         `json:"continuation,omitempty"`
+	GrantChanged bool           `json:"grantChanged,omitempty"`
+	Playback     Playback       `json:"-"`
+	LastCheck    *InboxCheck    `json:"lastCheck,omitempty"`
+	Instruction  *Playbook      `json:"instruction,omitempty"`
+	ApprovalPlan string         `json:"approvalPlan,omitempty"`
+	Grant        *InboxGrant    `json:"grant,omitempty"`
+	Watch        *ScheduleWatch `json:"watch,omitempty"`
+	PollAt       time.Time      `json:"-"`
+	Revision     int64          `json:"revision"`
+	ID           string         `json:"id"`
+	SessionID    string         `json:"sessionId"`
+	Spec         ScheduleSpec   `json:"spec"`
+	State        string         `json:"state"`
+	NextAt       *time.Time     `json:"nextAt,omitempty"`
+	Alert        string         `json:"alert,omitempty"`
+}
+
+func (s Schedule) IsInbox() bool {
+	return s.Spec.PlaybookID != "" && s.Spec.BindingID != ""
 }
 
 const (
@@ -100,82 +95,80 @@ type GitTarget struct {
 }
 
 type ScheduleResult struct {
-	Trigger           string            `json:"trigger,omitempty"`
-	PreviousResultSeq int64             `json:"previousResultSeq,omitempty"`
-	Playbook          *Playbook         `json:"playbook,omitempty"`
-	TargetSessionID   string            `json:"targetSessionId,omitempty"`
-	BindingID         string            `json:"bindingId,omitempty"`
-	Object            *InboxRef         `json:"object,omitempty"`
-	UpdatedVersion    string            `json:"updatedVersion,omitempty"`
-	FollowUp          *PlaybookFollowUp `json:"followUp,omitempty"`
-	Analysis          *AnalysisRun      `json:"analysis,omitempty"`
-	StartedAt         *time.Time        `json:"startedAt,omitempty"`
-	Seq               int64             `json:"seq,omitempty"`
-	ProjectName       string            `json:"projectName,omitempty"`
-	Versions          []ScheduleVersion `json:"versions,omitempty"`
-	Hidden            bool              `json:"hidden,omitempty"`
-	RuleID            string            `json:"ruleId"`
-	Reason            string            `json:"reason"`
-	ReviewURL         string            `json:"reviewUrl,omitempty"`
-	DueAt             time.Time         `json:"dueAt"`
-	CheckedAt         time.Time         `json:"checkedAt"`
-	Outcome           string            `json:"outcome"`
-	Head              string            `json:"head,omitempty"`
+	Trigger           string             `json:"trigger,omitempty"`
+	PreviousResultSeq int64              `json:"previousResultSeq,omitempty"`
+	Playbook          *Playbook          `json:"playbook,omitempty"`
+	TargetSessionID   string             `json:"targetSessionId,omitempty"`
+	BindingID         string             `json:"bindingId,omitempty"`
+	Object            *InboxRef          `json:"object,omitempty"`
+	UpdatedVersion    string             `json:"updatedVersion,omitempty"`
+	FollowUp          *PlaybookFollowUp  `json:"followUp,omitempty"`
+	Execution         *ScheduleExecution `json:"execution,omitempty"`
+	StartedAt         *time.Time         `json:"startedAt,omitempty"`
+	Seq               int64              `json:"seq,omitempty"`
+	ProjectName       string             `json:"projectName,omitempty"`
+	Versions          []ScheduleVersion  `json:"versions,omitempty"`
+	Hidden            bool               `json:"hidden,omitempty"`
+	RuleID            string             `json:"ruleId"`
+	Reason            string             `json:"reason"`
+	ReviewURL         string             `json:"reviewUrl,omitempty"`
+	DueAt             time.Time          `json:"dueAt"`
+	CheckedAt         time.Time          `json:"checkedAt"`
+	Outcome           string             `json:"outcome"`
+	Head              string             `json:"head,omitempty"`
 }
 
 type SessionSchedules struct {
-	SupportsContinuation bool             `json:"supportsContinuation,omitempty"`
-	Unconfigured         bool             `json:"-"`
-	SupportsPlaybooks    bool             `json:"supportsPlaybooks,omitempty"`
-	Playbooks            []Playbook       `json:"playbooks,omitempty"`
-	InboxTargets         []GitTarget      `json:"inboxTargets,omitempty"`
-	Background           *Background      `json:"background,omitempty"`
-	Problem              *ScheduleResult  `json:"problem,omitempty"`
-	AnalysisOnly         bool             `json:"analysisOnly,omitempty"`
-	AnalysisTarget       *AnalysisTarget  `json:"analysisTarget,omitempty"`
-	ReplacementPlan      string           `json:"replacementPlan,omitempty"`
-	AnalysisReason       string           `json:"analysisReason,omitempty"`
-	SupportsWatch        bool             `json:"supportsWatch,omitempty"`
-	GitTargets           []GitTarget      `json:"gitTargets,omitempty"`
-	Archived             bool             `json:"archived"`
-	NodeID               string           `json:"nodeId"`
-	NodeEpoch            string           `json:"nodeEpoch"`
-	SessionID            string           `json:"sessionId"`
-	Enabled              bool             `json:"enabled"`
-	Seq                  int64            `json:"seq"`
-	ReviewTargets        []string         `json:"reviewTargets"`
-	ReviewCandidates     []string         `json:"reviewCandidates,omitempty"`
-	Rules                []Schedule       `json:"rules"`
-	Results              []ScheduleResult `json:"results"`
+	Unconfigured     bool             `json:"-"`
+	Playbooks        []Playbook       `json:"playbooks,omitempty"`
+	InboxTargets     []GitTarget      `json:"inboxTargets,omitempty"`
+	Background       *Background      `json:"background,omitempty"`
+	Problem          *ScheduleResult  `json:"problem,omitempty"`
+	GitTargets       []GitTarget      `json:"gitTargets,omitempty"`
+	Archived         bool             `json:"archived"`
+	NodeID           string           `json:"nodeId"`
+	NodeEpoch        string           `json:"nodeEpoch"`
+	SessionID        string           `json:"sessionId"`
+	Enabled          bool             `json:"enabled"`
+	Seq              int64            `json:"seq"`
+	ReviewTargets    []string         `json:"reviewTargets"`
+	ReviewCandidates []string         `json:"reviewCandidates,omitempty"`
+	Rules            []Schedule       `json:"rules"`
+	Results          []ScheduleResult `json:"results"`
+}
+
+func (s SessionSchedules) Rule(id string) (Schedule, bool) {
+	for _, r := range s.Rules {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return Schedule{}, false
 }
 
 type ScheduleChange struct {
-	OriginTurn      string        `json:"-"`
-	WorkingInbox    bool          `json:"workingInbox,omitempty"`
-	Playbook        *Playbook     `json:"playbook,omitempty"`
-	PlaybookID      string        `json:"playbookId,omitempty"`
-	PlaybookVersion int           `json:"playbookVersion,omitempty"`
-	Plan            string        `json:"plan,omitempty"`
-	Limit           int           `json:"limit,omitempty"`
-	Action          string        `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
-	ResultSeq       int64         `json:"resultSeq,omitempty" jsonschema:"Operator only."`
-	VersionID       string        `json:"versionId,omitempty" jsonschema:"Operator only."`
-	ExpectedSeq     int64         `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
-	RuleID          string        `json:"ruleId,omitempty" jsonschema:"Required except for create and watch."`
-	Spec            *ScheduleSpec `json:"spec,omitempty" jsonschema:"Required for create, watch and edit only."`
+	OriginTurn  string        `json:"-"`
+	Playbook    *Playbook     `json:"playbook,omitempty"`
+	Plan        string        `json:"plan,omitempty"`
+	Limit       int           `json:"limit,omitempty"`
+	Action      string        `json:"action" jsonschema:"create, watch, check, edit, pause, resume or cancel."`
+	ResultSeq   int64         `json:"resultSeq,omitempty" jsonschema:"Operator only."`
+	VersionID   string        `json:"versionId,omitempty" jsonschema:"Operator only."`
+	ExpectedSeq int64         `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
+	RuleID      string        `json:"ruleId,omitempty" jsonschema:"Required except for create and watch."`
+	Spec        *ScheduleSpec `json:"spec,omitempty" jsonschema:"Required for create, watch and edit only."`
 }
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
-	Input       *BeginDirectInputReq
-	Book        *Playbook
-	Runs        []ScheduleRun
-	Replacement *AnalysisTarget
-	Quiet       bool
-	Mark        *ScheduleChange
-	Enabled     bool
-	Rule        *Schedule
-	Result      *ScheduleResult
+	Input   *BeginDirectInputReq
+	Book    *Playbook
+	Runs    []ScheduleRun
+	Quiet   bool
+	Mark    *ScheduleChange
+	Enabled bool
+	Rule    *Schedule
+	Result  *ScheduleResult
 }
 
 type OwnScheduleService interface {
@@ -262,3 +255,29 @@ func (s ScheduleSpec) Next(now time.Time) (time.Time, error) {
 	}
 	return time.Time{}, fmt.Errorf("%w: expected a future, valid local time", ErrBadRequest)
 }
+
+type agentAccess struct{}
+
+// AgentContext is assigned by the server, never decoded from tool arguments.
+func AgentContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, agentAccess{}, true)
+}
+func IsAgent(ctx context.Context) bool { return ctx.Value(agentAccess{}) == true }
+
+type InboxGrant struct {
+	Reserved  int  `json:"reserved,omitempty"`
+	Created   int  `json:"created,omitempty"`
+	Limit     int  `json:"limit"`
+	Remaining int  `json:"remaining"`
+	Revoked   bool `json:"revoked"`
+}
+
+type ScheduleExecution struct {
+	Status        string `json:"status"`
+	Reason        string `json:"reason,omitempty"`
+	DeliveryState string `json:"deliveryState,omitempty"`
+	AttemptID     string `json:"attemptId,omitempty"`
+	TurnID        string `json:"turnId,omitempty"`
+}
+
+const MessageOriginSchedule MessageOrigin = "schedule"

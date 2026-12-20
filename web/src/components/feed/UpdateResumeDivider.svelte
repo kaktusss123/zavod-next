@@ -21,30 +21,18 @@
     turnHasAgentActivity = false,
   }: Props = $props();
 
-  function observationLabel(text: string) {
+  function scheduleSummary(text: string) {
     if (text.startsWith("Session task: ")) return text.split("\n")[0]?.slice("Session task: ".length);
     if (text.startsWith("Playbook ")) {
       return text.split("\n")[0]?.slice(9).replace(/ \(([a-z_]+)\)$/, (match, trigger: string) =>
         trigger in scheduleTriggers ? ` · ${scheduleTriggers[trigger]}` : match,
       );
     }
-    const prefix = "Observation data (JSON):\n";
-    if (text.startsWith(prefix)) {
-      try {
-        const data = JSON.parse(text.slice(prefix.length));
-        if (typeof data?.goal === "string" && typeof data.head === "string") {
-          const object = data.project || data.reviewUrl;
-          return [data.goal, typeof object === "string" && object, data.head.slice(0, 8)].filter(Boolean).join(" · ");
-        }
-      } catch {
-        // Preserve the original message if the observation format is unfamiliar.
-      }
-    }
-    return "Данные наблюдения";
+    return "Поручение";
   }
 
   const label = $derived(
-    message.origin === "schedule_analysis" ? scheduleTurnLabel(message.text) :
+    message.origin === "schedule" ? scheduleTurnLabel(message.text) :
     message.text.includes("restarted the agent process")
       ? "Автопродолжение после перезапуска"
       : "Автопродолжение после обновления",
@@ -97,9 +85,9 @@
     <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
   </div>
 
-  {#if message.origin === "schedule_analysis"}
+  {#if message.origin === "schedule"}
     <details class="max-w-full text-xs text-text-secondary">
-      <summary class="cursor-pointer [overflow-wrap:anywhere]">{observationLabel(message.text)}</summary>
+      <summary class="cursor-pointer [overflow-wrap:anywhere]">{scheduleSummary(message.text)}</summary>
       <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text.startsWith("Playbook ") ? message.text.slice(message.text.indexOf("\n") + 1) : message.text}</pre>
     </details>
   {/if}

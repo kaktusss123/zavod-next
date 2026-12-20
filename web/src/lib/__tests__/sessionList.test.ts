@@ -85,10 +85,10 @@ describe("sessionList domain rules", () => {
     expect(signals(true)).toMatchObject({ schedules: rows["node-a"], result: 0, error: 0 });
     expect(signals(false).schedules).toBeUndefined();
     expect(signals(true, true).schedules).toEqual(rows["node-a"]);
-    for (const scheduleAlert of ["analysis_running", "analysis_failed", "analysis_uncertain"]) {
+    for (const scheduleAlert of ["work_running", "work_failed", "work_uncertain"]) {
       rows["node-a"] = [makeSummary({ scheduleSeq: 8, scheduleAlert })];
       expect(signals(true)).toMatchObject({
-        schedules: rows["node-a"], scheduleFailure: scheduleAlert !== "analysis_running", error: 0, uncertain: 0,
+        schedules: rows["node-a"], scheduleFailure: scheduleAlert !== "work_running", error: 0, uncertain: 0,
       });
     }
   });

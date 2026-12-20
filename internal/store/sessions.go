@@ -392,11 +392,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if cmd.MutatesArchive() {
 			rev := ev.Seq
 			sess.ArchiveRevision = &rev
-			if sess.Analysis != nil {
-				err = q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: cmd.SessionID, Seq: ev.Seq})
-			} else {
-				err = q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: cmd.SessionID, Seq: ev.Seq})
-			}
+			err = q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: cmd.SessionID, Seq: ev.Seq})
 			if err != nil {
 				return err
 			}
@@ -606,9 +602,6 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 	var res domain.DeleteResult
 
 	err := s.withIntakeTxSQL(ctx, intake, domain.IntakeDelete, func(tx *sql.Tx, q *db.Queries) error {
-		if err := checkAnalysisAccess(ctx, q, sessionID); err != nil {
-			return err
-		}
 		sessRow, err := q.GetSessionByID(ctx, sessionID)
 		if err != nil {
 			return mapSQLiteErr(err, "delete session lookup")
@@ -637,10 +630,7 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 				return err
 			}
 		}
-		if err = q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
-			return err
-		}
-		if err = q.DetachDeletedAnalysis(ctx, db.DetachDeletedAnalysisParams{SessionID: sessionID, Seq: seq}); err != nil {
+		if err = q.SignalScheduleChange(ctx, db.SignalScheduleChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
 			return err
 		}
 		secretStorageNames, err := q.ListSessionSecretStorageNames(ctx, sessionID)
@@ -656,7 +646,7 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 		}
 
 		if err = s.settleDeletedTx(ctx, q, sessionID, seq); err != nil {
-			return fmt.Errorf("settle deleted analysis attempts: %w", err)
+			return fmt.Errorf("settle deleted inbox attempts: %w", err)
 		}
 
 		res = domain.DeleteResult{
@@ -743,14 +733,6 @@ func getSessionAtTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID 
 		return domain.Session{}, err
 	}
 	sess.Background = access.Background != ""
-	if access.Analysis != "" {
-		if domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) && access.Background != "" {
-			return domain.Session{}, domain.ErrForbidden
-		}
-		if err = json.Unmarshal([]byte(access.Analysis), &sess.Analysis); err != nil || sess.Analysis == nil {
-			return domain.Session{}, domain.ErrForbidden
-		}
-	}
 	if err := attachSessionSnoozeTx(ctx, q, &sess, now); err != nil {
 		return domain.Session{}, err
 	}

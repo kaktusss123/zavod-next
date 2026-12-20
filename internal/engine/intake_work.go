@@ -108,8 +108,8 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake)
 		e.finishUnsentIntake(p.AttemptID, "target_unavailable")
 		return
 	}
-	if input.Origin == domain.MessageOriginScheduleAnalysis {
-		e.finishUnsentIntake(p.AttemptID, "analysis_interrupted")
+	if input.Origin == domain.MessageOriginSchedule {
+		e.finishUnsentIntake(p.AttemptID, "schedule_interrupted")
 		return
 	}
 	secretIDs := secretFileIDsFromRefs(input.SecretFiles)

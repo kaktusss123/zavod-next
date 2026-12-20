@@ -280,9 +280,6 @@ func (e *Engine) beginHandoffTransition(
 	if err != nil {
 		return nil, 0, false, err
 	}
-	if sess.Analysis != nil {
-		return nil, 0, false, domain.ErrForbidden
-	}
 	hasPendingDelivery, err := e.sessionHasPendingOrUncertainDelivery(ctx, sessionID)
 	if err != nil {
 		return nil, 0, false, err

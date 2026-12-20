@@ -7,7 +7,6 @@ type Playbook struct {
 	Version int    `json:"version,omitempty"`
 	Name    string `json:"name"`
 	Text    string `json:"text,omitempty"`
-	RunPlan string `json:"runPlan,omitempty"`
 }
 
 type InboxRef struct {
@@ -42,12 +41,8 @@ type Background struct {
 // Playback is private to the owner. Positions are bounded by the lifetime
 // limit of the rule. Snapshot contents stay out of the control plane.
 type Playback struct {
-	// Scope pins the working thread. SessionID is the single reusable
-	// analysis conversation for a watch or a timed instruction.
 	Scope      string `json:",omitempty"`
-	SessionID  string `json:",omitempty"`
 	Positions  map[string]InboxPosition
-	Target     *AnalysisTarget
 	Generation string
 	Pending    []string `json:"-"`
 }
@@ -72,5 +67,4 @@ type ScheduleRun struct {
 	Result ScheduleResult
 	Input  *BeginDirectInputReq
 	Create *CreateSessionCmd
-	Target *AnalysisTarget
 }

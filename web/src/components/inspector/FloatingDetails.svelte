@@ -32,7 +32,6 @@
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
   interface Props {
-    analysisOnly?: boolean;
     session: SessionStore;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
@@ -47,7 +46,6 @@
   }
 
   let {
-    analysisOnly = false,
     session,
     inspector,
     projectCatalog,
@@ -330,7 +328,6 @@
     class="zavod-floating-rail pointer-events-auto"
   >
     <WorkspaceTab
-      {analysisOnly}
       {session}
       {inspector}
       {projectCatalog}

@@ -123,7 +123,7 @@ export function searchSessionTurns(
     for (const segment of turn.segments) {
       if (segment.kind === "user_message") {
         if (
-          segment.message.origin === "schedule_analysis" ||
+          segment.message.origin === "schedule" ||
           segment.message.origin === "update_resume" ||
           segment.message.origin === "subagent_wake"
         ) {

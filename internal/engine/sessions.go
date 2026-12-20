@@ -282,16 +282,6 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	}
 	e.commitPublishMu.Lock()
 
-	if domain.IsAgent(ctx) || cmd.ModelID != nil || cmd.ThinkingLevel != nil || cmd.ServiceTier != nil || cmd.PermissionMode != nil {
-		s, err := e.store.GetSession(ctx, cmd.SessionID)
-		if err != nil || s.Analysis != nil {
-			e.commitPublishMu.Unlock()
-			if err != nil {
-				return domain.Session{}, err
-			}
-			return domain.Session{}, domain.ErrForbidden
-		}
-	}
 	if cmd.MutatesArchive() {
 		if existing, gErr := e.store.GetSession(ctx, cmd.SessionID); gErr == nil && existing.Kind == domain.SessionKindSubagent {
 			e.commitPublishMu.Unlock()

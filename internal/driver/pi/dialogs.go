@@ -57,17 +57,11 @@ func (s *Session) dialogID(wireID string) string {
 
 func (s *Session) handleDialogEvent(kind string, raw json.RawMessage) error {
 	var header struct {
-		ID         string `json:"id"`
-		Method     string `json:"method"`
-		StatusKey  string `json:"statusKey"`
-		StatusText string `json:"statusText"`
+		ID     string `json:"id"`
+		Method string `json:"method"`
 	}
 	if err := json.Unmarshal(raw, &header); err != nil {
 		return err
-	}
-	if s.spec.Analysis != nil && kind == "extension_ui_request" && header.Method == "setStatus" && header.StatusKey == "analysis-v1" {
-		s.analysisReady.Store(header.StatusText == "ready")
-		return nil
 	}
 	if header.ID == "" {
 		return nil

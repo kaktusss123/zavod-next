@@ -146,8 +146,6 @@ func (s *Store) DetachProjectCommand(ctx context.Context, sessionID, identifier 
 	return ev, err
 }
 
-// Project roots are part of an ordinary launch. Analysis processes have
-// no workspace tools and receive only the selected observation as data.
 func touchProjectSessionTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, preparing bool, now time.Time) (bool, error) {
 	sess, err := getSessionAtTx(ctx, tx, q, id, now)
 	if err != nil {
@@ -157,7 +155,7 @@ func touchProjectSessionTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id st
 	if err != nil {
 		return false, fmt.Errorf("check runtime lease on project change: %w", err)
 	}
-	restart := sess.Analysis == nil && (preparing || hasLease != 0 || sess.SandboxRestartRequired)
+	restart := preparing || hasLease != 0 || sess.SandboxRestartRequired
 	err = q.SetSessionSandboxRestartRequired(ctx, db.SetSessionSandboxRestartRequiredParams{
 		ID: id, UpdatedAt: formatTime(now), SandboxRestartRequired: boolToInt64(restart),
 	})
@@ -192,7 +190,7 @@ func (s *Store) ListProjects(ctx context.Context, sessionID string) ([]domain.Pr
 }
 
 func (s *Store) ListProjectPaths(ctx context.Context) ([]string, error) {
-	paths, err := db.New(s.readers).ListProjectPaths(ctx, boolToInt64(!domain.IsAgent(ctx)))
+	paths, err := db.New(s.readers).ListProjectPaths(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list project paths: %w", err)
 	}
@@ -205,15 +203,12 @@ FROM session_projects sp
 JOIN sessions s ON s.id = sp.session_id
 WHERE s.deleted_at IS NULL
   AND sp.canonical_path <> ''
-  AND (? OR NOT EXISTS (
-    SELECT 1 FROM session_schedule_access a WHERE a.session_id = sp.session_id AND a.analysis <> ''
-  ))
 `
 
 // ListRecentProjects returns distinct non-deleted project paths ordered by most recent
 // session or attachment timestamp using parsed UTC instants (avoiding RFC3339Nano string-sort skew).
 func (s *Store) ListRecentProjects(ctx context.Context, limit int) ([]domain.RecentProjectRecord, error) {
-	rows, err := s.readers.QueryContext(ctx, listRecentProjectsQuery, !domain.IsAgent(ctx))
+	rows, err := s.readers.QueryContext(ctx, listRecentProjectsQuery)
 	if err != nil {
 		return nil, fmt.Errorf("list recent projects: %w", err)
 	}

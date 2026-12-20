@@ -48,6 +48,20 @@ func TestContinuationChanges(t *testing.T) {
 	}
 }
 
+func TestLocalHeadOnlyNotifies(t *testing.T) {
+	state := domain.SessionSchedules{Enabled: true, GitTargets: []domain.GitTarget{{BindingID: "app"}}}
+	spec := domain.ScheduleSpec{Reason: "Check the commit", BindingID: "app"}
+	req := domain.ScheduleChange{Action: "run_agent", OriginTurn: "turn", Spec: &spec}
+	if _, err := scheduleChange(state, req, false, time.Now()); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("a Git watch cannot start a turn: %v", err)
+	}
+	req.Action = "watch"
+	u, err := scheduleChange(state, req, false, time.Now())
+	if err != nil || u.Rule.Watch == nil || u.Rule.Work != nil {
+		t.Fatalf("notification: %+v, %v", u.Rule, err)
+	}
+}
+
 func TestObservationDeadline(t *testing.T) {
 	due := time.Unix(200, 0).UTC()
 	rule := domain.Schedule{Spec: domain.ScheduleSpec{BindingID: "project"}, Watch: &domain.ScheduleWatch{Head: "A"}, NextAt: &due}

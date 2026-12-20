@@ -1110,14 +1110,6 @@
         )
       : undefined,
   );
-  const activeAnalysisOnly = $derived(
-    Boolean(
-      isSessionRoute &&
-        activeSessionSummary?.id === app.session.activeSessionId &&
-        activeSessionSummary?.nodeId === app.session.activeNodeId &&
-        activeSessionSummary?.analysisOnly,
-    ),
-  );
   let activeChangeRequests = $derived.by(() => {
     // Overrides for a session opened before its first summary must not leak into the next one.
     void app.session.openGeneration;
@@ -1203,7 +1195,6 @@
       session,
       cursor: activeSessionCursor,
       capabilities: activeCapabilities,
-      analysisOnly: activeAnalysisOnly,
       streams: app.session.streams,
       events: app.session.rootRelevantEvents,
       queue: app.session.queue,
@@ -1380,7 +1371,6 @@
     resolveClarificationTarget({
       session: app.session.session,
       capabilities: activeCapabilities,
-      analysisOnly: activeAnalysisOnly,
       restarting: app.session.restarting,
       activeRootTurnId: app.session.activeRootTurnId,
     }),
@@ -2678,7 +2668,6 @@
 
         <Composer
           bind:this={composerRef}
-          analysisOnly={activeAnalysisOnly}
           {questionOpen}
           mode={isSessionRoute ? "session" : "draft"}
           nodeId={app.session.activeNodeId}
@@ -2744,7 +2733,6 @@
       {#key app.session.openGeneration}
         <FloatingDetails
           bind:this={floatingDetailsRef}
-          analysisOnly={activeAnalysisOnly}
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
@@ -2773,7 +2761,6 @@
       {#key app.session.openGeneration}
         <RightInspector
           bind:this={rightInspectorRef}
-          analysisOnly={activeAnalysisOnly}
           session={app.session}
           subagentSession={app.subagentSession}
           dialogStore={app.dialogs}

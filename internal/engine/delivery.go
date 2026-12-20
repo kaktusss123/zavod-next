@@ -55,9 +55,6 @@ func (e *Engine) SubmitInput(ctx context.Context, cmd domain.SubmitInputCmd) (do
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	if sess.Analysis != nil && (domain.IsAgent(ctx) || cmd.Mode == domain.InputModeSteer || len(cmd.Attachments) > 0 || len(cmd.SecretFileIDs) > 0 || cmd.Origin != "") {
-		return domain.SubmitInputResult{}, domain.ErrForbidden
-	}
 	secretRefs, resolvedSecrets, err := e.resolveSecretFilesForUse(ctx, sess.ID, cmd.SecretFileIDs)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -399,7 +396,7 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	}
 	e.commitPublishMu.Unlock()
 	finishIntake()
-	if sess.Analysis == nil && cmd.Origin != domain.MessageOriginUpdateResume &&
+	if cmd.Origin != domain.MessageOriginUpdateResume &&
 		cmd.Origin != domain.MessageOriginSubagentWake &&
 		sess.Kind != domain.SessionKindSubagent &&
 		!sess.TitleManual {
@@ -420,16 +417,13 @@ func launchFailureCode(err error, fallback string) string {
 		return "history_missing"
 	case errors.Is(err, domain.ErrPayloadTooLarge):
 		return domain.DeliveryErrorPayloadTooLarge
-	case errors.Is(err, domain.ErrAnalysisTargetChanged):
-		return domain.DeliveryErrorAnalysisTargetChanged
 	default:
 		return fallback
 	}
 }
 
 type directSendWork struct {
-	analysisRule *domain.Schedule
-	versions     []domain.ScheduleVersion
+	scheduleRule *domain.Schedule
 	inboxRef     *domain.InboxRef
 	inboxHash    string
 	inboxProject domain.ProjectRef
@@ -495,7 +489,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return domain.SubmitInputResult{DeliveryState: state}, err
 	}
 
-	if work.analysisRule == nil {
+	if work.scheduleRule == nil {
 		if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
 			finCtx, cancelFin := newFinalizationContext()
 			defer cancelFin()
@@ -517,20 +511,22 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return nil
 	})
 
-	if work.analysisRule != nil {
+	if work.inboxRef != nil {
 		validate := guard.BeforeWrite
 		guard.BeforeWrite = func() error {
 			if err := validate(); err != nil {
 				return err
 			}
-			return e.verifyObservation(ctx, work)
+			return e.verifyInboxSource(ctx, work)
 		}
+	}
+	if work.scheduleRule != nil {
 		marked := false
 		attempt := guard.WithWriteAttempt
 		guard.WithWriteAttempt = func(write func()) error {
 			e.commitPublishMu.Lock()
 			defer e.commitPublishMu.Unlock()
-			if err := e.checkAnalysisWrite(ctx, work); err != nil {
+			if err := e.checkScheduleWrite(ctx, work); err != nil {
 				return err
 			}
 			if !marked {
@@ -560,7 +556,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		},
 	}, guard)
 
-	if errors.Is(outcome.Err, errAnalysisRevoked) {
+	if errors.Is(outcome.Err, errScheduleRevoked) {
 		outcome.ErrorCode = "revoked"
 	}
 	if errors.Is(outcome.Err, errInboxUnavailable) {

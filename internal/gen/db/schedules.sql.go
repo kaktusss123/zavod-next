@@ -64,31 +64,6 @@ func (q *Queries) DeferWatchPoll(ctx context.Context, arg DeferWatchPollParams) 
 	return err
 }
 
-const detachDeletedAnalysis = `-- name: DetachDeletedAnalysis :exec
-UPDATE session_schedules SET seq=?1,
- state=CASE WHEN playback<>'' AND state='active' THEN 'paused' ELSE state END,
- due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
- watch=CASE WHEN watch<>'' THEN json_remove(json_set(watch,'$.Grant.revoked',json('true')),'$.AnalysisSessionID') ELSE watch END,
- playback=CASE WHEN playback<>'' THEN json_remove(json_set(playback,'$.Grant.revoked',json('true')),'$.SessionID') ELSE playback END
-WHERE id=(
- SELECT json_extract(a.background,'$.ruleId') FROM session_schedule_access a
- WHERE a.session_id=?2 AND a.background<>''
-) AND (json_extract(NULLIF(watch,''),'$.AnalysisSessionID')=?2
- OR json_extract(NULLIF(playback,''),'$.SessionID')=?2)
-`
-
-type DetachDeletedAnalysisParams struct {
-	Seq       int64
-	SessionID string
-}
-
-// A single-destination rule may start a new history only with a fresh grant.
-// Inbox positions are tombstones and must keep counting toward the limit.
-func (q *Queries) DetachDeletedAnalysis(ctx context.Context, arg DetachDeletedAnalysisParams) error {
-	_, err := q.db.ExecContext(ctx, detachDeletedAnalysis, arg.Seq, arg.SessionID)
-	return err
-}
-
 const exhaustedPlaybooks = `-- name: ExhaustedPlaybooks :many
 SELECT s.id, s.session_id FROM session_schedules s
 WHERE s.id IN (
@@ -200,18 +175,18 @@ func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResul
 }
 
 const listScheduleSignals = `-- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq, a.analysis, a.background,
+SELECT a.session_id, a.seq, a.background,
  CAST(COALESCE((
    SELECT json_set(r.result,'$.seq',r.seq) FROM session_schedule_results r
-   LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.analysis.attemptId') AS TEXT)
+   LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
    WHERE r.session_id=a.session_id AND r.signal='changed'
-    AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
+    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
     AND (
       EXISTS (
         -- Seek one turn. Scanning a target's past failures once per unread result is quadratic.
-        SELECT 1 FROM stream_events e INDEXED BY analysis_turn
+        SELECT 1 FROM stream_events e INDEXED BY schedule_turn
         WHERE e.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
-         AND e.turn_id=CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)
+         AND e.turn_id=CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)
          AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
            THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
             AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
@@ -219,10 +194,10 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
            ELSE 0 END
       )
       OR (
-        d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.analysis.attemptId'),'')<>''
+        d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
         AND NOT EXISTS (
           SELECT 1 FROM command_intake c
-          WHERE c.attempt_id=CAST(json_extract(r.result,'$.analysis.attemptId') AS TEXT)
+          WHERE c.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
            AND c.attempt_id<>''
            AND c.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
            AND c.operation='submit_input' AND c.target_deleted=1
@@ -230,11 +205,9 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
                 OR (c.delivery_state='dispatching' AND c.write_possible=0))
         )
       )
-      OR (r.watch_id='' AND d.state='not_sent'
-          AND d.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id))
     )
-   ORDER BY (r.watch_id='' AND COALESCE(d.state,'')='not_sent') ASC, +r.seq DESC LIMIT 1),(
-   SELECT CASE WHEN json_extract(result,'$.analysis') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
+   ORDER BY +r.seq DESC LIMIT 1),(
+   SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
    FROM session_schedule_results
    -- Scope ordinary results to the displayed rule and use the partial watch index.
    WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'
@@ -262,7 +235,6 @@ type ListScheduleSignalsParams struct {
 type ListScheduleSignalsRow struct {
 	SessionID  string
 	Seq        int64
-	Analysis   string
 	Background string
 	Run        string
 	Alert      string
@@ -280,7 +252,6 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSigna
 		if err := rows.Scan(
 			&i.SessionID,
 			&i.Seq,
-			&i.Analysis,
 			&i.Background,
 			&i.Run,
 			&i.Alert,
@@ -299,7 +270,7 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSigna
 }
 
 const listSchedules = `-- name: ListSchedules :many
-SELECT main.id, main.session_id, main.spec, main.state, main.due_at, main.alert, main.seq, main.watch, main.playback FROM session_schedules main
+SELECT main.id, main.session_id, main.spec, main.state, main.watch, main.playback, main.due_at, main.alert, main.seq FROM session_schedules main
 WHERE main.session_id=?1
   AND (state IN ('active','paused') OR alert<>'' OR main.id IN (
     SELECT recent.id FROM session_schedules recent WHERE recent.session_id=?1
@@ -322,11 +293,11 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 			&i.SessionID,
 			&i.Spec,
 			&i.State,
+			&i.Watch,
+			&i.Playback,
 			&i.DueAt,
 			&i.Alert,
 			&i.Seq,
-			&i.Watch,
-			&i.Playback,
 		); err != nil {
 			return nil, err
 		}
@@ -343,7 +314,7 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 
 const nextSchedule = `-- name: NextSchedule :one
 WITH deferred AS (SELECT CAST(?2 AS TEXT) AS revisions)
-SELECT r.id, r.session_id, r.spec, r.state, r.due_at, r.alert, r.seq, r.watch, r.playback, a.seq AS access_seq
+SELECT r.id, r.session_id, r.spec, r.state, r.watch, r.playback, r.due_at, r.alert, r.seq, a.seq AS access_seq
 FROM session_schedules r
 JOIN session_schedule_access a ON a.session_id=r.session_id
 JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
@@ -366,11 +337,11 @@ type NextScheduleRow struct {
 	SessionID string
 	Spec      string
 	State     string
+	Watch     string
+	Playback  string
 	DueAt     int64
 	Alert     string
 	Seq       int64
-	Watch     string
-	Playback  string
 	AccessSeq int64
 }
 
@@ -382,18 +353,18 @@ func (q *Queries) NextSchedule(ctx context.Context, arg NextScheduleParams) (Nex
 		&i.SessionID,
 		&i.Spec,
 		&i.State,
+		&i.Watch,
+		&i.Playback,
 		&i.DueAt,
 		&i.Alert,
 		&i.Seq,
-		&i.Watch,
-		&i.Playback,
 		&i.AccessSeq,
 	)
 	return i, err
 }
 
 const pauseExhaustedPlaybook = `-- name: PauseExhaustedPlaybook :exec
-UPDATE session_schedules SET state='paused', due_at=0, alert='analysis_limit', seq=? WHERE id=?
+UPDATE session_schedules SET state='paused', due_at=0, alert='inbox_limit', seq=? WHERE id=?
 `
 
 type PauseExhaustedPlaybookParams struct {
@@ -414,7 +385,7 @@ WHERE signal='background' AND seq=(
 ) AND EXISTS (
  SELECT 1 FROM command_intake c
  WHERE c.session_id=?1 AND c.target_deleted=1 AND c.operation='submit_input'
- AND c.attempt_id<>'' AND c.attempt_id=CAST(json_extract(result,'$.analysis.attemptId') AS TEXT)
+ AND c.attempt_id<>'' AND c.attempt_id=CAST(json_extract(result,'$.execution.attemptId') AS TEXT)
  AND (c.delivery_state='uncertain' OR (c.delivery_state='dispatching' AND c.write_possible=1))
 )
 `
@@ -424,33 +395,6 @@ WHERE signal='background' AND seq=(
 func (q *Queries) PreserveInboxWarning(ctx context.Context, sessionID string) error {
 	_, err := q.db.ExecContext(ctx, preserveInboxWarning, sessionID)
 	return err
-}
-
-const protectedSessions = `-- name: ProtectedSessions :many
-SELECT session_id FROM session_schedule_access WHERE analysis<>''
-`
-
-func (q *Queries) ProtectedSessions(ctx context.Context) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, protectedSessions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var session_id string
-		if err := rows.Scan(&session_id); err != nil {
-			return nil, err
-		}
-		items = append(items, session_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const recordScheduleChange = `-- name: RecordScheduleChange :exec
@@ -504,7 +448,7 @@ func (q *Queries) SaveWatchMark(ctx context.Context, arg SaveWatchMarkParams) er
 }
 
 const scheduleAccess = `-- name: ScheduleAccess :one
-SELECT session_id, node_id, node_epoch, enabled, seq, analysis, background FROM session_schedule_access WHERE session_id = ?
+SELECT session_id, node_id, node_epoch, enabled, background, seq FROM session_schedule_access WHERE session_id = ?
 `
 
 func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (SessionScheduleAccess, error) {
@@ -515,9 +459,8 @@ func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (Session
 		&i.NodeID,
 		&i.NodeEpoch,
 		&i.Enabled,
-		&i.Seq,
-		&i.Analysis,
 		&i.Background,
+		&i.Seq,
 	)
 	return i, err
 }
@@ -607,7 +550,7 @@ func (q *Queries) ScheduleWatchResult(ctx context.Context, arg ScheduleWatchResu
 }
 
 const setWatchAlert = `-- name: SetWatchAlert :exec
-UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR json_extract(spec,'$.work') IS NOT NULL OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL AND alert<>'analysis_limit'))
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR json_extract(spec,'$.work') IS NOT NULL)
 `
 
 type SetWatchAlertParams struct {
@@ -624,29 +567,6 @@ func (q *Queries) SetWatchAlert(ctx context.Context, arg SetWatchAlertParams) er
 		arg.SessionID,
 		arg.ID,
 	)
-	return err
-}
-
-const settleAnalysis = `-- name: SettleAnalysis :exec
-UPDATE session_schedules
-SET watch=json_remove(json_set(watch, '$.Grant.remaining',
-    json_extract(watch, '$.Grant.remaining') - CAST(?1 AS INTEGER)), '$.Grant.pending')
-WHERE (session_schedules.session_id=?2 OR id=(
- SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=?3
-)) AND watch<>''
- AND json_extract(watch, '$.Grant.pending')=?3
-`
-
-type SettleAnalysisParams struct {
-	Charge    int64
-	SessionID string
-	AttemptID string
-}
-
-// Legacy attempts ran in the owner. Isolated deliveries are linked by
-// rule_id even after the background conversation is gone.
-func (q *Queries) SettleAnalysis(ctx context.Context, arg SettleAnalysisParams) error {
-	_, err := q.db.ExecContext(ctx, settleAnalysis, arg.Charge, arg.SessionID, arg.AttemptID)
 	return err
 }
 
@@ -699,30 +619,30 @@ func (q *Queries) SettleDeletedPlaybookAttempts(ctx context.Context, sessionID s
 	return items, nil
 }
 
-const signalAnalysisChange = `-- name: SignalAnalysisChange :exec
+const signalScheduleChange = `-- name: SignalScheduleChange :exec
 UPDATE session_schedule_access SET seq=?1
-WHERE (session_schedule_access.session_id=?2 AND (analysis<>'' OR EXISTS (
+WHERE (session_schedule_access.session_id=?2 AND EXISTS (
  -- In the original chat, invalidate stale dismissals on the outcome only.
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM stream_events e JOIN session_schedule_results r ON r.session_id=e.session_id
  WHERE e.seq=?1 AND e.session_id=?2 AND e.kind='turn'
    AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.status')<>'started' END
    AND r.signal='changed'
-   AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
-   AND CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)=e.turn_id
-))) OR session_schedule_access.session_id=(
+   AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
+   AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=e.turn_id
+)) OR session_schedule_access.session_id=(
  SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
  WHERE a.session_id=?2 AND background<>''
 )
 `
 
-type SignalAnalysisChangeParams struct {
+type SignalScheduleChangeParams struct {
 	Seq       int64
 	SessionID string
 }
 
-func (q *Queries) SignalAnalysisChange(ctx context.Context, arg SignalAnalysisChangeParams) error {
-	_, err := q.db.ExecContext(ctx, signalAnalysisChange, arg.Seq, arg.SessionID)
+func (q *Queries) SignalScheduleChange(ctx context.Context, arg SignalScheduleChangeParams) error {
+	_, err := q.db.ExecContext(ctx, signalScheduleChange, arg.Seq, arg.SessionID)
 	return err
 }
 

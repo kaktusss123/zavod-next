@@ -12,13 +12,9 @@ const outcomes: Record<string, string> = {
   work_completed: "Агент завершил ход",
   work_blocked: "Поручение не запущено",
   work_uncertain: "Проверьте доставку поручения",
-  analysis_failed: "Ошибка разбора",
-  analysis_blocked: "Разбор не запущен",
-  analysis_running: "Разбор начат",
-  analysis_completed: "Разбор завершён",
-  analysis_deleted: "Разбор удалён",
-  analysis_uncertain: "Проверьте исход разбора",
-  analysis_limit: "Лимит исчерпан",
+  work_deleted: "Разговор заявки удалён",
+  inbox_limit: "Лимит исчерпан",
+  inbox_blocked: "Проверьте правило входящих",
   reviewed: "Ревью получено",
   missing: "Нет ревью текущей версии",
   reminder: "Напоминание",
@@ -34,20 +30,9 @@ export function scheduleLabel(signal: string, compact = false): string {
 }
 
 export function isScheduleFailure(signal?: string): boolean {
-  return signal === "unavailable" || signal === "analysis_failed" || signal === "analysis_uncertain" ||
+  return signal === "unavailable" || signal === "inbox_blocked" ||
     signal === "work_failed" || signal === "work_uncertain" || signal === "work_blocked";
 }
-
-const phases: Record<string, string> = {
-  preparing: "Подготовка разбора",
-  dispatching: "Передаём команду Pi",
-  delivered: "Pi принял команду · ждём итог",
-  uncertain: "Исход неизвестен · проверьте историю",
-  blocked: "Разбор не запущен",
-  completed: "Разбор завершён",
-  failed: "Ошибка разбора",
-  interrupted: "Разбор прерван",
-};
 
 export const reasons: Readonly<Record<string, string>> = {
   history_missing: "исполнитель не нашёл прежнюю историю. Новый разговор не создан",
@@ -58,42 +43,32 @@ export const reasons: Readonly<Record<string, string>> = {
   target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
   revoked: "разрешение отозвано", busy: "сессия занята",
   dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
-  uncertain: "нужно сверить доставку", configuration: "проверьте модель, уровень рассуждений и адрес сервиса Pi",
-  pi_installation: "проверьте запуск Pi на машине владельца. В ZAVOD_ANALYSIS_PI нужен абсолютный путь к исполняемому файлу",
-  pi_path_mismatch: "укажите один и тот же абсолютный путь в ZAVOD_ANALYSIS_PI и --pi-bin",
-  pi_launch_override: "очистите команду и переменные окружения Pi в настройках агентов на машине владельца",
+  uncertain: "нужно сверить доставку", unavailable: "источник недоступен",
   plan_changed: "условия изменились", session_changed: "сессия изменилась",
-  analysis_target_changed: "условия запуска Pi изменились",
-  analysis_profile_changed: "для этого разбора верните прежние модель, уровень и адрес сервиса Pi",
-  before_intake: "команда не принята", tools_rejected: "Pi запросил запрещённый инструмент",
-  unsupported: "на этой машине нет исполнителя Pi", history_required: "сначала отправьте сообщение в рабочем разговоре",
+  before_intake: "команда не принята", history_required: "сначала отправьте сообщение в рабочем разговоре",
   pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
   pi_command_rejected: "Pi отклонил команду",
   source_unavailable: "файл недоступен",
   source_changed: "версия изменилась или источник недоступен",
-  process_restarted: "процесс перезапущен", launch_unavailable: "Pi не готов к безопасному запуску",
+  process_restarted: "процесс перезапущен", launch_unavailable: "исполнитель недоступен",
   launch_superseded: "запуск остановлен", queue_paused: "очередь на паузе",
-  analysis_interrupted: "сбой до передачи команды", write_not_authorized: "передача отменена",
-  forbidden: "проверьте разрешение, готовность Pi и настройки модели",
+  schedule_interrupted: "сбой до передачи команды", write_not_authorized: "передача отменена",
+  forbidden: "проверьте разрешение и настройки исполнителя",
 };
 
-export function analysisText(run: NonNullable<Schemas["SessionSchedules"]["results"][number]["analysis"]>, trigger?: string) {
-  if (trigger === "continuation") {
-    const phase = pending.has(run.status) ? "running" : run.status === "interrupted" ? "uncertain" : run.status;
-    const reason = run.reason === "launch_unavailable" ? "исполнитель недоступен" :
-      run.reason === "session_changed" ? "изменились история, проекты или настройки разговора. Поставьте поручение заново" :
-      run.reason && (reasons[run.reason] ?? run.reason);
-    return [scheduleLabel("work_" + phase), reason].filter(Boolean).join(" · ");
-  }
+export function executionText(run: NonNullable<Schemas["SessionSchedules"]["results"][number]["execution"]>, trigger?: string) {
   if (run.status === "deleted") {
     if (run.reason === "not_sent") return "Разговор удалён до передачи · ход не списан";
     if (run.reason === "delivered") return "Разговор удалён · команда передана · учтён 1 ход";
     return "Разговор удалён · передача не подтверждена · учтён 1 ход без повтора";
   }
-  if (run.status === "blocked" && run.deliveryState === "not_sent") {
-    return "Передача не состоялась · ход не списан" + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
-  }
-  return (phases[run.status] ?? run.status) + (run.reason ? " · " + (reasons[run.reason] ?? run.reason) : "");
+  const phase = pending.has(run.status) ? "running" : run.status === "interrupted" ? "uncertain" : run.status;
+  const label = trigger !== "continuation" && run.status === "blocked" && run.deliveryState === "not_sent"
+    ? "Передача не состоялась · ход не списан" : scheduleLabel("work_" + phase);
+  const reason = trigger === "continuation" && run.reason === "session_changed"
+    ? "изменились история, проекты или настройки разговора. Поставьте поручение заново"
+    : run.reason && (reasons[run.reason] ?? run.reason);
+  return [label, reason].filter(Boolean).join(" · ");
 }
 
 export function formatTime(iso: string, timeZone?: string) {
@@ -108,23 +83,17 @@ export function formatTime(iso: string, timeZone?: string) {
 }
 
 export const scheduleTriggers: Readonly<Record<string, string>> = {
-  manual: "Вручную",
-  timer: "По расписанию",
   inbox: "Новые задачи",
   inbox_retry: "Повтор разбора",
   inbox_update: "Разбор обновления",
 };
 
 export function scheduleTurnLabel(text: string) {
-  if (text.startsWith("Session task: ")) return "Поручение в этом разговоре";
-  return text.startsWith("Playbook ") ? "Разбор по инструкции" : "Авторазбор по наблюдению";
+  return text.startsWith("Session task: ") ? "Поручение в этом разговоре" : "Заявка по инструкции";
 }
 
 export function backgroundLabel(bg: Schemas["Background"]) {
-  if (bg.objectId) return `Фон · ${bg.objectId} · версия ${bg.objectVersion} · инструкция v${bg.playbookVersion}`;
-  if (!bg.playbookVersion) return "Фон · Наблюдение";
-  const mode = bg.ruleId ? "По расписанию" : "Разовый запуск";
-  return `Фон · ${mode} · инструкция v${bg.playbookVersion}`;
+  return `Фон · ${bg.objectId} · версия ${bg.objectVersion} · инструкция v${bg.playbookVersion}`;
 }
 
 export function gitObservation(result: Schemas["SessionSchedules"]["results"][number]) {
@@ -138,15 +107,6 @@ export function gitObservation(result: Schemas["SessionSchedules"]["results"][nu
 
 const pending = new Set(["preparing", "dispatching", "delivered"]);
 
-export function pendingAnalysis(result: Schemas["SessionSchedules"]["results"][number]) {
-  return pending.has(result.analysis?.status ?? "");
-}
-
-export function isManualProblem(run?: Schemas["SessionSchedules"]["results"][number]["analysis"]): boolean {
-  if (!run) return false;
-  return (
-    ["failed", "uncertain", "interrupted"].includes(run.status) ||
-    (run.status === "deleted" && run.reason === "uncertain") ||
-    (run.status === "blocked" && run.deliveryState === "not_sent")
-  );
+export function pendingExecution(result: Schemas["SessionSchedules"]["results"][number]) {
+  return pending.has(result.execution?.status ?? "");
 }

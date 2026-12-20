@@ -63,7 +63,7 @@ func scheduleToolHistory(ctx context.Context, q *db.Queries, sessionID string, i
 	})
 }
 
-func analysisSession(owner string, result domain.ScheduleResult) string {
+func resultSession(owner string, result domain.ScheduleResult) string {
 	if result.TargetSessionID != "" {
 		return result.TargetSessionID
 	}
@@ -82,33 +82,28 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.
 			if err := json.Unmarshal([]byte(r.Run), &res); err != nil {
 				return nil, err
 			}
-			run := res.Analysis
+			run := res.Execution
 			if run == nil {
 				return nil, domain.ErrConflict
 			}
-			if err := projectAnalysis(ctx, tx, q, analysisSession(r.SessionID, res), run); err != nil {
+			if err := projectExecution(ctx, tx, q, resultSession(r.SessionID, res), run); err != nil {
 				return nil, err
 			}
 			switch {
 			case run.Status == "failed":
-				r.Alert = "analysis_failed"
+				r.Alert = "work_failed"
 			case run.Status == "uncertain" || run.Status == "interrupted" || run.Status == "deleted" && run.Reason == "uncertain":
-				r.Alert = "analysis_uncertain"
-			case res.RuleID == "" && run.Status == "blocked" && run.DeliveryState == string(domain.DeliveryStateNotSent):
-				r.Alert = "analysis_blocked"
-			case r.Alert == "analysis_limit":
-				if pendingAnalysis(run.Status) {
-					r.Alert = "analysis_running"
+				r.Alert = "work_uncertain"
+			case r.Alert == "inbox_limit":
+				if pendingExecution(run.Status) {
+					r.Alert = "work_running"
 				}
 			case r.Alert != domain.ScheduleChanged:
 				// Keep unrelated notifications ahead of ordinary completions.
 			case run.Status == "completed" || run.Status == "blocked" || run.Status == "deleted":
-				r.Alert = "analysis_" + run.Status
+				r.Alert = "work_" + run.Status
 			default:
-				r.Alert = "analysis_running"
-			}
-			if res.Trigger == "continuation" && strings.HasPrefix(r.Alert, "analysis_") {
-				r.Alert = "work_" + strings.TrimPrefix(r.Alert, "analysis_")
+				r.Alert = "work_running"
 			}
 		}
 		if r.Background != "" && !json.Valid([]byte(r.Background)) {
@@ -124,7 +119,6 @@ func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleS
 		if signal.Background != "" {
 			_ = json.Unmarshal([]byte(signal.Background), &summary.Background)
 		}
-		summary.AnalysisOnly = signal.Analysis != ""
 		summary.ScheduleSeq = &signal.Seq
 		summary.ScheduleAlert = signal.Alert
 	}
@@ -172,8 +166,8 @@ func (s *Store) ScheduleResult(ctx context.Context, sessionID, ruleID string, se
 		if err := json.Unmarshal([]byte(raw), &res); err != nil {
 			return err
 		}
-		target := analysisSession(sessionID, res)
-		if err := projectAnalysis(ctx, tx, q, target, res.Analysis); err != nil {
+		target := resultSession(sessionID, res)
+		if err := projectExecution(ctx, tx, q, target, res.Execution); err != nil {
 			return err
 		}
 		res.Seq = seq
@@ -195,7 +189,6 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			return err
 		}
 		state.Results = make([]domain.ScheduleResult, 0, len(rows))
-		seenLatest := map[string]bool{}
 		for _, raw := range rows {
 			var res domain.ScheduleResult
 			if err := json.Unmarshal([]byte(raw.Result), &res); err != nil {
@@ -210,26 +203,18 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 				}
 				// The working agent can see the observation, but not the
 				// private conversation or delivery identifiers.
-				res.Analysis, res.TargetSessionID = nil, ""
+				res.Execution, res.TargetSessionID = nil, ""
 			}
-			target := analysisSession(id, res)
-			if err := projectAnalysis(ctx, tx, q, target, res.Analysis); err != nil {
+			target := resultSession(id, res)
+			if err := projectExecution(ctx, tx, q, target, res.Execution); err != nil {
 				return err
 			}
 			if res.Object != nil {
-				key := res.RuleID + "\x00" + res.Object.ID
-				for _, r := range state.Rules {
-					if r.ID != res.RuleID {
-						continue
-					}
-					if p, ok := r.Playback.Positions[res.Object.ID]; ok && p.Fingerprint != p.Original && !p.Missing {
-						if p.LastResultSeq == raw.Seq || (p.LastResultSeq == 0 && before == 0 && !seenLatest[key]) {
-							res.UpdatedVersion = p.Version
-						}
-					}
-					break
+				r, _ := state.Rule(res.RuleID)
+				p, ok := r.Playback.Positions[res.Object.ID]
+				if ok && p.LastResultSeq == raw.Seq && p.Fingerprint != p.Original && !p.Missing {
+					res.UpdatedVersion = p.Version
 				}
-				seenLatest[key] = true
 			}
 			res.Seq = raw.Seq
 			state.Results = append(state.Results, res)
@@ -238,7 +223,7 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			redactPlaybooks(&state)
 			return nil
 		}
-		if before == 0 && (state.AnalysisOnly || len(state.Rules) > 0 || len(state.Results) > 0) {
+		if before == 0 && (len(state.Rules) > 0 || len(state.Results) > 0) {
 			return loadProblem(ctx, tx, q, &state)
 		}
 		return nil
@@ -266,15 +251,6 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 		return state, err
 	}
 	state.Unconfigured = errors.Is(err, sql.ErrNoRows)
-	state.AnalysisOnly = access.Analysis != ""
-	if state.AnalysisOnly && domain.IsAgent(ctx) {
-		return state, domain.ErrForbidden
-	}
-	if state.AnalysisOnly {
-		if err = json.Unmarshal([]byte(access.Analysis), &state.AnalysisTarget); err != nil || state.AnalysisTarget == nil {
-			return state, domain.ErrForbidden
-		}
-	}
 	if access.Background != "" {
 		if err = json.Unmarshal([]byte(access.Background), &state.Background); err != nil {
 			return state, err
@@ -305,8 +281,6 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 			}
 		}
 	}
-	state.SupportsWatch = true
-	state.SupportsContinuation = !state.AnalysisOnly
 	projects, err := q.ListSessionProjects(ctx, id)
 	if err != nil {
 		return state, err
@@ -354,10 +328,8 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 		if err := json.Unmarshal([]byte(watch), &w); err != nil {
 			return r, err
 		}
-		r.Analysis = w.Grant
 		r.Watch = &w.ScheduleWatch
 		r.Watch.Seen = w.Published
-		r.Playback.SessionID = w.AnalysisSessionID
 		r.NextAt = w.Deadline
 	} else if due != 0 {
 		at := time.Unix(due, 0).UTC()
@@ -367,6 +339,9 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 	err := json.Unmarshal([]byte(spec), &saved)
 	r.Spec, r.AfterTurn, r.Work = saved.ScheduleSpec, saved.AfterTurn, saved.Work
 	if r.Work != nil {
+		if r.Spec.BindingID != "" || (r.Watch != nil) != (r.Spec.ReviewURL != "") {
+			return r, domain.ErrConflict
+		}
 		r.Continuation = "here"
 		if r.Work.Pending != nil {
 			r.Continuation = "waiting"
@@ -402,73 +377,17 @@ func (s *Store) NextSchedule(ctx context.Context, lane string, sleeping map[stri
 	return &r, row.AccessSeq, nil
 }
 
-// The transition sees the current owner, grant and linked objects under
-// the same writer transaction that records the event and command receipt.
-// Replace only an existing restricted profile. Revoke previous permissions
-// before exposing the new identity; keep an already-reapproved linked
-// playbook grant only when its full target profile matches exactly.
-func (s *Store) replaceAnalysisTx(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, replacement domain.AnalysisTarget, installed string, event domain.StreamEvent) ([]domain.StreamEvent, error) {
-	if !state.AnalysisOnly || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) {
-		return nil, domain.ErrForbidden
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE session_schedule_access SET analysis=? WHERE session_id=? AND analysis<>''", installed, state.SessionID); err != nil {
-		return nil, err
-	}
-	if err := revokeGrants(ctx, tx, state.SessionID, "", event.Seq, nil); err != nil {
-		return nil, err
-	}
-	bg := state.Background
-	if bg == nil || bg.RuleID == "" {
-		return nil, nil
-	}
-	if _, err := q.GetSessionByID(ctx, bg.OwnerSessionID); errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	} else if err != nil {
-		return nil, err
-	}
-	update, err := s.invalidateSchedulesTx(ctx, q, bg.OwnerSessionID)
-	if err != nil {
-		return nil, err
-	}
-	if err := revokeGrants(ctx, tx, bg.OwnerSessionID, bg.RuleID, update.Seq, &replacement); err != nil {
-		return nil, err
-	}
-	return []domain.StreamEvent{event, update}, nil
-}
-
-// Removing approval stops paid playbooks. Free source observations continue.
-// When keepTarget is set for a linked rule, preserve a playback grant that
-// already targets the exact same full installation profile.
-func revokeGrants(ctx context.Context, tx *sql.Tx, owner, rule string, seq int64, keepTarget *domain.AnalysisTarget) error {
-	if keepTarget != nil && keepTarget.Fresh && keepTarget.Identity != "" && rule != "" {
-		var raw string
-		err := tx.QueryRowContext(ctx, `SELECT playback FROM session_schedules WHERE session_id=? AND id=?`, owner, rule).Scan(&raw)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if raw != "" {
-			var pb domain.Playback
-			if json.Unmarshal([]byte(raw), &pb) == nil && pb.Target != nil && *pb.Target == *keepTarget {
-				return nil
-			}
-		}
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE session_schedules SET seq=?,
+// Disabling schedules or restoring the database revokes the inbox budget.
+func revokeGrants(ctx context.Context, tx *sql.Tx, owner string, seq int64) error {
+	_, err := tx.ExecContext(ctx, `UPDATE session_schedules SET seq=?,
  state=CASE WHEN state='active' THEN 'paused' ELSE state END, due_at=0,
  playback=json_set(playback,'$.Grant.revoked',json('true'))
- WHERE session_id=? AND (?='' OR id=?) AND playback<>'' AND json_type(playback,'$.Grant')='object'`,
-		seq, owner, rule, rule); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `UPDATE session_schedules SET seq=?, watch=json_set(watch,'$.Grant.revoked',json('true'))
- WHERE session_id=? AND (?='' OR id=?) AND watch<>'' AND json_type(watch,'$.Grant')='object'`,
-		seq, owner, rule, rule)
+ WHERE session_id=? AND playback<>'' AND json_type(playback,'$.Grant')='object'`, seq, owner)
 	return err
 }
 
+// The transition sees the current owner, grant and linked objects under
+// the same writer transaction that records the event and command receipt.
 func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.IntakeIdentity,
 	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) ([]domain.StreamEvent, error) {
 	var event domain.StreamEvent
@@ -507,14 +426,6 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}); err != nil {
 			return err
 		}
-		if change.Replacement != nil {
-			raw, err := json.Marshal(change.Replacement)
-			if err != nil {
-				return err
-			}
-			batch, err = s.replaceAnalysisTx(ctx, tx, q, state, *change.Replacement, string(raw), event)
-			return err
-		}
 		if change.Book != nil {
 			b := change.Book
 			_, err = tx.ExecContext(ctx, "INSERT INTO session_playbooks VALUES(?,?,?,?,?)", id, b.ID, b.Version, b.Name, b.Text)
@@ -541,9 +452,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
 			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
-			// An optional Pi analysis moves the watch result into Runs. It still
-			// ends the original wait, as does switching to a potentially silent check.
-			if r.AfterTurn != "" && (stopped || len(change.Runs) > 0 || r.Watch == nil && r.Spec.ReviewURL != "") {
+			if r.AfterTurn != "" && (stopped || r.Watch == nil && r.Spec.ReviewURL != "") {
 				r.AfterTurn = ""
 				wake = true
 			}
@@ -561,10 +470,8 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 				return err
 			}
 		}
-		if len(change.Runs) > 0 || change.Rule != nil && change.Rule.Spec.PlaybookID != "" && change.Rule.Work == nil {
-			if change.Rule != nil {
-				ruleID = change.Rule.ID
-			}
+		if change.Rule != nil && change.Rule.IsInbox() {
+			ruleID = change.Rule.ID
 			batch, err = s.saveScheduleRuns(ctx, tx, q, state, event, change)
 			return err
 		}
@@ -572,8 +479,8 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			ruleID = change.Rule.ID
 			if change.Input != nil {
 				if !state.Enabled || state.Archived || change.Rule.Work == nil || change.Input.SessionID != id ||
-					change.Input.Origin != domain.MessageOriginScheduleAnalysis || change.Result == nil || change.Result.Analysis == nil ||
-					change.Input.AttemptID != change.Result.Analysis.AttemptID || change.Input.TurnID != change.Result.Analysis.TurnID {
+					change.Input.Origin != domain.MessageOriginSchedule || change.Result == nil || change.Result.Execution == nil ||
+					change.Input.AttemptID != change.Result.Execution.AttemptID || change.Input.TurnID != change.Result.Execution.TurnID {
 					return domain.ErrConflict
 				}
 				lease, err := s.beginDirectInputTx(ctx, q, *change.Input)
@@ -586,7 +493,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 				batch = []domain.StreamEvent{event, *lease.Event}
 				return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
 			}
-			if change.Result != nil && change.Result.Analysis != nil && change.Result.Analysis.AttemptID != "" {
+			if change.Result != nil && change.Result.Execution != nil && change.Result.Execution.AttemptID != "" {
 				return domain.ErrConflict
 			}
 			return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
@@ -597,7 +504,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		if err := s.pauseWorkTx(ctx, tx, q, id, event.Seq); err != nil {
 			return err
 		}
-		if err := revokeGrants(ctx, tx, id, "", event.Seq, nil); err != nil {
+		if err := revokeGrants(ctx, tx, id, event.Seq); err != nil {
 			return err
 		}
 		if change.Enabled {

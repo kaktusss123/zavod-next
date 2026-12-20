@@ -24,9 +24,6 @@ func (s *Store) EnqueueMessage(
 	)
 
 	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeInput, func(q *db.Queries) error {
-		if err := checkAnalysisAccess(ctx, q, cmd.SessionID); err != nil {
-			return err
-		}
 		queuePausedInt, err := q.GetSessionQueuePaused(ctx, cmd.SessionID)
 		if err != nil {
 			return mapSQLiteErr(err, "enqueue message session lookup")

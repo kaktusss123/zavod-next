@@ -264,11 +264,11 @@ type SessionSchedule struct {
 	SessionID string
 	Spec      string
 	State     string
+	Watch     string
+	Playback  string
 	DueAt     int64
 	Alert     string
 	Seq       int64
-	Watch     string
-	Playback  string
 }
 
 type SessionScheduleAccess struct {
@@ -276,17 +276,16 @@ type SessionScheduleAccess struct {
 	NodeID     string
 	NodeEpoch  string
 	Enabled    int64
-	Seq        int64
-	Analysis   string
 	Background string
+	Seq        int64
 }
 
 type SessionScheduleResult struct {
 	Seq       int64
 	SessionID string
-	Result    string
 	WatchID   string
 	Signal    string
+	Result    string
 }
 
 type SessionSearchFt struct {

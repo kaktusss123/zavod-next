@@ -1514,7 +1514,6 @@ export interface components {
         };
         /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
-            analysisOnly?: boolean;
             background?: components["schemas"]["Background"];
             /**
              * Format: int64
@@ -1956,14 +1955,10 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "confirm_analysis_target" | "save_playbook" | "run_playbook" | "rerun_playbook";
-            /** @description Required and true only when approving or repeating an inbox turn with the working session's tools. */
-            workingInbox?: boolean;
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_inbox" | "save_playbook" | "rerun_inbox";
             playbook?: components["schemas"]["Playbook"];
-            playbookId?: string;
-            playbookVersion?: number;
             plan?: string;
-            /** @description Cumulative ceiling. Inbox renewals allow up to ten more turns above the spent count. All other grants have a maximum of ten. */
+            /** @description Cumulative inbox budget. Each approval allows up to ten more turns above the spent count. */
             limit?: number;
             /** Format: int64 */
             resultSeq?: number;
@@ -1982,10 +1977,8 @@ export interface components {
             reason: string;
             /** @description Exact manually linked GitHub PR from reviewTargets */
             reviewUrl?: string;
-            /** @description Project binding for Git or local inbox */
+            /** @description A Git notification or local inbox project. Git HEAD cannot start an agent. */
             bindingId?: string;
-            /** @description On a new inbox rule, request one regular conversation per item with the owner's harness and settings. Requires explicit operator approval and cannot change on edit. */
-            workingInbox?: boolean;
             playbookId?: string;
             playbookVersion?: number;
         };
@@ -1997,20 +1990,7 @@ export interface components {
             seq: number;
             enabled: boolean;
             archived: boolean;
-            supportsWatch?: boolean;
-            supportsContinuation?: boolean;
-            analysisOnly?: boolean;
             background?: components["schemas"]["Background"];
-            analysisReason?: string;
-            /** @description Explicit consent to use a replacement Pi with this protected history and revoke its previous grants. */
-            replacementPlan?: string;
-            analysisTarget?: {
-                fresh?: boolean;
-                modelId: string;
-                thinkingLevel: string;
-                endpoint: string;
-                instruction: string;
-            };
             gitTargets?: {
                 bindingId: string;
                 name: string;
@@ -2024,11 +2004,8 @@ export interface components {
                  * @enum {string}
                  */
                 continuation?: "here" | "waiting";
-                analysisPlan?: string;
-                analysisIssue?: {
-                    reason: string;
-                    targetSessionId?: string;
-                };
+                approvalPlan?: string;
+                grantChanged?: boolean;
                 instruction?: components["schemas"]["Playbook"];
                 lastCheck?: {
                     /** Format: date-time */
@@ -2041,7 +2018,7 @@ export interface components {
                     updated: number;
                     unprocessed: number;
                 };
-                analysis?: {
+                grant?: {
                     limit: number;
                     remaining: number;
                     reserved?: number;
@@ -2070,7 +2047,6 @@ export interface components {
             }[];
             results: components["schemas"]["ScheduleResult"][];
             problem?: components["schemas"]["ScheduleResult"];
-            supportsPlaybooks?: boolean;
             playbooks: components["schemas"]["Playbook"][];
             inboxTargets?: {
                 bindingId: string;
@@ -2092,7 +2068,6 @@ export interface components {
             version?: number;
             name: string;
             text: string;
-            runPlan?: string;
         };
         PlaybookFollowUp: {
             /** @enum {string} */
@@ -2107,7 +2082,7 @@ export interface components {
             targetSessionId?: string;
             bindingId?: string;
             /** @enum {string} */
-            trigger?: "manual" | "timer" | "inbox" | "inbox_retry" | "inbox_update" | "continuation";
+            trigger?: "inbox" | "inbox_retry" | "inbox_update" | "continuation";
             /** Format: int64 */
             previousResultSeq?: number;
             updatedVersion?: string;
@@ -2124,7 +2099,7 @@ export interface components {
             dueAt: string;
             /** Format: date-time */
             checkedAt: string;
-            analysis?: {
+            execution?: {
                 status: string;
                 reason?: string;
                 deliveryState?: string;
@@ -2644,7 +2619,7 @@ export interface components {
          * @description Optional system origin for synthetic user-role messages generated by Zavod.
          * @enum {string}
          */
-        MessageOrigin: "update_resume" | "subagent_wake" | "schedule_analysis";
+        MessageOrigin: "update_resume" | "subagent_wake" | "schedule";
         MessageEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript

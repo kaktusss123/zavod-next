@@ -116,12 +116,11 @@ const (
 
 // Envelope is the JSON frame exchanged over the peer WebSocket tunnel.
 type Envelope struct {
-	Operator bool            `json:"operator,omitempty"`
-	Type     FrameType       `json:"type"`
-	ID       string          `json:"id,omitempty"`
-	Method   string          `json:"method,omitempty"`
-	Payload  json.RawMessage `json:"payload,omitempty"`
-	Error    *RPCError       `json:"error,omitempty"`
+	Type    FrameType       `json:"type"`
+	ID      string          `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
 }
 
 // RPCError preserves domain error categories across the peer tunnel.

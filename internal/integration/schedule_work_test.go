@@ -32,7 +32,7 @@ func newReviewChat(t *testing.T) (*store.Store, *engine.Engine, *scriptedDriver,
 		t.Fatal(err)
 	}
 	source := &mutableWatchSources{Client: client, snap: domain.SourceSnapshot{Head: "a"}}
-	drv := newGuardedAnalysisDriver().scriptedDriver
+	drv := newGuardedScheduleDriver()
 	drv.name = "codex"
 	eng, err := engine.New(engine.Config{Store: st, Forge: source, Drivers: map[string]domain.HarnessDriver{"codex": drv}, ProcessKiller: &recordingKiller{}})
 	if err != nil {
@@ -53,6 +53,36 @@ func newReviewChat(t *testing.T) (*store.Store, *engine.Engine, *scriptedDriver,
 		t.Fatal(err)
 	}
 	return st, eng, drv, source, id
+}
+
+func TestAgentCannotResumeOnLocalGit(t *testing.T) {
+	ctx := t.Context()
+	st, eng, _, _, id := newReviewChat(t)
+	project, _, err := st.AttachProject(ctx, id, domain.ProjectRef{Name: "app", Kind: domain.ProjectKindRepo, CanonicalPath: t.TempDir()}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Watch this branch", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil || len(before.GitTargets) != 1 {
+		t.Fatalf("Git target: %v, %v", before.GitTargets, err)
+	}
+	for _, spec := range []domain.ScheduleSpec{
+		{BindingID: project.BindingID},
+		{BindingID: project.BindingID, ReviewURL: reviewURL},
+		{BindingID: project.BindingID, Daily: true, Zone: "UTC", At: "12:00"},
+	} {
+		change := domain.ScheduleChange{Action: "run_agent", ExpectedSeq: before.Seq, Spec: &spec}
+		if _, err := eng.OwnSchedules(ctx, id, &change); !errors.Is(err, domain.ErrBadRequest) {
+			t.Fatalf("unexpected result for %+v: %v", spec, err)
+		}
+	}
+	after, err := eng.SessionSchedules(ctx, id)
+	if err != nil || after.Seq != before.Seq || len(after.Rules) != 0 || !after.Unconfigured {
+		t.Fatalf("rejected request changed the session: %+v, %v", after, err)
+	}
 }
 
 func TestBranchReviewNeedsConfirmation(t *testing.T) {
@@ -112,7 +142,7 @@ func TestBranchReviewNeedsConfirmation(t *testing.T) {
 }
 
 func TestReviewNotificationAfterRegistration(t *testing.T) {
-	for _, mode := range []string{"normal", "early", "two", "disabled", "queued", "unavailable", "operator", "old hub", "silent check"} {
+	for _, mode := range []string{"normal", "early", "two", "disabled", "queued", "unavailable", "operator", "silent check"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			st, eng, drv, source, id := newReviewChat(t)
@@ -140,15 +170,11 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 			if mode == "unavailable" {
 				source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
 			}
-			if mode == "operator" || mode == "old hub" {
+			if mode == "operator" {
 				if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "enable"}); err != nil {
 					t.Fatal(err)
 				}
-				origin := ctx
-				if mode == "old hub" {
-					origin = domain.AgentContext(domain.WithoutPlaybooks(ctx))
-				}
-				if err := acceptScheduleChangeErr(origin, eng, id, req); err != nil {
+				if err := acceptScheduleChangeErr(ctx, eng, id, req); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -216,7 +242,7 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 				s := session()
 				info, err := eng.SessionSchedules(ctx, id)
 				if err != nil || s.SnoozeIndefinite || s.NativeSessionID != before.NativeSessionID || len(chat.inputs()) != 1 ||
-					len(info.Results) != 1 || info.Results[0].Analysis != nil || info.Results[0].Outcome != domain.ScheduleChanged {
+					len(info.Results) != 1 || info.Results[0].Execution != nil || info.Results[0].Outcome != domain.ScheduleChanged {
 					t.Fatalf("expected a free signal in the original chat: %+v, %v", info.Results, err)
 				}
 			}
@@ -305,10 +331,6 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	if _, err = eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("duplicate wait: %v", err)
 	}
-	legacy := domain.WithoutScheduleWork(ctx)
-	if err = acceptScheduleChangeErr(legacy, eng, id, domain.ScheduleChange{Action: "edit", RuleID: rule.ID, Spec: req.Spec}); !errors.Is(err, domain.ErrUnsupportedCapability) {
-		t.Fatalf("older hub edited a task it cannot display: %v", err)
-	}
 	if current().SnoozeIndefinite || rule.NextAt != nil {
 		t.Fatal("premature snooze or synthetic deadline")
 	}
@@ -375,7 +397,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	change("check")
-	if after := current(); after.SnoozeIndefinite || after.NativeSessionID != before.NativeSessionID || after.Analysis != nil || drv.startCount.Load() != 1 || len(chat.inputs()) != 3 {
+	if after := current(); after.SnoozeIndefinite || after.NativeSessionID != before.NativeSessionID || drv.startCount.Load() != 1 || len(chat.inputs()) != 3 {
 		t.Fatalf("did not reuse the conversation exactly once: %+v", after)
 	}
 	send("Manual turn before cancellation")
@@ -383,7 +405,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	change("cancel")
 	finish()
 	page, err := eng.SessionSchedules(ctx, id)
-	if err != nil || len(page.Results) != 1 || page.Results[0].Hidden || page.Results[0].TargetSessionID != id || page.Results[0].Analysis == nil || page.Results[0].Analysis.Status != "completed" || len(chat.inputs()) != 4 {
+	if err != nil || len(page.Results) != 1 || page.Results[0].Hidden || page.Results[0].TargetSessionID != id || page.Results[0].Execution == nil || page.Results[0].Execution.Status != "completed" || len(chat.inputs()) != 4 {
 		t.Fatalf("unexpected delivery after cancel: %+v, %v", page, err)
 	}
 	for _, r := range page.Rules {
@@ -419,8 +441,8 @@ func holdScheduledWrite(drv *scriptedDriver, prefix string) (<-chan struct{}, ch
 
 func runTimerWithQueue(t *testing.T, revoke bool) {
 	ctx := t.Context()
-	drv := newGuardedAnalysisDriver()
-	reserved, release := holdScheduledWrite(drv.scriptedDriver, "Session task: ")
+	drv := newGuardedScheduleDriver()
+	reserved, release := holdScheduledWrite(drv, "Session task: ")
 	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
 	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Timer", Harness: "pi"})
@@ -501,7 +523,7 @@ func TestWorkingInboxWithoutPi(t *testing.T) {
 
 func runWorkingInbox(t *testing.T, action string) {
 	ctx := t.Context()
-	drv := newGuardedAnalysisDriver().scriptedDriver
+	drv := newGuardedScheduleDriver()
 	drv.name = "codex"
 	var reserved <-chan struct{}
 	var release chan<- struct{}
@@ -559,20 +581,17 @@ func runWorkingInbox(t *testing.T, action string) {
 	}
 	s := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Check", Text: "Explain the task."}})
 	spec := domain.ScheduleSpec{Daily: true, At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Zone: "UTC", Reason: "New tasks",
-		PlaybookID: s.Playbooks[0].ID, PlaybookVersion: 1, BindingID: s.InboxTargets[0].BindingID, WorkingInbox: true}
+		PlaybookID: s.Playbooks[0].ID, PlaybookVersion: 1, BindingID: s.InboxTargets[0].BindingID}
 	r := change(domain.ScheduleChange{Action: "create", Spec: &spec}).Rules[0]
-	if r.State != domain.SchedulePaused || r.AnalysisPlan == "" || drv.startCount.Load() != 1 {
+	if r.State != domain.SchedulePaused || r.ApprovalPlan == "" || drv.startCount.Load() != 1 {
 		t.Fatalf("expected an explicit offer without Pi: %+v", r)
 	}
-	spec.WorkingInbox = false
-	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "edit", Spec: &spec, RuleID: r.ID}); err == nil {
-		t.Fatal("a stream cannot change its session type")
+	approve := domain.ScheduleChange{Action: "approve_inbox", RuleID: r.ID, Plan: r.ApprovalPlan, Limit: 4}
+	stale := approve
+	stale.Action = "approve_analysis"
+	if err := acceptScheduleChangeErr(ctx, eng, id, stale); err == nil {
+		t.Fatal("unexpected approval action created a budget")
 	}
-	approve := domain.ScheduleChange{Action: "approve_analysis", RuleID: r.ID, Plan: r.AnalysisPlan, Limit: 4}
-	if err := acceptScheduleChangeErr(ctx, eng, id, approve); !errors.Is(err, domain.ErrConflict) {
-		t.Fatalf("legacy approval for an ordinary conversation: %v", err)
-	}
-	approve.WorkingInbox = true
 	change(approve)
 	check := domain.ScheduleChange{Action: "check", RuleID: r.ID}
 	const a = `{"id":"A","version":"1","title":"Price","body":"alpha"}`
@@ -588,7 +607,7 @@ func runWorkingInbox(t *testing.T, action string) {
 			t.Fatal(err)
 		}
 		after, err := eng.SessionSchedules(ctx, id)
-		if err != nil || after.Rules[0].State != domain.SchedulePaused || !after.Rules[0].Analysis.Revoked || after.Rules[0].AnalysisPlan == "" {
+		if err != nil || after.Rules[0].State != domain.SchedulePaused || !after.Rules[0].Grant.Revoked || after.Rules[0].ApprovalPlan == "" {
 			t.Fatalf("manual work resumed an inbox after Stop: %+v, %v", after.Rules, err)
 		}
 		return
@@ -617,11 +636,11 @@ func runWorkingInbox(t *testing.T, action string) {
 		}
 		waitUntil(t, 3*time.Second, "item delivery decision", func() bool {
 			view, err := eng.SessionSchedules(ctx, id)
-			if err != nil || view.Rules[0].Analysis.Reserved != 0 {
+			if err != nil || view.Rules[0].Grant.Reserved != 0 {
 				return false
 			}
-			if (view.Results[0].Analysis.DeliveryState == "not_sent") != (action != "queue") {
-				t.Fatalf("unexpected delivery: %+v", view.Results[0].Analysis)
+			if (view.Results[0].Execution.DeliveryState == "not_sent") != (action != "queue") {
+				t.Fatalf("unexpected delivery: %+v", view.Results[0].Execution)
 			}
 			return true
 		})
@@ -663,7 +682,7 @@ func runWorkingInbox(t *testing.T, action string) {
 		})
 		chat := drv.latestSession(target)
 		session, err := st.GetSession(ctx, target)
-		if err != nil || target == id || session.Analysis != nil || session.Harness != "codex" || session.PermissionMode != "on-request" ||
+		if err != nil || target == id || session.Harness != "codex" || session.PermissionMode != "on-request" ||
 			len(chat.projects) != 0 || session.ModelID != "local" || session.WorkspaceDir == created.Session.WorkspaceDir {
 			t.Fatalf("wrong receiving session: %+v, %v", session, err)
 		}
@@ -693,11 +712,7 @@ func runWorkingInbox(t *testing.T, action string) {
 			if result.FollowUp == nil || result.FollowUp.Plan == "" {
 				t.Fatalf("missing offer: %+v", result.FollowUp)
 			}
-			retry := domain.ScheduleChange{Action: "rerun_playbook", RuleID: r.ID, ResultSeq: result.Seq, VersionID: "2", Plan: result.FollowUp.Plan}
-			if err := acceptScheduleChangeErr(ctx, eng, id, retry); !errors.Is(err, domain.ErrConflict) {
-				t.Fatalf("legacy follow-up for an ordinary conversation: %v", err)
-			}
-			retry.WorkingInbox = true
+			retry := domain.ScheduleChange{Action: "rerun_inbox", RuleID: r.ID, ResultSeq: result.Seq, VersionID: "2", Plan: result.FollowUp.Plan}
 			change(retry)
 		}
 	}
@@ -709,7 +724,7 @@ func runWorkingInbox(t *testing.T, action string) {
 
 func TestWorkingPlaybookKeepsTheChosenRevision(t *testing.T) {
 	ctx := t.Context()
-	drv := newGuardedAnalysisDriver()
+	drv := newGuardedScheduleDriver()
 	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
 	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Daily work", Harness: "pi"})

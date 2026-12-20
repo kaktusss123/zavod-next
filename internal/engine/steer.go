@@ -61,9 +61,6 @@ func (e *Engine) SteerSession(ctx context.Context, cmd domain.SteerSessionCmd) (
 	if err != nil {
 		return domain.SubmitInputResult{}, err
 	}
-	if sess.Analysis != nil {
-		return domain.SubmitInputResult{}, domain.ErrForbidden
-	}
 	if err := e.checkDriverSupportsSteer(ctx, sess.Harness); err != nil {
 		return domain.SubmitInputResult{}, err
 	}

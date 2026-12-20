@@ -363,7 +363,7 @@ func (s *Store) appendEventWithSecretMetaTx(
 		CreatedAt:   createdAt.UTC(),
 	}
 	if kind == domain.StreamEventKindTurn {
-		if err := q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
+		if err := q.SignalScheduleChange(ctx, db.SignalScheduleChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
 			return domain.StreamEvent{}, err
 		}
 	}

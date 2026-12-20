@@ -43,11 +43,11 @@ func TestPlaybookPlanBindsOwnerAndRevision(t *testing.T) {
 	s := domain.SessionSchedules{NodeID: "node", NodeEpoch: "epoch", SessionID: "owner"}
 	b := domain.Playbook{ID: "instruction", Version: 1, Text: "Summarize"}
 	r := domain.Schedule{ID: "rule", Revision: 1, Spec: domain.ScheduleSpec{BindingID: "project", PlaybookID: b.ID, PlaybookVersion: b.Version}}
-	target := domain.AnalysisTarget{ModelID: "local/model"}
-	plan := playPlan(s, r, b, &target, "scope")
-	for _, change := range []func(){func() { r.Revision++ }, func() { s.NodeEpoch = "other" }, func() { s.SessionID = "other" }, func() { r.Spec.BindingID = "other" }, func() { b.Text = "Updated" }, func() { target.ModelID = "other" }} {
+	scope := "original"
+	plan := playPlan(s, r, b, scope)
+	for _, change := range []func(){func() { r.Revision++ }, func() { s.NodeEpoch = "other" }, func() { s.SessionID = "other" }, func() { r.Spec.BindingID = "other" }, func() { b.Text = "Updated" }, func() { scope = "changed" }} {
 		change()
-		next := playPlan(s, r, b, &target, "scope")
+		next := playPlan(s, r, b, scope)
 		if next == plan {
 			t.Fatal("approval survived a material change")
 		}
@@ -65,7 +65,7 @@ func TestPlaybookFollowUpPlanBindsAllSafetyInputs(t *testing.T) {
 		Playback:    domain.Playback{Generation: "gen-1"},
 	}
 	proj := domain.ProjectRef{BindingID: "bind-1", CanonicalPath: "/tmp/proj", Kind: domain.ProjectKindDir}
-	target := domain.Session{ID: "bg-1", Analysis: &domain.AnalysisTarget{Fresh: true, ModelID: "local/model", Identity: "id-1"}}
+	target := domain.Session{ID: "bg-1", NativeSessionID: "native"}
 	prevSeq := int64(42)
 	objID, ver, hash, mode := "A1", "2", "hash-2", "update"
 
@@ -79,7 +79,7 @@ func TestPlaybookFollowUpPlanBindsAllSafetyInputs(t *testing.T) {
 		"projPath":   func() { proj.CanonicalPath = "/tmp/other" },
 		"projKind":   func() { proj.Kind = domain.ProjectKindRepo },
 		"bookText":   func() { b.Text = "Changed" },
-		"targetID":   func() { target.Analysis.Identity = "id-2" },
+		"history":    func() { target.NativeSessionID = "next" },
 		"prevSeq":    func() { prevSeq = 43 },
 		"objectID":   func() { objID = "A2" },
 		"version":    func() { ver = "3" },
@@ -105,12 +105,12 @@ func TestPlaybookFollowUpModeRejectsUncertainAndDeleted(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{"proven not_sent", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: "a", Status: "blocked", DeliveryState: string(domain.DeliveryStateNotSent)}}, posSame, "retry", true},
-		{"uncertain never retryable", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: "a", Status: "uncertain", DeliveryState: string(domain.DeliveryStateUncertain)}}, posChanged, "", false},
-		{"dispatching never retryable", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: "a", Status: "dispatching", DeliveryState: string(domain.DeliveryStateDispatching)}}, posChanged, "", false},
-		{"deleted never retryable", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: "a", Status: "deleted", DeliveryState: string(domain.DeliveryStateNotSent)}}, posSame, "", false},
-		{"completed unchanged", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: "a", Status: "completed", DeliveryState: string(domain.DeliveryStateDelivered)}}, posSame, "", false},
-		{"completed updated", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Analysis: &domain.AnalysisRun{AttemptID: "a", Status: "completed", DeliveryState: string(domain.DeliveryStateDelivered)}}, posChanged, "update", true},
+		{"proven not_sent", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Execution: &domain.ScheduleExecution{AttemptID: "a", Status: "blocked", DeliveryState: string(domain.DeliveryStateNotSent)}}, posSame, "retry", true},
+		{"uncertain never retryable", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Execution: &domain.ScheduleExecution{AttemptID: "a", Status: "uncertain", DeliveryState: string(domain.DeliveryStateUncertain)}}, posChanged, "", false},
+		{"dispatching never retryable", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Execution: &domain.ScheduleExecution{AttemptID: "a", Status: "dispatching", DeliveryState: string(domain.DeliveryStateDispatching)}}, posChanged, "", false},
+		{"deleted never retryable", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Execution: &domain.ScheduleExecution{AttemptID: "a", Status: "deleted", DeliveryState: string(domain.DeliveryStateNotSent)}}, posSame, "", false},
+		{"completed unchanged", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Execution: &domain.ScheduleExecution{AttemptID: "a", Status: "completed", DeliveryState: string(domain.DeliveryStateDelivered)}}, posSame, "", false},
+		{"completed updated", domain.ScheduleResult{Object: &domain.InboxRef{ID: "A", Version: "1"}, Execution: &domain.ScheduleExecution{AttemptID: "a", Status: "completed", DeliveryState: string(domain.DeliveryStateDelivered)}}, posChanged, "update", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := followUpMode(tc.res, tc.pos)
@@ -121,15 +121,10 @@ func TestPlaybookFollowUpModeRejectsUncertainAndDeleted(t *testing.T) {
 	}
 }
 
-func TestScheduleChangeManualDismissValidation(t *testing.T) {
+func TestScheduleResultDismissValidation(t *testing.T) {
 	state := domain.SessionSchedules{SessionID: "owner", Seq: 5, Enabled: false}
 	now := time.Now().UTC()
 
-	// Operator may dismiss a rule-less manual result by exact resultSeq even when disabled.
-	upd, err := scheduleChange(state, domain.ScheduleChange{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12}, true, now)
-	if err != nil || upd.Mark == nil || upd.Mark.ResultSeq != 12 || upd.Mark.RuleID != "" || upd.Enabled {
-		t.Fatalf("operator manual dismiss = (%+v, %v), want mark seq=12 enabled=false", upd, err)
-	}
 	// MCP / non-operator is always forbidden from dismissing.
 	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12}, false, now); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("non-operator dismiss = %v, want ErrForbidden", err)
@@ -137,6 +132,7 @@ func TestScheduleChangeManualDismissValidation(t *testing.T) {
 	// Missing resultSeq, versionId on dismiss, or ack without ruleId are rejected.
 	for _, bad := range []domain.ScheduleChange{
 		{Action: "dismiss", ExpectedSeq: 5},
+		{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12},
 		{Action: "dismiss", ExpectedSeq: 5, ResultSeq: 12, VersionID: "v1"},
 		{Action: "ack", ExpectedSeq: 5, ResultSeq: 12, VersionID: "v1"},
 	} {

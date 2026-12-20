@@ -1416,8 +1416,6 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
   it("localizes all playbook trigger labels on UpdateResumeDivider including inbox_retry and inbox_update", async () => {
     const cases = [
       { trigger: "inbox", label: "Новые задачи" },
-      { trigger: "manual", label: "Вручную" },
-      { trigger: "timer", label: "По расписанию" },
       { trigger: "inbox_retry", label: "Повтор разбора" },
       { trigger: "inbox_update", label: "Разбор обновления" },
     ];
@@ -1432,7 +1430,7 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
           payload: {
             kind: "message",
             role: "user",
-            origin: "schedule_analysis",
+            origin: "schedule",
             text: `Playbook Разбор задач v2 (${tc.trigger})\nПроверить детали\nT-1 · v2 · Заголовок`,
             deliveryAttemptId: `att-${tc.trigger}`,
             deliveryState: "delivered",

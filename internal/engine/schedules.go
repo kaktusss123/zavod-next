@@ -30,7 +30,7 @@ func (e *Engine) SessionSchedules(ctx context.Context, id string) (domain.Sessio
 	}
 	state, err := e.schedules.SessionSchedules(ctx, id)
 	if err == nil {
-		e.analysisOffer(ctx, &state)
+		e.offerInbox(ctx, &state)
 	}
 	return state, err
 }
@@ -44,7 +44,7 @@ func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (dom
 	}
 	state, err := e.schedules.SchedulePage(ctx, id, before)
 	if err == nil {
-		e.analysisOffer(ctx, &state)
+		e.offerInbox(ctx, &state)
 	}
 	return state, err
 }
@@ -82,60 +82,28 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
-	if c.WorkingInbox && (c.RuleID == "" || c.Action != "approve_analysis" && c.Action != "rerun_playbook") {
-		return domain.ErrBadRequest
-	}
-	if c.Action == "confirm_analysis_target" {
-		return e.confirmReplacement(ctx, id, c, intake)
-	}
-	if c.Spec != nil && c.Spec.WorkingInbox && (domain.IsLegacySchedulePeer(ctx) || c.Spec.BindingID == "" || c.Spec.PlaybookID == "" || c.Action != "create" && c.Action != "edit") {
-		return domain.ErrBadRequest
-	}
-	if domain.IsLegacyPeer(ctx) || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID != "" || c.Spec.PlaybookVersion != 0) || c.RuleID != "" {
+	playbook := c.Action == "save_playbook" || c.Action == "approve_inbox" || c.Action == "rerun_inbox" ||
+		c.Action == "create" && c.Spec != nil && c.Spec.PlaybookID != ""
+	if playbook || c.RuleID != "" {
 		state, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
 			return err
 		}
-		if domain.IsLegacyPeer(ctx) && (state.Background != nil || len(state.Playbooks) > 0) {
-			return domain.ErrUnsupportedCapability
-		}
-		var selected domain.Schedule
-		for _, r := range state.Rules {
-			if r.ID == c.RuleID {
-				selected = r
-				break
-			}
-		}
-		if (selected.Work != nil || selected.Spec.WorkingInbox) && domain.IsLegacySchedulePeer(ctx) && c.Action != "pause" && c.Action != "cancel" {
-			return domain.ErrUnsupportedCapability
-		}
-		// An older tab can echo a valid plan while promising a tool-free Pi run.
-		if (c.Action == "approve_analysis" || c.Action == "rerun_playbook") && selected.Spec.WorkingInbox != c.WorkingInbox {
-			return domain.ErrConflict
-		}
-		working := c.Action == "run_agent" || selected.Work != nil
-		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" ||
-			!working && (selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "") {
+		selected, _ := state.Rule(c.RuleID)
+		if playbook || selected.IsInbox() {
 			return e.changePlaybook(ctx, state, selected, c, intake)
 		}
-		if c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID == "") != (c.Spec.PlaybookVersion == 0) {
-			return domain.ErrBadRequest
-		}
 	}
-	if c.Action == "approve_analysis" || c.Action == "revoke_analysis" {
-		return e.changeAnalysis(ctx, id, c, intake)
-	}
-	if c.Limit != 0 || c.Plan != "" {
+	if c.Playbook != nil || c.Limit != 0 || c.Plan != "" || c.Spec != nil && (c.Spec.PlaybookID == "") != (c.Spec.PlaybookVersion == 0) {
 		return domain.ErrBadRequest
 	}
-	// Older hubs also tag operator commands as agent reads. Only MCP lacks an intake.
 	if intake == nil && domain.IsAgent(ctx) && (c.Action == "run_agent" || c.Action == "create" || c.Action == "watch") {
 		c.OriginTurn = e.activeScheduleTurn(id)
 	}
 	if c.Action == "run_agent" && (c.OriginTurn == "" || c.Spec == nil) {
 		return domain.ErrForbidden
 	}
-	if c.Action == "watch" || c.Action == "check" || c.Action == "run_agent" && (c.Spec.ReviewURL != "" || c.Spec.BindingID != "") {
+	if c.Action == "watch" || c.Action == "check" || c.Action == "run_agent" && c.Spec.ReviewURL != "" {
 		return e.watchCommand(ctx, id, c, intake)
 	}
 	return e.applySchedule(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -204,22 +172,24 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		if operator || c.OriginTurn == "" || c.Spec == nil {
 			return domain.ScheduleUpdate{}, domain.ErrForbidden
 		}
+		if c.Spec.BindingID != "" {
+			return domain.ScheduleUpdate{}, fmt.Errorf("%w: Git HEAD supports notifications only; use watch for a notification", domain.ErrBadRequest)
+		}
 		c.Action = "create"
-		if c.Spec.BindingID != "" || c.Spec.ReviewURL != "" {
+		if c.Spec.ReviewURL != "" {
 			c.Action = "watch"
 		}
 	}
 	update := domain.ScheduleUpdate{Enabled: state.Enabled}
 	grant := c.Action == "enable" || c.Action == "disable"
-	if !operator && (state.AnalysisOnly || !state.Enabled || state.Archived || grant || c.Action == "dismiss" || c.Action == "ack") {
+	if !operator && (!state.Enabled || state.Archived || grant || c.Action == "dismiss" || c.Action == "ack") {
 		return update, domain.ErrForbidden
 	}
 	if c.ExpectedSeq != state.Seq {
 		return update, fmt.Errorf("%w: refresh schedules before changing them", domain.ErrConflict)
 	}
 	create := c.Action == "create" || c.Action == "watch"
-	manualDismiss := c.Action == "dismiss" && c.RuleID == "" && c.ResultSeq > 0 && c.VersionID == ""
-	if (create || c.Action == "edit") != (c.Spec != nil) || (grant || create || manualDismiss) != (c.RuleID == "") {
+	if (create || c.Action == "edit") != (c.Spec != nil) || (grant || create) != (c.RuleID == "") {
 		return update, domain.ErrBadRequest
 	}
 	if c.Action == "ack" || c.ResultSeq != 0 || c.VersionID != "" {
@@ -230,7 +200,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		update.Mark = &c
 		return update, nil
 	}
-	if c.Spec != nil && c.Action == "create" && c.Spec.BindingID != "" {
+	if create && !runAgent && c.Spec.PlaybookID != "" {
 		return update, domain.ErrBadRequest
 	}
 	if grant {
@@ -249,11 +219,11 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return update, err
 		}
 	} else {
-		idx := slices.IndexFunc(state.Rules, func(r domain.Schedule) bool { return r.ID == c.RuleID })
-		if idx < 0 {
+		var found bool
+		rule, found = state.Rule(c.RuleID)
+		if !found {
 			return update, domain.ErrNotFound
 		}
-		rule = state.Rules[idx]
 		if c.Action != "dismiss" && (rule.State == domain.ScheduleCancelled || rule.State == domain.ScheduleCompleted) {
 			return update, domain.ErrConflict
 		}
@@ -273,7 +243,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return update, domain.ErrConflict
 		}
 	case "edit", "create":
-		if c.Spec.BindingID != rule.Spec.BindingID || c.Spec.WorkingInbox || rule.Work != nil && rule.Work.Pending != nil {
+		if c.Spec.BindingID != rule.Spec.BindingID || c.Action == "edit" && c.Spec.PlaybookID != rule.Spec.PlaybookID || rule.Work != nil && rule.Work.Pending != nil {
 			return update, domain.ErrBadRequest
 		}
 		if rule.Watch != nil {
@@ -283,7 +253,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			rule.PollAt = time.Time{}
 		}
 		if rule.Work != nil && (rule.Spec.ReviewURL != c.Spec.ReviewURL ||
-			rule.Spec.PlaybookID != c.Spec.PlaybookID || rule.Spec.PlaybookVersion != c.Spec.PlaybookVersion) {
+			rule.Spec.PlaybookVersion != c.Spec.PlaybookVersion) {
 			return update, domain.ErrConflict
 		}
 		// Plain reminders keep their alert on the rule. A continuation
@@ -341,9 +311,6 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	if (c.Spec != nil || c.Action == "resume") && rule.Spec.BindingID != "" && gitTarget(state, rule.Spec.BindingID) == nil {
 		return update, domain.ErrForbidden
-	}
-	if rule.Analysis != nil && (c.Action == "edit" || c.Action == "cancel" || c.Action == "pause") {
-		rule.Analysis.Revoked = true
 	}
 	if runAgent || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
 		if runAgent && rule.Spec.PlaybookID != "" && currentBook(state, rule.Spec.PlaybookID, rule.Spec.PlaybookVersion) == nil {
@@ -481,19 +448,17 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 	if !state.Enabled || state.Archived || state.Seq != seq {
 		return time.Time{}, domain.ErrConflict
 	}
+	// The due row lacks the pinned instruction. A silent poll may also
+	// advance the private review cursor without changing the sequence.
+	rule, found := state.Rule(rule.ID)
+	if !found || rule.State != domain.ScheduleActive {
+		return time.Time{}, domain.ErrConflict
+	}
 	if rule.Watch != nil {
 		return e.checkWatch(ctx, state, rule, intake, manual)
 	}
-	if rule.Spec.PlaybookID != "" {
-		// The scheduler's due row lacks the pinned instruction text.
-		idx := slices.IndexFunc(state.Rules, func(r domain.Schedule) bool { return r.ID == rule.ID })
-		if idx < 0 {
-			return time.Time{}, domain.ErrConflict
-		}
-		rule = state.Rules[idx]
-		if rule.Work == nil {
-			return time.Time{}, e.runPlaybook(ctx, state, rule, intake, false)
-		}
+	if rule.IsInbox() {
+		return time.Time{}, e.runPlaybook(ctx, state, rule, intake, false)
 	}
 	if rule.Work != nil {
 		return e.checkWorkTimer(ctx, state, rule)

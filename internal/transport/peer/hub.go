@@ -586,7 +586,7 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	fileStreams := hp.FileStreams && hp.BinaryFrames
 
 	ackPayload, _ := marshalPayload(helloAckPayload{
-		ScheduleVersion: continuationVersion,
+		ScheduleVersion: scheduleVersion,
 		PeerID:          peerRecord.PeerID,
 		HubNodeID:       hubNodeID,
 		NodeInfo:        ackNodeInfo,

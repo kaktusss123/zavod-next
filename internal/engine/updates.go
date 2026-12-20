@@ -594,8 +594,6 @@ func updateResumeRuntimeSkipReasonLocked(rt *sessionRuntime) string {
 // whereas an already-running turn should resume while keeping any paused queue intact.
 func updateResumeSessionSkipReason(sess domain.Session, allowedStatuses ...domain.SessionStatus) string {
 	switch {
-	case sess.Analysis != nil:
-		return "analysis_only"
 	case sess.DeletedAt != nil:
 		return "deleted"
 	case sess.Kind == domain.SessionKindSubagent:

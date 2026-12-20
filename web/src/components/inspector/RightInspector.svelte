@@ -28,7 +28,6 @@
   export type InspectorTab = "workspace" | "changes" | "subagent" | "usage";
 
   interface Props {
-    analysisOnly?: boolean;
     session: SessionStore;
     subagentSession?: SessionStore;
     dialogStore?: DialogStore;
@@ -53,7 +52,6 @@
   }
 
   let {
-    analysisOnly = false,
     session,
     subagentSession,
     dialogStore,
@@ -206,7 +204,6 @@
 
       <Tabs.Content value="workspace" class="min-h-0 flex-1 overflow-hidden">
         <WorkspaceTab
-          {analysisOnly}
           {session}
           {inspector}
           {projectCatalog}

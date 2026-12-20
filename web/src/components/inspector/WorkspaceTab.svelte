@@ -59,7 +59,6 @@
   type WorkspaceProjectStatus = WorkspaceView["projects"][number];
 
   interface Props {
-    analysisOnly?: boolean;
     session: SessionStore;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
@@ -79,7 +78,6 @@
   }
 
   let {
-    analysisOnly = false,
     session,
     inspector,
     projectCatalog,
@@ -889,11 +887,6 @@
     onscroll={handleScroll}
     class="zavod-rl-upper flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden"
   >
-    {#if analysisOnly}
-      <p class="mb-2 px-1 text-xs leading-relaxed text-text-secondary">
-        Проекты доступны вам для просмотра. В этом разговоре Pi не читает файлы.
-      </p>
-    {/if}
     <!-- 1. Projects card (anchored first so it never shifts vertically when plans or agents change) -->
     {#if showWorkspaceCard}
       <section

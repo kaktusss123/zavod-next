@@ -184,9 +184,6 @@ func (s *Store) beginDirectInputTx(ctx context.Context, q *db.Queries, req domai
 		operation = domain.IntakeSteer
 	}
 	err := s.applyIntakeTx(ctx, q, req.Intake, operation, func() error {
-		if err := checkAnalysisAccess(ctx, q, req.SessionID); err != nil {
-			return err
-		}
 		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
 		if err != nil {
 			return err
@@ -291,7 +288,7 @@ func (s *Store) beginDirectInputTx(ctx context.Context, q *db.Queries, req domai
 		}
 
 		restored := false
-		if effectiveOrigin != domain.MessageOriginScheduleAnalysis {
+		if effectiveOrigin != domain.MessageOriginSchedule {
 			restored, err = restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
 			if err != nil {
 				return err
@@ -484,11 +481,6 @@ func (s *Store) appendDeliveryEventTx(
 	// the same transaction as either normal delivery or crash recovery.
 	if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain || state == domain.DeliveryStateNotSent {
 		if err := q.FinishPlaybookAttempt(ctx, db.FinishPlaybookAttemptParams{AttemptID: attempt.AttemptID, Charge: sql.NullInt64{Valid: true, Int64: boolToInt64(state != domain.DeliveryStateNotSent)}}); err != nil {
-			return domain.StreamEvent{}, err
-		}
-		if err := q.SettleAnalysis(ctx, db.SettleAnalysisParams{
-			SessionID: attempt.SessionID, AttemptID: attempt.AttemptID, Charge: boolToInt64(state != domain.DeliveryStateNotSent),
-		}); err != nil {
 			return domain.StreamEvent{}, err
 		}
 	}

@@ -42,9 +42,6 @@ func (s *Store) ReadSessionMessages(
 			return mapSQLiteErr(err, "read session messages lookup")
 		}
 
-		if err := checkAnalysisAccess(ctx, q, sessionID); err != nil {
-			return err
-		}
 		// Always load secret projection state before scanning events so retroactively
 		// marked tool calls and child streams are never exposed.
 		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)

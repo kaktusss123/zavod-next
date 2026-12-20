@@ -15,14 +15,12 @@ import (
 // survives unavailable sources and disappears after the first decision.
 type storedWatch struct {
 	domain.ScheduleWatch
-	Grant             *domain.AnalysisGrant
-	Published         []string
-	Deadline          *time.Time
-	AnalysisSessionID string `json:",omitempty"`
+	Published []string
+	Deadline  *time.Time
 }
 
 func marshalWatch(r *domain.Schedule) (string, error) {
-	raw, err := json.Marshal(storedWatch{*r.Watch, r.Analysis, r.Watch.Seen, r.NextAt, r.Playback.SessionID})
+	raw, err := json.Marshal(storedWatch{*r.Watch, r.Watch.Seen, r.NextAt})
 	return string(raw), err
 }
 
@@ -44,9 +42,9 @@ type storedScheduleSpec struct {
 // is allowed to clear an empty queue's pause.
 func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, seq int64) error {
 	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?,
- due_at=CASE WHEN json_extract(spec,'$.workingInbox') THEN 0 ELSE due_at END,
- playback=CASE WHEN json_extract(spec,'$.workingInbox') THEN json_set(playback,'$.Grant.revoked',json('true')) ELSE playback END
- WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.workingInbox'))`, seq, id)
+ due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
+ playback=CASE WHEN playback<>'' THEN json_set(playback,'$.Grant.revoked',json('true')) ELSE playback END
+ WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR playback<>'')`, seq, id)
 	if err != nil {
 		return err
 	}
@@ -99,7 +97,7 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 		if r.Watch != nil || r.Work != nil {
 			row.WatchID = r.ID
 			row.Signal = result.Outcome
-			if result.Analysis != nil {
+			if result.Execution != nil {
 				row.Signal = domain.ScheduleChanged
 			}
 		}
@@ -149,18 +147,15 @@ func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 	if err = json.Unmarshal([]byte(raw), &result); err != nil {
 		return "", err
 	}
-	if c.RuleID == "" && (c.Action != "dismiss" || result.RuleID != "" || result.Playbook == nil) {
-		return "", domain.ErrBadRequest
-	}
 	if c.Action == "dismiss" {
-		if result.Analysis != nil {
+		if result.Execution != nil {
 			// Dismissal covers the whole result. Check the live outcome without
 			// writing a transient delivery state back into the observation.
-			run := *result.Analysis
-			if err := projectAnalysis(ctx, tx, q, analysisSession(id, result), &run); err != nil {
+			run := *result.Execution
+			if err := projectExecution(ctx, tx, q, resultSession(id, result), &run); err != nil {
 				return "", err
 			}
-			if pendingAnalysis(run.Status) {
+			if pendingExecution(run.Status) {
 				return "", domain.ErrConflict
 			}
 		}
@@ -183,9 +178,6 @@ func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 	}
 	if err = q.SaveWatchMark(ctx, db.SaveWatchMarkParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq, Result: string(b), Hide: boolToInt64(result.Hidden)}); err != nil {
 		return "", err
-	}
-	if c.RuleID == "" {
-		return "", nil
 	}
 	if result.TargetSessionID != "" && result.TargetSessionID != id && result.Object != nil {
 		return result.TargetSessionID, nil

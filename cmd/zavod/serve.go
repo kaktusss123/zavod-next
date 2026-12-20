@@ -127,21 +127,6 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "Usage: zavod serve [flags]")
 		fs.PrintDefaults()
-		_, _ = fmt.Fprintln(stderr, `
-Optional isolated Pi analysis (reminders and in-chat tasks work without it)
-  Set --pi-bin (server Pi binary) and ZAVOD_ANALYSIS_PI (explicit trust
-  opt-in for isolated runs without tools) to the same absolute path.
-  Leave the Pi launch command and environment overrides empty in Settings.
-  Pi keeps the working session's model and level. For separate analysis
-  from Codex or agy, explicitly set ZAVOD_ANALYSIS_MODEL=provider/model.
-    Hosted    The only hosted option for Pi, Codex and agy is
-              opencode-go/deepseek-v4.1-flash high. Set OPENCODE_API_KEY
-              and leave ZAVOD_ANALYSIS_URL unset.
-    Local     ZAVOD_ANALYSIS_URL matching the openai-completions baseUrl in
-              $PI_CODING_AGENT_DIR/models.json (default ~/.pi/agent/models.json),
-              e.g. http://127.0.0.1:8080/v1.
-              The local service must accept a placeholder API key.
-  Restart this server, then approve analysis in the session.`)
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -358,10 +343,7 @@ func serve(
 	reg := driver.NewDefaultRegistry(codex.Config{
 		BinaryPath:     opts.codexBin,
 		ShareAppServer: opts.shareCodex,
-	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{
-		BinaryPath:   opts.piBin,
-		AnalysisRoot: filepath.Join(opts.dataDir, "pi-analysis"),
-	})
+	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin})
 	drivers := make(map[string]domain.HarnessDriver, len(reg.Names()))
 	for _, harness := range reg.Names() {
 		if drv, gErr := reg.Get(harness); gErr == nil {

@@ -94,14 +94,11 @@ FROM session_projects sp
 JOIN sessions s ON s.id = sp.session_id
 WHERE s.deleted_at IS NULL
   AND sp.canonical_path <> ''
-  AND (CAST(?1 AS INTEGER) OR NOT EXISTS (
-    SELECT 1 FROM session_schedule_access a WHERE a.session_id = sp.session_id AND a.analysis <> ''
-  ))
 ORDER BY sp.canonical_path ASC
 `
 
-func (q *Queries) ListProjectPaths(ctx context.Context, includeAnalysis int64) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, listProjectPaths, includeAnalysis)
+func (q *Queries) ListProjectPaths(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectPaths)
 	if err != nil {
 		return nil, err
 	}

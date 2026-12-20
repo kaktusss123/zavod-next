@@ -24,7 +24,6 @@
   import HarnessRow from "./HarnessRow.svelte";
   import HarnessRulesEditor from "./HarnessRulesEditor.svelte";
   import { getDenyOnlyModeInfo } from "./routes.js";
-  import AnalysisSetup from "../ui/AnalysisSetup.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import type { ExternalLaunchSync } from "./types.js";
 
@@ -415,7 +414,4 @@
       {/if}
     </HarnessRow>
   {/each}
-  <div data-setting-field="nodes.analysis" class="px-4 py-2">
-    <AnalysisSetup owner={nodeDisplayName} expanded={highlightedField === "nodes.analysis"} />
-  </div>
 </SettingsSection>

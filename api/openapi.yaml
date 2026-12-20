@@ -3337,7 +3337,6 @@ components:
         - createdAt
         - updatedAt
       properties:
-        analysisOnly: { type: boolean }
         background: { $ref: '#/components/schemas/Background' }
         scheduleSeq:
           type: integer
@@ -4191,18 +4190,13 @@ components:
       additionalProperties: false
       required: [action, expectedSeq]
       properties:
-        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, confirm_analysis_target, save_playbook, run_playbook, rerun_playbook] }
-        workingInbox:
-          type: boolean
-          description: Required and true only when approving or repeating an inbox turn with the working session's tools.
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_inbox, save_playbook, rerun_inbox] }
         playbook: { $ref: '#/components/schemas/Playbook' }
-        playbookId: { type: string }
-        playbookVersion: { type: integer }
         plan: { type: string }
         limit:
           type: integer
           minimum: 1
-          description: Cumulative ceiling. Inbox renewals allow up to ten more turns above the spent count. All other grants have a maximum of ten.
+          description: Cumulative inbox budget. Each approval allows up to ten more turns above the spent count.
         resultSeq: { type: integer, format: int64, minimum: 1 }
         versionId: { type: string }
         expectedSeq: { type: integer, format: int64, minimum: 0 }
@@ -4222,10 +4216,7 @@ components:
         daily: { type: boolean }
         reason: { type: string, minLength: 1, maxLength: 4000 }
         reviewUrl: { type: string, description: Exact manually linked GitHub PR from reviewTargets }
-        bindingId: { type: string, description: Project binding for Git or local inbox }
-        workingInbox:
-          type: boolean
-          description: On a new inbox rule, request one regular conversation per item with the owner's harness and settings. Requires explicit operator approval and cannot change on edit.
+        bindingId: { type: string, description: A Git notification or local inbox project. Git HEAD cannot start an agent. }
         playbookId: { type: string }
         playbookVersion: { type: integer }
 
@@ -4239,23 +4230,7 @@ components:
         seq: { type: integer, format: int64 }
         enabled: { type: boolean }
         archived: { type: boolean }
-        supportsWatch: { type: boolean }
-        supportsContinuation: { type: boolean }
-        analysisOnly: { type: boolean }
         background: { $ref: '#/components/schemas/Background' }
-        analysisReason: { type: string }
-        replacementPlan:
-          type: string
-          description: Explicit consent to use a replacement Pi with this protected history and revoke its previous grants.
-        analysisTarget:
-          type: object
-          required: [modelId, thinkingLevel, endpoint, instruction]
-          properties:
-            fresh: { type: boolean }
-            modelId: { type: string }
-            thinkingLevel: { type: string }
-            endpoint: { type: string }
-            instruction: { type: string }
         gitTargets:
           type: array
           items:
@@ -4278,13 +4253,8 @@ components:
             required: [id, sessionId, revision, spec, state]
             properties:
               continuation: { type: string, enum: [here, waiting], description: Resume this session on the next event or wait for the current turn to finish. }
-              analysisPlan: { type: string }
-              analysisIssue:
-                type: object
-                required: [reason]
-                properties:
-                  reason: { type: string }
-                  targetSessionId: { type: string }
+              approvalPlan: { type: string }
+              grantChanged: { type: boolean }
               instruction: { $ref: '#/components/schemas/Playbook' }
               lastCheck:
                 type: object
@@ -4297,7 +4267,7 @@ components:
                   duplicates: { type: integer }
                   updated: { type: integer }
                   unprocessed: { type: integer }
-              analysis:
+              grant:
                 type: object
                 required: [limit, remaining, revoked]
                 properties:
@@ -4326,7 +4296,6 @@ components:
           type: array
           items: { $ref: '#/components/schemas/ScheduleResult' }
         problem: { $ref: '#/components/schemas/ScheduleResult' }
-        supportsPlaybooks: { type: boolean }
         playbooks:
           type: array
           items: { $ref: '#/components/schemas/Playbook' }
@@ -4359,7 +4328,6 @@ components:
         version: { type: integer }
         name: { type: string }
         text: { type: string }
-        runPlan: { type: string }
 
     PlaybookFollowUp:
       type: object
@@ -4378,7 +4346,7 @@ components:
         playbook: { $ref: '#/components/schemas/Playbook' }
         targetSessionId: { type: string }
         bindingId: { type: string }
-        trigger: { type: string, enum: [manual, timer, inbox, inbox_retry, inbox_update, continuation] }
+        trigger: { type: string, enum: [inbox, inbox_retry, inbox_update, continuation] }
         previousResultSeq: { type: integer, format: int64 }
         updatedVersion: { type: string }
         followUp: { $ref: '#/components/schemas/PlaybookFollowUp' }
@@ -4394,7 +4362,7 @@ components:
         head: { type: string }
         dueAt: { type: string, format: date-time }
         checkedAt: { type: string, format: date-time }
-        analysis:
+        execution:
           type: object
           required: [status]
           properties:
@@ -5401,7 +5369,7 @@ components:
     MessageOrigin:
       type: string
       description: Optional system origin for synthetic user-role messages generated by Zavod.
-      enum: [update_resume, subagent_wake, schedule_analysis]
+      enum: [update_resume, subagent_wake, schedule]
 
     MessageEventPayload:
       type: object

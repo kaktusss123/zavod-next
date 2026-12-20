@@ -897,15 +897,15 @@ func (e MessageEventPayloadRole) Valid() bool {
 
 // Defines values for MessageOrigin.
 const (
-	MessageOriginScheduleAnalysis MessageOrigin = "schedule_analysis"
-	MessageOriginSubagentWake     MessageOrigin = "subagent_wake"
-	MessageOriginUpdateResume     MessageOrigin = "update_resume"
+	MessageOriginSchedule     MessageOrigin = "schedule"
+	MessageOriginSubagentWake MessageOrigin = "subagent_wake"
+	MessageOriginUpdateResume MessageOrigin = "update_resume"
 )
 
 // Valid indicates whether the value is a known member of the MessageOrigin enum.
 func (e MessageOrigin) Valid() bool {
 	switch e {
-	case MessageOriginScheduleAnalysis:
+	case MessageOriginSchedule:
 		return true
 	case MessageOriginSubagentWake:
 		return true
@@ -1626,23 +1626,20 @@ func (e RuntimeSettingsScope) Valid() bool {
 
 // Defines values for ScheduleChangeAction.
 const (
-	ScheduleChangeActionAck                   ScheduleChangeAction = "ack"
-	ScheduleChangeActionApproveAnalysis       ScheduleChangeAction = "approve_analysis"
-	ScheduleChangeActionCancel                ScheduleChangeAction = "cancel"
-	ScheduleChangeActionCheck                 ScheduleChangeAction = "check"
-	ScheduleChangeActionConfirmAnalysisTarget ScheduleChangeAction = "confirm_analysis_target"
-	ScheduleChangeActionCreate                ScheduleChangeAction = "create"
-	ScheduleChangeActionDisable               ScheduleChangeAction = "disable"
-	ScheduleChangeActionDismiss               ScheduleChangeAction = "dismiss"
-	ScheduleChangeActionEdit                  ScheduleChangeAction = "edit"
-	ScheduleChangeActionEnable                ScheduleChangeAction = "enable"
-	ScheduleChangeActionPause                 ScheduleChangeAction = "pause"
-	ScheduleChangeActionRerunPlaybook         ScheduleChangeAction = "rerun_playbook"
-	ScheduleChangeActionResume                ScheduleChangeAction = "resume"
-	ScheduleChangeActionRevokeAnalysis        ScheduleChangeAction = "revoke_analysis"
-	ScheduleChangeActionRunPlaybook           ScheduleChangeAction = "run_playbook"
-	ScheduleChangeActionSavePlaybook          ScheduleChangeAction = "save_playbook"
-	ScheduleChangeActionWatch                 ScheduleChangeAction = "watch"
+	ScheduleChangeActionAck          ScheduleChangeAction = "ack"
+	ScheduleChangeActionApproveInbox ScheduleChangeAction = "approve_inbox"
+	ScheduleChangeActionCancel       ScheduleChangeAction = "cancel"
+	ScheduleChangeActionCheck        ScheduleChangeAction = "check"
+	ScheduleChangeActionCreate       ScheduleChangeAction = "create"
+	ScheduleChangeActionDisable      ScheduleChangeAction = "disable"
+	ScheduleChangeActionDismiss      ScheduleChangeAction = "dismiss"
+	ScheduleChangeActionEdit         ScheduleChangeAction = "edit"
+	ScheduleChangeActionEnable       ScheduleChangeAction = "enable"
+	ScheduleChangeActionPause        ScheduleChangeAction = "pause"
+	ScheduleChangeActionRerunInbox   ScheduleChangeAction = "rerun_inbox"
+	ScheduleChangeActionResume       ScheduleChangeAction = "resume"
+	ScheduleChangeActionSavePlaybook ScheduleChangeAction = "save_playbook"
+	ScheduleChangeActionWatch        ScheduleChangeAction = "watch"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleChangeAction enum.
@@ -1650,13 +1647,11 @@ func (e ScheduleChangeAction) Valid() bool {
 	switch e {
 	case ScheduleChangeActionAck:
 		return true
-	case ScheduleChangeActionApproveAnalysis:
+	case ScheduleChangeActionApproveInbox:
 		return true
 	case ScheduleChangeActionCancel:
 		return true
 	case ScheduleChangeActionCheck:
-		return true
-	case ScheduleChangeActionConfirmAnalysisTarget:
 		return true
 	case ScheduleChangeActionCreate:
 		return true
@@ -1670,13 +1665,9 @@ func (e ScheduleChangeAction) Valid() bool {
 		return true
 	case ScheduleChangeActionPause:
 		return true
-	case ScheduleChangeActionRerunPlaybook:
+	case ScheduleChangeActionRerunInbox:
 		return true
 	case ScheduleChangeActionResume:
-		return true
-	case ScheduleChangeActionRevokeAnalysis:
-		return true
-	case ScheduleChangeActionRunPlaybook:
 		return true
 	case ScheduleChangeActionSavePlaybook:
 		return true
@@ -1726,8 +1717,6 @@ const (
 	ScheduleResultTriggerInbox        ScheduleResultTrigger = "inbox"
 	ScheduleResultTriggerInboxRetry   ScheduleResultTrigger = "inbox_retry"
 	ScheduleResultTriggerInboxUpdate  ScheduleResultTrigger = "inbox_update"
-	ScheduleResultTriggerManual       ScheduleResultTrigger = "manual"
-	ScheduleResultTriggerTimer        ScheduleResultTrigger = "timer"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleResultTrigger enum.
@@ -1740,10 +1729,6 @@ func (e ScheduleResultTrigger) Valid() bool {
 	case ScheduleResultTriggerInboxRetry:
 		return true
 	case ScheduleResultTriggerInboxUpdate:
-		return true
-	case ScheduleResultTriggerManual:
-		return true
-	case ScheduleResultTriggerTimer:
 		return true
 	default:
 		return false
@@ -3822,7 +3807,6 @@ type PlanEventPayloadKind string
 type Playbook struct {
 	Id      *string `json:"id,omitempty"`
 	Name    string  `json:"name"`
-	RunPlan *string `json:"runPlan,omitempty"`
 	Text    string  `json:"text"`
 	Version *int    `json:"version,omitempty"`
 }
@@ -4133,19 +4117,14 @@ type ScheduleChange struct {
 	Action      ScheduleChangeAction `json:"action"`
 	ExpectedSeq int64                `json:"expectedSeq"`
 
-	// Limit Cumulative ceiling. Inbox renewals allow up to ten more turns above the spent count. All other grants have a maximum of ten.
-	Limit           *int          `json:"limit,omitempty"`
-	Plan            *string       `json:"plan,omitempty"`
-	Playbook        *Playbook     `json:"playbook,omitempty"`
-	PlaybookId      *string       `json:"playbookId,omitempty"`
-	PlaybookVersion *int          `json:"playbookVersion,omitempty"`
-	ResultSeq       *int64        `json:"resultSeq,omitempty"`
-	RuleId          *string       `json:"ruleId,omitempty"`
-	Spec            *ScheduleSpec `json:"spec,omitempty"`
-	VersionId       *string       `json:"versionId,omitempty"`
-
-	// WorkingInbox Required and true only when approving or repeating an inbox turn with the working session's tools.
-	WorkingInbox *bool `json:"workingInbox,omitempty"`
+	// Limit Cumulative inbox budget. Each approval allows up to ten more turns above the spent count.
+	Limit     *int          `json:"limit,omitempty"`
+	Plan      *string       `json:"plan,omitempty"`
+	Playbook  *Playbook     `json:"playbook,omitempty"`
+	ResultSeq *int64        `json:"resultSeq,omitempty"`
+	RuleId    *string       `json:"ruleId,omitempty"`
+	Spec      *ScheduleSpec `json:"spec,omitempty"`
+	VersionId *string       `json:"versionId,omitempty"`
 }
 
 // ScheduleChangeAction defines model for ScheduleChange.Action.
@@ -4153,20 +4132,20 @@ type ScheduleChangeAction string
 
 // ScheduleResult defines model for ScheduleResult.
 type ScheduleResult struct {
-	Analysis *struct {
+	BindingId *string   `json:"bindingId,omitempty"`
+	CheckedAt time.Time `json:"checkedAt"`
+	DueAt     time.Time `json:"dueAt"`
+	Execution *struct {
 		AttemptId     *string `json:"attemptId,omitempty"`
 		DeliveryState *string `json:"deliveryState,omitempty"`
 		Reason        *string `json:"reason,omitempty"`
 		Status        string  `json:"status"`
 		TurnId        *string `json:"turnId,omitempty"`
-	} `json:"analysis,omitempty"`
-	BindingId *string           `json:"bindingId,omitempty"`
-	CheckedAt time.Time         `json:"checkedAt"`
-	DueAt     time.Time         `json:"dueAt"`
-	FollowUp  *PlaybookFollowUp `json:"followUp,omitempty"`
-	Head      *string           `json:"head,omitempty"`
-	Hidden    *bool             `json:"hidden,omitempty"`
-	Object    *struct {
+	} `json:"execution,omitempty"`
+	FollowUp *PlaybookFollowUp `json:"followUp,omitempty"`
+	Head     *string           `json:"head,omitempty"`
+	Hidden   *bool             `json:"hidden,omitempty"`
+	Object   *struct {
 		Id      string `json:"id"`
 		Version string `json:"version"`
 	} `json:"object,omitempty"`
@@ -4201,7 +4180,7 @@ type ScheduleSpec struct {
 	// At Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
 	At string `json:"at"`
 
-	// BindingId Project binding for Git or local inbox
+	// BindingId A Git notification or local inbox project. Git HEAD cannot start an agent.
 	BindingId       *string `json:"bindingId,omitempty"`
 	Daily           bool    `json:"daily"`
 	PlaybookId      *string `json:"playbookId,omitempty"`
@@ -4210,9 +4189,6 @@ type ScheduleSpec struct {
 
 	// ReviewUrl Exact manually linked GitHub PR from reviewTargets
 	ReviewUrl *string `json:"reviewUrl,omitempty"`
-
-	// WorkingInbox On a new inbox rule, request one regular conversation per item with the owner's harness and settings. Requires explicit operator approval and cannot change on edit.
-	WorkingInbox *bool `json:"workingInbox,omitempty"`
 
 	// Zone IANA time zone
 	Zone string `json:"zone"`
@@ -4430,15 +4406,6 @@ type SessionResyncRequiredFrameType string
 
 // SessionSchedules defines model for SessionSchedules.
 type SessionSchedules struct {
-	AnalysisOnly   *bool   `json:"analysisOnly,omitempty"`
-	AnalysisReason *string `json:"analysisReason,omitempty"`
-	AnalysisTarget *struct {
-		Endpoint      string `json:"endpoint"`
-		Fresh         *bool  `json:"fresh,omitempty"`
-		Instruction   string `json:"instruction"`
-		ModelId       string `json:"modelId"`
-		ThinkingLevel string `json:"thinkingLevel"`
-	} `json:"analysisTarget,omitempty"`
 	Archived   bool        `json:"archived"`
 	Background *Background `json:"background,omitempty"`
 	Enabled    bool        `json:"enabled"`
@@ -4450,37 +4417,31 @@ type SessionSchedules struct {
 		BindingId string `json:"bindingId"`
 		Name      string `json:"name"`
 	} `json:"inboxTargets,omitempty"`
-	NodeEpoch string          `json:"nodeEpoch"`
-	NodeId    string          `json:"nodeId"`
-	Playbooks []Playbook      `json:"playbooks"`
-	Problem   *ScheduleResult `json:"problem,omitempty"`
-
-	// ReplacementPlan Explicit consent to use a replacement Pi with this protected history and revoke its previous grants.
-	ReplacementPlan *string          `json:"replacementPlan,omitempty"`
-	Results         []ScheduleResult `json:"results"`
+	NodeEpoch string           `json:"nodeEpoch"`
+	NodeId    string           `json:"nodeId"`
+	Playbooks []Playbook       `json:"playbooks"`
+	Problem   *ScheduleResult  `json:"problem,omitempty"`
+	Results   []ScheduleResult `json:"results"`
 
 	// ReviewCandidates Open GitHub PRs discovered by branch. Require explicit linking before use as review targets.
 	ReviewCandidates []string `json:"reviewCandidates,omitempty"`
 	ReviewTargets    []string `json:"reviewTargets"`
 	Rules            []struct {
-		Alert    *string `json:"alert,omitempty"`
-		Analysis *struct {
+		Alert        *string `json:"alert,omitempty"`
+		ApprovalPlan *string `json:"approvalPlan,omitempty"`
+
+		// Continuation Resume this session on the next event or wait for the current turn to finish.
+		Continuation *SessionSchedulesRulesContinuation `json:"continuation,omitempty"`
+		Grant        *struct {
 			Created   *int `json:"created,omitempty"`
 			Limit     int  `json:"limit"`
 			Remaining int  `json:"remaining"`
 			Reserved  *int `json:"reserved,omitempty"`
 			Revoked   bool `json:"revoked"`
-		} `json:"analysis,omitempty"`
-		AnalysisIssue *struct {
-			Reason          string  `json:"reason"`
-			TargetSessionId *string `json:"targetSessionId,omitempty"`
-		} `json:"analysisIssue,omitempty"`
-		AnalysisPlan *string `json:"analysisPlan,omitempty"`
-
-		// Continuation Resume this session on the next event or wait for the current turn to finish.
-		Continuation *SessionSchedulesRulesContinuation `json:"continuation,omitempty"`
-		Id           string                             `json:"id"`
-		Instruction  *Playbook                          `json:"instruction,omitempty"`
+		} `json:"grant,omitempty"`
+		GrantChanged *bool     `json:"grantChanged,omitempty"`
+		Id           string    `json:"id"`
+		Instruction  *Playbook `json:"instruction,omitempty"`
 		LastCheck    *struct {
 			CheckedAt   time.Time                            `json:"checkedAt"`
 			Duplicates  int                                  `json:"duplicates"`
@@ -4504,11 +4465,8 @@ type SessionSchedules struct {
 			Unavailable bool    `json:"unavailable"`
 		} `json:"watch,omitempty"`
 	} `json:"rules"`
-	Seq                  int64  `json:"seq"`
-	SessionId            string `json:"sessionId"`
-	SupportsContinuation *bool  `json:"supportsContinuation,omitempty"`
-	SupportsPlaybooks    *bool  `json:"supportsPlaybooks,omitempty"`
-	SupportsWatch        *bool  `json:"supportsWatch,omitempty"`
+	Seq       int64  `json:"seq"`
+	SessionId string `json:"sessionId"`
 }
 
 // SessionSchedulesRulesContinuation Resume this session on the next event or wait for the current turn to finish.
@@ -4597,8 +4555,6 @@ type SessionSubscriptionErrorFrameType string
 
 // SessionSummary Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
 type SessionSummary struct {
-	AnalysisOnly *bool `json:"analysisOnly,omitempty"`
-
 	// Archive Snapshot-derived hint for archive eligibility and conditional archiving.
 	// When omitted on `SessionSummary` (e.g. from older nodes), the node does not guarantee conditional archive-revision handling.
 	// The owning node always re-validates archive eligibility on write, including live engine transitions.

@@ -5,8 +5,7 @@
   type Rule = View["rules"][number];
   export type ScheduleDraft = { watch: boolean; base?: Rule; spec: Schemas["ScheduleSpec"] };
 
-  export function scheduleDraft(rule?: Rule, newWatch?: View): ScheduleDraft {
-    const now = new Date();
+  export function scheduleDraft(rule?: Rule, newWatch = false): ScheduleDraft {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     return {
       base: rule, watch: !!(rule?.watch || newWatch),
@@ -16,10 +15,7 @@
         zone: rule.spec.zone || zone,
       } : {
         zone,
-        // Older owners require a local deadline for every watch.
-        at: newWatch && !newWatch.supportsContinuation
-          ? new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)).toISOString().slice(0, 16)
-          : "",
+        at: "",
         daily: false, reason: "",
       },
     };
@@ -39,7 +35,6 @@
   } = $props();
 
   const current = $derived(view.rules.find(rule => rule.id === draft.base?.id));
-  const optionalDeadline = $derived(draft.watch && view.supportsContinuation);
   const conflict = $derived(!busy && draft.base && draft.base.revision !== current?.revision);
   const target = $derived(draft.spec.bindingId || draft.spec.reviewUrl);
   const unlinked = $derived(draft.spec.reviewUrl && !view.reviewTargets.includes(draft.spec.reviewUrl));
@@ -89,15 +84,12 @@
         <p>Присоедините проект Git или вручную привяжите GitHub PR к этому разговору.</p>
       {:else}
         <p>Следим до отмены. Если указать срок и к нему ничего не изменится, напомним об этом один раз.</p>
-        {#if !draft.base && !view.analysisOnly && view.supportsPlaybooks}
-          <p>Сейчас сохраним только наблюдение. Авторазбор можно разрешить отдельно в карточке наблюдения.</p>
-        {/if}
         {#if draft.spec.reviewUrl}
         <p>Проверяем GitHub раз в минуту. Учитываем новые опубликованные ревью другого автора на текущем коммите, до 100 ревью в PR. Комментарии в общей ленте не считаются ревью.</p>
         {:else if draft.spec.bindingId}
-          <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
-          {#if insert && !view.analysisOnly && !draft.base?.continuation}
-            <p>Для проверки кода оставьте сигнал без авторазбора. В истории нажмите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
+          <p>Изменение HEAD только вернёт разговор в список. Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
+          {#if insert}
+            <p>В истории нажмите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
           {/if}
         {/if}
       {/if}
@@ -137,15 +129,15 @@
           </select>
         </label>
       {/if}
-      <label class="min-w-0 flex-auto">{optionalDeadline ? "Контрольный срок (необязательно)" : draft.watch ? "Контрольный срок" : draft.spec.daily ? "Время" : "Дата и время"}
+      <label class="min-w-0 flex-auto">{draft.watch ? "Контрольный срок (необязательно)" : draft.spec.daily ? "Время" : "Дата и время"}
         {#if draft.spec.daily}
           <input required type="time" step="1" bind:value={draft.spec.at} />
         {:else}
-          <input required={!optionalDeadline} type="datetime-local" step="1" bind:value={draft.spec.at} />
+          <input required={!draft.watch} type="datetime-local" step="1" bind:value={draft.spec.at} />
         {/if}
       </label>
     </div>
-    {#if !optionalDeadline || draft.spec.at}
+    {#if !draft.watch || draft.spec.at}
       <label>Часовой пояс
         <input required list="schedule-timezones" placeholder="Europe/Moscow" bind:value={draft.spec.zone} />
       </label>
@@ -187,9 +179,6 @@
           {/if}
         {/if}
       </div>
-    {/if}
-    {#if current?.analysis && !current.analysis.revoked && current.analysis.remaining}
-      <div class="text-status-warning">Сохранение отключит авторазбор, даже если изменился только срок. Чтобы возобновить разборы, дайте разрешение заново.</div>
     {/if}
     <div class="flex flex-wrap gap-2">
       <button type="submit" class="primary" {disabled}>Сохранить</button>

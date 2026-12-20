@@ -10,27 +10,12 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
 
-// Check visibility inside the same transaction that reads or changes history.
-func checkAnalysisAccess(ctx context.Context, q *db.Queries, id string) error {
-	if !domain.IsAgent(ctx) && !domain.IsLegacyPeer(ctx) {
-		return nil
-	}
-	a, err := q.ScheduleAccess(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil || domain.IsAgent(ctx) && a.Analysis != "" || domain.IsLegacyPeer(ctx) && a.Background != "" {
-		return domain.ErrForbidden
-	}
-	return nil
-}
-
-func pendingAnalysis(status string) bool {
+func pendingExecution(status string) bool {
 	return status == "preparing" || status == "dispatching" || status == "delivered"
 }
 
 // Delivery and completion are independent. Never infer success from an ACK.
-func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, run *domain.AnalysisRun) error {
+func projectExecution(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, run *domain.ScheduleExecution) error {
 	if run == nil || run.AttemptID == "" {
 		return nil
 	}

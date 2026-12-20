@@ -40,7 +40,7 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"run_agent for any future work, including just tests. notify_only only when the user wants a reminder and no work. Also check, edit, pause, resume, cancel, save_playbook or create an inbox draft."`
+	Action      string             `json:"action" jsonschema:"run_agent for scheduled work or GitHub reviews. Use notify_only for reminders and local Git HEAD. Also check, edit, pause, resume, cancel, save_playbook or create an inbox draft."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
 	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for run_agent, notify_only, create and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for run_agent, notify_only, create and edit only."`
@@ -57,7 +57,6 @@ type playbookInput struct {
 // MCP permits an omitted deadline. Keep the stored spec and its grant
 // fingerprints stable, including false and empty timing fields.
 type scheduleSpecInput struct {
-	WorkingInbox    bool   `json:"workingInbox,omitempty"`
 	Reason          string `json:"reason,omitempty" jsonschema:"Omit if the current message is one complete task. For confirmations, edits, inbox drafts or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
 	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
@@ -337,13 +336,13 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
 		"Read zavod_schedules first. If this message is one complete task, omit spec.reason. The server saves it exactly and keeps chat history. "+
 			"After a confirmation or clarification, set spec.reason to the original instruction with all constraints, or ask for it if unclear. "+
-			"Use action=run_agent for any work later (even just tests) with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
-			"Use action=notify_only only for a reminder. It will never resume you. Both snooze this chat after your reply. Quote the saved spec.reason verbatim to the user and confirm which mode was saved. "+
-			"For new reviews use {action, expectedSeq: seq, spec: {reviewUrl: <exact confirmed GitHub URL from reviewTargets>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
+			"Use action=run_agent for timed work or a GitHub review with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
+			"Use action=notify_only for a reminder or a Git HEAD notification. It will never resume you. Both snooze this chat after your reply. Quote the saved spec.reason verbatim to the user and confirm which mode was saved. "+
+			"For new reviews set spec.reviewUrl to the exact confirmed GitHub URL from reviewTargets. Local Git HEAD can only notify. Use action=notify_only and spec.bindingId from gitTargets, never run_agent. "+
 			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
 			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
-			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
-			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true, spec.workingInbox=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
+			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on a timer or GitHub review, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
+			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
 			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
@@ -413,8 +412,7 @@ func ownSchedules(ctx context.Context, d sessionDeps, c *domain.ScheduleChange) 
 	if !ok {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
-	// Present the outcome to the agent. Keep the existing time and event
-	// commands for older clients and rules that only notify.
+	// A reminder uses a timer unless a specific event source was requested.
 	if c != nil && c.Action == "notify_only" {
 		if c.Spec == nil || c.Spec.PlaybookID != "" {
 			return domain.SessionSchedules{}, domain.ErrBadRequest

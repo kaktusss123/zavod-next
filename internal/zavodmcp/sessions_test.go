@@ -289,7 +289,11 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if required := fields["spec"].Required; len(required) != 0 {
 		t.Errorf("a linked review watch may use the current message with just a URL, required fields: %v", required)
 	}
-	for _, key := range []string{"reason", "playbookId", "playbookVersion", "workingInbox", "reviewUrl", "bindingId", "daily", "at", "zone"} {
+	specKeys := []string{"reason", "playbookId", "playbookVersion", "reviewUrl", "bindingId", "daily", "at", "zone"}
+	if len(fields["spec"].Properties) != len(specKeys) {
+		t.Errorf("unexpected schedule spec: %s", raw)
+	}
+	for _, key := range specKeys {
 		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
 			t.Errorf("missing or undocumented spec.%s", key)
 		}
@@ -297,7 +301,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true"} {
+	for _, term := range []string{"save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true", "Git HEAD can only notify"} {
 		if !strings.Contains(tool.Description, term) {
 			t.Errorf("missing schedule guidance: %s", term)
 		}
@@ -552,7 +556,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
 	})
 	callErr("zavod_schedule_change", map[string]any{
-		"action": "rerun_playbook", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
+		"action": "rerun_inbox", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
 	})
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "notify_only", "expectedSeq": seq, "spec": map[string]any{

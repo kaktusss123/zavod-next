@@ -173,7 +173,6 @@ func mergeLocalAndPeerNodes(local domain.NodeInfo, peerNodes []domain.NodeInfo) 
 }
 
 func (r *NodeRouter) ListProjectPaths(ctx context.Context, nodeID string) ([]string, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return nil, err
@@ -193,7 +192,6 @@ func (r *NodeRouter) ListSessions(
 	nodeID string,
 	filter domain.SessionListFilter,
 ) ([]domain.SessionSummary, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return nil, err
@@ -213,7 +211,6 @@ func (r *NodeRouter) ListSessions(
 }
 
 func (r *NodeRouter) GetSessionDetail(ctx context.Context, nodeID, sessionID string) (domain.SessionDetail, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return domain.SessionDetail{}, err
@@ -237,7 +234,6 @@ func (r *NodeRouter) ReadSessionMessages(
 	nodeID, sessionID string,
 	opts domain.ReadSessionMessagesOpts,
 ) (domain.SessionMessagesPage, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return domain.SessionMessagesPage{}, err
@@ -261,7 +257,6 @@ func (r *NodeRouter) CreateSession(
 	nodeID string,
 	cmd domain.CreateSessionCmd,
 ) (domain.CreateSessionResult, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return domain.CreateSessionResult{}, err
@@ -281,7 +276,6 @@ func (r *NodeRouter) SubmitInput(
 	nodeID string,
 	cmd domain.SubmitInputCmd,
 ) (domain.SubmitInputResult, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -301,7 +295,6 @@ func (r *NodeRouter) SteerSession(
 	nodeID string,
 	cmd domain.SteerSessionCmd,
 ) (domain.SubmitInputResult, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return domain.SubmitInputResult{}, err
@@ -321,7 +314,6 @@ func (r *NodeRouter) PatchSession(
 	nodeID string,
 	cmd domain.PatchSessionCmd,
 ) (domain.Session, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return domain.Session{}, err
@@ -337,7 +329,6 @@ func (r *NodeRouter) PatchSession(
 }
 
 func (r *NodeRouter) StopSession(ctx context.Context, nodeID, sessionID string) error {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return err
@@ -353,7 +344,6 @@ func (r *NodeRouter) StopSession(ctx context.Context, nodeID, sessionID string) 
 }
 
 func (r *NodeRouter) RestartSession(ctx context.Context, nodeID, sessionID string) error {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return err
@@ -373,7 +363,6 @@ func (r *NodeRouter) SubscribeSession(
 	nodeID, sessionID, afterEpoch string,
 	afterSeq int64,
 ) (domain.SessionSubscription, error) {
-	ctx = domain.AgentContext(ctx)
 	targetID, isLocal, err := r.ResolveNodeID(ctx, nodeID)
 	if err != nil {
 		return nil, err
