@@ -460,14 +460,14 @@ it("shows a pending continuation in this session and links directly to its turn"
   }
 });
 
-it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft after a conflict (%s)", async (mode) => {
+it.each(["keep", "load", "spent", "renew", "cancelled"])("recovers a working watch draft after a conflict (%s)", async (mode) => {
   const onQuote = vi.fn(() => true);
   const { component, dialog, view, refresh, button, api } = await open(true, 7, "v1", undefined, { onQuote });
   try {
     view.enabled = view.supportsWatch = view.supportsContinuation = true;
     const reviewUrl = "https://github.com/acme/app/pull/42";
     view.reviewTargets = [reviewUrl];
-    const at = mode === "spent" ? "2099-07-15T12:00" : "";
+    const at = mode === "spent" || mode === "renew" ? "2099-07-15T12:00" : "";
     view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
       spec: { reviewUrl, reason: "Fix the review", zone: at ? "UTC" : "", at, daily: false },
       watch: { initialHead: "A", head: "A", unavailable: false }, nextAt: at ? at + ":00Z" : undefined }];
@@ -477,6 +477,12 @@ it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft 
     const text = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     text.value = "Fix and test. Do not push.";
     text.dispatchEvent(new Event("input", { bubbles: true }));
+    const deadline = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
+    const next = mode === "renew" ? "2099-08-16T17:00" : "";
+    if (next) {
+      deadline.value = next;
+      deadline.dispatchEvent(new Event("input", { bubbles: true }));
+    }
     const saved = view.rules[0];
     saved.revision++;
     saved.spec.reason = "Explain only";
@@ -484,7 +490,7 @@ it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft 
     if (mode === "cancelled") saved.state = "cancelled";
     await refresh();
     expect(button("Сохранить").disabled).toBe(true);
-    expect(dialog.textContent?.includes("Контрольный срок уже снят")).toBe(mode === "spent");
+    expect(dialog.textContent?.includes("Контрольный срок уже снят")).toBe(!!at);
     if (mode === "cancelled") {
       expect(button("Создать как новое")).toBeUndefined();
       button("Вернуть текст в чат").click();
@@ -495,7 +501,7 @@ it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft 
     button(mode === "load" ? "Загрузить с машины" : "Оставить мои правки").click();
     await flushAll();
     expect(api.changeSchedule).not.toHaveBeenCalled();
-    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe("");
+    expect(deadline.value).toBe(next);
     if (mode === "load") {
       expect(text.value).toBe("Explain only");
       return;
@@ -504,8 +510,32 @@ it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft 
     await flushAll();
     expect(api.changeSchedule.mock.calls[0][2]).toMatchObject({
       action: "edit", ruleId: "w", expectedSeq: view.seq,
-      spec: { reason: "Fix and test. Do not push.", reviewUrl, at: "", zone: "" },
+      spec: { reason: "Fix and test. Do not push.", reviewUrl, at: next, zone: next ? "UTC" : "" },
     });
+  } finally { await unmount(component); }
+});
+
+it("preserves a read-only watch reason when rescheduling a notification", async () => {
+  const { api, component, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsWatch = true;
+    const reviewUrl = "https://github.com/example/project/pull/33";
+    view.reviewTargets = [reviewUrl];
+    const reason = "  Await approval\n";
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active",
+      spec: { reviewUrl, reason, zone: "UTC", at: "2099-07-15T12:00", daily: false },
+      watch: { initialHead: "A", head: "A", unavailable: false }, nextAt: "2099-07-15T12:00:00Z" }];
+    await refresh();
+    expect(dialog.textContent).toContain("Только уведомление");
+    button("Изменить").click();
+    await flushAll();
+    const deadline = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
+    deadline.value = "2099-08-15T12:00";
+    deadline.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[0][2].spec).toMatchObject({ reason, at: deadline.value });
   } finally { await unmount(component); }
 });
 

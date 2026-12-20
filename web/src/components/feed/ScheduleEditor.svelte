@@ -55,7 +55,7 @@
       action: base ? "edit" : watch ? "watch" : "create",
       ruleId: base?.id,
       expectedSeq: view.seq,
-      spec: { ...spec, reason: spec.reason.trim(), zone: spec.at ? spec.zone.trim() : "" },
+      spec: { ...spec, zone: spec.at ? spec.zone.trim() : "" },
     });
   }
 </script>
@@ -167,13 +167,14 @@
         <div class="text-status-danger">Поручение изменилось. Ваши правки сохранены в форме.</div>
         {#if current && isOpenSchedule(current)}
           {@const spent = current.watch && draft.base?.nextAt && !current.nextAt}
+          {@const dropOldDeadline = spent && draft.spec.at === draft.base?.spec.at && draft.spec.zone === draft.base?.spec.zone}
           {#if spent}<div>Контрольный срок уже снят. Наблюдение продолжается.</div>{/if}
           <div>Теперь на машине · {current.spec.reason} · {scheduleStates[current.state]} · {current.nextAt ? current.spec.at + " " + current.spec.zone + " · " : ""}{current.spec.reviewUrl || current.watch?.projectName || "Напоминание"}</div>
           {#if current.continuation === "waiting"}
             <div>Дождитесь запуска поручения, чтобы продолжить правку.</div>
           {:else if !current.watch || current.nextAt || current.continuation}
             <button type="button" onclick={() => replace({
-              ...draft, base: current, spec: spent ? { ...draft.spec, at: "" } : draft.spec,
+              ...draft, base: current, spec: dropOldDeadline ? { ...draft.spec, at: "" } : draft.spec,
             })}>Оставить мои правки</button>
             <button type="button" onclick={() => replace(scheduleDraft(current))}>Загрузить с машины</button>
           {/if}
