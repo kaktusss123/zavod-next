@@ -95,6 +95,9 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 				break
 			}
 		}
+		if selected.Work != nil && domain.IsLegacySchedulePeer(ctx) && c.Action != "pause" && c.Action != "cancel" {
+			return domain.ErrUnsupportedCapability
+		}
 		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "" {
 			return e.changePlaybook(ctx, state, selected, c, intake)
 		}
@@ -182,6 +185,11 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		if operator || c.OriginTurn == "" || c.Spec == nil {
 			return domain.ScheduleUpdate{}, domain.ErrForbidden
 		}
+		for _, r := range state.Rules {
+			if r.Work != nil && r.State == domain.ScheduleActive && r.Spec == *c.Spec {
+				return domain.ScheduleUpdate{}, fmt.Errorf("%w: this task is already active (%s); no retry needed", domain.ErrConflict, r.ID)
+			}
+		}
 		c.Action = "create"
 		if c.Spec.BindingID != "" || c.Spec.ReviewURL != "" {
 			c.Action = "watch"
@@ -263,9 +271,9 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		if rule.Work != nil && rule.Spec.ReviewURL != c.Spec.ReviewURL {
 			return update, domain.ErrConflict
 		}
-		// An agent may adjust timing, but replacing the subject would also
-		// acknowledge an operator's outstanding alert.
-		if rule.Alert != "" && (rule.Spec.Reason != c.Spec.Reason || rule.Spec.ReviewURL != c.Spec.ReviewURL) {
+		// Plain reminders keep their alert on the rule. A continuation
+		// has an independent unread receipt for each past instruction.
+		if rule.Work == nil && rule.Alert != "" && (rule.Spec.Reason != c.Spec.Reason || rule.Spec.ReviewURL != c.Spec.ReviewURL) {
 			if !operator {
 				return update, fmt.Errorf("%w: operator must dismiss the alert before replacing its subject", domain.ErrForbidden)
 			}

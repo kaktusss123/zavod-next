@@ -94,6 +94,12 @@ func TestAnalysisRequiresOwnerAndHubSupport(t *testing.T) {
 }
 
 func TestContinuationRequiresAwareHub(t *testing.T) {
+	for _, version := range []int{watchReadVersion, isolatedAnalysisVersion, continuationVersion} {
+		responder := localResponder{scheduleVersion: version}
+		if domain.IsLegacySchedulePeer(responder.accessContext(t.Context(), true)) != (version < continuationVersion) {
+			t.Errorf("wrong command access for v%d", version)
+		}
+	}
 	for _, state := range []domain.SessionSchedules{
 		{Rules: []domain.Schedule{{Continuation: "waiting"}}},
 		{Results: []domain.ScheduleResult{{Trigger: "continuation"}}},

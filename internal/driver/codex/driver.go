@@ -310,8 +310,13 @@ func openThread(
 			Sandbox:           sandboxMode,
 			ExcludeTurns:      true,
 		})
-		if openRes.Err != nil && !canStartMissingThread(spec, openRes.RPCError) {
-			return fmt.Errorf("codex thread/resume: %w", openRes.Err)
+		if openRes.Err != nil {
+			if !missingThread(spec.NativeSessionID, openRes.RPCError) {
+				return fmt.Errorf("codex thread/resume: %w", openRes.Err)
+			}
+			if !spec.AllowMissingNativeSession {
+				return fmt.Errorf("codex thread/resume: %w: %w", domain.ErrNativeSessionNotFound, openRes.Err)
+			}
 		}
 	}
 	resuming := spec.NativeSessionID != "" && openRes.Err == nil
@@ -367,7 +372,6 @@ func openThread(
 	return nil
 }
 
-func canStartMissingThread(spec domain.LaunchSpec, rpcErr *transport.RPCError) bool {
-	return spec.AllowMissingNativeSession && rpcErr != nil && rpcErr.Code == -32600 &&
-		rpcErr.Message == "no rollout found for thread id "+spec.NativeSessionID
+func missingThread(id string, rpcErr *transport.RPCError) bool {
+	return rpcErr != nil && rpcErr.Code == -32600 && rpcErr.Message == "no rollout found for thread id "+id
 }

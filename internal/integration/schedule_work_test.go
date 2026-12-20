@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +17,7 @@ import (
 
 func TestScheduleWorkInOriginalSession(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, ":memory:")
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +85,14 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		t.Fatalf("registration: %+v, %v", resp, err)
 	}
 	rule := resp.Rules[0]
+	req.ExpectedSeq = resp.Seq
+	if _, err = eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("duplicate wait: %v", err)
+	}
+	legacy := domain.WithoutScheduleWork(ctx)
+	if err = acceptScheduleChangeErr(legacy, eng, id, domain.ScheduleChange{Action: "edit", RuleID: rule.ID, Spec: req.Spec}); !errors.Is(err, domain.ErrUnsupportedCapability) {
+		t.Fatalf("older hub edited a task it cannot display: %v", err)
+	}
 	if current().SnoozeIndefinite || rule.NextAt != nil {
 		t.Fatal("premature snooze or synthetic deadline")
 	}
@@ -115,7 +124,31 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 			t.Fatalf("missing %q in %s", want, text)
 		}
 	}
+	state, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := domain.ScheduleChange{Action: "edit", RuleID: rule.ID, ExpectedSeq: state.Seq,
+		Spec: &domain.ScheduleSpec{Reason: "Summarize the next review", ReviewURL: url}}
+	if _, err := eng.OwnSchedules(ctx, id, &edit); err != nil {
+		t.Errorf("edit while preserving the last result: %v", err)
+	}
+	state, err = eng.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := domain.ScheduleChange{Action: "wait", ExpectedSeq: state.Seq,
+		Spec: &domain.ScheduleSpec{At: time.Now().UTC().Add(time.Hour).Format("15:04"), Zone: "UTC", Daily: true, Reason: "Check the invoice"}}
+	if _, err = eng.OwnSchedules(ctx, id, &next); err != nil {
+		t.Fatal(err)
+	}
 	finish()
+	if !current().SnoozeIndefinite {
+		t.Error("an earlier result prevented the new wait from snoozing")
+	}
+	if _, err = eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Snooze: &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeNone}}); err != nil {
+		t.Fatal(err)
+	}
 	change("check")
 	if after := current(); after.SnoozeIndefinite || after.NativeSessionID != before.NativeSessionID || after.Analysis != nil || drv.startCount.Load() != 1 || len(chat.inputs()) != 3 {
 		t.Fatalf("did not reuse the conversation exactly once: %+v", after)
@@ -125,44 +158,114 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	change("cancel")
 	finish()
 	page, err := eng.SessionSchedules(ctx, id)
-	if err != nil || len(page.Results) != 1 || page.Results[0].TargetSessionID != id || page.Results[0].Analysis == nil || page.Results[0].Analysis.Status != "completed" || len(chat.inputs()) != 4 || page.Rules[0].State != domain.ScheduleCancelled {
+	if err != nil || len(page.Results) != 1 || page.Results[0].Hidden || page.Results[0].TargetSessionID != id || page.Results[0].Analysis == nil || page.Results[0].Analysis.Status != "completed" || len(chat.inputs()) != 4 {
 		t.Fatalf("unexpected delivery after cancel: %+v, %v", page, err)
 	}
+	for _, r := range page.Rules {
+		if r.ID == rule.ID && r.State != domain.ScheduleCancelled {
+			t.Fatalf("cancelled rule state: %v", r.State)
+		}
+	}
+}
 
-	// The same agent can schedule a timed follow-up. Only the registered
-	// turn may put the chat to sleep. Completion is distinct from delivery.
-	send("Run the tests later")
-	timer, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "wait", ExpectedSeq: page.Seq, Spec: &domain.ScheduleSpec{
+func TestScheduleTimerPreservesManualChoices(t *testing.T) {
+	t.Run("scheduled turn first", func(t *testing.T) { runTimerWithQueue(t, false) })
+	t.Run("revoke before write", func(t *testing.T) { runTimerWithQueue(t, true) })
+}
+
+func runTimerWithQueue(t *testing.T, revoke bool) {
+	ctx := t.Context()
+	drv := newGuardedAnalysisDriver()
+	// Hold the reserved turn immediately before the actual driver write.
+	reserved := make(chan struct{})
+	release := make(chan struct{})
+	original := drv.onSend
+	drv.onSend = func(s *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		if strings.HasPrefix(input.Text, "Session task: ") {
+			close(reserved)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: ctx.Err()}
+			}
+		}
+		return original(s, ctx, input, guard)
+	}
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Timer", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	if _, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Run the tests later", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	chat := drv.latestSession(id)
+	req := domain.ScheduleChange{Action: "wait", Spec: &domain.ScheduleSpec{
 		At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC", Reason: "Run the tests",
-	}})
+	}}
+	timer, err := eng.OwnSchedules(ctx, id, &req)
 	if err != nil || len(timer.Rules) == 0 || timer.Rules[0].Continuation != "here" {
 		t.Fatalf("register timer: %+v, %v", timer, err)
 	}
-	finish()
-	waitUntil(t, 7*time.Second, "timer in original session", func() bool { return len(chat.inputs()) == 6 })
-	if !strings.Contains(chat.inputs()[5].Text, "Run the tests") || current().SnoozeIndefinite {
-		t.Fatal("timer did not wake the original conversation")
+	until := time.Now().UTC().Add(15 * time.Minute).Truncate(time.Second)
+	if _, err = eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Snooze: &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until}}); err != nil {
+		t.Fatal(err)
 	}
-	page, err = eng.SessionSchedules(ctx, id)
-	if err != nil || len(page.Results) != 2 || page.Results[0].Trigger != "continuation" || page.Rules[0].State != domain.ScheduleCompleted {
+	if err = chat.completeLatestTurn(ctx, "Registered"); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := st.GetSession(ctx, id); err != nil || s.SnoozedUntil == nil || !s.SnoozedUntil.Equal(until) {
+		t.Errorf("overwrote user snooze: %v, %v", s.SnoozedUntil, err)
+	}
+	select {
+	case <-reserved:
+	case <-time.After(7 * time.Second):
+		t.Fatal("timer not admitted")
+	}
+	_, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeQueue, Text: "Next manual task"})
+	if err == nil && revoke {
+		err = acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"})
+	}
+	close(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoke {
+		waitUntil(t, 3*time.Second, "manual queue after revoked timer", func() bool { return len(chat.inputs()) == 2 })
+		if chat.inputs()[1].Text != "Next manual task" {
+			t.Fatal("revoked turn reached the driver")
+		}
+		return
+	}
+	waitUntil(t, 3*time.Second, "reserved timer delivery", func() bool { return len(chat.inputs()) == 2 })
+	if !strings.Contains(chat.inputs()[1].Text, "Run the tests") {
+		t.Fatal("later queue entry overtook timer")
+	}
+	page, err := eng.SessionSchedules(ctx, id)
+	if err != nil || len(page.Results) != 1 || page.Results[0].Trigger != "continuation" || page.Rules[0].State != domain.ScheduleCompleted {
 		t.Fatalf("timer receipt: %+v, %v", page, err)
 	}
 	dismiss := domain.ScheduleChange{Action: "dismiss", RuleID: timer.Rules[0].ID, ResultSeq: page.Results[0].Seq}
 	if err = acceptScheduleChangeErr(ctx, eng, id, dismiss); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("dismiss before completion: %v", err)
 	}
-	finish()
+	if err = chat.completeLatestTurn(ctx, "Done"); err != nil {
+		t.Fatal(err)
+	}
 	if err = acceptScheduleChangeErr(ctx, eng, id, dismiss); err != nil {
 		t.Fatal(err)
 	}
-	if s := current(); s.SnoozeIndefinite || s.NativeSessionID != before.NativeSessionID || len(chat.inputs()) != 6 {
-		t.Fatalf("unexpected re-snooze or duplicate delivery: %+v", s)
+	waitUntil(t, 3*time.Second, "manual queue after timer", func() bool { return len(chat.inputs()) == 3 })
+	if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeIndefinite || s.SnoozedUntil != nil || chat.inputs()[2].Text != "Next manual task" {
+		t.Fatalf("unexpected re-snooze or duplicate delivery: %+v, %v", s, err)
 	}
 }
 
 func TestReminderWakesWithoutStartingAgent(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.Open(ctx, ":memory:")
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

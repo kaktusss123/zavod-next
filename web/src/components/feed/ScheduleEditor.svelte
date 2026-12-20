@@ -10,7 +10,11 @@
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     return {
       base: rule, watch: !!(rule?.watch || newWatch),
-      spec: rule ? { ...rule.spec, zone: rule.spec.zone || zone } : {
+      spec: rule ? {
+        ...rule.spec,
+        at: rule.watch && !rule.nextAt ? "" : rule.spec.at,
+        zone: rule.spec.zone || zone,
+      } : {
         zone,
         // Older owners require a local deadline for every watch.
         at: newWatch && !newWatch.supportsContinuation

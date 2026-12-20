@@ -138,7 +138,9 @@ func (e *Engine) checkContinuationWrite(ctx context.Context, s domain.Session, s
 		return errAnalysisRevoked
 	}
 	shell, err := e.store.GetShellSession(ctx, state.NodeID, s.ID)
-	if err != nil || shell.QueuePaused || shell.HasUncertain || shell.PendingDialogsCount > 0 || shell.QueuedCount > 0 {
+	// The queue was empty at admission. Later entries follow the reserved
+	// turn and cannot revoke it. A pause or a new dialog still blocks it.
+	if err != nil || shell.QueuePaused || shell.HasUncertain || shell.PendingDialogsCount > 0 {
 		return errAnalysisRevoked
 	}
 	for _, now := range state.Rules {

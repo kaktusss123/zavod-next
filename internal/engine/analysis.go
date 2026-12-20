@@ -453,7 +453,13 @@ func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, 
 			work.inboxProject = *proj
 		}
 	}
-	e.startIntakeWorkLocked(func(ctx context.Context) { _, _ = e.runDirectSend(ctx, work) })
+	e.startIntakeWorkLocked(func(ctx context.Context) {
+		res, _ := e.runDirectSend(ctx, work)
+		// A revoked reservation has no completion event to wake a later manual entry.
+		if r.Work != nil && res.DeliveryState == domain.DeliveryStateNotSent {
+			e.triggerQueueDispatch(cmd.SessionID)
+		}
+	})
 }
 
 var errAnalysisRevoked = errors.New("analysis approval revoked")

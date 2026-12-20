@@ -453,7 +453,7 @@
               {/if}
               {#if !view.enabled && openRules.length}<p>Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
-                {@const last = rule.watch && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
+                {@const last = (rule.watch || rule.continuation) && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
                 <section class="space-y-1.5 rounded-lg border border-border-default p-3">
                   <div class="flex items-start justify-between gap-2">
                     <h3 class="font-medium">{rule.spec.reason}</h3>
@@ -464,21 +464,25 @@
                   {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
                   {#if rule.continuation}
                     <p>Исполнитель · {summary.harness} · в этом разговоре с его обычными правами</p>
-                    {#if rule.continuation === "waiting" && rule.state === "active"}
+                    {#if isOpenSchedule(rule) && (summary.status === "interrupted" || summary.status === "error")}
+                      <p role="status">Чтобы продолжить после остановки или ошибки, завершите ручной ход в этом разговоре.</p>
+                    {:else if isOpenSchedule(rule) && summary.queuePaused}
+                      <p role="status">Очередь на паузе. Поручение дождётся её возобновления.</p>
+                    {:else if rule.continuation === "waiting" && rule.state === "active"}
                       <p role="status">Событие получено. Ждём завершения текущей работы и очереди.</p>
                     {/if}
+                  {/if}
+                  {#if last?.analysis}
+                    <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
+                      {analysisText(last.analysis, last.trigger)}{last.head ? " · " + last.head.slice(0, 8) : ""}
+                    </div>
+                    {@render analysisActions(last)}
                   {/if}
                   {#if rule.watch}
                     <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
                     {@const grant = rule.analysis}
                     {#if grant}
                       <div>Авторазбор · {grant.revoked ? "отключён" : grant.remaining ? `осталось ${grant.remaining} из ${grant.limit}` : "лимит исчерпан"}</div>
-                    {/if}
-                    {#if last?.analysis}
-                      <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
-                        {analysisText(last.analysis, last.trigger)} · {last.head?.slice(0, 8)}
-                      </div>
-                      {@render analysisActions(last)}
                     {/if}
                     {@render analysisIssue(rule)}
                     {#if grant && !grant.revoked && grant.remaining}
@@ -527,7 +531,7 @@
                   {#if rule.state === "paused"}
                     <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}</p>
                   {/if}
-                  {#if rule.alert && !(rule.watch && rule.alert === "unavailable") && !(last?.analysis && rule.alert === "changed")}
+                  {#if rule.alert && !(rule.watch && rule.alert === "unavailable") && !((rule.continuation || last?.analysis) && rule.alert === "changed")}
                     <div class={isScheduleFailure(rule.alert) ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}</div>
                   {/if}
                   <div class="flex flex-wrap gap-1.5 pt-1">

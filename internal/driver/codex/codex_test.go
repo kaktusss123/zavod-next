@@ -1350,7 +1350,7 @@ func TestMissingNativeThreadRequiresStoreAuthorization(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if sess, err := driver.Start(ctx, spec, nil, nil); sess != nil || err == nil || !strings.Contains(err.Error(), "no rollout found") {
+	if sess, err := driver.Start(ctx, spec, nil, nil); sess != nil || !errors.Is(err, domain.ErrNativeSessionNotFound) || !strings.Contains(err.Error(), "no rollout found") {
 		t.Fatalf("resume without history evidence: session=%v err=%v", sess, err)
 	}
 

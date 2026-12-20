@@ -59,23 +59,17 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
 
 // The turn ID is a one-shot condition. A later poll or reply cannot put
 // a conversation back to sleep after the user has returned.
-func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, q *db.Queries, id, turn string, now time.Time) error {
-	var registered bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
- SELECT 1 FROM session_schedules r
- JOIN session_schedule_access a ON a.session_id=r.session_id
- JOIN sessions s ON s.id=r.session_id
- WHERE r.session_id=? AND r.state='active' AND a.enabled=1 AND s.archived_at IS NULL AND s.queue_paused=0
- AND r.alert='' AND json_extract(r.spec,'$.work.afterTurn')=? AND json_extract(r.spec,'$.work.pending') IS NULL
- )`, id, turn).Scan(&registered)
-	if err != nil || !registered {
-		return err
-	}
-	queued, err := q.ListQueuedMessagesBySession(ctx, id)
-	if err != nil || len(queued) > 0 {
-		return err
-	}
-	return q.UpsertSessionSnooze(ctx, db.UpsertSessionSnoozeParams{SessionID: id, SnoozeIndefinite: 1, UpdatedAt: formatTime(now)})
+func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO session_snoozes(session_id,snooze_indefinite,updated_at)
+ SELECT s.id,1,? FROM session_schedule_access a JOIN sessions s ON a.session_id=s.id
+ WHERE a.session_id=? AND a.enabled=1 AND s.archived_at IS NULL AND s.queue_paused=0
+ AND EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id
+   AND r.state='active' AND json_extract(r.spec,'$.work.afterTurn')=?)
+ AND NOT EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id AND r.state='active'
+   AND ((r.alert<>'' AND json_extract(r.spec,'$.work.afterTurn')=?) OR json_extract(r.spec,'$.work.pending') IS NOT NULL))
+ AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE session_id=s.id)
+ ON CONFLICT(session_id) DO NOTHING`, formatTime(now), id, turn, turn)
+	return err
 }
 
 func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *domain.Schedule, result *domain.ScheduleResult) error {

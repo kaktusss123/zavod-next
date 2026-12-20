@@ -4,6 +4,14 @@ import "context"
 
 type agentAccess struct{}
 type legacyPeer struct{}
+type legacySchedulePeer struct{}
+
+// Older hubs cannot distinguish a notification from a turn with tools.
+func WithoutScheduleWork(ctx context.Context) context.Context {
+	return context.WithValue(ctx, legacySchedulePeer{}, true)
+}
+
+func IsLegacySchedulePeer(ctx context.Context) bool { return ctx.Value(legacySchedulePeer{}) == true }
 
 // WithoutPlaybooks marks requests from hubs that cannot represent the
 // origin, isolation or consent of background work.

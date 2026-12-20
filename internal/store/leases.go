@@ -256,7 +256,7 @@ func (s *Store) CompleteRootTurn(
 			return err
 		}
 		if event.TurnID != "" && nextStatus == domain.SessionStatusIdle && !pauseQueue {
-			if err := snoozeAfterRegistration(ctx, tx, q, sessionID, event.TurnID, now); err != nil {
+			if err := snoozeAfterRegistration(ctx, tx, sessionID, event.TurnID, now); err != nil {
 				return err
 			}
 		}

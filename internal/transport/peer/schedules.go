@@ -18,6 +18,9 @@ func (s *localResponder) hiddenSession(r domain.SessionSummary) bool {
 	return s.scheduleVersion < analysisVersion && r.AnalysisOnly || s.scheduleVersion < isolatedAnalysisVersion && r.Background != nil
 }
 func (s *localResponder) accessContext(ctx context.Context, operator bool) context.Context {
+	if s.scheduleVersion < continuationVersion {
+		ctx = domain.WithoutScheduleWork(ctx)
+	}
 	if s.scheduleVersion < isolatedAnalysisVersion {
 		ctx = domain.WithoutPlaybooks(ctx)
 	}

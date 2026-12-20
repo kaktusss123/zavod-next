@@ -420,6 +420,42 @@ it("shows a pending continuation in this session and links directly to its turn"
   }
 });
 
+it("does not re-arm a spent deadline when editing a continuation", async () => {
+  const { component, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsWatch = view.supportsContinuation = true;
+    view.gitTargets = [{ bindingId: "project", name: "app" }];
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
+      spec: { bindingId: "project", reason: "Run tests", zone: "UTC", at: "2099-07-15T12:00", daily: false },
+      watch: { initialHead: "A", head: "B", projectName: "app", unavailable: false } }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe("");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("explains a stopped conversation and a missing history on a timer card", async () => {
+  const { component, dialog, view, refresh, setSummary } = await open();
+  try {
+    view.enabled = view.supportsContinuation = true;
+    view.rules = [{ id: "timer", sessionId: summary.id, revision: 7, state: "paused", continuation: "here",
+      spec: { reason: "Run tests", zone: "UTC", at: "10:00", daily: true }, alert: "changed" }];
+    view.results = [{ seq: 9, ruleId: "timer", reason: "Run tests", outcome: "reminder", checkedAt: "2027-01-01", dueAt: "2027-01-01",
+      trigger: "continuation", targetSessionId: summary.id, analysis: { status: "blocked", reason: "history_missing" } }];
+    await refresh();
+    await setSummary({ status: "interrupted" });
+    const card = dialog.querySelector("section")!;
+    expect(card.textContent).toContain("прежнюю историю");
+    expect(card.textContent).not.toContain("Новая версия");
+    expect(card.textContent).toContain("ручной ход");
+  } finally {
+    await unmount(component);
+  }
+});
+
 it.each(["git", "review"])("explains a lost %s target while editing a watch", async (kind) => {
   const { component, dialog, api, view, refresh, button } = await open();
   try {
