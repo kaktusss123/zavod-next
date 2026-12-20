@@ -682,6 +682,7 @@ export class SessionStore {
         const cursor = this.getCursor(frame.nodeId, frame.sessionId);
         if (cursor && cursor.nodeEpoch !== frame.nodeEpoch) {
           this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+          this.clearToolDetailsCache();
           this.lastResyncReason = "epoch_changed";
           this.resyncing = true;
           this.resubscribe(true);
@@ -767,6 +768,7 @@ export class SessionStore {
         this.lastResyncReason = frame.reason;
         if (frame.reason === "epoch_changed") {
           this.purgeOfflineSnapshots(frame.nodeId, [frame.sessionId]);
+          this.clearToolDetailsCache();
         }
         if (frame.reason === "seq_gap") {
           this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
@@ -1359,7 +1361,7 @@ export class SessionStore {
       return Promise.resolve(cached);
     }
     if (!this.api?.getToolCallDetails) {
-      return Promise.resolve(null);
+      return Promise.reject(new Error("Не удалось загрузить детали вызова."));
     }
     const key = this.toolDetailsKey(req);
     const existing = this.toolDetailsInFlight.get(key);
@@ -1570,6 +1572,12 @@ export class SessionStore {
     }
     if (activeInvalidated) {
       this.clearActiveOfflineView();
+    }
+    if (this.activeNodeId === nodeId && this.activeSessionId) {
+      const activeCursor = this.getCursor(nodeId, this.activeSessionId);
+      if (activeCursor && activeCursor.nodeEpoch !== nextEpoch) {
+        this.clearToolDetailsCache();
+      }
     }
   }
 

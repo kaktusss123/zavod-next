@@ -116,6 +116,8 @@
       : "",
   );
 
+  const OFFLINE_DETAILS_ERROR = "Детали недоступны офлайн.";
+
   let loadedDetails = $derived<ToolCallDetails | null>(
     detailsRequest && detailsLoader
       ? (detailsLoader.getCached(detailsRequest) ?? null)
@@ -132,6 +134,12 @@
     detailsError = null;
   });
 
+  $effect(() => {
+    if (!isOffline && detailsError === OFFLINE_DETAILS_ERROR) {
+      detailsError = null;
+    }
+  });
+
   function loadDeferredDetails(): void {
     const req = detailsRequest;
     const ldr = detailsLoader;
@@ -141,7 +149,7 @@
       return;
     }
     if (isOffline) {
-      detailsError = "Детали недоступны офлайн.";
+      detailsError = OFFLINE_DETAILS_ERROR;
       return;
     }
     if (!ldr) {
@@ -153,12 +161,9 @@
     detailsError = null;
     ldr
       .load(req)
-      .then((res) => {
+      .then(() => {
         if (token !== fetchToken) return;
         loadingDetails = false;
-        if (!res) {
-          detailsError = "Не удалось загрузить детали вызова.";
-        }
       })
       .catch((err: unknown) => {
         if (token !== fetchToken) return;
@@ -175,7 +180,6 @@
       !showMore ||
       !tool.detailsDeferred ||
       loadedDetails ||
-      loadingDetails ||
       detailsError ||
       (tool.status === "running" && tool.output !== undefined)
     ) {

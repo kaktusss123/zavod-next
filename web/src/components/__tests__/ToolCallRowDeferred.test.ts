@@ -267,4 +267,45 @@ describe("ToolCallRow deferred details hydration", () => {
     expect(targetCached.querySelector('[data-testid="tool-details-error"]')).toBeNull();
     expect(targetCached.textContent).toContain("cached offline output");
   });
+
+  it("does not display a false error when an in-flight load is fenced/superseded and resolves null", async () => {
+    const cache = new SvelteMap<string, ToolCallDetails>();
+    let resolveLoad: ((val: ToolCallDetails | null) => void) | null = null;
+    const loadSpy = vi.fn(
+      () =>
+        new Promise<ToolCallDetails | null>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const loader: ToolDetailsLoader = {
+      getCached: (req) => cache.get(makeCacheKey(req)),
+      load: loadSpy,
+    };
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mounted.push(
+      mount(ToolCallRow, {
+        target,
+        props: {
+          tool: makeDeferredTool({ status: "running", detailsDeferred: true }),
+          toolDetailsLoader: loader,
+        },
+      }),
+    );
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-deferred-1"]')!.click();
+    flushSync();
+    await tick();
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+
+    // Simulates live tool_call / resync fencing the stale in-flight request to resolve null.
+    resolveLoad!(null);
+    await Promise.resolve();
+    await tick();
+    flushSync();
+
+    expect(target.querySelector('[data-testid="tool-details-error"]')).toBeNull();
+  });
 });

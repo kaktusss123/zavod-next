@@ -3224,6 +3224,21 @@ describe("Pilot session recovery", () => {
     expect(await redactionPromise).toBeNull();
     expect(session.getCachedToolCallDetails(redactionReq)).toBeUndefined();
 
+    // Resync with reason "epoch_changed" must immediately clear cached entries and fence in-flight responses.
+    resolveFirst = null;
+    const epochReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-epoch" };
+    const epochPromise = session.loadToolCallDetails(epochReq);
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "epoch_changed",
+    });
+    resolveFirst!({ toolCallId: "tc-epoch", output: "pre-epoch output", rawArguments: "{}" });
+    expect(await epochPromise).toBeNull();
+    expect(session.getCachedToolCallDetails(epochReq)).toBeUndefined();
+
     // Switching sessions clears cached details and ignores stale in-flight responses.
     resolveFirst = null;
     const staleReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-stale" };
