@@ -609,17 +609,26 @@
 </header>
 
 {#if wait}
+  {@const rule = wait.rule}
+  {@const spec = rule.spec}
   <div class="zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel py-1.5" data-testid="schedule-receipt">
     <div class="zavod-column-shell flex items-start gap-2 text-xs">
       <div role="status" class="min-w-0 flex-1">
+        {#if wait.total > 1}<p>Активных поручений {wait.total} · с запуском в чате {wait.here}</p>{/if}
         <p class="text-text-secondary [overflow-wrap:anywhere]">
-          {wait.continuation ? "Запуск в этом чате" : "Только уведомление"} ·
-          {wait.spec.reviewUrl ? "Новое ревью · " + wait.spec.reviewUrl : wait.watch?.projectName ? "Git HEAD · " + wait.watch.projectName : wait.spec.daily ? "Ежедневно" : "По времени"}
-          {wait.nextAt ? " · " + wait.spec.at + " " + wait.spec.zone : ""}
+          {rule.continuation ? "Запуск в этом чате" : "Только уведомление"} ·
+          {#if spec.reviewUrl}
+            {rule.watch ? "Новое ревью" : "Проверка ревью"} · {spec.reviewUrl.slice(19).replace("/pull/", "#")}
+          {:else if rule.watch}
+            Git HEAD · {rule.watch.projectName}
+          {:else}
+            {spec.daily ? "Ежедневно" : "По времени"}
+          {/if}
+          {rule.nextAt ? " · " + spec.at + " " + spec.zone : ""}
         </p>
-        <p class="mt-0.5 max-h-[12dvh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{wait.spec.reason}</p>
+        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.reason}</p>
       </div>
-      <button class="min-h-11 shrink-0 px-1 text-accent" onclick={() => wait && schedules?.showWait(wait.id)}>К поручению</button>
+      <button class="min-h-11 shrink-0 px-1 text-accent" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
     </div>
   </div>
 {/if}

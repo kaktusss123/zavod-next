@@ -147,12 +147,14 @@
   const waitingSeq = $derived(online && supported && summary.snoozeIndefinite && summary.scheduleSeq);
   export function savedWait() {
     if (!waitingSeq || view?.seq !== waitingSeq || view.archived || !view.enabled) return;
-    return sessionRules.find(r => r.revision === waitingSeq && r.state === "active" && !r.analysis);
+    const active = sessionRules.filter(r => r.state === "active");
+    const rule = active.find(r => r.revision === waitingSeq && !r.analysis);
+    if (rule) return { rule, total: active.length, here: active.filter(r => r.continuation).length };
   }
-  export async function showWait(id: string) {
+  let focusWait = "";
+  export function showWait(id: string) {
+    focusWait = id;
     open = true;
-    await tick();
-    document.getElementById("schedule-rule-" + id)?.focus();
   }
 
   async function load() {
@@ -368,6 +370,15 @@
     <Dialog.Overlay class="fixed inset-0 bg-black/60 backdrop-blur-[1px]" style="z-index: var(--zavod-z-modal)" />
     <Dialog.Content
       data-testid="schedule-dialog"
+      onOpenAutoFocus={(event) => {
+        if (!focusWait) return;
+        const el = document.getElementById("schedule-rule-" + focusWait);
+        focusWait = "";
+        if (el) {
+          event.preventDefault();
+          el.focus();
+        }
+      }}
       onCloseAutoFocus={(event) => {
         if (quoted) event.preventDefault();
         quoted = false;
