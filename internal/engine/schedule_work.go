@@ -49,7 +49,7 @@ func (e *Engine) registerSchedule(ctx context.Context, state domain.SessionSched
 	if c.OriginTurn != "" && e.activeScheduleTurn(state.SessionID) != c.OriginTurn {
 		return u, domain.ErrConflict
 	}
-	if c.Action != "wait" {
+	if c.Action != "run_agent" {
 		return u, nil
 	}
 	s, err := e.store.GetSession(ctx, state.SessionID)

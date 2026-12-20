@@ -293,7 +293,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"save_playbook", "action=watch", "action=create", "action=wait", "spec.daily=true"} {
+	for _, term := range []string{"save_playbook", "action=watch", "action=create", "action=run_agent", "spec.daily=true"} {
 		if !strings.Contains(tool.Description, term) {
 			t.Errorf("missing schedule guidance: %s", term)
 		}
@@ -345,7 +345,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	defer func() { _ = client.Close() }()
 
 	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
-	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=wait", "zavod_visualize_guide"} {
+	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "zavod_visualize_guide"} {
 		if !strings.Contains(firstLine, name) {
 			t.Errorf("missing initial session tool hint for %s", name)
 		}

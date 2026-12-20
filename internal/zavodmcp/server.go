@@ -52,8 +52,8 @@ func newServer(sessionDir string, withSessions bool) *mcp.Server {
 	inst := instructions
 	if withSessions {
 		// Some clients show only the beginning of the instructions before tool discovery.
-		inst = "For reminders or MR/PR watches call zavod_schedules first. No future review ID needed. " +
-			"Use zavod_schedule_change (watch/create to notify, action=wait to run the agent). " + instructions + "\n" + sessionInstructions
+		inst = "For reminders and MR/PR watches, call zavod_schedules for linked URLs before asking. No review ID needed. " +
+			"Use zavod_schedule_change (action=run_agent for work, watch/create only notify). " + instructions + "\n" + sessionInstructions
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: inst})
 	mcp.AddTool(s, &mcp.Tool{

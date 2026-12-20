@@ -112,7 +112,7 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 		if (c.Action == "approve_analysis" || c.Action == "rerun_playbook") && selected.Spec.WorkingInbox != c.WorkingInbox {
 			return domain.ErrConflict
 		}
-		working := c.Action == "wait" || selected.Work != nil
+		working := c.Action == "run_agent" || selected.Work != nil
 		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" ||
 			!working && (selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "") {
 			return e.changePlaybook(ctx, state, selected, c, intake)
@@ -127,13 +127,13 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if c.Limit != 0 || c.Plan != "" {
 		return domain.ErrBadRequest
 	}
-	if domain.IsAgent(ctx) && (c.Action == "wait" || c.Action == "create" || c.Action == "watch") {
+	if domain.IsAgent(ctx) && (c.Action == "run_agent" || c.Action == "create" || c.Action == "watch") {
 		c.OriginTurn = e.activeScheduleTurn(id)
 	}
-	if c.Action == "wait" && (c.OriginTurn == "" || c.Spec == nil) {
+	if c.Action == "run_agent" && (c.OriginTurn == "" || c.Spec == nil) {
 		return domain.ErrForbidden
 	}
-	if c.Action == "watch" || c.Action == "check" || c.Action == "wait" && (c.Spec.ReviewURL != "" || c.Spec.BindingID != "") {
+	if c.Action == "watch" || c.Action == "check" || c.Action == "run_agent" && (c.Spec.ReviewURL != "" || c.Spec.BindingID != "") {
 		return e.watchCommand(ctx, id, c, intake)
 	}
 	return e.applySchedule(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -197,8 +197,8 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		// An explicit disable always has an access row, including across restarts.
 		state.Enabled = true
 	}
-	wait := c.Action == "wait"
-	if wait {
+	runAgent := c.Action == "run_agent"
+	if runAgent {
 		if operator || c.OriginTurn == "" || c.Spec == nil {
 			return domain.ScheduleUpdate{}, domain.ErrForbidden
 		}
@@ -343,8 +343,8 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	if rule.Analysis != nil && (c.Action == "edit" || c.Action == "cancel" || c.Action == "pause") {
 		rule.Analysis.Revoked = true
 	}
-	if wait || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
-		if wait && rule.Spec.PlaybookID != "" && currentBook(state, rule.Spec.PlaybookID, rule.Spec.PlaybookVersion) == nil {
+	if runAgent || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
+		if runAgent && rule.Spec.PlaybookID != "" && currentBook(state, rule.Spec.PlaybookID, rule.Spec.PlaybookVersion) == nil {
 			return update, fmt.Errorf("%w: choose the current instruction version", domain.ErrConflict)
 		}
 		for _, r := range state.Rules {

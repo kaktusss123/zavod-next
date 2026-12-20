@@ -64,7 +64,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		return s
 	}
 	const instruction = "Explain the review using our billing agreement."
-	req := domain.ScheduleChange{Action: "wait", Spec: &domain.ScheduleSpec{Reason: instruction, ReviewURL: url}}
+	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{Reason: instruction, ReviewURL: url}}
 	if _, err = eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("idle agent: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := domain.ScheduleChange{Action: "wait", ExpectedSeq: state.Seq,
+	next := domain.ScheduleChange{Action: "run_agent", ExpectedSeq: state.Seq,
 		Spec: &domain.ScheduleSpec{At: time.Now().UTC().Add(time.Hour).Format("15:04"), Zone: "UTC", Daily: true, Reason: "Check the invoice"}}
 	if _, err = eng.OwnSchedules(ctx, id, &next); err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 		t.Fatal(err)
 	}
 	chat := drv.latestSession(id)
-	req := domain.ScheduleChange{Action: "wait", Spec: &domain.ScheduleSpec{
+	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{
 		At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC", Reason: "Run the tests",
 	}}
 	timer, err := eng.OwnSchedules(ctx, id, &req)
@@ -520,7 +520,7 @@ func TestWorkingPlaybookKeepsTheChosenRevision(t *testing.T) {
 	one := change(save).Playbooks[0]
 	timer := domain.ScheduleSpec{At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC",
 		Reason: "Count stock", PlaybookID: one.ID, PlaybookVersion: one.Version}
-	task := change(domain.ScheduleChange{Action: "wait", Spec: &timer}).Rules[0]
+	task := change(domain.ScheduleChange{Action: "run_agent", Spec: &timer}).Rules[0]
 	one.Text = "Use a different instruction."
 	if two := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &one}).Playbooks[0]; two.Version != 2 {
 		t.Fatal(two)

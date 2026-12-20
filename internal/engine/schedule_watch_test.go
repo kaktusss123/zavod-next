@@ -43,7 +43,7 @@ func TestContinuationChanges(t *testing.T) {
 	due := now.Add(time.Hour)
 	state.Rules = []domain.Schedule{{ID: "daily", State: domain.ScheduleActive, Work: active.Work, Spec: s, NextAt: &due}}
 	s.At = "11:00:00"
-	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "wait", Spec: &s, OriginTurn: "t"}, false, now); !errors.Is(err, domain.ErrConflict) {
+	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "run_agent", Spec: &s, OriginTurn: "t"}, false, now); !errors.Is(err, domain.ErrConflict) {
 		t.Errorf("equivalent timer: %v", err)
 	}
 }
