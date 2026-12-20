@@ -175,7 +175,10 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if manual {
 		b = currentBook(state, c.PlaybookID, c.PlaybookVersion)
 	}
-	if b == nil || c.Plan == "" || !manual && (!state.Enabled || r.State != domain.SchedulePaused || c.Limit < 1 || c.Limit > 10) {
+	if !manual && (c.Limit < 1 || c.Limit > 10) {
+		return domain.ErrBadRequest
+	}
+	if b == nil || c.Plan == "" || !manual && (!state.Enabled || r.State != domain.SchedulePaused) {
 		return domain.ErrConflict
 	}
 	before, err := e.store.GetSession(ctx, id)

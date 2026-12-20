@@ -1146,6 +1146,13 @@ func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
 		PlaybookID: saved.Playbooks[0].ID, PlaybookVersion: 1, BindingID: bindingID,
 	}})
 	ruleID := draft.Rules[0].ID
+	for _, limit := range []int{0, 11} {
+		if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
+			Action: "approve_analysis", RuleID: ruleID, Plan: draft.Rules[0].AnalysisPlan, Limit: limit,
+		}); !errors.Is(err, domain.ErrBadRequest) {
+			t.Errorf("invalid limit %d: got %v, want bad request", limit, err)
+		}
+	}
 	// Start with limit=1 so 1/1 exhaustion + raise limit -> update rerun is proven end-to-end.
 	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: draft.Rules[0].AnalysisPlan, Limit: 1})
 	first := mustChange(domain.ScheduleChange{Action: "check", RuleID: ruleID})
@@ -1174,6 +1181,25 @@ func TestPlaybookInboxUpdateAnalysisAndProtections(t *testing.T) {
 	fu := checked.Results[0].FollowUp
 	if fu == nil || fu.Mode != "update" || fu.Version != "2" || fu.Plan == "" {
 		t.Fatalf("expected update followUp for v2, got %+v", fu)
+	}
+
+	// Persist a message without waking the worker. A busy queue alone must
+	// suppress the offer even while the owner has no running turn.
+	queued, _, _, err := st.EnqueueMessage(ctx, domain.EnqueueCmd{
+		CommandID: uuid.NewString(), SessionID: ownerID, Text: "queued work", BodyHash: "owner-queued",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := eng.SessionSchedules(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offer := pending.Results[0].FollowUp; offer == nil || offer.Reason != "queue" || offer.Plan != "" {
+		t.Errorf("follow-up while owner has queued work: %+v", offer)
+	}
+	if _, err := st.DeleteQueuedMessage(ctx, ownerID, queued.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// Protection 1: MCP / agent cannot call rerun_playbook.
@@ -1634,11 +1660,11 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 			}
 		}
 	}
-	for _, badLimit := range []int{10, 11} {
+	for limit, want := range map[int]error{10: domain.ErrConflict, 11: domain.ErrBadRequest} {
 		if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
-			Action: "approve_analysis", RuleID: resRule.ID, Plan: "stale", Limit: badLimit,
-		}); !errors.Is(err, domain.ErrConflict) {
-			t.Fatalf("limit=%d on 10/10 rule must fail with conflict, got %v", badLimit, err)
+			Action: "approve_analysis", RuleID: resRule.ID, Plan: "stale", Limit: limit,
+		}); !errors.Is(err, want) {
+			t.Fatalf("limit=%d on 10/10 rule: got %v, want %v", limit, err, want)
 		}
 	}
 
@@ -1891,6 +1917,30 @@ func TestBackgroundOwnerLiveShellUpdatesOnTurnAndDelete(t *testing.T) {
 	}
 	checkTurn(first, afterDone, domain.SessionResultStatusCompleted, false)
 	first.Close()
+
+	// An open owner view must see both archive transitions before the next observation.
+	prev := afterDone.Seq
+	for _, hide := range []bool{true, false} {
+		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: childID, Archived: &hide}); err != nil {
+			t.Fatal(err)
+		}
+		page, err := eng.SessionSchedules(ctx, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Seq <= prev {
+			t.Errorf("archive=%t did not refresh owner schedules: %d -> %d", hide, prev, page.Seq)
+		}
+		prev = page.Seq
+		rule := page.Rules[0]
+		issue := rule.AnalysisIssue
+		if hide && (issue == nil || issue.Reason != "target_archived" || issue.TargetSessionID != childID) || !hide && issue != nil {
+			t.Errorf("archive=%t: unexpected issue %+v", hide, issue)
+		}
+		if rule.Analysis.Revoked || rule.Analysis.Remaining != 2 {
+			t.Errorf("archive=%t changed consent: %+v", hide, rule.Analysis)
+		}
+	}
 
 	h3 := "commit-3"
 	probe.head.Store(&h3)

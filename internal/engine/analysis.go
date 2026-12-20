@@ -96,21 +96,11 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 	e.offerBackgroundFollowUps(ctx, state, s, "")
 }
 
-// Resolve a pinned history when renewing a grant or when the approved
-// configuration changed. Healthy active rules need no extra reads.
+// A matching plan does not guarantee that its conversation is still available.
 func (e *Engine) ruleAnalysisIssue(ctx context.Context, state domain.SessionSchedules, r domain.Schedule, target domain.AnalysisTarget, scope string) *domain.AnalysisIssue {
 	g := r.Analysis
 	if g == nil || r.State == domain.ScheduleCancelled || r.State == domain.ScheduleCompleted {
 		return nil
-	}
-	active := r.State == domain.ScheduleActive && !g.Revoked && g.Remaining > 0
-	if active {
-		if r.Watch != nil && analysisPlan(state, r, target, scope) == g.Plan {
-			return nil
-		}
-		if r.Instruction != nil && r.Playback.Target != nil && *r.Playback.Target == target && r.Playback.Scope == scope {
-			return nil
-		}
 	}
 	if id := r.Playback.SessionID; id != "" {
 		if child, reason := e.analysisHistory(ctx, id, target); reason != "" {
@@ -118,7 +108,13 @@ func (e *Engine) ruleAnalysisIssue(ctx context.Context, state domain.SessionSche
 			return &domain.AnalysisIssue{Reason: reason, TargetSessionID: id}
 		}
 	}
-	if active {
+	if r.State == domain.ScheduleActive && !g.Revoked && g.Remaining > 0 {
+		if r.Watch != nil && analysisPlan(state, r, target, scope) == g.Plan {
+			return nil
+		}
+		if r.Instruction != nil && r.Playback.Target != nil && *r.Playback.Target == target && r.Playback.Scope == scope {
+			return nil
+		}
 		return &domain.AnalysisIssue{Reason: "plan_changed"}
 	}
 	return nil

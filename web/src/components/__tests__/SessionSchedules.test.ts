@@ -1380,6 +1380,20 @@ it("surfaces manual problem dismiss without ruleId and item_removed guidance wit
   } finally { await unmount(component); }
 });
 
+it("refreshes follow-up offers only when owner work starts or clears", async () => {
+  const { component, api, setSummary } = await open();
+  try {
+    for (const field of ["queuedCount", "pendingDialogsCount", "runningSubagentCount"] as const) {
+      const before = api.getSessionSchedules.mock.calls.length;
+      await setSummary({ [field]: 1 });
+      await setSummary({ [field]: 2 });
+      expect(api.getSessionSchedules).toHaveBeenCalledTimes(before + 1);
+      await setSummary({ [field]: 0 });
+      expect(api.getSessionSchedules).toHaveBeenCalledTimes(before + 2);
+    }
+  } finally { await unmount(component); }
+});
+
 it("refreshes open dialog on first turn and profile change without timers, unrelated fetches, or draft loss", async () => {
   const { api, component, view, setSummary, setProfile, button, dialog } = await open();
   try {

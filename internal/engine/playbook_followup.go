@@ -103,9 +103,14 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			rulesByID[r.ID] = r
 		}
 	}
-	if len(rulesByID) == 0 {
+	if len(rulesByID) == 0 || len(state.Results) == 0 {
 		return
 	}
+	ownerSummary, err := e.store.GetShellSession(ctx, state.NodeID, owner.ID)
+	if err != nil || ownerSummary.ArchivedAt != nil {
+		return
+	}
+	ownerBlock := shellBlockReason(ownerSummary)
 	for i := range state.Results {
 		res := &state.Results[i]
 		if res.Object == nil || res.RuleID == "" || res.TargetSessionID == "" || res.TargetSessionID == state.SessionID {
@@ -158,7 +163,7 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = "reserved"
 		case proj == nil:
 			fu.Reason = "project_detached"
-		case res.Analysis.Status == "uncertain" || targetReason == "uncertain" || owner.HasUncertain:
+		case res.Analysis.Status == "uncertain" || targetReason == "uncertain" || ownerBlock == "uncertain":
 			fu.Reason = "uncertain"
 		case pos.Missing:
 			fu.Reason = "item_removed"
@@ -170,10 +175,8 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = "busy"
 		case targetReason != "":
 			fu.Reason = targetReason
-		case owner.QueuePaused:
-			fu.Reason = "paused"
-		case owner.Status == domain.SessionStatusRunning || owner.Status == domain.SessionStatusStopping || owner.Status == domain.SessionStatusWaitingInput:
-			fu.Reason = "busy"
+		case ownerBlock != "":
+			fu.Reason = ownerBlock
 		default:
 			targetSess, gErr := e.store.GetSession(ctx, res.TargetSessionID)
 			switch {
