@@ -1,8 +1,9 @@
 <script lang="ts">
+  import type { Schemas } from "../../gen/client.js";
   import type { ZavodApi } from "../../lib/api.js";
   import type { gitObservation } from "../../lib/schedulePresentation.js";
 
-  let { read, node, epoch, target, seq, turn, git, insert }: {
+  let { read, node, epoch, target, seq, turn, git, item, insert }: {
     read: NonNullable<ZavodApi["getScheduleMessages"]>;
     node: string;
     epoch: string;
@@ -10,18 +11,22 @@
     seq: number;
     turn: string;
     git?: ReturnType<typeof gitObservation>;
+    item?: Schemas["ScheduleResult"]["object"];
     insert?: (quote: string) => void;
   } = $props();
 
   let loading = $state(false);
   let answer = $state("");
   let error = $state("");
+  let includeItem = $state(false);
+  const reference = $derived(item && `Заявка ${item.id} · версия ${item.version} · #${seq}`.replace(/[\r\n\u2028\u2029]+/g, " "));
 
   async function toggle() {
     if (loading) return;
     error = "";
     if (answer) {
       answer = "";
+      includeItem = false;
       return;
     }
     loading = true;
@@ -44,7 +49,8 @@
 
   function add() {
     const quote = answer.split(/\r\n?|\n|\u2028|\u2029/).map(line => "> " + line).join("\n");
-    insert?.("Цитата из фонового разбора\n" + (git?.header ?? "") + quote + "\n\n");
+    const header = includeItem && reference ? "> " + reference + "\n" : git?.header ?? "";
+    insert?.("Цитата из фонового разбора\n" + header + quote + "\n\n");
   }
 </script>
 
@@ -60,6 +66,12 @@
   {/if}
   <blockquote class="my-2 whitespace-pre-wrap break-words [overflow-wrap:anywhere] border-l-2 border-accent pl-3">{answer}</blockquote>
   {#if insert}
+    {#if reference}
+      <label class="cursor-pointer grid-cols-[1rem_minmax(0,1fr)] items-center [overflow-wrap:anywhere]">
+        <input type="checkbox" bind:checked={includeItem} />
+        <span>Указать в цитате «{reference}»</span>
+      </label>
+    {/if}
     <p>Проверьте цитату перед отправкой. В обычной истории она будет доступна другим агентам, в том числе на связанных машинах.</p>
     <button class="primary" onclick={add}>Добавить в черновик</button>
   {/if}

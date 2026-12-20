@@ -1049,7 +1049,7 @@ it("routes both kinds of reused history to the affected conversation for recover
   } finally { await unmount(component); }
 });
 
-it("handles 10/10 exhaustion without invalid min/max inputs and offers creating a new rule", async () => {
+it.each([undefined, "proj"])("offers a new rule at 10/10 without invalid inputs (binding %s)", async bindingId => {
   const { api, component, view, refresh, dialog } = await open();
   try {
     view.enabled = view.supportsPlaybooks = true;
@@ -1060,7 +1060,7 @@ it("handles 10/10 exhaustion without invalid min/max inputs and offers creating 
     view.rules = [
       {
         id: "r10", sessionId: summary.id, revision: 10, state: "paused", alert: "analysis_limit",
-        spec: { reason: "Daily 10", zone: "UTC", at: "09:00", daily: true, playbookId: "p", playbookVersion: 1 },
+        spec: { reason: "Daily 10", zone: "UTC", at: "09:00", daily: true, playbookId: "p", playbookVersion: 1, bindingId },
         instruction: { ...book, version: 1 },
         analysis: { limit: 10, remaining: 0, revoked: false },
       },
@@ -1077,7 +1077,8 @@ it("handles 10/10 exhaustion without invalid min/max inputs and offers creating 
     const r10Card = dialog.querySelector("#schedule-rule-r10")!;
     expect(r10Card.textContent).toContain("На паузе · лимит исчерпан");
     expect(r10Card.textContent).toContain("Передано 10 из 10");
-    expect(r10Card.textContent).toContain("Для продолжения создайте новое правило");
+    expect(r10Card.textContent).toContain("Для продолжения создайте новое правило.");
+    expect(r10Card.textContent?.includes("правило. Оно заново проверит все входящие")).toBe(!!bindingId);
     expect(r10Card.querySelector('input[type="number"]')).toBeNull();
     expect(r10Card.textContent).not.toContain("Условия и разрешение");
 
@@ -1178,6 +1179,7 @@ it("supports explicit retry after proven not_sent, explicit update analysis, sta
     const updCard = dialog.querySelector("#schedule-result-11")!;
     expect(updCard.textContent).toContain("Разбор завершён");
     expect(updCard.textContent).toContain("Обнаружена новая версия · 2");
+    expect(updCard.textContent).toContain("Скрыть сигнал разбора");
     button("Разобрать обновление").click();
     await flushAll();
     expect(button("Подтвердить разбор обновления · v2")).toBeDefined();
@@ -1311,7 +1313,7 @@ it("disables draft-discarding playbook buttons while editing and re-enables them
     expect(button("Пауза").disabled).toBe(false);
     expect(button("Проверить сейчас").disabled).toBe(false);
     expect(button("Отменить").disabled).toBe(false);
-    expect(button("Скрыть сигнал").disabled).toBe(false);
+    expect(button("Скрыть сигнал об обновлениях").disabled).toBe(false);
     expect(button("Новое поручение").disabled).toBe(false);
 
     // Regular schedule open -> back keeps instruction draft intact.

@@ -134,6 +134,38 @@ it("adds exact selected Git project, full SHA and #seq to preview and quote even
   } finally { await unmount(component); }
 });
 
+it("adds the selected inbox revision only on request, even after a newer version arrives", async () => {
+  const { component, add, summary, dialog, button } = await setup(reply, view => {
+    Object.assign(view.results[0]!, {
+      playbook: { id: "p", version: 1, name: "Inbox", text: "Check" },
+      object: { id: "T-1", version: "old\u2028version" }, updatedVersion: "latest",
+    });
+  });
+  try {
+    button("Показать разбор")!.click();
+    await flushAll();
+    const opt = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const source = "Заявка T-1 · версия old version · #10";
+    expect(opt?.checked).toBe(false);
+    expect(opt.labels?.[0]?.textContent).toContain(source);
+    opt.click();
+    await flushAll();
+    button("Свернуть разбор")!.click();
+    await flushAll();
+    button("Показать разбор")!.click();
+    await flushAll();
+    const reopened = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(reopened.checked).toBe(false);
+    reopened.click();
+    await flushAll();
+    expect(add).not.toHaveBeenCalled();
+    button("Добавить в черновик")!.click();
+    await flushAll();
+    expect(add).toHaveBeenCalledWith("work", summary.id,
+      "Цитата из фонового разбора\n> " + source + "\n> Первая\n> Вторая\n\n");
+  } finally { await unmount(component); }
+});
+
 it("does not add Git metadata or no-code note for GitHub PR or inbox playbook results", async () => {
   const { component, add, summary } = await setup(reply, (view) => {
     view.results = [

@@ -300,7 +300,7 @@
     {#key result.seq}
       <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
         target={result.targetSessionId} seq={result.seq} turn={result.analysis.turnId}
-        git={gitObservation(result)} {insert} />
+        git={gitObservation(result)} item={result.object} {insert} />
     {/key}
   {/if}
 {/snippet}
@@ -608,7 +608,9 @@
                       </div>
                     {/each}
                     {#if (result.startedAt || (result.playbook && (result.ruleId || isManualProblem(result.analysis)))) && !result.hidden}
-                      <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
+                      <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>
+                        {result.object ? "Скрыть сигнал разбора" : "Скрыть сигнал"}
+                      </button>
                     {/if}
                   </section>
                 {/each}

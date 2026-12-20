@@ -213,7 +213,7 @@
       {#if enabled && rule.state === "paused"}
         {#if maxReached}
           <div class="space-y-1.5">
-            <p>Для продолжения создайте новое правило.{#if file} Оно заново проверит все входящие, включая ранее разобранные.{/if}</p>
+            <p>Для продолжения создайте новое правило.{file ? " Оно заново проверит все входящие, включая ранее разобранные." : ""}</p>
             {#if latest}
               <button class="primary" disabled={busy || editing} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
             {/if}
@@ -256,7 +256,11 @@
           <button disabled={busy || editing} onclick={() => prepare(latest,rule)}>Изменить правило · v{latest.version}</button>
         {/if}
         {#if rule.state !== "cancelled"}<button disabled={busy} onclick={() => submit({action:"cancel",ruleId:rule.id})}>Отменить</button>{/if}
-        {#if (file && rule.alert) || rule.alert === "analysis_limit"}<button disabled={busy} onclick={() => submit({action:"dismiss",ruleId:rule.id})}>Скрыть сигнал</button>{/if}
+        {#if (file && rule.alert) || rule.alert === "analysis_limit"}
+          <button disabled={busy} onclick={() => submit({action:"dismiss",ruleId:rule.id})}>
+            {rule.alert === "changed" ? "Скрыть сигнал об обновлениях" : "Скрыть сигнал"}
+          </button>
+        {/if}
       </div>
     </section>
   {/each}
