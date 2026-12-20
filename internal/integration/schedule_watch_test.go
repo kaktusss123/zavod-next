@@ -573,7 +573,9 @@ func TestProtectedWatchMCPCheckAndFreeSignalsAfterExhaustionOrRevoke(t *testing.
 				t.Fatal(err)
 			}
 			sources := &mutableWatchSources{Inspector: workspace.New(dataDir), Client: forgeClient, snap: domain.SourceSnapshot{Head: "H1"}}
-			drv := newGuardedAnalysisDriver()
+			drv := &replaceableInboxDriver{scriptedDriver: newGuardedAnalysisDriver().scriptedDriver}
+			profile := "approved-profile"
+			drv.identity.Store(&profile)
 			eng, err := engine.New(engine.Config{
 				NodeName: "watch-node", NodeRole: domain.NodeRoleLocal, Store: st,
 				Workspace: sources, Forge: sources, Drivers: map[string]domain.HarnessDriver{"pi": drv},
@@ -789,6 +791,17 @@ func TestProtectedWatchMCPCheckAndFreeSignalsAfterExhaustionOrRevoke(t *testing.
 			assertAlert("unread failure beats free changed", "analysis_failed")
 			op(domain.ScheduleChange{Action: "dismiss", RuleID: ruleID, ResultSeq: v7.Seq})
 			assertAlert("dismissing failure reveals free changed", domain.ScheduleChanged)
+
+			// Without its configured profile, a protected watch must pause visibly.
+			op(domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: read().Rules[0].AnalysisPlan, Limit: 1})
+			drv.identity.Store(new(string))
+			advance("missing-profile", "COMMENTED")
+			op(domain.ScheduleChange{Action: "check", RuleID: ruleID})
+			if cur := read(); cur.Rules[0].State != domain.SchedulePaused || !cur.Rules[0].Analysis.Revoked ||
+				cur.Rules[0].Analysis.Remaining != 1 || cur.Results[0].Analysis == nil || cur.Results[0].Analysis.Reason != "configuration" {
+				t.Fatalf("unconfigured watch: %+v", cur.Rules[0])
+			}
+			assertAlert("missing profile", "analysis_blocked")
 		})
 	}
 }

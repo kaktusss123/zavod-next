@@ -49,6 +49,20 @@ func analysisSetupReason(err error) string {
 	}
 }
 
+// An approved separate profile can disappear on upgrade. Keep its history
+// and budget, but require fresh consent before running again.
+func pauseUnconfiguredAnalysis(r *domain.Schedule, reason string) {
+	if reason != "configuration" || r.Spec.WorkingInbox {
+		return
+	}
+	r.State, r.NextAt = domain.SchedulePaused, nil
+	r.Analysis.Revoked = true
+	// An empty inbox has no result of its own to signal the pause.
+	if r.Alert == "" {
+		r.Alert = "analysis_blocked"
+	}
+}
+
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {
 	if state.Archived || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) || state.Background != nil && !state.AnalysisOnly {
 		return
@@ -390,6 +404,7 @@ func (e *Engine) commitObservation(ctx context.Context, state domain.SessionSche
 		}
 		res.TargetSessionID = r.Playback.SessionID
 		res.Analysis = &domain.AnalysisRun{Status: "blocked", Reason: reason, Plan: r.Analysis.Plan}
+		pauseUnconfiguredAnalysis(r, reason)
 		if reason == "" {
 			res.Analysis.Status = "preparing"
 			res.Analysis.AttemptID = newID()

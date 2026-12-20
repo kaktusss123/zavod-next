@@ -2138,7 +2138,11 @@ func (d *replaceableInboxDriver) AnalysisTarget(s domain.Session) (domain.Analys
 }
 
 func (d *replaceableInboxDriver) NewAnalysisTarget(s domain.Session) (domain.AnalysisTarget, error) {
-	return d.targetFor(s), nil
+	target := d.targetFor(s)
+	if target.Identity == "" {
+		return domain.AnalysisTarget{}, domain.ErrForbidden
+	}
+	return target, nil
 }
 
 func TestPiReinstallPairRecoveryPreservesCurrentGrant(t *testing.T) {
@@ -2309,6 +2313,15 @@ func TestPiReinstallPairRecoveryPreservesCurrentGrant(t *testing.T) {
 	afterB3, err := eng.SessionSchedules(ctx, ownerID)
 	if err != nil || afterB3.Rules[0].State != domain.SchedulePaused || !afterB3.Rules[0].Analysis.Revoked {
 		t.Fatalf("expected paused revoked rule after reinstalling to id3 and confirming B: %+v, err=%v", afterB3.Rules, err)
+	}
+
+	// Losing the configured separate profile must stop even an empty poll.
+	mustChange(ownerID, domain.ScheduleChange{Action: "approve_analysis", RuleID: ruleID, Plan: afterB3.Rules[0].AnalysisPlan, Limit: 6})
+	drv.identity.Store(new(string))
+	missing := mustChange(ownerID, domain.ScheduleChange{Action: "check", RuleID: ruleID})
+	if r := missing.Rules[0]; r.State != domain.SchedulePaused || !r.Analysis.Revoked || r.NextAt != nil ||
+		r.Analysis.Remaining != 4 || r.Analysis.Created != 2 || r.Alert == "" {
+		t.Fatalf("lost profile must pause without resetting positions or charging: %+v", r)
 	}
 }
 

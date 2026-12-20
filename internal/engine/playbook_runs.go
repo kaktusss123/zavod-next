@@ -151,8 +151,8 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 	if !samePlayOwner(owner, current) {
 		reason = "configuration"
 	}
-	if block := e.analysisBlock(ctx, current); block != "" {
-		reason = block
+	if reason == "" {
+		reason = e.analysisBlock(ctx, current)
 	}
 	exhausted := r.Analysis.Remaining <= 0 && r.Analysis.Reserved == 0
 	availableRuns := max(0, r.Analysis.Remaining-r.Analysis.Reserved)
@@ -236,6 +236,7 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			r.Alert = domain.ScheduleChanged
 		}
 	}
+	pauseUnconfiguredAnalysis(&r, reason)
 	err = e.applyScheduleLocked(ctx, owner.ID, intake, func(latest domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		if latest.Seq != s.Seq || !latest.Enabled || latest.Archived || latest.NodeEpoch != s.NodeEpoch {
 			return domain.ScheduleUpdate{}, domain.ErrConflict
