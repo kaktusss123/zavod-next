@@ -26,8 +26,7 @@ type compactedHistoryEntry struct {
 	toolPayload  *domain.ToolCallEventPayload
 	msgPayload   *domain.MessageEventPayload
 	thinkPayload *domain.ThinkingEventPayload
-	textBuf      strings.Builder
-	hasTextBuf   bool
+	textBuf      *strings.Builder
 	estBytes     int
 }
 
@@ -302,7 +301,7 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 func (c *historyEventCompactor) mergeMessageInto(entry *compactedHistoryEntry, src *domain.MessageEventPayload) bool {
 	dst := entry.msgPayload
 	curTextLen := len(dst.Text)
-	if entry.hasTextBuf {
+	if entry.textBuf != nil {
 		curTextLen = entry.textBuf.Len()
 	}
 	var deltaBytes int
@@ -316,17 +315,16 @@ func (c *historyEventCompactor) mergeMessageInto(entry *compactedHistoryEntry, s
 	}
 
 	if src.Delta {
-		if !entry.hasTextBuf {
+		if entry.textBuf == nil {
+			entry.textBuf = new(strings.Builder)
 			entry.textBuf.WriteString(dst.Text)
 			dst.Text = ""
-			entry.hasTextBuf = true
 		}
 		entry.textBuf.WriteString(src.Text)
 		dst.Delta = true
 	} else {
 		if src.Text != "" || curTextLen == 0 {
-			entry.textBuf.Reset()
-			entry.hasTextBuf = false
+			entry.textBuf = nil
 			dst.Text = src.Text
 		}
 		dst.Delta = false
@@ -356,7 +354,7 @@ func (c *historyEventCompactor) mergeMessageInto(entry *compactedHistoryEntry, s
 func (c *historyEventCompactor) mergeThinkingInto(entry *compactedHistoryEntry, src *domain.ThinkingEventPayload) bool {
 	dst := entry.thinkPayload
 	curTextLen := len(dst.Text)
-	if entry.hasTextBuf {
+	if entry.textBuf != nil {
 		curTextLen = entry.textBuf.Len()
 	}
 	var deltaBytes int
@@ -370,15 +368,14 @@ func (c *historyEventCompactor) mergeThinkingInto(entry *compactedHistoryEntry, 
 	}
 
 	if src.Delta {
-		if !entry.hasTextBuf {
+		if entry.textBuf == nil {
+			entry.textBuf = new(strings.Builder)
 			entry.textBuf.WriteString(dst.Text)
 			dst.Text = ""
-			entry.hasTextBuf = true
 		}
 		entry.textBuf.WriteString(src.Text)
 	} else if src.Text != "" {
-		entry.textBuf.Reset()
-		entry.hasTextBuf = false
+		entry.textBuf = nil
 		dst.Text = src.Text
 		dst.Delta = false
 	}
@@ -470,12 +467,12 @@ func (c *historyEventCompactor) build() ([]domain.StreamEvent, error) {
 			case entry.toolPayload != nil:
 				raw, err = json.Marshal(entry.toolPayload)
 			case entry.msgPayload != nil:
-				if entry.hasTextBuf {
+				if entry.textBuf != nil {
 					entry.msgPayload.Text = entry.textBuf.String()
 				}
 				raw, err = json.Marshal(entry.msgPayload)
 			case entry.thinkPayload != nil:
-				if entry.hasTextBuf {
+				if entry.textBuf != nil {
 					entry.thinkPayload.Text = entry.textBuf.String()
 				}
 				raw, err = json.Marshal(entry.thinkPayload)
