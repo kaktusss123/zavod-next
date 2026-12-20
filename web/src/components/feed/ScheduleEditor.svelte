@@ -29,11 +29,11 @@
 <script lang="ts">
   import { isOpenSchedule, scheduleStates } from "../../lib/schedulePresentation.js";
 
-  let { view, draft = $bindable(), busy, canQuote, replace, send }: {
+  let { view, draft = $bindable(), busy, insert, replace, send }: {
     view: View;
     draft: ScheduleDraft;
     busy: boolean;
-    canQuote: boolean;
+    insert?: (text: string) => Promise<void>;
     replace: (next?: ScheduleDraft) => void;
     send: (body: Schemas["ScheduleChange"]) => Promise<boolean>;
   } = $props();
@@ -95,7 +95,7 @@
           <p>Учитываем новые опубликованные ревью любого другого автора по текущей версии PR, без текста замечаний. Сверяем раз в минуту, до 100 ревью.</p>
         {:else if draft.spec.bindingId}
           <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
-          {#if canQuote && !view.analysisOnly && !draft.base?.continuation}
+          {#if insert && !view.analysisOnly && !draft.base?.continuation}
             <p>Для проверки кода оставьте сигнал без авторазбора. В истории нажмите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
           {/if}
         {/if}
@@ -162,15 +162,25 @@
     {#if conflict}
       <div role="alert" class="space-y-2 rounded-lg border border-status-danger/50 p-3">
         <div class="text-status-danger">Поручение изменилось. Ваши правки сохранены в форме.</div>
-        {#if current?.watch && isOpenSchedule(current) && !current.nextAt}
-          <div>Контрольный срок уже снят. Наблюдение продолжается.</div>
-        {:else if current && isOpenSchedule(current)}
-          <div>Теперь на машине · {current.spec.reason} · {scheduleStates[current.state]} · {current.spec.at} · {current.spec.zone} · {current.spec.reviewUrl || current.watch?.projectName || "Напоминание"}</div>
-          <button type="button" onclick={() => replace({ ...draft, base: current })}>Оставить мои правки</button>
-          <button type="button" onclick={() => replace(scheduleDraft(current))}>Загрузить с машины</button>
+        {#if current && isOpenSchedule(current)}
+          {@const spent = current.watch && draft.base?.nextAt && !current.nextAt}
+          {#if spent}<div>Контрольный срок уже снят. Наблюдение продолжается.</div>{/if}
+          <div>Теперь на машине · {current.spec.reason} · {scheduleStates[current.state]} · {current.nextAt ? current.spec.at + " " + current.spec.zone + " · " : ""}{current.spec.reviewUrl || current.watch?.projectName || "Напоминание"}</div>
+          {#if current.continuation === "waiting"}
+            <div>Дождитесь запуска поручения, чтобы продолжить правку.</div>
+          {:else if !current.watch || current.nextAt || current.continuation}
+            <button type="button" onclick={() => replace({
+              ...draft, base: current, spec: spent ? { ...draft.spec, at: "" } : draft.spec,
+            })}>Оставить мои правки</button>
+            <button type="button" onclick={() => replace(scheduleDraft(current))}>Загрузить с машины</button>
+          {/if}
         {:else}
           <div>Это поручение больше не действует.</div>
-          <button type="button" onclick={() => replace({ ...draft, base: undefined })}>Создать как новое</button>
+          {#if draft.base?.continuation}
+            <button type="button" disabled={!insert || !draft.spec.reason.trim()} onclick={() => insert?.(draft.spec.reason + "\n\n")}>Вернуть текст в чат</button>
+          {:else}
+            <button type="button" onclick={() => replace({ ...draft, base: undefined })}>Создать как новое</button>
+          {/if}
         {/if}
       </div>
     {/if}

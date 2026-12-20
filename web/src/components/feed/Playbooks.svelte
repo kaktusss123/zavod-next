@@ -137,9 +137,20 @@
     </div>
   {:else if schedule}
     {@const spec = schedule.spec}
+    {@const inChat = view.supportsContinuation && !schedule.base && !spec.bindingId}
     {@const detached = !!spec.bindingId && !project(spec.bindingId)}
     {@const stale = !busy && (current(spec.playbookId)?.version !== spec.playbookVersion || (schedule.base && view.rules.find(r=>r.id===schedule?.base?.id)?.revision !== schedule.base.revision))}
-    <form onsubmit={e => { e.preventDefault(); if (detached || stale) return; void submit({action:schedule?.base ? "edit" : "create",ruleId:schedule?.base?.id,spec}); }}>
+    {@const disabled = busy || !enabled || detached || !!stale || !spec.reason.trim() || !spec.zone.trim() || (inChat && !insert)}
+    <form onsubmit={e => {
+      e.preventDefault();
+      if (disabled) return;
+      if (inChat) {
+        const book = current(spec.playbookId);
+        if (book) void insert?.(`Поставь поручение в этом разговоре. Ежедневно в ${spec.at} (${spec.zone.trim()}) выполняй сохранённую инструкцию «${book.name}» v${book.version} (ID ${book.id}).\nНазвание поручения — ${spec.reason.trim()}\n\n`);
+        return;
+      }
+      void submit({ action: schedule?.base ? "edit" : "create", ruleId: schedule?.base?.id, spec });
+    }}>
       <fieldset disabled={busy} class="m-0 min-w-0 space-y-2 border-0 p-0">
         <strong>{current(spec.playbookId)?.name} · v{spec.playbookVersion}</strong>
         <label>Название правила<input required maxlength="300" bind:value={spec.reason} /></label>
@@ -164,10 +175,14 @@
           <label>Ежедневно в<input type="time" step="1" required bind:value={spec.at} /></label>
           <label>Часовой пояс<input required bind:value={spec.zone} /></label>
         </div>
-        <p>Сохраним на паузе. Для запуска потребуется отдельное разрешение. После перерыва проверим один раз. Пока форма открыта, переходы к другим инструкциям, правилам, ходам и вставка в черновик отключены — сохраните правило или нажмите «Назад», чтобы вернуть их.</p>
+        {#if inChat}
+          <p>Добавим поручение в черновик этого разговора. Проверьте и отправьте его в чат. Агент будет выполнять выбранную версию инструкции.</p>
+        {:else}
+          <p>Сохраним на паузе. Для запуска потребуется отдельное разрешение. После перерыва проверим один раз. Пока форма открыта, переходы к другим инструкциям, правилам, ходам и вставка в черновик отключены — сохраните правило или нажмите «Назад», чтобы вернуть их.</p>
+        {/if}
         {#if detached}<p role="alert">Проект отсоединён. {schedule.base ? "Создайте новое правило для другого объекта." : "Выберите место запуска заново."}</p>{/if}
         {#if stale}<p role="alert">Условия изменились, откройте правило заново.</p>{/if}
-        <button class="primary" disabled={busy || !enabled || detached || !!stale || !spec.reason.trim()}>Сохранить на паузе</button>
+        <button class="primary" {disabled}>{inChat ? "Подготовить в чате" : "Сохранить на паузе"}</button>
         <button type="button" onclick={() => schedule = undefined}>Назад</button>
       </fieldset>
     </form>

@@ -434,6 +434,55 @@ it("shows a pending continuation in this session and links directly to its turn"
   }
 });
 
+it.each(["keep", "load", "spent", "cancelled"])("recovers a working watch draft after a conflict (%s)", async (mode) => {
+  const onQuote = vi.fn(() => true);
+  const { component, dialog, view, refresh, button, api } = await open(true, 7, "v1", undefined, { onQuote });
+  try {
+    view.enabled = view.supportsWatch = view.supportsContinuation = true;
+    const reviewUrl = "https://github.com/acme/app/pull/42";
+    view.reviewTargets = [reviewUrl];
+    const at = mode === "spent" ? "2099-07-15T12:00" : "";
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
+      spec: { reviewUrl, reason: "Fix the review", zone: at ? "UTC" : "", at, daily: false },
+      watch: { initialHead: "A", head: "A", unavailable: false }, nextAt: at ? at + ":00Z" : undefined }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    const text = dialog.querySelector<HTMLInputElement | HTMLTextAreaElement>("form [placeholder]")!;
+    text.value = "Fix and test. Do not push.";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const saved = view.rules[0];
+    saved.revision++;
+    saved.spec.reason = "Explain only";
+    delete saved.nextAt;
+    if (mode === "cancelled") saved.state = "cancelled";
+    await refresh();
+    expect(button("Сохранить").disabled).toBe(true);
+    expect(dialog.textContent?.includes("Контрольный срок уже снят")).toBe(mode === "spent");
+    if (mode === "cancelled") {
+      expect(button("Создать как новое")).toBeUndefined();
+      button("Вернуть текст в чат").click();
+      expect(onQuote).toHaveBeenCalledWith("work", summary.id, expect.stringContaining("Fix and test. Do not push."));
+      expect(api.changeSchedule).not.toHaveBeenCalled();
+      return;
+    }
+    button(mode === "load" ? "Загрузить с машины" : "Оставить мои правки").click();
+    await flushAll();
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe("");
+    if (mode === "load") {
+      expect(text.value).toBe("Explain only");
+      return;
+    }
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[0][2]).toMatchObject({
+      action: "edit", ruleId: "w", expectedSeq: view.seq,
+      spec: { reason: "Fix and test. Do not push.", reviewUrl, at: "", zone: "" },
+    });
+  } finally { await unmount(component); }
+});
+
 it("does not re-arm a spent deadline when editing a continuation", async () => {
   const { component, dialog, view, refresh, button } = await open();
   try {
@@ -721,6 +770,34 @@ it("keeps the previous problem reachable past the latest success", async () => {
     button("Скрыть этот сигнал").click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work",summary.id,{action:"dismiss",ruleId:"old",resultSeq:3,expectedSeq:8});
+  } finally { await unmount(component); }
+});
+
+it("prepares a pinned daily instruction in the working chat without creating a Pi rule", async () => {
+  const onQuote = vi.fn((_node: string, _session: string, _text: string) => true);
+  const { api, component, view, refresh, button, dialog } = await open(true, 7, "v1", undefined, { onQuote });
+  try {
+    view.enabled = view.supportsPlaybooks = view.supportsContinuation = true;
+    view.playbooks = [{ id:"p3",name:"Inventory",version:3,text:"Count available supplies." }];
+    view.analysisReason = "pi_installation";
+    await refresh("codex");
+    button("Ежедневно").click();
+    await flushAll();
+    const time = dialog.querySelector<HTMLInputElement>("input[type=time]")!;
+    const zone = dialog.querySelector<HTMLInputElement>("form input:not([type]):not([maxlength])")!;
+    time.value = "13:14:15";
+    zone.value = "Asia/Kathmandu";
+    for (const field of [time, zone]) field.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(button("Сохранить на паузе")).toBeUndefined();
+    button("Подготовить в чате").click();
+    await flushAll();
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    expect(onQuote).toHaveBeenCalledWith("work", summary.id, expect.stringContaining("Ежедневно"));
+    for (const part of ["13:14:15", "Asia/Kathmandu", "Inventory", "p3", "v3"]) {
+      expect(onQuote.mock.calls[0][2]).toContain(part);
+    }
   } finally { await unmount(component); }
 });
 

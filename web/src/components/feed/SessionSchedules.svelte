@@ -111,7 +111,8 @@
   let errorNotice = $state<HTMLDivElement>();
   const editingPlaybook = $derived(!!playbookDraft || !!playbookSchedule);
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
-  const insert = $derived(onQuote && !view?.archived && !busy && !editingPlaybook ? insertQuote : undefined);
+  const appendDraft = $derived(onQuote && !view?.archived && !busy ? insertQuote : undefined);
+  const insert = $derived(editingPlaybook ? undefined : appendDraft);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
   const showAnalysisSetup = $derived(view?.analysisReason
@@ -132,13 +133,12 @@
   }
 
   async function insertQuote(text: string) {
-    if (editingPlaybook) return;
     if (onQuote?.(summary.nodeId, summary.id, text)) {
       quoted = true;
       open = false;
       return;
     }
-    error = "Не удалось добавить цитату. Проверьте состояние отправки и повторите попытку.";
+    error = "Не удалось добавить текст в черновик. Проверьте состояние отправки и повторите попытку.";
     await tick();
     errorNotice?.scrollIntoView?.({ block: "nearest" });
   }
@@ -368,7 +368,7 @@
           {#if view}
             {#if view.archived}<p>Сессия в архиве. Проверки приостановлены.</p>{/if}
             {#if draft && canSchedule}
-              <ScheduleEditor {view} bind:draft {busy} canQuote={!!onQuote} replace={replaceDraft} send={submit} />
+              <ScheduleEditor {view} bind:draft {busy} {insert} replace={replaceDraft} send={submit} />
             {:else}
               {#if view.problem}
                 {@const problem = view.problem}
@@ -460,7 +460,7 @@
                   {view}
                   {owner}
                   {workingProfile}
-                  {insert}
+                  insert={appendDraft}
                   title={summary.title || summary.id}
                   {busy}
                   {analysisIssue}
