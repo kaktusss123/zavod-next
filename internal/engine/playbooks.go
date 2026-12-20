@@ -115,6 +115,12 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 			if r.Spec.BindingID == "" && r.Alert != "analysis_limit" && r.Alert != "analysis_blocked" {
 				return u, domain.ErrBadRequest
 			}
+			if r.Alert == domain.ScheduleChanged || r.Alert == "analysis_blocked" {
+				for id, pos := range r.Playback.Positions {
+					pos.UpdateDismissed = pos.Fingerprint != pos.Original
+					r.Playback.Positions[id] = pos
+				}
+			}
 			r.Alert = ""
 			u.Rule = &r
 			return u, nil

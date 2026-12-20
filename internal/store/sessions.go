@@ -627,6 +627,11 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 			return fmt.Errorf("read schedule access before delete: %w", aErr)
 		}
 		ownerSessionID := backgroundOwner(access)
+		if ownerSessionID != "" {
+			if err = q.PreserveInboxWarning(ctx, sessionID); err != nil {
+				return err
+			}
+		}
 		if err = q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
 			return err
 		}

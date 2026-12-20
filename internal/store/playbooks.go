@@ -100,8 +100,9 @@ func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.S
 	if err = json.Unmarshal([]byte(signal.Run), &res); err != nil {
 		return err
 	}
-	// Inbox targets surface their own result through the background link.
-	if res.Object != nil {
+	// A live inbox target shows its own result. Once deleted, the owner
+	// is the only place where an uncertain delivery can be acknowledged.
+	if res.Object != nil && res.TargetSessionID == state.SessionID {
 		return nil
 	}
 	// Rule-scoped blocked runs are already shown on their rule cards.

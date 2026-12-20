@@ -235,17 +235,22 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
     )
    ORDER BY (r.watch_id='' AND COALESCE(d.state,'')='not_sent') ASC, +r.seq DESC LIMIT 1),(
    SELECT CASE WHEN json_extract(result,'$.analysis') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
-   FROM session_schedule_results WHERE session_id=a.session_id AND watch_id<>'' AND signal='changed' ORDER BY seq DESC LIMIT 1),
+   FROM session_schedule_results
+   -- Scope ordinary results to the displayed rule and use the partial watch index.
+   WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'
+   ORDER BY seq DESC LIMIT 1),
    CASE WHEN a.background<>'' THEN (
     SELECT json_set(result,'$.seq',seq) FROM session_schedule_results
     WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background') END,'') AS TEXT) AS run,
- CAST(COALESCE((SELECT r.alert FROM session_schedules r
-   WHERE r.session_id=a.session_id AND r.alert<>''
-   ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1),
+ CAST(COALESCE(shown.alert,
    CASE WHEN a.background<>'' AND EXISTS(
      SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
    ) THEN 'changed' END, '') AS TEXT) AS alert
 FROM session_schedule_access a
+LEFT JOIN session_schedules shown ON shown.id=(
+ SELECT r.id FROM session_schedules r
+ WHERE r.session_id=a.session_id AND r.alert<>''
+ ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1)
 WHERE a.session_id IN (?1, ?2) OR ?1 = ''
 `
 
@@ -398,6 +403,26 @@ type PauseExhaustedPlaybookParams struct {
 
 func (q *Queries) PauseExhaustedPlaybook(ctx context.Context, arg PauseExhaustedPlaybookParams) error {
 	_, err := q.db.ExecContext(ctx, pauseExhaustedPlaybook, arg.Seq, arg.ID)
+	return err
+}
+
+const preserveInboxWarning = `-- name: PreserveInboxWarning :exec
+UPDATE session_schedule_results SET signal='changed'
+WHERE signal='background' AND seq=(
+ SELECT json_extract(a.background,'$.resultSeq') FROM session_schedule_access a
+ WHERE a.session_id=?1 AND a.background<>''
+) AND EXISTS (
+ SELECT 1 FROM command_intake c
+ WHERE c.session_id=?1 AND c.target_deleted=1 AND c.operation='submit_input'
+ AND c.attempt_id<>'' AND c.attempt_id=CAST(json_extract(result,'$.analysis.attemptId') AS TEXT)
+ AND (c.delivery_state='uncertain' OR (c.delivery_state='dispatching' AND c.write_possible=1))
+)
+`
+
+// Only a still-visible inbox warning needs to move to the owner when the
+// background card disappears. The receipt survives deletion of the target.
+func (q *Queries) PreserveInboxWarning(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, preserveInboxWarning, sessionID)
 	return err
 }
 

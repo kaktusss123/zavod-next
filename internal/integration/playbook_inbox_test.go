@@ -270,6 +270,31 @@ func TestPlaybookInbox(t *testing.T) {
 	}
 	verify(read(), 2, 1)
 	verify(change(check), 0, 3)
+
+	// Recovering from a read failure should restore only unacknowledged updates.
+	const a2 = `{"id":"A","version":"2","title":"Date","body":"alpha-142"}`
+	const updated = "[" + a2 + "," + b + "]"
+	checkAlert := func(body, want string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := change(check)
+		if got.Rules[0].Alert != want || len(got.Results) != 2 {
+			t.Fatalf("inbox %q: alert %q, want %q, results %d", body, got.Rules[0].Alert, want, len(got.Results))
+		}
+	}
+	checkAlert(updated, domain.ScheduleChanged)
+	checkAlert("{", domain.ScheduleUnavailable)
+	checkAlert(updated, domain.ScheduleChanged)
+	change(domain.ScheduleChange{Action: "dismiss", RuleID: rule.ID})
+	checkAlert("{", domain.ScheduleUnavailable)
+	checkAlert(updated, "")
+	// Reverting a different item must not bring the hidden update back.
+	checkAlert(strings.Replace(updated, "beta-143", "beta-144", 1), domain.ScheduleChanged)
+	checkAlert(updated, "")
+	checkAlert(strings.Replace(updated, "alpha-142", "alpha-143", 1), domain.ScheduleChanged)
+
 	if err := os.WriteFile(file, []byte("[]"), 0o644); err != nil {
 		t.Fatal(err)
 	}

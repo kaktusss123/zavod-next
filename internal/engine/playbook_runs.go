@@ -75,6 +75,7 @@ func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now
 			// A returning pending version needs a signal. Reverting to the
 			// version already handled in this conversation does not.
 			if hash != old.Original && (old.Missing || hash != old.Fingerprint) {
+				old.UpdateDismissed = false
 				check.Updated++
 			} else {
 				check.Duplicates++
@@ -101,7 +102,7 @@ func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now
 
 func hasPendingInboxUpdate(positions map[string]domain.InboxPosition) bool {
 	for _, p := range positions {
-		if p.Fingerprint != p.Original && !p.Missing {
+		if p.Fingerprint != p.Original && !p.Missing && !p.UpdateDismissed {
 			return true
 		}
 	}
@@ -193,13 +194,9 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			// the cap. Only signal a change in the number of skipped items.
 			dismissedCap := reason == "session_limit" && r.Alert == "" &&
 				previous != nil && previous.Reason == reason && previous.Unprocessed == r.LastCheck.Unprocessed
-			if r.Alert == domain.ScheduleUnavailable || r.Alert == "analysis_blocked" || r.Alert == "analysis_limit" {
-				r.Alert = ""
-			}
-			if r.Alert == domain.ScheduleChanged && !hasPendingInboxUpdate(r.Playback.Positions) {
-				r.Alert = ""
-			}
-			if r.LastCheck.Updated > 0 {
+			// A read error masks the update until the source recovers.
+			r.Alert = ""
+			if hasPendingInboxUpdate(r.Playback.Positions) {
 				r.Alert = domain.ScheduleChanged
 			}
 			if r.LastCheck.Unprocessed > 0 && reason != "" {

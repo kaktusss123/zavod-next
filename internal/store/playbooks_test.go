@@ -59,6 +59,7 @@ func TestDeletedInboxDelivery(t *testing.T) {
 	}{
 		{"before write", false, "", "not_sent", 2},
 		{"unconfirmed write", true, "", "uncertain", 1},
+		{"lost acknowledgement", true, domain.DeliveryStateUncertain, "uncertain", 1},
 		{"confirmed", true, domain.DeliveryStateDelivered, "delivered", 1},
 		{"rejected", true, domain.DeliveryStateNotSent, "not_sent", 2},
 	} {
@@ -89,6 +90,13 @@ func TestDeletedInboxDelivery(t *testing.T) {
 				g, run := view.Rules[0].Analysis, view.Results[0].Analysis
 				if g.Reserved != 0 || g.Remaining != tc.left || run.Status != "deleted" || run.Reason != tc.reason || run.TurnID != "" {
 					t.Fatalf("grant %+v, delivery %+v", g, run)
+				}
+				if tc.reason == "uncertain" {
+					if view.Problem == nil || view.Problem.Seq != view.Results[0].Seq || view.Problem.Analysis.Reason != tc.reason {
+						t.Fatalf("lost the deleted item's warning: %+v", view.Problem)
+					}
+				} else if view.Problem != nil {
+					t.Fatalf("definitive receipt needs no warning: %+v", view.Problem)
 				}
 			}
 			check()
@@ -191,6 +199,31 @@ func TestBackgroundSessionOwnScheduleSignals(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	t.Run("older watch result cannot relabel a newer inbox update", func(t *testing.T) {
+		s := openTestStore(t)
+		state, req, _ := reserveInbox(t, s)
+		completeBackground(t, s, req)
+		id := state.SessionID
+		view, err := s.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inbox := view.Rules[0]
+		watch := inboxInput(state, "watch-child")
+		writeInboxUpdate(t, s, id, isolatedObservation(watch))
+		completeBackground(t, s, watch)
+		check := func(alert, want string) {
+			t.Helper()
+			inbox.Alert = alert
+			writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: &inbox})
+			if row, err := s.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != want {
+				t.Fatalf("inbox %q: alert %q, want %q, err %v", alert, row.ScheduleAlert, want, err)
+			}
+		}
+		check(domain.ScheduleChanged, domain.ScheduleChanged)
+		check("", "analysis_completed")
+	})
 
 	t.Run("dismiss background first keeps local reminder until dismissed", func(t *testing.T) {
 		s := openTestStore(t)

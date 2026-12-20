@@ -62,12 +62,13 @@ type PlaybookFollowUp struct {
 }
 
 type InboxPosition struct {
-	Original      string
-	Fingerprint   string
-	SessionID     string
-	Version       string
-	LastResultSeq int64 `json:"lastResultSeq,omitempty"`
-	Missing       bool  `json:"missing,omitempty"`
+	Original        string
+	Fingerprint     string
+	SessionID       string
+	Version         string
+	LastResultSeq   int64 `json:"lastResultSeq,omitempty"`
+	Missing         bool  `json:"missing,omitempty"`
+	UpdateDismissed bool  `json:"updateDismissed,omitempty"`
 }
 type ScheduleRun struct {
 	Result ScheduleResult
