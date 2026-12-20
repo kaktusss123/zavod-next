@@ -379,11 +379,17 @@ it.each(["git", "review"])("explains a lost %s target while editing a watch", as
       ...(git ? { bindingId: "repo" } : { reviewUrl }),
     };
     const watch = { initialHead: "A", head: "A", projectName: git ? "app" : undefined, unavailable: false };
-    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", spec, watch, nextAt }];
+    const analysis = { limit: 2, remaining: 1, revoked: false };
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", spec, watch, nextAt, analysis }];
     await refresh();
     button("Изменить").click();
     await flushAll();
     const target = dialog.querySelector("select")!;
+    const warning = "Сохранение отключит авторазбор";
+    expect(dialog.textContent).toContain(warning);
+    analysis.revoked = true;
+    await refresh();
+    expect(dialog.textContent).not.toContain(warning);
     expect(target.value).toBe(git ? "repo" : reviewUrl);
     expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe(spec.at);
     view.gitTargets = [];
@@ -570,6 +576,7 @@ it("explains the charge for a removed target without inviting continuation in th
       expect(dialog.textContent).toContain(text);
       expect(button("Продолжить вручную")).toBeUndefined();
       expect(button("Открыть ход")).toBeUndefined();
+      expect(button("Открыть ход в фоне (без инструментов)")).toBeUndefined();
     }
   } finally { await unmount(component); }
 });
@@ -1537,9 +1544,18 @@ it("blocks dialog-closing links and draft inserts while editing a playbook or sc
     const dialog = () => document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
     const buttons = (name: string) => [...dialog().querySelectorAll("button")].filter((b) => b.textContent?.trim() === name);
     const btn = (name: string) => buttons(name)[0];
-    const navNames = ["К проблемному ходу", "К ходу", "Открыть ход", "Продолжить вручную"];
+    const openBackground = "Открыть ход в фоне (без инструментов)";
+    const navNames = ["К проблемному ходу", openBackground, "Продолжить вручную"];
+    expect(buttons(openBackground)).toHaveLength(3);
+    const preview = btn("Показать разбор")!;
+    expect(preview.classList.contains("primary")).toBe(true);
+    expect(preview.compareDocumentPosition(btn(openBackground)!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     const expectLocked = (locked: boolean) => {
-      for (const name of navNames) expect(btn(name)?.disabled).toBe(locked);
+      for (const name of navNames) {
+        const entries = buttons(name);
+        expect(entries.length).toBeGreaterThan(0);
+        expect(entries.every(b => b.disabled === locked)).toBe(true);
+      }
       expect(buttons("Проверить установку Pi").every((b) => b.disabled === locked)).toBe(true);
       expect(Boolean(btn("Добавить версию в черновик"))).toBe(!locked);
     };

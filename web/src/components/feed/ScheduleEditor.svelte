@@ -166,6 +166,9 @@
         {/if}
       </div>
     {/if}
+    {#if current?.analysis && !current.analysis.revoked && current.analysis.remaining}
+      <div class="text-status-warning">Сохранение отключит авторазбор, даже если изменился только срок. Чтобы возобновить разборы, дайте разрешение заново.</div>
+    {/if}
     <div class="flex flex-wrap gap-2">
       <button type="submit" class="primary" {disabled}>Сохранить</button>
       <button type="button" disabled={busy} onclick={() => replace()}>К списку</button>

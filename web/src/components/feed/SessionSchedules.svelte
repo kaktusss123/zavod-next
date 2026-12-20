@@ -297,14 +297,21 @@
   {/if}
 {/snippet}
 
-{#snippet answer(result: Result)}
-  {#if api.getScheduleMessages && epoch && result.seq && result.targetSessionId && result.targetSessionId !== summary.id &&
-    !missing(result.targetSessionId) && result.analysis?.status === "completed" && result.analysis.turnId}
-    {#key result.seq}
-      <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
-        target={result.targetSessionId} seq={result.seq} turn={result.analysis.turnId}
-        git={gitObservation(result)} item={result.object} {insert} />
-    {/key}
+{#snippet analysisActions(result: Result)}
+  {@const target = result.targetSessionId ?? summary.id}
+  {@const turn = result.analysis?.turnId}
+  {#if turn && !missing(target)}
+    {#if api.getScheduleMessages && epoch && result.seq && target !== summary.id && result.analysis?.status === "completed"}
+      {#key result.seq}
+        <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
+          {target} seq={result.seq} {turn} git={gitObservation(result)} item={result.object} {insert} />
+      {/key}
+    {/if}
+    {#if onOpenTurn}
+      <button disabled={editingPlaybook} onclick={() => follow(target, turn)}>
+        {target === summary.id ? "Открыть ход" : "Открыть ход в фоне (без инструментов)"}
+      </button>
+    {/if}
   {/if}
 {/snippet}
 
@@ -458,10 +465,7 @@
                       <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
                       </div>
-                      {#if last.analysis.turnId && onOpenTurn && !missing(last.targetSessionId)}
-                        <button disabled={editingPlaybook} onclick={() => follow(last.targetSessionId ?? summary.id, last.analysis?.turnId)}>К ходу</button>
-                      {/if}
-                      {@render answer(last)}
+                      {@render analysisActions(last)}
                     {/if}
                     {@render analysisIssue(rule)}
                     {#if grant && !grant.revoked && grant.remaining}
@@ -478,7 +482,7 @@
                           <p>{owner} · Pi · {model.modelId} · {model.thinkingLevel} · {model.endpoint}</p>
                           <p>Разбор проходит без файлов и истории рабочего разговора. Передадим причину наблюдения и {rule.spec.reviewUrl ? "ссылку на PR, SHA, статус, время и ID ревью любого другого автора без текста замечаний" : "название проекта и SHA без текста коммита"}.</p>
                           {#if !rule.spec.reviewUrl}
-                            <p>Pi может сверить версию с вашей целью. Чтобы изучить сам код, добавьте версию из истории в рабочий черновик.</p>
+                            <p>Pi может сверить версию с вашей целью. Для проверки кода достаточно уведомления без авторазбора. В истории выберите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
                           {/if}
                           {#if !view.analysisOnly}<strong>Рабочий разговор сохранит инструменты и доступ к проектам.</strong>{/if}
                           <p>Ход может быть платным. При передаче или неизвестном исходе спишем один ход. Автоматического повтора нет.</p>
@@ -560,12 +564,10 @@
                       <div class={["failed","uncertain","interrupted","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
                         {analysisText(result.analysis)}
                       </div>
-                      {#if result.analysis.turnId && onOpenTurn}
-                        <button disabled={editingPlaybook} onclick={() => follow(result.targetSessionId ?? summary.id,result.analysis?.turnId)}>Открыть ход</button>
-                      {:else}
+                      {@render analysisActions(result)}
+                      {#if !result.analysis.turnId || !onOpenTurn}
                         <button disabled={editingPlaybook} onclick={() => { if (!editingPlaybook) open = false; }}>Продолжить вручную</button>
                       {/if}
-                      {@render answer(result)}
                       {#if result.followUp && result.seq}
                         {@const fu = result.followUp}
                         {#if followUp && followUp.seq === result.seq}

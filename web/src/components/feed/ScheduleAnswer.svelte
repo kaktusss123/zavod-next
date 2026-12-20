@@ -54,7 +54,7 @@
   }
 </script>
 
-<button aria-disabled={loading} aria-busy={loading} aria-expanded={!!answer} onclick={toggle}>
+<button class:primary={!answer} aria-disabled={loading} aria-busy={loading} aria-expanded={!!answer} onclick={toggle}>
   {loading ? "Загрузка…" : answer ? "Свернуть разбор" : "Показать разбор"}
 </button>
 {#if answer}
