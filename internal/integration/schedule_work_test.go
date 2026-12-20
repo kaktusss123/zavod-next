@@ -275,7 +275,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	finish()
 	waitUntil(t, 6*time.Second, "review after manual turn", func() bool { return len(chat.inputs()) == 3 })
 	text := chat.inputs()[2].Text
-	if strings.Contains(text, "Explain the impact") || strings.Contains(text, "Read the reviews and inline comments for these IDs") {
+	if strings.Contains(text, "Explain the impact") || strings.Contains(text, "inline comments") {
 		t.Fatalf("delivery imposed work beyond the instruction: %q", text)
 	}
 	for _, want := range []string{instruction, reviewURL, "review-1"} {

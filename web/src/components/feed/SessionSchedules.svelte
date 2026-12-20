@@ -273,6 +273,8 @@
         error = "Разрешение не выдано. Дождитесь завершения работы, проверьте настройки Pi и сверьте условия.";
       } else if (err instanceof ApiError && err.status === 400) {
         if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
+        else if (err.message.includes("expected a reason of 1 to 300")) error = "Текст не сохранён. На этой машине действует ограничение в 300 символов. Полный текст оставлен в форме.";
+        else if (err.message.includes("full instruction")) error = "Текст не сохранён. Укажите от 1 до 4000 символов без нулевого байта.";
         else if (err.message.includes("time zone")) error = "Неизвестный часовой пояс. Укажите, например, Europe/Moscow.";
         else if (err.message.includes("ambiguous")) error = "Это время повторяется при переводе часов. Выберите другое время.";
         else error = "Проверьте дату и время. Разовый срок должен быть в будущем и существовать в выбранном часовом поясе.";
@@ -517,6 +519,8 @@
                     {:else if rule.continuation === "waiting" && rule.state === "active"}
                       <p role="status">Событие получено. Ждём завершения текущей работы и очереди.</p>
                     {/if}
+                  {:else if isOpenSchedule(rule) && !rule.analysis}
+                    <p>Только уведомление · агент не запустится</p>
                   {/if}
                   {#if last?.analysis}
                     <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>

@@ -533,9 +533,12 @@ it("retains multiline instructions and rejects excess text instead of silently c
     field.value = reason;
     field.dispatchEvent(new Event("input", { bubbles: true }));
     await flushAll();
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "expected a reason of 1 to 300 characters"));
     button("Сохранить").click();
     await flushAll();
     expect(api.changeSchedule.mock.calls[0][2].spec?.reason).toBe(reason);
+    expect(dialog.textContent).toContain("300 символов");
+    expect(field.value).toBe(reason);
   } finally { await unmount(component); }
 });
 

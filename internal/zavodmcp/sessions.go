@@ -40,7 +40,7 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"run_agent to read, report or act later. notify_only for a reminder without an agent. Also check, edit, pause, resume, cancel, save_playbook or create an inbox draft."`
+	Action      string             `json:"action" jsonschema:"run_agent for any future work, including just tests. notify_only only when the user wants a reminder and no work. Also check, edit, pause, resume, cancel, save_playbook or create an inbox draft."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
 	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for run_agent, notify_only, create and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for run_agent, notify_only, create and edit only."`
@@ -335,11 +335,11 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"Register a watch with zavod_schedule_change even at seq=0. No date is needed. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first. Use action=run_agent to read, explain, fix or test later with this chat's tools and permissions. "+
-			"Use action=notify_only for a simple reminder without a model. Both snooze the chat after your reply. "+
+		"Read zavod_schedules first. Use action=run_agent for any work later (even just tests) with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
+			"Use action=notify_only only for a reminder. It will never resume you. Both snooze this chat after your reply. Quote the saved spec.reason verbatim to the user and confirm which mode was saved. "+
 			"For new reviews use {action, expectedSeq: seq, spec: {reviewUrl: <exact confirmed GitHub URL from reviewTargets>, reason: <verbatim user request>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
 			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
-			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. After saving, quote the returned spec.reason exactly and confirm the action, trigger and how to cancel. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
+			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
 			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true, spec.workingInbox=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
 			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
