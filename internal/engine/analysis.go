@@ -467,7 +467,7 @@ func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, 
 	}
 	e.startIntakeWorkLocked(func(ctx context.Context) {
 		res, _ := e.runDirectSend(ctx, work)
-		// A revoked reservation has no completion event to wake a later manual entry.
+		// An unsent turn has no completion event to wake a later manual entry.
 		if s.Analysis == nil && res.DeliveryState == domain.DeliveryStateNotSent {
 			e.triggerQueueDispatch(cmd.SessionID)
 		}

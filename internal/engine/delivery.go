@@ -464,8 +464,8 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		}
 		_, initialSecrets, err := e.resolveSecretFilesForUse(ctx, cmd.SessionID, cmd.SecretFileIDs)
 		if err != nil {
-			e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
-			return domain.SubmitInputResult{}, err
+			state := e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
+			return domain.SubmitInputResult{DeliveryState: state}, err
 		}
 		baseDriverText := formatDriverInputText(cmd.Text, initialSecrets)
 		ds, launchID, err = e.ensureDriverSessionWithHandoffFallback(
@@ -473,8 +473,8 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			&work.handoffPath, &work.handoffBrief, baseDriverText, cmd.Attachments,
 		)
 		if err != nil {
-			e.finishUnsentIntake(work.attemptID, launchFailureCode(err, "launch_unavailable"))
-			return domain.SubmitInputResult{}, err
+			state := e.finishUnsentIntake(work.attemptID, launchFailureCode(err, "launch_unavailable"))
+			return domain.SubmitInputResult{DeliveryState: state}, err
 		}
 	}
 
@@ -491,17 +491,17 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
 		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
-		e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
-		return domain.SubmitInputResult{}, err
+		state := e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
+		return domain.SubmitInputResult{DeliveryState: state}, err
 	}
 
 	if work.analysisRule == nil {
 		if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
 			finCtx, cancelFin := newFinalizationContext()
 			defer cancelFin()
-			e.finishUnsentIntake(work.attemptID, "write_not_authorized")
+			state := e.finishUnsentIntake(work.attemptID, "write_not_authorized")
 			e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
-			return domain.SubmitInputResult{}, err
+			return domain.SubmitInputResult{DeliveryState: state}, err
 		}
 	}
 	guard := e.deliveryGuard(rt, launchID, work.attemptID, func() error {

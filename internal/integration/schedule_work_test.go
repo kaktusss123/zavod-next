@@ -273,7 +273,7 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 }
 
 func TestWorkingInboxWithoutPi(t *testing.T) {
-	for _, action := range []string{"update", "stop", "queue", "revoke", "change model"} {
+	for _, action := range []string{"update", "stop", "queue", "revoke", "launch failure", "change model"} {
 		t.Run(action, func(t *testing.T) { runWorkingInbox(t, action) })
 	}
 }
@@ -284,10 +284,26 @@ func runWorkingInbox(t *testing.T, action string) {
 	drv.name = "codex"
 	var reserved <-chan struct{}
 	var release chan<- struct{}
-	if action != "update" && action != "stop" {
+	var fail engine.FailpointFunc
+	if action == "launch failure" {
+		started, proceed := make(chan struct{}), make(chan struct{})
+		reserved, release = started, proceed
+		fail = func(ctx context.Context, point engine.FailpointPoint, _ string) error {
+			if point == engine.FailpointAfterRecordLease && drv.startCount.Load() == 2 {
+				close(started)
+				select {
+				case <-proceed:
+					return errors.New("item failed to start")
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			return nil
+		}
+	} else if action != "update" && action != "stop" {
 		reserved, release = holdScheduledWrite(drv, "Playbook ")
 	}
-	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, fail)
 	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
 	dir := t.TempDir()
 	write := func(body string) {
@@ -400,9 +416,16 @@ func runWorkingInbox(t *testing.T, action string) {
 			}
 		}
 		waitUntil(t, 3*time.Second, "manual task", func() bool {
-			inputs := chat.inputs()
+			s := drv.latestSession(target)
+			if s == nil {
+				return false
+			}
+			inputs := s.inputs()
 			return len(inputs) > 0 && inputs[len(inputs)-1].Text == "Manual task"
 		})
+		if action == "launch failure" && len(drv.latestSession(target).inputs()) != 1 {
+			t.Fatal("the failed item must not be retried with the queued message")
+		}
 		return
 	}
 	write("[" + a + "," + b + "," + a + "]")
