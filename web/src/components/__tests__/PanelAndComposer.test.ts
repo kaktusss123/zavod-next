@@ -786,4 +786,35 @@ describe("Shell panel reset, creation focus, scrollbar alignment, and swipe gest
       unmount(failedComponent);
     }
   });
+
+  it("mounts the composer runline only while the session is actively running", async () => {
+    const stores = createTestStores();
+    activateSession(stores, [], {
+      id: "sess-runline-1",
+      status: "running",
+    });
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const fieldBox = host.querySelector<HTMLElement>(
+        '[data-testid="composer-field-box"]',
+      )!;
+      expect(fieldBox.querySelector(".zavod-composer-runline")).not.toBeNull();
+
+      stores.session.session = makeSession({
+        id: "sess-runline-1",
+        status: "idle",
+      });
+      await flushAll();
+      expect(fieldBox.querySelector(".zavod-composer-runline")).toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
 });
