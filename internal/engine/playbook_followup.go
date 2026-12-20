@@ -26,7 +26,7 @@ func followUpPlan(
 		s.NodeID, s.NodeEpoch, s.SessionID, target.ID,
 		r.ID, r.Revision, r.Playback.Generation,
 		proj.BindingID, proj.CanonicalPath, proj.Kind,
-		b, *target.Analysis,
+		b, target.Analysis,
 		prevSeq, objectID, version, hash, mode,
 	})
 }
@@ -46,14 +46,30 @@ func followUpMode(res domain.ScheduleResult, pos domain.InboxPosition) (string, 
 	return "", false
 }
 
-func (e *Engine) verifyBackgroundTarget(ctx context.Context, owner, target domain.Session, approvedOwner *domain.AnalysisTarget) string {
+func sameInboxProfile(owner, target domain.Session) bool {
+	return owner.Analysis == nil && target.Analysis == nil && owner.Harness == target.Harness &&
+		owner.ModelID == target.ModelID && owner.ThinkingLevel == target.ThinkingLevel &&
+		owner.ServiceTier == target.ServiceTier && owner.PermissionMode == target.PermissionMode
+}
+
+func (e *Engine) verifyBackgroundTarget(ctx context.Context, owner, target domain.Session, r domain.Schedule) string {
 	if target.DeletedAt != nil {
 		return "target_deleted"
 	}
 	if target.ArchivedAt != nil {
 		return "target_archived"
 	}
-	if target.Kind != domain.SessionKindUser || target.Analysis == nil || !target.Analysis.Fresh {
+	if target.Kind != domain.SessionKindUser || !target.Background {
+		return "configuration"
+	}
+	if r.Spec.WorkingInbox {
+		if r.Playback.Target != nil || !sameInboxProfile(owner, target) {
+			return "plan_changed"
+		}
+		return ""
+	}
+	approvedOwner := r.Playback.Target
+	if target.Analysis == nil || !target.Analysis.Fresh {
 		return "configuration"
 	}
 	if target.Harness != "pi" || approvedOwner == nil || *approvedOwner != *target.Analysis {
@@ -169,7 +185,7 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = "item_removed"
 		case r.Playback.Scope != ownerScope(owner):
 			fu.Reason = "plan_changed"
-		case ownerReason != "":
+		case !r.Spec.WorkingInbox && ownerReason != "":
 			fu.Reason = ownerReason
 		case res.Analysis.Status == "delivered":
 			fu.Reason = "busy"
@@ -185,7 +201,7 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			case gErr != nil:
 				fu.Reason = "unavailable"
 			default:
-				if reason := e.verifyBackgroundTarget(ctx, owner, targetSess, r.Playback.Target); reason != "" {
+				if reason := e.verifyBackgroundTarget(ctx, owner, targetSess, r); reason != "" {
 					fu.Reason = analysisIssueReason(reason, targetSess.Analysis, state.AnalysisTarget)
 				} else {
 					fu.Plan = followUpPlan(*state, r, *proj, targetSess, res.Seq, res.Object.ID, pos.Version, pos.Fingerprint, mode)
@@ -224,7 +240,7 @@ func planBackgroundFollowUp(
 }
 
 func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
-	if !state.Enabled || state.Archived || r.State != domain.ScheduleActive || r.Analysis == nil || r.Analysis.Revoked || r.Instruction == nil || r.Spec.BindingID == "" || r.Playback.Target == nil {
+	if !state.Enabled || state.Archived || r.State != domain.ScheduleActive || r.Analysis == nil || r.Analysis.Revoked || r.Instruction == nil || r.Spec.BindingID == "" {
 		return domain.ErrConflict
 	}
 	if r.Analysis.Remaining-r.Analysis.Reserved < 1 {
@@ -291,7 +307,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		}
 		return err
 	}
-	if reason := e.verifyBackgroundTarget(ctx, beforeOwner, beforeTarget, r.Playback.Target); reason != "" || r.Playback.Scope != ownerScope(beforeOwner) {
+	if reason := e.verifyBackgroundTarget(ctx, beforeOwner, beforeTarget, r); reason != "" || r.Playback.Scope != ownerScope(beforeOwner) {
 		return domain.ErrConflict
 	}
 	if followUpPlan(state, r, *proj, beforeTarget, prev.Seq, item.ID, item.Version, itemHash, mode) != c.Plan {
@@ -312,7 +328,8 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		return err
 	}
 	if !samePlayOwner(beforeOwner, owner) || !samePlayOwner(beforeTarget, targetSess) ||
-		beforeTarget.Analysis == nil || targetSess.Analysis == nil || *beforeTarget.Analysis != *targetSess.Analysis {
+		r.Spec.WorkingInbox && targetSess.Analysis != nil ||
+		!r.Spec.WorkingInbox && (targetSess.Analysis == nil || *beforeTarget.Analysis != *targetSess.Analysis) {
 		return domain.ErrConflict
 	}
 	if e.analysisBlock(ctx, owner) != "" || e.analysisBlock(ctx, targetSess) != "" {

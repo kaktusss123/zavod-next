@@ -120,6 +120,12 @@
   const openRules = $derived(sessionRules.filter(isOpenSchedule));
   const alerts = $derived(sessionRules.filter(rule => !isOpenSchedule(rule) && rule.alert));
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
+  const workingProfile = $derived([summary.harness, profile?.modelId, profile?.thinkingLevel, profile?.serviceTier,
+    "права · " + (profile?.permissionMode || "по умолчанию")].filter(Boolean).join(" · "));
+
+  function workingItem(result: Result) {
+    return result.object && view?.rules.some(r => r.id === result.ruleId && r.spec.workingInbox);
+  }
 
   async function insertQuote(text: string) {
     if (editingPlaybook) return;
@@ -303,7 +309,7 @@
   {@const target = result.targetSessionId ?? summary.id}
   {@const turn = result.analysis?.turnId}
   {#if turn && !missing(target)}
-    {#if api.getScheduleMessages && epoch && result.seq && target !== summary.id && result.analysis?.status === "completed"}
+    {#if !workingItem(result) && api.getScheduleMessages && epoch && result.seq && target !== summary.id && result.analysis?.status === "completed"}
       {#key result.seq}
         <ScheduleAnswer read={api.getScheduleMessages} node={summary.nodeId} {epoch}
           {target} seq={result.seq} {turn} git={gitObservation(result)} item={result.object} {insert} />
@@ -311,7 +317,7 @@
     {/if}
     {#if onOpenTurn}
       <button disabled={editingPlaybook} onclick={() => follow(target, turn)}>
-        {target === summary.id ? "Открыть ход" : "Открыть ход в фоне (без инструментов)"}
+        {target === summary.id ? "Открыть ход" : workingItem(result) ? "Открыть разговор заявки" : "Открыть ход в фоне (без инструментов)"}
       </button>
     {/if}
   {/if}
@@ -376,7 +382,11 @@
                 {@const bg = view.background}
                 <div class="space-y-2">
                   <strong>{backgroundLabel(bg)}</strong>
-                  <p>Напоминания действуют только в этом разговоре. Запустить из него ещё один разбор нельзя.</p>
+                  {#if view.analysisOnly}
+                    <p>Напоминания действуют только в этом разговоре. Запустить из него ещё один разбор нельзя.</p>
+                  {:else}
+                    <p>Здесь можно продолжить работу с инструментами. Обновления этой заявки поступают в этот же разговор после подтверждения.</p>
+                  {/if}
                   <div class="flex flex-wrap gap-1">
                     <button disabled={editingPlaybook} onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
                     {#if missing(bg.ownerSessionId)}
@@ -444,6 +454,7 @@
                 <Playbooks
                   {view}
                   {owner}
+                  {workingProfile}
                   {insert}
                   title={summary.title || summary.id}
                   {busy}
@@ -600,8 +611,13 @@
                           <div class="space-y-1.5 rounded-md border border-border-default p-2">
                             <strong>{fu.mode === "retry" ? "Повторить разбор в прежнем разговоре" : "Разобрать обновление в прежнем разговоре"}</strong>
                             <p>{result.object?.id} · версия {fu.version ?? followUp.version} (после #{result.seq}) · инструкция v{fu.playbookVersion ?? result.playbook?.version}</p>
-                            {#if view.analysisTarget}<p>{owner} · Pi · {view.analysisTarget.modelId} · {view.analysisTarget.thinkingLevel} · {view.analysisTarget.endpoint}</p>{/if}
-                            <p>Один ход из лимита правила в прежнем фоновом разговоре без создания нового. Без инструментов и MCP. Переданный ход может быть платным.</p>
+                            {#if workingItem(result)}
+                              <p>{owner} · {workingProfile}</p>
+                              <p>Один ход из лимита в прежнем разговоре заявки с его инструментами и проектами. Ход может быть платным.</p>
+                            {:else}
+                              {#if view.analysisTarget}<p>{owner} · Pi · {view.analysisTarget.modelId} · {view.analysisTarget.thinkingLevel} · {view.analysisTarget.endpoint}</p>{/if}
+                              <p>Один ход из лимита правила в прежнем фоновом разговоре без создания нового. Без инструментов и MCP. Переданный ход может быть платным.</p>
+                            {/if}
                             {#if stale}
                               <p role="alert">Условия или снимок изменились. Откройте действие заново.</p>
                             {:else}

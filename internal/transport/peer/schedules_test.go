@@ -102,6 +102,7 @@ func TestContinuationRequiresAwareHub(t *testing.T) {
 	}
 	for _, state := range []domain.SessionSchedules{
 		{Rules: []domain.Schedule{{Continuation: "waiting"}}},
+		{Rules: []domain.Schedule{{Spec: domain.ScheduleSpec{WorkingInbox: true}}}},
 		{Results: []domain.ScheduleResult{{Trigger: "continuation"}}},
 	} {
 		svc := &scheduleReadEngine{state: state}

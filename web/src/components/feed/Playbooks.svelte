@@ -10,6 +10,7 @@
   let {
     view,
     owner,
+    workingProfile,
     title,
     busy,
     insert,
@@ -20,6 +21,7 @@
   }: {
     view: View;
     owner: string;
+    workingProfile: string;
     title: string;
     busy: boolean;
     insert?: (text: string) => Promise<void>;
@@ -53,6 +55,7 @@
         daily: true,
         zone: rule?.spec.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"),
         bindingId: rule?.spec.bindingId,
+        workingInbox: rule?.spec.workingInbox,
         playbookId: book.id, playbookVersion: book.version,
       },
     };
@@ -67,17 +70,24 @@
   }
 </script>
 
-{#snippet terms(book: Book, binding?: string, manual = false)}
+{#snippet terms(book: Book, rule?: Rule)}
+  {@const binding = rule?.spec.bindingId}
   <strong>{book.name} · v{book.version}</strong>
   <div class="whitespace-pre-wrap rounded-md bg-white/5 p-2">{book.text}</div>
-  <p>{owner} · {title} · Pi · {view.analysisTarget?.modelId} · {view.analysisTarget?.thinkingLevel} · {view.analysisTarget?.endpoint}</p>
-  {#if binding}
-    <p>{project(binding) ?? "Проект отсоединён"} / zavod-inbox.json · до двух новых задач за проверку, включая уже имеющиеся. Для каждого ID создадим отдельный разговор. Pi получит инструкцию и запись целиком, без истории рабочего разговора и доступа к проекту.</p>
-    <p>Лимит ограничивает и ходы, и число разговоров. Если передача не состоялась, можно повторить разбор в созданном разговоре.</p>
+  {#if rule?.spec.workingInbox}
+    <p>{owner} · {workingProfile}</p>
+    <p>{project(binding)} / zavod-inbox.json · до двух новых заявок за проверку, включая уже имеющиеся. Для каждой создадим рабочий разговор с инструментами и правами этого исполнителя. История и проекты отсюда не переносятся.</p>
+    <p>Агент получит инструкцию и запись целиком. Используйте доверенный источник. Ходы могут быть платными.</p>
   {:else}
-    <p>Pi получит инструкцию в отдельном разговоре без истории рабочего разговора и без доступа к проектам. {manual ? "Для этого запуска создадим новый разговор." : "Следующие запуски используют ту же историю разбора."}</p>
+    <p>{owner} · {title} · Pi · {view.analysisTarget?.modelId} · {view.analysisTarget?.thinkingLevel} · {view.analysisTarget?.endpoint}</p>
+    {#if binding}
+      <p>{project(binding) ?? "Проект отсоединён"} / zavod-inbox.json · до двух новых задач за проверку, включая уже имеющиеся. Для каждого ID создадим отдельный разговор. Pi получит инструкцию и запись целиком, без истории рабочего разговора и доступа к проекту.</p>
+      <p>Лимит ограничивает и ходы, и число разговоров. Если передача не состоялась, можно повторить разбор в созданном разговоре.</p>
+    {:else}
+      <p>Pi получит инструкцию в отдельном разговоре без истории рабочего разговора и без доступа к проектам. {!rule ? "Для этого запуска создадим новый разговор." : "Следующие запуски используют ту же историю разбора."}</p>
+    {/if}
+    <p>В фоне действует режим «Только анализ» без инструментов и MCP. Права здесь сохранятся. Переданный ход может быть платным. Остановка не возвращает расход.</p>
   {/if}
-  <p>В фоне действует режим «Только анализ» без инструментов и MCP. Права здесь сохранятся. Переданный ход может быть платным. Остановка не возвращает расход.</p>
 {/snippet}
 
 <section class="space-y-2 border-t border-border-subtle pt-3" aria-label="Инструкции">
@@ -116,7 +126,7 @@
     </form>
   {:else if once}
     <div class="space-y-2">
-      {@render terms(once, undefined, true)}
+      {@render terms(once)}
       <p>Ровно один ход сейчас, без очереди. Поручения и лимиты расписаний не изменятся.</p>
       {#if !once.runPlan || once.runPlan !== current(once.id)?.runPlan}
         <p role="alert">Условия изменились. Выберите инструкцию заново.</p>
@@ -135,7 +145,10 @@
         <label>Название правила<input required maxlength="300" bind:value={spec.reason} /></label>
         <label>Источник
           {#key detached}
-          <select disabled={!!schedule.base} value={spec.bindingId ?? ""} onchange={e => spec.bindingId = e.currentTarget.value || undefined}>
+          <select disabled={!!schedule.base} value={spec.bindingId ?? ""} onchange={e => {
+            spec.bindingId = e.currentTarget.value || undefined;
+            spec.workingInbox = spec.bindingId && view.supportsContinuation ? true : undefined;
+          }}>
             {#if detached}<option disabled selected value={spec.bindingId}>Проект отсоединён</option>{/if}
             <option value="">Только инструкция, без файла</option>
             {#each view.inboxTargets ?? [] as p (p.bindingId)}
@@ -144,6 +157,9 @@
           </select>
           {/key}
         </label>
+        {#if spec.workingInbox}
+          <p>Каждой новой заявке — отдельный рабочий разговор. {workingProfile}.</p>
+        {/if}
         <div class="grid grid-cols-2 gap-2">
           <label>Ежедневно в<input type="time" step="1" required bind:value={spec.at} /></label>
           <label>Часовой пояс<input required bind:value={spec.zone} /></label>
@@ -195,6 +211,7 @@
     <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
       <h4 class="font-medium">{rule.spec.reason} · {active ? "Включено" : rule.state === "paused" ? (exhausted ? "На паузе · лимит исчерпан" : "На паузе") : "Отменено"}</h4>
       <p>Ежедневно · {rule.spec.at} · {rule.spec.zone} · {file ? (project(file) ?? "Проект отсоединён") + " / zavod-inbox.json" : "Отдельный разговор Pi"}</p>
+      {#if file}<p>{rule.spec.workingInbox ? "Рабочие разговоры с инструментами" : "Только анализ в Pi без инструментов"}</p>{/if}
       {#if rule.nextAt}<p>Далее · {formatTime(rule.nextAt,rule.spec.zone)} · {rule.spec.zone}</p>{/if}
       <details><summary class="cursor-pointer">{book.name} · v{book.version}</summary><div class="whitespace-pre-wrap">{book.text}</div></details>
       {#if latest && book.version !== latest.version}<p>В правиле v{book.version}. Редакция v{latest.version} не применена.</p>{/if}
@@ -230,7 +247,7 @@
             {@const limit = limits[plan] ?? Math.min(maximum, Math.max(minimum, created + 1))}
             <details class="space-y-2">
               <summary class="cursor-pointer py-1 text-accent">Условия и разрешение</summary>
-              {@render terms(book,file)}
+              {@render terms(book,rule)}
               <p>Лимит за всё время, включая {used} уже переданных. Неопределённая доставка тоже расходует ход. Пауза и правка отзывают согласие.</p>
               {#if reserved > 0}
                 <p>Ожидаем завершения текущей передачи (резерв {reserved}). Новое разрешение доступно после её завершения.</p>
@@ -250,7 +267,7 @@
                 <input type="number" min={minimum} max={maximum} value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
               </label>
               <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < minimum || limit > maximum || reserved > 0 || running}
-                onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
+                onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>{rule.spec.workingInbox ? "Разрешить рабочие ходы" : "Разрешить авторазбор"} · лимит {Number.isFinite(limit) ? limit : "—"}</button>
             </details>
           {/key}
         {/if}

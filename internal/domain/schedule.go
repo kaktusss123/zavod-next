@@ -12,6 +12,7 @@ import (
 
 // ScheduleSpec describes a timer or a watch with an optional first deadline.
 type ScheduleSpec struct {
+	WorkingInbox    bool   `json:"workingInbox,omitempty"`
 	PlaybookID      string `json:"playbookId,omitempty"`
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
 	BindingID       string `json:"bindingId,omitempty" jsonschema:"Select gitTargets for Git watches or inboxTargets for daily inbox playbooks."`

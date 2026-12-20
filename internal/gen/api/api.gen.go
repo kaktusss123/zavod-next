@@ -4208,6 +4208,9 @@ type ScheduleSpec struct {
 	// ReviewUrl Exact manually linked GitHub PR from reviewTargets
 	ReviewUrl *string `json:"reviewUrl,omitempty"`
 
+	// WorkingInbox On a new inbox rule, request one regular conversation per item with the owner's harness and settings. Requires explicit operator approval and cannot change on edit.
+	WorkingInbox *bool `json:"workingInbox,omitempty"`
+
 	// Zone IANA time zone
 	Zone string `json:"zone"`
 }

@@ -135,7 +135,9 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, domain.ErrNotFound
 	}
 
-	if freshSess.Analysis != nil && freshSess.Analysis.Fresh {
+	// Inbox sessions are created in the same transaction as their first
+	// message. Their directory is materialized on the first launch.
+	if freshSess.Background || freshSess.Analysis != nil && freshSess.Analysis.Fresh {
 		dir, err := e.workspace.EnsureSessionDir(freshSess.ID)
 		if err != nil || dir != freshSess.WorkspaceDir {
 			return nil, 0, domain.ErrForbidden

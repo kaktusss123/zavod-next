@@ -1965,6 +1965,8 @@ export interface components {
             reviewUrl?: string;
             /** @description Project binding for Git or local inbox */
             bindingId?: string;
+            /** @description On a new inbox rule, request one regular conversation per item with the owner's harness and settings. Requires explicit operator approval and cannot change on edit. */
+            workingInbox?: boolean;
             playbookId?: string;
             playbookVersion?: number;
         };

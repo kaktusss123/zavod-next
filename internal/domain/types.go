@@ -290,6 +290,7 @@ type NodeInfo struct {
 }
 
 type Session struct {
+	Background             bool            `json:"-"`
 	Analysis               *AnalysisTarget `json:"-"`
 	ID                     string
 	Title                  string

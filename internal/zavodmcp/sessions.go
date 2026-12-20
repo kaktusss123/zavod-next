@@ -57,6 +57,7 @@ type playbookInput struct {
 // MCP permits an omitted deadline. Keep the stored spec and its grant
 // fingerprints stable, including false and empty timing fields.
 type scheduleSpecInput struct {
+	WorkingInbox    bool   `json:"workingInbox,omitempty"`
 	Reason          string `json:"reason" jsonschema:"User instruction or reminder, up to 300 characters."`
 	At              string `json:"at,omitempty" jsonschema:"Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
@@ -339,7 +340,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"For timed work use wait with spec.at and spec.zone, optionally spec.daily, without a source. For notification only (просто напомни), use watch for events or create for time. "+
 			"Watches continue until cancelled. Optional spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds when provided. Use check to reread. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to wait. Existing tasks keep their chosen version. "+
-			"For a separate paused background draft, use create with the playbook ID, version and spec.daily=true, optionally with spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve drafts. "+
+			"For a paused inbox draft, use create with the playbook ID, version, spec.daily=true, spec.workingInbox=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
 			"Edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)

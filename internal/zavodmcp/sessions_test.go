@@ -285,7 +285,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 			t.Errorf("missing playbook.%s", key)
 		}
 	}
-	for _, key := range []string{"playbookId", "playbookVersion", "bindingId", "daily", "at", "zone"} {
+	for _, key := range []string{"playbookId", "playbookVersion", "workingInbox", "bindingId", "daily", "at", "zone"} {
 		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
 			t.Errorf("missing or undocumented spec.%s", key)
 		}

@@ -68,6 +68,19 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 			return
 		}
 	}
+	scope := ownerScope(s)
+	if state.Enabled && !state.AnalysisOnly && s.NativeSessionID != "" {
+		for i, r := range state.Rules {
+			if !r.Spec.WorkingInbox || r.Instruction == nil {
+				continue
+			}
+			if r.State == domain.SchedulePaused && inboxProject(*state, r.Spec.BindingID) != nil {
+				state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, nil, scope)
+			} else if r.State == domain.ScheduleActive && r.Playback.Scope != scope {
+				state.Rules[i].AnalysisIssue = &domain.AnalysisIssue{Reason: "plan_changed"}
+			}
+		}
+	}
 	t, reason := e.separateTarget(s)
 	if reason != "" {
 		state.AnalysisReason = reason
@@ -75,13 +88,12 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 		return
 	}
 	state.AnalysisTarget = &t
-	scope := ownerScope(s)
 	for i, b := range state.Playbooks {
-		state.Playbooks[i].RunPlan = playPlan(*state, domain.Schedule{}, b, t, scope)
+		state.Playbooks[i].RunPlan = playPlan(*state, domain.Schedule{}, b, &t, scope)
 	}
 	if state.Enabled {
 		for i, r := range state.Rules {
-			if r.Work != nil {
+			if r.Work != nil || r.Spec.WorkingInbox {
 				continue
 			}
 			if issue := e.ruleAnalysisIssue(ctx, *state, r, t, scope); issue != nil {
@@ -90,7 +102,7 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 			}
 			if r.Instruction != nil && r.State == domain.SchedulePaused && (r.Spec.BindingID == "" || inboxProject(*state, r.Spec.BindingID) != nil) {
 				if r.Spec.BindingID != "" || r.Analysis == nil || r.Analysis.Limit-r.Analysis.Remaining < 10 {
-					state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t, scope)
+					state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, &t, scope)
 				}
 			}
 			if r.Watch != nil && r.State == domain.ScheduleActive && !r.Watch.Unavailable && sameTarget(*state, *state, r.Spec) {
@@ -546,11 +558,18 @@ func (e *Engine) checkAnalysisWrite(ctx context.Context, w directSendWork) error
 		return errAnalysisRevoked
 	}
 	summary, err := e.store.GetShellSession(ctx, state.NodeID, w.session.ID)
-	if err != nil || !summary.AnalysisOnly || summary.ArchivedAt != nil || summary.QueuePaused || summary.QueuedCount != 0 || summary.PendingDialogsCount != 0 || summary.HasUncertain {
+	if err != nil || summary.AnalysisOnly == r.Spec.WorkingInbox || summary.ArchivedAt != nil || summary.QueuePaused || summary.QueuedCount != 0 || summary.PendingDialogsCount != 0 || summary.HasUncertain {
 		return domain.ErrForbidden
 	}
 	bg := summary.Background
-	if bg == nil || bg.OwnerSessionID != r.SessionID || bg.RuleID != r.ID || bg.TurnID != w.turnID || w.session.Analysis == nil {
+	if bg == nil || bg.OwnerSessionID != r.SessionID || bg.RuleID != r.ID || bg.TurnID != w.turnID {
+		return errAnalysisRevoked
+	}
+	if r.Spec.WorkingInbox {
+		if w.inboxRef == nil || w.inboxRef.ID != bg.ObjectID || !sameInboxProfile(owner, w.session) {
+			return errAnalysisRevoked
+		}
+	} else if w.session.Analysis == nil {
 		return errAnalysisRevoked
 	}
 	if r.Spec.PlaybookID != "" {

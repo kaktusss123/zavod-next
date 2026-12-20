@@ -80,6 +80,9 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if c.Action == "confirm_analysis_target" {
 		return e.confirmReplacement(ctx, id, c, intake)
 	}
+	if c.Spec != nil && c.Spec.WorkingInbox && (domain.IsLegacySchedulePeer(ctx) || c.Spec.BindingID == "" || c.Spec.PlaybookID == "" || c.Action != "create" && c.Action != "edit") {
+		return domain.ErrBadRequest
+	}
 	if domain.IsLegacyPeer(ctx) || c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID != "" || c.Spec.PlaybookVersion != 0) || c.RuleID != "" {
 		state, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
@@ -95,7 +98,7 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 				break
 			}
 		}
-		if selected.Work != nil && domain.IsLegacySchedulePeer(ctx) && c.Action != "pause" && c.Action != "cancel" {
+		if (selected.Work != nil || selected.Spec.WorkingInbox) && domain.IsLegacySchedulePeer(ctx) && c.Action != "pause" && c.Action != "cancel" {
 			return domain.ErrUnsupportedCapability
 		}
 		working := c.Action == "wait" || selected.Work != nil
@@ -257,7 +260,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return update, domain.ErrConflict
 		}
 	case "edit", "create":
-		if c.Spec.BindingID != rule.Spec.BindingID || rule.Work != nil && rule.Work.Pending != nil {
+		if c.Spec.BindingID != rule.Spec.BindingID || c.Spec.WorkingInbox || rule.Work != nil && rule.Work.Pending != nil {
 			return update, domain.ErrBadRequest
 		}
 		if rule.Watch != nil {

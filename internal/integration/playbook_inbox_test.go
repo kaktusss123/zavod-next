@@ -2473,6 +2473,7 @@ func TestManualPlaybookDeliveryLossAndNotSentIntegration(t *testing.T) {
 		}
 	}
 
+	mustChange(domain.ScheduleChange{Action: "disable"})
 	mustChange(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "OneShot", Text: "Inspect"}})
 
 	assertProblem := func(stage, wantAlert string, wantSeq int64, wantStatus, wantReason, wantDelivery string) {

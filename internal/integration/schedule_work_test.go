@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -260,6 +261,108 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 	waitUntil(t, 3*time.Second, "manual queue after timer", func() bool { return len(chat.inputs()) == 3 })
 	if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeIndefinite || s.SnoozedUntil != nil || chat.inputs()[2].Text != "Next manual task" {
 		t.Fatalf("unexpected re-snooze or duplicate delivery: %+v, %v", s, err)
+	}
+}
+
+func TestWorkingInboxWithoutPi(t *testing.T) {
+	ctx := t.Context()
+	drv := newGuardedAnalysisDriver().scriptedDriver
+	drv.name = "codex"
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
+	dir := t.TempDir()
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "zavod-inbox.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title: "Inbox", Harness: "codex", ModelID: "local", PermissionMode: "on-request", ProjectPaths: []string{dir},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	if _, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Private history", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+	change := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
+			t.Fatal(c.Action, err)
+		}
+		s, err := eng.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Check", Text: "Explain the task."}})
+	spec := domain.ScheduleSpec{Daily: true, At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Zone: "UTC", Reason: "New tasks",
+		PlaybookID: s.Playbooks[0].ID, PlaybookVersion: 1, BindingID: s.InboxTargets[0].BindingID, WorkingInbox: true}
+	r := change(domain.ScheduleChange{Action: "create", Spec: &spec}).Rules[0]
+	if r.State != domain.SchedulePaused || r.AnalysisPlan == "" || drv.startCount.Load() != 1 {
+		t.Fatalf("expected an explicit offer without Pi: %+v", r)
+	}
+	spec.WorkingInbox = false
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "edit", Spec: &spec, RuleID: r.ID}); err == nil {
+		t.Fatal("a stream cannot change its session type")
+	}
+	change(domain.ScheduleChange{Action: "approve_analysis", RuleID: r.ID, Plan: r.AnalysisPlan, Limit: 4})
+	check := domain.ScheduleChange{Action: "check", RuleID: r.ID}
+	const a = `{"id":"A","version":"1","title":"Price","body":"alpha"}`
+	const b = `{"id":"B","version":"1","title":"Date","body":"beta"}`
+	write("[" + a + "," + b + "," + a + "]")
+	two := change(check)
+	if len(two.Results) != 2 {
+		t.Fatal(two.Results)
+	}
+	var old *scriptedSession
+	for _, result := range two.Results {
+		target := result.TargetSessionID
+		waitUntil(t, 5*time.Second, "working inbox", func() bool {
+			s := drv.latestSession(target)
+			return s != nil && len(s.inputs()) == 1
+		})
+		chat := drv.latestSession(target)
+		session, err := st.GetSession(ctx, target)
+		if err != nil || target == id || session.Analysis != nil || session.Harness != "codex" || session.PermissionMode != "on-request" ||
+			len(chat.projects) != 0 || session.ModelID != "local" || session.WorkspaceDir == created.Session.WorkspaceDir {
+			t.Fatalf("wrong receiving session: %+v, %v", session, err)
+		}
+		if _, err := os.Stat(session.WorkspaceDir); err != nil {
+			t.Fatal(err)
+		}
+		if err := chat.completeLatestTurn(ctx, "Checked"); err != nil {
+			t.Fatal(err)
+		}
+		if result.Object.ID == "A" {
+			old = chat
+		}
+	}
+	change(check)
+	write("[]")
+	change(check)
+	write("[" + strings.Replace(a, `"1"`, `"2"`, 1) + "," + b + "]")
+	updated := change(check)
+	if len(updated.Results) != 2 || drv.sendCount.Load() != 3 || drv.startCount.Load() != 3 {
+		t.Fatal("duplicate or unsolicited delivery")
+	}
+	for _, result := range updated.Results {
+		if result.Object.ID == "A" {
+			if result.FollowUp == nil || result.FollowUp.Plan == "" {
+				t.Fatalf("missing offer: %+v", result.FollowUp)
+			}
+			change(domain.ScheduleChange{Action: "rerun_playbook", RuleID: r.ID, ResultSeq: result.Seq, VersionID: "2", Plan: result.FollowUp.Plan})
+		}
+	}
+	waitUntil(t, 5*time.Second, "same inbox conversation", func() bool { return old != nil && len(old.inputs()) == 2 })
+	if drv.startCount.Load() != 3 || !strings.Contains(old.inputs()[1].Text, `"version":"2"`) {
+		t.Fatal("update did not reach the original chat")
 	}
 }
 

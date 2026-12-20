@@ -710,6 +710,34 @@ it("keeps the previous problem reachable past the latest success", async () => {
   } finally { await unmount(component); }
 });
 
+it("requests a paused working inbox and shows the harness and permissions before approval", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = view.supportsContinuation = true;
+    const book = { id:"p",name:"Inventory",version:1,text:"Check each task" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId:"project",name:"Tasks" }];
+    await refresh("codex");
+    button("Ежедневно").click();
+    await flushAll();
+    const select = dialog.querySelector("select")!;
+    select.value = "project";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await flushAll();
+    button("Сохранить на паузе").click();
+    await flushAll();
+    const change = api.changeSchedule.mock.calls[0][2];
+    expect(change).toMatchObject({action:"create",spec:{bindingId:"project",workingInbox:true}});
+    view.rules = [{id:"r1",sessionId:summary.id,revision:1,state:"paused",spec:{...change.spec!},instruction:book,analysisPlan:"plan-1"}];
+    await refresh("codex");
+    const card = dialog.querySelector("#schedule-rule-r1")!;
+    expect(card.textContent).toContain("codex · local/model · off · права · default");
+    expect(card.textContent).not.toContain("без инструментов");
+    expect(button("Разрешить рабочие ходы · лимит 1")).toBeTruthy();
+    expect(api.changeSchedule).toHaveBeenCalledTimes(1);
+  } finally { await unmount(component); }
+});
+
 it("does not silently change a detached inbox into a timed instruction", async () => {
   const { api, component, view, refresh, button, dialog } = await open();
   try {

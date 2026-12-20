@@ -44,10 +44,10 @@ func TestPlaybookPlanBindsOwnerAndRevision(t *testing.T) {
 	b := domain.Playbook{ID: "instruction", Version: 1, Text: "Summarize"}
 	r := domain.Schedule{ID: "rule", Revision: 1, Spec: domain.ScheduleSpec{BindingID: "project", PlaybookID: b.ID, PlaybookVersion: b.Version}}
 	target := domain.AnalysisTarget{ModelID: "local/model"}
-	plan := playPlan(s, r, b, target, "scope")
+	plan := playPlan(s, r, b, &target, "scope")
 	for _, change := range []func(){func() { r.Revision++ }, func() { s.NodeEpoch = "other" }, func() { s.SessionID = "other" }, func() { r.Spec.BindingID = "other" }, func() { b.Text = "Updated" }, func() { target.ModelID = "other" }} {
 		change()
-		next := playPlan(s, r, b, target, "scope")
+		next := playPlan(s, r, b, &target, "scope")
 		if next == plan {
 			t.Fatal("approval survived a material change")
 		}

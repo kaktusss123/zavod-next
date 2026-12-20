@@ -17,9 +17,22 @@ func fingerprint(value any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, target domain.AnalysisTarget, scope string) string {
+func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, target *domain.AnalysisTarget, scope string) string {
 	b.RunPlan = ""
 	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, target, scope})
+}
+
+// Only a new, explicitly approved inbox can open ordinary sessions.
+// Old rules always need their original restricted Pi profile.
+func (e *Engine) playTarget(owner domain.Session, r domain.Schedule) (*domain.AnalysisTarget, string) {
+	if r.Spec.WorkingInbox {
+		if owner.Analysis != nil || owner.NativeSessionID == "" || r.Spec.BindingID == "" {
+			return nil, "configuration"
+		}
+		return nil, ""
+	}
+	t, reason := e.separateTarget(owner)
+	return &t, reason
 }
 
 func currentBook(s domain.SessionSchedules, id string, version int) *domain.Playbook {
@@ -163,7 +176,7 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 					return u, err
 				}
 				r.ID, r.SessionID = newID(), now.SessionID
-			} else if c.Spec.BindingID != r.Spec.BindingID {
+			} else if c.Spec.BindingID != r.Spec.BindingID || c.Spec.WorkingInbox != r.Spec.WorkingInbox {
 				return u, domain.ErrBadRequest
 			}
 			r.Spec = *c.Spec
@@ -215,7 +228,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if state.Background != nil {
 		return domain.ErrForbidden
 	}
-	target, reason := e.separateTarget(before)
+	target, reason := e.playTarget(before, r)
 	scope := ownerScope(before)
 	if reason != "" || playPlan(state, r, *b, target, scope) != c.Plan {
 		return domain.ErrConflict
@@ -229,11 +242,11 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if err != nil {
 		return err
 	}
-	if !samePlayOwner(before, owner) || e.analysisBlock(ctx, owner) != "" || e.checkTargetLocked(ctx, r.Playback.SessionID, target) != "" {
+	if !samePlayOwner(before, owner) || e.analysisBlock(ctx, owner) != "" || target != nil && e.checkTargetLocked(ctx, r.Playback.SessionID, *target) != "" {
 		return domain.ErrConflict
 	}
 	r.Playback.Scope = scope
-	r.Playback.Target = &target
+	r.Playback.Target = target
 	var cmd domain.SubmitInputCmd
 	var result domain.ScheduleResult
 	err = e.applyScheduleLocked(ctx, id, intake, func(s domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -245,9 +258,9 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 			r.SessionID = id
 			r.Instruction = b
 			r.Spec = domain.ScheduleSpec{PlaybookID: b.ID, PlaybookVersion: b.Version, Reason: b.Name}
-			create := analysisDestination(owner, &r, target)
+			create := analysisDestination(owner, &r, *target)
 			run, input := newPlayRun(s, r, r.Playback.SessionID, nil, "manual", time.Now())
-			run.Create, run.Target = create, &target
+			run.Create, run.Target = create, target
 			result, cmd = run.Result, input
 			u.Runs = []domain.ScheduleRun{run}
 			return u, nil

@@ -4175,6 +4175,9 @@ components:
         reason: { type: string, minLength: 1, maxLength: 300 }
         reviewUrl: { type: string, description: Exact manually linked GitHub PR from reviewTargets }
         bindingId: { type: string, description: Project binding for Git or local inbox }
+        workingInbox:
+          type: boolean
+          description: On a new inbox rule, request one regular conversation per item with the owner's harness and settings. Requires explicit operator approval and cannot change on edit.
         playbookId: { type: string }
         playbookVersion: { type: integer }
 

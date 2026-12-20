@@ -210,10 +210,14 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 		}
 		var ev domain.StreamEvent
 		var err error
+		working := r != nil && r.Spec.WorkingInbox
+		if working && (res.Object == nil || state.AnalysisOnly || run.Target != nil) {
+			return nil, domain.ErrConflict
+		}
 		if run.Create != nil {
-			ev, err = s.createBackground(ctx, tx, q, state, run, event.Seq)
+			ev, err = s.createBackground(ctx, tx, q, state, run, event.Seq, working)
 		} else {
-			ev, err = s.reuseBackground(ctx, tx, q, owner, run, event.Seq)
+			ev, err = s.reuseBackground(ctx, tx, q, owner, run, event.Seq, working)
 		}
 		if err != nil {
 			return nil, err
@@ -256,7 +260,7 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 	return events, nil
 }
 
-func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, owner string, run domain.ScheduleRun, seq int64) (domain.StreamEvent, error) {
+func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, owner string, run domain.ScheduleRun, seq int64, working bool) (domain.StreamEvent, error) {
 	var zero domain.StreamEvent
 	res := run.Result
 	id := res.TargetSessionID
@@ -274,7 +278,7 @@ func (s *Store) reuseBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, 
 		return zero, domain.ErrConflict
 	}
 	access, err := q.ScheduleAccess(ctx, id)
-	if err != nil || access.Analysis == "" || access.Background == "" {
+	if err != nil || (access.Analysis == "") != working || access.Background == "" {
 		return zero, domain.ErrConflict
 	}
 	var prev domain.Background
@@ -365,26 +369,33 @@ func backgroundFor(owner string, seq int64, res domain.ScheduleResult) domain.Ba
 	return bg
 }
 
-func (s *Store) createBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, run domain.ScheduleRun, seq int64) (domain.StreamEvent, error) {
+func (s *Store) createBackground(ctx context.Context, tx *sql.Tx, q *db.Queries, state domain.SessionSchedules, run domain.ScheduleRun, seq int64, working bool) (domain.StreamEvent, error) {
 	var zero domain.StreamEvent
 	c, res := run.Create, run.Result
 	id := c.SessionID
-	if id == "" || id != res.TargetSessionID || c.Kind != domain.SessionKindUser || c.Harness != "pi" || run.Target == nil || !run.Target.Fresh || res.Analysis == nil {
+	if id == "" || id != res.TargetSessionID || c.Kind != domain.SessionKindUser || c.Harness == "" || res.Analysis == nil {
 		return zero, domain.ErrConflict
+	}
+	var target []byte
+	if !working {
+		if c.Harness != "pi" || run.Target == nil || !run.Target.Fresh {
+			return zero, domain.ErrConflict
+		}
+		var err error
+		target, err = json.Marshal(run.Target)
+		if err != nil {
+			return zero, err
+		}
 	}
 	now := s.now()
 	if err := insertSessionRoot(ctx, q, id, *c, formatTime(now)); err != nil {
-		return zero, err
-	}
-	target, err := json.Marshal(run.Target)
-	if err != nil {
 		return zero, err
 	}
 	bg, err := json.Marshal(backgroundFor(state.SessionID, seq, res))
 	if err != nil {
 		return zero, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO session_schedule_access(session_id,node_id,node_epoch,enabled,seq,analysis,background) VALUES(?,?,?,0,?,?,?)`, id, state.NodeID, state.NodeEpoch, seq, string(target), string(bg)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO session_schedule_access(session_id,node_id,node_epoch,enabled,seq,analysis,background) VALUES(?,?,?,?,?,?,?)`, id, state.NodeID, state.NodeEpoch, boolToInt64(working), seq, string(target), string(bg)); err != nil {
 		return zero, err
 	}
 	return s.appendEventTx(ctx, q, id, rootStreamID(id), "", domain.StreamEventKindSession, domain.SessionEventPayload{Kind: domain.StreamEventKindSession, Action: domain.SessionMutationUpdated}, now)

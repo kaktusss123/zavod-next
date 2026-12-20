@@ -742,6 +742,7 @@ func getSessionAtTx(ctx context.Context, dbtx db.DBTX, q *db.Queries, sessionID 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return domain.Session{}, err
 	}
+	sess.Background = access.Background != ""
 	if access.Analysis != "" {
 		if domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) && access.Background != "" {
 			return domain.Session{}, domain.ErrForbidden
