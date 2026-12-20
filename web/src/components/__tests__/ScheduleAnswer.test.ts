@@ -54,9 +54,12 @@ it("previews only the selected answer and inserts a quotation only after an expl
     add.mockReturnValueOnce(false);
     button("Добавить в черновик")!.click();
     await flushAll();
-    expect(dialog.textContent).toContain("Не удалось добавить цитату");
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.textContent).toContain("Не удалось добавить текст в черновик");
     button("Добавить в черновик")!.click();
     await flushAll();
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(add.mock.calls[1]).toEqual(add.mock.calls[0]);
     expect(add).toHaveBeenLastCalledWith(
       "work",
       summary.id,
