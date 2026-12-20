@@ -1,5 +1,11 @@
 import type { Schemas } from "../gen/client.js";
 
+export const scheduleStates = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
+
+export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number]) {
+  return rule.state === "active" || rule.state === "paused";
+}
+
 const outcomes: Record<string, string> = {
   analysis_failed: "Ошибка разбора",
   analysis_blocked: "Разбор не запущен",

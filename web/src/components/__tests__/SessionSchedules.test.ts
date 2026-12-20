@@ -278,6 +278,31 @@ it.each([false, true])("keeps input across a check and guards concurrent edits (
   }
 });
 
+it("waits for the edit receipt before treating a revision change as a conflict", async () => {
+  const { api, component, view, refresh, dialog, button } = await open();
+  try {
+    view.enabled = true;
+    view.rules = [{
+      id: "daily", sessionId: summary.id, revision: 7, state: "active",
+      spec: { reason: "Before", zone: "UTC", at: "08:00", daily: true },
+    }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    let reject!: (err: Error) => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    view.rules[0].revision++;
+    await refresh();
+    expect(dialog.textContent).not.toContain("Поручение изменилось");
+    reject(new ApiError(409, "conflict", "Stale revision"));
+    await flushAll();
+    expect(button("Оставить мои правки").disabled).toBe(false);
+    expect(button("Сохранить").disabled).toBe(true);
+  } finally { await unmount(component); }
+});
+
 it("shows active rules before alerts and renders a single history card for a quiet success", async () => {
   const { component, dialog, view, refresh } = await open();
   try {
