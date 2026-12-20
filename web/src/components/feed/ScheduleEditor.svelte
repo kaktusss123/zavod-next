@@ -5,14 +5,15 @@
   type Rule = View["rules"][number];
   export type ScheduleDraft = { watch: boolean; base?: Rule; spec: Schemas["ScheduleSpec"] };
 
-  export function scheduleDraft(rule?: Rule, watch = !!rule?.watch): ScheduleDraft {
+  export function scheduleDraft(rule?: Rule, newWatch?: View): ScheduleDraft {
     const now = new Date();
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     return {
-      base: rule, watch,
-      spec: rule ? { ...rule.spec } : {
-        zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-        // datetime-local needs the local calendar date, independent of tomorrow's UTC offset.
-        at: watch
+      base: rule, watch: !!(rule?.watch || newWatch),
+      spec: rule ? { ...rule.spec, zone: rule.spec.zone || zone } : {
+        zone,
+        // Older owners require a local deadline for every watch.
+        at: newWatch && !newWatch.supportsContinuation
           ? new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)).toISOString().slice(0, 16)
           : "",
         daily: false, reason: "",
@@ -34,6 +35,7 @@
   } = $props();
 
   const current = $derived(view.rules.find(rule => rule.id === draft.base?.id));
+  const optionalDeadline = $derived(draft.watch && view.supportsContinuation);
   const conflict = $derived(!busy && draft.base && draft.base.revision !== current?.revision);
   const target = $derived(draft.spec.bindingId || draft.spec.reviewUrl);
   const unlinked = $derived(draft.spec.reviewUrl && !view.reviewTargets.includes(draft.spec.reviewUrl));
@@ -48,7 +50,7 @@
       action: base ? "edit" : watch ? "watch" : "create",
       ruleId: base?.id,
       expectedSeq: view.seq,
-      spec: { ...spec, reason: spec.reason.trim(), zone: spec.zone.trim() },
+      spec: { ...spec, reason: spec.reason.trim(), zone: spec.at ? spec.zone.trim() : "" },
     });
   }
 </script>
@@ -81,7 +83,7 @@
       {:else if !view.gitTargets?.length && !view.reviewTargets.length}
         <p>Присоедините проект Git или вручную привяжите GitHub PR к этому разговору.</p>
       {:else}
-        <p>Если к сроку изменений нет, сообщим об этом один раз. После срока или первого изменения наблюдаем дальше до отмены.</p>
+        <p>Следим до отмены. Если указать срок и к нему ничего не изменится, напомним об этом один раз.</p>
         {#if !draft.base && !view.analysisOnly && view.supportsPlaybooks}
           <p>Сейчас сохраним только наблюдение. Авторазбор можно разрешить отдельно в карточке наблюдения.</p>
         {/if}
@@ -89,7 +91,7 @@
           <p>Учитываем новые опубликованные ревью любого другого автора по текущей версии PR, без текста замечаний. Сверяем раз в минуту, до 100 ревью.</p>
         {:else if draft.spec.bindingId}
           <p>Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
-          {#if canQuote && !view.analysisOnly}
+          {#if canQuote && !view.analysisOnly && !draft.base?.continuation}
             <p>Для проверки кода оставьте сигнал без авторазбора. В истории нажмите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
           {/if}
         {/if}
@@ -97,7 +99,7 @@
       {#if !draft.base && (view.inboxTargets?.length ?? 0) > (view.gitTargets?.length ?? 0)}
         <p>Если Git появился в папке позже, отсоедините проект и присоедините его снова.</p>
       {/if}
-    {:else}
+    {:else if !draft.base?.continuation}
       <label>Что проверить
         <select bind:value={draft.spec.reviewUrl}>
           <option value={undefined}>Просто напомнить</option>
@@ -113,8 +115,8 @@
         <p>Для проверки ревью вручную привяжите GitHub PR к сессии.</p>
       {/if}
     {/if}
-    <label>Причина
-      <input required readonly={!!draft.base?.watch} maxlength="300" placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason} />
+    <label>{draft.base?.continuation ? "Поручение агенту в этом разговоре" : "Причина"}
+      <input required readonly={!!draft.base?.watch && !draft.base.continuation} maxlength="300" placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason} />
     </label>
     <div class="flex flex-wrap gap-2">
       {#if !draft.watch}
@@ -128,22 +130,24 @@
           </select>
         </label>
       {/if}
-      <label class="min-w-0 flex-auto">{draft.watch ? "Контрольный срок" : draft.spec.daily ? "Время" : "Дата и время"}
+      <label class="min-w-0 flex-auto">{optionalDeadline ? "Контрольный срок (необязательно)" : draft.watch ? "Контрольный срок" : draft.spec.daily ? "Время" : "Дата и время"}
         {#if draft.spec.daily}
           <input required type="time" step="1" bind:value={draft.spec.at} />
         {:else}
-          <input required type="datetime-local" step="1" bind:value={draft.spec.at} />
+          <input required={!optionalDeadline} type="datetime-local" step="1" bind:value={draft.spec.at} />
         {/if}
       </label>
     </div>
-    <label>Часовой пояс
-      <input required list="schedule-timezones" placeholder="Europe/Moscow" bind:value={draft.spec.zone} />
-    </label>
-    <datalist id="schedule-timezones">
-      {#each ["UTC", "Europe/Moscow", "Europe/Berlin", "Asia/Almaty"] as zone (zone)}
-        <option value={zone}></option>
-      {/each}
-    </datalist>
+    {#if !optionalDeadline || draft.spec.at}
+      <label>Часовой пояс
+        <input required list="schedule-timezones" placeholder="Europe/Moscow" bind:value={draft.spec.zone} />
+      </label>
+      <datalist id="schedule-timezones">
+        {#each ["UTC", "Europe/Moscow", "Europe/Berlin", "Asia/Almaty"] as zone (zone)}
+          <option value={zone}></option>
+        {/each}
+      </datalist>
+    {/if}
     {#if draft.spec.daily}<p>После перерыва машина проверит один раз. При переводе часов пропустит отсутствующее время и возьмёт первое из двух совпадений.</p>{/if}
     {#if noProject || unlinked}
       <div role="alert" class="text-status-danger">

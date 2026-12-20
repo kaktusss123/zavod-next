@@ -416,6 +416,8 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 
 func launchFailureCode(err error, fallback string) string {
 	switch {
+	case errors.Is(err, domain.ErrNativeSessionNotFound):
+		return "history_missing"
 	case errors.Is(err, domain.ErrPayloadTooLarge):
 		return domain.DeliveryErrorPayloadTooLarge
 	case errors.Is(err, domain.ErrAnalysisTargetChanged):

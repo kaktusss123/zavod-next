@@ -1976,6 +1976,7 @@ export interface components {
             enabled: boolean;
             archived: boolean;
             supportsWatch?: boolean;
+            supportsContinuation?: boolean;
             analysisOnly?: boolean;
             background?: components["schemas"]["Background"];
             analysisReason?: string;
@@ -1994,6 +1995,11 @@ export interface components {
             }[];
             reviewTargets: string[];
             rules: {
+                /**
+                 * @description Resume this session on the next event or wait for the current turn to finish.
+                 * @enum {string}
+                 */
+                continuation?: "here" | "waiting";
                 analysisPlan?: string;
                 analysisIssue?: {
                     reason: string;
@@ -2077,7 +2083,7 @@ export interface components {
             targetSessionId?: string;
             bindingId?: string;
             /** @enum {string} */
-            trigger?: "manual" | "timer" | "inbox" | "inbox_retry" | "inbox_update";
+            trigger?: "manual" | "timer" | "inbox" | "inbox_retry" | "inbox_update" | "continuation";
             /** Format: int64 */
             previousResultSeq?: number;
             updatedVersion?: string;

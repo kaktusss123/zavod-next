@@ -114,7 +114,7 @@
   const canSchedule = $derived(view?.enabled && !view.archived);
   const showAnalysisSetup = $derived(view?.analysisReason
     ? view.analysisReason.startsWith("pi_") || view.analysisReason === "configuration"
-    : canSchedule && view?.supportsPlaybooks && !view.analysisOnly && !view.analysisTarget);
+    : canSchedule && view?.supportsPlaybooks && !view.analysisOnly && !view.analysisTarget && !view.rules.some((r) => r.continuation));
 
   const openRules = $derived(view?.rules.filter(r => !r.instruction && isOpenSchedule(r)) ?? []);
   const alerts = $derived(view?.rules.filter((rule) => !rule.instruction && !isOpenSchedule(rule) && rule.alert) ?? []);
@@ -158,6 +158,7 @@
   );
   const readKey = $derived(open && online && supported && JSON.stringify([
     summary.scheduleSeq,
+    summary.scheduleAlert,
     summary.archivedAt,
     summary.changeRequests?.map((link) => [link.source, link.url]),
     ownerBusy,
@@ -363,7 +364,7 @@
                 <section class="space-y-2 rounded-lg border border-status-danger/60 p-3">
                   <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
                   {#if problem.object}<p>Заявка {problem.object.id} · версия {problem.object.version}</p>{/if}
-                  {#if problem.analysis}{analysisText(problem.analysis)} · {formatTime(problem.checkedAt)}{/if}
+                  {#if problem.analysis}{analysisText(problem.analysis, problem.trigger)} · {formatTime(problem.checkedAt)}{/if}
                   <div class="flex flex-wrap gap-1">
                     {#if problem.analysis?.turnId && !missing(problem.targetSessionId)}<button disabled={editingPlaybook} onclick={() => follow(problem.targetSessionId ?? summary.id,problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
                     <button disabled={busy} onclick={() => change("dismiss",undefined,problem)}>Скрыть этот сигнал</button>
@@ -403,6 +404,9 @@
                     <p>Можно продолжать вручную без инструментов и MCP. Отзыв отключает будущие разборы. Текущий ход можно остановить в чате.</p>
                   {/if}
                 </div>
+              {:else if view.supportsContinuation}
+                <p>Попросите агента в чате продолжить работу по событию или в нужное время. Он вернётся в этот разговор с прежними инструментами и правами.</p>
+                <p>«Просто напомни» вернёт разговор в список без вызова модели.</p>
               {:else}
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
@@ -412,7 +416,7 @@
               {#if showAnalysisSetup}
                 <AnalysisSetup {owner} harness={summary.harness} />
               {/if}
-              {#if !view.enabled && !view.analysisOnly}
+              {#if !view.enabled && !view.analysisOnly && !(view.supportsContinuation && view.seq === 0)}
                 <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.</p>
                 {#if view.supportsWatch}
                   <p>Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.</p>
@@ -423,10 +427,13 @@
               {/if}
               {#if !view.supportsWatch}<p>Для наблюдения за изменениями обновите Завод на этой машине.</p>{/if}
               <div class="flex flex-wrap gap-2">
+                {#if view.supportsContinuation && view.seq === 0 && !view.archived}
+                  <button disabled={busy} onclick={() => change("disable")}>Запретить поручения в чате</button>
+                {/if}
                 {#if canSchedule}<button class="primary" disabled={busy} onclick={() => replaceDraft(scheduleDraft())}>Новое поручение</button>{/if}
-                {#if canSchedule && view.supportsWatch}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(undefined, true))}>Следить за изменениями</button>{/if}
+                {#if canSchedule && view.supportsWatch}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(undefined, view))}>Следить за изменениями</button>{/if}
                 <button disabled={busy || (!view.enabled && view.archived)} onclick={() => change(view?.enabled ? "disable" : "enable")}>
-                  {view.enabled ? "Выключить поручения" : "Включить поручения"}
+                  {view.enabled ? "Выключить поручения" : view.supportsContinuation && view.seq === 0 ? "Настроить вручную" : "Включить поручения"}
                 </button>
                 {#if view.results.length || cancelled.length || before}
                   <button onclick={() => before ? historyPage() : historyTitle?.focus()}>К истории</button>
@@ -444,7 +451,7 @@
                   bind:schedule={playbookSchedule}
                 />
               {/if}
-              {#if !view.enabled && openRules.length}<p>Проверки выключены. При включении просроченные поручения сработают по одному разу.</p>{/if}
+              {#if !view.enabled && openRules.length}<p>Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
                 {@const last = rule.watch && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
                 <section class="space-y-1.5 rounded-lg border border-border-default p-3">
@@ -455,6 +462,12 @@
                     {/if}
                   </div>
                   {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
+                  {#if rule.continuation}
+                    <p>Исполнитель · {summary.harness} · в этом разговоре с его обычными правами</p>
+                    {#if rule.continuation === "waiting" && rule.state === "active"}
+                      <p role="status">Событие получено. Ждём завершения текущей работы и очереди.</p>
+                    {/if}
+                  {/if}
                   {#if rule.watch}
                     <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
                     {@const grant = rule.analysis}
@@ -463,7 +476,7 @@
                     {/if}
                     {#if last?.analysis}
                       <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.analysis.status) ? "text-status-danger" : "text-accent"}>
-                        {analysisText(last.analysis)} · {last.head?.slice(0, 8)}
+                        {analysisText(last.analysis, last.trigger)} · {last.head?.slice(0, 8)}
                       </div>
                       {@render analysisActions(last)}
                     {/if}
@@ -504,7 +517,7 @@
                       <div class="text-status-danger">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
                     {/if}
                     {#if isOpenSchedule(rule)}
-                      <p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : "Контрольный срок снят. Наблюдение до отмены."}</p>
+                      <p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : rule.spec.at ? "Контрольный срок снят. Наблюдение до отмены." : "Без срока · до отмены"}</p>
                       {#if checked === rule.id && !rule.watch.unavailable}<p role="status">Сверка завершена</p>{/if}
                     {/if}
                   {:else}
@@ -518,11 +531,11 @@
                     <div class={isScheduleFailure(rule.alert) ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}</div>
                   {/if}
                   <div class="flex flex-wrap gap-1.5 pt-1">
-                    {#if rule.alert && !rule.watch}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
+                    {#if rule.alert && !rule.watch && !rule.continuation}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
                     {#if isOpenSchedule(rule)}
                       {#if canSchedule}
                         {#if rule.watch && rule.state === "active"}<button disabled={busy} onclick={() => change("check", rule)}>Проверить сейчас</button>{/if}
-                        {#if !rule.watch || rule.nextAt}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(rule))}>Изменить</button>{/if}
+                        {#if !rule.watch || rule.nextAt || rule.continuation === "here"}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(rule))}>Изменить</button>{/if}
                         <button disabled={busy} onclick={() => change(rule.state === "active" ? "pause" : "resume", rule)}>{rule.state === "active" ? "Пауза" : "Возобновить"}</button>
                       {/if}
                       <button disabled={busy} onclick={() => change("cancel", rule)}>Отменить</button>
@@ -562,7 +575,7 @@
                       <p>Фоновый разговор недоступен</p>
                     {:else if result.analysis}
                       <div class={["failed","uncertain","interrupted","blocked"].includes(result.analysis.status) ? "text-status-danger" : "text-accent"}>
-                        {analysisText(result.analysis)}
+                        {analysisText(result.analysis, result.trigger)}
                       </div>
                       {@render analysisActions(result)}
                       {#if !result.analysis.turnId || !onOpenTurn}
@@ -612,7 +625,7 @@
                         {/if}
                       </div>
                     {/each}
-                    {#if !result.hidden && !pendingAnalysis(result) && (result.startedAt || (result.playbook && (result.ruleId || isManualProblem(result.analysis))))}
+                    {#if !result.hidden && !pendingAnalysis(result) && (result.startedAt || result.trigger === "continuation" || (result.playbook && (result.ruleId || isManualProblem(result.analysis))))}
                       <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>
                         {result.object ? "Скрыть сигнал разбора" : "Скрыть сигнал"}
                       </button>

@@ -64,7 +64,7 @@ func (e *Engine) OwnSchedules(ctx context.Context, id string, change *domain.Sch
 	if state.Archived {
 		return domain.SessionSchedules{}, fmt.Errorf("%w: session is archived; only the operator can unarchive this session and enable schedules via «Поручения» → «Включить поручения»", domain.ErrForbidden)
 	}
-	if !state.Enabled {
+	if !state.Enabled && (!state.Unconfigured || e.activeScheduleTurn(id) == "") {
 		return domain.SessionSchedules{}, fmt.Errorf("%w: schedules are disabled for this session; only the operator can enable them in the current active session via «Поручения» → «Включить поручения»", domain.ErrForbidden)
 	}
 	return state, nil
@@ -108,11 +108,17 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if c.Limit != 0 || c.Plan != "" {
 		return domain.ErrBadRequest
 	}
-	if c.Action == "watch" || c.Action == "check" {
+	if domain.IsAgent(ctx) && (c.Action == "wait" || c.Action == "create" || c.Action == "watch") {
+		c.OriginTurn = e.activeScheduleTurn(id)
+	}
+	if c.Action == "wait" && (c.OriginTurn == "" || c.Spec == nil) {
+		return domain.ErrForbidden
+	}
+	if c.Action == "watch" || c.Action == "check" || c.Action == "wait" && (c.Spec.ReviewURL != "" || c.Spec.BindingID != "") {
 		return e.watchCommand(ctx, id, c, intake)
 	}
 	return e.applySchedule(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-		return scheduleChange(state, c, intake != nil, time.Now())
+		return e.registerSchedule(ctx, state, c, intake != nil, time.Now())
 	})
 }
 
@@ -168,6 +174,19 @@ func checkScheduleCapacity(rules []domain.Schedule) error {
 }
 
 func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {
+	if !operator && state.Unconfigured && c.OriginTurn != "" {
+		// An explicit disable always has an access row, including across restarts.
+		state.Enabled = true
+	}
+	if c.Action == "wait" {
+		if operator || c.OriginTurn == "" || c.Spec == nil {
+			return domain.ScheduleUpdate{}, domain.ErrForbidden
+		}
+		c.Action = "create"
+		if c.Spec.BindingID != "" || c.Spec.ReviewURL != "" {
+			c.Action = "watch"
+		}
+	}
 	update := domain.ScheduleUpdate{Enabled: state.Enabled}
 	grant := c.Action == "enable" || c.Action == "disable"
 	if !operator && (state.AnalysisOnly || !state.Enabled || state.Archived || grant || c.Action == "dismiss" || c.Action == "ack") {
@@ -223,25 +242,26 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return update, domain.ErrBadRequest
 		}
 		rule.Spec = *c.Spec
-		when, err := rule.Spec.Next(now)
-		if err != nil {
+		if err := setWatchDeadline(&rule, now); err != nil {
 			return update, err
 		}
-		rule.NextAt = &when
 		rule.Watch = &domain.ScheduleWatch{}
 	case "check":
 		if rule.Watch == nil || rule.State != domain.ScheduleActive {
 			return update, domain.ErrConflict
 		}
 	case "edit", "create":
-		if c.Spec.BindingID != rule.Spec.BindingID {
+		if c.Spec.BindingID != rule.Spec.BindingID || rule.Work != nil && rule.Work.Pending != nil {
 			return update, domain.ErrBadRequest
 		}
 		if rule.Watch != nil {
-			if c.Spec.ReviewURL != rule.Spec.ReviewURL || c.Spec.Reason != rule.Spec.Reason || c.Spec.Daily || rule.NextAt == nil {
+			if c.Spec.ReviewURL != rule.Spec.ReviewURL || c.Spec.Daily || rule.Work == nil && (c.Spec.Reason != rule.Spec.Reason || rule.NextAt == nil) {
 				return update, domain.ErrConflict
 			}
 			rule.PollAt = time.Time{}
+		}
+		if rule.Work != nil && rule.Spec.ReviewURL != c.Spec.ReviewURL {
+			return update, domain.ErrConflict
 		}
 		// An agent may adjust timing, but replacing the subject would also
 		// acknowledge an operator's outstanding alert.
@@ -252,6 +272,12 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			rule.Alert = ""
 		}
 		rule.Spec = *c.Spec
+		if rule.Watch != nil {
+			if err := setWatchDeadline(&rule, now); err != nil {
+				return update, err
+			}
+			break
+		}
 		when, err := rule.Spec.Next(now)
 		if err != nil {
 			return update, err
@@ -269,10 +295,13 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		rule.State = domain.ScheduleActive
 		rule.PollAt = time.Time{}
 	case "cancel":
+		if rule.Work != nil {
+			rule.Work.Pending = nil
+		}
 		rule.State = domain.ScheduleCancelled
 		rule.NextAt = nil
 	case "dismiss":
-		if rule.Watch != nil {
+		if rule.Watch != nil || rule.Work != nil {
 			return update, domain.ErrBadRequest
 		}
 		rule.Alert = ""
@@ -290,6 +319,18 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	update.Rule = &rule
 	return update, nil
+}
+
+func setWatchDeadline(r *domain.Schedule, now time.Time) error {
+	if r.Spec.At == "" && r.Spec.Zone == "" {
+		r.NextAt = nil
+		return r.Spec.ValidateSubject()
+	}
+	when, err := r.Spec.Next(now)
+	if err == nil {
+		r.NextAt = &when
+	}
+	return err
 }
 
 // Each lane serializes requests from both the scheduler and interactive callers.
@@ -412,6 +453,9 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 	}
 	if rule.Watch != nil {
 		return e.checkWatch(ctx, state, rule, intake, manual)
+	}
+	if rule.Work != nil {
+		return e.checkWorkTimer(ctx, state, rule)
 	}
 	result := domain.ScheduleResult{RuleID: rule.ID, Reason: rule.Spec.Reason, ReviewURL: rule.Spec.ReviewURL, DueAt: *rule.NextAt, Outcome: domain.ScheduleReminder}
 	if target := rule.Spec.ReviewURL; target != "" {

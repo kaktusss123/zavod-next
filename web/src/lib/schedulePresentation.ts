@@ -7,6 +7,11 @@ export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number
 }
 
 const outcomes: Record<string, string> = {
+  work_running: "Поручение выполняется",
+  work_failed: "Ошибка поручения",
+  work_completed: "Поручение выполнено",
+  work_blocked: "Поручение не запущено",
+  work_uncertain: "Проверьте доставку поручения",
   analysis_failed: "Ошибка разбора",
   analysis_blocked: "Разбор не запущен",
   analysis_running: "Разбор начат",
@@ -29,7 +34,8 @@ export function scheduleLabel(signal: string, compact = false): string {
 }
 
 export function isScheduleFailure(signal?: string): boolean {
-  return signal === "unavailable" || signal === "analysis_failed" || signal === "analysis_uncertain";
+  return signal === "unavailable" || signal === "analysis_failed" || signal === "analysis_uncertain" ||
+    signal === "work_failed" || signal === "work_uncertain" || signal === "work_blocked";
 }
 
 const phases: Record<string, string> = {
@@ -44,6 +50,7 @@ const phases: Record<string, string> = {
 };
 
 export const reasons: Readonly<Record<string, string>> = {
+  history_missing: "исполнитель не нашёл прежнюю историю. Новый разговор не создан",
   limit: "лимит исчерпан", reserved: "лимит временно зарезервирован",
   session_limit: "достигнут лимит фоновых разговоров для правила",
   rule_paused: "правило на паузе", project_detached: "проект отсоединён",
@@ -70,7 +77,14 @@ export const reasons: Readonly<Record<string, string>> = {
   forbidden: "проверьте разрешение, готовность Pi и настройки модели",
 };
 
-export function analysisText(run: NonNullable<Schemas["SessionSchedules"]["results"][number]["analysis"]>) {
+export function analysisText(run: NonNullable<Schemas["SessionSchedules"]["results"][number]["analysis"]>, trigger?: string) {
+  if (trigger === "continuation") {
+    const phase = pending.has(run.status) ? "running" : run.status === "interrupted" ? "uncertain" : run.status;
+    const reason = run.reason === "launch_unavailable" ? "исполнитель недоступен" :
+      run.reason === "session_changed" ? "изменились история, проекты или настройки разговора. Поставьте поручение заново" :
+      run.reason && (reasons[run.reason] ?? run.reason);
+    return [scheduleLabel("work_" + phase), reason].filter(Boolean).join(" · ");
+  }
   if (run.status === "deleted") {
     if (run.reason === "not_sent") return "Разговор удалён до передачи · ход не списан";
     if (run.reason === "delivered") return "Разговор удалён · команда передана · учтён 1 ход";
@@ -101,6 +115,11 @@ export const scheduleTriggers: Readonly<Record<string, string>> = {
   inbox_update: "Разбор обновления",
 };
 
+export function scheduleTurnLabel(text: string) {
+  if (text.startsWith("Session task: ")) return "Поручение в этом разговоре";
+  return text.startsWith("Playbook ") ? "Разбор по инструкции" : "Авторазбор по наблюдению";
+}
+
 export function backgroundLabel(bg: Schemas["Background"]) {
   if (bg.objectId) return `Фон · ${bg.objectId} · версия ${bg.objectVersion} · инструкция v${bg.playbookVersion}`;
   if (!bg.playbookVersion) return "Фон · Наблюдение";
@@ -109,7 +128,7 @@ export function backgroundLabel(bg: Schemas["Background"]) {
 }
 
 export function gitObservation(result: Schemas["SessionSchedules"]["results"][number]) {
-  if (result.playbook || result.reviewUrl || !result.seq) return undefined;
+  if (result.trigger === "continuation" || result.playbook || result.reviewUrl || !result.seq) return undefined;
   const oneLine = (value?: string) => value?.replace(/[\r\n\u2028\u2029]+/g, " ").trim();
   const project = oneLine(result.projectName);
   const head = oneLine(result.head);
@@ -117,8 +136,10 @@ export function gitObservation(result: Schemas["SessionSchedules"]["results"][nu
   return { project, head, header: `> Git HEAD · ${project} · ${head} · #${result.seq}\n` };
 }
 
+const pending = new Set(["preparing", "dispatching", "delivered"]);
+
 export function pendingAnalysis(result: Schemas["SessionSchedules"]["results"][number]) {
-  return ["preparing", "dispatching", "delivered"].includes(result.analysis?.status ?? "");
+  return pending.has(result.analysis?.status ?? "");
 }
 
 export function isManualProblem(run?: Schemas["SessionSchedules"]["results"][number]["analysis"]): boolean {

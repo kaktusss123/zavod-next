@@ -27,9 +27,10 @@ func TestScheduleSignalVersion(t *testing.T) {
 		"analysis_completed": analysisVersion,
 		"analysis_limit":     isolatedAnalysisVersion,
 		"analysis_deleted":   isolatedAnalysisVersion,
+		"work_failed":        continuationVersion,
 	} {
 		rows := []domain.SessionSummary{{ID: "owner", ScheduleSeq: &seq, ScheduleAlert: alert}}
-		for v := 1; v <= isolatedAnalysisVersion; v++ {
+		for v := 1; v <= continuationVersion; v++ {
 			s := localResponder{scheduleVersion: v}
 			got := s.scheduleSummaries(rows)
 			if len(got) != 1 || rows[0].ScheduleAlert != alert || rows[0].ScheduleSeq == nil {
@@ -88,6 +89,21 @@ func TestAnalysisRequiresOwnerAndHubSupport(t *testing.T) {
 			}
 		} else if !errors.Is(err, domain.ErrUnsupportedCapability) || len(got) != 1 || got[0].ID != "ordinary" {
 			t.Fatalf("legacy projection v%d: %+v %v", v, got, err)
+		}
+	}
+}
+
+func TestContinuationRequiresAwareHub(t *testing.T) {
+	for _, state := range []domain.SessionSchedules{
+		{Rules: []domain.Schedule{{Continuation: "waiting"}}},
+		{Results: []domain.ScheduleResult{{Trigger: "continuation"}}},
+	} {
+		svc := &scheduleReadEngine{state: state}
+		if _, err := readPeerSchedules(t.Context(), svc, scheduleRequest{SessionID: "s", ReadVersion: isolatedAnalysisVersion}); !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatal(err)
+		}
+		if _, err := readPeerSchedules(t.Context(), svc, scheduleRequest{SessionID: "s", ReadVersion: continuationVersion}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

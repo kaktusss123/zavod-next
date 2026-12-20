@@ -4186,6 +4186,7 @@ components:
         enabled: { type: boolean }
         archived: { type: boolean }
         supportsWatch: { type: boolean }
+        supportsContinuation: { type: boolean }
         analysisOnly: { type: boolean }
         background: { $ref: '#/components/schemas/Background' }
         analysisReason: { type: string }
@@ -4218,6 +4219,7 @@ components:
             type: object
             required: [id, sessionId, revision, spec, state]
             properties:
+              continuation: { type: string, enum: [here, waiting], description: Resume this session on the next event or wait for the current turn to finish. }
               analysisPlan: { type: string }
               analysisIssue:
                 type: object
@@ -4318,7 +4320,7 @@ components:
         playbook: { $ref: '#/components/schemas/Playbook' }
         targetSessionId: { type: string }
         bindingId: { type: string }
-        trigger: { type: string, enum: [manual, timer, inbox, inbox_retry, inbox_update] }
+        trigger: { type: string, enum: [manual, timer, inbox, inbox_retry, inbox_update, continuation] }
         previousResultSeq: { type: integer, format: int64 }
         updatedVersion: { type: string }
         followUp: { $ref: '#/components/schemas/PlaybookFollowUp' }

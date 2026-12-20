@@ -12,6 +12,7 @@ const watchReadVersion = 2
 const analysisVersion = 3
 const playbookVersion = 4
 const isolatedAnalysisVersion = 5
+const continuationVersion = 6
 
 func (s *localResponder) hiddenSession(r domain.SessionSummary) bool {
 	return s.scheduleVersion < analysisVersion && r.AnalysisOnly || s.scheduleVersion < isolatedAnalysisVersion && r.Background != nil
@@ -32,7 +33,7 @@ func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []doma
 	if slices.ContainsFunc(items, s.hiddenSession) {
 		items = slices.DeleteFunc(slices.Clone(items), s.hiddenSession)
 	}
-	if s.scheduleVersion >= isolatedAnalysisVersion {
+	if s.scheduleVersion >= continuationVersion {
 		return items
 	}
 	var filtered []domain.SessionSummary
@@ -46,6 +47,10 @@ func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []doma
 			}
 		case "analysis_running", "analysis_failed", "analysis_completed", "analysis_uncertain", "analysis_blocked":
 			if s.scheduleVersion >= analysisVersion {
+				continue
+			}
+		case "analysis_limit", "analysis_deleted":
+			if s.scheduleVersion >= isolatedAnalysisVersion {
 				continue
 			}
 		}
@@ -80,7 +85,7 @@ func withoutAnalysisOffers(state *domain.SessionSchedules) {
 }
 
 func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req scheduleRequest) (domain.SessionSchedules, error) {
-	if req.ReadVersion != isolatedAnalysisVersion && req.ReadVersion != playbookVersion && req.ReadVersion != analysisVersion && req.ReadVersion != watchReadVersion && (req.ReadVersion != 0 || req.Before != 0) {
+	if (req.ReadVersion < watchReadVersion || req.ReadVersion > continuationVersion) && (req.ReadVersion != 0 || req.Before != 0) {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
 	var state domain.SessionSchedules
@@ -95,6 +100,14 @@ func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req sched
 	}
 	if req.ReadVersion < analysisVersion && state.AnalysisOnly {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	if req.ReadVersion < continuationVersion {
+		// A legacy hub would present work with the user's tools as a simple alert.
+		if slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Continuation != "" }) ||
+			slices.ContainsFunc(state.Results, func(r domain.ScheduleResult) bool { return r.Trigger == "continuation" }) {
+			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+		}
+		state.SupportsContinuation = false
 	}
 	if req.ReadVersion < isolatedAnalysisVersion {
 		if state.Background != nil || len(state.Playbooks) > 0 || slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Spec.PlaybookID != "" }) || slices.ContainsFunc(state.Results, func(r domain.ScheduleResult) bool {
@@ -135,9 +148,12 @@ func (h *Hub) SessionSchedules(ctx context.Context, nodeID, id string, before in
 	}
 	var state domain.SessionSchedules
 	req := scheduleRequest{SessionID: id, Before: before, ReadVersion: watchReadVersion}
-	if pc.scheduleVersion >= isolatedAnalysisVersion {
+	switch {
+	case pc.scheduleVersion >= continuationVersion:
+		req.ReadVersion = continuationVersion
+	case pc.scheduleVersion >= isolatedAnalysisVersion:
 		req.ReadVersion = isolatedAnalysisVersion
-	} else if pc.scheduleVersion >= analysisVersion {
+	case pc.scheduleVersion >= analysisVersion:
 		req.ReadVersion = analysisVersion
 	}
 	err := h.callStrictRPCOnPeer(ctx, pc, MethodSessionSchedules, req, nil, &state)

@@ -142,7 +142,7 @@ UPDATE session_schedule_results SET result=sqlc.arg(result), signal=CASE WHEN CA
 WHERE seq=sqlc.arg(seq) AND session_id=sqlc.arg(session_id) AND watch_id=sqlc.arg(watch_id);
 
 -- name: SetWatchAlert :exec
-UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL AND alert<>'analysis_limit'));
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR json_extract(spec,'$.work') IS NOT NULL OR (playback<>'' AND json_extract(spec,'$.bindingId') IS NULL AND alert<>'analysis_limit'));
 
 -- name: ClearWatchFailure :exec
 UPDATE session_schedule_results SET signal='', result=json_set(result,'$.hidden',json('true'))

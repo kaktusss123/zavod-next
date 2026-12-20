@@ -3,7 +3,7 @@
     resolveUserMessageDeliveryView,
     type DeliveryNoticeTone,
   } from "../../lib/deliveryPresentation.js";
-  import { scheduleTriggers } from "../../lib/schedulePresentation.js";
+  import { scheduleTriggers, scheduleTurnLabel } from "../../lib/schedulePresentation.js";
   import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -22,6 +22,7 @@
   }: Props = $props();
 
   function observationLabel(text: string) {
+    if (text.startsWith("Session task: ")) return text.split("\n")[0]?.slice("Session task: ".length);
     if (text.startsWith("Playbook ")) {
       return text.split("\n")[0]?.slice(9).replace(/ \(([a-z_]+)\)$/, (match, trigger: string) =>
         trigger in scheduleTriggers ? ` · ${scheduleTriggers[trigger]}` : match,
@@ -43,7 +44,7 @@
   }
 
   const label = $derived(
-    message.origin === "schedule_analysis" ? (message.text.startsWith("Playbook ") ? "Разбор по инструкции" : "Авторазбор по наблюдению") :
+    message.origin === "schedule_analysis" ? scheduleTurnLabel(message.text) :
     message.text.includes("restarted the agent process")
       ? "Автопродолжение после перезапуска"
       : "Автопродолжение после обновления",

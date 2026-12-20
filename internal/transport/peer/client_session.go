@@ -825,7 +825,7 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		if err := jsonv2.Unmarshal(raw, &req, jsonv2.RejectUnknownMembers(true)); err != nil || req.SessionID == "" {
 			return nil, domain.ErrBadRequest
 		}
-		if req.ReadVersion >= isolatedAnalysisVersion && s.scheduleVersion < isolatedAnalysisVersion {
+		if req.ReadVersion >= isolatedAnalysisVersion && req.ReadVersion > s.scheduleVersion {
 			return nil, domain.ErrUnsupportedCapability
 		}
 		schedules, err := readPeerSchedules(ctx, svc, req)

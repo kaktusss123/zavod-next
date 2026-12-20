@@ -344,7 +344,7 @@ it("does not offer a watch or advertise its permissions on a legacy owner", asyn
   }
 });
 
-it("suggests 09:00 tomorrow in local time only for a new watch", async () => {
+it("suggests 09:00 tomorrow on older owners requiring a deadline", async () => {
   const { component, dialog, view, refresh, button } = await open();
   try {
     vi.setSystemTime(new Date(2031, 11, 31, 23, 55));
@@ -361,6 +361,61 @@ it("suggests 09:00 tomorrow in local time only for a new watch", async () => {
     expect(at()).toBe("2032-01-01T09:00");
   } finally {
     vi.useRealTimers();
+    await unmount(component);
+  }
+});
+
+it("saves a notification without a deadline or a time zone", async () => {
+  const { api, component, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsWatch = view.supportsContinuation = true;
+    const reviewUrl = "https://github.com/example/project/pull/11";
+    view.reviewTargets = [reviewUrl];
+    await refresh();
+    button("Следить за изменениями").click();
+    await flushAll();
+    const target = dialog.querySelector("select")!;
+    target.value = reviewUrl;
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+    const reason = dialog.querySelector<HTMLInputElement>("input[maxlength]")!;
+    reason.value = "Notify";
+    reason.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")).toMatchObject({ value: "", required: false });
+    expect(button("Сохранить").disabled).toBe(false);
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      action: "watch", expectedSeq: 8, spec: { reviewUrl, reason: "Notify", at: "", zone: "", daily: false },
+    });
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("shows a pending continuation in this session and links directly to its turn", async () => {
+  const onOpenTurn = vi.fn(() => true);
+  const { component, dialog, view, refresh, setSummary, button } = await open(true, 7, "v1", undefined, { onOpenTurn, onQuote: vi.fn() });
+  try {
+    view.enabled = view.supportsWatch = view.supportsPlaybooks = view.supportsContinuation = true;
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "waiting",
+      spec: { bindingId: "project", reason: "Run tests", zone: "", at: "", daily: false },
+      watch: { initialHead: "A", head: "B", projectName: "app", unavailable: false } }];
+    await refresh("codex");
+    expect(dialog.textContent).toContain("Исполнитель · codex");
+    expect(dialog.textContent).toContain("Событие получено");
+    expect(dialog.textContent).not.toContain("Как настроить разборы");
+    expect(button("Отменить")).toBeDefined();
+    view.rules[0].continuation = "here";
+    view.results = [{ seq: 9, ruleId: "w", reason: "Run tests", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
+      trigger: "continuation", projectName: "app", head: "B", targetSessionId: summary.id,
+      analysis: { status: "failed", turnId: "t", reason: "history_missing" } }];
+    await setSummary({ scheduleAlert: "work_failed" });
+    expect(dialog.textContent).toContain("Ошибка поручения");
+    expect(button("Добавить версию в черновик")).toBeUndefined();
+    button("Открыть ход").click();
+    expect(onOpenTurn).toHaveBeenCalledWith("t");
+  } finally {
     await unmount(component);
   }
 });

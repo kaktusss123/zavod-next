@@ -34,8 +34,52 @@ func watchAlert(ctx context.Context, q *db.Queries, id string) (string, error) {
 	return alert, err
 }
 
+type storedScheduleSpec struct {
+	domain.ScheduleSpec
+	Work *domain.ScheduleWork `json:"work,omitempty"`
+}
+
+// Stop and a revoked permission must survive a later manual message, which
+// is allowed to clear an empty queue's pause.
+func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, seq int64) error {
+	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?
+ WHERE session_id=? AND state='active' AND json_extract(spec,'$.work') IS NOT NULL`, seq, id)
+	if err != nil {
+		return err
+	}
+	count, err := rows.RowsAffected()
+	if err != nil || count == 0 {
+		return err
+	}
+	if _, err = clearSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
+		return err
+	}
+	return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: id, Seq: seq})
+}
+
+// The turn ID is a one-shot condition. A later poll or reply cannot put
+// a conversation back to sleep after the user has returned.
+func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, q *db.Queries, id, turn string, now time.Time) error {
+	var registered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+ SELECT 1 FROM session_schedules r
+ JOIN session_schedule_access a ON a.session_id=r.session_id
+ JOIN sessions s ON s.id=r.session_id
+ WHERE r.session_id=? AND r.state='active' AND a.enabled=1 AND s.archived_at IS NULL AND s.queue_paused=0
+ AND r.alert='' AND json_extract(r.spec,'$.work.afterTurn')=? AND json_extract(r.spec,'$.work.pending') IS NULL
+ )`, id, turn).Scan(&registered)
+	if err != nil || !registered {
+		return err
+	}
+	queued, err := q.ListQueuedMessagesBySession(ctx, id)
+	if err != nil || len(queued) > 0 {
+		return err
+	}
+	return q.UpsertSessionSnooze(ctx, db.UpsertSessionSnoozeParams{SessionID: id, SnoozeIndefinite: 1, UpdatedAt: formatTime(now)})
+}
+
 func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *domain.Schedule, result *domain.ScheduleResult) error {
-	spec, err := json.Marshal(r.Spec)
+	spec, err := json.Marshal(storedScheduleSpec{r.Spec, r.Work})
 	if err != nil {
 		return err
 	}
@@ -49,9 +93,12 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 			return err
 		}
 		row := db.AddScheduleResultParams{Seq: seq, SessionID: id, Result: string(raw)}
-		if r.Watch != nil {
+		if r.Watch != nil || r.Work != nil {
 			row.WatchID = r.ID
 			row.Signal = result.Outcome
+			if result.Analysis != nil {
+				row.Signal = domain.ScheduleChanged
+			}
 		}
 		if err = q.AddScheduleResult(ctx, row); err != nil {
 			return err
@@ -71,6 +118,8 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 				return err
 			}
 		}
+	}
+	if r.Watch != nil || r.Work != nil {
 		args.Alert, err = watchAlert(ctx, q, r.ID)
 		if err != nil {
 			return err

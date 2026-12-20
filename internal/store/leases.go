@@ -149,7 +149,10 @@ func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialo
 		// already paused without a live process) appending a session event in this transaction.
 		ev, err := s.appendSessionUpdateTx(ctx, tx, q, sessionID, now)
 		events = append(events, ev)
-		return err
+		if err != nil || !pauseQueue {
+			return err
+		}
+		return s.pauseWorkTx(ctx, tx, q, sessionID, ev.Seq)
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, State: state, Seq: events[len(events)-1].Seq}
 	})
@@ -251,6 +254,11 @@ func (s *Store) CompleteRootTurn(
 		events = append(events, turnEv)
 		if err := s.updateSessionStatusTx(ctx, tx, q, sessionID, nextStatus, now); err != nil {
 			return err
+		}
+		if event.TurnID != "" && nextStatus == domain.SessionStatusIdle && !pauseQueue {
+			if err := snoozeAfterRegistration(ctx, tx, q, sessionID, event.TurnID, now); err != nil {
+				return err
+			}
 		}
 		sess, sessEv, err := s.appendSessionUpdateWithSessionTx(ctx, tx, q, sessionID, now)
 		if err != nil {

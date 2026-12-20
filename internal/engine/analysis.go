@@ -53,7 +53,9 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 	if state.Archived || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) {
 		return
 	}
-	if !state.AnalysisOnly && len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Watch != nil && r.State == domain.ScheduleActive })) {
+	if !state.AnalysisOnly && len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool {
+		return r.Work == nil && r.Watch != nil && r.State == domain.ScheduleActive
+	})) {
 		return
 	}
 	s, err := e.store.GetSession(ctx, state.SessionID)
@@ -79,6 +81,9 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 	}
 	if state.Enabled {
 		for i, r := range state.Rules {
+			if r.Work != nil {
+				continue
+			}
 			if issue := e.ruleAnalysisIssue(ctx, *state, r, t, scope); issue != nil {
 				state.Rules[i].AnalysisIssue = issue
 				continue
@@ -164,7 +169,7 @@ func findWatchForAnalysis(base, state domain.SessionSchedules, c domain.Schedule
 		return domain.Schedule{}, false
 	}
 	for _, r := range state.Rules {
-		if r.ID != c.RuleID || r.State != domain.ScheduleActive || r.Watch == nil || r.Watch.Unavailable ||
+		if r.ID != c.RuleID || r.Work != nil || r.State != domain.ScheduleActive || r.Watch == nil || r.Watch.Unavailable ||
 			!sameTarget(base, state, r.Spec) || analysisPlan(state, r, target, scope) != c.Plan {
 			continue
 		}
@@ -457,6 +462,11 @@ var errObservationChanged = errors.New("observation changed or unavailable")
 // After Pi is ready, re-read the actual source outside write authorization.
 // The short, serialized check below still guards the grant and attachment.
 func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error {
+	// A continuation delivers the recorded event (even when another review
+	// has since arrived). Validate the binding at the actual write below.
+	if w.analysisRule.Work != nil {
+		return nil
+	}
 	if w.session.Analysis != nil {
 		d, ok := e.drivers["pi"].(freshAnalysisDriver)
 		if !ok {
@@ -513,6 +523,12 @@ func (e *Engine) checkAnalysisWrite(ctx context.Context, w directSendWork) error
 		return errAnalysisRevoked
 	}
 	owner, err := e.store.GetSession(ctx, r.SessionID)
+	if r.Work != nil {
+		if err != nil {
+			return err
+		}
+		return e.checkContinuationWrite(ctx, owner, state, *r)
+	}
 	if err != nil || ownerScope(owner) != r.Playback.Scope || e.analysisBlock(ctx, owner) != "" {
 		return errAnalysisRevoked
 	}

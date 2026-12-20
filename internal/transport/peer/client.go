@@ -298,7 +298,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	}
 	_, historyPages := c.engine.(domain.SessionHistorySource)
 	helloBytes, err := marshalPayload(helloPayload{
-		ScheduleVersion: isolatedAnalysisVersion,
+		ScheduleVersion: continuationVersion,
 		NodeInfo:        info,
 		BinaryFrames:    true,
 		HistoryPages:    historyPages,

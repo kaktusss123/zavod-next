@@ -107,6 +107,9 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.
 			default:
 				r.Alert = "analysis_running"
 			}
+			if res.Trigger == "continuation" && strings.HasPrefix(r.Alert, "analysis_") {
+				r.Alert = "work_" + strings.TrimPrefix(r.Alert, "analysis_")
+			}
 		}
 		if r.Background != "" && !json.Valid([]byte(r.Background)) {
 			return nil, domain.ErrForbidden
@@ -242,6 +245,7 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return state, err
 	}
+	state.Unconfigured = errors.Is(err, sql.ErrNoRows)
 	state.AnalysisOnly = access.Analysis != ""
 	if state.AnalysisOnly && domain.IsAgent(ctx) {
 		return state, domain.ErrForbidden
@@ -273,6 +277,7 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 		}
 	}
 	state.SupportsWatch = true
+	state.SupportsContinuation = !state.AnalysisOnly
 	projects, err := q.ListSessionProjects(ctx, id)
 	if err != nil {
 		return state, err
@@ -329,7 +334,15 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 		at := time.Unix(due, 0).UTC()
 		r.NextAt = &at
 	}
-	err := json.Unmarshal([]byte(spec), &r.Spec)
+	var saved storedScheduleSpec
+	err := json.Unmarshal([]byte(spec), &saved)
+	r.Spec, r.Work = saved.ScheduleSpec, saved.Work
+	if r.Work != nil {
+		r.Continuation = "here"
+		if r.Work.Pending != nil {
+			r.Continuation = "waiting"
+		}
+	}
 	return r, err
 }
 
@@ -496,6 +509,15 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			batch = []domain.StreamEvent{event, updated}
 			return nil
 		}
+		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
+		if r := change.Rule; r != nil && r.Work != nil {
+			wake = wake || r.Work.Pending != nil || r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
+		}
+		if wake {
+			if _, err = clearSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
+				return err
+			}
+		}
 		if len(change.Runs) > 0 || change.Rule != nil && change.Rule.Spec.PlaybookID != "" {
 			if change.Rule != nil {
 				ruleID = change.Rule.ID
@@ -505,6 +527,22 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		if change.Rule != nil {
 			ruleID = change.Rule.ID
+			if change.Input != nil {
+				if !state.Enabled || state.Archived || change.Rule.Work == nil || change.Input.SessionID != id ||
+					change.Input.Origin != domain.MessageOriginScheduleAnalysis || change.Result == nil || change.Result.Analysis == nil ||
+					change.Input.AttemptID != change.Result.Analysis.AttemptID || change.Input.TurnID != change.Result.Analysis.TurnID {
+					return domain.ErrConflict
+				}
+				lease, err := s.beginDirectInputTx(ctx, q, *change.Input)
+				if err != nil {
+					return err
+				}
+				if lease.Replayed || lease.Event == nil {
+					return domain.ErrConflict
+				}
+				batch = []domain.StreamEvent{event, *lease.Event}
+				return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
+			}
 			if change.Result != nil && change.Result.Analysis != nil && change.Result.Analysis.AttemptID != "" {
 				return domain.ErrConflict
 			}
@@ -512,6 +550,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		if change.Enabled && state.Enabled {
 			return nil
+		}
+		if err := s.pauseWorkTx(ctx, tx, q, id, event.Seq); err != nil {
+			return err
 		}
 		if err := revokeGrants(ctx, tx, id, "", event.Seq, nil); err != nil {
 			return err

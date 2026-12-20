@@ -1722,16 +1722,19 @@ func (e ScheduleResultOutcome) Valid() bool {
 
 // Defines values for ScheduleResultTrigger.
 const (
-	ScheduleResultTriggerInbox       ScheduleResultTrigger = "inbox"
-	ScheduleResultTriggerInboxRetry  ScheduleResultTrigger = "inbox_retry"
-	ScheduleResultTriggerInboxUpdate ScheduleResultTrigger = "inbox_update"
-	ScheduleResultTriggerManual      ScheduleResultTrigger = "manual"
-	ScheduleResultTriggerTimer       ScheduleResultTrigger = "timer"
+	ScheduleResultTriggerContinuation ScheduleResultTrigger = "continuation"
+	ScheduleResultTriggerInbox        ScheduleResultTrigger = "inbox"
+	ScheduleResultTriggerInboxRetry   ScheduleResultTrigger = "inbox_retry"
+	ScheduleResultTriggerInboxUpdate  ScheduleResultTrigger = "inbox_update"
+	ScheduleResultTriggerManual       ScheduleResultTrigger = "manual"
+	ScheduleResultTriggerTimer        ScheduleResultTrigger = "timer"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleResultTrigger enum.
 func (e ScheduleResultTrigger) Valid() bool {
 	switch e {
+	case ScheduleResultTriggerContinuation:
+		return true
 	case ScheduleResultTriggerInbox:
 		return true
 	case ScheduleResultTriggerInboxRetry:
@@ -1891,6 +1894,24 @@ const (
 func (e SessionResyncRequiredFrameType) Valid() bool {
 	switch e {
 	case SessionResyncRequiredFrameTypeSessionResyncRequired:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SessionSchedulesRulesContinuation.
+const (
+	SessionSchedulesRulesContinuationHere    SessionSchedulesRulesContinuation = "here"
+	SessionSchedulesRulesContinuationWaiting SessionSchedulesRulesContinuation = "waiting"
+)
+
+// Valid indicates whether the value is a known member of the SessionSchedulesRulesContinuation enum.
+func (e SessionSchedulesRulesContinuation) Valid() bool {
+	switch e {
+	case SessionSchedulesRulesContinuationHere:
+		return true
+	case SessionSchedulesRulesContinuationWaiting:
 		return true
 	default:
 		return false
@@ -4443,9 +4464,12 @@ type SessionSchedules struct {
 			Reason          string  `json:"reason"`
 			TargetSessionId *string `json:"targetSessionId,omitempty"`
 		} `json:"analysisIssue,omitempty"`
-		AnalysisPlan *string   `json:"analysisPlan,omitempty"`
-		Id           string    `json:"id"`
-		Instruction  *Playbook `json:"instruction,omitempty"`
+		AnalysisPlan *string `json:"analysisPlan,omitempty"`
+
+		// Continuation Resume this session on the next event or wait for the current turn to finish.
+		Continuation *SessionSchedulesRulesContinuation `json:"continuation,omitempty"`
+		Id           string                             `json:"id"`
+		Instruction  *Playbook                          `json:"instruction,omitempty"`
 		LastCheck    *struct {
 			CheckedAt   time.Time                            `json:"checkedAt"`
 			Duplicates  int                                  `json:"duplicates"`
@@ -4469,11 +4493,15 @@ type SessionSchedules struct {
 			Unavailable bool    `json:"unavailable"`
 		} `json:"watch,omitempty"`
 	} `json:"rules"`
-	Seq               int64  `json:"seq"`
-	SessionId         string `json:"sessionId"`
-	SupportsPlaybooks *bool  `json:"supportsPlaybooks,omitempty"`
-	SupportsWatch     *bool  `json:"supportsWatch,omitempty"`
+	Seq                  int64  `json:"seq"`
+	SessionId            string `json:"sessionId"`
+	SupportsContinuation *bool  `json:"supportsContinuation,omitempty"`
+	SupportsPlaybooks    *bool  `json:"supportsPlaybooks,omitempty"`
+	SupportsWatch        *bool  `json:"supportsWatch,omitempty"`
 }
+
+// SessionSchedulesRulesContinuation Resume this session on the next event or wait for the current turn to finish.
+type SessionSchedulesRulesContinuation string
 
 // SessionSchedulesRulesLastCheckStatus defines model for SessionSchedules.Rules.LastCheck.Status.
 type SessionSchedulesRulesLastCheckStatus string

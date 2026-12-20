@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// ScheduleSpec describes a notification or a watch with one initial deadline.
+// ScheduleSpec describes a timer or a watch with an optional first deadline.
 type ScheduleSpec struct {
 	PlaybookID      string `json:"playbookId,omitempty"`
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
@@ -29,7 +29,17 @@ type AnalysisIssue struct {
 	TargetSessionID string `json:"targetSessionId,omitempty"`
 }
 
+// ScheduleWork belongs to the original conversation. It is never inferred
+// from an old notification or an isolated analysis grant.
+type ScheduleWork struct {
+	Scope     string          `json:"scope"`
+	AfterTurn string          `json:"afterTurn,omitempty"`
+	Pending   *ScheduleResult `json:"pending,omitempty"`
+}
+
 type Schedule struct {
+	Work          *ScheduleWork  `json:"-"`
+	Continuation  string         `json:"continuation,omitempty"`
 	AnalysisIssue *AnalysisIssue `json:"analysisIssue,omitempty"`
 	Playback      Playback       `json:"-"`
 	LastCheck     *InboxCheck    `json:"lastCheck,omitempty"`
@@ -113,29 +123,32 @@ type ScheduleResult struct {
 }
 
 type SessionSchedules struct {
-	SupportsPlaybooks bool             `json:"supportsPlaybooks,omitempty"`
-	Playbooks         []Playbook       `json:"playbooks,omitempty"`
-	InboxTargets      []GitTarget      `json:"inboxTargets,omitempty"`
-	Background        *Background      `json:"background,omitempty"`
-	Problem           *ScheduleResult  `json:"problem,omitempty"`
-	AnalysisOnly      bool             `json:"analysisOnly,omitempty"`
-	AnalysisTarget    *AnalysisTarget  `json:"analysisTarget,omitempty"`
-	ReplacementPlan   string           `json:"replacementPlan,omitempty"`
-	AnalysisReason    string           `json:"analysisReason,omitempty"`
-	SupportsWatch     bool             `json:"supportsWatch,omitempty"`
-	GitTargets        []GitTarget      `json:"gitTargets,omitempty"`
-	Archived          bool             `json:"archived"`
-	NodeID            string           `json:"nodeId"`
-	NodeEpoch         string           `json:"nodeEpoch"`
-	SessionID         string           `json:"sessionId"`
-	Enabled           bool             `json:"enabled"`
-	Seq               int64            `json:"seq"`
-	ReviewTargets     []string         `json:"reviewTargets"`
-	Rules             []Schedule       `json:"rules"`
-	Results           []ScheduleResult `json:"results"`
+	SupportsContinuation bool             `json:"supportsContinuation,omitempty"`
+	Unconfigured         bool             `json:"-"`
+	SupportsPlaybooks    bool             `json:"supportsPlaybooks,omitempty"`
+	Playbooks            []Playbook       `json:"playbooks,omitempty"`
+	InboxTargets         []GitTarget      `json:"inboxTargets,omitempty"`
+	Background           *Background      `json:"background,omitempty"`
+	Problem              *ScheduleResult  `json:"problem,omitempty"`
+	AnalysisOnly         bool             `json:"analysisOnly,omitempty"`
+	AnalysisTarget       *AnalysisTarget  `json:"analysisTarget,omitempty"`
+	ReplacementPlan      string           `json:"replacementPlan,omitempty"`
+	AnalysisReason       string           `json:"analysisReason,omitempty"`
+	SupportsWatch        bool             `json:"supportsWatch,omitempty"`
+	GitTargets           []GitTarget      `json:"gitTargets,omitempty"`
+	Archived             bool             `json:"archived"`
+	NodeID               string           `json:"nodeId"`
+	NodeEpoch            string           `json:"nodeEpoch"`
+	SessionID            string           `json:"sessionId"`
+	Enabled              bool             `json:"enabled"`
+	Seq                  int64            `json:"seq"`
+	ReviewTargets        []string         `json:"reviewTargets"`
+	Rules                []Schedule       `json:"rules"`
+	Results              []ScheduleResult `json:"results"`
 }
 
 type ScheduleChange struct {
+	OriginTurn      string        `json:"-"`
 	Playbook        *Playbook     `json:"playbook,omitempty"`
 	PlaybookID      string        `json:"playbookId,omitempty"`
 	PlaybookVersion int           `json:"playbookVersion,omitempty"`
@@ -151,6 +164,7 @@ type ScheduleChange struct {
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
+	Input       *BeginDirectInputReq
 	Book        *Playbook
 	Runs        []ScheduleRun
 	Replacement *AnalysisTarget
@@ -180,14 +194,21 @@ func ReviewTarget(url string) (owner, repo, number string, ok bool) {
 	return parts[1], parts[2], parts[3], true
 }
 
+func (s ScheduleSpec) ValidateSubject() error {
+	if strings.TrimSpace(s.Reason) == "" || utf8.RuneCountInString(s.Reason) > 300 || strings.ContainsRune(s.Reason, 0) {
+		return fmt.Errorf("%w: expected a reason of 1 to 300 characters", ErrBadRequest)
+	}
+	if _, _, _, ok := ReviewTarget(s.ReviewURL); s.ReviewURL != "" && !ok {
+		return fmt.Errorf("%w: expected a GitHub pull request URL", ErrBadRequest)
+	}
+	return nil
+}
+
 // Next uses a civil date instead of adding 24 hours. Skip a missing clock
 // time on a daily rule and take the first occurrence on a repeated hour.
 func (s ScheduleSpec) Next(now time.Time) (time.Time, error) {
-	if strings.TrimSpace(s.Reason) == "" || utf8.RuneCountInString(s.Reason) > 300 || strings.ContainsRune(s.Reason, 0) {
-		return time.Time{}, fmt.Errorf("%w: expected a reason of 1 to 300 characters", ErrBadRequest)
-	}
-	if _, _, _, ok := ReviewTarget(s.ReviewURL); s.ReviewURL != "" && !ok {
-		return time.Time{}, fmt.Errorf("%w: expected a GitHub pull request URL", ErrBadRequest)
+	if err := s.ValidateSubject(); err != nil {
+		return time.Time{}, err
 	}
 	if s.Zone == "" || s.Zone == "Local" || len(s.Zone) > 100 {
 		return time.Time{}, fmt.Errorf("%w: expected an IANA time zone", ErrBadRequest)

@@ -85,7 +85,7 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 			if current.NodeID != before.NodeID || current.NodeEpoch != before.NodeEpoch || !sameTarget(before, current, *c.Spec) {
 				return domain.ScheduleUpdate{}, domain.ErrConflict
 			}
-			change, err := scheduleChange(current, c, intake != nil, started)
+			change, err := e.registerSchedule(ctx, current, c, intake != nil, started)
 			if err != nil {
 				return change, err
 			}
@@ -111,9 +111,15 @@ func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, 
 	if !manual && rule.PollAt.After(time.Now()) {
 		return time.Time{}, domain.ErrConflict
 	}
+	if rule.Work != nil && rule.Work.Pending != nil {
+		return e.continueSchedule(ctx, state, &rule, rule.Work.Pending, intake)
+	}
 	started := time.Now().UTC()
 	snap, err := e.readSource(ctx, state, rule.Spec)
 	update := observe(rule, snap, err == nil, started, time.Now().UTC())
+	if rule.Work != nil && update.Result != nil && update.Result.Outcome == domain.ScheduleChanged {
+		return e.continueSchedule(ctx, state, update.Rule, update.Result, intake)
+	}
 	// A quiet GitHub read may still advance the head or append review IDs.
 	// Persist those positions, and always persist an operator's receipt.
 	next := update.Rule.Watch
