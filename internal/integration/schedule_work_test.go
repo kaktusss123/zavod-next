@@ -417,7 +417,9 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 
 func TestScheduleTimerPreservesManualChoices(t *testing.T) {
 	t.Run("scheduled turn first", func(t *testing.T) { runTimerWithQueue(t, false) })
-	t.Run("revoke before write", func(t *testing.T) { runTimerWithQueue(t, true) })
+	t.Run("revoke before write", func(t *testing.T) { runTimerWithQueue(t, false, "disable") })
+	t.Run("re-enable before write", func(t *testing.T) { runTimerWithQueue(t, false, "disable", "enable") })
+	t.Run("resume before write", func(t *testing.T) { runTimerWithQueue(t, true, "pause", "resume") })
 }
 
 // Hold the reserved turn immediately before the actual driver write.
@@ -439,7 +441,7 @@ func holdScheduledWrite(drv *scriptedDriver, prefix string) (<-chan struct{}, ch
 	return reserved, release
 }
 
-func runTimerWithQueue(t *testing.T, revoke bool) {
+func runTimerWithQueue(t *testing.T, daily bool, actions ...string) {
 	ctx := t.Context()
 	drv := newGuardedScheduleDriver()
 	reserved, release := holdScheduledWrite(drv, "Session task: ")
@@ -457,6 +459,10 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{
 		At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC", Reason: "Run the tests",
 	}}
+	if daily {
+		req.Spec.At = req.Spec.At[11:]
+		req.Spec.Daily = true
+	}
 	timer, err := eng.OwnSchedules(ctx, id, &req)
 	if err != nil || len(timer.Rules) == 0 || timer.Rules[0].Continuation != "here" {
 		t.Fatalf("register timer: %+v, %v", timer, err)
@@ -477,14 +483,21 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 		t.Fatal("timer not admitted")
 	}
 	_, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeQueue, Text: "Next manual task"})
-	if err == nil && revoke {
-		err = acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"})
+	for _, action := range actions {
+		if err != nil {
+			break
+		}
+		change := domain.ScheduleChange{Action: action}
+		if action == "pause" || action == "resume" {
+			change.RuleID = timer.Rules[0].ID
+		}
+		err = acceptScheduleChangeErr(ctx, eng, id, change)
 	}
 	close(release)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if revoke {
+	if len(actions) > 0 {
 		waitUntil(t, 3*time.Second, "manual queue after revoked timer", func() bool { return len(chat.inputs()) == 2 })
 		if chat.inputs()[1].Text != "Next manual task" {
 			t.Fatal("revoked turn reached the driver")

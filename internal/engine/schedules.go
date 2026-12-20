@@ -106,9 +106,21 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if c.Action == "watch" || c.Action == "check" || c.Action == "run_agent" && c.Spec.ReviewURL != "" {
 		return e.watchCommand(ctx, id, c, intake)
 	}
-	return e.applySchedule(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+	err := e.applyScheduleLocked(ctx, id, intake, func(state domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 		return e.registerSchedule(ctx, state, c, intake != nil, time.Now())
 	})
+	// Resuming a rule must not revive a write that was waiting for the driver.
+	if err == nil && (c.Action == "disable" || c.Action == "pause" || c.Action == "cancel" || c.Action == "edit") {
+		e.sessionsMu.Lock()
+		rt := e.sessions[id]
+		e.sessionsMu.Unlock()
+		if rt != nil && (c.RuleID == "" || c.RuleID == rt.reservedRuleID) {
+			rt.reservedRuleID = ""
+		}
+	}
+	return err
 }
 
 func (e *Engine) applySchedule(ctx context.Context, id string, intake *domain.IntakeIdentity, transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) error {
@@ -173,7 +185,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return domain.ScheduleUpdate{}, domain.ErrForbidden
 		}
 		if c.Spec.BindingID != "" {
-			return domain.ScheduleUpdate{}, fmt.Errorf("%w: Git HEAD supports notifications only; use watch for a notification", domain.ErrBadRequest)
+			return domain.ScheduleUpdate{}, fmt.Errorf("%w: Git HEAD supports notifications only. Use notify_only", domain.ErrBadRequest)
 		}
 		c.Action = "create"
 		if c.Spec.ReviewURL != "" {

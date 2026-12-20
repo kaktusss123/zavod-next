@@ -51,6 +51,7 @@ type sessionRuntime struct {
 	turnActive     bool
 	turnID         string
 	recordedTurnID string // Most recently persisted turn, distinct from a reservation.
+	reservedRuleID string // Current continuation's write permission, guarded by commitPublishMu.
 	dispatching    bool
 	queuePending   bool
 

@@ -68,6 +68,9 @@ func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, 
 		return
 	}
 	rt := e.getOrCreateRuntime(s.ID)
+	if r.Work != nil {
+		rt.reservedRuleID = r.ID
+	}
 	rt.mu.Lock()
 	rt.syncFromStoreLocked(s)
 	rt.turnActive, rt.turnID, rt.recordedTurnID = true, run.TurnID, run.TurnID
@@ -105,6 +108,9 @@ var errObservationChanged = errors.New("observation changed or unavailable")
 
 func (e *Engine) checkScheduleWrite(ctx context.Context, w directSendWork) error {
 	r := w.scheduleRule
+	if r.Work != nil && w.rt.reservedRuleID != r.ID {
+		return errScheduleRevoked
+	}
 	state, err := e.schedules.ScheduleState(ctx, r.SessionID)
 	if err != nil || state.Archived || state.NodeEpoch != w.cmd.Intake.Address.NodeEpoch {
 		return errScheduleRevoked

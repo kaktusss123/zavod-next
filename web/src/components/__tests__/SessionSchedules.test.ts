@@ -237,12 +237,16 @@ it("displays only the current owner's saved wait in a snoozed chat with the draw
     view.rules[0].continuation = "here";
     await setOnline(true);
     expect(component.savedWait()?.rule.continuation).toBe("here");
+    // Completing the previous turn advances the page without editing the new wait.
     await setSummary({ scheduleSeq: ++view.seq });
-    expect(component.savedWait()).toBeUndefined();
+    expect(component.savedWait()?.rule.id).toBe("w");
     view.rules.push({ ...view.rules[0], id: "notice", revision: ++view.seq, continuation: undefined });
     await setSummary({ scheduleSeq: view.seq });
     expect(component.savedWait()).toMatchObject({ total: 2, here: 1, rule: { id: "notice" } });
-    view.rules[0].revision = ++view.seq;
+    await setSummary({ scheduleSeq: view.seq + 1 });
+    expect(component.savedWait()).toBeUndefined();
+    view.seq += 2;
+    view.rules[0].revision = view.seq;
     view.nodeEpoch = "other";
     await setSummary({ scheduleSeq: view.seq });
     expect(component.savedWait()).toBeUndefined();

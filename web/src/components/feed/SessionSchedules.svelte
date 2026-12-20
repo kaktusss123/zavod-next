@@ -133,7 +133,7 @@
   export function savedWait() {
     if (!waitingSeq || view?.seq !== waitingSeq || view.archived || !view.enabled) return;
     const active = sessionRules.filter(r => r.state === "active");
-    const rule = active.find(r => r.revision === waitingSeq);
+    const rule = active.sort((a, b) => b.revision - a.revision)[0];
     if (rule) return { rule, total: active.length, here: active.filter(r => r.continuation).length };
   }
   let focusWait = "";

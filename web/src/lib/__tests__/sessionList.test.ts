@@ -76,6 +76,21 @@ function makeStream(overrides: Partial<Stream> = {}): Stream {
 }
 
 describe("sessionList domain rules", () => {
+  it("counts live requests and delivery problems from ordinary background chats", () => {
+    const node: NodeInfo = { nodeId: "node-a", name: "mac", role: "local", state: "online", capabilities: [] };
+    const background = { ownerSessionId: "owner", ruleId: "r", resultSeq: 1, turnId: "t", objectId: "A", objectVersion: "1", playbookVersion: 1 };
+    const rows = [
+      makeSummary({ id: "a", background, status: "waiting_input", pendingDialogsCount: 1, scheduleAlert: "work_running" }),
+      makeSummary({ id: "b", background: { ...background, objectId: "B" }, status: "error", hasUncertain: true }),
+    ];
+    const signals = (synced: boolean) => computeSidebarSignals([node], { "node-a": rows }, "connected", { "node-a": synced });
+    const live = signals(true);
+    const counts = { waiting: 1, error: 1, uncertain: 1 };
+    expect(live).toMatchObject({ ...counts, background: rows });
+    expect(live.byNode["node-a"]).toMatchObject(counts);
+    expect(signals(false)).toMatchObject({ waiting: 0, error: 0, uncertain: 0 });
+  });
+
   it("counts visible schedule alerts separately from manual results and drops stale signals", () => {
     const node: NodeInfo = { nodeId: "node-a", name: "mac", role: "local", state: "online", capabilities: [] };
     const rows = { "node-a": [makeSummary({ scheduleSeq: 7, scheduleAlert: "missing" })] };

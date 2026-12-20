@@ -560,10 +560,7 @@ export function computeSidebarSignals(
       }
       // Snooze hides a manual conversation. Its explicit notification still has a deadline.
       if (liveSignals && item.scheduleAlert) schedules.push(item);
-      if (item.background) {
-        background.push(item);
-        continue;
-      }
+      if (item.background) background.push(item);
       if (isSnoozed ? isSnoozed(node.nodeId, item.id) : isServerSnoozedSummary(item)) {
         continue;
       }
