@@ -43,7 +43,7 @@ func TestServeHelpExplainsOptionalAnalysis(t *testing.T) {
 		"opencode-go/deepseek-v4.1-flash high",
 		"OPENCODE_API_KEY",
 		"ZAVOD_ANALYSIS_URL",
-		"ZAVOD_ANALYSIS_MODEL",
+		"explicitly set ZAVOD_ANALYSIS_MODEL=provider/model",
 	} {
 		if !strings.Contains(help.String(), name) {
 			t.Errorf("serve --help does not mention %s", name)

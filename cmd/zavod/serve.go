@@ -128,20 +128,19 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		_, _ = fmt.Fprintln(stderr, "Usage: zavod serve [flags]")
 		fs.PrintDefaults()
 		_, _ = fmt.Fprintln(stderr, `
-Optional session analysis on this node (notifications work without it)
+Optional isolated Pi analysis (reminders and in-chat tasks work without it)
   Set --pi-bin (server Pi binary) and ZAVOD_ANALYSIS_PI (explicit trust
   opt-in for isolated runs without tools) to the same absolute path.
   Leave the Pi launch command and environment overrides empty in Settings.
-  Pi keeps the working session's model and level. Codex and agy use the
-  hosted model by default or the local model configured below.
+  Pi keeps the working session's model and level. For separate analysis
+  from Codex or agy, explicitly set ZAVOD_ANALYSIS_MODEL=provider/model.
     Hosted    The only hosted option for Pi, Codex and agy is
               opencode-go/deepseek-v4.1-flash high. Set OPENCODE_API_KEY
-              and leave both local variables unset.
+              and leave ZAVOD_ANALYSIS_URL unset.
     Local     ZAVOD_ANALYSIS_URL matching the openai-completions baseUrl in
               $PI_CODING_AGENT_DIR/models.json (default ~/.pi/agent/models.json),
               e.g. http://127.0.0.1:8080/v1.
               The local service must accept a placeholder API key.
-              For Codex and agy also set ZAVOD_ANALYSIS_MODEL=provider/model.
   Restart this server, then approve analysis in the session.`)
 	}
 	if err := fs.Parse(args); err != nil {

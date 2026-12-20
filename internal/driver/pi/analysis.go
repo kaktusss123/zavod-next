@@ -70,8 +70,9 @@ func (d *Driver) analysisProvider(model string) (localProvider, error) {
 		return localProvider{}, domain.ErrForbidden
 	}
 	if provider == "opencode-go" {
+		configured := os.Getenv("ZAVOD_ANALYSIS_MODEL")
 		if model != hostedModel || os.Getenv("OPENCODE_API_KEY") == "" ||
-			os.Getenv("ZAVOD_ANALYSIS_URL") != "" || os.Getenv("ZAVOD_ANALYSIS_MODEL") != "" {
+			os.Getenv("ZAVOD_ANALYSIS_URL") != "" || configured != "" && configured != model {
 			return localProvider{}, domain.ErrForbidden
 		}
 		return localProvider{BaseURL: hostedEndpoint, API: "openai-completions"}, nil
@@ -149,15 +150,12 @@ func checkHistoryModel(file, model string) error {
 // A fresh target pins the process and provider before the first history
 // exists. Its private JSONL path is recorded by RecordOpenedNativeSession.
 func (d *Driver) NewAnalysisTarget(sess domain.Session) (domain.AnalysisTarget, error) {
-	// A different harness owns the working thread. Offer the node's
-	// independent Pi profile without inheriting that thread or its options.
+	// A different harness has no Pi model to inherit. An API key alone
+	// must never select a provider for this conversation.
 	if sess.Harness == "codex" || sess.Harness == "agy" {
 		model := os.Getenv("ZAVOD_ANALYSIS_MODEL")
-		if model == "" && os.Getenv("ZAVOD_ANALYSIS_URL") == "" {
-			return d.target("", "", hostedModel, "high", true)
-		}
 		if model == hostedModel {
-			return domain.AnalysisTarget{}, domain.ErrForbidden
+			return d.target("", "", model, "high", true)
 		}
 		return d.target("", "", model, "off", true)
 	}

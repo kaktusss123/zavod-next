@@ -118,6 +118,10 @@ func TestSeparateAnalysisForOtherHarnesses(t *testing.T) {
 		owner := domain.Session{Harness: harness, ModelID: "work", ServiceTier: "fast", ThinkingLevel: "xhigh", NativeSessionID: "work-thread"}
 		t.Setenv("ZAVOD_ANALYSIS_MODEL", "")
 		t.Setenv("ZAVOD_ANALYSIS_URL", "")
+		if _, err := d.NewAnalysisTarget(owner); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("%s implicitly selected a model for separate analysis: %v", harness, err)
+		}
+		t.Setenv("ZAVOD_ANALYSIS_MODEL", hostedModel)
 		target, err := d.NewAnalysisTarget(owner)
 		if err != nil || !target.Fresh || target.HistoryID != "" || target.Endpoint != hostedEndpoint ||
 			target.ModelID != hostedModel || target.ThinkingLevel != "high" {

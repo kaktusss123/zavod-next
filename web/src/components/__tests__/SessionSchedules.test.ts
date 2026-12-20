@@ -168,7 +168,7 @@ it("explains server setup once for both watches and manual playbooks without off
     view.analysisReason = "configuration";
     await refresh("agy");
     expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_URL");
-    expect(dialog.textContent).toContain("ZAVOD_ANALYSIS_MODEL=provider/model");
+    expect(dialog.textContent).toContain("явно задайте ZAVOD_ANALYSIS_MODEL=provider/model");
     expect(dialog.textContent).not.toContain("модель и уровень этого разговора");
     expect(dialog.textContent).toContain("без проверки ключа");
     expect(dialog.textContent).toContain("OPENCODE_API_KEY");

@@ -24,7 +24,7 @@
   <p><code>opencode-go/deepseek-v4.1-flash</code> с уровнем <code>high</code> — единственная поддерживаемая внешняя модель. Нужен <code>OPENCODE_API_KEY</code> в окружении сервера.</p>
   <p><strong>Локальная модель</strong> требует сервера <code>openai-completions</code> без проверки ключа. Задайте <code>ZAVOD_ANALYSIS_URL</code> по полю <code>baseUrl</code> из <code>models.json</code> Pi, например <code>http://127.0.0.1:8080/v1</code>.</p>
   {#if harness !== "pi"}
-    <p>Для локальных разборов из Codex и agy добавьте <code>ZAVOD_ANALYSIS_MODEL=provider/model</code>. Для внешней модели оставьте обе локальные переменные незаданными.</p>
+    <p>Для отдельного разбора из Codex или agy явно задайте <code>ZAVOD_ANALYSIS_MODEL=provider/model</code>. Для внешней модели оставьте <code>ZAVOD_ANALYSIS_URL</code> пустым.</p>
   {/if}
   <p>Перезапустите сервер. После первого ответа откройте «Поручения» в рабочем разговоре. Когда вы добавите наблюдение или сохраните инструкцию, Завод покажет доступность разбора. Справка — <code>zavod serve --help</code>.</p>
 </details>
