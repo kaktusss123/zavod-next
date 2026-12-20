@@ -15,8 +15,9 @@ type sourceCheck struct {
 	scheduleStore
 	domain.WorkspaceInspector
 	domain.ForgeClient
-	snap domain.SourceSnapshot
-	err  error
+	snap           domain.SourceSnapshot
+	err            error
+	reviewDeadline time.Time
 }
 
 func (p *sourceCheck) ScheduleState(context.Context, string) (domain.SessionSchedules, error) {
@@ -25,7 +26,8 @@ func (p *sourceCheck) ScheduleState(context.Context, string) (domain.SessionSche
 func (p *sourceCheck) ProjectHead(context.Context, domain.ProjectRef) (string, error) {
 	return p.snap.Head, p.err
 }
-func (p *sourceCheck) ReviewSnapshot(context.Context, string) (domain.SourceSnapshot, error) {
+func (p *sourceCheck) ReviewSnapshot(ctx context.Context, _ string) (domain.SourceSnapshot, error) {
+	p.reviewDeadline, _ = ctx.Deadline()
 	return p.snap, p.err
 }
 
@@ -34,9 +36,11 @@ func TestAnalysisChecksCurrentSourceAfterStartup(t *testing.T) {
 	e := &Engine{schedules: s, workspace: s, forge: s, scheduleLanes: newScheduleLanes()}
 	r := domain.Schedule{Spec: domain.ScheduleSpec{BindingID: "repo"}, Watch: &domain.ScheduleWatch{Head: "B"}}
 	work := directSendWork{analysisRule: &r}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	check := func(allowed bool) {
 		t.Helper()
-		err := e.verifyObservation(t.Context(), work)
+		err := e.verifyObservation(ctx, work)
 		if (allowed && err != nil) || (!allowed && !errors.Is(err, errObservationChanged)) {
 			t.Fatalf("allowed=%v: %v", allowed, err)
 		}
@@ -53,6 +57,9 @@ func TestAnalysisChecksCurrentSourceAfterStartup(t *testing.T) {
 	check(false)
 	s.snap.Versions = []domain.ScheduleVersion{{ID: "1", State: "approved"}}
 	check(true)
+	if want, _ := ctx.Deadline(); !s.reviewDeadline.Equal(want) {
+		t.Fatalf("shortened review deadline: got %v, want %v", s.reviewDeadline, want)
+	}
 	s.snap.Versions[0].State = "dismissed"
 	check(false)
 }

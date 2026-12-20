@@ -461,8 +461,6 @@ var errObservationChanged = errors.New("observation changed or unavailable")
 // After Pi is ready, re-read the actual source outside write authorization.
 // The short, serialized check below still guards the grant and attachment.
 func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	if w.session.Analysis != nil {
 		d, ok := e.drivers["pi"].(freshAnalysisDriver)
 		if !ok {
@@ -474,6 +472,8 @@ func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error 
 		}
 	}
 	if w.analysisRule.Spec.PlaybookID != "" {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		return e.verifyPlaySource(ctx, w)
 	}
 	r := w.analysisRule
@@ -488,6 +488,8 @@ func (e *Engine) verifyObservation(ctx context.Context, w directSendWork) error 
 		return errObservationChanged
 	}
 	var snap domain.SourceSnapshot
+	// As in polling, the Git and GitHub adapters start their own timeouts
+	// after acquiring the lane. Waiting for another watch must not shorten a read.
 	err = e.watchLane(r.Spec).run(ctx, func() error {
 		var readErr error
 		snap, readErr = e.readSource(ctx, state, r.Spec)
