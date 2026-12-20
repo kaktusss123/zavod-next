@@ -58,7 +58,7 @@ type playbookInput struct {
 // fingerprints stable, including false and empty timing fields.
 type scheduleSpecInput struct {
 	WorkingInbox    bool   `json:"workingInbox,omitempty"`
-	Reason          string `json:"reason" jsonschema:"User instruction or reminder, up to 300 characters."`
+	Reason          string `json:"reason" jsonschema:"Copy the user's full request verbatim including constraints, up to 300 characters."`
 	At              string `json:"at,omitempty" jsonschema:"Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
 	Daily           bool   `json:"daily,omitempty"`
@@ -337,7 +337,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		"Read zavod_schedules first for expectedSeq and targets. Choose the outcome separately from the trigger. "+
 			"Use action=run_agent for any future work (расскажи, что предложили, исправь, запусти тесты). This snoozes this chat after your reply and resumes it with its usual tools and permissions. "+
 			"Use action=notify_only for a simple reminder (просто напомни). It never calls an agent to read or explain anything. "+
-			"Set spec.reason to the user's instruction verbatim. Use spec.reviewUrl from reviewTargets for a new GitHub review, or spec.bindingId from gitTargets for Git HEAD. If exactly one matches, use it. No date or further confirmation required. "+
+			"Use spec.reviewUrl from reviewTargets for a new GitHub review, or spec.bindingId from gitTargets for Git HEAD. If exactly one matches, use it. No date or further confirmation required. "+
 			"Confirm the saved action, condition and how to cancel only after successful registration. "+
 			"For timed work or reminders set spec.at and spec.zone, optionally spec.daily, without a source. "+
 			"Watches continue until cancelled. Optional spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds when provided. Use check to reread. "+
