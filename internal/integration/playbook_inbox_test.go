@@ -1590,7 +1590,7 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Real 10/10 exhaustion on inbox rule: raise limit 1->10, process 9 more items, verify AnalysisPlan="" and 10/11 rejected.
+	// Ten deliveries leave the eleventh object in the same feed.
 	afterR1, err := eng.SessionSchedules(ctx, ownerID)
 	if err != nil {
 		t.Fatal(err)
@@ -1613,6 +1613,7 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 		}
 		allTen = append(allTen, domain.InboxItem{InboxRef: domain.InboxRef{ID: idStr, Version: "1"}, Title: idStr, Body: "body-" + idStr})
 	}
+	allTen = append(allTen, domain.InboxItem{InboxRef: domain.InboxRef{ID: "R11", Version: "1"}, Title: "Eleven", Body: "eleven"})
 	rawTen, err := json.Marshal(allTen)
 	if err != nil {
 		t.Fatal(err)
@@ -1653,19 +1654,36 @@ func TestDailyPlaybookLimitExhaustionAndWatchFreeSignals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var plan string
 	for _, r := range atTen.Rules {
 		if r.ID == resRule.ID {
-			if r.State != domain.SchedulePaused || r.Alert != "analysis_limit" || r.Analysis.Remaining != 0 || r.Analysis.Limit != 10 || r.Analysis.Created != 10 || r.AnalysisPlan != "" {
-				t.Fatalf("expected 10/10 paused exhausted rule without AnalysisPlan, got %+v", r)
+			if r.State != domain.SchedulePaused || r.Alert != "analysis_limit" || r.Analysis.Remaining != 0 || r.Analysis.Limit != 10 || r.Analysis.Created != 10 || r.LastCheck.Unprocessed != 1 {
+				t.Fatalf("expected 10/10 with one unprocessed item, got %+v", r)
 			}
+			plan = r.AnalysisPlan
 		}
 	}
-	for limit, want := range map[int]error{10: domain.ErrConflict, 11: domain.ErrBadRequest} {
+	if plan == "" {
+		t.Fatal("no offer to renew the existing inbox rule")
+	}
+	for limit, want := range map[int]error{10: domain.ErrConflict, 21: domain.ErrBadRequest} {
 		if err := acceptScheduleChangeErr(ctx, eng, ownerID, domain.ScheduleChange{
-			Action: "approve_analysis", RuleID: resRule.ID, Plan: "stale", Limit: limit,
+			Action: "approve_analysis", RuleID: resRule.ID, Plan: plan, Limit: limit,
 		}); !errors.Is(err, want) {
 			t.Fatalf("limit=%d on 10/10 rule: got %v, want %v", limit, err, want)
 		}
+	}
+	mustChange(domain.ScheduleChange{Action: "approve_analysis", RuleID: resRule.ID, Plan: plan, Limit: 11})
+	eleven := mustChange(domain.ScheduleChange{Action: "check", RuleID: resRule.ID})
+	if len(eleven.Results) != len(atTen.Results)+1 || eleven.Results[0].Object.ID != "R11" {
+		t.Fatalf("renewal started from the beginning: %+v", eleven.Results[0])
+	}
+	waitUntil(t, 5*time.Second, "only the eleventh item delivered", func() bool {
+		cur, err := eng.SessionSchedules(ctx, ownerID)
+		return err == nil && cur.Results[0].Analysis.DeliveryState == string(domain.DeliveryStateDelivered)
+	})
+	if err := drv.latestSession(eleven.Results[0].TargetSessionID).completeLatestTurn(ctx, "ok"); err != nil {
+		t.Fatal(err)
 	}
 
 	// Ordinary Git watch with exhausted analysis grant (limit=1) MUST still emit free changed signals.

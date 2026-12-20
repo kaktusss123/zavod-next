@@ -1147,7 +1147,33 @@ it("routes both kinds of reused history to the affected conversation for recover
   } finally { await unmount(component); }
 });
 
-it.each([undefined, "proj"])("offers a new rule at 10/10 without invalid inputs (binding %s)", async bindingId => {
+it("renews the existing inbox after ten items, with at most ten more deliveries", async () => {
+  const { api, component, view, refresh, dialog } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = view.supportsContinuation = true;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:9180/v1", instruction: "Analyze" };
+    const book = { id: "b", name: "Daily", version: 1, text: "Explain" };
+    view.playbooks = [book];
+    view.inboxTargets = [{ bindingId: "repo", name: "Inbox" }];
+    view.rules = [{ id: "stream", sessionId: summary.id, revision: 10, state: "paused", alert: "analysis_limit",
+      spec: { reason: "Daily", zone: "UTC", at: "09:00", daily: true, playbookId: "b", playbookVersion: 1, bindingId: "repo" },
+      instruction: book, analysisPlan: "renew", analysis: { limit: 10, remaining: 0, created: 10, revoked: false },
+    }];
+    await refresh();
+    const card = dialog.querySelector("#schedule-rule-stream")!;
+    expect(card.textContent).not.toContain("Создать новое правило");
+    const input = card.querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect([input.min, input.max, input.value]).toEqual(["11", "20", "11"]);
+    const approve = [...card.querySelectorAll("button")].find(b => b.textContent?.includes("Разрешить авторазбор"))!;
+    approve.click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      action: "approve_analysis", ruleId: "stream", limit: 11, expectedSeq: view.seq, plan: "renew",
+    });
+  } finally { await unmount(component); }
+});
+
+it.each([undefined, "proj"])("offers a new rule on an older owner at 10/10 (binding %s)", async bindingId => {
   const { api, component, view, refresh, dialog } = await open();
   try {
     view.enabled = view.supportsPlaybooks = true;

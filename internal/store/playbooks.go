@@ -189,7 +189,7 @@ func (s *Store) saveScheduleRuns(ctx context.Context, tx *sql.Tx, q *db.Queries,
 		}
 		if res.RuleID != "" {
 			if r == nil || r.ID != res.RuleID || r.Analysis == nil || r.Analysis.Revoked ||
-				r.Analysis.Remaining-r.Analysis.Reserved < len(change.Runs) || r.Analysis.Limit > 10 {
+				r.Analysis.Remaining-r.Analysis.Reserved < len(change.Runs) || r.Analysis.Remaining > 10 {
 				return nil, domain.ErrConflict
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO playbook_attempts(attempt_id,rule_id) VALUES(?,?)", req.AttemptID, res.RuleID); err != nil {

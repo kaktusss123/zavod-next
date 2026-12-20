@@ -1944,6 +1944,7 @@ export interface components {
             playbookId?: string;
             playbookVersion?: number;
             plan?: string;
+            /** @description Cumulative ceiling. Inbox renewals allow up to ten more turns above the spent count. All other grants have a maximum of ten. */
             limit?: number;
             /** Format: int64 */
             resultSeq?: number;

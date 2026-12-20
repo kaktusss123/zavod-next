@@ -4130,17 +4130,19 @@ type RuntimeSettingsScope string
 
 // ScheduleChange defines model for ScheduleChange.
 type ScheduleChange struct {
-	Action          ScheduleChangeAction `json:"action"`
-	ExpectedSeq     int64                `json:"expectedSeq"`
-	Limit           *int                 `json:"limit,omitempty"`
-	Plan            *string              `json:"plan,omitempty"`
-	Playbook        *Playbook            `json:"playbook,omitempty"`
-	PlaybookId      *string              `json:"playbookId,omitempty"`
-	PlaybookVersion *int                 `json:"playbookVersion,omitempty"`
-	ResultSeq       *int64               `json:"resultSeq,omitempty"`
-	RuleId          *string              `json:"ruleId,omitempty"`
-	Spec            *ScheduleSpec        `json:"spec,omitempty"`
-	VersionId       *string              `json:"versionId,omitempty"`
+	Action      ScheduleChangeAction `json:"action"`
+	ExpectedSeq int64                `json:"expectedSeq"`
+
+	// Limit Cumulative ceiling. Inbox renewals allow up to ten more turns above the spent count. All other grants have a maximum of ten.
+	Limit           *int          `json:"limit,omitempty"`
+	Plan            *string       `json:"plan,omitempty"`
+	Playbook        *Playbook     `json:"playbook,omitempty"`
+	PlaybookId      *string       `json:"playbookId,omitempty"`
+	PlaybookVersion *int          `json:"playbookVersion,omitempty"`
+	ResultSeq       *int64        `json:"resultSeq,omitempty"`
+	RuleId          *string       `json:"ruleId,omitempty"`
+	Spec            *ScheduleSpec `json:"spec,omitempty"`
+	VersionId       *string       `json:"versionId,omitempty"`
 }
 
 // ScheduleChangeAction defines model for ScheduleChange.Action.

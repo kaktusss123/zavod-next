@@ -106,7 +106,9 @@ func readPeerSchedules(ctx context.Context, svc domain.ScheduleReader, req sched
 	}
 	if req.ReadVersion < continuationVersion {
 		// A legacy hub would present work with the user's tools as a simple alert.
-		if slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool { return r.Continuation != "" }) ||
+		if slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool {
+			return r.Continuation != "" || r.Analysis != nil && r.Analysis.Limit > 10
+		}) ||
 			slices.ContainsFunc(state.Results, func(r domain.ScheduleResult) bool { return r.Trigger == "continuation" }) {
 			return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 		}

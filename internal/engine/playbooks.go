@@ -175,8 +175,16 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if manual {
 		b = currentBook(state, c.PlaybookID, c.PlaybookVersion)
 	}
-	if !manual && (c.Limit < 1 || c.Limit > 10) {
-		return domain.ErrBadRequest
+	if !manual {
+		// The request carries a cumulative ceiling. Renew the existing feed
+		// without discarding its per-item conversations or granting more than ten turns.
+		maximum := 10
+		if r.Spec.BindingID != "" && r.Analysis != nil && !domain.IsLegacySchedulePeer(ctx) {
+			maximum += r.Analysis.Limit - r.Analysis.Remaining
+		}
+		if c.Limit < 1 || c.Limit > maximum {
+			return domain.ErrBadRequest
+		}
 	}
 	if b == nil || c.Plan == "" || !manual && (!state.Enabled || r.State != domain.SchedulePaused) {
 		return domain.ErrConflict
@@ -235,7 +243,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 			}
 			used = r.Analysis.Limit - r.Analysis.Remaining
 		}
-		if c.Limit <= used || c.Limit < min(10, len(r.Playback.Positions)) {
+		if c.Limit <= used || c.Limit < len(r.Playback.Positions) {
 			return u, domain.ErrConflict
 		}
 		next, err := r.Spec.Next(time.Now())

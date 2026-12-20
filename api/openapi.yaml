@@ -4151,7 +4151,10 @@ components:
         playbookId: { type: string }
         playbookVersion: { type: integer }
         plan: { type: string }
-        limit: { type: integer, minimum: 1, maximum: 10 }
+        limit:
+          type: integer
+          minimum: 1
+          description: Cumulative ceiling. Inbox renewals allow up to ten more turns above the spent count. All other grants have a maximum of ten.
         resultSeq: { type: integer, format: int64, minimum: 1 }
         versionId: { type: string }
         expectedSeq: { type: integer, format: int64, minimum: 0 }

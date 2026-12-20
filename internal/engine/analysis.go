@@ -89,7 +89,7 @@ func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedul
 				continue
 			}
 			if r.Instruction != nil && r.State == domain.SchedulePaused && (r.Spec.BindingID == "" || inboxProject(*state, r.Spec.BindingID) != nil) {
-				if r.Analysis == nil || r.Analysis.Limit-r.Analysis.Remaining < 10 {
+				if r.Spec.BindingID != "" || r.Analysis == nil || r.Analysis.Limit-r.Analysis.Remaining < 10 {
 					state.Rules[i].AnalysisPlan = playPlan(*state, r, *r.Instruction, t, scope)
 				}
 			}

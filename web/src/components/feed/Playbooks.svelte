@@ -184,7 +184,8 @@
     {@const created = grant?.created ?? 0}
     {@const available = grant && !grant.revoked ? Math.max(0, grant.remaining - reserved) : 0}
     {@const exhausted = !!grant && !grant.revoked && grant.remaining <= 0 && reserved === 0}
-    {@const maxReached = used >= 10}
+    {@const renewable = !!file && view.supportsContinuation}
+    {@const maximum = renewable ? used + 10 : 10}
     {@const running = view.results.some(r => r.ruleId === rule.id && pendingAnalysis(r))}
     <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
       <h4 class="font-medium">{rule.spec.reason} · {active ? "Включено" : rule.state === "paused" ? (exhausted ? "На паузе · лимит исчерпан" : "На паузе") : "Отменено"}</h4>
@@ -195,7 +196,7 @@
       {#if grant}
         <div>{grant.revoked ? "Разрешение отозвано · " : ""}Передано {used} из {grant.limit} · резерв {reserved} · доступно {available}</div>
         {#if file}
-          <div>Создано разговоров {created} из {grant.limit}{created >= grant.limit ? ` · ${created >= 10 ? "предел правила" : "лимит разговоров достигнут"}` : ""}</div>
+          <div>Создано разговоров {created} из {grant.limit}{created >= grant.limit ? " · лимит разговоров достигнут" : ""}</div>
         {/if}
       {/if}
       {#if check}
@@ -211,7 +212,7 @@
       {/if}
       {@render analysisIssue(rule)}
       {#if enabled && rule.state === "paused"}
-        {#if maxReached}
+        {#if used >= maximum}
           <div class="space-y-1.5">
             <p>Для продолжения создайте новое правило.{file ? " Оно заново проверит все входящие, включая ранее разобранные." : ""}</p>
             {#if latest}
@@ -220,8 +221,8 @@
           </div>
         {:else if plan}
           {#key plan}
-            {@const minimum = Math.min(10, Math.max(used + 1, created))}
-            {@const limit = limits[plan] ?? Math.min(10, Math.max(minimum, created + 1))}
+            {@const minimum = Math.max(used + 1, created)}
+            {@const limit = limits[plan] ?? Math.min(maximum, Math.max(minimum, created + 1))}
             <details class="space-y-2">
               <summary class="cursor-pointer py-1 text-accent">Условия и разрешение</summary>
               {@render terms(book,file)}
@@ -231,17 +232,19 @@
               {:else if running}
                 <p role="status">Ждём итог текущего разбора. Затем можно подтвердить новый лимит.</p>
               {/if}
-              {#if file && created >= 10}
+              {#if renewable && used > 0}
+                <p>Обработанные заявки сохранятся. Можно разрешить ещё до 10 ходов.</p>
+              {:else if file && !renewable && created >= 10}
                 <p>Создано 10 из 10 разговоров — новые задачи это правило не откроет, но можно повторить непереданные разборы в прежних разговорах или создать новое правило.</p>
                 {#if latest}
                   <button type="button" disabled={busy || editing} onclick={() => prepare(latest, rule, true)}>Создать новое правило · v{latest.version}</button>
                 {/if}
               {/if}
               {#if created > used + 1}<p>Новый лимит учитывает все созданные разговоры, включая непереданные разборы.</p>{/if}
-              <label>Общий лимит ходов ({minimum}–10)
-                <input type="number" min={minimum} max="10" value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
+              <label>Общий лимит ходов ({minimum}–{maximum})
+                <input type="number" min={minimum} max={maximum} value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
               </label>
-              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < minimum || limit > 10 || reserved > 0 || running}
+              <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < minimum || limit > maximum || reserved > 0 || running}
                 onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>Разрешить авторазбор · лимит {Number.isFinite(limit) ? limit : "—"}</button>
             </details>
           {/key}
