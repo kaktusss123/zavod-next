@@ -524,7 +524,19 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
 			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
-			wake = wake || (r.Work != nil && r.Work.Pending != nil) || (stopped && (r.Work != nil || r.AfterTurn != ""))
+			if r.AfterTurn != "" && (stopped || r.Watch == nil && r.Spec.ReviewURL != "") {
+				// The wait was stopped or changed into a potentially silent check.
+				r.AfterTurn = ""
+				wake = true
+			}
+			wake = wake || r.Work != nil && (stopped || r.Work.Pending != nil)
+		} else if state.Enabled && !change.Enabled {
+			for _, rule := range state.Rules {
+				if rule.State == domain.ScheduleActive && rule.AfterTurn != "" {
+					wake = true
+					break
+				}
+			}
 		}
 		if wake {
 			if _, err = clearSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {

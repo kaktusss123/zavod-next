@@ -50,8 +50,10 @@ func (e *Engine) registerSchedule(ctx context.Context, state domain.SessionSched
 		if e.activeScheduleTurn(state.SessionID) != c.OriginTurn {
 			return u, domain.ErrConflict
 		}
-		// Both notifications and agent tasks can put the chat to sleep.
-		u.Rule.AfterTurn = c.OriginTurn
+		// A timed check for a missing review can complete without a signal.
+		if u.Rule.Watch != nil || u.Rule.Spec.ReviewURL == "" {
+			u.Rule.AfterTurn = c.OriginTurn
+		}
 	}
 	if c.Action != "run_agent" {
 		return u, nil

@@ -112,7 +112,7 @@ func TestBranchReviewNeedsConfirmation(t *testing.T) {
 }
 
 func TestReviewNotificationAfterRegistration(t *testing.T) {
-	for _, mode := range []string{"normal", "early", "queued", "unavailable", "operator"} {
+	for _, mode := range []string{"normal", "early", "two", "disabled", "queued", "unavailable", "operator", "old hub", "silent check"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			st, eng, drv, source, id := newReviewChat(t)
@@ -133,14 +133,23 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 				return s
 			}
 			req := domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{Reason: "Remind me", ReviewURL: reviewURL}}
+			at := time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05")
+			if mode == "silent check" {
+				req.Action, req.Spec.At, req.Spec.Zone = "create", at, "UTC"
+			}
 			if mode == "unavailable" {
 				source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
 			}
-			if mode == "operator" {
-				for _, c := range []domain.ScheduleChange{{Action: "enable"}, req} {
-					if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
-						t.Fatal(err)
-					}
+			if mode == "operator" || mode == "old hub" {
+				if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "enable"}); err != nil {
+					t.Fatal(err)
+				}
+				origin := ctx
+				if mode == "old hub" {
+					origin = domain.AgentContext(domain.WithoutPlaybooks(ctx))
+				}
+				if err := acceptScheduleChangeErr(origin, eng, id, req); err != nil {
+					t.Fatal(err)
 				}
 			} else {
 				_, err := eng.OwnSchedules(ctx, id, &req)
@@ -150,6 +159,10 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 			}
 			publish := func() {
 				t.Helper()
+				waitUntil(t, 4*time.Second, "initial poll before publishing a review", func() bool {
+					state, err := st.ScheduleState(ctx, id)
+					return err == nil && len(state.Rules) == 1 && !state.Rules[0].PollAt.IsZero()
+				})
 				info, err := eng.SessionSchedules(ctx, id)
 				if err != nil || len(info.Rules) != 1 || info.Rules[0].Work != nil {
 					t.Fatalf("notification: %+v, %v", info.Rules, err)
@@ -159,8 +172,20 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if mode == "early" {
+			if mode == "early" || mode == "two" {
 				publish()
+			}
+			if mode == "two" {
+				// A second reminder must not hide a result that arrived during registration.
+				info, err := eng.OwnSchedules(ctx, id, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "create", ExpectedSeq: info.Seq,
+					Spec: &domain.ScheduleSpec{Reason: "Later", Zone: "UTC", At: at}})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			if mode == "queued" {
 				send(domain.InputModeQueue)
@@ -172,8 +197,16 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 			if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
 				t.Fatal(err)
 			}
-			if session().SnoozeIndefinite != (mode == "normal") {
+			if session().SnoozeIndefinite != (mode == "normal" || mode == "disabled") {
 				t.Fatal("wrong visibility after the registration turn")
+			}
+			if mode == "disabled" {
+				if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"}); err != nil {
+					t.Fatal(err)
+				}
+				if session().SnoozeIndefinite {
+					t.Fatal("disabling the only reminder stranded the chat")
+				}
 			}
 			if mode == "normal" {
 				publish()

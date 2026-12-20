@@ -60,8 +60,8 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
 	return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: id, Seq: seq})
 }
 
-// The turn ID is a one-shot condition. A later poll or reply cannot put
-// a conversation back to sleep after the user has returned.
+// A result arriving during this turn wins over every new wait, even if
+// already dismissed or followed by another registration in the same turn.
 func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO session_snoozes(session_id,snooze_indefinite,updated_at)
  SELECT s.id,1,? FROM session_schedule_access a JOIN sessions s ON a.session_id=s.id
@@ -69,9 +69,11 @@ func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, n
  AND EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id
    AND r.state='active' AND json_extract(r.spec,'$.afterTurn')=?)
  AND NOT EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id AND r.state='active'
-   AND ((r.alert<>'' AND json_extract(r.spec,'$.afterTurn')=?) OR json_extract(r.spec,'$.work.pending') IS NOT NULL))
+   AND json_extract(r.spec,'$.work.pending') IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM session_schedule_results h WHERE h.session_id=s.id
+   AND h.seq > (SELECT min(seq) FROM stream_events WHERE stream_id=? AND turn_id=?))
  AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE session_id=s.id)
- ON CONFLICT(session_id) DO NOTHING`, formatTime(now), id, turn, turn)
+ ON CONFLICT(session_id) DO NOTHING`, formatTime(now), id, turn, rootStreamID(id), turn)
 	return err
 }
 

@@ -127,7 +127,8 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if c.Limit != 0 || c.Plan != "" {
 		return domain.ErrBadRequest
 	}
-	if domain.IsAgent(ctx) && (c.Action == "run_agent" || c.Action == "create" || c.Action == "watch") {
+	// Older hubs also tag operator commands as agent reads. Only MCP lacks an intake.
+	if intake == nil && domain.IsAgent(ctx) && (c.Action == "run_agent" || c.Action == "create" || c.Action == "watch") {
 		c.OriginTurn = e.activeScheduleTurn(id)
 	}
 	if c.Action == "run_agent" && (c.OriginTurn == "" || c.Spec == nil) {
