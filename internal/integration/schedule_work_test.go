@@ -159,10 +159,7 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 			}
 			publish := func() {
 				t.Helper()
-				waitUntil(t, 4*time.Second, "initial poll before publishing a review", func() bool {
-					state, err := st.ScheduleState(ctx, id)
-					return err == nil && len(state.Rules) == 1 && !state.Rules[0].PollAt.IsZero()
-				})
+				waitUntil(t, 4*time.Second, "initial poll before publishing a review", func() bool { return source.reads.Load() >= 2 })
 				info, err := eng.SessionSchedules(ctx, id)
 				if err != nil || len(info.Rules) != 1 || info.Rules[0].Work != nil {
 					t.Fatalf("notification: %+v, %v", info.Rules, err)

@@ -524,8 +524,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
 			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
-			if r.AfterTurn != "" && (stopped || r.Watch == nil && r.Spec.ReviewURL != "") {
-				// The wait was stopped or changed into a potentially silent check.
+			// An optional Pi analysis moves the watch result into Runs. It still
+			// ends the original wait, as does switching to a potentially silent check.
+			if r.AfterTurn != "" && (stopped || len(change.Runs) > 0 || r.Watch == nil && r.Spec.ReviewURL != "") {
 				r.AfterTurn = ""
 				wake = true
 			}

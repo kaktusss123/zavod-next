@@ -217,9 +217,9 @@ func (m *mutableWatchSources) ProjectHead(context.Context, domain.ProjectRef) (s
 }
 
 func (m *mutableWatchSources) ReviewSnapshot(context.Context, string) (domain.SourceSnapshot, error) {
-	m.reads.Add(1)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads.Add(1)
 	return m.snap, m.err
 }
 
@@ -432,9 +432,9 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 }
 
 func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
-	for _, tc := range []struct{ kind, outcome string }{
-		{"analysis", "failed"}, {"analysis", "uncertain"},
-		{"work", "failed"}, {"work", "uncertain"},
+	for _, tc := range []struct{ kind, outcome, action string }{
+		{"analysis", "failed", ""}, {"analysis", "uncertain", ""}, {"analysis", "failed", "watch"},
+		{"work", "failed", "run_agent"}, {"work", "uncertain", "run_agent"},
 	} {
 		outcome := tc.outcome
 		t.Run(tc.kind+"_"+outcome, func(t *testing.T) {
@@ -471,8 +471,8 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 			}
 			state := read()
 			spec := &domain.ScheduleSpec{BindingID: state.GitTargets[0].BindingID, Reason: "Track HEAD"}
-			if tc.kind == "work" {
-				state, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "run_agent", ExpectedSeq: state.Seq, Spec: spec})
+			if tc.action != "" {
+				state, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: tc.action, ExpectedSeq: state.Seq, Spec: spec})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -483,13 +483,14 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 			if read().Seq != state.Seq {
 				t.Fatal("manual turn invalidated the schedule revision")
 			}
-			if tc.kind == "analysis" {
+			if tc.action == "" {
 				change(domain.ScheduleChange{Action: "enable"})
 				spec.Zone, spec.At = "UTC", time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04")
 				change(domain.ScheduleChange{Action: "watch", Spec: spec})
-				state = read()
+			} else if s, err := st.GetSession(ctx, id); err != nil || !s.SnoozeIndefinite {
+				t.Fatalf("registered wait should snooze the owner: %v", err)
 			}
-			rule := state.Rules[0]
+			rule := read().Rules[0]
 			if tc.kind == "analysis" {
 				change(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 1})
 			}
@@ -514,6 +515,9 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 			}
 			page := read()
 			result := page.Results[0]
+			if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeIndefinite {
+				t.Fatalf("observation should wake the owner: %v", err)
+			}
 			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != tc.kind+"_running" {
 				t.Fatalf("expected running alert, got %q, %v", row.ScheduleAlert, err)
 			}
