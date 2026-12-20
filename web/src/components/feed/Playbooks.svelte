@@ -205,6 +205,7 @@
         {:else}
           {#if !check.newCount && !check.updated && !check.unprocessed && !check.duplicates}<div>Входящих нет</div>{/if}
           <div>Новых {check.newCount} · повторов {check.duplicates} · обновлений {check.updated} · не обработано {check.unprocessed}</div>
+          {#if rule.alert === "changed" && !check.updated}<p class="text-accent">В истории есть обновления заявок.</p>{/if}
           {#if check.reason}<div class="text-status-danger">Пропуск · {reasons[check.reason] ?? check.reason}</div>{/if}
         {/if}
       {/if}

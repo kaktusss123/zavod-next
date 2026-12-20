@@ -122,6 +122,9 @@ it("explains server setup once for both watches and manual playbooks without off
   const { api, dialog, component, view, refresh, button } = await open();
   try {
     view.enabled = view.supportsWatch = view.supportsPlaybooks = true;
+    await refresh();
+    expect(dialog.textContent?.match(/Как настроить разборы/g)).toHaveLength(1);
+    expect(dialog.textContent).not.toContain("Разбор недоступен");
     view.rules = [{
       id: "watch", sessionId: summary.id, revision: 1, state: "active",
       spec: { bindingId: "git", reason: "Look", zone: "UTC", at: "10:00", daily: false },
@@ -161,6 +164,7 @@ it("explains server setup once for both watches and manual playbooks without off
     expect(dialog.textContent).not.toContain("pi_installation");
     expect(api.changeSchedule).not.toHaveBeenCalled();
     view.analysisReason = undefined;
+    view.analysisTarget = { modelId: "local/model", thinkingLevel: "off", endpoint: "http://127.0.0.1:1234", instruction: "Explain the change" };
     await refresh();
     expect(dialog.textContent).not.toContain("Как настроить разборы");
   } finally {
@@ -478,6 +482,7 @@ it("offers recovery when the approved Pi installation changes, including a backg
     view.analysisReason = "analysis_target_changed";
     view.background = {ownerSessionId:"owner", ruleId:"r", resultSeq:3, turnId:"start", objectId:"A", objectVersion:"1", playbookVersion:1};
     await refresh();
+    expect(dialog.textContent).toContain("Напоминания действуют только в этом разговоре");
     expect(dialog.textContent).toContain("Условия запуска Pi изменились");
     expect(dialog.textContent).toContain("Поручения");
     expect(button("Подтвердить новую установку Pi")).toBeUndefined();
@@ -541,6 +546,31 @@ it("explains the charge for a removed target without inviting continuation in th
       expect(button("Продолжить вручную")).toBeUndefined();
       expect(button("Открыть ход")).toBeUndefined();
     }
+  } finally { await unmount(component); }
+});
+
+it("identifies the deleted inbox item and separates its warning from pending updates", async () => {
+  const { api, dialog, component, view, refresh, button } = await open();
+  try {
+    view.enabled = view.supportsPlaybooks = true;
+    const book = { id: "p", name: "Review", version: 1, text: "Check" };
+    view.rules = [{
+      id: "r1", sessionId: summary.id, revision: 1, state: "active", alert: "changed",
+      spec: { reason: "Inbox", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
+      instruction: book,
+      lastCheck: { checkedAt: "2027-01-02", status: "ok", newCount: 0, duplicates: 1, updated: 0, unprocessed: 0 },
+    }];
+    view.problem = {
+      ruleId: "r1", reason: "Inbox", seq: 4, dueAt: "2027-01-01", checkedAt: "2027-01-01", outcome: "changed",
+      object: { id: "A", version: "2" }, analysis: { status: "deleted", reason: "uncertain" },
+    };
+    await refresh();
+    expect(dialog.textContent).toContain("Заявка A · версия 2");
+    expect(dialog.textContent).toContain("В истории есть обновления заявок");
+    expect(button("К проблемному ходу")).toBeUndefined();
+    button("Скрыть этот сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {action:"dismiss", ruleId:"r1", resultSeq:4, expectedSeq:view.seq});
   } finally { await unmount(component); }
 });
 

@@ -110,6 +110,9 @@
   const insert = $derived(onQuote && !view?.archived && !busy && !editingPlaybook ? insertQuote : undefined);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
+  const showAnalysisSetup = $derived(view?.analysisReason
+    ? view.analysisReason.startsWith("pi_") || view.analysisReason === "configuration"
+    : canSchedule && view?.supportsPlaybooks && !view.analysisOnly && !view.analysisTarget);
 
   const current = $derived(view?.rules.find((rule) => rule.id === draft?.base?.id));
   const conflict = $derived(draft?.base && draft.base.revision !== current?.revision);
@@ -491,6 +494,7 @@
                 {@const problem = view.problem}
                 <section class="space-y-2 rounded-lg border border-status-danger/60 p-3">
                   <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
+                  {#if problem.object}<p>Заявка {problem.object.id} · версия {problem.object.version}</p>{/if}
                   {#if problem.analysis}{analysisText(problem.analysis)} · {formatTime(problem.checkedAt)}{/if}
                   <div class="flex flex-wrap gap-1">
                     {#if problem.analysis?.turnId && !missing(problem.targetSessionId)}<button disabled={editingPlaybook} onclick={() => follow(problem.targetSessionId ?? summary.id,problem.analysis?.turnId)}>К проблемному ходу</button>{/if}
@@ -502,6 +506,7 @@
                 {@const bg = view.background}
                 <div class="space-y-2">
                   <strong>{backgroundLabel(bg)}</strong>
+                  <p>Напоминания действуют только в этом разговоре. Запустить из него ещё один разбор нельзя.</p>
                   <div class="flex flex-wrap gap-1">
                     <button disabled={editingPlaybook} onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
                     {#if missing(bg.ownerSessionId)}
@@ -536,7 +541,7 @@
               {#if !view.analysisOnly && view.analysisReason}
                 <p>Разбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
-              {#if view.analysisReason?.startsWith("pi_") || view.analysisReason === "configuration"}
+              {#if showAnalysisSetup}
                 <AnalysisSetup {owner} harness={summary.harness} />
               {/if}
               {#if !view.enabled && !view.analysisOnly}
