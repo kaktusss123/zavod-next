@@ -293,9 +293,9 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"save_playbook", "action=wait", "spec.daily=true"} {
+	for _, term := range []string{"save_playbook", "action=watch", "action=create", "action=wait", "spec.daily=true"} {
 		if !strings.Contains(tool.Description, term) {
-			t.Errorf("missing playbook guidance: %s", term)
+			t.Errorf("missing schedule guidance: %s", term)
 		}
 	}
 }

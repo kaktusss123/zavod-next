@@ -77,8 +77,11 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		}
 	}
 	info, err := eng.OwnSchedules(ctx, id, nil)
-	if err != nil || len(info.ReviewTargets) != 1 {
+	if err != nil || !info.Enabled || len(info.ReviewTargets) != 1 {
 		t.Fatalf("initial targets: %+v, %v", info, err)
+	}
+	if op, err := eng.SessionSchedules(ctx, id); err != nil || op.Enabled || !op.Unconfigured || op.Seq != info.Seq {
+		t.Fatalf("listing tools changed operator settings: %+v, %v", op, err)
 	}
 	req.ExpectedSeq = info.Seq
 	resp, err := eng.OwnSchedules(ctx, id, &req)

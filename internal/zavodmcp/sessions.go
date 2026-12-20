@@ -40,7 +40,7 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"wait, create, watch, check, edit, pause, resume, cancel or save_playbook."`
+	Action      string             `json:"action" jsonschema:"Notify only with watch (event) or create (time). Use wait for a requested agent turn. Also check, edit, pause, resume, cancel or save_playbook."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
 	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for wait, create, watch and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for wait, create, watch and edit only."`
@@ -334,10 +334,11 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"A fresh session (seq=0) can register its first task directly in the current turn. If access is denied, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first for expectedSeq and targets. For user-requested follow-up in this conversation (следи за MR, объясни замечания, исправь, выполни позже), use action=wait. "+
+		"Read zavod_schedules first for expectedSeq and targets. For notification only (просто напомни, только уведомление), use action=watch for events or action=create for time. "+
+			"Use action=wait only when asked to do work (расскажи, что предложили, исправь, выполни позже). This snoozes this chat after your reply and runs the agent here with its usual tools and permissions. "+
 			"Set spec.reason to the user's instruction verbatim. Use spec.reviewUrl from reviewTargets for a new GitHub review, or spec.bindingId from gitTargets for Git HEAD. If exactly one matches, use it. No date or further confirmation required. "+
-			"The server snoozes this conversation after your reply and resumes it with its usual tools and permissions. Confirm the saved condition, instruction and how to cancel. Never claim to be watching without successful registration. "+
-			"For timed work use wait with spec.at and spec.zone, optionally spec.daily, without a source. For notification only (просто напомни), use watch for events or create for time. "+
+			"Confirm the saved action, condition and how to cancel only after successful registration. "+
+			"For timed work or reminders set spec.at and spec.zone, optionally spec.daily, without a source. "+
 			"Watches continue until cancelled. Optional spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds when provided. Use check to reread. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to wait. Existing tasks keep their chosen version. "+
 			"For a paused inbox draft, use create with the playbook ID, version, spec.daily=true, spec.workingInbox=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+

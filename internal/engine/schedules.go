@@ -64,7 +64,11 @@ func (e *Engine) OwnSchedules(ctx context.Context, id string, change *domain.Sch
 	if state.Archived {
 		return domain.SessionSchedules{}, fmt.Errorf("%w: session is archived; only the operator can unarchive this session and enable schedules via «Поручения» → «Включить поручения»", domain.ErrForbidden)
 	}
-	if !state.Enabled && (!state.Unconfigured || e.activeScheduleTurn(id) == "") {
+	// Report effective access for this turn. A read does not opt the session in.
+	if state.Unconfigured && e.activeScheduleTurn(id) != "" {
+		state.Enabled = true
+	}
+	if !state.Enabled {
 		return domain.SessionSchedules{}, fmt.Errorf("%w: schedules are disabled for this session; only the operator can enable them in the current active session via «Поручения» → «Включить поручения»", domain.ErrForbidden)
 	}
 	return state, nil
