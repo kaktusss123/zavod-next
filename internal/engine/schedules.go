@@ -12,6 +12,7 @@ import (
 
 type scheduleStore interface {
 	domain.ScheduleReader
+	ScheduleRequest(context.Context, string, string) (string, error)
 	ScheduleState(context.Context, string) (domain.SessionSchedules, error)
 	ScheduleResult(context.Context, string, string, int64) (domain.ScheduleResult, error)
 	WakeWatches(context.Context) error

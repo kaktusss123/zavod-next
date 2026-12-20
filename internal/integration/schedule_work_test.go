@@ -152,9 +152,13 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				_, err := eng.OwnSchedules(ctx, id, &req)
+				req.Spec.Reason = ""
+				saved, err := eng.OwnSchedules(ctx, id, &req)
 				if (err != nil) != (mode == "unavailable") {
 					t.Fatalf("registration: %v", err)
+				}
+				if err == nil && (len(saved.Rules) != 1 || saved.Rules[0].Spec.Reason != "Remind me") {
+					t.Fatalf("reminder did not retain the user message: %+v", saved.Rules)
 				}
 			}
 			publish := func() {
@@ -220,6 +224,31 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 	}
 }
 
+func TestReviewRegistrationRechecksInputAfterSourceRead(t *testing.T) {
+	ctx := t.Context()
+	_, eng, drv, source, id := newReviewChat(t)
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(),
+		Text: "Fix the review and commit", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	turn := drv.latestSession(id).inputs()[0].TurnID
+	source.beforeReview = func() {
+		text := "Only run tests. Do not commit."
+		if _, err := eng.SteerSession(ctx, domain.SteerSessionCmd{SessionID: id, CommandID: uuid.NewString(),
+			ExpectedTurnID: turn, Text: &text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := &domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL}}
+	if _, err := eng.OwnSchedules(ctx, id, req); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("expected explicit text after a follow-up, got %v", err)
+	}
+	info, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil || len(info.Rules) != 0 || len(drv.latestSession(id).inputs()) != 2 {
+		t.Fatalf("unexpected registration: %+v, %v", info.Rules, err)
+	}
+}
+
 func TestScheduleWorkInOriginalSession(t *testing.T) {
 	ctx := t.Context()
 	st, eng, drv, source, id := newReviewChat(t)
@@ -238,7 +267,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		return s
 	}
 	instruction := "Only run tests when the review arrives.\n" + strings.Repeat("Check the full suite. ", 16) + "\nDo not commit or publish."
-	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{Reason: instruction, ReviewURL: reviewURL}}
+	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL}}
 	if _, err := eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("idle agent: %v", err)
 	}
@@ -268,9 +297,10 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		t.Fatalf("registration: %+v, %v", resp, err)
 	}
 	rule := resp.Rules[0]
-	if rule.Spec.Reason != instruction {
+	if rule.Spec.Reason != instruction || req.Spec.Reason != "" {
 		t.Fatalf("registration did not return the full instruction: %q", rule.Spec.Reason)
 	}
+	req.Spec.Reason = instruction
 	req.ExpectedSeq = resp.Seq
 	if _, err = eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("duplicate wait: %v", err)
@@ -316,6 +346,12 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	state, err := eng.OwnSchedules(ctx, id, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The scheduled delivery is a user-role event but not a new user request.
+	again := domain.ScheduleChange{Action: "run_agent", ExpectedSeq: state.Seq,
+		Spec: &domain.ScheduleSpec{Zone: "UTC", At: "12:00", Daily: true}}
+	if _, err := eng.OwnSchedules(ctx, id, &again); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("scheduled input became a new task: %v", err)
 	}
 	edit := domain.ScheduleChange{Action: "edit", RuleID: rule.ID, ExpectedSeq: state.Seq,
 		Spec: &domain.ScheduleSpec{Reason: "Summarize the next review", ReviewURL: reviewURL}}

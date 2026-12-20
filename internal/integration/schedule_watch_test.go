@@ -196,10 +196,11 @@ func TestScheduleWatch(t *testing.T) {
 type mutableWatchSources struct {
 	*workspace.Inspector
 	*forge.Client
-	mu    sync.Mutex
-	snap  domain.SourceSnapshot
-	err   error
-	reads atomic.Int32
+	beforeReview func()
+	mu           sync.Mutex
+	snap         domain.SourceSnapshot
+	err          error
+	reads        atomic.Int32
 }
 
 func (m *mutableWatchSources) set(snap domain.SourceSnapshot, err error) {
@@ -219,6 +220,10 @@ func (m *mutableWatchSources) ProjectHead(context.Context, domain.ProjectRef) (s
 func (m *mutableWatchSources) ReviewSnapshot(context.Context, string) (domain.SourceSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.beforeReview != nil {
+		m.beforeReview()
+		m.beforeReview = nil
+	}
 	m.reads.Add(1)
 	return m.snap, m.err
 }

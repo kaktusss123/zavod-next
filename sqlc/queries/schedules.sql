@@ -224,6 +224,12 @@ LEFT JOIN session_schedules shown ON shown.id=(
  ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1)
 WHERE a.session_id IN (sqlc.arg(target), sqlc.arg(owner)) OR sqlc.arg(target) = '';
 
+-- name: ScheduleTurnMessages :many
+SELECT payload_json FROM stream_events
+WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'message'
+  AND json_extract(payload_json, '$.role') = 'user'
+LIMIT 2;
+
 -- name: ScheduleToolName :one
 SELECT CAST(json_extract(payload_json, '$.name') AS TEXT) AS name
 FROM stream_events

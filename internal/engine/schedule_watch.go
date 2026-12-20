@@ -58,7 +58,7 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 	if err != nil {
 		return err
 	}
-	candidate, err := scheduleChange(state, c, intake != nil, time.Now())
+	candidate, err := e.prepareSchedule(ctx, state, c, intake != nil, time.Now())
 	if err != nil {
 		return err
 	}
@@ -74,7 +74,7 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 			return err
 		}
 		started := time.Now().UTC()
-		if _, err = scheduleChange(before, c, intake != nil, started); err != nil {
+		if _, err = e.prepareSchedule(ctx, before, c, intake != nil, started); err != nil {
 			return err
 		}
 		snap, err := e.readSource(ctx, before, *c.Spec)

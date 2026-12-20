@@ -39,10 +39,25 @@ func workTrigger(r domain.Schedule) domain.ScheduleSpec {
 	return s
 }
 
+func (e *Engine) prepareSchedule(ctx context.Context, state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {
+	// A follow-up can arrive in the same turn while a watch reads its source.
+	// Resolve the text again at commit, leaving the caller's spec untouched.
+	if c.OriginTurn != "" && c.Spec != nil && c.Spec.Reason == "" {
+		text, err := e.schedules.ScheduleRequest(ctx, state.SessionID, c.OriginTurn)
+		if err != nil {
+			return domain.ScheduleUpdate{}, err
+		}
+		spec := *c.Spec
+		spec.Reason = text
+		c.Spec = &spec
+	}
+	return scheduleChange(state, c, operator, now)
+}
+
 // A new wait is authorized by the working agent in its own turn. Never
 // upgrade a saved notification or reuse a restricted Pi approval.
 func (e *Engine) registerSchedule(ctx context.Context, state domain.SessionSchedules, c domain.ScheduleChange, operator bool, now time.Time) (domain.ScheduleUpdate, error) {
-	u, err := scheduleChange(state, c, operator, now)
+	u, err := e.prepareSchedule(ctx, state, c, operator, now)
 	if err != nil {
 		return u, err
 	}

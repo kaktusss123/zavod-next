@@ -553,6 +553,42 @@ func (q *Queries) ScheduleToolName(ctx context.Context, arg ScheduleToolNamePara
 	return name, err
 }
 
+const scheduleTurnMessages = `-- name: ScheduleTurnMessages :many
+SELECT payload_json FROM stream_events
+WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'message'
+  AND json_extract(payload_json, '$.role') = 'user'
+LIMIT 2
+`
+
+type ScheduleTurnMessagesParams struct {
+	SessionID string
+	StreamID  string
+	TurnID    string
+}
+
+func (q *Queries) ScheduleTurnMessages(ctx context.Context, arg ScheduleTurnMessagesParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, scheduleTurnMessages, arg.SessionID, arg.StreamID, arg.TurnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var payload_json string
+		if err := rows.Scan(&payload_json); err != nil {
+			return nil, err
+		}
+		items = append(items, payload_json)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const scheduleWatchResult = `-- name: ScheduleWatchResult :one
 SELECT result FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?
 `

@@ -9,6 +9,40 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestScheduleRequestOnlyCopiesOnePlainUserMessage(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	add := func(turn, extra string) {
+		t.Helper()
+		_, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+			StreamID: "root", TurnID: turn, Kind: domain.StreamEventKindMessage,
+			PayloadJSON: json.RawMessage(`{"kind":"message","role":"user","deliveryAttemptId":"a","text":"original"` + extra + `}`),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("one", "")
+	add("mixed", "")
+	add("mixed", `,"inputMode":"steer"`)
+	add("file", `,"attachments":[{}]`)
+	add("secret", `,"secretFiles":[{}]`)
+	add("system", `,"origin":"update_resume"`)
+	for _, turn := range []string{"missing", "mixed", "file", "secret", "system"} {
+		if text, err := s.ScheduleRequest(ctx, id, turn); !errors.Is(err, domain.ErrBadRequest) || text != "" {
+			t.Errorf("%s: expected explicit text to be required, got %q, %v", turn, text, err)
+		}
+	}
+	if text, err := s.ScheduleRequest(ctx, id, "one"); err != nil || text != "original" {
+		t.Fatalf("plain request: %q, %v", text, err)
+	}
+}
+
 func TestScheduleToolPermission(t *testing.T) {
 	for _, tc := range []struct {
 		name, arguments string

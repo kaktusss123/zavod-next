@@ -286,10 +286,10 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 			t.Errorf("missing playbook.%s", key)
 		}
 	}
-	if required := fields["spec"].Required; !slices.Equal(required, []string{"reason"}) {
-		t.Errorf("a linked review watch needs only its URL and the user request, required fields: %v", required)
+	if required := fields["spec"].Required; len(required) != 0 {
+		t.Errorf("a linked review watch may use the current message with just a URL, required fields: %v", required)
 	}
-	for _, key := range []string{"playbookId", "playbookVersion", "workingInbox", "reviewUrl", "bindingId", "daily", "at", "zone"} {
+	for _, key := range []string{"reason", "playbookId", "playbookVersion", "workingInbox", "reviewUrl", "bindingId", "daily", "at", "zone"} {
 		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
 			t.Errorf("missing or undocumented spec.%s", key)
 		}

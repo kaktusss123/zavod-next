@@ -130,6 +130,23 @@ func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleS
 	}
 }
 
+// A turn may contain follow-up input. Only a single plain user message
+// can be used as a whole instruction without guessing which text to keep.
+func (s *Store) ScheduleRequest(ctx context.Context, id, turn string) (string, error) {
+	rows, err := db.New(s.readers).ScheduleTurnMessages(ctx, db.ScheduleTurnMessagesParams{
+		SessionID: id, StreamID: rootStreamID(id), TurnID: turn,
+	})
+	if err != nil {
+		return "", mapSQLiteErr(err, "read schedule request")
+	}
+	var msg domain.MessageEventPayload
+	if len(rows) != 1 || json.Unmarshal([]byte(rows[0]), &msg) != nil ||
+		msg.Origin != "" || msg.DeliveryAttemptID == "" || len(msg.Attachments) > 0 || len(msg.SecretFiles) > 0 {
+		return "", fmt.Errorf("%w: task not saved, supply the exact instruction in spec.reason for this turn", domain.ErrBadRequest)
+	}
+	return msg.Text, nil
+}
+
 func (s *Store) SessionSchedules(ctx context.Context, id string) (domain.SessionSchedules, error) {
 	return s.SchedulePage(ctx, id, 0)
 }

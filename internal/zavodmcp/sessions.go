@@ -58,7 +58,7 @@ type playbookInput struct {
 // fingerprints stable, including false and empty timing fields.
 type scheduleSpecInput struct {
 	WorkingInbox    bool   `json:"workingInbox,omitempty"`
-	Reason          string `json:"reason" jsonschema:"Copy the user's full request verbatim, including all constraints. Maximum 4000 characters. Never summarize or truncate to fit."`
+	Reason          string `json:"reason,omitempty" jsonschema:"Omit if the current message is one complete task. For confirmations, edits, inbox drafts or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
 	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
 	Daily           bool   `json:"daily,omitempty"`
@@ -335,9 +335,11 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"Register a watch with zavod_schedule_change even at seq=0. No date is needed. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first. Use action=run_agent for any work later (even just tests) with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
+		"Read zavod_schedules first. If this message is one complete task, omit spec.reason. The server saves it exactly and keeps chat history. "+
+			"After a confirmation or clarification, set spec.reason to the original instruction with all constraints, or ask for it if unclear. "+
+			"Use action=run_agent for any work later (even just tests) with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
 			"Use action=notify_only only for a reminder. It will never resume you. Both snooze this chat after your reply. Quote the saved spec.reason verbatim to the user and confirm which mode was saved. "+
-			"For new reviews use {action, expectedSeq: seq, spec: {reviewUrl: <exact confirmed GitHub URL from reviewTargets>, reason: <verbatim user request>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
+			"For new reviews use {action, expectedSeq: seq, spec: {reviewUrl: <exact confirmed GitHub URL from reviewTargets>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
 			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
 			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
