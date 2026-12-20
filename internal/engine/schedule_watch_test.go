@@ -1,11 +1,52 @@
 package engine
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func TestContinuationChanges(t *testing.T) {
+	const url = "https://github.com/acme/app/pull/42"
+	now := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	active := domain.Schedule{
+		ID: "first", State: domain.ScheduleActive, Work: &domain.ScheduleWork{}, Watch: &domain.ScheduleWatch{},
+		Spec: domain.ScheduleSpec{Reason: "Explain the review", ReviewURL: url, At: "2026-07-01T11:00", Zone: "UTC"},
+	}
+	state := domain.SessionSchedules{Enabled: true, ReviewTargets: []string{url}, Rules: []domain.Schedule{active}}
+	edit := active.Spec
+	edit.Reason = "Explain and check the tests"
+	res, err := scheduleChange(state, domain.ScheduleChange{Action: "edit", RuleID: active.ID, Spec: &edit}, false, now)
+	if err != nil || res.Rule.NextAt != nil {
+		t.Errorf("editing the instruction restored a spent deadline: %+v %v", res.Rule, err)
+	}
+	edit.At = "2026-07-01T12:00"
+	res, err = scheduleChange(state, domain.ScheduleChange{Action: "edit", RuleID: active.ID, Spec: &edit}, false, now)
+	if err != nil || res.Rule.NextAt == nil || !res.Rule.NextAt.Equal(now.Add(2*time.Hour)) {
+		t.Errorf("explicit new deadline: %+v %v", res.Rule, err)
+	}
+	other := active
+	other.ID = "second"
+	other.State = domain.SchedulePaused
+	state.Rules = append(state.Rules, other)
+	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "resume", RuleID: other.ID}, false, now); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("resumed duplicate: %v", err)
+	}
+	state.Rules[1].State = domain.ScheduleActive
+	state.Rules[1].Spec.Reason = edit.Reason
+	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "edit", RuleID: other.ID, Spec: &active.Spec}, false, now); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("edited duplicate: %v", err)
+	}
+	s := domain.ScheduleSpec{Reason: "Report", Daily: true, Zone: "UTC", At: "11:00"}
+	due := now.Add(time.Hour)
+	state.Rules = []domain.Schedule{{ID: "daily", State: domain.ScheduleActive, Work: active.Work, Spec: s, NextAt: &due}}
+	s.At = "11:00:00"
+	if _, err := scheduleChange(state, domain.ScheduleChange{Action: "wait", Spec: &s, OriginTurn: "t"}, false, now); !errors.Is(err, domain.ErrConflict) {
+		t.Errorf("equivalent timer: %v", err)
+	}
+}
 
 func TestObservationDeadline(t *testing.T) {
 	due := time.Unix(200, 0).UTC()

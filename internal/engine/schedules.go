@@ -181,14 +181,10 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		// An explicit disable always has an access row, including across restarts.
 		state.Enabled = true
 	}
-	if c.Action == "wait" {
+	wait := c.Action == "wait"
+	if wait {
 		if operator || c.OriginTurn == "" || c.Spec == nil {
 			return domain.ScheduleUpdate{}, domain.ErrForbidden
-		}
-		for _, r := range state.Rules {
-			if r.Work != nil && r.State == domain.ScheduleActive && r.Spec == *c.Spec {
-				return domain.ScheduleUpdate{}, fmt.Errorf("%w: this task is already active (%s); no retry needed", domain.ErrConflict, r.ID)
-			}
 		}
 		c.Action = "create"
 		if c.Spec.BindingID != "" || c.Spec.ReviewURL != "" {
@@ -279,8 +275,13 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			}
 			rule.Alert = ""
 		}
+		old := rule.Spec
 		rule.Spec = *c.Spec
 		if rule.Watch != nil {
+			// Copying the rule to edit its instruction must not re-arm a deadline.
+			if rule.NextAt == nil && old.At == rule.Spec.At && old.Zone == rule.Spec.Zone {
+				rule.Spec.At, rule.Spec.Zone = "", ""
+			}
 			if err := setWatchDeadline(&rule, now); err != nil {
 				return update, err
 			}
@@ -324,6 +325,13 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	if rule.Analysis != nil && (c.Action == "edit" || c.Action == "cancel" || c.Action == "pause") {
 		rule.Analysis.Revoked = true
+	}
+	if wait || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
+		for _, r := range state.Rules {
+			if r.Work != nil && r.ID != rule.ID && r.State == domain.ScheduleActive && workTrigger(r) == workTrigger(rule) {
+				return update, fmt.Errorf("%w: this task is already active (%s); no retry needed", domain.ErrConflict, r.ID)
+			}
+		}
 	}
 	update.Rule = &rule
 	return update, nil
