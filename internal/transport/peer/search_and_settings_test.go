@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -76,6 +77,18 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 			t.Fatalf("ListPeerNodes = %+v (%v), want search+settings true and AutoRenameEnabled false", peers, err)
 		}
 
+		shell := make(chan []domain.SessionSummary, 4)
+		unsubShell := nodeA.hub.SubscribeHubEvents(func(ev HubEvent) {
+			if ev.NodeID != "node-b" {
+				return
+			}
+			if ev.ShellSnapshot != nil {
+				shell <- ev.ShellSnapshot.Items
+			} else if ev.ShellDelta != nil {
+				shell <- ev.ShellDelta.Upserts
+			}
+		})
+
 		created, err := nodeA.hub.CreateSession(ctx, "node-b", domain.CreateSessionCmd{
 			Title:   "PeerFtsNeedle session",
 			Harness: "codex",
@@ -83,6 +96,18 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateSession: %v", err)
 		}
+
+		// Creation can force a shell resync. Wait for the live subscription
+		// before triggering the ephemeral title events this test observes.
+		for seen := false; !seen; {
+			select {
+			case rows := <-shell:
+				seen = slices.ContainsFunc(rows, func(row domain.SessionSummary) bool { return row.ID == created.Session.ID })
+			case <-ctx.Done():
+				t.Fatal("peer shell did not publish the created session")
+			}
+		}
+		unsubShell()
 
 		searchRes, err := nodeA.hub.SearchSessions(ctx, "node-b", "PeerFtsNeedle", 10, true)
 		if err != nil {

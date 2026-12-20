@@ -199,6 +199,14 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 			return err
 		}
 		summary.Task = task
+		// Skip the full signal query for ordinary sessions while preserving
+		// the same zero sequence as the shell snapshot.
+		if _, err := q.ScheduleAccess(ctx, sessionID); errors.Is(err, sql.ErrNoRows) {
+			applyScheduleSignal(&summary, db.ListScheduleSignalsRow{})
+			return nil
+		} else if err != nil {
+			return err
+		}
 		signals, err := scheduleSignals(ctx, tx, q, sessionID)
 		if err != nil {
 			return err
