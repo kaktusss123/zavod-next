@@ -94,7 +94,7 @@ func TestAnalysisRequiresOwnerAndHubSupport(t *testing.T) {
 }
 
 func TestContinuationRequiresAwareHub(t *testing.T) {
-	for _, version := range []int{watchReadVersion, isolatedAnalysisVersion, continuationVersion} {
+	for _, version := range []int{watchReadVersion, isolatedAnalysisVersion, 6, continuationVersion} {
 		responder := localResponder{scheduleVersion: version}
 		if domain.IsLegacySchedulePeer(responder.accessContext(t.Context(), true)) != (version < continuationVersion) {
 			t.Errorf("wrong command access for v%d", version)
@@ -106,8 +106,10 @@ func TestContinuationRequiresAwareHub(t *testing.T) {
 		{Results: []domain.ScheduleResult{{Trigger: "continuation"}}},
 	} {
 		svc := &scheduleReadEngine{state: state}
-		if _, err := readPeerSchedules(t.Context(), svc, scheduleRequest{SessionID: "s", ReadVersion: isolatedAnalysisVersion}); !errors.Is(err, domain.ErrUnsupportedCapability) {
-			t.Fatal(err)
+		for _, version := range []int{isolatedAnalysisVersion, 6} {
+			if _, err := readPeerSchedules(t.Context(), svc, scheduleRequest{SessionID: "s", ReadVersion: version}); !errors.Is(err, domain.ErrUnsupportedCapability) {
+				t.Fatalf("v%d: %v", version, err)
+			}
 		}
 		if _, err := readPeerSchedules(t.Context(), svc, scheduleRequest{SessionID: "s", ReadVersion: continuationVersion}); err != nil {
 			t.Fatal(err)

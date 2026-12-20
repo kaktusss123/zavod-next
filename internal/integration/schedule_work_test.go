@@ -174,15 +174,13 @@ func TestScheduleTimerPreservesManualChoices(t *testing.T) {
 	t.Run("revoke before write", func(t *testing.T) { runTimerWithQueue(t, true) })
 }
 
-func runTimerWithQueue(t *testing.T, revoke bool) {
-	ctx := t.Context()
-	drv := newGuardedAnalysisDriver()
-	// Hold the reserved turn immediately before the actual driver write.
+// Hold the reserved turn immediately before the actual driver write.
+func holdScheduledWrite(drv *scriptedDriver, prefix string) (<-chan struct{}, chan<- struct{}) {
 	reserved := make(chan struct{})
 	release := make(chan struct{})
 	original := drv.onSend
 	drv.onSend = func(s *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
-		if strings.HasPrefix(input.Text, "Session task: ") {
+		if strings.HasPrefix(input.Text, prefix) {
 			close(reserved)
 			select {
 			case <-release:
@@ -192,6 +190,13 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 		}
 		return original(s, ctx, input, guard)
 	}
+	return reserved, release
+}
+
+func runTimerWithQueue(t *testing.T, revoke bool) {
+	ctx := t.Context()
+	drv := newGuardedAnalysisDriver()
+	reserved, release := holdScheduledWrite(drv.scriptedDriver, "Session task: ")
 	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
 	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Timer", Harness: "pi"})
@@ -265,9 +270,20 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 }
 
 func TestWorkingInboxWithoutPi(t *testing.T) {
+	for _, action := range []string{"update", "stop", "queue", "revoke", "change model"} {
+		t.Run(action, func(t *testing.T) { runWorkingInbox(t, action) })
+	}
+}
+
+func runWorkingInbox(t *testing.T, action string) {
 	ctx := t.Context()
 	drv := newGuardedAnalysisDriver().scriptedDriver
 	drv.name = "codex"
+	var reserved <-chan struct{}
+	var release chan<- struct{}
+	if action != "update" && action != "stop" {
+		reserved, release = holdScheduledWrite(drv, "Playbook ")
+	}
 	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
 	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
 	dir := t.TempDir()
@@ -312,10 +328,80 @@ func TestWorkingInboxWithoutPi(t *testing.T) {
 	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "edit", Spec: &spec, RuleID: r.ID}); err == nil {
 		t.Fatal("a stream cannot change its session type")
 	}
-	change(domain.ScheduleChange{Action: "approve_analysis", RuleID: r.ID, Plan: r.AnalysisPlan, Limit: 4})
+	approve := domain.ScheduleChange{Action: "approve_analysis", RuleID: r.ID, Plan: r.AnalysisPlan, Limit: 4}
+	if err := acceptScheduleChangeErr(ctx, eng, id, approve); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("legacy approval for an ordinary conversation: %v", err)
+	}
+	approve.WorkingInbox = true
+	change(approve)
 	check := domain.ScheduleChange{Action: "check", RuleID: r.ID}
 	const a = `{"id":"A","version":"1","title":"Price","body":"alpha"}`
 	const b = `{"id":"B","version":"1","title":"Date","body":"beta"}`
+	if action == "stop" {
+		if err := eng.StopSession(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "Continue manually"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+			t.Fatal(err)
+		}
+		after, err := eng.SessionSchedules(ctx, id)
+		if err != nil || after.Rules[0].State != domain.SchedulePaused || !after.Rules[0].Analysis.Revoked || after.Rules[0].AnalysisPlan == "" {
+			t.Fatalf("manual work resumed an inbox after Stop: %+v, %v", after.Rules, err)
+		}
+		return
+	}
+	if reserved != nil {
+		write("[" + a + "]")
+		target := change(check).Results[0].TargetSessionID
+		select {
+		case <-reserved:
+		case <-time.After(5 * time.Second):
+			t.Fatal("item not admitted")
+		}
+		chat := drv.latestSession(target)
+		if action == "change model" {
+			model := "other"
+			_, err = eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: target, ModelID: &model})
+		} else {
+			_, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: target, CommandID: uuid.NewString(), Mode: domain.InputModeQueue, Text: "Manual task"})
+			if err == nil && action == "revoke" {
+				err = acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: r.ID})
+			}
+		}
+		close(release)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 3*time.Second, "item delivery decision", func() bool {
+			view, err := eng.SessionSchedules(ctx, id)
+			if err != nil || view.Rules[0].Analysis.Reserved != 0 {
+				return false
+			}
+			if (view.Results[0].Analysis.DeliveryState == "not_sent") != (action != "queue") {
+				t.Fatalf("unexpected delivery: %+v", view.Results[0].Analysis)
+			}
+			return true
+		})
+		if action == "change model" {
+			if len(chat.inputs()) != 0 {
+				t.Fatal("item delivered with unapproved settings")
+			}
+			return
+		}
+		if action == "queue" {
+			if err := chat.completeLatestTurn(ctx, "Checked"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		waitUntil(t, 3*time.Second, "manual task", func() bool {
+			inputs := chat.inputs()
+			return len(inputs) > 0 && inputs[len(inputs)-1].Text == "Manual task"
+		})
+		return
+	}
 	write("[" + a + "," + b + "," + a + "]")
 	two := change(check)
 	if len(two.Results) != 2 {
@@ -342,6 +428,9 @@ func TestWorkingInboxWithoutPi(t *testing.T) {
 		}
 		if result.Object.ID == "A" {
 			old = chat
+			if err := acceptScheduleChangeErr(ctx, eng, target, domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Review", Text: "Double check the price."}}); err != nil {
+				t.Errorf("save an instruction in the item conversation: %v", err)
+			}
 		}
 	}
 	change(check)
@@ -357,7 +446,12 @@ func TestWorkingInboxWithoutPi(t *testing.T) {
 			if result.FollowUp == nil || result.FollowUp.Plan == "" {
 				t.Fatalf("missing offer: %+v", result.FollowUp)
 			}
-			change(domain.ScheduleChange{Action: "rerun_playbook", RuleID: r.ID, ResultSeq: result.Seq, VersionID: "2", Plan: result.FollowUp.Plan})
+			retry := domain.ScheduleChange{Action: "rerun_playbook", RuleID: r.ID, ResultSeq: result.Seq, VersionID: "2", Plan: result.FollowUp.Plan}
+			if err := acceptScheduleChangeErr(ctx, eng, id, retry); !errors.Is(err, domain.ErrConflict) {
+				t.Fatalf("legacy follow-up for an ordinary conversation: %v", err)
+			}
+			retry.WorkingInbox = true
+			change(retry)
 		}
 	}
 	waitUntil(t, 5*time.Second, "same inbox conversation", func() bool { return old != nil && len(old.inputs()) == 2 })

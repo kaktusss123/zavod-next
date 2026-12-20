@@ -42,8 +42,10 @@ type storedScheduleSpec struct {
 // Stop and a revoked permission must survive a later manual message, which
 // is allowed to clear an empty queue's pause.
 func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, seq int64) error {
-	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?
- WHERE session_id=? AND state='active' AND json_extract(spec,'$.work') IS NOT NULL`, seq, id)
+	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?,
+ due_at=CASE WHEN json_extract(spec,'$.workingInbox') THEN 0 ELSE due_at END,
+ playback=CASE WHEN json_extract(spec,'$.workingInbox') THEN json_set(playback,'$.Grant.revoked',json('true')) ELSE playback END
+ WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.workingInbox'))`, seq, id)
 	if err != nil {
 		return err
 	}

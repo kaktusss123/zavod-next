@@ -26,6 +26,7 @@
     scheduleTriggers,
   } from "../../lib/schedulePresentation.js";
   import { formatSafeDeliveryReason } from "../../lib/deliveryPresentation.js";
+  import { getPermissionModeMeta, type PermissionModeKindsMap } from "../../lib/permissionModes.js";
   import AnalysisSetup from "../ui/AnalysisSetup.svelte";
   import Icon from "../ui/Icon.svelte";
 
@@ -33,9 +34,10 @@
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, profile, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
+  let { api, summary, profile, permissionModeKinds, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule">;
     summary: SessionSummary;
+    permissionModeKinds?: PermissionModeKindsMap;
     profile?: Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">;
     epoch?: string;
     owner: string;
@@ -114,17 +116,17 @@
   const canSchedule = $derived(view?.enabled && !view.archived);
   const showAnalysisSetup = $derived(view?.analysisReason
     ? view.analysisReason.startsWith("pi_") || view.analysisReason === "configuration"
-    : canSchedule && view?.supportsPlaybooks && !view.analysisOnly && !view.analysisTarget && !view.rules.some((r) => r.continuation));
+    : canSchedule && view?.supportsPlaybooks && !view.background && !view.analysisOnly && !view.analysisTarget && !view.rules.some((r) => r.continuation));
 
   const sessionRules = $derived(view?.rules.filter(r => !r.instruction || r.continuation) ?? []);
   const openRules = $derived(sessionRules.filter(isOpenSchedule));
   const alerts = $derived(sessionRules.filter(rule => !isOpenSchedule(rule) && rule.alert));
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
   const workingProfile = $derived([summary.harness, profile?.modelId, profile?.thinkingLevel, profile?.serviceTier,
-    "права · " + (profile?.permissionMode || "по умолчанию")].filter(Boolean).join(" · "));
+    "права · " + (profile?.permissionMode ? getPermissionModeMeta(profile.permissionMode, permissionModeKinds).label : "по умолчанию")].filter(Boolean).join(" · "));
 
   function workingItem(result: Result) {
-    return result.object && view?.rules.some(r => r.id === result.ruleId && r.spec.workingInbox);
+    return result.object && view?.rules.find(r => r.id === result.ruleId)?.spec.workingInbox;
   }
 
   async function insertQuote(text: string) {
@@ -621,7 +623,7 @@
                             {#if stale}
                               <p role="alert">Условия или снимок изменились. Откройте действие заново.</p>
                             {:else}
-                              <button class="primary" disabled={busy} onclick={() => submit({ action: "rerun_playbook", expectedSeq: view!.seq, ruleId: result.ruleId, resultSeq: result.seq, versionId: fu.version, plan: fu.plan })}>
+                              <button class="primary" disabled={busy} onclick={() => submit({ action: "rerun_playbook", workingInbox: workingItem(result), expectedSeq: view!.seq, ruleId: result.ruleId, resultSeq: result.seq, versionId: fu.version, plan: fu.plan })}>
                                 {fu.mode === "retry" ? "Подтвердить повтор" : "Подтвердить разбор обновления"} · v{fu.version}
                               </button>
                             {/if}

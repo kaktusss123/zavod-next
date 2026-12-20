@@ -77,6 +77,9 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
+	if c.WorkingInbox && (c.RuleID == "" || c.Action != "approve_analysis" && c.Action != "rerun_playbook") {
+		return domain.ErrBadRequest
+	}
 	if c.Action == "confirm_analysis_target" {
 		return e.confirmReplacement(ctx, id, c, intake)
 	}
@@ -100,6 +103,10 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 		}
 		if (selected.Work != nil || selected.Spec.WorkingInbox) && domain.IsLegacySchedulePeer(ctx) && c.Action != "pause" && c.Action != "cancel" {
 			return domain.ErrUnsupportedCapability
+		}
+		// An older tab can echo a valid plan while promising a tool-free Pi run.
+		if (c.Action == "approve_analysis" || c.Action == "rerun_playbook") && selected.Spec.WorkingInbox != c.WorkingInbox {
+			return domain.ErrConflict
 		}
 		working := c.Action == "wait" || selected.Work != nil
 		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" ||

@@ -183,8 +183,10 @@
             {#if view.supportsContinuation}
               <button disabled={!insert || !book.text} onclick={() => insert?.(`Выполни инструкцию «${book.name}» · v${book.version}\n${book.text}\n\n`)}>Вставить в чат</button>
             {/if}
-            <button disabled={busy || !book.runPlan} onclick={() => once = book}>{view.supportsContinuation ? "Отдельный разбор в Pi" : "Выполнить один раз"}</button>
-            {#if enabled}<button disabled={busy} onclick={() => prepare(book)}>Ежедневно</button>{/if}
+            {#if !view.background}
+              <button disabled={busy || !book.runPlan} onclick={() => once = book}>{view.supportsContinuation ? "Отдельный разбор в Pi" : "Выполнить один раз"}</button>
+              {#if enabled}<button disabled={busy} onclick={() => prepare(book)}>Ежедневно</button>{/if}
+            {/if}
             <button disabled={busy} onclick={() => edit(book)}>Изменить текст</button>
           </div>
         {/if}
@@ -267,7 +269,7 @@
                 <input type="number" min={minimum} max={maximum} value={Number.isFinite(limit) ? limit : ""} oninput={e=>limits[plan]=e.currentTarget.valueAsNumber} />
               </label>
               <button class="primary" disabled={busy || !Number.isInteger(limit) || limit < minimum || limit > maximum || reserved > 0 || running}
-                onclick={() => submit({action:"approve_analysis",ruleId:rule.id,plan,limit})}>{rule.spec.workingInbox ? "Разрешить рабочие ходы" : "Разрешить авторазбор"} · лимит {Number.isFinite(limit) ? limit : "—"}</button>
+                onclick={() => submit({action:"approve_analysis",ruleId:rule.id,workingInbox:rule.spec.workingInbox,plan,limit})}>{rule.spec.workingInbox ? "Разрешить рабочие ходы" : "Разрешить авторазбор"} · лимит {Number.isFinite(limit) ? limit : "—"}</button>
             </details>
           {/key}
         {/if}

@@ -12,7 +12,10 @@ const watchReadVersion = 2
 const analysisVersion = 3
 const playbookVersion = 4
 const isolatedAnalysisVersion = 5
-const continuationVersion = 6
+
+// The v6 preview could resume an existing conversation but presented
+// every new inbox conversation as a restricted Pi analysis.
+const continuationVersion = 7
 
 func (s *localResponder) hiddenSession(r domain.SessionSummary) bool {
 	return s.scheduleVersion < analysisVersion && r.AnalysisOnly || s.scheduleVersion < isolatedAnalysisVersion && r.Background != nil

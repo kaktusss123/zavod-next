@@ -514,6 +514,7 @@
                 {onScheduleLink}
                 {summary}
                 profile={session}
+                permissionModeKinds={node.capabilities?.find(c => c.harness === summary.harness)?.permissionModeKinds}
                 owner={nodeDisplayName ?? node.name}
                 epoch={node.nodeEpoch}
                 online={node.state === "online" && wsConnected && summarySynced}

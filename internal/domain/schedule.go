@@ -150,6 +150,7 @@ type SessionSchedules struct {
 
 type ScheduleChange struct {
 	OriginTurn      string        `json:"-"`
+	WorkingInbox    bool          `json:"workingInbox,omitempty"`
 	Playbook        *Playbook     `json:"playbook,omitempty"`
 	PlaybookID      string        `json:"playbookId,omitempty"`
 	PlaybookVersion int           `json:"playbookVersion,omitempty"`

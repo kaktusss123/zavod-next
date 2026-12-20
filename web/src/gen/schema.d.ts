@@ -1940,6 +1940,8 @@ export interface components {
         ScheduleChange: {
             /** @enum {string} */
             action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_analysis" | "revoke_analysis" | "confirm_analysis_target" | "save_playbook" | "run_playbook" | "rerun_playbook";
+            /** @description Required and true only when approving or repeating an inbox turn with the working session's tools. */
+            workingInbox?: boolean;
             playbook?: components["schemas"]["Playbook"];
             playbookId?: string;
             playbookVersion?: number;

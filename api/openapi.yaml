@@ -4147,6 +4147,9 @@ components:
       required: [action, expectedSeq]
       properties:
         action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_analysis, revoke_analysis, confirm_analysis_target, save_playbook, run_playbook, rerun_playbook] }
+        workingInbox:
+          type: boolean
+          description: Required and true only when approving or repeating an inbox turn with the working session's tools.
         playbook: { $ref: '#/components/schemas/Playbook' }
         playbookId: { type: string }
         playbookVersion: { type: integer }

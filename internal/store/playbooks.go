@@ -11,7 +11,7 @@ import (
 )
 
 func loadPlaybooks(ctx context.Context, tx *sql.Tx, state *domain.SessionSchedules) error {
-	state.SupportsPlaybooks = state.Background == nil
+	state.SupportsPlaybooks = state.Background == nil || !state.AnalysisOnly
 	state.Playbooks = []domain.Playbook{}
 	rows, err := tx.QueryContext(ctx, `SELECT id,version,name,instruction FROM session_playbooks p
  WHERE session_id=? AND version=(SELECT MAX(version) FROM session_playbooks WHERE session_id=p.session_id AND id=p.id) ORDER BY name,id`, state.SessionID)

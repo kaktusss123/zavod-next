@@ -733,8 +733,10 @@ it("requests a paused working inbox and shows the harness and permissions before
     const card = dialog.querySelector("#schedule-rule-r1")!;
     expect(card.textContent).toContain("codex · local/model · off · права · default");
     expect(card.textContent).not.toContain("без инструментов");
-    expect(button("Разрешить рабочие ходы · лимит 1")).toBeTruthy();
     expect(api.changeSchedule).toHaveBeenCalledTimes(1);
+    button("Разрешить рабочие ходы · лимит 1").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[1][2]).toMatchObject({action:"approve_analysis",ruleId:"r1",workingInbox:true,plan:"plan-1"});
   } finally { await unmount(component); }
 });
 

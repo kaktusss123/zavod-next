@@ -4143,6 +4143,9 @@ type ScheduleChange struct {
 	RuleId          *string       `json:"ruleId,omitempty"`
 	Spec            *ScheduleSpec `json:"spec,omitempty"`
 	VersionId       *string       `json:"versionId,omitempty"`
+
+	// WorkingInbox Required and true only when approving or repeating an inbox turn with the working session's tools.
+	WorkingInbox *bool `json:"workingInbox,omitempty"`
 }
 
 // ScheduleChangeAction defines model for ScheduleChange.Action.

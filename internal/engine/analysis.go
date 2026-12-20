@@ -50,7 +50,7 @@ func analysisSetupReason(err error) string {
 }
 
 func (e *Engine) analysisOffer(ctx context.Context, state *domain.SessionSchedules) {
-	if state.Archived || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) {
+	if state.Archived || domain.IsAgent(ctx) || domain.IsLegacyPeer(ctx) || state.Background != nil && !state.AnalysisOnly {
 		return
 	}
 	if !state.AnalysisOnly && len(state.Playbooks) == 0 && (!state.Enabled || !slices.ContainsFunc(state.Rules, func(r domain.Schedule) bool {
@@ -468,7 +468,7 @@ func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, 
 	e.startIntakeWorkLocked(func(ctx context.Context) {
 		res, _ := e.runDirectSend(ctx, work)
 		// A revoked reservation has no completion event to wake a later manual entry.
-		if r.Work != nil && res.DeliveryState == domain.DeliveryStateNotSent {
+		if s.Analysis == nil && res.DeliveryState == domain.DeliveryStateNotSent {
 			e.triggerQueueDispatch(cmd.SessionID)
 		}
 	})
@@ -558,7 +558,7 @@ func (e *Engine) checkAnalysisWrite(ctx context.Context, w directSendWork) error
 		return errAnalysisRevoked
 	}
 	summary, err := e.store.GetShellSession(ctx, state.NodeID, w.session.ID)
-	if err != nil || summary.AnalysisOnly == r.Spec.WorkingInbox || summary.ArchivedAt != nil || summary.QueuePaused || summary.QueuedCount != 0 || summary.PendingDialogsCount != 0 || summary.HasUncertain {
+	if err != nil || summary.ArchivedAt != nil || summary.QueuePaused || summary.PendingDialogsCount != 0 || summary.HasUncertain {
 		return domain.ErrForbidden
 	}
 	bg := summary.Background
@@ -566,10 +566,13 @@ func (e *Engine) checkAnalysisWrite(ctx context.Context, w directSendWork) error
 		return errAnalysisRevoked
 	}
 	if r.Spec.WorkingInbox {
-		if w.inboxRef == nil || w.inboxRef.ID != bg.ObjectID || !sameInboxProfile(owner, w.session) {
+		// A manual queue entry added since reservation follows this turn.
+		// A change to the actual receiving profile invalidates the approval.
+		current, err := e.store.GetSession(ctx, w.session.ID)
+		if err != nil || summary.AnalysisOnly || w.inboxRef == nil || w.inboxRef.ID != bg.ObjectID || !sameInboxProfile(owner, current) {
 			return errAnalysisRevoked
 		}
-	} else if w.session.Analysis == nil {
+	} else if !summary.AnalysisOnly || summary.QueuedCount != 0 || w.session.Analysis == nil {
 		return errAnalysisRevoked
 	}
 	if r.Spec.PlaybookID != "" {

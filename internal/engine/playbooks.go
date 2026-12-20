@@ -75,7 +75,7 @@ func saveBook(s domain.SessionSchedules, b *domain.Playbook) (domain.ScheduleUpd
 
 func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
 	operator := intake != nil && !domain.IsAgent(ctx)
-	if domain.IsLegacyPeer(ctx) || intake != nil && !operator || !s.SupportsPlaybooks {
+	if domain.IsLegacyPeer(ctx) || intake != nil && !operator || !s.SupportsPlaybooks || s.Background != nil && c.Action != "save_playbook" {
 		return domain.ErrForbidden
 	}
 	if !operator {
