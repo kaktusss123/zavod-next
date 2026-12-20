@@ -293,7 +293,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"save_playbook", "action=watch", "action=create", "action=run_agent", "spec.daily=true"} {
+	for _, term := range []string{"save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true"} {
 		if !strings.Contains(tool.Description, term) {
 			t.Errorf("missing schedule guidance: %s", term)
 		}
@@ -345,7 +345,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	defer func() { _ = client.Close() }()
 
 	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
-	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "zavod_visualize_guide"} {
+	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "action=notify_only", "zavod_visualize_guide"} {
 		if !strings.Contains(firstLine, name) {
 			t.Errorf("missing initial session tool hint for %s", name)
 		}
@@ -550,7 +550,17 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "rerun_playbook", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
 	})
-	callOK("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": spec})
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "notify_only", "expectedSeq": seq, "spec": map[string]any{
+			"reason": privateReason, "at": spec.At, "zone": spec.Zone, "playbookId": "book", "playbookVersion": 1,
+		},
+	})
+	receipt := callOK("zavod_schedule_change", map[string]any{"action": "notify_only", "expectedSeq": seq, "spec": spec})
+	var reminders domain.SessionSchedules
+	if err := json.Unmarshal([]byte(receipt), &reminders); err != nil || len(reminders.Rules) != 1 ||
+		reminders.Rules[0].Continuation != "" || reminders.Rules[0].Watch != nil || reminders.Rules[0].NextAt == nil {
+		t.Fatalf("expected one notification without a model turn, got %s (%v)", receipt, err)
+	}
 	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) || !strings.Contains(raw, spec.At) {
 		t.Fatalf("missing own rule: %s", raw)
 	}
