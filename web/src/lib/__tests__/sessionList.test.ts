@@ -86,9 +86,9 @@ describe("sessionList domain rules", () => {
     const signals = (synced: boolean) => computeSidebarSignals([node], { "node-a": rows }, "connected", { "node-a": synced });
     const live = signals(true);
     const counts = { waiting: 1, error: 1, uncertain: 1 };
-    expect(live).toMatchObject({ ...counts, background: rows });
+    expect(live).toMatchObject({ ...counts, background: rows, backgroundWaiting: true });
     expect(live.byNode["node-a"]).toMatchObject(counts);
-    expect(signals(false)).toMatchObject({ waiting: 0, error: 0, uncertain: 0 });
+    expect(signals(false)).toMatchObject({ waiting: 0, error: 0, uncertain: 0, backgroundWaiting: false });
   });
 
   it("counts visible schedule alerts separately from manual results and drops stale signals", () => {

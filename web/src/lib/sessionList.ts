@@ -63,6 +63,7 @@ export interface NodeSignalCounts {
 
 export interface SidebarSignalSummary extends NodeSignalCounts {
   readonly background?: readonly SessionSummary[];
+  readonly backgroundWaiting?: boolean;
   readonly schedules?: readonly SessionSummary[];
   readonly scheduleFailure?: boolean;
   readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
@@ -526,6 +527,7 @@ export function computeSidebarSignals(
   let active = 0;
   let archived = 0;
   const background: SessionSummary[] = [];
+  let backgroundWaiting = false;
   const schedules: SessionSummary[] = [];
   let offlineNodeCount = 0;
   let awaitingSyncNodeCount = 0;
@@ -570,8 +572,10 @@ export function computeSidebarSignals(
       }
       if (item.hasUncertain) nUncertain += 1;
       const tone = classifySessionTone(item);
-      if (tone === "attention") nWaiting += 1;
-      else if (tone === "running") nRunning += 1;
+      if (tone === "attention") {
+        nWaiting += 1;
+        if (item.background) backgroundWaiting = true;
+      } else if (tone === "running") nRunning += 1;
       else if (tone === "result") nResult += 1;
       else if (tone === "error") nError += 1;
     }
@@ -596,7 +600,10 @@ export function computeSidebarSignals(
 
   return {
     byNode,
-    ...(background.length ? { background: background.sort((a,b) => Date.parse(b.updatedAt)-Date.parse(a.updatedAt)) } : {}),
+    ...(background.length ? {
+      background: background.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt)),
+      backgroundWaiting,
+    } : {}),
     ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => isScheduleFailure(s.scheduleAlert)) } : {}),
     waiting,
     running,

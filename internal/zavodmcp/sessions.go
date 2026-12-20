@@ -40,7 +40,7 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"run_agent for scheduled work or GitHub reviews. Use notify_only for reminders and local Git HEAD. Also check, edit, pause, resume, cancel, save_playbook or create an inbox draft."`
+	Action      string             `json:"action" jsonschema:"run_agent for scheduled work (including saved instructions) or GitHub reviews. notify_only for reminders and local Git HEAD. create only for inbox drafts. Also check, edit, pause, resume, cancel or save_playbook."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
 	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for run_agent, notify_only, create and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for run_agent, notify_only, create and edit only."`
@@ -411,6 +411,9 @@ func ownSchedules(ctx context.Context, d sessionDeps, c *domain.ScheduleChange) 
 	svc, ok := d.router.(domain.OwnScheduleService)
 	if !ok {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	if c != nil && c.Action == "create" && c.Spec != nil && c.Spec.PlaybookID != "" && c.Spec.BindingID == "" {
+		return domain.SessionSchedules{}, fmt.Errorf("%w: create requires spec.bindingId for an inbox. To run a saved instruction in this chat, use action=run_agent", domain.ErrBadRequest)
 	}
 	// A reminder uses a timer unless a specific event source was requested.
 	if c != nil && c.Action == "notify_only" {

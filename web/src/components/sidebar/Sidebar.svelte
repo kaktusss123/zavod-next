@@ -839,6 +839,7 @@
           onclick={() => { signalsOnly = false; backgroundOnly = !backgroundOnly; }}
           class="shrink-0 cursor-pointer rounded-md px-1.5 text-xs font-medium text-accent hover:bg-white/5 {backgroundOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}">
           Фон · {signals.background?.length ?? 0}
+          {#if signals.backgroundWaiting}<span class="text-status-waiting"> · Нужен ответ</span>{/if}
         </button>
       {/if}
       {#if signals.schedules || signalsOnly}

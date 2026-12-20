@@ -558,11 +558,12 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "rerun_inbox", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
 	})
-	callErr("zavod_schedule_change", map[string]any{
-		"action": "notify_only", "expectedSeq": seq, "spec": map[string]any{
-			"reason": privateReason, "at": spec.At, "zone": spec.Zone, "playbookId": "book", "playbookVersion": 1,
-		},
-	})
+	bookSpec := domain.ScheduleSpec{Reason: privateReason, Daily: true, At: "10:00", Zone: "UTC", PlaybookID: "book", PlaybookVersion: 1}
+	callErr("zavod_schedule_change", map[string]any{"action": "notify_only", "expectedSeq": seq, "spec": bookSpec})
+	msg := callErr("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": bookSpec})
+	if !strings.Contains(msg, "run_agent") || !strings.Contains(msg, "bindingId") {
+		t.Fatalf("missing distinction between scheduled work and an inbox draft: %q", msg)
+	}
 	receipt := callOK("zavod_schedule_change", map[string]any{"action": "notify_only", "expectedSeq": seq, "spec": spec})
 	var reminders domain.SessionSchedules
 	if err := json.Unmarshal([]byte(receipt), &reminders); err != nil || len(reminders.Rules) != 1 ||
