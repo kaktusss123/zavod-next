@@ -858,6 +858,7 @@
             activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}
             {searchJumpSeq}
             compact={true}
+            toolDetailsLoader={subagentSession.toolDetailsLoader}
           />
         </div>
 
@@ -923,6 +924,7 @@
           {readingState}
           streamId={selectedRun.stream.id}
           projectedTurns={selectedRun.turns}
+          toolDetailsLoader={session.toolDetailsLoader}
           events={typeof session.getStreamRelevantEvents === "function"
             ? session.getStreamRelevantEvents(selectedRun.stream.id)
             : session.events}

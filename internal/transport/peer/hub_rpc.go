@@ -26,7 +26,7 @@ func (h *Hub) FetchShellSnapshot(ctx context.Context, nodeID string) (domain.She
 
 // SubscribeSession opens a remote SessionSubscription over the peer tunnel.
 func (h *Hub) SubscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64) (domain.SessionSubscription, error) {
-	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, nil)
+	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, domain.SessionHistoryOpts{}, nil)
 }
 
 // SupportsSessionHistory reports whether the current tunnel negotiated pages.
@@ -37,11 +37,11 @@ func (h *Hub) SupportsSessionHistory(nodeID string) bool {
 
 // StreamSessionHistory uses pages on capable tunnels and falls back to the
 // existing subscription contract when the other side lacks this capability.
-func (h *Hub) StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
-	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, send)
+func (h *Hub) StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+	return h.subscribeSession(ctx, nodeID, sessionID, afterEpoch, afterSeq, opts, send)
 }
 
-func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return nil, domain.ErrNodeOffline
@@ -64,10 +64,11 @@ func (h *Hub) subscribeSession(ctx context.Context, nodeID, sessionID, afterEpoc
 	}
 
 	payload, err := marshalPayload(subSessionStartReq{
-		SessionID:    sessionID,
-		AfterEpoch:   afterEpoch,
-		AfterSeq:     afterSeq,
-		HistoryPages: paged,
+		SessionID:       sessionID,
+		AfterEpoch:      afterEpoch,
+		AfterSeq:        afterSeq,
+		HistoryPages:    paged,
+		DeferToolBodies: paged && opts.DeferToolBodies,
 	})
 	if err != nil {
 		pc.removeSessionSub(subID, false)

@@ -45,6 +45,7 @@ export type RuntimeSettingsScope = Schemas["RuntimeSettingsScope"];
 export type MessageEventPayload = Schemas["MessageEventPayload"];
 export type ThinkingEventPayload = Schemas["ThinkingEventPayload"];
 export type ToolCallEventPayload = Schemas["ToolCallEventPayload"];
+export type ToolCallDetails = Schemas["ToolCallDetailsResponse"];
 export type TurnEventPayload = Schemas["TurnEventPayload"];
 export type StreamLifecycleEventPayload = Schemas["StreamLifecycleEventPayload"];
 export type DialogEventPayload = Schemas["DialogEventPayload"];

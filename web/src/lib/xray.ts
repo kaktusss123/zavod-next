@@ -123,6 +123,8 @@ export interface XRayToolCall {
   kind: "tool_call";
   id: string;
   seq: number;
+  streamId?: string;
+  turnId?: string;
   name: string;
   category: ToolCallCategory;
   status: ToolCallStatus;
@@ -135,6 +137,7 @@ export interface XRayToolCall {
   rawArguments?: string;
   output?: string;
   outputTruncated: boolean;
+  detailsDeferred?: boolean;
   error?: string;
   childStreamId?: string;
   childOutcomes?: ChildOutcome[];
@@ -787,6 +790,7 @@ function isSameXRayAction(a: XRayActionItem, b: XRayActionItem): boolean {
       a.rawArguments === b.rawArguments &&
       a.output === b.output &&
       a.outputTruncated === b.outputTruncated &&
+      Boolean(a.detailsDeferred) === Boolean(b.detailsDeferred) &&
       a.error === b.error &&
       a.childStreamId === b.childStreamId &&
       isSameChildOutcomes(a.childOutcomes, b.childOutcomes) &&
@@ -1585,6 +1589,9 @@ export function projectStreamTurns(
           if (payload.outputTruncated !== undefined) {
             tool.outputTruncated = payload.outputTruncated;
           }
+          if (payload.detailsDeferred !== undefined) {
+            tool.detailsDeferred = payload.detailsDeferred;
+          }
           if (payload.error !== undefined) tool.error = payload.error;
           if (payload.childStreamId !== undefined) {
             tool.childStreamId = payload.childStreamId;
@@ -1609,6 +1616,8 @@ export function projectStreamTurns(
             kind: "tool_call",
             id: payload.toolCallId,
             seq: ev.seq,
+            streamId: ev.streamId,
+            turnId: ev.turnId ?? "",
             name: payload.name,
             category,
             status: payload.status,
@@ -1621,6 +1630,7 @@ export function projectStreamTurns(
             rawArguments: payload.rawArguments,
             output: payload.output,
             outputTruncated: Boolean(payload.outputTruncated),
+            ...(payload.detailsDeferred ? { detailsDeferred: true } : {}),
             error: payload.error,
             childStreamId: payload.childStreamId ?? childByTool.get(payload.toolCallId),
             ...(payload.childOutcomes

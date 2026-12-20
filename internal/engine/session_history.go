@@ -10,7 +10,7 @@ import (
 
 var _ domain.SessionHistorySource = (*Engine)(nil)
 
-func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
@@ -31,7 +31,7 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 	var readErr error
 	go func() {
 		defer close(pages)
-		readErr = reader.ReadSessionHistory(historyCtx, sessionID, afterEpoch, afterSeq, func(page domain.SessionHistoryPage) error {
+		readErr = reader.ReadSessionHistory(historyCtx, sessionID, afterEpoch, afterSeq, opts, func(page domain.SessionHistoryPage) error {
 			select {
 			case pages <- page:
 				return historyCtx.Err()

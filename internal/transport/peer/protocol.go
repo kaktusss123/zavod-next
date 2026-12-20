@@ -100,6 +100,7 @@ const (
 	MethodListSessions               = "list_sessions"
 	MethodGetSessionDetail           = "get_session_detail"
 	MethodReadSessionMessages        = "read_session_messages"
+	MethodGetToolCallDetails         = "get_tool_call_details"
 	MethodGetNodeSettings            = "get_node_settings"
 	MethodUpdateNodeSettings         = "update_node_settings"
 	MethodRegenerateSessionTitle     = "regenerate_session_title"
@@ -313,10 +314,11 @@ func decodeBinaryFrame(raw []byte) (binaryHeader, []byte, error) {
 }
 
 type subSessionStartReq struct {
-	SessionID    string `json:"sessionId"`
-	AfterEpoch   string `json:"afterEpoch,omitempty"`
-	AfterSeq     int64  `json:"afterSeq,omitempty"`
-	HistoryPages bool   `json:"historyPages,omitempty"`
+	SessionID       string `json:"sessionId"`
+	AfterEpoch      string `json:"afterEpoch,omitempty"`
+	AfterSeq        int64  `json:"afterSeq,omitempty"`
+	HistoryPages    bool   `json:"historyPages,omitempty"`
+	DeferToolBodies bool   `json:"deferToolBodies,omitempty"`
 }
 
 type sessionEventsPayload struct {

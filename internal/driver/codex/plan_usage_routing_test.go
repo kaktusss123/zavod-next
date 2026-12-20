@@ -537,3 +537,112 @@ func TestCodexToolOutputDeltaThrottlesAndOmitsRepeatedArguments(t *testing.T) {
 		t.Fatalf("completed accumulated output lines = %d, want 20", gotLines)
 	}
 }
+
+func TestCodexBoundsToolArgumentsSummaryAndSkipsEmptyReasoning(t *testing.T) {
+	t.Parallel()
+	sink := &localEventSink{}
+	sess := newSession(Config{}, domain.LaunchSpec{SessionID: "s-bounds"}, sink)
+	sess.setNativeThread("thread-root", "gpt-6.3-astra")
+	sess.activeTurn = &turnBinding{localTurnID: "t-bounds", nativeID: "t-bounds", done: make(chan struct{})}
+	sess.nativeTurnToCanonical["t-bounds"] = "t-bounds"
+
+	// 1. Standalone empty reasoning (no deltas) emits 0 thinking events.
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{"type": "reasoning", "id": "r-empty", "summary": []string{}, "content": []string{}},
+	}))
+	// 2. Streamed reasoning delta followed by empty completed item still emits the closing marker.
+	sess.handleNotification("item/reasoning/summaryTextDelta", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds", "itemId": "r-stream", "delta": "thinking...",
+	}))
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{"type": "reasoning", "id": "r-stream", "summary": []string{}, "content": []string{}},
+	}))
+	// 3. Oversized bash commandExecution bounds Summary and keeps valid JSON RawArguments within budget.
+	hugeCmd := strings.Repeat("echo привет && ", 5000)
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{
+			"type":           "commandExecution",
+			"id":             "cmd-huge",
+			"command":        hugeCmd,
+			"cwd":            "/repo",
+			"status":         "completed",
+			"commandActions": []map[string]any{{"type": "run", "command": hugeCmd}},
+		},
+	}))
+	// 3b. Escape-dense bash command (<>&") still produces valid JSON strictly within maxCommandRawArgsBytes.
+	escapeDenseCmd := strings.Repeat(`<>&"`+"\n", 4000)
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{
+			"type":    "commandExecution",
+			"id":      "cmd-escape-dense",
+			"command": escapeDenseCmd,
+			"cwd":     "/repo",
+			"status":  "completed",
+		},
+	}))
+	// 4. Oversized fileChange and mcpToolCall bound RawArguments to maxToolOutputBytes.
+	hugeDiff := strings.Repeat("+line\n", 40000)
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{
+			"type":   "fileChange",
+			"id":     "fc-huge",
+			"status": "completed",
+			"changes": []map[string]any{
+				{"path": "big.txt", "kind": "update", "diff": hugeDiff},
+			},
+		},
+	}))
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{
+			"type":      "mcpToolCall",
+			"id":        "mcp-huge",
+			"server":    "srv",
+			"tool":      "op",
+			"status":    "completed",
+			"arguments": map[string]string{"blob": strings.Repeat("a", maxToolOutputBytes+1024)},
+		},
+	}))
+
+	var thinkingEvents []domain.ThinkingEventPayload
+	tools := map[string]domain.ToolCallEventPayload{}
+	for _, ev := range sink.snapshotEvents() {
+		switch ev.Kind {
+		case domain.StreamEventKindThinking:
+			var th domain.ThinkingEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &th); err != nil {
+				t.Fatal(err)
+			}
+			thinkingEvents = append(thinkingEvents, th)
+		case domain.StreamEventKindToolCall:
+			var tc domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+				t.Fatal(err)
+			}
+			tools[tc.ToolCallID] = tc
+		}
+	}
+
+	if len(thinkingEvents) != 2 || !thinkingEvents[0].Delta || thinkingEvents[0].Text != "thinking..." || !thinkingEvents[1].Finished {
+		t.Fatalf("thinkingEvents = %+v, want [delta:'thinking...', finished closing marker] (no standalone empty reasoning)", thinkingEvents)
+	}
+	cmdTC := tools["cmd-huge"]
+	if len(cmdTC.Summary) > maxToolSummaryBytes || len(cmdTC.RawArguments) > maxCommandRawArgsBytes || !json.Valid([]byte(cmdTC.RawArguments)) {
+		t.Fatalf("cmd-huge bounds failed: summaryLen=%d rawArgsLen=%d validJSON=%v", len(cmdTC.Summary), len(cmdTC.RawArguments), json.Valid([]byte(cmdTC.RawArguments)))
+	}
+	escTC := tools["cmd-escape-dense"]
+	if len(escTC.Summary) > maxToolSummaryBytes || len(escTC.RawArguments) > maxCommandRawArgsBytes || !json.Valid([]byte(escTC.RawArguments)) {
+		t.Fatalf("cmd-escape-dense bounds failed: summaryLen=%d rawArgsLen=%d validJSON=%v", len(escTC.Summary), len(escTC.RawArguments), json.Valid([]byte(escTC.RawArguments)))
+	}
+	if len(tools["fc-huge"].RawArguments) > maxToolOutputBytes {
+		t.Fatalf("fc-huge RawArguments len=%d, want <= %d", len(tools["fc-huge"].RawArguments), maxToolOutputBytes)
+	}
+	if len(tools["mcp-huge"].RawArguments) > maxToolOutputBytes {
+		t.Fatalf("mcp-huge RawArguments len=%d, want <= %d", len(tools["mcp-huge"].RawArguments), maxToolOutputBytes)
+	}
+}

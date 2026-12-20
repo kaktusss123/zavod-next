@@ -189,4 +189,24 @@ func TestPeerSessionReadAPIAndLegacyRejection(t *testing.T) {
 			t.Fatalf("ReadSessionMessages(legacy) err = %v, want ErrUnsupportedCapability", err)
 		}
 	})
+
+	t.Run("maps unknown peer method on GetToolCallDetails to ErrUnsupportedCapability", func(t *testing.T) {
+		hub, rawConn := dialRawPeerWithOpts(t, ctx, "legacy-tool-peer", rawPeerOpts{
+			nodeInfo: domain.NodeInfo{SupportsSessionReadAPI: true},
+		})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			env := readTextEnvelope(t, ctx, rawConn)
+			writeTextEnvelope(t, ctx, rawConn, Envelope{
+				Type:  FrameRPCResponse,
+				ID:    env.ID,
+				Error: encodeRPCError(fmt.Errorf("%w: unknown peer method %q", domain.ErrBadRequest, env.Method)),
+			}, nil)
+		}()
+		if _, err := hub.GetToolCallDetails(ctx, "legacy-tool-peer", "s-1", "s-1:root", "t1", "tc-1"); !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatalf("GetToolCallDetails(legacy unknown method) err = %v, want ErrUnsupportedCapability", err)
+		}
+		<-done
+	})
 }

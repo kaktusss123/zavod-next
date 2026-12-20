@@ -504,6 +504,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       nodeId: "work-mac",
       sessionId: "sess-B",
       historyPages: true,
+      deferToolBodies: true,
     });
 
     // Receive snapshot for B
@@ -814,6 +815,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
         nodeId: "work-mac",
         sessionId: "sess-office",
         historyPages: true,
+        deferToolBodies: true,
         afterEpoch: "epoch-1",
         afterSeq: 50,
       },
@@ -2731,6 +2733,7 @@ describe("Pilot session recovery", () => {
       nodeId: "home",
       sessionId: "sess-A",
       historyPages: true,
+      deferToolBodies: true,
       afterEpoch: "epoch-1",
       afterSeq: 10,
     });
@@ -3097,5 +3100,177 @@ describe("Pilot session recovery", () => {
     expect(shell.error).toBe("Unauthorized");
     expect(shell.localNodeId).toBeNull();
     expect(shell.getNode("mac")).toBeUndefined();
+  });
+
+  it("caches, deduplicates, and invalidates deferred tool-call details across session switches", async () => {
+    const transport = createFakeTransport();
+    const calls: Array<{ nodeId: string; sessionId: string; toolCallId: string }> = [];
+    let resolveFirst: ((v: { toolCallId: string; output: string; rawArguments: string }) => void) | null = null;
+    const api = {
+      getToolCallDetails: vi.fn((nodeId: string, sessionId: string, params: { streamId: string; turnId?: string; toolCallId: string }) => {
+        calls.push({ nodeId, sessionId, toolCallId: params.toolCallId });
+        return new Promise((resolve) => {
+          resolveFirst = resolve as typeof resolveFirst;
+        });
+      }),
+    } as unknown as ZavodApi;
+
+    const session = new SessionStore(transport, api);
+    session.open("home", "sess-1");
+
+    const req = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-1" };
+    // Concurrent calls for the same tool call deduplicate to 1 API request.
+    const p1 = session.loadToolCallDetails(req);
+    const p2 = session.loadToolCallDetails(req);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ nodeId: "home", sessionId: "sess-1", toolCallId: "tc-1" });
+
+    resolveFirst!({ toolCallId: "tc-1", output: "full output", rawArguments: '{"command":"ls"}' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1?.output).toBe("full output");
+    expect(r2).toEqual(r1);
+
+    // Subsequent call hits cache without another API request.
+    const r3 = await session.loadToolCallDetails(req);
+    expect(r3?.output).toBe("full output");
+    expect(calls).toHaveLength(1);
+    expect(session.getCachedToolCallDetails(req)?.output).toBe("full output");
+
+    // Live tool_call event for the same tool invalidates the cached entry so live updates are never shadowed.
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: makeSnapshotState("sess-1"),
+    });
+    const liveReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-live" };
+    resolveFirst = null;
+    const pLive = session.loadToolCallDetails(liveReq);
+    resolveFirst!({ toolCallId: "tc-live", output: "running output", rawArguments: '{"command":"ls"}' });
+    await pLive;
+    expect(session.getCachedToolCallDetails(liveReq)?.output).toBe("running output");
+
+    session.handleFrame({
+      type: "session.events",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-1",
+          streamId: "sess-1:root",
+          turnId: "t1",
+          createdAt: "2026-12-20T10:00:00Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-live",
+            name: "bash",
+            status: "completed",
+            output: "final live output",
+          },
+        },
+      ],
+    });
+    expect(session.getCachedToolCallDetails(liveReq)).toBeUndefined();
+
+    // Live tool_call event arriving while a pre-update fetch is in flight must drop the stale response.
+    resolveFirst = null;
+    const raceReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-race" };
+    const racePromise = session.loadToolCallDetails(raceReq);
+    session.handleFrame({
+      type: "session.events",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 3,
+          sessionId: "sess-1",
+          streamId: "sess-1:root",
+          turnId: "t1",
+          createdAt: "2026-12-20T10:00:01Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-race",
+            name: "bash",
+            status: "completed",
+            output: "fresh live output",
+          },
+        },
+      ],
+    });
+    resolveFirst!({ toolCallId: "tc-race", output: "stale pre-update output", rawArguments: "{}" });
+    expect(await racePromise).toBeNull();
+    expect(session.getCachedToolCallDetails(raceReq)).toBeUndefined();
+
+    // Resync (seq_gap / late secret redaction) arriving while a fetch is in flight must drop the stale response.
+    resolveFirst = null;
+    const redactionReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-redact" };
+    const redactionPromise = session.loadToolCallDetails(redactionReq);
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "seq_gap",
+    });
+    resolveFirst!({ toolCallId: "tc-redact", output: "pre-redaction secret", rawArguments: "{}" });
+    expect(await redactionPromise).toBeNull();
+    expect(session.getCachedToolCallDetails(redactionReq)).toBeUndefined();
+
+    // Resync with reason "epoch_changed" must immediately clear cached entries and fence both resolved and rejected in-flight responses.
+    let rejectFirst: ((err: Error) => void) | null = null;
+    api.getToolCallDetails = vi.fn(
+      (nodeId: string, sessionId: string, params: { streamId: string; turnId?: string; toolCallId: string }) => {
+        calls.push({ nodeId, sessionId, toolCallId: params.toolCallId });
+        return new Promise((resolve, reject) => {
+          resolveFirst = resolve as typeof resolveFirst;
+          rejectFirst = reject;
+        });
+      },
+    ) as unknown as ZavodApi["getToolCallDetails"];
+
+    resolveFirst = null;
+    const epochReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-epoch" };
+    const epochPromise = session.loadToolCallDetails(epochReq);
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "epoch_changed",
+    });
+    resolveFirst!({ toolCallId: "tc-epoch", output: "pre-epoch output", rawArguments: "{}" });
+    expect(await epochPromise).toBeNull();
+    expect(session.getCachedToolCallDetails(epochReq)).toBeUndefined();
+
+    // A pre-epoch HTTP failure rejecting after epoch_changed must also be fenced to null (no stale error banner).
+    rejectFirst = null;
+    const epochErrReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-epoch-err" };
+    const epochErrPromise = session.loadToolCallDetails(epochErrReq);
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "epoch_changed",
+    });
+    rejectFirst!(new Error("503 peer restarting"));
+    expect(await epochErrPromise).toBeNull();
+
+    // Switching sessions clears cached details and ignores stale in-flight responses.
+    resolveFirst = null;
+    const staleReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-stale" };
+    const stalePromise = session.loadToolCallDetails(staleReq);
+    session.open("home", "sess-2");
+    resolveFirst!({ toolCallId: "tc-stale", output: "stale output", rawArguments: "{}" });
+    expect(await stalePromise).toBeNull();
+    expect(session.getCachedToolCallDetails(staleReq)).toBeUndefined();
   });
 });

@@ -1,12 +1,16 @@
 package store
 
 import (
+	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -37,7 +41,7 @@ func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
 	}
 	var epoch string
 	var replayed int
-	err = s.ReadSessionHistory(ctx, id, "", 0, func(page domain.SessionHistoryPage) error {
+	err = s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		if page.Session != nil {
 			epoch = page.NodeEpoch
 			if len(page.PreviewEvents) != 64 || len(page.Events) != 0 {
@@ -59,7 +63,7 @@ func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
 	if err != nil || replayed != len(rows)-1 {
 		t.Fatalf("replayed %d messages: %v", replayed, err)
 	}
-	err = s.ReadSessionHistory(ctx, id, epoch, committed[len(committed)-2].Seq, func(page domain.SessionHistoryPage) error {
+	err = s.ReadSessionHistory(ctx, id, epoch, committed[len(committed)-2].Seq, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		if len(page.PreviewEvents) > 0 {
 			t.Fatal("short incremental resume included a preview")
 		}
@@ -75,7 +79,7 @@ func TestHistoryPreviewIsBoundedAndSeparateFromReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = s.ReadSessionHistory(ctx, id, epoch, committed[len(committed)-1].Seq, func(page domain.SessionHistoryPage) error {
+	err = s.ReadSessionHistory(ctx, id, epoch, committed[len(committed)-1].Seq, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		if page.Session != nil && (len(page.PreviewEvents) != 1 || page.PreviewEvents[0].Seq != more[len(more)-1].Seq) {
 			t.Fatalf("expected only the event after the oversized message, got %d events", len(page.PreviewEvents))
 		}
@@ -101,7 +105,7 @@ func TestSessionHistoryAbortsAfterCascadeDeleteBetweenEventPages(t *testing.T) {
 	}
 
 	var eventPages int
-	err = s.ReadSessionHistory(ctx, id, "", 0, func(page domain.SessionHistoryPage) error {
+	err = s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		if got := s.historyReaders.Stats().InUse; got != 0 {
 			t.Errorf("%d SQLite history connections in use during send", got)
 		}
@@ -138,7 +142,7 @@ func TestSessionHistoryReleasesAnonymousSpoolOnCancellation(t *testing.T) {
 	}
 
 	var pages int
-	err = s.ReadSessionHistory(ctx, id, "", 0, func(page domain.SessionHistoryPage) error {
+	err = s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		pages++
 		if page.Session == nil || pages != 1 {
 			t.Fatal("sent a page after cancellation")
@@ -246,7 +250,7 @@ func TestReadSessionHistoryCompactsSupersededEventsPreservingOrderAndBoundaries(
 	}
 
 	var replayed []domain.StreamEvent
-	if err := s.ReadSessionHistory(ctx, id, "", 0, func(page domain.SessionHistoryPage) error {
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		replayed = append(replayed, page.Events...)
 		return nil
 	}); err != nil {
@@ -395,7 +399,7 @@ func TestReadSessionHistoryCompactionPreservesCrossPageFinalizerChildOutcomesAnd
 
 	var resumed []domain.StreamEvent
 	var gotBaseSeq int64 = -1
-	if err := s.ReadSessionHistory(ctx, id, meta.NodeEpoch, resumeSeq, func(page domain.SessionHistoryPage) error {
+	if err := s.ReadSessionHistory(ctx, id, meta.NodeEpoch, resumeSeq, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		if page.Session != nil {
 			gotBaseSeq = page.BaseSeq
 		}
@@ -458,7 +462,7 @@ func TestReadSessionHistoryCompactionPreservesCrossPageFinalizerChildOutcomesAnd
 		t.Fatal(err)
 	}
 	var secTools []domain.ToolCallEventPayload
-	if err := s.ReadSessionHistory(ctx, secID, "", 0, func(page domain.SessionHistoryPage) error {
+	if err := s.ReadSessionHistory(ctx, secID, "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		for _, ev := range page.Events {
 			if strings.Contains(string(ev.PayloadJSON), "SECRET-") {
 				t.Fatalf("secret leaked in compacted history event seq=%d: %s", ev.Seq, string(ev.PayloadJSON))
@@ -502,7 +506,7 @@ func TestHistoryCompactorSurvivesEntriesGrowth(t *testing.T) {
 	}
 
 	// Thinking: deltas survive slice reallocation on an intervening context event.
-	tc, seq := newHistoryEventCompactor(), int64(0)
+	tc, seq := newHistoryEventCompactor(domain.SessionHistoryOpts{}, false, nil), int64(0)
 	add(tc, &seq, domain.StreamEventKindThinking, domain.ThinkingEventPayload{Kind: domain.StreamEventKindThinking, Delta: true, Text: "a "})
 	add(tc, &seq, domain.StreamEventKindThinking, domain.ThinkingEventPayload{Kind: domain.StreamEventKindThinking, Delta: true, Text: "b "})
 	tc.entries = tc.entries[:len(tc.entries):len(tc.entries)]
@@ -522,7 +526,7 @@ func TestHistoryCompactorSurvivesEntriesGrowth(t *testing.T) {
 	}
 
 	// Message by ID: deltas survive slice reallocation on an intervening context event.
-	mc, seq := newHistoryEventCompactor(), int64(0)
+	mc, seq := newHistoryEventCompactor(domain.SessionHistoryOpts{}, false, nil), int64(0)
 	add(mc, &seq, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Delta: true, Text: "x "})
 	add(mc, &seq, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Delta: true, Text: "y "})
 	mc.entries = mc.entries[:len(mc.entries):len(mc.entries)]
@@ -537,5 +541,404 @@ func TestHistoryCompactorSurvivesEntriesGrowth(t *testing.T) {
 	decode(msgOut[1].PayloadJSON, &ctxEv)
 	if msg.MessageID != "m1" || msg.Text != "x y z" || !msg.Delta || ctxEv.ContextUsed != 99 {
 		t.Fatalf("message=%+v context=%+v, want m1 'x y z' delta=true context=99", msg, ctxEv)
+	}
+}
+
+func TestReadSessionHistoryDefersToolBodiesAndDropsEmptyThinking(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Huge >2MiB command (multibyte UTF-8 near the 512B boundary) emitted as running+completed.
+	bigCmd := strings.Repeat("echo привет-мир && ", 40000) // ~1 MiB
+	bigArgs := `{"command":"` + strings.Repeat("x", historyPageTarget) + `"}`
+	piBigArgs := `{"command":"` + strings.Repeat("grep -rn pattern ", 100) + `"}`
+
+	events := []domain.NewStreamEvent{
+		// Standalone empty completed thinking rows (noise) must be dropped.
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Delta: false, Text: "", Finished: true,
+		})},
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Delta: false, Text: "", Finished: true,
+		})},
+		// Non-empty thinking stays.
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Delta: false, Text: "real thought", Finished: true,
+		})},
+		// Huge bash running + completed (>2MiB each): with DeferToolBodies, both shrink and
+		// compact into a single row on one page.
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-big", Name: "bash", Category: domain.ToolCallCategoryBash,
+			Status: domain.ToolCallStatusRunning, Summary: bigCmd, RawArguments: bigArgs,
+		})},
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-big", Name: "bash", Category: domain.ToolCallCategoryBash,
+			Status: domain.ToolCallStatusCompleted, Summary: bigCmd, RawArguments: bigArgs, Output: "full stdout output",
+		})},
+		// Pi-style bash with empty Summary and large RawArguments: extracts readable Summary prefix.
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-pi-bash", Name: "bash", Category: domain.ToolCallCategoryBash,
+			Status: domain.ToolCallStatusCompleted, RawArguments: piBigArgs, Output: "match1\n",
+		})},
+		// Small non-bash tool (plan/read) with no output keeps RawArguments inline and DetailsDeferred=false.
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-small", Name: "update_steps", Category: domain.ToolCallCategoryPlan,
+			Status: domain.ToolCallStatusCompleted, Summary: "Plan", RawArguments: `{"steps":[{"title":"Do X","status":"done"}]}`,
+		})},
+	}
+	if _, err := s.AppendEvents(ctx, id, events); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		deferredPages  int
+		deferredEvents []domain.StreamEvent
+	)
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if len(page.Events) > 0 {
+			deferredPages++
+		}
+		deferredEvents = append(deferredEvents, page.Events...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if deferredPages != 1 {
+		t.Fatalf("deferred event pages = %d, want 1", deferredPages)
+	}
+
+	var (
+		thinkTexts []string
+		tools      = map[string]domain.ToolCallEventPayload{}
+		toolCounts = map[string]int{}
+	)
+	for _, ev := range deferredEvents {
+		switch ev.Kind {
+		case domain.StreamEventKindThinking:
+			var th domain.ThinkingEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &th); err != nil {
+				t.Fatal(err)
+			}
+			thinkTexts = append(thinkTexts, th.Text)
+		case domain.StreamEventKindToolCall:
+			var tc domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+				t.Fatal(err)
+			}
+			tools[tc.ToolCallID] = tc
+			toolCounts[tc.ToolCallID]++
+		}
+	}
+
+	if len(thinkTexts) != 1 || thinkTexts[0] != "real thought" {
+		t.Fatalf("thinking texts = %v, want [real thought]", thinkTexts)
+	}
+	if toolCounts["tc-big"] != 1 {
+		t.Fatalf("tc-big compacted count = %d, want 1", toolCounts["tc-big"])
+	}
+	tcBig := tools["tc-big"]
+	if !tcBig.DetailsDeferred || tcBig.Status != domain.ToolCallStatusCompleted || tcBig.Output != "" || tcBig.RawArguments != "" {
+		t.Fatalf("tc-big deferred payload = %+v", tcBig)
+	}
+	if len(tcBig.Summary) > deferredToolSummaryMaxBytes || !utf8.ValidString(tcBig.Summary) {
+		t.Fatalf("tc-big summary len=%d validUTF8=%v, want <= %d valid UTF-8", len(tcBig.Summary), utf8.ValidString(tcBig.Summary), deferredToolSummaryMaxBytes)
+	}
+
+	tcPi := tools["tc-pi-bash"]
+	if !tcPi.DetailsDeferred || tcPi.RawArguments != "" || tcPi.Output != "" || !strings.HasPrefix(tcPi.Summary, "grep -rn pattern") {
+		t.Fatalf("tc-pi-bash deferred payload = %+v", tcPi)
+	}
+
+	tcSmall := tools["tc-small"]
+	if tcSmall.DetailsDeferred || tcSmall.RawArguments == "" {
+		t.Fatalf("tc-small should keep small non-bash rawArguments inline: %+v", tcSmall)
+	}
+
+	// Without DeferToolBodies, full bodies remain intact and DetailsDeferred is false.
+	var fullTools = map[string]domain.ToolCallEventPayload{}
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: false}, func(page domain.SessionHistoryPage) error {
+		for _, ev := range page.Events {
+			if ev.Kind == domain.StreamEventKindToolCall {
+				var tc domain.ToolCallEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+					t.Fatal(err)
+				}
+				fullTools[tc.ToolCallID] = tc
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fullTools["tc-big"].DetailsDeferred || fullTools["tc-big"].Output != "full stdout output" || fullTools["tc-big"].RawArguments != bigArgs {
+		t.Fatalf("non-deferred tc-big lost body: deferred=%v out=%q argsLen=%d", fullTools["tc-big"].DetailsDeferred, fullTools["tc-big"].Output, len(fullTools["tc-big"].RawArguments))
+	}
+}
+
+func TestGetToolCallDetailsMergesRedactsAndValidates(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-merge", Name: "bash", Category: domain.ToolCallCategoryBash,
+			Status: domain.ToolCallStatusRunning, Summary: "echo hello", RawArguments: `{"command":"echo hello"}`,
+		})},
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-merge", Name: "bash", Category: domain.ToolCallCategoryBash,
+			Status: domain.ToolCallStatusCompleted, Output: "hello\n", OutputTruncated: true,
+		})},
+		{StreamID: root, TurnID: "", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-noturn", Name: "bash",
+			Status: domain.ToolCallStatusCompleted, Summary: "legacy", Output: "legacy-out",
+		})},
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-secret", PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-secret", Name: "bash",
+			Status: domain.ToolCallStatusCompleted, Summary: "SECRET-CMD", RawArguments: `{"cmd":"SECRET-ARG"}`, Output: "SECRET-OUT",
+		})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.GetToolCallDetails(ctx, id, root, "t1", "tc-merge")
+	if err != nil {
+		t.Fatalf("GetToolCallDetails(tc-merge): %v", err)
+	}
+	if got.Summary != "echo hello" || got.RawArguments != `{"command":"echo hello"}` || got.Output != "hello\n" || !got.OutputTruncated {
+		t.Fatalf("GetToolCallDetails(tc-merge) = %+v", got)
+	}
+
+	gotNoTurn, err := s.GetToolCallDetails(ctx, id, root, "", "tc-noturn")
+	if err != nil || gotNoTurn.Output != "legacy-out" {
+		t.Fatalf("GetToolCallDetails(tc-noturn) = (%+v, %v)", gotNoTurn, err)
+	}
+
+	gotSec, err := s.GetToolCallDetails(ctx, id, root, "t1", "tc-secret")
+	if err != nil {
+		t.Fatalf("GetToolCallDetails(tc-secret): %v", err)
+	}
+	rawSec, _ := json.Marshal(gotSec)
+	if strings.Contains(string(rawSec), "SECRET-") {
+		t.Fatalf("GetToolCallDetails leaked secret: %s", string(rawSec))
+	}
+
+	if _, err := s.GetToolCallDetails(ctx, id, "", "t1", "tc-merge"); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("empty streamId err = %v, want ErrBadRequest", err)
+	}
+	if _, err := s.GetToolCallDetails(ctx, id, root, "t1", ""); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("empty toolCallId err = %v, want ErrBadRequest", err)
+	}
+	if _, err := s.GetToolCallDetails(ctx, "missing-session", root, "t1", "tc-merge"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing session err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetToolCallDetails(ctx, id, root, "t1", "missing-tc"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("missing toolCallId err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestReadSessionHistoryPreservesEmptyThinkingCloserAcrossPagesAndResume(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Fill page 1 with a large message, then leave an unfinished thinking delta at the end of page 1,
+	// followed by an empty completed closer that must spill onto page 2 and NOT be dropped.
+	bigMsg := strings.Repeat("m", historyPageTarget-2048)
+	firstBatch, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage, PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-big", Delta: false, Text: bigMsg,
+		})},
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Delta: true, Text: "open thought", Finished: false,
+		})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumeSeq := firstBatch[len(firstBatch)-1].Seq
+
+	if _, err := s.UpsertStream(ctx, domain.Stream{
+		ID: "other-stream", SessionID: id, ParentStreamID: root, Role: domain.StreamRoleSubagent,
+		Title: "other", Harness: "codex", Status: domain.StreamStatusRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		// Large padding message on another stream so the closer on root lands on the next page.
+		{StreamID: "other-stream", TurnID: "t1", Kind: domain.StreamEventKindMessage, PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-pad", Delta: false, Text: strings.Repeat("p", 8192),
+		})},
+		{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Delta: false, Text: "", Finished: true,
+		})},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Full baseline replay across pages must preserve the empty closer on root.
+	var fullClosers int
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		for _, ev := range page.Events {
+			if ev.StreamID == root && ev.Kind == domain.StreamEventKindThinking {
+				var th domain.ThinkingEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &th); err != nil {
+					t.Fatal(err)
+				}
+				if th.Finished && !th.Delta && th.Text == "" {
+					fullClosers++
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if fullClosers != 1 {
+		t.Fatalf("cross-page full baseline empty thinking closers = %d, want 1", fullClosers)
+	}
+
+	// 2. Incremental resume (BaseSeq > 0) must also preserve the empty closer on root.
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resumeClosers int
+	if err := s.ReadSessionHistory(ctx, id, meta.NodeEpoch, resumeSeq, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		for _, ev := range page.Events {
+			if ev.StreamID == root && ev.Kind == domain.StreamEventKindThinking {
+				var th domain.ThinkingEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &th); err != nil {
+					t.Fatal(err)
+				}
+				if th.Finished && !th.Delta && th.Text == "" {
+					resumeClosers++
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if resumeClosers != 1 {
+		t.Fatalf("incremental resume empty thinking closers = %d, want 1", resumeClosers)
+	}
+}
+
+func TestReadSessionHistoryDeferToolBodiesAchievesSizeReduction(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Build a realistic heavy session shape: 120 distinct bash tool calls with large
+	// command/arguments/output plus 120 standalone empty reasoning markers.
+	events := make([]domain.NewStreamEvent, 0, 360)
+	for i := 0; i < 120; i++ {
+		tcID := fmt.Sprintf("tc-%03d", i)
+		cmd := fmt.Sprintf("bash -lc 'step=%d %s'", i, strings.Repeat("payload-segment-alpha-beta-gamma ", 250))
+		args := fmt.Sprintf(`{"command":%q,"cwd":"/repo","actions":[{"type":"run","command":%q}]}`, cmd, cmd)
+		out := fmt.Sprintf("output-%d:\n%s", i, strings.Repeat("result-line-0123456789-abcdef\n", 400))
+		events = append(events,
+			domain.NewStreamEvent{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking, PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+				Kind: domain.StreamEventKindThinking, Delta: false, Text: "", Finished: true,
+			})},
+			domain.NewStreamEvent{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash", Category: domain.ToolCallCategoryBash,
+				Status: domain.ToolCallStatusRunning, Summary: cmd, RawArguments: args,
+			})},
+			domain.NewStreamEvent{StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash", Category: domain.ToolCallCategoryBash,
+				Status: domain.ToolCallStatusCompleted, Summary: cmd, RawArguments: args, Output: out,
+			})},
+		)
+	}
+	if _, err := s.AppendEvents(ctx, id, events); err != nil {
+		t.Fatal(err)
+	}
+
+	measure := func(deferBodies bool) (rawBytes, flateBytes, pages int) {
+		var buf bytes.Buffer
+		w, err := flate.NewWriter(&buf, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: deferBodies}, func(page domain.SessionHistoryPage) error {
+			if len(page.Events) == 0 {
+				return nil
+			}
+			pages++
+			b, mErr := json.Marshal(page.Events)
+			if mErr != nil {
+				return mErr
+			}
+			rawBytes += len(b)
+			_, wErr := w.Write(b)
+			return wErr
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return rawBytes, buf.Len(), pages
+	}
+
+	fullJSON, fullFlate, fullPages := measure(false)
+	defJSON, defFlate, defPages := measure(true)
+	if fullJSON < defJSON*10 {
+		t.Fatalf("expected >10x JSON reduction: full=%dB (%d pages) vs deferred=%dB (%d pages)", fullJSON, fullPages, defJSON, defPages)
+	}
+	if fullFlate < defFlate*20 {
+		t.Fatalf("expected >20x deflated reduction: full=%dB vs deferred=%dB", fullFlate, defFlate)
 	}
 }

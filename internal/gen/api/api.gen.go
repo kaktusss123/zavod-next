@@ -4866,13 +4866,16 @@ type SubmitInputResponse struct {
 
 // SubscribeSessionFrame defines model for SubscribeSessionFrame.
 type SubscribeSessionFrame struct {
-	AfterEpoch   *string                   `json:"afterEpoch,omitempty"`
-	AfterSeq     *int64                    `json:"afterSeq,omitempty"`
-	HistoryPages *bool                     `json:"historyPages,omitempty"`
-	NodeId       string                    `json:"nodeId"`
-	SessionId    string                    `json:"sessionId"`
-	SubId        string                    `json:"subId"`
-	Type         SubscribeSessionFrameType `json:"type"`
+	AfterEpoch *string `json:"afterEpoch,omitempty"`
+	AfterSeq   *int64  `json:"afterSeq,omitempty"`
+
+	// DeferToolBodies When true alongside historyPages, allows the owning node to omit heavy historical tool_call bodies and mark them with detailsDeferred.
+	DeferToolBodies *bool                     `json:"deferToolBodies,omitempty"`
+	HistoryPages    *bool                     `json:"historyPages,omitempty"`
+	NodeId          string                    `json:"nodeId"`
+	SessionId       string                    `json:"sessionId"`
+	SubId           string                    `json:"subId"`
+	Type            SubscribeSessionFrameType `json:"type"`
 }
 
 // SubscribeSessionFrameType defines model for SubscribeSessionFrame.Type.
@@ -4922,12 +4925,28 @@ type TokenUsageScope string
 // ToolCallCategory defines model for ToolCallCategory.
 type ToolCallCategory string
 
+// ToolCallDetailsResponse defines model for ToolCallDetailsResponse.
+type ToolCallDetailsResponse struct {
+	Error           *string `json:"error,omitempty"`
+	Output          *string `json:"output,omitempty"`
+	OutputTruncated *bool   `json:"outputTruncated,omitempty"`
+	RawArguments    *string `json:"rawArguments,omitempty"`
+
+	// SecretFile Compact safe reference to a session-scoped secret file stored in messages, queue items, or tool call history.
+	SecretFile *SecretFileRef `json:"secretFile,omitempty"`
+	Summary    *string        `json:"summary,omitempty"`
+	ToolCallId string         `json:"toolCallId"`
+}
+
 // ToolCallEventPayload defines model for ToolCallEventPayload.
 type ToolCallEventPayload struct {
-	Category        *ToolCallCategory        `json:"category,omitempty"`
-	ChildOutcomes   []ChildOutcome           `json:"childOutcomes,omitempty"`
-	ChildStreamId   *string                  `json:"childStreamId,omitempty"`
-	Cwd             *string                  `json:"cwd,omitempty"`
+	Category      *ToolCallCategory `json:"category,omitempty"`
+	ChildOutcomes []ChildOutcome    `json:"childOutcomes,omitempty"`
+	ChildStreamId *string           `json:"childStreamId,omitempty"`
+	Cwd           *string           `json:"cwd,omitempty"`
+
+	// DetailsDeferred True when heavy tool call fields (output, rawArguments, or full summary) were omitted from initial history and can be hydrated via getSessionToolCallDetails.
+	DetailsDeferred *bool                    `json:"detailsDeferred,omitempty"`
 	Error           *string                  `json:"error,omitempty"`
 	ExitCode        *int32                   `json:"exitCode,omitempty"`
 	Kind            ToolCallEventPayloadKind `json:"kind"`
@@ -5404,6 +5423,18 @@ type GetSessionSchedulesParams struct {
 type SteerSessionParams struct {
 	// IdempotencyKey Client-generated intake command ID (e.g. UUIDv7) reused on retry
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// GetSessionToolCallDetailsParams defines parameters for GetSessionToolCallDetails.
+type GetSessionToolCallDetailsParams struct {
+	// StreamId Stream ID containing the tool call.
+	StreamId string `form:"streamId" json:"streamId"`
+
+	// TurnId Turn ID containing the tool call (empty string if omitted).
+	TurnId *string `form:"turnId,omitempty" json:"turnId,omitempty"`
+
+	// ToolCallId Tool call identifier within the stream and turn.
+	ToolCallId string `form:"toolCallId" json:"toolCallId"`
 }
 
 // UploadSessionFileMultipartBody defines body for UploadSessionFile for multipart/form-data ContentType.
@@ -7553,6 +7584,9 @@ type ServerInterface interface {
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
+	// GetSessionToolCallDetails Read full redacted details for one historical tool call
+	// (GET /api/nodes/{nodeId}/sessions/{id}/tool-call)
+	GetSessionToolCallDetails(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionToolCallDetailsParams)
 	// UploadSessionFile Upload an attachment into <sessionDir>/uploads/
 	// (POST /api/nodes/{nodeId}/sessions/{id}/uploads)
 	UploadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -7933,6 +7967,12 @@ func (_ Unimplemented) SteerSession(w http.ResponseWriter, r *http.Request, node
 // StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 // (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 func (_ Unimplemented) StopSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// GetSessionToolCallDetails Read full redacted details for one historical tool call
+// (GET /api/nodes/{nodeId}/sessions/{id}/tool-call)
+func (_ Unimplemented) GetSessionToolCallDetails(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionToolCallDetailsParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -10565,6 +10605,83 @@ func (siw *ServerInterfaceWrapper) StopSession(w http.ResponseWriter, r *http.Re
 	handler.ServeHTTP(w, r)
 }
 
+// GetSessionToolCallDetails operation middleware
+func (siw *ServerInterfaceWrapper) GetSessionToolCallDetails(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params GetSessionToolCallDetailsParams
+
+	// ------------- Required query parameter "streamId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "streamId", r.URL.Query(), &params.StreamId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "streamId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "streamId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "turnId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "turnId", r.URL.Query(), &params.TurnId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "turnId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "turnId", Err: err})
+		}
+		return
+	}
+
+	// ------------- Required query parameter "toolCallId" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "toolCallId", r.URL.Query(), &params.ToolCallId, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "toolCallId"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "toolCallId", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSessionToolCallDetails(w, r, nodeId, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // UploadSessionFile operation middleware
 func (siw *ServerInterfaceWrapper) UploadSessionFile(w http.ResponseWriter, r *http.Request) {
 
@@ -11124,6 +11241,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/messages", wrapper.ReadSessionMessages)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/tool-call", wrapper.GetSessionToolCallDetails)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/regenerate-title", wrapper.RegenerateSessionTitle)
@@ -16983,6 +17103,102 @@ func (response StopSession503JSONResponse) VisitStopSessionResponse(w http.Respo
 	return err
 }
 
+type GetSessionToolCallDetailsRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Params GetSessionToolCallDetailsParams
+}
+
+type GetSessionToolCallDetailsResponseObject interface {
+	VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error
+}
+
+type GetSessionToolCallDetails200JSONResponse ToolCallDetailsResponse
+
+func (response GetSessionToolCallDetails200JSONResponse) VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionToolCallDetails400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response GetSessionToolCallDetails400JSONResponse) VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionToolCallDetails401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response GetSessionToolCallDetails401JSONResponse) VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionToolCallDetails404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response GetSessionToolCallDetails404JSONResponse) VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionToolCallDetails502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response GetSessionToolCallDetails502JSONResponse) VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionToolCallDetails503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response GetSessionToolCallDetails503JSONResponse) VisitGetSessionToolCallDetailsResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type UploadSessionFileRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -18208,6 +18424,9 @@ type StrictServerInterface interface {
 	// StopSession Immediately pause queue, revoke active launch, and interrupt active turn
 	// (POST /api/nodes/{nodeId}/sessions/{id}/stop)
 	StopSession(ctx context.Context, request StopSessionRequestObject) (StopSessionResponseObject, error)
+	// GetSessionToolCallDetails Read full redacted details for one historical tool call
+	// (GET /api/nodes/{nodeId}/sessions/{id}/tool-call)
+	GetSessionToolCallDetails(ctx context.Context, request GetSessionToolCallDetailsRequestObject) (GetSessionToolCallDetailsResponseObject, error)
 	// UploadSessionFile Upload an attachment into <sessionDir>/uploads/
 	// (POST /api/nodes/{nodeId}/sessions/{id}/uploads)
 	UploadSessionFile(ctx context.Context, request UploadSessionFileRequestObject) (UploadSessionFileResponseObject, error)
@@ -20002,6 +20221,34 @@ func (sh *strictHandler) StopSession(w http.ResponseWriter, r *http.Request, nod
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(StopSessionResponseObject); ok {
 		if err := validResponse.VisitStopSessionResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSessionToolCallDetails operation middleware
+func (sh *strictHandler) GetSessionToolCallDetails(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params GetSessionToolCallDetailsParams) {
+	var request GetSessionToolCallDetailsRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSessionToolCallDetails(ctx, request.(GetSessionToolCallDetailsRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSessionToolCallDetails")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionToolCallDetailsResponseObject); ok {
+		if err := validResponse.VisitGetSessionToolCallDetailsResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

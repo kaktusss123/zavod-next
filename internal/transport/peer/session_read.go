@@ -2,7 +2,9 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -10,6 +12,13 @@ import (
 type readSessionMessagesReq struct {
 	SessionID string                         `json:"sessionId"`
 	Opts      domain.ReadSessionMessagesOpts `json:"opts"`
+}
+
+type getToolCallDetailsReq struct {
+	SessionID  string `json:"sessionId"`
+	StreamID   string `json:"streamId"`
+	TurnID     string `json:"turnId,omitempty"`
+	ToolCallID string `json:"toolCallId"`
 }
 
 // ListSessions lists sessions on a capable online peer node.
@@ -92,6 +101,30 @@ func (h *Hub) ReadSessionMessages(
 	}
 	if resp.Messages == nil {
 		resp.Messages = []domain.SessionDialogueEntry{}
+	}
+	return resp, nil
+}
+
+// GetToolCallDetails reads full secret-redacted details for one historical tool call from an online peer node.
+func (h *Hub) GetToolCallDetails(
+	ctx context.Context,
+	nodeID, sessionID, streamID, turnID, toolCallID string,
+) (domain.ToolCallDetails, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.ToolCallDetails{}, domain.ErrNodeOffline
+	}
+	var resp domain.ToolCallDetails
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodGetToolCallDetails, getToolCallDetailsReq{
+		SessionID:  sessionID,
+		StreamID:   streamID,
+		TurnID:     turnID,
+		ToolCallID: toolCallID,
+	}, nil, &resp); err != nil {
+		if errors.Is(err, domain.ErrBadRequest) && strings.Contains(err.Error(), "unknown peer method") {
+			return domain.ToolCallDetails{}, fmt.Errorf("%w: peer %q does not support tool call details API", domain.ErrUnsupportedCapability, nodeID)
+		}
+		return domain.ToolCallDetails{}, err
 	}
 	return resp, nil
 }

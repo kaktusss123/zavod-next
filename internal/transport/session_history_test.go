@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -510,5 +512,221 @@ func TestWebSocketEndpointsNegotiateCompression(t *testing.T) {
 			ext = peerResp.Header.Get("Sec-WebSocket-Extensions")
 		}
 		t.Fatalf("/api/peer/connect Sec-WebSocket-Extensions = %q, want permessage-deflate", ext)
+	}
+}
+
+func TestSessionHistoryDeferToolBodiesAndHydrateOverHTTP(t *testing.T) {
+	for _, route := range []string{"local", "peer"} {
+		t.Run(route, func(t *testing.T) {
+			hubNode := newTestNode(t, "defer-hub", "Hub", domain.NodeRoleHub)
+			server, err := transport.NewServer(transport.Config{Engine: hubNode.engine, AuthStore: hubNode.store})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hubHTTP := httptest.NewServer(server)
+			t.Cleanup(func() {
+				hubHTTP.Close()
+				_ = server.Close()
+			})
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			owner := hubNode
+			var peerTunnel *peer.Client
+			if route == "peer" {
+				owner = newTestNode(t, "defer-peer", "Peer", domain.NodeRoleNode)
+				var tErr error
+				peerTunnel, tErr = peer.NewClient(peer.ClientConfig{
+					HubURL:     hubHTTP.URL,
+					Credential: pairNodeViaHTTP(t, hubHTTP.URL, owner.nodeID, "Defer Peer"),
+					Engine:     owner.engine,
+				})
+				if tErr != nil {
+					t.Fatal(tErr)
+				}
+				startHistoryTunnel(t, peerTunnel, server.PeerHub, owner.nodeID)
+			}
+
+			created, err := owner.engine.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessionID := created.Session.ID
+			rootStream := sessionID + ":root"
+			fullCmd := "echo " + strings.Repeat("abc", 400)
+			fullArgs := fmt.Sprintf(`{"command":%q,"cwd":"/repo"}`, fullCmd)
+			fullOut := "line-1\nline-2\n"
+
+			mustRaw := func(v any) json.RawMessage {
+				raw, mErr := json.Marshal(v)
+				if mErr != nil {
+					t.Fatal(mErr)
+				}
+				return raw
+			}
+			if _, err := owner.store.AppendEvents(ctx, sessionID, []domain.NewStreamEvent{
+				{StreamID: rootStream, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustRaw(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "call/with/slash", Name: "bash", Category: domain.ToolCallCategoryBash,
+					Status: domain.ToolCallStatusRunning, Summary: fullCmd, RawArguments: fullArgs,
+				})},
+				{StreamID: rootStream, TurnID: "t1", Kind: domain.StreamEventKindToolCall, PayloadJSON: mustRaw(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "call/with/slash", Name: "bash", Category: domain.ToolCallCategoryBash,
+					Status: domain.ToolCallStatusCompleted, Output: fullOut, OutputTruncated: true,
+				})},
+				{StreamID: rootStream, TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-sec", PayloadJSON: mustRaw(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-sec", Name: "bash", Category: domain.ToolCallCategoryBash,
+					Status: domain.ToolCallStatusCompleted, Summary: "SECRET-CMD", RawArguments: `{"command":"SECRET-CMD"}`, Output: "SECRET-OUT",
+				})},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			readHistoryTool := func(subID string, deferBodies bool) *api.ToolCallEventPayload {
+				t.Helper()
+				browser := dialBrowserWS(t, hubHTTP)
+				paged := true
+				subReq := api.SubscribeSessionFrame{
+					Type:         api.SubscribeSessionFrameTypeSubscribeSession,
+					SubId:        subID,
+					NodeId:       owner.nodeID,
+					SessionId:    sessionID,
+					HistoryPages: &paged,
+				}
+				if deferBodies {
+					deferFlag := true
+					subReq.DeferToolBodies = &deferFlag
+				}
+				var subFrame api.WSClientFrame
+				if err := subFrame.FromSubscribeSessionFrame(subReq); err != nil {
+					t.Fatal(err)
+				}
+				writeWSClientFrame(t, browser, subFrame)
+
+				var found *api.ToolCallEventPayload
+				for {
+					kind, frame, rErr := readWSServerFrame(ctx, browser)
+					if rErr != nil {
+						t.Fatalf("read history frame (%s): %v", subID, rErr)
+					}
+					if kind != "session.history" {
+						continue
+					}
+					hf, aErr := frame.AsSessionHistoryFrame()
+					if aErr != nil {
+						t.Fatal(aErr)
+					}
+					if hf.SubId != subID {
+						continue
+					}
+					for _, ev := range hf.Events {
+						if tc, tcErr := ev.Payload.AsToolCallEventPayload(); tcErr == nil && tc.ToolCallId == "call/with/slash" {
+							cp := tc
+							found = &cp
+						}
+					}
+					var ackFrame api.WSClientFrame
+					if err := ackFrame.FromSessionHistoryAckFrame(api.SessionHistoryAckFrame{
+						Type:  api.SessionHistoryAckFrameTypeSessionHistoryAck,
+						SubId: subID,
+						Index: hf.Index,
+					}); err != nil {
+						t.Fatal(err)
+					}
+					writeWSClientFrame(t, browser, ackFrame)
+					if hf.Done {
+						break
+					}
+				}
+				return found
+			}
+
+			// 1. Subscribe with deferToolBodies=true and verify tool payload is thin and marked detailsDeferred.
+			deferredTC := readHistoryTool("sub-defer", true)
+			if deferredTC == nil {
+				t.Fatal("missing deferred tool_call in session.history")
+			}
+			if deferredTC.DetailsDeferred == nil || !*deferredTC.DetailsDeferred {
+				t.Fatalf("expected detailsDeferred=true, got %+v", deferredTC)
+			}
+			if deferredTC.Output != nil && *deferredTC.Output != "" {
+				t.Fatalf("expected omitted output, got %q", *deferredTC.Output)
+			}
+			if deferredTC.RawArguments != nil && *deferredTC.RawArguments != "" {
+				t.Fatalf("expected omitted rawArguments, got %q", *deferredTC.RawArguments)
+			}
+
+			// 2. Hydrate full details via GET /api/nodes/{nodeId}/sessions/{id}/tool-call.
+			q := url.Values{}
+			q.Set("streamId", rootStream)
+			q.Set("turnId", "t1")
+			q.Set("toolCallId", "call/with/slash")
+			detailURL := fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?%s", hubHTTP.URL, owner.nodeID, sessionID, q.Encode())
+			resp, err := http.Get(detailURL)
+			if err != nil {
+				t.Fatalf("GET tool-call: %v", err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET tool-call status = %d, want 200", resp.StatusCode)
+			}
+			var details api.ToolCallDetailsResponse
+			if err := json.NewDecoder(resp.Body).Decode(&details); err != nil {
+				t.Fatal(err)
+			}
+			if details.Summary == nil || *details.Summary != fullCmd ||
+				details.RawArguments == nil || *details.RawArguments != fullArgs ||
+				details.Output == nil || *details.Output != fullOut ||
+				details.OutputTruncated == nil || !*details.OutputTruncated {
+				t.Fatalf("hydrated details mismatch: %+v", details)
+			}
+
+			// 3. Secret-marked tool call stays redacted on HTTP hydration.
+			q.Set("toolCallId", "tc-sec")
+			secResp, err := http.Get(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?%s", hubHTTP.URL, owner.nodeID, sessionID, q.Encode()))
+			if err != nil {
+				t.Fatalf("GET secret tool-call: %v", err)
+			}
+			defer func() { _ = secResp.Body.Close() }()
+			if secResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET secret tool-call status = %d, want 200", secResp.StatusCode)
+			}
+			var secDetails api.ToolCallDetailsResponse
+			if err := json.NewDecoder(secResp.Body).Decode(&secDetails); err != nil {
+				t.Fatal(err)
+			}
+			rawSec, _ := json.Marshal(secDetails)
+			if strings.Contains(string(rawSec), "SECRET-") {
+				t.Fatalf("GET secret tool-call leaked secret: %s", string(rawSec))
+			}
+
+			// 4. Legacy subscribe without deferToolBodies still delivers full bodies inline.
+			legacyTC := readHistoryTool("sub-legacy", false)
+			if legacyTC == nil || (legacyTC.DetailsDeferred != nil && *legacyTC.DetailsDeferred) ||
+				legacyTC.Output == nil || *legacyTC.Output != fullOut {
+				t.Fatalf("legacy subscribe did not receive full body: %+v", legacyTC)
+			}
+
+			// 5. HTTP error-status paths: 400 for missing params, 404 for missing session/toolCallId,
+			// and 503 when a remote peer is offline.
+			checkStatus := func(rawURL string, want int) {
+				t.Helper()
+				r, reqErr := http.Get(rawURL)
+				if reqErr != nil {
+					t.Fatalf("GET %s: %v", rawURL, reqErr)
+				}
+				defer func() { _ = r.Body.Close() }()
+				if r.StatusCode != want {
+					t.Fatalf("GET %s status = %d, want %d", rawURL, r.StatusCode, want)
+				}
+			}
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?toolCallId=x", hubHTTP.URL, owner.nodeID, sessionID), http.StatusBadRequest)
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?streamId=%s", hubHTTP.URL, owner.nodeID, sessionID, url.QueryEscape(rootStream)), http.StatusBadRequest)
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?streamId=%s&turnId=t1&toolCallId=missing", hubHTTP.URL, owner.nodeID, sessionID, url.QueryEscape(rootStream)), http.StatusNotFound)
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/missing-session/tool-call?streamId=%s&turnId=t1&toolCallId=x", hubHTTP.URL, owner.nodeID, url.QueryEscape(rootStream)), http.StatusNotFound)
+			if route == "peer" && peerTunnel != nil {
+				checkStatus(fmt.Sprintf("%s/api/nodes/offline-peer-id/sessions/%s/tool-call?streamId=%s&turnId=t1&toolCallId=x", hubHTTP.URL, sessionID, url.QueryEscape(rootStream)), http.StatusServiceUnavailable)
+			}
+		})
 	}
 }

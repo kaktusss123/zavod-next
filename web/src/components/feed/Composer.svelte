@@ -1965,61 +1965,86 @@
 </footer>
 
 <style>
-  /* Keep the curved mask stationary. Only the light moves, so an incoming
-     history page doesn't need to share the main thread with a canvas loop. */
+  /* Keep the sweep strictly on a GPU-composited transform layer inside a plain
+     rounded clip, and knock out the interior with an opaque ::after cover
+     instead of CSS mask-composite: subtract, which can stall repaints on
+     mobile Chromium. */
   .zavod-composer-runline {
     position: absolute;
     inset: 0 0 auto;
-    height: 2.5rem;
+    height: min(2.5rem, calc(100% - 2px));
     pointer-events: none;
-    z-index: 1;
+    z-index: -1;
     overflow: hidden;
-    border-radius: 1.375rem 1.375rem 0 0;
-    padding: 2px 2px 0;
-    mask: linear-gradient(black 55%, transparent 95%),
-      linear-gradient(black 0 0) content-box;
-    mask-composite: subtract;
+    contain: layout paint;
+    border-top-left-radius: var(--composer-top-radius);
+    border-top-right-radius: var(--composer-top-radius);
   }
 
   .zavod-composer-runline::before {
     content: "";
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, transparent 30%, #66d9a5, transparent 70%);
+    z-index: 0;
+    background: radial-gradient(
+      20% 95% at 50% 0%,
+      #66d9a5 0%,
+      rgb(102 217 165 / 0) 100%
+    );
+    will-change: transform;
     animation: composer-sweep 3s infinite alternate;
+  }
+
+  .zavod-composer-runline::after {
+    content: "";
+    position: absolute;
+    inset: 2px 2px 0;
+    z-index: 1;
+    border-top-left-radius: max(0px, calc(var(--composer-top-radius) - 2px));
+    border-top-right-radius: max(0px, calc(var(--composer-top-radius) - 2px));
+    background-color: var(--composer-bg, #101010);
+    transition: background-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
   }
 
   @keyframes composer-sweep {
     0% {
-      transform: translateX(-50%);
+      transform: translate3d(-50%, 0, 0);
       animation-timing-function: cubic-bezier(0.5, 0, 0.67, 0.34);
     }
     22% {
-      transform: translateX(-36%);
+      transform: translate3d(-36%, 0, 0);
       animation-timing-function: linear;
     }
     78% {
-      transform: translateX(36%);
+      transform: translate3d(36%, 0, 0);
       animation-timing-function: cubic-bezier(0.33, 0.66, 0.5, 1);
     }
     100% {
-      transform: translateX(50%);
+      transform: translate3d(50%, 0, 0);
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .zavod-composer-runline::before {
       animation: none;
-      background: #66d9a5;
+      will-change: auto;
+      background: linear-gradient(
+        180deg,
+        #66d9a5 55%,
+        rgb(102 217 165 / 0) 95%
+      );
       opacity: 0.55;
     }
   }
 
   .composer-field-box {
-    border-top-left-radius: var(--message-top-radius, var(--zavod-composer-radius));
-    border-top-right-radius: var(--message-top-radius, var(--zavod-composer-radius));
-    background: #101010;
+    --composer-bg: #101010;
+    --composer-top-radius: var(--message-top-radius, var(--zavod-composer-radius));
+    border-top-left-radius: var(--composer-top-radius);
+    border-top-right-radius: var(--composer-top-radius);
+    background-color: var(--composer-bg);
     box-shadow: inset 0 0 0 1px #303030;
+    isolation: isolate;
     overflow: clip;
     overflow-clip-margin: 0;
   }
@@ -2037,7 +2062,7 @@
   }
 
   .composer-field-box.is-dragging {
-    background: #161816;
+    --composer-bg: #161816;
     box-shadow: inset 0 0 0 1px var(--lamp-run, #4fd69c);
   }
 

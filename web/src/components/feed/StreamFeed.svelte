@@ -29,6 +29,10 @@
     type MinimapMark,
   } from "../../lib/minimap.js";
   import { formatSyncAge } from "../../lib/sessionList.js";
+  import {
+    setToolDetailsLoader,
+    type ToolDetailsLoader,
+  } from "../../lib/toolDetailsContext.js";
   import { visualizationToggle, type VisualizationToggle } from "../../lib/visualization.js";
   import {
     clearSearchHighlights,
@@ -124,6 +128,7 @@
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
     onScrollbarWidthChange?: (width: number) => void;
+    toolDetailsLoader?: ToolDetailsLoader;
   }
 
   let {
@@ -163,6 +168,7 @@
     onOpenFileLink,
     onPreviewAttachment,
     onScrollbarWidthChange,
+    toolDetailsLoader,
   }: Props = $props();
 
   let wrapperEl = $state<HTMLDivElement | null>(null);
@@ -538,6 +544,10 @@
   // Inline subagent replies share the outer feed's scroll container.
   if (!untrack(() => nested)) {
     setContext<VisualizationToggle>(visualizationToggle, handleVisualizationToggle);
+  }
+  const initialToolDetailsLoader = untrack(() => toolDetailsLoader);
+  if (initialToolDetailsLoader) {
+    setToolDetailsLoader(initialToolDetailsLoader);
   }
 
   async function handleVisualizationToggle(viewport: HTMLElement, opening: boolean, focusBottom?: number) {

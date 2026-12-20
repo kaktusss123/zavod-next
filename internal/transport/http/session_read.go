@@ -13,6 +13,7 @@ type sessionReadPeerRouter interface {
 	ListSessions(ctx context.Context, nodeID string, filter domain.SessionListFilter) ([]domain.SessionSummary, error)
 	GetSessionDetail(ctx context.Context, nodeID, sessionID string) (domain.SessionDetail, error)
 	ReadSessionMessages(ctx context.Context, nodeID, sessionID string, opts domain.ReadSessionMessagesOpts) (domain.SessionMessagesPage, error)
+	GetToolCallDetails(ctx context.Context, nodeID, sessionID, streamID, turnID, toolCallID string) (domain.ToolCallDetails, error)
 }
 
 func (s *Server) ListSessions(
@@ -130,6 +131,36 @@ func (s *Server) ReadSessionMessages(
 		return nil, err
 	}
 	return api.ReadSessionMessages200JSONResponse(convert.SessionMessagesPageToAPI(page)), nil
+}
+
+func (s *Server) GetSessionToolCallDetails(
+	ctx context.Context,
+	req api.GetSessionToolCallDetailsRequestObject,
+) (api.GetSessionToolCallDetailsResponseObject, error) {
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	turnID := derefStr(req.Params.TurnId)
+	var details domain.ToolCallDetails
+	if isLocal {
+		svc, ok := s.engine.(domain.SessionReadService)
+		if !ok {
+			return nil, fmt.Errorf("%w: tool call details API is not supported", domain.ErrUnsupportedCapability)
+		}
+		details, err = svc.GetToolCallDetails(ctx, req.Id, req.Params.StreamId, turnID, req.Params.ToolCallId)
+	} else {
+		peers, pErr := s.requireSessionReadPeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		details, err = peers.GetToolCallDetails(ctx, req.NodeId, req.Id, req.Params.StreamId, turnID, req.Params.ToolCallId)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.GetSessionToolCallDetails200JSONResponse(convert.ToolCallDetailsToAPI(details)), nil
 }
 
 func (s *Server) requireSessionReadPeers() (sessionReadPeerRouter, error) {

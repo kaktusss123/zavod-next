@@ -86,3 +86,21 @@ func SessionMessagesPageToAPI(p domain.SessionMessagesPage) api.SessionMessagesR
 		NextAfterSeq: p.NextAfterSeq,
 	}
 }
+
+// ToolCallDetailsToAPI converts domain.ToolCallDetails into an OpenAPI ToolCallDetailsResponse.
+func ToolCallDetailsToAPI(d domain.ToolCallDetails) api.ToolCallDetailsResponse {
+	var secretFile *api.SecretFileRef
+	if d.SecretFile != nil {
+		sf := SecretFileRefToAPI(*d.SecretFile)
+		secretFile = &sf
+	}
+	return api.ToolCallDetailsResponse{
+		ToolCallId:      d.ToolCallID,
+		Summary:         strPtr(d.Summary),
+		RawArguments:    strPtr(d.RawArguments),
+		Output:          strPtr(d.Output),
+		OutputTruncated: boolPtr(d.OutputTruncated),
+		Error:           strPtr(d.Error),
+		SecretFile:      secretFile,
+	}
+}

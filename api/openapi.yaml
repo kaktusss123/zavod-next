@@ -1396,6 +1396,51 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/tool-call:
+    get:
+      operationId: getSessionToolCallDetails
+      summary: Read full redacted details for one historical tool call
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: streamId
+          in: query
+          required: true
+          description: Stream ID containing the tool call.
+          schema:
+            type: string
+            minLength: 1
+        - name: turnId
+          in: query
+          required: false
+          description: Turn ID containing the tool call (empty string if omitted).
+          schema:
+            type: string
+        - name: toolCallId
+          in: query
+          required: true
+          description: Tool call identifier within the stream and turn.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Full secret-redacted tool call details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolCallDetailsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/regenerate-title:
     post:
       operationId: regenerateSessionTitle
@@ -5482,6 +5527,9 @@ components:
           type: string
         outputTruncated:
           type: boolean
+        detailsDeferred:
+          type: boolean
+          description: True when heavy tool call fields (output, rawArguments, or full summary) were omitted from initial history and can be hydrated via getSessionToolCallDetails.
         error:
           type: string
         childStreamId:
@@ -5490,6 +5538,25 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChildOutcome'
+        secretFile:
+          $ref: '#/components/schemas/SecretFileRef'
+
+    ToolCallDetailsResponse:
+      type: object
+      required: [toolCallId]
+      properties:
+        toolCallId:
+          type: string
+        summary:
+          type: string
+        rawArguments:
+          type: string
+        output:
+          type: string
+        outputTruncated:
+          type: boolean
+        error:
+          type: string
         secretFile:
           $ref: '#/components/schemas/SecretFileRef'
 
@@ -5815,6 +5882,9 @@ components:
 
         historyPages:
           type: boolean
+        deferToolBodies:
+          type: boolean
+          description: When true alongside historyPages, allows the owning node to omit heavy historical tool_call bodies and mark them with detailsDeferred.
 
     SessionHistoryAckFrame:
       type: object

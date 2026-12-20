@@ -101,6 +101,7 @@ type Session struct {
 	turnUsageBaseline map[turnUsageKey]tokenUsageBreakdown
 	threadTotalUsage  map[string]tokenUsageBreakdown
 	threadContext     map[string]threadContext
+	reasoningOpen     map[string]bool
 
 	closeOnce sync.Once
 	closeCh   chan struct{}
@@ -124,6 +125,7 @@ func newSession(cfg Config, spec domain.LaunchSpec, sink domain.DriverEventSink)
 		turnUsageBaseline:     make(map[turnUsageKey]tokenUsageBreakdown),
 		threadTotalUsage:      make(map[string]tokenUsageBreakdown),
 		threadContext:         make(map[string]threadContext),
+		reasoningOpen:         make(map[string]bool),
 		closeCh:               make(chan struct{}),
 	}
 }

@@ -10,6 +10,7 @@ import type {
   Session,
   Stream,
   StreamEvent,
+  ToolCallDetails,
   WorkspaceDiff,
   WorkspaceView,
   WSClientFrame,
@@ -42,6 +43,7 @@ import {
   type RootStreamProjection,
 } from "../lib/steerTarget.js";
 import { uuidv7 } from "../lib/uuidv7.js";
+import type { ToolDetailsLoader, ToolDetailsRequest } from "../lib/toolDetailsContext.js";
 import {
   projectStreamPlan,
   projectStreamTurnsIncremental,
@@ -53,6 +55,7 @@ import {
 export type { RestartOpState, RestartPhase, StopOpState, StopPhase };
 
 const MAX_OFFLINE_SNAPSHOTS = 10;
+const MAX_TOOL_DETAILS_CACHE = 256;
 
 export interface ReadOnlyOfflineSnapshot {
   readonly nodeId: string;
@@ -192,6 +195,16 @@ export class SessionStore {
   private history = $state.raw<SessionHistoryAssembly | null>(null);
   private pendingResumeSnapshot: ReadOnlyOfflineSnapshot | null = null;
   private activeRequestAbort: AbortController | null = null;
+  private readonly toolDetailsCache = new SvelteMap<string, ToolCallDetails>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal promise deduplication map
+  private readonly toolDetailsInFlight = new Map<string, Promise<ToolCallDetails | null>>();
+  private toolDetailsEpoch = $state(0);
+
+  readonly toolDetailsLoader: ToolDetailsLoader = {
+    getVersion: () => this.toolDetailsEpoch,
+    getCached: (req) => this.getCachedToolCallDetails(req),
+    load: (req) => this.loadToolCallDetails(req),
+  };
 
   constructor(
     transport: SessionTransport,
@@ -670,6 +683,7 @@ export class SessionStore {
         const cursor = this.getCursor(frame.nodeId, frame.sessionId);
         if (cursor && cursor.nodeEpoch !== frame.nodeEpoch) {
           this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
+          this.clearToolDetailsCache();
           this.lastResyncReason = "epoch_changed";
           this.resyncing = true;
           this.resubscribe(true);
@@ -755,6 +769,7 @@ export class SessionStore {
         this.lastResyncReason = frame.reason;
         if (frame.reason === "epoch_changed") {
           this.purgeOfflineSnapshots(frame.nodeId, [frame.sessionId]);
+          this.clearToolDetailsCache();
         }
         if (frame.reason === "seq_gap") {
           this.clearStaleHistoryProjection(frame.nodeId, frame.sessionId);
@@ -929,6 +944,7 @@ export class SessionStore {
       input.seq,
     );
     if (shouldBumpWorkspace) {
+      this.clearToolDetailsCache();
       this.workspaceRevision += 1;
     }
   }
@@ -1326,6 +1342,84 @@ export class SessionStore {
     );
   }
 
+  private toolDetailsKey(req: ToolDetailsRequest): string {
+    return `${req.streamId}\u0000${req.turnId}\u0000${req.toolCallId}`;
+  }
+
+  private clearToolDetailsCache(): void {
+    this.toolDetailsEpoch += 1;
+    this.toolDetailsCache.clear();
+    this.toolDetailsInFlight.clear();
+  }
+
+  getCachedToolCallDetails(req: ToolDetailsRequest): ToolCallDetails | undefined {
+    return this.toolDetailsCache.get(this.toolDetailsKey(req));
+  }
+
+  loadToolCallDetails(req: ToolDetailsRequest): Promise<ToolCallDetails | null> {
+    const cached = this.getCachedToolCallDetails(req);
+    if (cached !== undefined) {
+      return Promise.resolve(cached);
+    }
+    if (!this.api?.getToolCallDetails) {
+      return Promise.reject(new Error("Не удалось загрузить детали вызова."));
+    }
+    const key = this.toolDetailsKey(req);
+    const existing = this.toolDetailsInFlight.get(key);
+    if (existing) {
+      return existing;
+    }
+    const startGen = this.generation;
+    const startEpoch = this.toolDetailsEpoch;
+    const promise = this.runActiveRequest((api, nodeId, sessionId, signal) =>
+      api.getToolCallDetails!(
+        nodeId,
+        sessionId,
+        {
+          streamId: req.streamId,
+          turnId: req.turnId,
+          toolCallId: req.toolCallId,
+        },
+        signal,
+      ),
+    )
+      .then((details) => {
+        if (
+          !details ||
+          startGen !== this.generation ||
+          startEpoch !== this.toolDetailsEpoch ||
+          this.toolDetailsInFlight.get(key) !== promise
+        ) {
+          return null;
+        }
+        this.toolDetailsCache.delete(key);
+        this.toolDetailsCache.set(key, details);
+        while (this.toolDetailsCache.size > MAX_TOOL_DETAILS_CACHE) {
+          const oldestKey = this.toolDetailsCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.toolDetailsCache.delete(oldestKey);
+        }
+        return details;
+      })
+      .catch((err: unknown) => {
+        if (
+          startGen !== this.generation ||
+          startEpoch !== this.toolDetailsEpoch ||
+          this.toolDetailsInFlight.get(key) !== promise
+        ) {
+          return null;
+        }
+        throw err;
+      })
+      .finally(() => {
+        if (this.toolDetailsInFlight.get(key) === promise) {
+          this.toolDetailsInFlight.delete(key);
+        }
+      });
+    this.toolDetailsInFlight.set(key, promise);
+    return promise;
+  }
+
   private async runActiveRequest<T>(
     request: (
       api: ZavodApi,
@@ -1370,6 +1464,7 @@ export class SessionStore {
       nodeId,
       sessionId,
       historyPages: true,
+      deferToolBodies: true,
       ...(cursor ? { afterEpoch: cursor.nodeEpoch, afterSeq: cursor.seq } : {}),
     });
     if (!sent) {
@@ -1489,6 +1584,12 @@ export class SessionStore {
     if (activeInvalidated) {
       this.clearActiveOfflineView();
     }
+    if (this.activeNodeId === nodeId && this.activeSessionId) {
+      const activeCursor = this.getCursor(nodeId, this.activeSessionId);
+      if (activeCursor && activeCursor.nodeEpoch !== nextEpoch) {
+        this.clearToolDetailsCache();
+      }
+    }
   }
 
   private clearActiveOfflineView(): void {
@@ -1505,6 +1606,7 @@ export class SessionStore {
 
   private clearStaleHistoryProjection(nodeId: string, sessionId: string): void {
     this.purgeOfflineSnapshots(nodeId, [sessionId]);
+    this.clearToolDetailsCache();
     this.history = null;
     this.pendingResumeSnapshot = null;
     this.selectedSubagentStreamId = null;
@@ -1527,6 +1629,7 @@ export class SessionStore {
 
   private resetActiveView(): void {
     this.abortActiveRequests();
+    this.clearToolDetailsCache();
     this.history = null;
     this.pendingResumeSnapshot = null;
     this.session = null;
@@ -1708,6 +1811,16 @@ export class SessionStore {
       }
 
       case "tool_call": {
+        const key = this.toolDetailsKey({
+          streamId: ev.streamId,
+          turnId: ev.turnId ?? "",
+          toolCallId: payload.toolCallId,
+        });
+        const removedCached = this.toolDetailsCache.delete(key);
+        const removedInFlight = this.toolDetailsInFlight.delete(key);
+        if (removedCached || removedInFlight) {
+          this.toolDetailsEpoch += 1;
+        }
         if (payload.status === "completed" || payload.status === "failed") {
           this.workspaceRevision += 1;
         }

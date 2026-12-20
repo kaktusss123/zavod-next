@@ -9,8 +9,8 @@
   import Minus from "lucide-svelte/icons/minus";
   import Network from "lucide-svelte/icons/network";
   import PanelRightOpen from "lucide-svelte/icons/panel-right-open";
-  import type { Snippet } from "svelte";
-  import type { Stream } from "../../gen/client.js";
+  import { untrack, type Snippet } from "svelte";
+  import type { Stream, ToolCallDetails } from "../../gen/client.js";
   import { hasAncestorCycle } from "../../lib/childVerdict.js";
   import { parseUnifiedDiffPatch } from "../../lib/diffFiles.js";
   import {
@@ -22,6 +22,11 @@
     syntaxTokenColorClass,
     tokenizeCodeLine,
   } from "../../lib/syntaxHighlight.js";
+  import {
+    getToolDetailsLoader,
+    type ToolDetailsLoader,
+    type ToolDetailsRequest,
+  } from "../../lib/toolDetailsContext.js";
   import {
     extractToolEditDiff,
     formatToolOutputText,
@@ -55,6 +60,7 @@
     streamAddress?: ReadingStreamAddress | null;
     onInspectSubagent?: (streamId: string) => void;
     renderSubagent?: Snippet<[string]>;
+    toolDetailsLoader?: ToolDetailsLoader;
   }
 
   let {
@@ -69,7 +75,11 @@
     streamAddress = null,
     onInspectSubagent,
     renderSubagent,
+    toolDetailsLoader: propToolDetailsLoader,
   }: Props = $props();
+
+  const contextToolDetailsLoader = getToolDetailsLoader();
+  let detailsLoader = $derived(propToolDetailsLoader ?? contextToolDetailsLoader);
 
   let localShowMore = $state(false);
   let localShowTechnical = $state(false);
@@ -91,6 +101,128 @@
       : localShowInlineSubagent,
   );
 
+  let detailsRequest = $derived.by<ToolDetailsRequest | null>(() => {
+    const sid = tool.streamId ?? streamAddress?.streamId ?? "";
+    if (!sid || !tool.id) return null;
+    return {
+      streamId: sid,
+      turnId: tool.turnId ?? "",
+      toolCallId: tool.id,
+    };
+  });
+  let detailsRequestKey = $derived(
+    detailsRequest
+      ? `${detailsRequest.streamId}\u0000${detailsRequest.turnId}\u0000${detailsRequest.toolCallId}`
+      : "",
+  );
+
+  const OFFLINE_DETAILS_ERROR = "Детали недоступны офлайн.";
+
+  let cacheVersion = $derived(detailsLoader?.getVersion?.() ?? 0);
+  let loadedDetails = $derived<ToolCallDetails | null>(
+    detailsRequest && detailsLoader
+      ? (detailsLoader.getCached(detailsRequest) ?? null)
+      : null,
+  );
+  let loadingDetails = $state(false);
+  let detailsError = $state<string | null>(null);
+  let fetchToken = 0;
+
+  $effect(() => {
+    void detailsRequestKey;
+    void cacheVersion;
+    fetchToken += 1;
+    loadingDetails = false;
+    detailsError = null;
+  });
+
+  $effect(() => {
+    if (!isOffline && detailsError === OFFLINE_DETAILS_ERROR) {
+      detailsError = null;
+    }
+  });
+
+  function loadDeferredDetails(): void {
+    const req = detailsRequest;
+    const ldr = detailsLoader;
+    if (!req || loadingDetails) return;
+    if (ldr?.getCached(req)) {
+      detailsError = null;
+      return;
+    }
+    if (isOffline) {
+      detailsError = OFFLINE_DETAILS_ERROR;
+      return;
+    }
+    if (!ldr) {
+      detailsError = "Не удалось загрузить детали вызова.";
+      return;
+    }
+    const token = ++fetchToken;
+    loadingDetails = true;
+    detailsError = null;
+    ldr
+      .load(req)
+      .then(() => {
+        if (token !== fetchToken) return;
+        loadingDetails = false;
+      })
+      .catch((err: unknown) => {
+        if (token !== fetchToken) return;
+        loadingDetails = false;
+        detailsError =
+          err instanceof Error && err.message
+            ? err.message
+            : "Не удалось загрузить детали вызова.";
+      });
+  }
+
+  $effect(() => {
+    void cacheVersion;
+    if (
+      !showMore ||
+      !tool.detailsDeferred ||
+      loadedDetails ||
+      detailsError ||
+      (tool.status === "running" && tool.output !== undefined)
+    ) {
+      return;
+    }
+    untrack(() => {
+      loadDeferredDetails();
+    });
+  });
+
+  let effectiveTool = $derived.by<XRayToolCall>(() => {
+    if (!loadedDetails) return tool;
+    const summary = loadedDetails.summary ?? tool.summary;
+    const rawArguments = loadedDetails.rawArguments ?? tool.rawArguments;
+    const output = loadedDetails.output ?? tool.output;
+    const outputTruncated = loadedDetails.outputTruncated ?? tool.outputTruncated;
+    const error = loadedDetails.error ?? tool.error;
+    const secretFile = loadedDetails.secretFile ?? tool.secretFile;
+    return {
+      ...tool,
+      summary,
+      rawArguments,
+      output,
+      outputTruncated,
+      error,
+      secretFile,
+      detailsDeferred: false,
+      canonical: {
+        ...tool.canonical,
+        ...(summary !== undefined ? { summary } : {}),
+        ...(rawArguments !== undefined ? { rawArguments } : {}),
+        ...(output !== undefined ? { output } : {}),
+        ...(outputTruncated !== undefined ? { outputTruncated } : {}),
+        ...(error !== undefined ? { error } : {}),
+        ...(secretFile !== undefined ? { secretFile } : {}),
+        detailsDeferred: false,
+      },
+    };
+  });
+
   function toggleSection(section: ToolDisclosureSection): void {
     if (readingState && streamAddress) {
       readingState.toggleTool(streamAddress, tool.id, section);
@@ -101,7 +233,7 @@
     else localShowInlineSubagent = !localShowInlineSubagent;
   }
 
-  let station = $derived(formatToolStation(tool, childStream?.title));
+  let station = $derived(formatToolStation(effectiveTool, childStream?.title));
   let isLiveRunning = $derived(tool.status === "running" && isTurnActive && !isOffline);
   let elapsedLabel = $derived(
     isLiveRunning && tool.startedAt
@@ -117,16 +249,16 @@
         hasAncestorCycle(ancestorStreamIds, tool.childStreamId),
     ),
   );
-  let formattedOutput = $derived(formatToolOutputText(tool.output));
+  let formattedOutput = $derived(formatToolOutputText(effectiveTool.output));
   let planSteps = $derived(
-    tool.category === "plan" ? parsePlanToolSteps(tool.rawArguments) : null,
+    effectiveTool.category === "plan" ? parsePlanToolSteps(effectiveTool.rawArguments) : null,
   );
   let defineSubagentSpec = $derived(
-    tool.name.toLowerCase() === "define_subagent"
-      ? parseDefineSubagentArgs(tool.rawArguments)
+    effectiveTool.name.toLowerCase() === "define_subagent"
+      ? parseDefineSubagentArgs(effectiveTool.rawArguments)
       : null,
   );
-  let editDiff = $derived(extractToolEditDiff(tool));
+  let editDiff = $derived(extractToolEditDiff(effectiveTool));
   let diffExpandedFull = $state(false);
   const COMPACT_DIFF_LINE_LIMIT = 24;
   let parsedEditDiffLines = $derived(
@@ -146,14 +278,15 @@
   let showRawFormattedOutput = $derived(Boolean(formattedOutput && !editDiff));
   let hasDetails = $derived(
     Boolean(
-      showRawFormattedOutput ||
+      tool.detailsDeferred ||
+        showRawFormattedOutput ||
         editDiff ||
         planSteps ||
         defineSubagentSpec ||
-        tool.error ||
-        tool.rawArguments ||
+        effectiveTool.error ||
+        effectiveTool.rawArguments ||
         station.scriptLines.length > 0 ||
-        (tool.childOutcomes && tool.childOutcomes.length > 0),
+        (effectiveTool.childOutcomes && effectiveTool.childOutcomes.length > 0),
     ),
   );
 
@@ -326,6 +459,32 @@
 
   {#if showMore}
     <div class="mt-1 mb-2 ml-[4rem] space-y-2">
+      {#if loadingDetails}
+        <div
+          data-testid="tool-details-loading"
+          role="status"
+          class="font-mono text-[0.6875rem] text-[#8e8e88]"
+        >
+          Загрузка деталей…
+        </div>
+      {:else if detailsError}
+        <div
+          data-testid="tool-details-error"
+          role="alert"
+          class="flex flex-wrap items-center gap-2 rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.6875rem] text-[#ef6b60]"
+        >
+          <span>{detailsError}</span>
+          <button
+            type="button"
+            data-testid="tool-details-retry"
+            onclick={() => loadDeferredDetails()}
+            class="underline decoration-[#ef6b60]/60 underline-offset-[3px] hover:text-[#f7b1aa] cursor-pointer"
+          >
+            Повторить
+          </button>
+        </div>
+      {/if}
+
       {#if station.scriptLines.length > 0}
         <div class="space-y-0.5 font-mono text-[0.71875rem] leading-[1.5]">
           {#each station.scriptLines as line, idx (idx)}
@@ -350,9 +509,9 @@
         </div>
       {/if}
 
-      {#if tool.error}
+      {#if effectiveTool.error}
         <div class="rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.71875rem] text-[#ef6b60]">
-          {tool.error}
+          {effectiveTool.error}
         </div>
       {/if}
 
@@ -427,11 +586,11 @@
           data-testid="tool-edit-diff"
           class="overflow-hidden rounded-[0.375rem] border border-[#ffffff12] bg-[#10100f]"
         >
-          {#if editDiff.additions > 0 || editDiff.deletions > 0 || tool.outputTruncated}
+          {#if editDiff.additions > 0 || editDiff.deletions > 0 || effectiveTool.outputTruncated}
             <div class="flex items-center justify-between gap-2 border-b border-[#ffffff0d] bg-[#141413] px-2.5 py-1 font-mono text-[0.65625rem]">
               <span class="truncate text-[#999992]">{editDiff.filePath}</span>
               <span class="flex shrink-0 items-center gap-1.5 tabular-nums">
-                {#if tool.outputTruncated}
+                {#if effectiveTool.outputTruncated}
                   <Badge tone="warning">truncated</Badge>
                 {/if}
                 {#if editDiff.additions > 0}
@@ -482,13 +641,13 @@
 
       {#if showRawFormattedOutput && formattedOutput}
         <div class="rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
-          {#if tool.outputTruncated}
+          {#if effectiveTool.outputTruncated}
             <div class="mb-1 flex items-center justify-end">
               <Badge tone="warning">truncated</Badge>
             </div>
           {/if}
           <pre
-            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[0.71875rem] leading-[1.55] {tool.status === 'failed'
+            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[0.71875rem] leading-[1.55] {effectiveTool.status === 'failed'
               ? 'text-[#ef6b60]'
               : 'text-[#b4b2aa]'}"
           >{formattedOutput}</pre>
@@ -515,12 +674,12 @@
 
         {#if showTechnical}
           <div class="mt-2 space-y-2">
-            {#if tool.rawArguments}
+            {#if effectiveTool.rawArguments}
               <div>
                 <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-[#8b8b85]">
                   rawArguments
                 </div>
-                <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatRawArguments(tool.rawArguments)}</pre>
+                <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatRawArguments(effectiveTool.rawArguments)}</pre>
               </div>
             {/if}
 
@@ -528,7 +687,7 @@
               <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-[#8b8b85]">
                 Canonical ToolCallEventPayload
               </div>
-              <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatJsonSafe(tool.canonical)}</pre>
+              <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatJsonSafe(effectiveTool.canonical)}</pre>
             </div>
           </div>
         {/if}

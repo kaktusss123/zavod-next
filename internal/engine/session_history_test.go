@@ -14,7 +14,7 @@ type historyReaderStub struct {
 	read func(context.Context, func(domain.SessionHistoryPage) error) error
 }
 
-func (s historyReaderStub) ReadSessionHistory(ctx context.Context, _, _ string, _ int64, send func(domain.SessionHistoryPage) error) error {
+func (s historyReaderStub) ReadSessionHistory(ctx context.Context, _, _ string, _ int64, _ domain.SessionHistoryOpts, send func(domain.SessionHistoryPage) error) error {
 	return s.read(ctx, send)
 }
 
@@ -41,7 +41,7 @@ func TestSessionHistoryReadsAheadAndStopsOnSendFailure(t *testing.T) {
 	}
 	sendErr := errors.New("browser disconnected")
 	sent := 0
-	_, err = e.StreamSessionHistory(ctx, "s", "", 0, func(ctx context.Context, page domain.SessionHistoryPage) error {
+	_, err = e.StreamSessionHistory(ctx, "s", "", 0, domain.SessionHistoryOpts{}, func(ctx context.Context, page domain.SessionHistoryPage) error {
 		sent++
 		select {
 		case <-nextReady:

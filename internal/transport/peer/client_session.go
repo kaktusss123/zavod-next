@@ -361,6 +361,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return svc.ReadSessionMessages(ctx, req.SessionID, req.Opts)
 
+	case MethodGetToolCallDetails:
+		svc, ok := eng.(domain.SessionReadService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		var req getToolCallDetailsReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		return svc.GetToolCallDetails(ctx, req.SessionID, req.StreamID, req.TurnID, req.ToolCallID)
+
 	case MethodGetNodeSettings:
 		svc, ok := eng.(domain.NodeSettingsService)
 		if !ok {
@@ -1210,7 +1221,8 @@ func (s *localResponder) runSessionSub(subCtx context.Context, entry *clientSubE
 	var err error
 	if req.HistoryPages && s.historyPages {
 		source := s.engine.(domain.SessionHistorySource)
-		sub, err = source.StreamSessionHistory(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq, func(pageCtx context.Context, page domain.SessionHistoryPage) error {
+		histOpts := domain.SessionHistoryOpts{DeferToolBodies: req.DeferToolBodies}
+		sub, err = source.StreamSessionHistory(subCtx, req.SessionID, req.AfterEpoch, req.AfterSeq, histOpts, func(pageCtx context.Context, page domain.SessionHistoryPage) error {
 			return entry.historyAck.Wait(pageCtx, page.Index, max(30*time.Second, 3*s.writeTimeout), func() error {
 				return s.writeHistoryPage(pageCtx, env.ID, page)
 			})

@@ -237,6 +237,7 @@ func convertStreamEventPayload(kind domain.StreamEventKind, raw json.RawMessage)
 			RawArguments:    strPtr(p.RawArguments),
 			Output:          strPtr(p.Output),
 			OutputTruncated: boolPtr(p.OutputTruncated),
+			DetailsDeferred: boolPtr(p.DetailsDeferred),
 			Error:           strPtr(p.Error),
 			ChildStreamId:   strPtr(p.ChildStreamID),
 			ChildOutcomes:   childOutcomes,

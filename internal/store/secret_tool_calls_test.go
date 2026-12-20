@@ -133,7 +133,7 @@ func TestSecretToolCallDurableMarkAndCursorForcedBaseline(t *testing.T) {
 		t.Fatalf("ReadEventsAfter(old cursor) = (hasMore=%v, err=%v), want (true, nil)", hasMore, err)
 	}
 	var gotBaseSeq int64 = -1
-	if err := s.ReadSessionHistory(ctx, sessionID, "epoch-1", openEv.Seq, func(page domain.SessionHistoryPage) error {
+	if err := s.ReadSessionHistory(ctx, sessionID, "epoch-1", openEv.Seq, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		if gotBaseSeq == -1 {
 			gotBaseSeq = page.BaseSeq
 		}
@@ -255,7 +255,7 @@ func TestSecretSubagentStreamTitleProjection(t *testing.T) {
 	}
 
 	var histStreams []domain.Stream
-	if err := s.ReadSessionHistory(ctx, sessionID, "", 0, func(page domain.SessionHistoryPage) error {
+	if err := s.ReadSessionHistory(ctx, sessionID, "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		histStreams = append(histStreams, page.Streams...)
 		for _, ev := range page.Events {
 			if strings.Contains(string(ev.PayloadJSON), sentinel) {
