@@ -59,11 +59,11 @@ type playbookInput struct {
 type scheduleSpecInput struct {
 	WorkingInbox    bool   `json:"workingInbox,omitempty"`
 	Reason          string `json:"reason" jsonschema:"Copy the user's full request verbatim including constraints, up to 300 characters."`
-	At              string `json:"at,omitempty" jsonschema:"Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
+	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
 	Daily           bool   `json:"daily,omitempty"`
-	ReviewURL       string `json:"reviewUrl,omitempty"`
-	BindingID       string `json:"bindingId,omitempty"`
+	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Exact URL from reviewTargets. New reviews trigger the watch automatically. Never use daily. Omit at and zone unless a deadline was requested."`
+	BindingID       string `json:"bindingId,omitempty" jsonschema:"Git HEAD from gitTargets or an inbox from inboxTargets."`
 	PlaybookID      string `json:"playbookId,omitempty"`
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
 }
@@ -330,20 +330,18 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	}
 
 	addSessionTool[struct{}](server, client, "zavod_schedules",
-		"Read this session's reminders and watches (поручения), results, gitTargets, reviewTargets, playbook references, inboxTargets and seq. "+
-			"A fresh session (seq=0) can register its first task directly in the current turn. If access is denied, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
+		"Read this session's tasks, results, playbooks, seq and targets. Look up linked MR/PR URLs in reviewTargets before asking for a link. "+
+			"Register a watch with zavod_schedule_change even at seq=0. No date is needed. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first for expectedSeq and targets. Choose the outcome separately from the trigger. "+
-			"Use action=run_agent for any future work (расскажи, что предложили, исправь, запусти тесты). This snoozes this chat after your reply and resumes it with its usual tools and permissions. "+
-			"Use action=notify_only for a simple reminder (просто напомни). It never calls an agent to read or explain anything. "+
-			"Use spec.reviewUrl from reviewTargets for a new GitHub review, or spec.bindingId from gitTargets for Git HEAD. If exactly one matches, use it. No date or further confirmation required. "+
-			"Confirm the saved action, condition and how to cancel only after successful registration. "+
-			"For timed work or reminders set spec.at and spec.zone, optionally spec.daily, without a source. "+
-			"Watches continue until cancelled. Optional spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds when provided. Use check to reread. "+
+		"Read zavod_schedules first. Use action=run_agent to read, explain, fix or test later. This snoozes the chat after your reply and resumes it with the same tools and permissions. "+
+			"Use action=notify_only for a simple reminder without a model. "+
+			"For new reviews on the single linked MR/PR send just {action, expectedSeq: seq, spec: {reviewUrl: reviewTargets[0], reason: <verbatim user request>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
+			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
+			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. Confirm the action, trigger and how to cancel only after saving. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
 			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true, spec.workingInbox=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
-			"Edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
+			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
 	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)

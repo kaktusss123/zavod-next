@@ -266,6 +266,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	var schema struct {
 		Properties map[string]struct {
 			Properties map[string]json.RawMessage
+			Required   []string
 		}
 	}
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -285,7 +286,10 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 			t.Errorf("missing playbook.%s", key)
 		}
 	}
-	for _, key := range []string{"playbookId", "playbookVersion", "workingInbox", "bindingId", "daily", "at", "zone"} {
+	if required := fields["spec"].Required; !slices.Equal(required, []string{"reason"}) {
+		t.Errorf("a linked review watch needs only its URL and the user request, required fields: %v", required)
+	}
+	for _, key := range []string{"playbookId", "playbookVersion", "workingInbox", "reviewUrl", "bindingId", "daily", "at", "zone"} {
 		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
 			t.Errorf("missing or undocumented spec.%s", key)
 		}
