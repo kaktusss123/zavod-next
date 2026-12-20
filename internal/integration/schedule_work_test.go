@@ -16,13 +16,16 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/store"
 )
 
-func TestScheduleWorkInOriginalSession(t *testing.T) {
+const reviewURL = "https://github.com/acme/app/pull/42"
+
+func newReviewChat(t *testing.T) (*store.Store, *engine.Engine, *scriptedDriver, *mutableWatchSources, string) {
+	t.Helper()
 	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = st.Close() }()
+	t.Cleanup(func() { _ = st.Close() })
 	client, err := forge.NewClient(t.TempDir(), forge.WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
 	if err != nil {
 		t.Fatal(err)
@@ -37,18 +40,102 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	if err = eng.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = eng.Shutdown(context.Background()) }()
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Review", Harness: "codex", ModelID: "gpt-5.4"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := created.Session.ID
-	const url = "https://github.com/acme/app/pull/42"
 	if _, _, err = st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
-		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: url,
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: reviewURL,
 	}, true); err != nil {
 		t.Fatal(err)
 	}
+	return st, eng, drv, source, id
+}
+
+func TestReviewNotificationAfterRegistration(t *testing.T) {
+	for _, mode := range []string{"normal", "early", "queued", "unavailable", "operator"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			st, eng, drv, source, id := newReviewChat(t)
+			send := func(mode domain.InputMode) {
+				t.Helper()
+				if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Remind me", Mode: mode}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send(domain.InputModeSend)
+			chat := drv.latestSession(id)
+			session := func() domain.Session {
+				t.Helper()
+				s, err := st.GetSession(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			req := domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{Reason: "Remind me", ReviewURL: reviewURL}}
+			if mode == "unavailable" {
+				source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
+			}
+			if mode == "operator" {
+				for _, c := range []domain.ScheduleChange{{Action: "enable"}, req} {
+					if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				_, err := eng.OwnSchedules(ctx, id, &req)
+				if (err != nil) != (mode == "unavailable") {
+					t.Fatalf("registration: %v", err)
+				}
+			}
+			publish := func() {
+				t.Helper()
+				info, err := eng.SessionSchedules(ctx, id)
+				if err != nil || len(info.Rules) != 1 || info.Rules[0].Work != nil {
+					t.Fatalf("notification: %+v, %v", info.Rules, err)
+				}
+				source.set(domain.SourceSnapshot{Head: "a", Published: []string{"r1"}, Versions: []domain.ScheduleVersion{{ID: "r1"}}}, nil)
+				if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: info.Rules[0].ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "early" {
+				publish()
+			}
+			if mode == "queued" {
+				send(domain.InputModeQueue)
+			}
+			before := session()
+			if before.SnoozeIndefinite {
+				t.Fatal("registration hid the active turn")
+			}
+			if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
+				t.Fatal(err)
+			}
+			if session().SnoozeIndefinite != (mode == "normal") {
+				t.Fatal("wrong visibility after the registration turn")
+			}
+			if mode == "normal" {
+				publish()
+			}
+			if mode == "normal" || mode == "early" {
+				s := session()
+				info, err := eng.SessionSchedules(ctx, id)
+				if err != nil || s.SnoozeIndefinite || s.NativeSessionID != before.NativeSessionID || len(chat.inputs()) != 1 ||
+					len(info.Results) != 1 || info.Results[0].Analysis != nil || info.Results[0].Outcome != domain.ScheduleChanged {
+					t.Fatalf("expected a free signal in the original chat: %+v, %v", info.Results, err)
+				}
+			}
+		})
+	}
+}
+
+func TestScheduleWorkInOriginalSession(t *testing.T) {
+	ctx := t.Context()
+	st, eng, drv, source, id := newReviewChat(t)
 	send := func(text string) {
 		t.Helper()
 		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: text, Mode: domain.InputModeSend}); err != nil {
@@ -64,8 +151,8 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		return s
 	}
 	const instruction = "Explain the review using our billing agreement."
-	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{Reason: instruction, ReviewURL: url}}
-	if _, err = eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrForbidden) {
+	req := domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{Reason: instruction, ReviewURL: reviewURL}}
+	if _, err := eng.OwnSchedules(ctx, id, &req); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("idle agent: %v", err)
 	}
 	send(instruction)
@@ -123,7 +210,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	finish()
 	waitUntil(t, 6*time.Second, "review after manual turn", func() bool { return len(chat.inputs()) == 3 })
 	text := chat.inputs()[2].Text
-	for _, want := range []string{instruction, url, "review-1"} {
+	for _, want := range []string{instruction, reviewURL, "review-1"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)
 		}
@@ -133,7 +220,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	edit := domain.ScheduleChange{Action: "edit", RuleID: rule.ID, ExpectedSeq: state.Seq,
-		Spec: &domain.ScheduleSpec{Reason: "Summarize the next review", ReviewURL: url}}
+		Spec: &domain.ScheduleSpec{Reason: "Summarize the next review", ReviewURL: reviewURL}}
 	if _, err := eng.OwnSchedules(ctx, id, &edit); err != nil {
 		t.Errorf("edit while preserving the last result: %v", err)
 	}

@@ -36,7 +36,8 @@ func watchAlert(ctx context.Context, q *db.Queries, id string) (string, error) {
 
 type storedScheduleSpec struct {
 	domain.ScheduleSpec
-	Work *domain.ScheduleWork `json:"work,omitempty"`
+	AfterTurn string               `json:"afterTurn,omitempty"`
+	Work      *domain.ScheduleWork `json:"work,omitempty"`
 }
 
 // Stop and a revoked permission must survive a later manual message, which
@@ -66,16 +67,20 @@ func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, n
  SELECT s.id,1,? FROM session_schedule_access a JOIN sessions s ON a.session_id=s.id
  WHERE a.session_id=? AND a.enabled=1 AND s.archived_at IS NULL AND s.queue_paused=0
  AND EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id
-   AND r.state='active' AND json_extract(r.spec,'$.work.afterTurn')=?)
+   AND r.state='active' AND json_extract(r.spec,'$.afterTurn')=?)
  AND NOT EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id AND r.state='active'
-   AND ((r.alert<>'' AND json_extract(r.spec,'$.work.afterTurn')=?) OR json_extract(r.spec,'$.work.pending') IS NOT NULL))
+   AND ((r.alert<>'' AND json_extract(r.spec,'$.afterTurn')=?) OR json_extract(r.spec,'$.work.pending') IS NOT NULL))
  AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE session_id=s.id)
  ON CONFLICT(session_id) DO NOTHING`, formatTime(now), id, turn, turn)
 	return err
 }
 
 func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *domain.Schedule, result *domain.ScheduleResult) error {
-	spec, err := json.Marshal(storedScheduleSpec{r.Spec, r.Work})
+	// Even if the user dismisses an early signal, the reply must not hide the chat again.
+	if result != nil {
+		r.AfterTurn = ""
+	}
+	spec, err := json.Marshal(storedScheduleSpec{r.Spec, r.AfterTurn, r.Work})
 	if err != nil {
 		return err
 	}

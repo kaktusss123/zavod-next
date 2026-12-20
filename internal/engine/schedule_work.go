@@ -46,8 +46,12 @@ func (e *Engine) registerSchedule(ctx context.Context, state domain.SessionSched
 	if err != nil {
 		return u, err
 	}
-	if c.OriginTurn != "" && e.activeScheduleTurn(state.SessionID) != c.OriginTurn {
-		return u, domain.ErrConflict
+	if c.OriginTurn != "" {
+		if e.activeScheduleTurn(state.SessionID) != c.OriginTurn {
+			return u, domain.ErrConflict
+		}
+		// Both notifications and agent tasks can put the chat to sleep.
+		u.Rule.AfterTurn = c.OriginTurn
 	}
 	if c.Action != "run_agent" {
 		return u, nil
@@ -59,7 +63,7 @@ func (e *Engine) registerSchedule(ctx context.Context, state domain.SessionSched
 	if s.Analysis != nil || s.NativeSessionID == "" || s.PendingHandoffPath != "" || s.QueuePaused {
 		return u, fmt.Errorf("%w: a wait requires an active conversation with a resumable history", domain.ErrForbidden)
 	}
-	u.Rule.Work = &domain.ScheduleWork{Scope: workScope(s, state), AfterTurn: c.OriginTurn}
+	u.Rule.Work = &domain.ScheduleWork{Scope: workScope(s, state)}
 	return u, nil
 }
 
@@ -101,7 +105,7 @@ func (e *Engine) continueSchedule(ctx context.Context, state domain.SessionSched
 	var cmd domain.SubmitInputCmd
 	res.Trigger = "continuation"
 	res.Playbook = r.Instruction
-	r.Work.AfterTurn = ""
+	r.AfterTurn = ""
 	switch {
 	case !workMatches(s, state, *r):
 		// A one-shot timer has no next due date to resume.

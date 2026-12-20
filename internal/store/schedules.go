@@ -339,7 +339,7 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 	}
 	var saved storedScheduleSpec
 	err := json.Unmarshal([]byte(spec), &saved)
-	r.Spec, r.Work = saved.ScheduleSpec, saved.Work
+	r.Spec, r.AfterTurn, r.Work = saved.ScheduleSpec, saved.AfterTurn, saved.Work
 	if r.Work != nil {
 		r.Continuation = "here"
 		if r.Work.Pending != nil {
@@ -513,8 +513,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			return nil
 		}
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
-		if r := change.Rule; r != nil && r.Work != nil {
-			wake = wake || r.Work.Pending != nil || r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
+		if r := change.Rule; r != nil {
+			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
+			wake = wake || (r.Work != nil && r.Work.Pending != nil) || (stopped && (r.Work != nil || r.AfterTurn != ""))
 		}
 		if wake {
 			if _, err = clearSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {

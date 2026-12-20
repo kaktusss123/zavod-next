@@ -33,12 +33,12 @@ type AnalysisIssue struct {
 // ScheduleWork belongs to the original conversation. It is never inferred
 // from an old notification or an isolated analysis grant.
 type ScheduleWork struct {
-	Scope     string          `json:"scope"`
-	AfterTurn string          `json:"afterTurn,omitempty"`
-	Pending   *ScheduleResult `json:"pending,omitempty"`
+	Scope   string          `json:"scope"`
+	Pending *ScheduleResult `json:"pending,omitempty"`
 }
 
 type Schedule struct {
+	AfterTurn     string         `json:"-"`
 	Work          *ScheduleWork  `json:"-"`
 	Continuation  string         `json:"continuation,omitempty"`
 	AnalysisIssue *AnalysisIssue `json:"analysisIssue,omitempty"`
