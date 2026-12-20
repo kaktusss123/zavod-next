@@ -533,17 +533,19 @@ func TestSessionHistoryDeferToolBodiesAndHydrateOverHTTP(t *testing.T) {
 			defer cancel()
 
 			owner := hubNode
+			var peerTunnel *peer.Client
 			if route == "peer" {
 				owner = newTestNode(t, "defer-peer", "Peer", domain.NodeRoleNode)
-				tunnel, err := peer.NewClient(peer.ClientConfig{
+				var tErr error
+				peerTunnel, tErr = peer.NewClient(peer.ClientConfig{
 					HubURL:     hubHTTP.URL,
 					Credential: pairNodeViaHTTP(t, hubHTTP.URL, owner.nodeID, "Defer Peer"),
 					Engine:     owner.engine,
 				})
-				if err != nil {
-					t.Fatal(err)
+				if tErr != nil {
+					t.Fatal(tErr)
 				}
-				startHistoryTunnel(t, tunnel, server.PeerHub, owner.nodeID)
+				startHistoryTunnel(t, peerTunnel, server.PeerHub, owner.nodeID)
 			}
 
 			created, err := owner.engine.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
@@ -703,6 +705,27 @@ func TestSessionHistoryDeferToolBodiesAndHydrateOverHTTP(t *testing.T) {
 			if legacyTC == nil || (legacyTC.DetailsDeferred != nil && *legacyTC.DetailsDeferred) ||
 				legacyTC.Output == nil || *legacyTC.Output != fullOut {
 				t.Fatalf("legacy subscribe did not receive full body: %+v", legacyTC)
+			}
+
+			// 5. HTTP error-status paths: 400 for missing params, 404 for missing session/toolCallId,
+			// and 503 when a remote peer is offline.
+			checkStatus := func(rawURL string, want int) {
+				t.Helper()
+				r, reqErr := http.Get(rawURL)
+				if reqErr != nil {
+					t.Fatalf("GET %s: %v", rawURL, reqErr)
+				}
+				defer func() { _ = r.Body.Close() }()
+				if r.StatusCode != want {
+					t.Fatalf("GET %s status = %d, want %d", rawURL, r.StatusCode, want)
+				}
+			}
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?toolCallId=x", hubHTTP.URL, owner.nodeID, sessionID), http.StatusBadRequest)
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?streamId=%s", hubHTTP.URL, owner.nodeID, sessionID, url.QueryEscape(rootStream)), http.StatusBadRequest)
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/%s/tool-call?streamId=%s&turnId=t1&toolCallId=missing", hubHTTP.URL, owner.nodeID, sessionID, url.QueryEscape(rootStream)), http.StatusNotFound)
+			checkStatus(fmt.Sprintf("%s/api/nodes/%s/sessions/missing-session/tool-call?streamId=%s&turnId=t1&toolCallId=x", hubHTTP.URL, owner.nodeID, url.QueryEscape(rootStream)), http.StatusNotFound)
+			if route == "peer" && peerTunnel != nil {
+				checkStatus(fmt.Sprintf("%s/api/nodes/offline-peer-id/sessions/%s/tool-call?streamId=%s&turnId=t1&toolCallId=x", hubHTTP.URL, sessionID, url.QueryEscape(rootStream)), http.StatusServiceUnavailable)
 			}
 		})
 	}

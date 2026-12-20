@@ -170,7 +170,6 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 						entry.estBytes = newEst
 						entry.dirty = true
 						c.size += delta
-						delete(c.openThinking, ev.StreamID)
 						return true
 					}
 				}

@@ -3178,6 +3178,52 @@ describe("Pilot session recovery", () => {
     });
     expect(session.getCachedToolCallDetails(liveReq)).toBeUndefined();
 
+    // Live tool_call event arriving while a pre-update fetch is in flight must drop the stale response.
+    resolveFirst = null;
+    const raceReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-race" };
+    const racePromise = session.loadToolCallDetails(raceReq);
+    session.handleFrame({
+      type: "session.events",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 3,
+          sessionId: "sess-1",
+          streamId: "sess-1:root",
+          turnId: "t1",
+          createdAt: "2026-12-20T10:00:01Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-race",
+            name: "bash",
+            status: "completed",
+            output: "fresh live output",
+          },
+        },
+      ],
+    });
+    resolveFirst!({ toolCallId: "tc-race", output: "stale pre-update output", rawArguments: "{}" });
+    expect(await racePromise).toBeNull();
+    expect(session.getCachedToolCallDetails(raceReq)).toBeUndefined();
+
+    // Resync (seq_gap / late secret redaction) arriving while a fetch is in flight must drop the stale response.
+    resolveFirst = null;
+    const redactionReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-redact" };
+    const redactionPromise = session.loadToolCallDetails(redactionReq);
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "seq_gap",
+    });
+    resolveFirst!({ toolCallId: "tc-redact", output: "pre-redaction secret", rawArguments: "{}" });
+    expect(await redactionPromise).toBeNull();
+    expect(session.getCachedToolCallDetails(redactionReq)).toBeUndefined();
+
     // Switching sessions clears cached details and ignores stale in-flight responses.
     resolveFirst = null;
     const staleReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-stale" };

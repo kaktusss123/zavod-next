@@ -198,6 +198,7 @@ export class SessionStore {
   private readonly toolDetailsCache = new SvelteMap<string, ToolCallDetails>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal promise deduplication map
   private readonly toolDetailsInFlight = new Map<string, Promise<ToolCallDetails | null>>();
+  private toolDetailsEpoch = 0;
 
   readonly toolDetailsLoader: ToolDetailsLoader = {
     getCached: (req) => this.getCachedToolCallDetails(req),
@@ -1343,6 +1344,7 @@ export class SessionStore {
   }
 
   private clearToolDetailsCache(): void {
+    this.toolDetailsEpoch += 1;
     this.toolDetailsCache.clear();
     this.toolDetailsInFlight.clear();
   }
@@ -1365,6 +1367,7 @@ export class SessionStore {
       return existing;
     }
     const startGen = this.generation;
+    const startEpoch = this.toolDetailsEpoch;
     const promise = this.runActiveRequest((api, nodeId, sessionId, signal) =>
       api.getToolCallDetails!(
         nodeId,
@@ -1378,14 +1381,20 @@ export class SessionStore {
       ),
     )
       .then((details) => {
-        if (details && startGen === this.generation) {
-          this.toolDetailsCache.delete(key);
-          this.toolDetailsCache.set(key, details);
-          while (this.toolDetailsCache.size > MAX_TOOL_DETAILS_CACHE) {
-            const oldestKey = this.toolDetailsCache.keys().next().value;
-            if (oldestKey === undefined) break;
-            this.toolDetailsCache.delete(oldestKey);
-          }
+        if (
+          !details ||
+          startGen !== this.generation ||
+          startEpoch !== this.toolDetailsEpoch ||
+          this.toolDetailsInFlight.get(key) !== promise
+        ) {
+          return null;
+        }
+        this.toolDetailsCache.delete(key);
+        this.toolDetailsCache.set(key, details);
+        while (this.toolDetailsCache.size > MAX_TOOL_DETAILS_CACHE) {
+          const oldestKey = this.toolDetailsCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.toolDetailsCache.delete(oldestKey);
         }
         return details;
       })
@@ -1783,13 +1792,13 @@ export class SessionStore {
       }
 
       case "tool_call": {
-        this.toolDetailsCache.delete(
-          this.toolDetailsKey({
-            streamId: ev.streamId,
-            turnId: ev.turnId ?? "",
-            toolCallId: payload.toolCallId,
-          }),
-        );
+        const key = this.toolDetailsKey({
+          streamId: ev.streamId,
+          turnId: ev.turnId ?? "",
+          toolCallId: payload.toolCallId,
+        });
+        this.toolDetailsCache.delete(key);
+        this.toolDetailsInFlight.delete(key);
         if (payload.status === "completed" || payload.status === "failed") {
           this.workspaceRevision += 1;
         }
