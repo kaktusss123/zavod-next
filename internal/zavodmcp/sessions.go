@@ -314,7 +314,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
 		"Create or update reminders (поручения), Git HEAD watches and GitHub review watches. Read zavod_schedules first for expectedSeq and targets. "+
 			"Use watch with spec.daily=false and either spec.bindingId from gitTargets or spec.reviewUrl from reviewTargets (new published review on current head). "+
-			"Watching starts immediately and continues until cancelled. spec.at and spec.zone set a one-time reminder if nothing changes by then. Use check to reread without launching a model. "+
+			"Watching starts immediately and continues until cancelled. spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds in spec.at when provided. Use check to reread without launching a model. "+
 			"Use create for reminders, missing review checks or paused playbook drafts. Drafts require spec.daily=true, spec.playbookId and spec.playbookVersion from playbooks. "+
 			"Add spec.bindingId from inboxTargets only for zavod-inbox.json. Only the operator can change or run drafts. "+
 			"Pause, resume or cancel by ruleId. Edit only timing while a watch deadline or alert is pending. Missed daily checks run once. No permission changes, acknowledgement, dismissal or model calls.",

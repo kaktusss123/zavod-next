@@ -16,7 +16,7 @@ type ScheduleSpec struct {
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
 	BindingID       string `json:"bindingId,omitempty" jsonschema:"Select gitTargets for Git watches or inboxTargets for daily inbox playbooks."`
 	Reason          string `json:"reason" jsonschema:"Short reason for the notification."`
-	At              string `json:"at" jsonschema:"Local YYYY-MM-DDTHH:MM for one occurrence or HH:MM for daily. Seconds optional."`
+	At              string `json:"at" jsonschema:"Local YYYY-MM-DDTHH:MM:SS for one occurrence or HH:MM:SS for daily. Omit :SS only when no seconds are specified."`
 	Zone            string `json:"zone" jsonschema:"Explicit IANA time zone such as Europe/Moscow."`
 	Daily           bool   `json:"daily"`
 	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Use a PR from reviewTargets. Watch new reviews or check for missing review on a timed rule."`

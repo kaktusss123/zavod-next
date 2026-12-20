@@ -285,6 +285,9 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 			t.Errorf("missing or undocumented spec.%s", key)
 		}
 	}
+	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
+		t.Error("missing seconds in schedule time format")
+	}
 	if !strings.Contains(tool.Description, "spec.daily=true") {
 		t.Error("missing daily playbook requirement")
 	}
@@ -532,7 +535,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		return receipt.Seq
 	}
 	seq := grantSchedules(hubNode, callerSess.ID)
-	spec := domain.ScheduleSpec{Reason: privateReason, Zone: "UTC", At: "2099-02-01T12:00"}
+	spec := domain.ScheduleSpec{Reason: privateReason, Zone: "UTC", At: "2099-02-01T12:00:22"}
 	// Dropping misplaced playbook fields would create an ordinary reminder.
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
@@ -541,7 +544,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		"action": "rerun_playbook", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
 	})
 	callOK("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": spec})
-	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) {
+	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) || !strings.Contains(raw, spec.At) {
 		t.Fatalf("missing own rule: %s", raw)
 	}
 	// Archived caller gets archived-specific refusal without disclosing private rules.
