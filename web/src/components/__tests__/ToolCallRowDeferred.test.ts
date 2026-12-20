@@ -268,16 +268,20 @@ describe("ToolCallRow deferred details hydration", () => {
     expect(targetCached.textContent).toContain("cached offline output");
   });
 
-  it("does not display a false error when an in-flight load is fenced/superseded and resolves null", async () => {
+  it("recovers cleanly without wedging blank when an in-flight load is fenced by resync/reconnect version bump", async () => {
     const cache = new SvelteMap<string, ToolCallDetails>();
-    let resolveLoad: ((val: ToolCallDetails | null) => void) | null = null;
-    const loadSpy = vi.fn(
-      () =>
-        new Promise<ToolCallDetails | null>((resolve) => {
-          resolveLoad = resolve;
-        }),
-    );
+    const version = new SvelteMap<string, number>([["v", 0]]);
+    const pendingResolvers: Array<(val: ToolCallDetails | null) => void> = [];
+    const loadSpy = vi.fn((req: ToolDetailsRequest) => {
+      return new Promise<ToolCallDetails | null>((resolve) => {
+        pendingResolvers.push((val) => {
+          if (val) cache.set(makeCacheKey(req), val);
+          resolve(val);
+        });
+      });
+    });
     const loader: ToolDetailsLoader = {
+      getVersion: () => version.get("v") ?? 0,
       getCached: (req) => cache.get(makeCacheKey(req)),
       load: loadSpy,
     };
@@ -288,7 +292,7 @@ describe("ToolCallRow deferred details hydration", () => {
       mount(ToolCallRow, {
         target,
         props: {
-          tool: makeDeferredTool({ status: "running", detailsDeferred: true }),
+          tool: makeDeferredTool({ status: "completed", detailsDeferred: true }),
           toolDetailsLoader: loader,
         },
       }),
@@ -300,12 +304,79 @@ describe("ToolCallRow deferred details hydration", () => {
     await tick();
     expect(loadSpy).toHaveBeenCalledTimes(1);
 
-    // Simulates live tool_call / resync fencing the stale in-flight request to resolve null.
-    resolveLoad!(null);
+    // Resync/reconnect bumps cacheVersion and fences the first in-flight request to resolve null.
+    version.set("v", 1);
+    pendingResolvers[0]!(null);
+    await Promise.resolve();
+    await tick();
+    flushSync();
+
+    // Row must NOT display a false error and must automatically re-fetch once against the new version.
+    expect(target.querySelector('[data-testid="tool-details-error"]')).toBeNull();
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+
+    pendingResolvers[1]!({
+      toolCallId: "tc-deferred-1",
+      output: "fresh post-resync output",
+    });
     await Promise.resolve();
     await tick();
     flushSync();
 
     expect(target.querySelector('[data-testid="tool-details-error"]')).toBeNull();
+    expect(target.textContent).toContain("fresh post-resync output");
+  });
+
+  it("clears offline notice and automatically hydrates when isOffline transitions from true to false", async () => {
+    const cache = new SvelteMap<string, ToolCallDetails>();
+    const offlineState = new SvelteMap<string, boolean>([["offline", true]]);
+    const loadSpy = vi.fn(async (req: ToolDetailsRequest) => {
+      const details: ToolCallDetails = {
+        toolCallId: req.toolCallId,
+        output: "hydrated after reconnect",
+      };
+      cache.set(makeCacheKey(req), details);
+      return details;
+    });
+    const loader: ToolDetailsLoader = {
+      getCached: (req) => cache.get(makeCacheKey(req)),
+      load: loadSpy,
+    };
+
+    const props: {
+      tool: XRayToolCall;
+      isOffline: boolean;
+      toolDetailsLoader: ToolDetailsLoader;
+    } = {
+      tool: makeDeferredTool(),
+      get isOffline() {
+        return offlineState.get("offline") ?? false;
+      },
+      toolDetailsLoader: loader,
+    };
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mounted.push(mount(ToolCallRow, { target, props }));
+    flushSync();
+
+    // Expand while offline -> displays offline error without calling loader.
+    target.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-deferred-1"]')!.click();
+    flushSync();
+    await tick();
+    expect(loadSpy).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-testid="tool-details-error"]')?.textContent).toContain("офлайн");
+
+    // Transition online -> clears offline error and hydrates automatically.
+    offlineState.set("offline", false);
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    await tick();
+    flushSync();
+
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    expect(target.querySelector('[data-testid="tool-details-error"]')).toBeNull();
+    expect(target.textContent).toContain("hydrated after reconnect");
   });
 });

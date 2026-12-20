@@ -3224,7 +3224,18 @@ describe("Pilot session recovery", () => {
     expect(await redactionPromise).toBeNull();
     expect(session.getCachedToolCallDetails(redactionReq)).toBeUndefined();
 
-    // Resync with reason "epoch_changed" must immediately clear cached entries and fence in-flight responses.
+    // Resync with reason "epoch_changed" must immediately clear cached entries and fence both resolved and rejected in-flight responses.
+    let rejectFirst: ((err: Error) => void) | null = null;
+    api.getToolCallDetails = vi.fn(
+      (nodeId: string, sessionId: string, params: { streamId: string; turnId?: string; toolCallId: string }) => {
+        calls.push({ nodeId, sessionId, toolCallId: params.toolCallId });
+        return new Promise((resolve, reject) => {
+          resolveFirst = resolve as typeof resolveFirst;
+          rejectFirst = reject;
+        });
+      },
+    ) as unknown as ZavodApi["getToolCallDetails"];
+
     resolveFirst = null;
     const epochReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-epoch" };
     const epochPromise = session.loadToolCallDetails(epochReq);
@@ -3238,6 +3249,20 @@ describe("Pilot session recovery", () => {
     resolveFirst!({ toolCallId: "tc-epoch", output: "pre-epoch output", rawArguments: "{}" });
     expect(await epochPromise).toBeNull();
     expect(session.getCachedToolCallDetails(epochReq)).toBeUndefined();
+
+    // A pre-epoch HTTP failure rejecting after epoch_changed must also be fenced to null (no stale error banner).
+    rejectFirst = null;
+    const epochErrReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-epoch-err" };
+    const epochErrPromise = session.loadToolCallDetails(epochErrReq);
+    session.handleFrame({
+      type: "session.resync_required",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      reason: "epoch_changed",
+    });
+    rejectFirst!(new Error("503 peer restarting"));
+    expect(await epochErrPromise).toBeNull();
 
     // Switching sessions clears cached details and ignores stale in-flight responses.
     resolveFirst = null;

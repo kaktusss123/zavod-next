@@ -118,6 +118,7 @@
 
   const OFFLINE_DETAILS_ERROR = "Детали недоступны офлайн.";
 
+  let cacheVersion = $derived(detailsLoader?.getVersion?.() ?? 0);
   let loadedDetails = $derived<ToolCallDetails | null>(
     detailsRequest && detailsLoader
       ? (detailsLoader.getCached(detailsRequest) ?? null)
@@ -129,6 +130,7 @@
 
   $effect(() => {
     void detailsRequestKey;
+    void cacheVersion;
     fetchToken += 1;
     loadingDetails = false;
     detailsError = null;
@@ -176,6 +178,7 @@
   }
 
   $effect(() => {
+    void cacheVersion;
     if (
       !showMore ||
       !tool.detailsDeferred ||

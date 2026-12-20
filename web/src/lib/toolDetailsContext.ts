@@ -8,6 +8,7 @@ export interface ToolDetailsRequest {
 }
 
 export interface ToolDetailsLoader {
+  getVersion?(): number;
   getCached(req: ToolDetailsRequest): ToolCallDetails | undefined;
   load(req: ToolDetailsRequest): Promise<ToolCallDetails | null>;
 }

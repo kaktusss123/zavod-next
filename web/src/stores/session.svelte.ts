@@ -198,9 +198,10 @@ export class SessionStore {
   private readonly toolDetailsCache = new SvelteMap<string, ToolCallDetails>();
   // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal promise deduplication map
   private readonly toolDetailsInFlight = new Map<string, Promise<ToolCallDetails | null>>();
-  private toolDetailsEpoch = 0;
+  private toolDetailsEpoch = $state(0);
 
   readonly toolDetailsLoader: ToolDetailsLoader = {
+    getVersion: () => this.toolDetailsEpoch,
     getCached: (req) => this.getCachedToolCallDetails(req),
     load: (req) => this.loadToolCallDetails(req),
   };
@@ -1400,6 +1401,16 @@ export class SessionStore {
         }
         return details;
       })
+      .catch((err: unknown) => {
+        if (
+          startGen !== this.generation ||
+          startEpoch !== this.toolDetailsEpoch ||
+          this.toolDetailsInFlight.get(key) !== promise
+        ) {
+          return null;
+        }
+        throw err;
+      })
       .finally(() => {
         if (this.toolDetailsInFlight.get(key) === promise) {
           this.toolDetailsInFlight.delete(key);
@@ -1805,8 +1816,11 @@ export class SessionStore {
           turnId: ev.turnId ?? "",
           toolCallId: payload.toolCallId,
         });
-        this.toolDetailsCache.delete(key);
-        this.toolDetailsInFlight.delete(key);
+        const removedCached = this.toolDetailsCache.delete(key);
+        const removedInFlight = this.toolDetailsInFlight.delete(key);
+        if (removedCached || removedInFlight) {
+          this.toolDetailsEpoch += 1;
+        }
         if (payload.status === "completed" || payload.status === "failed") {
           this.workspaceRevision += 1;
         }
