@@ -263,6 +263,63 @@ func runTimerWithQueue(t *testing.T, revoke bool) {
 	}
 }
 
+func TestWorkingPlaybookKeepsTheChosenRevision(t *testing.T) {
+	ctx := t.Context()
+	drv := newGuardedAnalysisDriver()
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Daily work", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	first := strings.Repeat("Check item. ", 50) + "Report the total."
+	book := domain.Playbook{Name: "Inventory", Text: first}
+	save := domain.ScheduleChange{Action: "save_playbook", Playbook: &book}
+	if _, err = eng.OwnSchedules(ctx, id, &save); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("outside a turn: %v", err)
+	}
+	if _, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Save my instructions", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	chat := drv.latestSession(id)
+	var seq int64
+	change := func(c domain.ScheduleChange) domain.SessionSchedules {
+		t.Helper()
+		c.ExpectedSeq = seq
+		s, err := eng.OwnSchedules(ctx, id, &c)
+		if err != nil {
+			t.Fatal(c.Action, err)
+		}
+		seq = s.Seq
+		return s
+	}
+	one := change(save).Playbooks[0]
+	timer := domain.ScheduleSpec{At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC",
+		Reason: "Count stock", PlaybookID: one.ID, PlaybookVersion: one.Version}
+	task := change(domain.ScheduleChange{Action: "wait", Spec: &timer}).Rules[0]
+	one.Text = "Use a different instruction."
+	if two := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &one}).Playbooks[0]; two.Version != 2 {
+		t.Fatal(two)
+	}
+	if err = chat.completeLatestTurn(ctx, "Saved"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 7*time.Second, "pinned timer", func() bool { return len(chat.inputs()) == 2 })
+	body := chat.inputs()[1].Text
+	if !strings.Contains(body, first) || strings.Contains(body, one.Text) {
+		t.Fatalf("unexpected scheduled instruction: %s", body)
+	}
+	if err = chat.completeLatestTurn(ctx, "Done"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := eng.SessionSchedules(ctx, id)
+	if err != nil || len(state.Results) != 1 || state.Results[0].RuleID != task.ID || state.Results[0].TargetSessionID != id ||
+		state.Results[0].Playbook == nil || state.Results[0].Playbook.Version != 1 || state.Results[0].Playbook.Text != first {
+		t.Fatalf("missing original revision: %+v, %v", state, err)
+	}
+}
+
 func TestReminderWakesWithoutStartingAgent(t *testing.T) {
 	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))

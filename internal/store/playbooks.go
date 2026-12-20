@@ -59,15 +59,18 @@ type playbookGrant struct {
 }
 
 func loadPlayback(ctx context.Context, tx *sql.Tx, r *domain.Schedule, raw string) error {
-	var p storedPlayback
-	if err := json.Unmarshal([]byte(raw), &p); err != nil {
-		return err
-	}
 	b := domain.Playbook{ID: r.Spec.PlaybookID, Version: r.Spec.PlaybookVersion}
 	if err := tx.QueryRowContext(ctx, "SELECT name,instruction FROM session_playbooks WHERE session_id=? AND id=? AND version=?", r.SessionID, b.ID, b.Version).Scan(&b.Name, &b.Text); err != nil {
 		return err
 	}
 	r.Instruction = &b
+	if r.Work != nil {
+		return nil
+	}
+	var p storedPlayback
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		return err
+	}
 	r.Playback, r.LastCheck = p.Playback, p.Check
 	if grant := p.Grant; grant != nil {
 		g := &domain.AnalysisGrant{Plan: grant.Plan, Limit: grant.Limit, Revoked: grant.Revoked, Remaining: grant.Limit}

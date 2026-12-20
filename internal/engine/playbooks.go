@@ -62,8 +62,21 @@ func saveBook(s domain.SessionSchedules, b *domain.Playbook) (domain.ScheduleUpd
 
 func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, c domain.ScheduleChange, intake *domain.IntakeIdentity) error {
 	operator := intake != nil && !domain.IsAgent(ctx)
-	if domain.IsLegacyPeer(ctx) || intake != nil && !operator || !s.SupportsPlaybooks || !operator && (c.Action != "create" || !s.Enabled || s.Archived || s.AnalysisOnly) {
+	if domain.IsLegacyPeer(ctx) || intake != nil && !operator || !s.SupportsPlaybooks {
 		return domain.ErrForbidden
+	}
+	if !operator {
+		if s.Archived || s.AnalysisOnly {
+			return domain.ErrForbidden
+		}
+		if c.Action == "save_playbook" {
+			c.OriginTurn = e.activeScheduleTurn(s.SessionID)
+			if c.OriginTurn == "" || !s.Enabled && !s.Unconfigured {
+				return domain.ErrForbidden
+			}
+		} else if c.Action != "create" || !s.Enabled {
+			return domain.ErrForbidden
+		}
 	}
 	if c.ExpectedSeq != s.Seq {
 		return domain.ErrConflict
@@ -105,6 +118,12 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 			return u, domain.ErrConflict
 		}
 		if c.Action == "save_playbook" {
+			if !operator {
+				if e.activeScheduleTurn(s.SessionID) != c.OriginTurn {
+					return u, domain.ErrConflict
+				}
+				now.Enabled = true
+			}
 			return saveBook(now, c.Playbook)
 		}
 		if c.Action == "dismiss" {

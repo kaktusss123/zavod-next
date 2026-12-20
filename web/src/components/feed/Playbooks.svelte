@@ -12,6 +12,7 @@
     owner,
     title,
     busy,
+    insert,
     analysisIssue,
     send,
     draft = $bindable<Book | undefined>(),
@@ -21,6 +22,7 @@
     owner: string;
     title: string;
     busy: boolean;
+    insert?: (text: string) => Promise<void>;
     analysisIssue: Snippet<[Rule]>;
     send: (body: Change) => Promise<boolean>;
     draft?: Book;
@@ -31,7 +33,7 @@
   let limits = $state<Record<string, number>>({});
   const enabled = $derived(view.enabled && !view.archived);
   const editing = $derived(!!draft || !!schedule);
-  const rules = $derived(view.rules.filter(r => r.instruction && (r.state !== "cancelled" || r.alert)));
+  const rules = $derived(view.rules.filter(r => r.instruction && !r.continuation && (r.state !== "cancelled" || r.alert)));
   const project = (id?: string) => view.inboxTargets?.find(p => p.bindingId === id)?.name;
   const current = (id?: string) => view.playbooks.find(b => b.id === id);
 
@@ -162,7 +164,10 @@
         </details>
         {#if !view.archived}
           <div class="flex flex-wrap gap-1">
-            <button disabled={busy || !book.runPlan} onclick={() => once = book}>Выполнить один раз</button>
+            {#if view.supportsContinuation}
+              <button disabled={!insert || !book.text} onclick={() => insert?.(`Выполни инструкцию «${book.name}» · v${book.version}\n${book.text}\n\n`)}>Вставить в чат</button>
+            {/if}
+            <button disabled={busy || !book.runPlan} onclick={() => once = book}>{view.supportsContinuation ? "Отдельный разбор в Pi" : "Выполнить один раз"}</button>
             {#if enabled}<button disabled={busy} onclick={() => prepare(book)}>Ежедневно</button>{/if}
             <button disabled={busy} onclick={() => edit(book)}>Изменить текст</button>
           </div>

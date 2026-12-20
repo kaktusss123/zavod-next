@@ -98,10 +98,12 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 		if selected.Work != nil && domain.IsLegacySchedulePeer(ctx) && c.Action != "pause" && c.Action != "cancel" {
 			return domain.ErrUnsupportedCapability
 		}
-		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" || selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "" {
+		working := c.Action == "wait" || selected.Work != nil
+		if c.Action == "save_playbook" || c.Action == "run_playbook" || c.Action == "rerun_playbook" ||
+			!working && (selected.Instruction != nil || c.Spec != nil && c.Spec.PlaybookID != "") {
 			return e.changePlaybook(ctx, state, selected, c, intake)
 		}
-		if c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && c.Spec.PlaybookVersion != 0 {
+		if c.Playbook != nil || c.PlaybookID != "" || c.PlaybookVersion != 0 || c.Spec != nil && (c.Spec.PlaybookID == "") != (c.Spec.PlaybookVersion == 0) {
 			return domain.ErrBadRequest
 		}
 	}
@@ -264,7 +266,8 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			}
 			rule.PollAt = time.Time{}
 		}
-		if rule.Work != nil && rule.Spec.ReviewURL != c.Spec.ReviewURL {
+		if rule.Work != nil && (rule.Spec.ReviewURL != c.Spec.ReviewURL ||
+			rule.Spec.PlaybookID != c.Spec.PlaybookID || rule.Spec.PlaybookVersion != c.Spec.PlaybookVersion) {
 			return update, domain.ErrConflict
 		}
 		// Plain reminders keep their alert on the rule. A continuation
@@ -327,6 +330,9 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		rule.Analysis.Revoked = true
 	}
 	if wait || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
+		if wait && rule.Spec.PlaybookID != "" && currentBook(state, rule.Spec.PlaybookID, rule.Spec.PlaybookVersion) == nil {
+			return update, fmt.Errorf("%w: choose the current instruction version", domain.ErrConflict)
+		}
 		for _, r := range state.Rules {
 			if r.Work != nil && r.ID != rule.ID && r.State == domain.ScheduleActive && workTrigger(r) == workTrigger(rule) {
 				return update, fmt.Errorf("%w: this task is already active (%s); no retry needed", domain.ErrConflict, r.ID)
@@ -459,16 +465,19 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 	if !state.Enabled || state.Archived || state.Seq != seq {
 		return time.Time{}, domain.ErrConflict
 	}
-	if rule.Spec.PlaybookID != "" {
-		for _, current := range state.Rules {
-			if current.ID == rule.ID {
-				return time.Time{}, e.runPlaybook(ctx, state, current, intake, false)
-			}
-		}
-		return time.Time{}, domain.ErrConflict
-	}
 	if rule.Watch != nil {
 		return e.checkWatch(ctx, state, rule, intake, manual)
+	}
+	if rule.Spec.PlaybookID != "" {
+		// The scheduler's due row lacks the pinned instruction text.
+		idx := slices.IndexFunc(state.Rules, func(r domain.Schedule) bool { return r.ID == rule.ID })
+		if idx < 0 {
+			return time.Time{}, domain.ErrConflict
+		}
+		rule = state.Rules[idx]
+		if rule.Work == nil {
+			return time.Time{}, e.runPlaybook(ctx, state, rule, intake, false)
+		}
 	}
 	if rule.Work != nil {
 		return e.checkWorkTimer(ctx, state, rule)

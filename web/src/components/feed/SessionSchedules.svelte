@@ -116,8 +116,9 @@
     ? view.analysisReason.startsWith("pi_") || view.analysisReason === "configuration"
     : canSchedule && view?.supportsPlaybooks && !view.analysisOnly && !view.analysisTarget && !view.rules.some((r) => r.continuation));
 
-  const openRules = $derived(view?.rules.filter(r => !r.instruction && isOpenSchedule(r)) ?? []);
-  const alerts = $derived(view?.rules.filter((rule) => !rule.instruction && !isOpenSchedule(rule) && rule.alert) ?? []);
+  const sessionRules = $derived(view?.rules.filter(r => !r.instruction || r.continuation) ?? []);
+  const openRules = $derived(sessionRules.filter(isOpenSchedule));
+  const alerts = $derived(sessionRules.filter(rule => !isOpenSchedule(rule) && rule.alert));
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
 
   async function insertQuote(text: string) {
@@ -411,7 +412,7 @@
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
               {#if !view.analysisOnly && view.analysisReason}
-                <p>Разбор недоступен · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
+                <p>{view.supportsContinuation ? "Отдельный разбор в Pi недоступен" : "Разбор недоступен"} · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
               {/if}
               {#if showAnalysisSetup}
                 <AnalysisSetup {owner} harness={summary.harness} />
@@ -422,7 +423,7 @@
                   <p>Также сможет следить за новыми ревью и за HEAD присоединённых проектов Git.</p>
                 {/if}
                 {#if view.supportsPlaybooks}
-                  <p>Сможет подготовить правило для инструкции на паузе.</p>
+                  <p>{view.supportsContinuation ? "Агент сможет сохранять инструкции и назначать их на время или событие." : "Сможет подготовить правило для инструкции на паузе."}</p>
                 {/if}
               {/if}
               {#if !view.supportsWatch}<p>Для наблюдения за изменениями обновите Завод на этой машине.</p>{/if}
@@ -443,6 +444,7 @@
                 <Playbooks
                   {view}
                   {owner}
+                  {insert}
                   title={summary.title || summary.id}
                   {busy}
                   {analysisIssue}
@@ -454,7 +456,7 @@
               {#if !view.enabled && openRules.length}<p>Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
                 {@const last = (rule.watch || rule.continuation) && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
-                <section class="space-y-1.5 rounded-lg border border-border-default p-3">
+                <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
                   <div class="flex items-start justify-between gap-2">
                     <h3 class="font-medium">{rule.spec.reason}</h3>
                     {#if rule.state !== "completed"}
@@ -464,6 +466,9 @@
                   {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
                   {#if rule.continuation}
                     <p>Исполнитель · {summary.harness} · в этом разговоре с его обычными правами</p>
+                    {#if rule.instruction}
+                      <details><summary class="cursor-pointer">{rule.instruction.name} · v{rule.instruction.version}</summary><div class="whitespace-pre-wrap">{rule.instruction.text}</div></details>
+                    {/if}
                     {#if isOpenSchedule(rule) && (summary.status === "interrupted" || summary.status === "error")}
                       <p role="status">Чтобы продолжить после остановки или ошибки, завершите ручной ход в этом разговоре.</p>
                     {:else if isOpenSchedule(rule) && summary.queuePaused}
@@ -553,7 +558,7 @@
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
                   {@const git = gitObservation(result)}
                   <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
-                    {#if result.playbook}
+                    {#if result.playbook && result.trigger !== "continuation"}
                       <h4 class="font-medium">{result.object?.id ?? result.reason} · {scheduleTriggers[result.trigger ?? ""] ?? "Новые задачи"} · v{result.playbook.version}</h4>
                       <details><summary class="cursor-pointer">{result.playbook.name} · текст v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
                       {#if result.object}<p>{result.projectName} / zavod-inbox.json · версия {result.object.version}{#if result.previousResultSeq} · после #{result.previousResultSeq}{/if}</p>{/if}
@@ -570,6 +575,9 @@
                       {:else}{scheduleLabel(result.outcome)}{/if}
                     </h4>
                     <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
+                    {#if result.playbook}
+                      <details><summary class="cursor-pointer">{result.playbook.name} · v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
+                    {/if}
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
                     {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
                     {/if}

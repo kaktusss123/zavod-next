@@ -518,7 +518,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 				return err
 			}
 		}
-		if len(change.Runs) > 0 || change.Rule != nil && change.Rule.Spec.PlaybookID != "" {
+		if len(change.Runs) > 0 || change.Rule != nil && change.Rule.Spec.PlaybookID != "" && change.Rule.Work == nil {
 			if change.Rule != nil {
 				ruleID = change.Rule.ID
 			}

@@ -40,10 +40,18 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"wait, create, watch, check, edit, pause, resume or cancel."`
+	Action      string             `json:"action" jsonschema:"wait, create, watch, check, edit, pause, resume, cancel or save_playbook."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
-	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for wait, create and watch."`
+	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for wait, create, watch and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for wait, create, watch and edit only."`
+	Playbook    *playbookInput     `json:"playbook,omitempty" jsonschema:"For save_playbook only. To revise, include the current id and version."`
+}
+
+type playbookInput struct {
+	ID      string `json:"id,omitempty"`
+	Version int    `json:"version,omitempty"`
+	Name    string `json:"name"`
+	Text    string `json:"text" jsonschema:"Complete reusable instruction, up to 4000 characters."`
 }
 
 // MCP permits an omitted deadline. Keep the stored spec and its grant
@@ -330,8 +338,8 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"The server snoozes this conversation after your reply and resumes it with its usual tools and permissions. Confirm the saved condition, instruction and how to cancel. Never claim to be watching without successful registration. "+
 			"For timed work use wait with spec.at and spec.zone, optionally spec.daily, without a source. For notification only (просто напомни), use watch for events or create for time. "+
 			"Watches continue until cancelled. Optional spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds when provided. Use check to reread. "+
-			"Use create for reminders, missing review checks or paused playbook drafts. Drafts require spec.daily=true, spec.playbookId and spec.playbookVersion from playbooks. "+
-			"Add spec.bindingId from inboxTargets only for zavod-inbox.json. Only the operator can change or run drafts. "+
+			"On user request, save or revise a reusable instruction with save_playbook. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to wait. Existing tasks keep their chosen version. "+
+			"For a separate paused background draft, use create with the playbook ID, version and spec.daily=true, optionally with spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve drafts. "+
 			"Edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)

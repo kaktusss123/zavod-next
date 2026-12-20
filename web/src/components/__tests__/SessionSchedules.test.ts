@@ -1147,6 +1147,30 @@ it("routes both kinds of reused history to the affected conversation for recover
   } finally { await unmount(component); }
 });
 
+it("inserts the current instruction for manual work and keeps the earlier version on a watch", async () => {
+  const onQuote = vi.fn(() => true);
+  const { component, view, refresh, dialog, button, api } = await open(true, 7, "v1", undefined, { onQuote });
+  try {
+    view.enabled = view.supportsPlaybooks = view.supportsContinuation = view.supportsWatch = true;
+    const book = { id: "b", name: "Review", version: 2, text: "New instruction" };
+    view.playbooks = [book];
+    view.rules = [{ id: "event", sessionId: summary.id, revision: 9, state: "active", continuation: "here",
+      spec: { bindingId: "repo", reason: "Check the code", zone: "", at: "", daily: false, playbookId: "b", playbookVersion: 1 },
+      instruction: { ...book, version: 1, text: "Initial instruction" },
+      watch: { initialHead: "A", head: "A", projectName: "app", unavailable: false },
+    }];
+    await refresh("codex");
+    const cards = dialog.querySelectorAll("#schedule-rule-event");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain("Initial instruction");
+    expect(cards[0].textContent).toContain("Исполнитель · codex");
+    expect(cards[0].textContent).not.toContain("zavod-inbox.json");
+    button("Вставить в чат").click();
+    expect(onQuote).toHaveBeenCalledWith("work", summary.id, "Выполни инструкцию «Review» · v2\nNew instruction\n\n");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+  } finally { await unmount(component); }
+});
+
 it("renews the existing inbox after ten items, with at most ten more deliveries", async () => {
   const { api, component, view, refresh, dialog } = await open();
   try {

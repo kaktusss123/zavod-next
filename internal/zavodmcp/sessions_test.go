@@ -272,12 +272,17 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 		t.Fatal(err)
 	}
 	fields := schema.Properties
-	if len(fields) != 4 {
+	if len(fields) != 5 {
 		t.Errorf("unexpected schedule input: %s", raw)
 	}
-	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec"} {
+	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec", "playbook"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("missing schedule argument %s", key)
+		}
+	}
+	for _, key := range []string{"name", "text", "id", "version"} {
+		if _, ok := fields["playbook"].Properties[key]; !ok {
+			t.Errorf("missing playbook.%s", key)
 		}
 	}
 	for _, key := range []string{"playbookId", "playbookVersion", "bindingId", "daily", "at", "zone"} {
@@ -288,8 +293,10 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	if !strings.Contains(tool.Description, "spec.daily=true") {
-		t.Error("missing daily playbook requirement")
+	for _, term := range []string{"save_playbook", "action=wait", "spec.daily=true"} {
+		if !strings.Contains(tool.Description, term) {
+			t.Errorf("missing playbook guidance: %s", term)
+		}
 	}
 }
 
