@@ -117,6 +117,8 @@
   const showAnalysisSetup = $derived(view?.analysisReason
     ? view.analysisReason.startsWith("pi_") || view.analysisReason === "configuration"
     : canSchedule && view?.supportsPlaybooks && !view.background && !view.analysisOnly && !view.analysisTarget && !view.rules.some((r) => r.continuation));
+  const optionalPiSetup = $derived(view?.supportsContinuation && showAnalysisSetup && !view.analysisOnly &&
+    !view.rules.some(r => r.analysis && !r.analysis.revoked && !r.spec.workingInbox));
 
   const sessionRules = $derived(view?.rules.filter(r => !r.instruction || r.continuation) ?? []);
   const openRules = $derived(sessionRules.filter(isOpenSchedule));
@@ -423,11 +425,12 @@
               {:else}
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}
-              {#if !view.analysisOnly && view.analysisReason}
-                <p>{view.supportsContinuation ? "Отдельный разбор в Pi недоступен" : "Разбор недоступен"} · {reasons[view.analysisReason] ?? view.analysisReason}.</p>
+              {@const setupProblem = view.analysisReason && (reasons[view.analysisReason] ?? view.analysisReason)}
+              {#if !view.analysisOnly && setupProblem && !optionalPiSetup}
+                <p>{view.supportsContinuation ? "Отдельный разбор в Pi недоступен" : "Разбор недоступен"} · {setupProblem}.</p>
               {/if}
               {#if showAnalysisSetup}
-                <AnalysisSetup {owner} harness={summary.harness} />
+                <AnalysisSetup {owner} harness={summary.harness} problem={optionalPiSetup ? setupProblem : undefined} />
               {/if}
               {#if !view.enabled && !view.analysisOnly && !(view.supportsContinuation && view.seq === 0)}
                 <p>При включении агент через MCP сможет управлять напоминаниями и проверками ревью вручную привязанных GitHub PR.</p>

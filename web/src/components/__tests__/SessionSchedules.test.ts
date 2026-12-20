@@ -142,6 +142,17 @@ it("explains server setup once for both watches and manual playbooks without off
     expect(dialog.textContent).toContain("единственная поддерживаемая внешняя модель");
     expect(dialog.textContent).not.toContain("ZAVOD_ANALYSIS_MODEL");
     expect(dialog.textContent).not.toContain("Настроить авторазбор");
+    view.supportsContinuation = true;
+    await refresh("codex");
+    const setup = () => [...dialog.querySelectorAll("details")].find(el => el.querySelector("summary")?.textContent?.includes("Как настроить разборы"));
+    expect(setup()?.open).toBe(false);
+    expect(setup()?.textContent).toContain("проверьте запуск Pi");
+    expect(dialog.textContent?.match(/проверьте запуск Pi/g)).toHaveLength(1);
+    view.rules[0]!.analysis = { limit: 1, remaining: 1, revoked: false };
+    await refresh("codex");
+    expect(setup()?.textContent).not.toContain("проверьте запуск Pi");
+    expect(dialog.textContent).toContain("проверьте запуск Pi");
+    view.supportsContinuation = false;
     view.enabled = false;
     view.rules = [];
     for (const [reason, hint] of [

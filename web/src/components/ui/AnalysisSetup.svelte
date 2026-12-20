@@ -1,16 +1,18 @@
 <script lang="ts">
-  let { owner, harness, expanded = false }: {
+  let { owner, harness, problem, expanded = false }: {
     owner: string;
     harness?: string;
+    problem?: string;
     expanded?: boolean;
   } = $props();
 </script>
 
 <details open={expanded} class="space-y-2 text-sm break-words [overflow-wrap:anywhere]">
-  <summary class="cursor-pointer py-2 text-accent">Как настроить разборы</summary>
-  {#if !harness}
-    <p>Напоминания и сигналы работают без модели. Фоновые разборы выполняет Pi в отдельном разговоре.</p>
+  <summary class="cursor-pointer py-2 text-accent">Как настроить разборы в отдельном чате Pi</summary>
+  {#if problem}
+    <p>Отдельный разбор в Pi недоступен · {problem}.</p>
   {/if}
+  <p>Эта настройка нужна только для разбора без инструментов в отдельном чате. Напоминания и поручения в рабочем разговоре действуют и без неё.</p>
   <p>На машине «{owner}» укажите один абсолютный путь к проверенному Pi в <code>ZAVOD_ANALYSIS_PI</code> и <code class="whitespace-nowrap">--pi-bin</code>. В настройках Pi оставьте команду и окружение по умолчанию.</p>
   {#if harness === "pi"}
     <p>Pi использует модель и уровень этого разговора.</p>
