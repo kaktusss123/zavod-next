@@ -163,18 +163,24 @@ func (s *Session) resolveToolStartedAt(threadID, itemID string, startedAtMs *int
 
 func (s *Session) emitCommandExecution(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	category := classifyCommandCategory(item.CommandActions)
-	cmdForArgs := clipUTF8Bytes(item.Command, maxCommandRawArgsBytes)
+	cwdForArgs := clipUTF8Bytes(item.Cwd, maxToolSummaryBytes)
 	rawArgs := marshalCompact(map[string]any{
-		"command": cmdForArgs,
-		"cwd":     item.Cwd,
+		"command": clipUTF8Bytes(item.Command, maxCommandRawArgsBytes),
+		"cwd":     cwdForArgs,
 		"actions": item.CommandActions,
 	})
 	if len(rawArgs) > maxCommandRawArgsBytes {
-		// Drop repeated command actions and re-clip command so RawArguments stays valid JSON within budget.
-		rawArgs = marshalCompact(map[string]any{
-			"command": clipUTF8Bytes(item.Command, maxCommandRawArgsBytes/2),
-			"cwd":     item.Cwd,
-		})
+		// Drop repeated command actions and shrink command until valid JSON fits
+		// strictly within maxCommandRawArgsBytes even for JSON-escape-dense input.
+		for budget := min(len(item.Command), maxCommandRawArgsBytes/2); ; budget /= 2 {
+			rawArgs = marshalCompact(map[string]any{
+				"command": clipUTF8Bytes(item.Command, budget),
+				"cwd":     cwdForArgs,
+			})
+			if len(rawArgs) <= maxCommandRawArgsBytes || budget == 0 {
+				break
+			}
+		}
 	}
 	summary := clipUTF8Bytes(item.Command, maxToolSummaryBytes)
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { flushSync, mount, tick, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ToolCallDetails } from "../../gen/client.js";
 import type { ToolDetailsLoader, ToolDetailsRequest } from "../../lib/toolDetailsContext.js";
@@ -33,6 +34,10 @@ function makeDeferredTool(overrides: Partial<XRayToolCall> = {}): XRayToolCall {
   };
 }
 
+function makeCacheKey(req: ToolDetailsRequest): string {
+  return `${req.streamId}:${req.turnId}:${req.toolCallId}`;
+}
+
 describe("ToolCallRow deferred details hydration", () => {
   const mounted: Array<ReturnType<typeof mount>> = [];
 
@@ -45,10 +50,10 @@ describe("ToolCallRow deferred details hydration", () => {
   });
 
   it("shows more button, lazily fetches once on expand, renders output and rawArguments, and reuses cache", async () => {
-    const cache = new Map<string, ToolCallDetails>();
+    const cache = new SvelteMap<string, ToolCallDetails>();
     let resolveFetch: ((value: ToolCallDetails | null) => void) | null = null;
     const loadSpy = vi.fn((req: ToolDetailsRequest) => {
-      const key = `${req.streamId}:${req.turnId}:${req.toolCallId}`;
+      const key = makeCacheKey(req);
       const hit = cache.get(key);
       if (hit) return Promise.resolve(hit);
       return new Promise<ToolCallDetails | null>((resolve) => {
@@ -59,7 +64,7 @@ describe("ToolCallRow deferred details hydration", () => {
       });
     });
     const loader: ToolDetailsLoader = {
-      getCached: (req) => cache.get(`${req.streamId}:${req.turnId}:${req.toolCallId}`),
+      getCached: (req) => cache.get(makeCacheKey(req)),
       load: loadSpy,
     };
 
@@ -123,19 +128,57 @@ describe("ToolCallRow deferred details hydration", () => {
     expect(loadSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("drops rendered details immediately on mounted row when reactive cache is cleared", async () => {
+    const cache = new SvelteMap<string, ToolCallDetails>();
+    const reqKey = makeCacheKey({ streamId: "sess-1:root", turnId: "turn-1", toolCallId: "tc-deferred-1" });
+    cache.set(reqKey, {
+      toolCallId: "tc-deferred-1",
+      output: "sensitive cached output",
+    });
+    const loader: ToolDetailsLoader = {
+      getCached: (req) => cache.get(makeCacheKey(req)),
+      load: vi.fn(async () => null),
+    };
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mounted.push(
+      mount(ToolCallRow, {
+        target,
+        props: {
+          tool: makeDeferredTool({ detailsDeferred: false }),
+          toolDetailsLoader: loader,
+        },
+      }),
+    );
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-deferred-1"]')!.click();
+    flushSync();
+    expect(target.textContent).toContain("sensitive cached output");
+
+    // Clearing the reactive cache (e.g., on resync or secret redaction) immediately clears mounted UI.
+    cache.clear();
+    flushSync();
+    expect(target.textContent).not.toContain("sensitive cached output");
+  });
+
   it("shows error with retry button on failed hydration and recovers on retry", async () => {
+    const cache = new SvelteMap<string, ToolCallDetails>();
     let attempt = 0;
     const loader: ToolDetailsLoader = {
-      getCached: () => undefined,
-      load: vi.fn(async () => {
+      getCached: (req) => cache.get(makeCacheKey(req)),
+      load: vi.fn(async (req) => {
         attempt += 1;
         if (attempt === 1) {
           throw new Error("temporary failure");
         }
-        return {
+        const details: ToolCallDetails = {
           toolCallId: "tc-deferred-1",
           output: "recovered output",
         };
+        cache.set(makeCacheKey(req), details);
+        return details;
       }),
     };
 
@@ -173,32 +216,55 @@ describe("ToolCallRow deferred details hydration", () => {
     expect(target.textContent).toContain("recovered output");
   });
 
-  it("shows offline notice without calling loader when offline", async () => {
-    const loadSpy = vi.fn(async () => null);
-    const loader: ToolDetailsLoader = {
-      getCached: () => undefined,
-      load: loadSpy,
-    };
-
-    const target = document.createElement("div");
-    document.body.appendChild(target);
+  it("shows offline notice without loader and renders already-cached details when offline", async () => {
+    // 1. Offline without loader still shows explicit offline notice.
+    const targetNoLoader = document.createElement("div");
+    document.body.appendChild(targetNoLoader);
     mounted.push(
       mount(ToolCallRow, {
-        target,
+        target: targetNoLoader,
         props: {
           tool: makeDeferredTool(),
           isOffline: true,
-          toolDetailsLoader: loader,
         },
       }),
     );
     flushSync();
 
-    target.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-deferred-1"]')!.click();
+    targetNoLoader.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-deferred-1"]')!.click();
     flushSync();
     await tick();
+    expect(targetNoLoader.querySelector('[data-testid="tool-details-error"]')?.textContent).toContain("офлайн");
 
+    // 2. Offline with cached details renders cached output without calling load().
+    const cache = new SvelteMap<string, ToolCallDetails>();
+    cache.set(
+      makeCacheKey({ streamId: "sess-1:root", turnId: "turn-1", toolCallId: "tc-deferred-1" }),
+      { toolCallId: "tc-deferred-1", output: "cached offline output" },
+    );
+    const loadSpy = vi.fn(async () => null);
+    const targetCached = document.createElement("div");
+    document.body.appendChild(targetCached);
+    mounted.push(
+      mount(ToolCallRow, {
+        target: targetCached,
+        props: {
+          tool: makeDeferredTool(),
+          isOffline: true,
+          toolDetailsLoader: {
+            getCached: (req) => cache.get(makeCacheKey(req)),
+            load: loadSpy,
+          },
+        },
+      }),
+    );
+    flushSync();
+
+    targetCached.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-deferred-1"]')!.click();
+    flushSync();
+    await tick();
     expect(loadSpy).not.toHaveBeenCalled();
-    expect(target.querySelector('[data-testid="tool-details-error"]')?.textContent).toContain("офлайн");
+    expect(targetCached.querySelector('[data-testid="tool-details-error"]')).toBeNull();
+    expect(targetCached.textContent).toContain("cached offline output");
   });
 });

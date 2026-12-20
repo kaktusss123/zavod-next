@@ -116,33 +116,36 @@
       : "",
   );
 
-  let loadedDetails = $state<ToolCallDetails | null>(null);
+  let loadedDetails = $derived<ToolCallDetails | null>(
+    detailsRequest && detailsLoader
+      ? (detailsLoader.getCached(detailsRequest) ?? null)
+      : null,
+  );
   let loadingDetails = $state(false);
   let detailsError = $state<string | null>(null);
   let fetchToken = 0;
 
   $effect(() => {
     void detailsRequestKey;
-    const req = untrack(() => detailsRequest);
-    const ldr = untrack(() => detailsLoader);
     fetchToken += 1;
     loadingDetails = false;
     detailsError = null;
-    loadedDetails = req && ldr ? (ldr.getCached(req) ?? null) : null;
   });
 
   function loadDeferredDetails(): void {
     const req = detailsRequest;
     const ldr = detailsLoader;
-    if (!req || !ldr || loadingDetails) return;
+    if (!req || loadingDetails) return;
+    if (ldr?.getCached(req)) {
+      detailsError = null;
+      return;
+    }
     if (isOffline) {
       detailsError = "Детали недоступны офлайн.";
       return;
     }
-    const cached = ldr.getCached(req);
-    if (cached) {
-      loadedDetails = cached;
-      detailsError = null;
+    if (!ldr) {
+      detailsError = "Не удалось загрузить детали вызова.";
       return;
     }
     const token = ++fetchToken;
@@ -153,9 +156,7 @@
       .then((res) => {
         if (token !== fetchToken) return;
         loadingDetails = false;
-        if (res) {
-          loadedDetails = res;
-        } else {
+        if (!res) {
           detailsError = "Не удалось загрузить детали вызова.";
         }
       })
@@ -170,7 +171,14 @@
   }
 
   $effect(() => {
-    if (!showMore || !tool.detailsDeferred || loadedDetails || loadingDetails || detailsError) {
+    if (
+      !showMore ||
+      !tool.detailsDeferred ||
+      loadedDetails ||
+      loadingDetails ||
+      detailsError ||
+      (tool.status === "running" && tool.output !== undefined)
+    ) {
       return;
     }
     untrack(() => {

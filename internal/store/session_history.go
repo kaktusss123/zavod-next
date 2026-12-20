@@ -340,12 +340,12 @@ func (s *Store) GetToolCallDetails(ctx context.Context, sessionID, streamID, tur
 		return domain.ToolCallDetails{}, err
 	}
 
-	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
+	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, false)
 	if err != nil {
 		return domain.ToolCallDetails{}, err
 	}
 
-	rows, err := tx.QueryContext(ctx, toolCallDetailsSQL, sessionID, streamID, turnID)
+	rows, err := tx.QueryContext(ctx, toolCallDetailsSQL, sessionID, streamID, turnID, toolCallID)
 	if err != nil {
 		return domain.ToolCallDetails{}, err
 	}
@@ -465,7 +465,8 @@ const (
 	toolCallEventsAfterSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 		FROM stream_events WHERE session_id = ? AND kind = 'tool_call' AND seq > ? ORDER BY seq`
 	toolCallDetailsSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
-		FROM stream_events WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'tool_call' ORDER BY seq`
+		FROM stream_events WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'tool_call'
+		AND json_extract(payload_json, '$.toolCallId') = ? ORDER BY seq`
 )
 
 func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.Stream, error) {

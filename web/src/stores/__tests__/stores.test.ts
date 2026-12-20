@@ -3136,8 +3136,55 @@ describe("Pilot session recovery", () => {
     expect(calls).toHaveLength(1);
     expect(session.getCachedToolCallDetails(req)?.output).toBe("full output");
 
-    // Switching sessions clears cached details.
+    // Live tool_call event for the same tool invalidates the cached entry so live updates are never shadowed.
+    session.handleFrame({
+      type: "session.snapshot",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      seq: 1,
+      state: makeSnapshotState("sess-1"),
+    });
+    const liveReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-live" };
+    resolveFirst = null;
+    const pLive = session.loadToolCallDetails(liveReq);
+    resolveFirst!({ toolCallId: "tc-live", output: "running output", rawArguments: '{"command":"ls"}' });
+    await pLive;
+    expect(session.getCachedToolCallDetails(liveReq)?.output).toBe("running output");
+
+    session.handleFrame({
+      type: "session.events",
+      subId: session.activeSubId!,
+      nodeId: "home",
+      sessionId: "sess-1",
+      nodeEpoch: "epoch-1",
+      events: [
+        {
+          seq: 2,
+          sessionId: "sess-1",
+          streamId: "sess-1:root",
+          turnId: "t1",
+          createdAt: "2026-12-20T10:00:00Z",
+          payload: {
+            kind: "tool_call",
+            toolCallId: "tc-live",
+            name: "bash",
+            status: "completed",
+            output: "final live output",
+          },
+        },
+      ],
+    });
+    expect(session.getCachedToolCallDetails(liveReq)).toBeUndefined();
+
+    // Switching sessions clears cached details and ignores stale in-flight responses.
+    resolveFirst = null;
+    const staleReq = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-stale" };
+    const stalePromise = session.loadToolCallDetails(staleReq);
     session.open("home", "sess-2");
-    expect(session.getCachedToolCallDetails(req)).toBeUndefined();
+    resolveFirst!({ toolCallId: "tc-stale", output: "stale output", rawArguments: "{}" });
+    expect(await stalePromise).toBeNull();
+    expect(session.getCachedToolCallDetails(staleReq)).toBeUndefined();
   });
 });

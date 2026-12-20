@@ -572,6 +572,18 @@ func TestCodexBoundsToolArgumentsSummaryAndSkipsEmptyReasoning(t *testing.T) {
 			"commandActions": []map[string]any{{"type": "run", "command": hugeCmd}},
 		},
 	}))
+	// 3b. Escape-dense bash command (<>&") still produces valid JSON strictly within maxCommandRawArgsBytes.
+	escapeDenseCmd := strings.Repeat(`<>&"`+"\n", 4000)
+	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+		"threadId": "thread-root", "turnId": "t-bounds",
+		"item": map[string]any{
+			"type":    "commandExecution",
+			"id":      "cmd-escape-dense",
+			"command": escapeDenseCmd,
+			"cwd":     "/repo",
+			"status":  "completed",
+		},
+	}))
 	// 4. Oversized fileChange and mcpToolCall bound RawArguments to maxToolOutputBytes.
 	hugeDiff := strings.Repeat("+line\n", 40000)
 	sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
@@ -622,6 +634,10 @@ func TestCodexBoundsToolArgumentsSummaryAndSkipsEmptyReasoning(t *testing.T) {
 	cmdTC := tools["cmd-huge"]
 	if len(cmdTC.Summary) > maxToolSummaryBytes || len(cmdTC.RawArguments) > maxCommandRawArgsBytes || !json.Valid([]byte(cmdTC.RawArguments)) {
 		t.Fatalf("cmd-huge bounds failed: summaryLen=%d rawArgsLen=%d validJSON=%v", len(cmdTC.Summary), len(cmdTC.RawArguments), json.Valid([]byte(cmdTC.RawArguments)))
+	}
+	escTC := tools["cmd-escape-dense"]
+	if len(escTC.Summary) > maxToolSummaryBytes || len(escTC.RawArguments) > maxCommandRawArgsBytes || !json.Valid([]byte(escTC.RawArguments)) {
+		t.Fatalf("cmd-escape-dense bounds failed: summaryLen=%d rawArgsLen=%d validJSON=%v", len(escTC.Summary), len(escTC.RawArguments), json.Valid([]byte(escTC.RawArguments)))
 	}
 	if len(tools["fc-huge"].RawArguments) > maxToolOutputBytes {
 		t.Fatalf("fc-huge RawArguments len=%d, want <= %d", len(tools["fc-huge"].RawArguments), maxToolOutputBytes)

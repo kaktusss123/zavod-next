@@ -196,7 +196,8 @@ export class SessionStore {
   private pendingResumeSnapshot: ReadOnlyOfflineSnapshot | null = null;
   private activeRequestAbort: AbortController | null = null;
   private readonly toolDetailsCache = new SvelteMap<string, ToolCallDetails>();
-  private readonly toolDetailsInFlight = new SvelteMap<string, Promise<ToolCallDetails | null>>();
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive internal promise deduplication map
+  private readonly toolDetailsInFlight = new Map<string, Promise<ToolCallDetails | null>>();
 
   readonly toolDetailsLoader: ToolDetailsLoader = {
     getCached: (req) => this.getCachedToolCallDetails(req),
@@ -1782,6 +1783,13 @@ export class SessionStore {
       }
 
       case "tool_call": {
+        this.toolDetailsCache.delete(
+          this.toolDetailsKey({
+            streamId: ev.streamId,
+            turnId: ev.turnId ?? "",
+            toolCallId: payload.toolCallId,
+          }),
+        );
         if (payload.status === "completed" || payload.status === "failed") {
           this.workspaceRevision += 1;
         }
