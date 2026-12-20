@@ -512,7 +512,7 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 
 	// Verify paged history streaming B->A works too.
 	var pagedCount int
-	pagedSub, err := nodeB.hub.StreamSessionHistory(ctx, "node-a", createdOnA.Session.ID, "", 0, func(_ context.Context, page domain.SessionHistoryPage) error {
+	pagedSub, err := nodeB.hub.StreamSessionHistory(ctx, "node-a", createdOnA.Session.ID, "", 0, domain.SessionHistoryOpts{}, func(_ context.Context, page domain.SessionHistoryPage) error {
 		pagedCount++
 		return nil
 	})

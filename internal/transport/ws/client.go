@@ -60,15 +60,16 @@ type resyncHint struct {
 }
 
 type activeSessionSub struct {
-	subID        string
-	clientNodeID string
-	targetNodeID string
-	isLocal      bool
-	sessionID    string
-	cancel       context.CancelFunc
-	historyPages bool
-	historyAck   history.Ack
-	terminal     bool
+	subID           string
+	clientNodeID    string
+	targetNodeID    string
+	isLocal         bool
+	sessionID       string
+	cancel          context.CancelFunc
+	historyPages    bool
+	deferToolBodies bool
+	historyAck      history.Ack
+	terminal        bool
 }
 
 type client struct {

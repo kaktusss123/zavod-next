@@ -2444,6 +2444,7 @@
                 onOpenFileLink={handleOpenMarkdownFileLink}
                 onPreviewAttachment={handlePreviewFeedAttachment}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
+                toolDetailsLoader={app.session.toolDetailsLoader}
               />
             </div>
           {:else if composerAtBottom && !hasVisiblePermission && !showFirstSendTransitionFeed}
@@ -2469,6 +2470,7 @@
             isPhone={layout.isPhone}
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
             onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
+            toolDetailsLoader={app.session.toolDetailsLoader}
           />
         </div>
       {:else if !showFirstSendTransitionFeed && app.session.historyPreview && !activeNodeOffline && app.ws.status === "connected"}

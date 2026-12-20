@@ -756,13 +756,14 @@ func (c *client) handleSubscribeSession(req api.SubscribeSessionFrame) {
 		prev.cancel()
 	}
 	entry := &activeSessionSub{
-		subID:        req.SubId,
-		clientNodeID: req.NodeId,
-		targetNodeID: targetNodeID,
-		isLocal:      isLocal,
-		sessionID:    req.SessionId,
-		cancel:       cancel,
-		historyPages: req.HistoryPages != nil && *req.HistoryPages,
+		subID:           req.SubId,
+		clientNodeID:    req.NodeId,
+		targetNodeID:    targetNodeID,
+		isLocal:         isLocal,
+		sessionID:       req.SessionId,
+		cancel:          cancel,
+		historyPages:    req.HistoryPages != nil && *req.HistoryPages,
+		deferToolBodies: req.DeferToolBodies != nil && *req.DeferToolBodies,
 	}
 	c.sessionSubs[req.SubId] = entry
 	c.wg.Add(1)
@@ -1237,13 +1238,14 @@ func (c *client) reissueRemoteSessionSubs(nodeID string) {
 		}
 		subCtx, cancel := context.WithCancel(c.ctx)
 		next := &activeSessionSub{
-			subID:        entry.subID,
-			clientNodeID: entry.clientNodeID,
-			targetNodeID: entry.targetNodeID,
-			isLocal:      false,
-			sessionID:    entry.sessionID,
-			cancel:       cancel,
-			historyPages: entry.historyPages,
+			subID:           entry.subID,
+			clientNodeID:    entry.clientNodeID,
+			targetNodeID:    entry.targetNodeID,
+			isLocal:         false,
+			sessionID:       entry.sessionID,
+			cancel:          cancel,
+			historyPages:    entry.historyPages,
+			deferToolBodies: entry.deferToolBodies,
 		}
 		c.sessionSubs[subID] = next
 		restartInUI := next.historyPages && pagedTunnel

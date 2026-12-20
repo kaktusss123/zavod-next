@@ -649,6 +649,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/tool-call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read full redacted details for one historical tool call */
+        get: operations["getSessionToolCallDetails"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/regenerate-title": {
         parameters: {
             query?: never;
@@ -2477,9 +2494,20 @@ export interface components {
             rawArguments?: string;
             output?: string;
             outputTruncated?: boolean;
+            /** @description True when heavy tool call fields (output, rawArguments, or full summary) were omitted from initial history and can be hydrated via getSessionToolCallDetails. */
+            detailsDeferred?: boolean;
             error?: string;
             childStreamId?: string;
             childOutcomes?: components["schemas"]["ChildOutcome"][];
+            secretFile?: components["schemas"]["SecretFileRef"];
+        };
+        ToolCallDetailsResponse: {
+            toolCallId: string;
+            summary?: string;
+            rawArguments?: string;
+            output?: string;
+            outputTruncated?: boolean;
+            error?: string;
             secretFile?: components["schemas"]["SecretFileRef"];
         };
         /** @enum {string} */
@@ -2668,6 +2696,8 @@ export interface components {
             /** Format: int64 */
             afterSeq?: number;
             historyPages?: boolean;
+            /** @description When true alongside historyPages, allows the owning node to omit heavy historical tool_call bodies and mark them with detailsDeferred. */
+            deferToolBodies?: boolean;
         };
         SessionHistoryAckFrame: {
             /**
@@ -4587,6 +4617,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionMessagesResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getSessionToolCallDetails: {
+        parameters: {
+            query: {
+                /** @description Stream ID containing the tool call. */
+                streamId: string;
+                /** @description Turn ID containing the tool call (empty string if omitted). */
+                turnId?: string;
+                /** @description Tool call identifier within the stream and turn. */
+                toolCallId: string;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full secret-redacted tool call details */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCallDetailsResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

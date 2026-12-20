@@ -480,6 +480,11 @@ func (s *Session) onReasoningDelta(ctx context.Context, params json.RawMessage) 
 	if !ok {
 		return
 	}
+	s.eventMu.Lock()
+	if s.reasoningOpen != nil {
+		s.reasoningOpen[streamID] = true
+	}
+	s.eventMu.Unlock()
 	s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 		Kind:  domain.StreamEventKindThinking,
 		Text:  n.Delta,

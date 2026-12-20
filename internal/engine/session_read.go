@@ -51,3 +51,14 @@ func (e *Engine) ReadSessionMessages(
 	}
 	return e.sessionReadStore.ReadSessionMessages(ctx, sessionID, opts)
 }
+
+// GetToolCallDetails returns full secret-redacted details for one historical tool call.
+func (e *Engine) GetToolCallDetails(
+	ctx context.Context,
+	sessionID, streamID, turnID, toolCallID string,
+) (domain.ToolCallDetails, error) {
+	if e.sessionReadStore == nil {
+		return domain.ToolCallDetails{}, fmt.Errorf("%w: session read API is not supported", domain.ErrUnsupportedCapability)
+	}
+	return e.sessionReadStore.GetToolCallDetails(ctx, sessionID, streamID, turnID, toolCallID)
+}

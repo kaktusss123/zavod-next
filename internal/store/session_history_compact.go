@@ -3,8 +3,14 @@ package store
 import (
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+)
+
+const (
+	deferredToolSummaryMaxBytes = 512
+	deferredToolRawArgsMaxBytes = 512
 )
 
 type historyToolKey struct {
@@ -41,21 +47,30 @@ type compactedHistoryEntry struct {
 //   - superseded context snapshots on the same stream between handoff /
 //     compaction boundaries are dropped, keeping the latest sample.
 type historyEventCompactor struct {
-	entries          []compactedHistoryEntry
-	toolByKey        map[historyToolKey]int
-	msgByKey         map[historyMsgKey]int
-	lastStreamSlot   map[string]int
-	lastContextByStr map[string]int
-	size             int
-	liveCount        int
+	deferToolBodies   bool
+	dropEmptyThinking bool
+	openThinking      map[string]bool
+	entries           []compactedHistoryEntry
+	toolByKey         map[historyToolKey]int
+	msgByKey          map[historyMsgKey]int
+	lastStreamSlot    map[string]int
+	lastContextByStr  map[string]int
+	size              int
+	liveCount         int
 }
 
-func newHistoryEventCompactor() *historyEventCompactor {
+func newHistoryEventCompactor(opts domain.SessionHistoryOpts, dropEmptyThinking bool, openThinking map[string]bool) *historyEventCompactor {
+	if openThinking == nil {
+		openThinking = make(map[string]bool)
+	}
 	return &historyEventCompactor{
-		toolByKey:        make(map[historyToolKey]int),
-		msgByKey:         make(map[historyMsgKey]int),
-		lastStreamSlot:   make(map[string]int),
-		lastContextByStr: make(map[string]int),
+		deferToolBodies:   opts.DeferToolBodies,
+		dropEmptyThinking: dropEmptyThinking,
+		openThinking:      openThinking,
+		toolByKey:         make(map[historyToolKey]int),
+		msgByKey:          make(map[historyMsgKey]int),
+		lastStreamSlot:    make(map[string]int),
+		lastContextByStr:  make(map[string]int),
 	}
 }
 
@@ -108,50 +123,89 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 
 	case domain.StreamEventKindToolCall:
 		var p domain.ToolCallEventPayload
-		if err := json.Unmarshal(ev.PayloadJSON, &p); err == nil &&
-			ev.TurnID != "" && p.ToolCallID != "" {
-			key := historyToolKey{
-				streamID:   ev.StreamID,
-				turnID:     ev.TurnID,
-				toolCallID: p.ToolCallID,
-			}
-			if len(p.ChildOutcomes) > 0 {
-				// Prevent any later update for this toolCallId from merging ahead
-				// of this ChildOutcomes event and being overwritten on replay.
-				delete(c.toolByKey, key)
-				break
-			}
-			if idx, ok := c.toolByKey[key]; ok {
-				entry := &c.entries[idx]
-				if entry.toolPayload != nil && len(entry.toolPayload.ChildOutcomes) == 0 {
-					merged := *entry.toolPayload
-					mergeToolCallPayload(&merged, &p)
-					newEst := estimateToolCallEntryBytes(entry.event, &merged)
-					delta := newEst - entry.estBytes
-					if !c.canGrowExisting(delta) {
-						return false
-					}
-					*entry.toolPayload = merged
-					entry.estBytes = newEst
-					entry.dirty = true
-					c.size += delta
-					return true
+		if err := json.Unmarshal(ev.PayloadJSON, &p); err == nil {
+			deferred := false
+			if c.deferToolBodies && p.ToolCallID != "" {
+				deferred = deferToolCallPayload(&p)
+				if deferred {
+					evBytes = estimateToolCallEntryBytes(ev, &p)
 				}
 			}
-			if !c.canAppendNew(evBytes) {
-				return false
+			if ev.TurnID != "" && p.ToolCallID != "" {
+				key := historyToolKey{
+					streamID:   ev.StreamID,
+					turnID:     ev.TurnID,
+					toolCallID: p.ToolCallID,
+				}
+				if len(p.ChildOutcomes) > 0 {
+					// Prevent any later update for this toolCallId from merging ahead
+					// of this ChildOutcomes event and being overwritten on replay.
+					delete(c.toolByKey, key)
+					if !c.canAppendNew(evBytes) {
+						return false
+					}
+					delete(c.lastStreamSlot, ev.StreamID)
+					delete(c.openThinking, ev.StreamID)
+					c.entries = append(c.entries, compactedHistoryEntry{
+						event:       ev,
+						toolPayload: &p,
+						dirty:       deferred,
+						estBytes:    evBytes,
+					})
+					c.liveCount++
+					c.size += evBytes
+					return true
+				}
+				if idx, ok := c.toolByKey[key]; ok {
+					entry := &c.entries[idx]
+					if entry.toolPayload != nil && len(entry.toolPayload.ChildOutcomes) == 0 {
+						merged := *entry.toolPayload
+						mergeToolCallPayload(&merged, &p)
+						newEst := estimateToolCallEntryBytes(entry.event, &merged)
+						delta := newEst - entry.estBytes
+						if !c.canGrowExisting(delta) {
+							return false
+						}
+						*entry.toolPayload = merged
+						entry.estBytes = newEst
+						entry.dirty = true
+						c.size += delta
+						return true
+					}
+				}
+				if !c.canAppendNew(evBytes) {
+					return false
+				}
+				delete(c.lastStreamSlot, ev.StreamID)
+				delete(c.openThinking, ev.StreamID)
+				idx := len(c.entries)
+				c.entries = append(c.entries, compactedHistoryEntry{
+					event:       ev,
+					toolPayload: &p,
+					dirty:       deferred,
+					estBytes:    evBytes,
+				})
+				c.toolByKey[key] = idx
+				c.liveCount++
+				c.size += evBytes
+				return true
 			}
-			delete(c.lastStreamSlot, ev.StreamID)
-			idx := len(c.entries)
-			c.entries = append(c.entries, compactedHistoryEntry{
-				event:       ev,
-				toolPayload: &p,
-				estBytes:    evBytes,
-			})
-			c.toolByKey[key] = idx
-			c.liveCount++
-			c.size += evBytes
-			return true
+			if deferred {
+				if !c.canAppendNew(evBytes) {
+					return false
+				}
+				delete(c.lastStreamSlot, ev.StreamID)
+				delete(c.openThinking, ev.StreamID)
+				c.entries = append(c.entries, compactedHistoryEntry{
+					event:       ev,
+					toolPayload: &p,
+					dirty:       true,
+					estBytes:    evBytes,
+				})
+				c.liveCount++
+				c.size += evBytes
+				return true
+			}
 		}
 
 	case domain.StreamEventKindMessage:
@@ -186,11 +240,13 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 					if c.lastStreamSlot[ev.StreamID] != idx {
 						delete(c.lastStreamSlot, ev.StreamID)
 					}
+					delete(c.openThinking, ev.StreamID)
 					return true
 				}
 				if !c.canAppendNew(evBytes) {
 					return false
 				}
+				delete(c.openThinking, ev.StreamID)
 				idx := len(c.entries)
 				c.entries = append(c.entries, compactedHistoryEntry{
 					event:      ev,
@@ -211,12 +267,17 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 						prev.msgPayload.Delta &&
 						strings.TrimSpace(prev.msgPayload.MessageID) == "" &&
 						(p.Phase == "" || prev.msgPayload.Phase == "" || p.Phase == prev.msgPayload.Phase) {
-						return c.mergeMessageInto(prev, &p)
+						if !c.mergeMessageInto(prev, &p) {
+							return false
+						}
+						delete(c.openThinking, ev.StreamID)
+						return true
 					}
 				}
 				if !c.canAppendNew(evBytes) {
 					return false
 				}
+				delete(c.openThinking, ev.StreamID)
 				idx := len(c.entries)
 				c.entries = append(c.entries, compactedHistoryEntry{
 					event:      ev,
@@ -238,8 +299,20 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 				if prev.thinkPayload != nil &&
 					prev.event.TurnID == ev.TurnID &&
 					!prev.thinkPayload.Finished {
-					return c.mergeThinkingInto(prev, &p)
+					if !c.mergeThinkingInto(prev, &p) {
+						return false
+					}
+					if prev.thinkPayload.Finished {
+						delete(c.openThinking, ev.StreamID)
+					}
+					return true
 				}
+			}
+			// Drop standalone empty completed thinking markers that do not close
+			// an open thinking block on this stream (for example, Codex reasoning
+			// items emitted without summary or content).
+			if c.dropEmptyThinking && !p.Delta && p.Finished && p.Text == "" && !c.openThinking[ev.StreamID] {
+				return true
 			}
 			if !c.canAppendNew(evBytes) {
 				return false
@@ -251,6 +324,11 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 				estBytes:     evBytes,
 			})
 			c.lastStreamSlot[ev.StreamID] = idx
+			if p.Finished {
+				delete(c.openThinking, ev.StreamID)
+			} else {
+				c.openThinking[ev.StreamID] = true
+			}
 			c.liveCount++
 			c.size += evBytes
 			return true
@@ -262,6 +340,7 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 		}
 		delete(c.lastContextByStr, ev.StreamID)
 		delete(c.lastStreamSlot, ev.StreamID)
+		delete(c.openThinking, ev.StreamID)
 		c.entries = append(c.entries, compactedHistoryEntry{
 			event:    ev,
 			estBytes: evBytes,
@@ -276,6 +355,7 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 		}
 		clear(c.lastContextByStr)
 		clear(c.lastStreamSlot)
+		clear(c.openThinking)
 		c.entries = append(c.entries, compactedHistoryEntry{
 			event:    ev,
 			estBytes: evBytes,
@@ -289,6 +369,7 @@ func (c *historyEventCompactor) tryAdd(ev domain.StreamEvent) bool {
 		return false
 	}
 	delete(c.lastStreamSlot, ev.StreamID)
+	delete(c.openThinking, ev.StreamID)
 	c.entries = append(c.entries, compactedHistoryEntry{
 		event:    ev,
 		estBytes: evBytes,
@@ -430,6 +511,9 @@ func mergeToolCallPayload(dst, src *domain.ToolCallEventPayload) {
 	} else if src.OutputTruncated {
 		dst.OutputTruncated = true
 	}
+	if src.DetailsDeferred {
+		dst.DetailsDeferred = true
+	}
 	if src.Error != "" {
 		dst.Error = src.Error
 	}
@@ -442,6 +526,52 @@ func mergeToolCallPayload(dst, src *domain.ToolCallEventPayload) {
 	if src.SecretFile != nil {
 		dst.SecretFile = src.SecretFile
 	}
+}
+
+func deferToolCallPayload(p *domain.ToolCallEventPayload) bool {
+	modified := false
+	// Preserve a readable command prefix for bash tools whose driver omitted
+	// Summary (e.g. Pi) when RawArguments is too large to keep inline.
+	if p.Summary == "" && p.Category == domain.ToolCallCategoryBash && len(p.RawArguments) > deferredToolRawArgsMaxBytes {
+		var args struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal([]byte(p.RawArguments), &args) == nil && args.Command != "" {
+			clipped, _ := clipUTF8Bytes(args.Command, deferredToolSummaryMaxBytes)
+			p.Summary = clipped
+			modified = true
+		}
+	}
+	if p.Output != "" {
+		p.Output = ""
+		p.DetailsDeferred = true
+		modified = true
+	}
+	if p.RawArguments != "" && (len(p.RawArguments) > deferredToolRawArgsMaxBytes || (p.Category == domain.ToolCallCategoryBash && p.Summary != "")) {
+		p.RawArguments = ""
+		p.DetailsDeferred = true
+		modified = true
+	}
+	if clipped, wasClipped := clipUTF8Bytes(p.Summary, deferredToolSummaryMaxBytes); wasClipped {
+		p.Summary = clipped
+		p.DetailsDeferred = true
+		modified = true
+	}
+	if modified {
+		p.DetailsDeferred = true
+	}
+	return modified
+}
+
+func clipUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
 }
 
 func estimateToolCallEntryBytes(ev domain.StreamEvent, p *domain.ToolCallEventPayload) int {

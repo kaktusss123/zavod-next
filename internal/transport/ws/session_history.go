@@ -13,13 +13,14 @@ import (
 
 type remoteHistorySource interface {
 	SupportsSessionHistory(nodeID string) bool
-	StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error)
+	StreamSessionHistory(ctx context.Context, nodeID, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error)
 }
 
 func (c *client) openSessionSub(ctx context.Context, entry *activeSessionSub, afterEpoch string, afterSeq int64, send func(context.Context, domain.SessionHistoryPage) error) (domain.SessionSubscription, error) {
+	opts := domain.SessionHistoryOpts{DeferToolBodies: entry.deferToolBodies}
 	if entry.isLocal && c.h.engine != nil {
 		if source, ok := c.h.engine.(domain.SessionHistorySource); entry.historyPages && ok {
-			sub, err := source.StreamSessionHistory(ctx, entry.sessionID, afterEpoch, afterSeq, send)
+			sub, err := source.StreamSessionHistory(ctx, entry.sessionID, afterEpoch, afterSeq, opts, send)
 			if !errors.Is(err, domain.ErrUnsupportedCapability) {
 				return sub, err
 			}
@@ -28,7 +29,7 @@ func (c *client) openSessionSub(ctx context.Context, entry *activeSessionSub, af
 	}
 	if !entry.isLocal && c.h.peers != nil {
 		if source, ok := c.h.peers.(remoteHistorySource); entry.historyPages && ok {
-			return source.StreamSessionHistory(ctx, entry.targetNodeID, entry.sessionID, afterEpoch, afterSeq, send)
+			return source.StreamSessionHistory(ctx, entry.targetNodeID, entry.sessionID, afterEpoch, afterSeq, opts, send)
 		}
 		return c.h.peers.SubscribeSession(ctx, entry.targetNodeID, entry.sessionID, afterEpoch, afterSeq)
 	}

@@ -180,7 +180,7 @@ func TestLateSecretMarkLiveResync(t *testing.T) {
 	histResCh := make(chan historyResult, 1)
 	go func() {
 		var sawDone bool
-		sub, hErr := eng.StreamSessionHistory(ctx, sess.Session.ID, "", 0, func(pageCtx context.Context, page domain.SessionHistoryPage) error {
+		sub, hErr := eng.StreamSessionHistory(ctx, sess.Session.ID, "", 0, domain.SessionHistoryOpts{}, func(pageCtx context.Context, page domain.SessionHistoryPage) error {
 			if page.Done {
 				sawDone = true
 			}
@@ -283,7 +283,7 @@ func TestLateSecretMarkLiveResync(t *testing.T) {
 		secretEvents  int
 		compactedLast domain.ToolCallEventPayload
 	)
-	histSub, err := eng.StreamSessionHistory(ctx, sess.Session.ID, "epoch-1", preMarkSeq, func(_ context.Context, page domain.SessionHistoryPage) error {
+	histSub, err := eng.StreamSessionHistory(ctx, sess.Session.ID, "epoch-1", preMarkSeq, domain.SessionHistoryOpts{}, func(_ context.Context, page domain.SessionHistoryPage) error {
 		if page.Index == 0 {
 			baseSeq = page.BaseSeq
 		}
