@@ -9,7 +9,7 @@ export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number
 const outcomes: Record<string, string> = {
   work_running: "Поручение выполняется",
   work_failed: "Ошибка поручения",
-  work_completed: "Поручение выполнено",
+  work_completed: "Агент завершил ход",
   work_blocked: "Поручение не запущено",
   work_uncertain: "Проверьте доставку поручения",
   analysis_failed: "Ошибка разбора",

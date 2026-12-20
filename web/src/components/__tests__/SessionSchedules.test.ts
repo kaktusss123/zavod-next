@@ -421,8 +421,11 @@ it("shows a pending continuation in this session and links directly to its turn"
     view.results = [{ seq: 9, ruleId: "w", reason: "Run tests", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
       trigger: "continuation", projectName: "app", head: "B", targetSessionId: summary.id,
       analysis: { status: "failed", turnId: "t", reason: "history_missing" } }];
+    // An earlier completed turn may have reported that the agent could not do the work.
+    view.results.push({ ...view.results[0], seq: 8, head: "A", analysis: { status: "completed", turnId: "earlier" } });
     await setSummary({ scheduleAlert: "work_failed" });
     expect(dialog.textContent).toContain("Ошибка поручения");
+    expect(dialog.textContent).toContain("Агент завершил ход");
     expect(button("Добавить версию в черновик")).toBeUndefined();
     button("Открыть ход").click();
     expect(onOpenTurn).toHaveBeenCalledWith("t");
