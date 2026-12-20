@@ -432,8 +432,12 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 }
 
 func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
-	for _, outcome := range []string{"failed", "uncertain"} {
-		t.Run(outcome, func(t *testing.T) {
+	for _, tc := range []struct{ kind, outcome string }{
+		{"analysis", "failed"}, {"analysis", "uncertain"},
+		{"work", "failed"}, {"work", "uncertain"},
+	} {
+		outcome := tc.outcome
+		t.Run(tc.kind+"_"+outcome, func(t *testing.T) {
 			ctx := t.Context()
 			drv := newGatedFreshSendDriver()
 			st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
@@ -451,9 +455,6 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "seed"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
-				t.Fatal(err)
-			}
 			read := func() domain.SessionSchedules {
 				t.Helper()
 				page, err := eng.SessionSchedules(ctx, id)
@@ -468,13 +469,30 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 					t.Fatalf("%s: %v", c.Action, err)
 				}
 			}
-			change(domain.ScheduleChange{Action: "enable"})
-			change(domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{
-				BindingID: read().GitTargets[0].BindingID, Reason: "Track HEAD", Zone: "UTC",
-				At: time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04"),
-			}})
-			rule := read().Rules[0]
-			change(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 1})
+			state := read()
+			spec := &domain.ScheduleSpec{BindingID: state.GitTargets[0].BindingID, Reason: "Track HEAD"}
+			if tc.kind == "work" {
+				state, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "run_agent", ExpectedSeq: state.Seq, Spec: spec})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+				t.Fatal(err)
+			}
+			if read().Seq != state.Seq {
+				t.Fatal("manual turn invalidated the schedule revision")
+			}
+			if tc.kind == "analysis" {
+				change(domain.ScheduleChange{Action: "enable"})
+				spec.Zone, spec.At = "UTC", time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04")
+				change(domain.ScheduleChange{Action: "watch", Spec: spec})
+				state = read()
+			}
+			rule := state.Rules[0]
+			if tc.kind == "analysis" {
+				change(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 1})
+			}
 			if outcome == "uncertain" {
 				drv.armUncertain()
 			}
@@ -496,7 +514,7 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 			}
 			page := read()
 			result := page.Results[0]
-			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != "analysis_running" {
+			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != tc.kind+"_running" {
 				t.Fatalf("expected running alert, got %q, %v", row.ScheduleAlert, err)
 			}
 			dismiss := domain.ScheduleChange{Action: "dismiss", RuleID: rule.ID, ResultSeq: result.Seq, ExpectedSeq: page.Seq}
@@ -520,10 +538,10 @@ func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
 			if err := acceptScheduleChangeErr(ctx, eng, id, dismiss); !errors.Is(err, domain.ErrConflict) {
 				t.Fatalf("stale dismiss after outcome: %v", err)
 			}
-			if p := read(); p.Problem == nil || p.Problem.Seq != result.Seq || p.Results[0].Hidden {
+			if p := read(); p.Problem == nil || p.Problem.Seq != result.Seq || p.Problem.Analysis == nil || p.Problem.Analysis.Status != outcome || p.Results[0].Hidden {
 				t.Fatalf("missing %s signal for result %d: %+v", outcome, result.Seq, p.Problem)
 			}
-			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != "analysis_"+outcome {
+			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != tc.kind+"_"+outcome {
 				t.Fatalf("owner alert: %q, %v", row.ScheduleAlert, err)
 			}
 			dismiss.ExpectedSeq = read().Seq

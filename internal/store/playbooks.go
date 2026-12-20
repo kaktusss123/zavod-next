@@ -111,7 +111,12 @@ func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.S
 		return err
 	}
 	signal := signals[state.SessionID]
-	if signal.Run == "" || (signal.Alert != "analysis_failed" && signal.Alert != "analysis_uncertain" && signal.Alert != "analysis_blocked") {
+	if signal.Run == "" {
+		return nil
+	}
+	switch signal.Alert {
+	case "analysis_failed", "analysis_uncertain", "analysis_blocked", "work_failed", "work_uncertain":
+	default:
 		return nil
 	}
 	var res domain.ScheduleResult

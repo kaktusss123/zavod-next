@@ -665,7 +665,16 @@ func (q *Queries) SettleDeletedPlaybookAttempts(ctx context.Context, sessionID s
 
 const signalAnalysisChange = `-- name: SignalAnalysisChange :exec
 UPDATE session_schedule_access SET seq=?1
-WHERE (session_schedule_access.session_id=?2 AND analysis<>'') OR session_schedule_access.session_id=(
+WHERE (session_schedule_access.session_id=?2 AND (analysis<>'' OR EXISTS (
+ -- In the original chat, invalidate stale dismissals on the outcome only.
+ -- A start receipt can race the agent's first schedule edit.
+ SELECT 1 FROM stream_events e JOIN session_schedule_results r ON r.session_id=e.session_id
+ WHERE e.seq=?1 AND e.session_id=?2 AND e.kind='turn'
+   AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.status')<>'started' END
+   AND r.signal='changed'
+   AND json_extract(r.result,'$.analysis.turnId') IS NOT NULL
+   AND CAST(json_extract(r.result,'$.analysis.turnId') AS TEXT)=e.turn_id
+))) OR session_schedule_access.session_id=(
  SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
  WHERE a.session_id=?2 AND background<>''
 )
