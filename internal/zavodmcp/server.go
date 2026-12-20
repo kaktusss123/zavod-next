@@ -51,7 +51,8 @@ func NewServer(sessionDir string) *mcp.Server {
 func newServer(sessionDir string, withSessions bool) *mcp.Server {
 	inst := instructions
 	if withSessions {
-		inst = instructions + "\n" + sessionInstructions
+		// Some clients show only the beginning of the instructions before tool discovery.
+		inst = "For reminders and watches (поручения), call zavod_schedules then zavod_schedule_change. " + instructions + "\n" + sessionInstructions
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: inst})
 	mcp.AddTool(s, &mcp.Tool{

@@ -280,7 +280,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 			t.Errorf("missing schedule argument %s", key)
 		}
 	}
-	for _, key := range []string{"playbookId", "playbookVersion", "bindingId", "daily"} {
+	for _, key := range []string{"playbookId", "playbookVersion", "bindingId", "daily", "at", "zone"} {
 		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
 			t.Errorf("missing or undocumented spec.%s", key)
 		}
@@ -333,6 +333,13 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
+
+	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
+	for _, name := range []string{"zavod_schedules", "zavod_schedule_change", "zavod_visualize_guide"} {
+		if !strings.Contains(firstLine, name) {
+			t.Errorf("missing initial session tool hint for %s", name)
+		}
+	}
 
 	// 1. Verify registered tools (including two scoped schedule operations; strictly no delete or respond_dialog).
 	toolList, err := client.ListTools(ctx, nil)

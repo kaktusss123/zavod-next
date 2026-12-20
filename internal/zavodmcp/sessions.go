@@ -307,14 +307,17 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
-	addSessionTool[struct{}](server, client, "zavod_schedules", "Read this session's notification rules, recent results, gitTargets, reviewTargets, available playbook references, inboxTargets and seq. Requires operator opt-in in this active session («Поручения» → «Включить поручения»). Never starts a model. Keep private results in this session.", sessionBridgeSchedulesPath, readOnly)
+	addSessionTool[struct{}](server, client, "zavod_schedules",
+		"Read this session's reminders and watches (поручения), results, gitTargets, reviewTargets, playbook references, inboxTargets and seq. "+
+			"If disabled, ask the operator to select «Поручения» → «Включить поручения». Never starts a model. Keep results in this session.",
+		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first for expectedSeq and targets. Use create for timed reminders or missing review checks. "+
-			"For a paused daily playbook draft use create with spec.daily=true, spec.playbookId and spec.playbookVersion from playbooks. "+
-			"Add spec.bindingId from inboxTargets only for new items in zavod-inbox.json. Only the operator can change or run these drafts. "+
-			"Use watch with spec.daily=false and one deadline for the first change, selecting either spec.bindingId from gitTargets (HEAD) or spec.reviewUrl from reviewTargets (new published review on current head). "+
-			"Watches continue until cancelled. Use check for an immediate reread of a watch. Edit only timing on a watch with an open deadline or when an alert is pending. "+
-			"Pause, resume or cancel by ruleId. A daily check runs once after missed days. No permission changes, acknowledgement, dismissal or model calls.",
+		"Create or update reminders (поручения), Git HEAD watches and GitHub review watches. Read zavod_schedules first for expectedSeq and targets. "+
+			"Use watch with spec.daily=false and either spec.bindingId from gitTargets or spec.reviewUrl from reviewTargets (new published review on current head). "+
+			"Watching starts immediately and continues until cancelled. spec.at and spec.zone set a one-time reminder if nothing changes by then. Use check to reread without launching a model. "+
+			"Use create for reminders, missing review checks or paused playbook drafts. Drafts require spec.daily=true, spec.playbookId and spec.playbookVersion from playbooks. "+
+			"Add spec.bindingId from inboxTargets only for zavod-inbox.json. Only the operator can change or run drafts. "+
+			"Pause, resume or cancel by ruleId. Edit only timing while a watch deadline or alert is pending. Missed daily checks run once. No permission changes, acknowledgement, dismissal or model calls.",
 		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
 	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
