@@ -11,6 +11,7 @@ import {
   type ResumeQueueGuardedRequest,
   type Schemas,
   type Session,
+  type ToolCallDetails,
   type WorkspaceDiff,
   type WorkspaceView,
 } from "../gen/client.js";
@@ -402,6 +403,12 @@ export interface ZavodApi extends AgySharedApi {
     path: string,
     ref?: string,
   ): Promise<FileContent>;
+  getToolCallDetails?(
+    nodeId: string,
+    sessionId: string,
+    params: { streamId: string; turnId?: string; toolCallId: string },
+    signal?: AbortSignal,
+  ): Promise<ToolCallDetails>;
   searchSessionFiles?(
     nodeId: string,
     sessionId: string,
@@ -1224,6 +1231,24 @@ export function createZavodApi(
               path: { nodeId, id: sessionId },
               query: ref ? { path, ref } : { path },
             },
+          }),
+        ),
+      );
+    },
+
+    getToolCallDetails(nodeId, sessionId, params, signal) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/tool-call", {
+            params: {
+              path: { nodeId, id: sessionId },
+              query: {
+                streamId: params.streamId,
+                ...(params.turnId ? { turnId: params.turnId } : {}),
+                toolCallId: params.toolCallId,
+              },
+            },
+            ...(signal ? { signal } : {}),
           }),
         ),
       );

@@ -280,6 +280,12 @@ func (s *stubTransportServer) ReadSessionMessages(_ context.Context, req api.Rea
 	}, nil
 }
 
+func (s *stubTransportServer) GetSessionToolCallDetails(_ context.Context, req api.GetSessionToolCallDetailsRequestObject) (api.GetSessionToolCallDetailsResponseObject, error) {
+	return api.GetSessionToolCallDetails200JSONResponse{
+		ToolCallId: req.Params.ToolCallId,
+	}, nil
+}
+
 func (s *stubTransportServer) CreateSession(context.Context, api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
 	return api.CreateSession201JSONResponse{CommandId: "cmd-1", Created: true}, nil
 }

@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/gob"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
@@ -22,7 +24,7 @@ const (
 
 var _ domain.SessionHistoryReader = (*Store)(nil)
 
-func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, send func(domain.SessionHistoryPage) error) (err error) {
+func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(domain.SessionHistoryPage) error) (err error) {
 	spool := historyBaselineSpool{budget: &s.historySpoolBytes}
 	defer func() { err = errors.Join(err, spool.Close()) }()
 	header, tip, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
@@ -45,17 +47,22 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 	// Committed events are append-only until the session is deleted. A range
 	// ending at its captured tip can be read one page at a time, independently
 	// of concurrent commits or acknowledgement delays.
+	openThinking := make(map[string]bool)
+	dropEmptyThinking := header.BaseSeq == 0
 	for next := header.BaseSeq; next < tip; {
-		events, nextSeq, err := s.readHistoryEventPage(ctx, sessionID, next, tip)
+		events, nextSeq, rawScanned, err := s.readHistoryEventPage(ctx, sessionID, next, tip, opts, dropEmptyThinking, openThinking)
 		if err != nil {
 			return err
 		}
-		if len(events) == 0 {
+		if rawScanned == 0 {
 			// A cascading delete removed the remaining history. Do not mark
 			// the incomplete snapshot as done.
 			return fmt.Errorf("session %q deleted during history read: %w", sessionID, domain.ErrNotFound)
 		}
 		next = nextSeq
+		if len(events) == 0 {
+			continue
+		}
 		if err := send(domain.SessionHistoryPage{Events: events}); err != nil {
 			return err
 		}
@@ -192,40 +199,46 @@ func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send 
 	}
 }
 
-func (s *Store) readHistoryEventPage(ctx context.Context, sessionID string, afterSeq, tip int64) (events []domain.StreamEvent, nextSeq int64, err error) {
+func (s *Store) readHistoryEventPage(
+	ctx context.Context,
+	sessionID string,
+	afterSeq, tip int64,
+	opts domain.SessionHistoryOpts,
+	dropEmptyThinking bool,
+	openThinking map[string]bool,
+) (events []domain.StreamEvent, nextSeq int64, rawScanned int, err error) {
 	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, afterSeq, err
+		return nil, afterSeq, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
 	if err != nil {
-		return nil, afterSeq, err
+		return nil, afterSeq, 0, err
 	}
 
-	comp := newHistoryEventCompactor()
+	comp := newHistoryEventCompactor(opts, dropEmptyThinking, openThinking)
 	rawCursor := afterSeq
-	rawScanned := 0
 
 	for rawCursor < tip && rawScanned < historyPageMaxRawRows && !comp.full() {
 		limit := min(historyScanBatchRows, historyPageMaxRawRows-rawScanned)
 		batchRows, hitLimit, scanErr := scanHistoryEventBatch(ctx, tx, secrets, sessionID, rawCursor, tip, limit, comp, &rawCursor, &rawScanned)
 		if scanErr != nil {
-			return nil, afterSeq, scanErr
+			return nil, afterSeq, rawScanned, scanErr
 		}
 		if batchRows == 0 || hitLimit {
 			break
 		}
 	}
 	if rawScanned == 0 {
-		return nil, afterSeq, nil
+		return nil, afterSeq, 0, nil
 	}
 	out, err := comp.build()
 	if err != nil {
-		return nil, afterSeq, err
+		return nil, afterSeq, rawScanned, err
 	}
-	return out, rawCursor, nil
+	return out, rawCursor, rawScanned, nil
 }
 
 func scanHistoryEventBatch(
@@ -294,6 +307,88 @@ func (s *Store) ReadToolCallEventsAfter(ctx context.Context, sessionID string, a
 		events = append(events, event)
 	}
 	return events, rows.Err()
+}
+
+// GetToolCallDetails reads and merges all secret-redacted tool_call events for a
+// single (sessionID, streamID, turnID, toolCallID) tuple so deferred history
+// rows can be hydrated on demand.
+func (s *Store) GetToolCallDetails(ctx context.Context, sessionID, streamID, turnID, toolCallID string) (domain.ToolCallDetails, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	streamID = strings.TrimSpace(streamID)
+	toolCallID = strings.TrimSpace(toolCallID)
+	if sessionID == "" {
+		return domain.ToolCallDetails{}, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
+	}
+	if streamID == "" {
+		return domain.ToolCallDetails{}, fmt.Errorf("%w: streamId is required", domain.ErrBadRequest)
+	}
+	if toolCallID == "" {
+		return domain.ToolCallDetails{}, fmt.Errorf("%w: toolCallId is required", domain.ErrBadRequest)
+	}
+
+	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return domain.ToolCallDetails{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions WHERE id = ?`, sessionID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ToolCallDetails{}, fmt.Errorf("session %q: %w", sessionID, domain.ErrNotFound)
+		}
+		return domain.ToolCallDetails{}, err
+	}
+
+	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
+	if err != nil {
+		return domain.ToolCallDetails{}, err
+	}
+
+	rows, err := tx.QueryContext(ctx, toolCallDetailsSQL, sessionID, streamID, turnID)
+	if err != nil {
+		return domain.ToolCallDetails{}, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var (
+		merged domain.ToolCallEventPayload
+		found  bool
+	)
+	for rows.Next() {
+		event, scanErr := scanHistoryEvent(rows, secrets)
+		if scanErr != nil {
+			return domain.ToolCallDetails{}, scanErr
+		}
+		var p domain.ToolCallEventPayload
+		if err := json.Unmarshal(event.PayloadJSON, &p); err != nil {
+			continue
+		}
+		if p.ToolCallID != toolCallID {
+			continue
+		}
+		if !found {
+			merged = p
+			found = true
+		} else {
+			mergeToolCallPayload(&merged, &p)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return domain.ToolCallDetails{}, err
+	}
+	if !found {
+		return domain.ToolCallDetails{}, fmt.Errorf("tool call %q: %w", toolCallID, domain.ErrNotFound)
+	}
+	return domain.ToolCallDetails{
+		ToolCallID:      toolCallID,
+		Summary:         merged.Summary,
+		RawArguments:    merged.RawArguments,
+		Output:          merged.Output,
+		OutputTruncated: merged.OutputTruncated,
+		Error:           merged.Error,
+		SecretFile:      merged.SecretFile,
+	}, nil
 }
 
 func estimateStreamBytes(st domain.Stream) int {
@@ -369,6 +464,8 @@ const (
 		FROM stream_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`
 	toolCallEventsAfterSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 		FROM stream_events WHERE session_id = ? AND kind = 'tool_call' AND seq > ? ORDER BY seq`
+	toolCallDetailsSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+		FROM stream_events WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'tool_call' ORDER BY seq`
 )
 
 func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.Stream, error) {

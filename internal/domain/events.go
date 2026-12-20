@@ -190,10 +190,23 @@ type ToolCallEventPayload struct {
 	RawArguments    string           `json:"rawArguments,omitempty"`
 	Output          string           `json:"output,omitempty"`
 	OutputTruncated bool             `json:"outputTruncated,omitempty"`
+	DetailsDeferred bool             `json:"detailsDeferred,omitempty"`
 	Error           string           `json:"error,omitempty"`
 	ChildStreamID   string           `json:"childStreamId,omitempty"`
 	ChildOutcomes   []ChildOutcome   `json:"childOutcomes,omitempty"`
 	SecretFile      *SecretFileRef   `json:"secretFile,omitempty"`
+}
+
+// ToolCallDetails carries the full secret-redacted payload fields for one
+// historical tool call hydrated on demand.
+type ToolCallDetails struct {
+	ToolCallID      string         `json:"toolCallId"`
+	Summary         string         `json:"summary,omitempty"`
+	RawArguments    string         `json:"rawArguments,omitempty"`
+	Output          string         `json:"output,omitempty"`
+	OutputTruncated bool           `json:"outputTruncated,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	SecretFile      *SecretFileRef `json:"secretFile,omitempty"`
 }
 
 type TurnStatus string

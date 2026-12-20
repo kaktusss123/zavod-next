@@ -175,6 +175,7 @@ type SessionReadStore interface {
 	ListSessions(ctx context.Context, filter SessionListFilter) ([]SessionSummary, error)
 	GetSessionDetail(ctx context.Context, sessionID string) (SessionDetail, error)
 	ReadSessionMessages(ctx context.Context, sessionID string, opts ReadSessionMessagesOpts) (SessionMessagesPage, error)
+	GetToolCallDetails(ctx context.Context, sessionID, streamID, turnID, toolCallID string) (ToolCallDetails, error)
 }
 
 // SessionReadService is an optional EngineService port exposing programmatic
@@ -183,4 +184,5 @@ type SessionReadService interface {
 	ListSessions(ctx context.Context, filter SessionListFilter) ([]SessionSummary, error)
 	GetSessionDetail(ctx context.Context, sessionID string) (SessionDetail, error)
 	ReadSessionMessages(ctx context.Context, sessionID string, opts ReadSessionMessagesOpts) (SessionMessagesPage, error)
+	GetToolCallDetails(ctx context.Context, sessionID, streamID, turnID, toolCallID string) (ToolCallDetails, error)
 }

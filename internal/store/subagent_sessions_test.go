@@ -354,7 +354,7 @@ func TestExternalStreamHistoryCoalesceWakeAndDirectIdempotency(t *testing.T) {
 		histStreams []domain.Stream
 		histQueue   []domain.QueuedMessage
 	)
-	if err := st.ReadSessionHistory(ctx, "parent-wake", "", 0, func(page domain.SessionHistoryPage) error {
+	if err := st.ReadSessionHistory(ctx, "parent-wake", "", 0, domain.SessionHistoryOpts{}, func(page domain.SessionHistoryPage) error {
 		histStreams = append(histStreams, page.Streams...)
 		histQueue = append(histQueue, page.Queue...)
 		return nil

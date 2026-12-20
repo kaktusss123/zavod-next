@@ -2444,6 +2444,7 @@
                 onOpenFileLink={handleOpenMarkdownFileLink}
                 onPreviewAttachment={handlePreviewFeedAttachment}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
+                toolDetailsLoader={app.session.toolDetailsLoader}
               />
             </div>
           {:else if composerAtBottom && !hasVisiblePermission && !showFirstSendTransitionFeed}

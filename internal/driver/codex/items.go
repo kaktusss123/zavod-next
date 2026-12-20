@@ -6,9 +6,26 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+const (
+	maxToolSummaryBytes    = 4 * 1024
+	maxCommandRawArgsBytes = 16 * 1024
+)
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
 
 func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage, completed bool) {
 	var n itemNotification
@@ -60,6 +77,13 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 			text := strings.Join(item.Content, "\n")
 			if text == "" {
 				text = strings.Join(item.Summary, "\n")
+			}
+			s.eventMu.Lock()
+			hadOpen := s.reasoningOpen[streamID]
+			delete(s.reasoningOpen, streamID)
+			s.eventMu.Unlock()
+			if text == "" && !hadOpen {
+				return
 			}
 			s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindThinking, domain.ThinkingEventPayload{
 				Kind:     domain.StreamEventKindThinking,
@@ -139,11 +163,20 @@ func (s *Session) resolveToolStartedAt(threadID, itemID string, startedAtMs *int
 
 func (s *Session) emitCommandExecution(ctx context.Context, threadID, streamID, turnID string, item threadItemWire, completed bool) {
 	category := classifyCommandCategory(item.CommandActions)
+	cmdForArgs := clipUTF8Bytes(item.Command, maxCommandRawArgsBytes)
 	rawArgs := marshalCompact(map[string]any{
-		"command": item.Command,
+		"command": cmdForArgs,
 		"cwd":     item.Cwd,
 		"actions": item.CommandActions,
 	})
+	if len(rawArgs) > maxCommandRawArgsBytes {
+		// Drop repeated command actions and re-clip command so RawArguments stays valid JSON within budget.
+		rawArgs = marshalCompact(map[string]any{
+			"command": clipUTF8Bytes(item.Command, maxCommandRawArgsBytes/2),
+			"cwd":     item.Cwd,
+		})
+	}
+	summary := clipUTF8Bytes(item.Command, maxToolSummaryBytes)
 
 	output := ""
 	if item.AggregatedOutput != nil {
@@ -206,7 +239,7 @@ func (s *Session) emitCommandExecution(ctx context.Context, threadID, streamID, 
 		Cwd:             item.Cwd,
 		ExitCode:        item.ExitCode,
 		LineCount:       lineCount,
-		Summary:         item.Command,
+		Summary:         summary,
 		RawArguments:    rawArgs,
 		Output:          out,
 		OutputTruncated: truncated,
@@ -232,7 +265,7 @@ func (s *Session) emitFileChange(ctx context.Context, threadID, streamID, turnID
 		category = domain.ToolCallCategoryWrite
 	}
 
-	rawArgs := marshalCompact(map[string]any{"changes": item.Changes})
+	rawArgs := clipUTF8Bytes(marshalCompact(map[string]any{"changes": item.Changes}), maxToolOutputBytes)
 	out, truncated := truncateOutput(strings.Join(diffs, "\n"))
 	var lineCount *int
 	if out != "" {
@@ -250,7 +283,7 @@ func (s *Session) emitFileChange(ctx context.Context, threadID, streamID, turnID
 		StatusReason:    mapToolStatusReason(item.Status),
 		StartedAt:       startedAt,
 		LineCount:       lineCount,
-		Summary:         strings.Join(paths, ", "),
+		Summary:         clipUTF8Bytes(strings.Join(paths, ", "), maxToolSummaryBytes),
 		RawArguments:    rawArgs,
 		Output:          out,
 		OutputTruncated: truncated,
@@ -289,8 +322,8 @@ func (s *Session) emitMCPToolCall(ctx context.Context, threadID, streamID, turnI
 		Status:          mapToolStatus(item.Status, completed),
 		StatusReason:    mapToolStatusReason(item.Status),
 		StartedAt:       startedAt,
-		Summary:         name,
-		RawArguments:    string(item.Arguments),
+		Summary:         clipUTF8Bytes(name, maxToolSummaryBytes),
+		RawArguments:    clipUTF8Bytes(string(item.Arguments), maxToolOutputBytes),
 		Output:          out,
 		OutputTruncated: truncated,
 		Error:           errMsg,
@@ -321,8 +354,8 @@ func (s *Session) emitDynamicToolCall(ctx context.Context, threadID, streamID, t
 		Status:          status,
 		StatusReason:    mapToolStatusReason(item.Status),
 		StartedAt:       startedAt,
-		Summary:         item.Tool,
-		RawArguments:    string(item.Arguments),
+		Summary:         clipUTF8Bytes(item.Tool, maxToolSummaryBytes),
+		RawArguments:    clipUTF8Bytes(string(item.Arguments), maxToolOutputBytes),
 		Output:          out,
 		OutputTruncated: truncated,
 	})

@@ -504,6 +504,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
       nodeId: "work-mac",
       sessionId: "sess-B",
       historyPages: true,
+      deferToolBodies: true,
     });
 
     // Receive snapshot for B
@@ -814,6 +815,7 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
         nodeId: "work-mac",
         sessionId: "sess-office",
         historyPages: true,
+        deferToolBodies: true,
         afterEpoch: "epoch-1",
         afterSeq: 50,
       },
@@ -2731,6 +2733,7 @@ describe("Pilot session recovery", () => {
       nodeId: "home",
       sessionId: "sess-A",
       historyPages: true,
+      deferToolBodies: true,
       afterEpoch: "epoch-1",
       afterSeq: 10,
     });
@@ -3097,5 +3100,44 @@ describe("Pilot session recovery", () => {
     expect(shell.error).toBe("Unauthorized");
     expect(shell.localNodeId).toBeNull();
     expect(shell.getNode("mac")).toBeUndefined();
+  });
+
+  it("caches, deduplicates, and invalidates deferred tool-call details across session switches", async () => {
+    const transport = createFakeTransport();
+    const calls: Array<{ nodeId: string; sessionId: string; toolCallId: string }> = [];
+    let resolveFirst: ((v: { toolCallId: string; output: string; rawArguments: string }) => void) | null = null;
+    const api = {
+      getToolCallDetails: vi.fn((nodeId: string, sessionId: string, params: { streamId: string; turnId?: string; toolCallId: string }) => {
+        calls.push({ nodeId, sessionId, toolCallId: params.toolCallId });
+        return new Promise((resolve) => {
+          resolveFirst = resolve as typeof resolveFirst;
+        });
+      }),
+    } as unknown as ZavodApi;
+
+    const session = new SessionStore(transport, api);
+    session.open("home", "sess-1");
+
+    const req = { streamId: "sess-1:root", turnId: "t1", toolCallId: "tc-1" };
+    // Concurrent calls for the same tool call deduplicate to 1 API request.
+    const p1 = session.loadToolCallDetails(req);
+    const p2 = session.loadToolCallDetails(req);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual({ nodeId: "home", sessionId: "sess-1", toolCallId: "tc-1" });
+
+    resolveFirst!({ toolCallId: "tc-1", output: "full output", rawArguments: '{"command":"ls"}' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1?.output).toBe("full output");
+    expect(r2).toEqual(r1);
+
+    // Subsequent call hits cache without another API request.
+    const r3 = await session.loadToolCallDetails(req);
+    expect(r3?.output).toBe("full output");
+    expect(calls).toHaveLength(1);
+    expect(session.getCachedToolCallDetails(req)?.output).toBe("full output");
+
+    // Switching sessions clears cached details.
+    session.open("home", "sess-2");
+    expect(session.getCachedToolCallDetails(req)).toBeUndefined();
   });
 });
