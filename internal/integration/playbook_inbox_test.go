@@ -85,10 +85,22 @@ func TestPlaybookManualRetainsWorkingSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err := eng.SessionSchedules(ctx, id)
-	if err != nil || state.Enabled || len(state.Playbooks) != 1 {
+	if err != nil || !state.Enabled || len(state.Playbooks) != 1 {
 		t.Fatalf("unexpected starting state: %v", err)
 	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"}); err != nil {
+		t.Fatal(err)
+	}
 	b := state.Playbooks[0]
+	b.RunPlan, b.Text = "", "Check two facts"
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "save_playbook", Playbook: &b}); err != nil {
+		t.Fatal(err)
+	}
+	state, err = eng.SessionSchedules(ctx, id)
+	if err != nil || state.Enabled || state.Playbooks[0].Version != 2 {
+		t.Fatalf("saving must respect an explicit opt-out: %+v, %v", state, err)
+	}
+	b = state.Playbooks[0]
 	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "run_playbook", PlaybookID: b.ID, PlaybookVersion: b.Version, Plan: b.RunPlan}); err != nil {
 		t.Fatal(err)
 	}

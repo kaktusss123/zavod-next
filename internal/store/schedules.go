@@ -186,7 +186,10 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			}
 			if domain.IsAgent(ctx) {
 				if res.Playbook != nil {
-					continue
+					if res.Trigger != "continuation" || res.TargetSessionID != id {
+						continue
+					}
+					res.Playbook.Text = ""
 				}
 				// The working agent can see the observation, but not the
 				// private conversation or delivery identifiers.

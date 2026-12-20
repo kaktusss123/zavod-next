@@ -318,6 +318,11 @@ func TestWorkingPlaybookKeepsTheChosenRevision(t *testing.T) {
 		state.Results[0].Playbook == nil || state.Results[0].Playbook.Version != 1 || state.Results[0].Playbook.Text != first {
 		t.Fatalf("missing original revision: %+v, %v", state, err)
 	}
+	agent, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil || len(agent.Results) != 1 || agent.Results[0].Playbook == nil || agent.Results[0].Playbook.Version != 1 ||
+		agent.Results[0].Playbook.Text != "" || agent.Playbooks[0].Text != "" {
+		t.Fatalf("expected a receipt without template bodies: %+v, %v", agent, err)
+	}
 }
 
 func TestReminderWakesWithoutStartingAgent(t *testing.T) {

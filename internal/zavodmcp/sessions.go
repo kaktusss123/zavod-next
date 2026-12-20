@@ -338,7 +338,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"The server snoozes this conversation after your reply and resumes it with its usual tools and permissions. Confirm the saved condition, instruction and how to cancel. Never claim to be watching without successful registration. "+
 			"For timed work use wait with spec.at and spec.zone, optionally spec.daily, without a source. For notification only (просто напомни), use watch for events or create for time. "+
 			"Watches continue until cancelled. Optional spec.at and spec.zone set a one-time reminder if nothing changes by then. Preserve seconds when provided. Use check to reread. "+
-			"On user request, save or revise a reusable instruction with save_playbook. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to wait. Existing tasks keep their chosen version. "+
+			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to wait. Existing tasks keep their chosen version. "+
 			"For a separate paused background draft, use create with the playbook ID, version and spec.daily=true, optionally with spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve drafts. "+
 			"Edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)

@@ -118,12 +118,12 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 			return u, domain.ErrConflict
 		}
 		if c.Action == "save_playbook" {
-			if !operator {
-				if e.activeScheduleTurn(s.SessionID) != c.OriginTurn {
-					return u, domain.ErrConflict
-				}
-				now.Enabled = true
+			if !operator && e.activeScheduleTurn(s.SessionID) != c.OriginTurn {
+				return u, domain.ErrConflict
 			}
+			// Recording the first instruction must not turn the default
+			// access of a fresh session into an explicit opt-out.
+			now.Enabled = now.Enabled || now.Unconfigured && !domain.IsLegacySchedulePeer(ctx)
 			return saveBook(now, c.Playbook)
 		}
 		if c.Action == "dismiss" {
