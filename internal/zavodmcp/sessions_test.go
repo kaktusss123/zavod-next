@@ -345,7 +345,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	defer func() { _ = client.Close() }()
 
 	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
-	for _, name := range []string{"zavod_schedules", "zavod_schedule_change", "zavod_visualize_guide"} {
+	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=wait", "zavod_visualize_guide"} {
 		if !strings.Contains(firstLine, name) {
 			t.Errorf("missing initial session tool hint for %s", name)
 		}
