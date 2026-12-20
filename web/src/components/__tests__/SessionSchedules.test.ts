@@ -1211,17 +1211,18 @@ it("supports explicit retry after proven not_sent, explicit update analysis, sta
 it("refreshes pending isolated analysis from scheduleSeq updates without background polling", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    const { api, component, view, refresh, dialog } = await open();
+    const { api, component, view, refresh, dialog, button } = await open();
     try {
       const stamp = "2027-01-01T10:00:00Z";
       view.results = [{
         seq: 7, ruleId: "w1", reason: "Watch", outcome: "changed", targetSessionId: "bg-child",
-        dueAt: stamp, checkedAt: stamp,
+        dueAt: stamp, checkedAt: stamp, startedAt: stamp,
         analysis: { status: "delivered", deliveryState: "delivered", attemptId: "a1", turnId: "t1" },
       }];
       await refresh();
       const callsAfterOpen = api.getSessionSchedules.mock.calls.length;
       expect(dialog.textContent).toContain("Pi принял команду");
+      expect(button("Скрыть сигнал")).toBeUndefined();
 
       // Waiting well past the old 1.5s interval must not trigger any polling fetch.
       await vi.advanceTimersByTimeAsync(5000);
@@ -1232,6 +1233,7 @@ it("refreshes pending isolated analysis from scheduleSeq updates without backgro
       await refresh();
       expect(api.getSessionSchedules).toHaveBeenCalledTimes(callsAfterOpen + 1);
       expect(dialog.textContent).toContain("Разбор завершён");
+      expect(button("Скрыть сигнал").disabled).toBe(false);
     } finally { await unmount(component); }
   } finally {
     vi.useRealTimers();

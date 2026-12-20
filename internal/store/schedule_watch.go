@@ -88,7 +88,7 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 
 // Address the result directly, including after cancellation and beyond the
 // window of recent rules. An acknowledgement cannot dismiss a newer signal.
-func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) (string, error) {
+func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) (string, error) {
 	raw, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq})
 	if err != nil {
 		return "", mapSQLiteErr(err, "read observation")
@@ -101,6 +101,17 @@ func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.Sc
 		return "", domain.ErrBadRequest
 	}
 	if c.Action == "dismiss" {
+		if result.Analysis != nil {
+			// Dismissal covers the whole result. Check the live outcome without
+			// writing a transient delivery state back into the observation.
+			run := *result.Analysis
+			if err := projectAnalysis(ctx, tx, q, analysisSession(id, result), &run); err != nil {
+				return "", err
+			}
+			if pendingAnalysis(run.Status) {
+				return "", domain.ErrConflict
+			}
+		}
 		result.Hidden = true
 	} else {
 		found := false

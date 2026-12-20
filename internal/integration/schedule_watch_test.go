@@ -431,6 +431,113 @@ func TestScheduleWatchApproveVerifiesFreshSource(t *testing.T) {
 	}
 }
 
+func TestScheduleWatchDismissRequiresAnalysisOutcome(t *testing.T) {
+	for _, outcome := range []string{"failed", "uncertain"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			drv := newGatedFreshSendDriver()
+			st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+			defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
+			repo := t.TempDir()
+			runGitWT(t, repo, "init", "-b", "main")
+			runGitWT(t, repo, "commit", "--allow-empty", "-m", "base")
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+				Title: "Owner", Harness: "pi", ModelID: "local/fixture", ProjectPaths: []string{repo},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := created.Session.ID
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "seed"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
+				t.Fatal(err)
+			}
+			read := func() domain.SessionSchedules {
+				t.Helper()
+				page, err := eng.SessionSchedules(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return page
+			}
+			change := func(c domain.ScheduleChange) {
+				t.Helper()
+				if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
+					t.Fatalf("%s: %v", c.Action, err)
+				}
+			}
+			change(domain.ScheduleChange{Action: "enable"})
+			change(domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{
+				BindingID: read().GitTargets[0].BindingID, Reason: "Track HEAD", Zone: "UTC",
+				At: time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04"),
+			}})
+			rule := read().Rules[0]
+			change(domain.ScheduleChange{Action: "approve_analysis", RuleID: rule.ID, Plan: rule.AnalysisPlan, Limit: 1})
+			if outcome == "uncertain" {
+				drv.armUncertain()
+			}
+			held, release := drv.armHold()
+			resume := sync.OnceFunc(func() { close(release) })
+			defer resume()
+			runGitWT(t, repo, "commit", "--allow-empty", "-m", "trigger")
+			change(domain.ScheduleChange{Action: "check", RuleID: rule.ID})
+			select {
+			case <-held:
+			case <-time.After(5 * time.Second):
+				t.Fatal("delivery did not reach the write gate")
+			}
+			if outcome == "failed" {
+				resume()
+				waitUntil(t, 5*time.Second, "Pi accepted the command", func() bool {
+					return read().Results[0].Analysis.Status == "delivered"
+				})
+			}
+			page := read()
+			result := page.Results[0]
+			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != "analysis_running" {
+				t.Fatalf("expected running alert, got %q, %v", row.ScheduleAlert, err)
+			}
+			dismiss := domain.ScheduleChange{Action: "dismiss", RuleID: rule.ID, ResultSeq: result.Seq, ExpectedSeq: page.Seq}
+			if err := acceptScheduleChangeErr(ctx, eng, id, dismiss); !errors.Is(err, domain.ErrConflict) {
+				t.Errorf("dismiss during %s: %v, want conflict", result.Analysis.Status, err)
+			}
+			if p := read(); p.Seq != page.Seq || p.Results[0].Hidden {
+				t.Errorf("early dismiss changed the pending result at seq %d", page.Seq)
+			}
+			if outcome == "uncertain" {
+				resume()
+			} else {
+				payload, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusFailed, ErrorCode: "pi_turn_failed"})
+				if err := drv.latestSession(result.TargetSessionID).sink.OnEvent(ctx, domain.NewStreamEvent{
+					StreamID: "root", TurnID: result.Analysis.TurnID, Kind: domain.StreamEventKindTurn, PayloadJSON: payload,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitUntil(t, 5*time.Second, outcome, func() bool { return read().Results[0].Analysis.Status == outcome })
+			if err := acceptScheduleChangeErr(ctx, eng, id, dismiss); !errors.Is(err, domain.ErrConflict) {
+				t.Fatalf("stale dismiss after outcome: %v", err)
+			}
+			if p := read(); p.Problem == nil || p.Problem.Seq != result.Seq || p.Results[0].Hidden {
+				t.Fatalf("missing %s signal for result %d: %+v", outcome, result.Seq, p.Problem)
+			}
+			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != "analysis_"+outcome {
+				t.Fatalf("owner alert: %q, %v", row.ScheduleAlert, err)
+			}
+			dismiss.ExpectedSeq = read().Seq
+			change(dismiss)
+			if p := read(); p.Problem != nil || !p.Results[0].Hidden || p.Results[0].Analysis.Status != outcome {
+				t.Fatalf("dismiss changed history or kept problem: %+v", p)
+			}
+			if row, err := st.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != "" {
+				t.Fatalf("owner alert after dismiss: %q, %v", row.ScheduleAlert, err)
+			}
+		})
+	}
+}
+
 func TestProtectedWatchMCPCheckAndFreeSignalsAfterExhaustionOrRevoke(t *testing.T) {
 	sameStamp := time.Date(2026, 12, 19, 21, 0, 0, 0, time.UTC)
 	for _, kind := range []string{"git", "review"} {

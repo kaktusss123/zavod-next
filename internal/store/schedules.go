@@ -97,7 +97,7 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.
 			case res.RuleID == "" && run.Status == "blocked" && run.DeliveryState == string(domain.DeliveryStateNotSent):
 				r.Alert = "analysis_blocked"
 			case r.Alert == "analysis_limit":
-				if run.Status == "preparing" || run.Status == "dispatching" || run.Status == "delivered" {
+				if pendingAnalysis(run.Status) {
 					r.Alert = "analysis_running"
 				}
 			case r.Alert != domain.ScheduleChanged:
@@ -480,7 +480,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		if change.Mark != nil {
 			ruleID = change.Mark.RuleID
-			target, err := markWatchResult(ctx, q, id, change.Mark, event.Seq)
+			target, err := markWatchResult(ctx, tx, q, id, change.Mark, event.Seq)
 			if err != nil || target == "" {
 				return err
 			}

@@ -25,6 +25,10 @@ func checkAnalysisAccess(ctx context.Context, q *db.Queries, id string) error {
 	return nil
 }
 
+func pendingAnalysis(status string) bool {
+	return status == "preparing" || status == "dispatching" || status == "delivered"
+}
+
 // Delivery and completion are independent. Never infer success from an ACK.
 func projectAnalysis(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, run *domain.AnalysisRun) error {
 	if run == nil || run.AttemptID == "" {

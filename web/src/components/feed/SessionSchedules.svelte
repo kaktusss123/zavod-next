@@ -612,7 +612,7 @@
                         {/if}
                       </div>
                     {/each}
-                    {#if (result.startedAt || (result.playbook && (result.ruleId || isManualProblem(result.analysis)))) && !result.hidden}
+                    {#if !result.hidden && !pendingAnalysis(result) && (result.startedAt || (result.playbook && (result.ruleId || isManualProblem(result.analysis))))}
                       <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>
                         {result.object ? "Скрыть сигнал разбора" : "Скрыть сигнал"}
                       </button>
