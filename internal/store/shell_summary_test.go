@@ -80,6 +80,39 @@ func TestGetShellSessionMatchesSnapshot(t *testing.T) {
 	}
 }
 
+func TestShellUpsertsIncludeOnlyLiveOwner(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	owner, child, _ := reserveInbox(t, s)
+
+	check := func(ids ...string) {
+		t.Helper()
+		snapshot, err := s.ListShellSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards, err := s.ListShellUpserts(ctx, snapshot.NodeID, child.SessionID)
+		if err != nil || len(cards) != len(ids) {
+			t.Fatalf("got %d cards for %v: %v", len(cards), ids, err)
+		}
+		byID := make(map[string]domain.SessionSummary)
+		for _, item := range snapshot.Items {
+			byID[item.ID] = item
+		}
+		for i, id := range ids {
+			want := byID[id]
+			if !reflect.DeepEqual(cards[i], want) {
+				t.Fatalf("card %d = %+v, snapshot = %+v", i, cards[i], want)
+			}
+		}
+	}
+	check(child.SessionID, owner.SessionID)
+	if _, err := s.DeleteSession(ctx, owner.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	check(child.SessionID)
+}
+
 func TestShellSummaryArchivePolicyAndProjects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

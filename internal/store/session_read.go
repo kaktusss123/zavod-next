@@ -74,7 +74,7 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 		}
 
-		signals, err := scheduleSignals(ctx, tx, q, "")
+		signals, err := scheduleSignals(ctx, tx, q, db.ListScheduleSignalsParams{})
 		if err != nil {
 			return err
 		}

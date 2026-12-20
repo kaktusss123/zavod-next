@@ -703,89 +703,51 @@ func (e *Engine) publishSessionAndShell(events ...domain.StreamEvent) int64 {
 	return last.Seq
 }
 
-func (e *Engine) publishShellWithOwner(
-	ctx context.Context,
-	meta domain.NodeMeta,
-	seq int64,
-	upserts []domain.SessionSummary,
-	removedIDs []string,
-	sessionID, ownerID string,
-) {
-	if ownerID != "" && ownerID != sessionID {
-		ownerSummary, err := e.store.GetShellSession(ctx, meta.NodeID, ownerID)
-		if err == nil {
-			if ownerSummary.Kind != domain.SessionKindSubagent {
-				ownerSummary.TitleGenerating = e.isTitleGenerating(ownerID)
-				upserts = append(upserts, ownerSummary)
-			}
-		} else if !errors.Is(err, domain.ErrNotFound) {
-			e.cfg.Logger.Warn("load background owner shell summary; forcing shell resync", "sessionId", sessionID, "ownerSessionId", ownerID, "seq", seq, "err", err)
-			e.broker.InvalidateShell()
-			return
-		}
-	}
-	e.broker.PublishShell(domain.ShellDelta{
-		NodeID:     meta.NodeID,
-		NodeEpoch:  meta.NodeEpoch,
-		Seq:        seq,
-		Upserts:    upserts,
-		RemovedIDs: removedIDs,
-	})
-}
-
 func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
-	if sessionID == "" {
-		return
+	if sessionID != "" {
+		e.publishShellChange(seq, sessionID, "")
 	}
-	// Checked under EventBroker.mu strictly after commit, so active and activating
-	// subscriptions are included. Any subscription registered later calls
-	// prepareShellSub before starting its ListShellSnapshot transaction and therefore
-	// observes this committed write directly.
-	if !e.broker.HasShellSubscribers() {
-		return
-	}
-	ctx, cancel := newShellPublishContext()
-	defer cancel()
-
-	meta, err := e.nodeMeta(ctx)
-	if err != nil {
-		e.cfg.Logger.Warn("load node metadata for shell publish; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
-		e.broker.InvalidateShell()
-		return
-	}
-	summary, err := e.store.GetShellSession(ctx, meta.NodeID, sessionID)
-	if err != nil {
-		e.cfg.Logger.Warn("load shell summary after commit; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
-		e.broker.InvalidateShell()
-		return
-	}
-	if summary.Kind == domain.SessionKindSubagent {
-		return
-	}
-	summary.TitleGenerating = e.isTitleGenerating(sessionID)
-	ownerID := ""
-	if summary.Background != nil {
-		ownerID = summary.Background.OwnerSessionID
-	}
-	e.publishShellWithOwner(ctx, meta, seq, []domain.SessionSummary{summary}, nil, sessionID, ownerID)
 }
 
 func (e *Engine) publishShellRemoval(sessionID string, seq int64, ownerID string) {
-	if sessionID == "" {
-		return
+	if sessionID != "" {
+		e.publishShellChange(seq, ownerID, sessionID)
 	}
-	// Same post-commit EventBroker.mu guarantee as publishShellUpsert.
+}
+
+func (e *Engine) publishShellChange(seq int64, upsertID, removedID string) {
+	// The post-commit check includes activating subscribers under EventBroker.mu.
+	// A later subscription registers before ListShellSnapshot and sees the write there.
 	if !e.broker.HasShellSubscribers() {
 		return
 	}
 	ctx, cancel := newShellPublishContext()
 	defer cancel()
-
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
-		e.cfg.Logger.Warn("load node metadata for shell removal; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
+		e.cfg.Logger.Warn("load node metadata for shell publish; forcing shell resync", "err", err)
 		e.broker.InvalidateShell()
 		return
 	}
-	e.publishShellWithOwner(ctx, meta, seq, nil, []string{sessionID}, sessionID, ownerID)
+	delta := domain.ShellDelta{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, Seq: seq}
+	if removedID != "" {
+		delta.RemovedIDs = []string{removedID}
+	}
+	if upsertID != "" && upsertID != removedID {
+		cards, err := e.store.ListShellUpserts(ctx, meta.NodeID, upsertID)
+		if err != nil && (removedID == "" || !errors.Is(err, domain.ErrNotFound)) {
+			e.cfg.Logger.Warn("load shell update after commit; forcing shell resync", "sessionId", upsertID, "seq", seq, "err", err)
+			e.broker.InvalidateShell()
+			return
+		}
+		for _, card := range cards {
+			if card.Kind != domain.SessionKindSubagent {
+				card.TitleGenerating = e.isTitleGenerating(card.ID)
+				delta.Upserts = append(delta.Upserts, card)
+			}
+		}
+	}
+	if len(delta.Upserts) > 0 || removedID != "" {
+		e.broker.PublishShell(delta)
+	}
 }

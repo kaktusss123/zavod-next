@@ -175,46 +175,77 @@ func (s *Store) GetSession(ctx context.Context, sessionID string) (domain.Sessio
 }
 
 func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
-	var summary domain.SessionSummary
+	rows, err := s.shellCards(ctx, nodeID, sessionID, false)
+	if err != nil {
+		return domain.SessionSummary{}, err
+	}
+	return rows[0], nil
+}
+
+// ListShellUpserts reads a background session and its owner on the same snapshot.
+func (s *Store) ListShellUpserts(ctx context.Context, nodeID, sessionID string) ([]domain.SessionSummary, error) {
+	return s.shellCards(ctx, nodeID, sessionID, true)
+}
+
+func backgroundOwner(access db.SessionScheduleAccess) string {
+	var bg domain.Background
+	if access.Background == "" || json.Unmarshal([]byte(access.Background), &bg) != nil || bg.OwnerSessionID == access.SessionID {
+		return ""
+	}
+	return bg.OwnerSessionID
+}
+
+func (s *Store) shellCards(ctx context.Context, nodeID, sessionID string, includeOwner bool) ([]domain.SessionSummary, error) {
+	var cards []domain.SessionSummary
 	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
-		row, err := q.GetShellSession(ctx, sessionID)
+		access, err := q.ScheduleAccess(ctx, sessionID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		owner := ""
+		if includeOwner {
+			owner = backgroundOwner(access)
+		}
+		rows, err := q.ListShellUpserts(ctx, db.ListShellUpsertsParams{Target: sessionID, Owner: owner})
 		if err != nil {
 			return mapSQLiteErr(err, "get shell session")
 		}
-		summary, err = shellSummaryFromRow(nodeID, row, s.now())
-		if err != nil {
-			return err
+		if len(rows) == 0 || rows[0].ID != sessionID {
+			return domain.ErrNotFound
 		}
-		if s.hasCRQs.Load() {
-			crqs, err := listSessionChangeRequestsQuery(ctx, tx, sessionID)
+		var signals map[string]db.ListScheduleSignalsRow
+		if access.SessionID != "" {
+			signals, err = scheduleSignals(ctx, tx, q, db.ListScheduleSignalsParams{Target: sessionID, Owner: owner})
 			if err != nil {
 				return err
 			}
-			if len(crqs) > 0 {
-				summary.ChangeRequests = crqs
+		}
+		now := s.now()
+		cards = make([]domain.SessionSummary, 0, len(rows))
+		for _, row := range rows {
+			summary, err := shellSummaryFromRow(nodeID, row, now)
+			if err != nil {
+				return err
 			}
+			if s.hasCRQs.Load() {
+				crqs, err := listSessionChangeRequestsQuery(ctx, tx, row.ID)
+				if err != nil {
+					return err
+				}
+				if len(crqs) > 0 {
+					summary.ChangeRequests = crqs
+				}
+			}
+			summary.Task, err = getSessionTaskQuery(ctx, tx, row.ID)
+			if err != nil {
+				return err
+			}
+			applyScheduleSignal(&summary, signals[row.ID])
+			cards = append(cards, summary)
 		}
-		task, err := getSessionTaskQuery(ctx, tx, sessionID)
-		if err != nil {
-			return err
-		}
-		summary.Task = task
-		// Skip the full signal query for ordinary sessions while preserving
-		// the same zero sequence as the shell snapshot.
-		if _, err := q.ScheduleAccess(ctx, sessionID); errors.Is(err, sql.ErrNoRows) {
-			applyScheduleSignal(&summary, db.ListScheduleSignalsRow{})
-			return nil
-		} else if err != nil {
-			return err
-		}
-		signals, err := scheduleSignals(ctx, tx, q, sessionID)
-		if err != nil {
-			return err
-		}
-		applyScheduleSignal(&summary, signals[sessionID])
 		return nil
 	})
-	return summary, err
+	return cards, err
 }
 
 func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, error) {
@@ -245,7 +276,7 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return err
 		}
 
-		signals, err := scheduleSignals(ctx, tx, q, "")
+		signals, err := scheduleSignals(ctx, tx, q, db.ListScheduleSignalsParams{})
 		if err != nil {
 			return err
 		}
@@ -591,15 +622,11 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 			return fmt.Errorf("allocate deletion sequence: %w", err)
 		}
 		// The origin link is still available until the target is deleted.
-		var ownerSessionID string
-		if access, aErr := q.ScheduleAccess(ctx, sessionID); aErr == nil && access.Background != "" {
-			var bg domain.Background
-			if json.Unmarshal([]byte(access.Background), &bg) == nil && bg.OwnerSessionID != "" && bg.OwnerSessionID != sessionID {
-				ownerSessionID = bg.OwnerSessionID
-			}
-		} else if aErr != nil && !errors.Is(aErr, sql.ErrNoRows) {
+		access, aErr := q.ScheduleAccess(ctx, sessionID)
+		if aErr != nil && !errors.Is(aErr, sql.ErrNoRows) {
 			return fmt.Errorf("read schedule access before delete: %w", aErr)
 		}
+		ownerSessionID := backgroundOwner(access)
 		if err = q.SignalAnalysisChange(ctx, db.SignalAnalysisChangeParams{SessionID: sessionID, Seq: seq}); err != nil {
 			return err
 		}

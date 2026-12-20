@@ -275,6 +275,14 @@ func (s *mockStore) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot
 	return snap, nil
 }
 
+func (s *mockStore) ListShellUpserts(ctx context.Context, nodeID, sessionID string) ([]domain.SessionSummary, error) {
+	row, err := s.GetShellSession(ctx, nodeID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return []domain.SessionSummary{row}, nil
+}
+
 func (s *mockStore) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
 	s.mu.Lock()
 	hook := s.onGetShellSession

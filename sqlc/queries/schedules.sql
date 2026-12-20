@@ -194,7 +194,7 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
      SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
    ) THEN 'changed' END, '') AS TEXT) AS alert
 FROM session_schedule_access a
-WHERE sqlc.arg(target) = '' OR a.session_id=sqlc.arg(target);
+WHERE a.session_id IN (sqlc.arg(target), sqlc.arg(owner)) OR sqlc.arg(target) = '';
 
 -- name: ScheduleToolName :one
 SELECT CAST(json_extract(payload_json, '$.name') AS TEXT) AS name

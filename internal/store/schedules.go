@@ -70,8 +70,8 @@ func analysisSession(owner string, result domain.ScheduleResult) string {
 	return owner
 }
 
-func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
-	rows, err := q.ListScheduleSignals(ctx, target)
+func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.ListScheduleSignalsParams) (map[string]db.ListScheduleSignalsRow, error) {
+	rows, err := q.ListScheduleSignals(ctx, targets)
 	if err != nil {
 		return nil, err
 	}

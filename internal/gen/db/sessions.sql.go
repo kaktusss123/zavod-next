@@ -788,6 +788,68 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 	return items, nil
 }
 
+const listShellUpserts = `-- name: ListShellUpserts :many
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+WHERE id IN (?1, ?2)
+ORDER BY id = ?1 DESC
+`
+
+type ListShellUpsertsParams struct {
+	Target string
+	Owner  string
+}
+
+func (q *Queries) ListShellUpserts(ctx context.Context, arg ListShellUpsertsParams) ([]ShellSessionSummary, error) {
+	rows, err := q.db.QueryContext(ctx, listShellUpserts, arg.Target, arg.Owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ShellSessionSummary{}
+	for rows.Next() {
+		var i ShellSessionSummary
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Harness,
+			&i.Status,
+			&i.Kind,
+			&i.ParentSessionID,
+			&i.QueuePaused,
+			&i.ArchivedAt,
+			&i.SnoozedUntil,
+			&i.SnoozeIndefinite,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.StatusChangedAt,
+			&i.HasUncertain,
+			&i.PendingDialogsCount,
+			&i.QueuedCount,
+			&i.ArchiveRevision,
+			&i.HasLiveDialog,
+			&i.HasDispatching,
+			&i.HasQueuedMessage,
+			&i.HasNonRunnableQueue,
+			&i.ProjectCount,
+			&i.FirstProjectName,
+			&i.ResultTurnID,
+			&i.ResultStatus,
+			&i.ResultText,
+			&i.RunningSubagents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markActiveSessionsInterrupted = `-- name: MarkActiveSessionsInterrupted :many
 UPDATE sessions
 SET status = 'interrupted', status_changed_at = ?1, updated_at = ?1

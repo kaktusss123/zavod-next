@@ -88,7 +88,7 @@ func loadPlayback(ctx context.Context, tx *sql.Tx, r *domain.Schedule, raw strin
 // The shell chooses a problem by priority, which may be outside the first
 // history page. Resolve that exact turn on the same read snapshot.
 func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.SessionSchedules) error {
-	signals, err := scheduleSignals(ctx, tx, q, state.SessionID)
+	signals, err := scheduleSignals(ctx, tx, q, db.ListScheduleSignalsParams{Target: state.SessionID})
 	if err != nil {
 		return err
 	}

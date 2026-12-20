@@ -246,8 +246,13 @@ SELECT a.session_id, a.seq, a.analysis, a.background,
      SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
    ) THEN 'changed' END, '') AS TEXT) AS alert
 FROM session_schedule_access a
-WHERE ?1 = '' OR a.session_id=?1
+WHERE a.session_id IN (?1, ?2) OR ?1 = ''
 `
+
+type ListScheduleSignalsParams struct {
+	Target string
+	Owner  string
+}
 
 type ListScheduleSignalsRow struct {
 	SessionID  string
@@ -258,8 +263,8 @@ type ListScheduleSignalsRow struct {
 	Alert      string
 }
 
-func (q *Queries) ListScheduleSignals(ctx context.Context, target interface{}) ([]ListScheduleSignalsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listScheduleSignals, target)
+func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSignalsParams) ([]ListScheduleSignalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listScheduleSignals, arg.Target, arg.Owner)
 	if err != nil {
 		return nil, err
 	}

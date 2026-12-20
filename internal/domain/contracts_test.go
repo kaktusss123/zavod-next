@@ -35,6 +35,9 @@ func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
 func (*stubStore) GetShellSession(context.Context, string, string) (domain.SessionSummary, error) {
 	return domain.SessionSummary{}, nil
 }
+func (*stubStore) ListShellUpserts(context.Context, string, string) ([]domain.SessionSummary, error) {
+	return nil, nil
+}
 func (*stubStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
 	return domain.ShellSnapshot{}, nil
 }

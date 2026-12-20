@@ -154,7 +154,7 @@ func TestAnalysisConsentScope(t *testing.T) {
 type shellOwnerStubStore struct {
 	domain.Store
 	meta      domain.NodeMeta
-	summaries map[string]domain.SessionSummary
+	cards     map[string][]domain.SessionSummary
 	errs      map[string]error
 	deadlines []time.Time
 }
@@ -163,26 +163,31 @@ func (s *shellOwnerStubStore) NodeMeta(context.Context) (domain.NodeMeta, error)
 	return s.meta, nil
 }
 
-func (s *shellOwnerStubStore) GetShellSession(ctx context.Context, nodeID, sessionID string) (domain.SessionSummary, error) {
+func (s *shellOwnerStubStore) GetShellSession(_ context.Context, _, sessionID string) (domain.SessionSummary, error) {
+	return s.cards[sessionID][0], nil
+}
+
+func (s *shellOwnerStubStore) ListShellUpserts(ctx context.Context, _, sessionID string) ([]domain.SessionSummary, error) {
 	deadline, _ := ctx.Deadline()
 	s.deadlines = append(s.deadlines, deadline)
 	if err := s.errs[sessionID]; err != nil {
-		return domain.SessionSummary{}, err
+		return nil, err
 	}
-	summary, ok := s.summaries[sessionID]
+	rows, ok := s.cards[sessionID]
 	if !ok {
-		return domain.SessionSummary{}, domain.ErrNotFound
+		return nil, domain.ErrNotFound
 	}
-	summary.NodeID = nodeID
-	return summary, nil
+	return rows, nil
 }
 
 func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
+	child := domain.SessionSummary{ID: "child", Kind: domain.SessionKindUser, Background: &domain.Background{OwnerSessionID: "owner"}}
+	owner := domain.SessionSummary{ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "analysis_completed"}
 	st := &shellOwnerStubStore{
 		meta: domain.NodeMeta{NodeID: "node-1", NodeEpoch: "ep-1"},
-		summaries: map[string]domain.SessionSummary{
-			"child": {ID: "child", Kind: domain.SessionKindUser, Background: &domain.Background{OwnerSessionID: "owner"}},
-			"owner": {ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "analysis_completed"},
+		cards: map[string][]domain.SessionSummary{
+			"child": {child, owner},
+			"owner": {owner},
 		},
 		errs: map[string]error{},
 	}
@@ -225,8 +230,8 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 	// 1. Upsert child includes both child and owner in a single delta with independent TitleGenerating flags.
 	e.publishShellUpsert("child", 2)
 	delta := nextDelta()
-	if len(st.deadlines) != 2 || st.deadlines[0].IsZero() || !st.deadlines[0].Equal(st.deadlines[1]) {
-		t.Fatalf("expected shared deadline on child and owner: %v", st.deadlines)
+	if len(st.deadlines) != 1 || st.deadlines[0].IsZero() {
+		t.Fatalf("expected a single bounded read for child and owner: %v", st.deadlines)
 	}
 	if delta.Seq != 2 || len(delta.Upserts) != 2 ||
 		delta.Upserts[0].ID != "child" || !delta.Upserts[0].TitleGenerating ||
@@ -235,7 +240,8 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 	}
 
 	// 2. Deleted owner (ErrNotFound) omits owner without invalidating the subscription.
-	delete(st.summaries, "owner")
+	delete(st.cards, "owner")
+	st.cards["child"] = []domain.SessionSummary{child}
 	e.publishShellUpsert("child", 3)
 	delta = nextDelta()
 	if delta.Seq != 3 || len(delta.Upserts) != 1 || delta.Upserts[0].ID != "child" || sub.NeedsResync() {
@@ -250,7 +256,8 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 	}
 
 	// 4. Removal with live owner puts both RemovedIDs and owner Upsert in one delta with owner's TitleGenerating.
-	st.summaries["owner"] = domain.SessionSummary{ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "analysis_blocked"}
+	owner.ScheduleAlert = "analysis_blocked"
+	st.cards["owner"] = []domain.SessionSummary{owner}
 	e.publishShellRemoval("child", 5, "owner")
 	delta = nextDelta()
 	if delta.Seq != 5 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" ||
@@ -258,14 +265,15 @@ func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
 		t.Fatalf("live owner removal delta: %+v", delta)
 	}
 
-	// 5. Real owner read error on upsert forces shell resync.
-	st.errs["owner"] = context.DeadlineExceeded
+	// 5. A failed read of the pair forces a resync.
+	st.errs["child"] = context.DeadlineExceeded
 	e.publishShellUpsert("child", 6)
 	if _, ok := <-sub.Events(); ok || !sub.NeedsResync() {
 		t.Fatalf("expected resync on owner read error during upsert (ok=%v resync=%v)", ok, sub.NeedsResync())
 	}
 
-	// 6. Real owner read error on removal also forces shell resync.
+	// 6. A failed owner read on removal also forces a resync.
+	st.errs["owner"] = context.DeadlineExceeded
 	sub2 := broker.prepareShellSub()
 	broker.activateShellSub(sub2, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 6})
 	defer sub2.Close()
@@ -291,8 +299,7 @@ func TestAnalysisBlockColdPersistedStatusesAndPriority(t *testing.T) {
 
 	run := func(sess domain.Session, summary domain.SessionSummary, pending bool) string {
 		st := &shellOwnerStubStore{
-			summaries: map[string]domain.SessionSummary{sess.ID: summary},
-			errs:      map[string]error{},
+			cards: map[string][]domain.SessionSummary{sess.ID: {summary}},
 		}
 		e := &Engine{
 			store:               st,

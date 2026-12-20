@@ -59,6 +59,11 @@ ORDER BY updated_at DESC, id ASC;
 SELECT * FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC;
 
+-- name: ListShellUpserts :many
+SELECT * FROM shell_session_summaries
+WHERE id IN (sqlc.arg(target), sqlc.arg(owner))
+ORDER BY id = ?1 DESC;
+
 -- name: GetShellSession :one
 SELECT * FROM shell_session_summaries
 WHERE id = ?;
