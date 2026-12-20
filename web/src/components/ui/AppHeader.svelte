@@ -36,7 +36,7 @@
     hasScheduleSession?: (nodeId: string, sessionId: string) => boolean;
     onScheduleLink?: (nodeId: string, sessionId: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
-    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule">;
+    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule" | "setSessionChangeRequestLink">;
     onQuote?: (node: string, session: string, text: string) => boolean;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
@@ -96,6 +96,8 @@
   }: Props = $props();
 
   let taskControlWidth = $state(0);
+  let schedules = $state<ReturnType<typeof SessionSchedules>>();
+  const wait = $derived(schedules?.savedWait());
 
   function measureTaskControl(element: HTMLElement) {
     const measure = () => {
@@ -507,6 +509,7 @@
           {#if scheduleApi && node && summary && summary.id === session.id && summary.nodeId === node.nodeId && session.kind !== "subagent"}
             {#key JSON.stringify([node.nodeId, node.nodeEpoch, session.id])}
               <SessionSchedules
+                bind:this={schedules}
                 api={scheduleApi}
                 {onQuote}
                 {onOpenTurn}
@@ -604,6 +607,22 @@
     </div>
   {/if}
 </header>
+
+{#if wait}
+  <div class="zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel py-1.5" data-testid="schedule-receipt">
+    <div class="zavod-column-shell flex items-start gap-2 text-xs">
+      <div role="status" class="min-w-0 flex-1">
+        <p class="text-text-secondary [overflow-wrap:anywhere]">
+          {wait.continuation ? "Запуск в этом чате" : "Только уведомление"} ·
+          {wait.spec.reviewUrl ? "Новое ревью · " + wait.spec.reviewUrl : wait.watch?.projectName ? "Git HEAD · " + wait.watch.projectName : wait.spec.daily ? "Ежедневно" : "По времени"}
+          {wait.nextAt ? " · " + wait.spec.at + " " + wait.spec.zone : ""}
+        </p>
+        <p class="mt-0.5 max-h-[12dvh] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">{wait.spec.reason}</p>
+      </div>
+      <button class="min-h-11 shrink-0 px-1 text-accent" onclick={() => wait && schedules?.showWait(wait.id)}>К поручению</button>
+    </div>
+  </div>
+{/if}
 
 <style>
   .zavod-center-header {

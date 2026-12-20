@@ -402,6 +402,35 @@ it("suggests 09:00 tomorrow on older owners requiring a deadline", async () => {
   }
 });
 
+it("displays only the current owner's saved wait in a snoozed chat with the drawer closed", async () => {
+  const { api, component, dialog, view, setOnline, setSummary } = await open();
+  try {
+    view.enabled = view.supportsContinuation = true;
+    view.rules = [{ id: "w", sessionId: summary.id, revision: view.seq, state: "active",
+      spec: { reason: "Only notify me", at: "09:00", daily: true, zone: "UTC" } }];
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Закрыть"]')!.click();
+    await flushAll();
+    expect(component.savedWait()).toBeUndefined();
+    api.getSessionSchedules.mockClear();
+    await setSummary({ snoozeIndefinite: true });
+    expect(component.savedWait()?.spec.reason).toBe("Only notify me");
+    expect(component.savedWait()?.continuation).toBeUndefined();
+    await setSummary({ title: "Renamed" });
+    expect(api.getSessionSchedules).toHaveBeenCalledTimes(1);
+    await setOnline(false);
+    expect(component.savedWait()).toBeUndefined();
+    view.rules[0].continuation = "here";
+    await setOnline(true);
+    expect(component.savedWait()?.continuation).toBe("here");
+    await setSummary({ scheduleSeq: ++view.seq });
+    expect(component.savedWait()).toBeUndefined();
+    view.rules[0].revision = ++view.seq;
+    view.nodeEpoch = "other";
+    await setSummary({ scheduleSeq: view.seq });
+    expect(component.savedWait()).toBeUndefined();
+  } finally { await unmount(component); }
+});
+
 it("saves a notification without a deadline or a time zone", async () => {
   const { api, component, dialog, view, refresh, button } = await open();
   try {

@@ -143,8 +143,20 @@
     errorNotice?.scrollIntoView?.({ block: "nearest" });
   }
 
+  // Show the saved rule from the owner, never a model's promise or a tool argument.
+  const waitingSeq = $derived(online && supported && summary.snoozeIndefinite && summary.scheduleSeq);
+  export function savedWait() {
+    if (!waitingSeq || view?.seq !== waitingSeq || view.archived || !view.enabled) return;
+    return sessionRules.find(r => r.revision === waitingSeq && r.state === "active" && !r.analysis);
+  }
+  export async function showWait(id: string) {
+    open = true;
+    await tick();
+    document.getElementById("schedule-rule-" + id)?.focus();
+  }
+
   async function load() {
-    if (!api.getSessionSchedules || !open || !online || !supported) return;
+    if (!api.getSessionSchedules || (!open && !waitingSeq) || !online || !supported) return;
     const token = ++readVersion;
     const { nodeId, id } = summary;
     try {
@@ -167,7 +179,7 @@
     summary.status === "stopping" ||
     summary.status === "waiting_input",
   );
-  const readKey = $derived(open && online && supported && JSON.stringify([
+  const readKey = $derived(!open ? waitingSeq : online && supported && JSON.stringify([
     summary.scheduleSeq,
     summary.scheduleAlert,
     summary.archivedAt,
@@ -185,11 +197,9 @@
     profile?.nativeSessionId,
   ]));
   $effect(() => {
-    if (readKey) {
-      untrack(() => { void load(); });
-    } else {
+    if (!readKey || !open) {
       readVersion++;
-      view = undefined;
+      if (!readKey) view = undefined;
       limits = {};
       followUp = undefined;
       error = "";
@@ -201,6 +211,7 @@
         checked = "";
       }
     }
+    if (readKey) untrack(() => { void load(); });
   });
 
   async function historyPage(cursor?: number) {
@@ -499,7 +510,7 @@
               {#if !view.enabled && openRules.length}<p>Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
                 {@const last = (rule.watch || rule.continuation) && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
-                <section id={"schedule-rule-"+rule.id} class="space-y-1.5 rounded-lg border border-border-default p-3">
+                <section id={"schedule-rule-"+rule.id} tabindex="-1" class="space-y-1.5 rounded-lg border border-border-default p-3">
                   <div class="flex items-start justify-between gap-2">
                     <h3 class="font-medium whitespace-pre-wrap">{rule.spec.reason}</h3>
                     {#if rule.state !== "completed"}
