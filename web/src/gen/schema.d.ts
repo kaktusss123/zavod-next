@@ -1999,6 +1999,8 @@ export interface components {
                 name: string;
             }[];
             reviewTargets: string[];
+            /** @description Open GitHub PRs discovered by branch. Require explicit linking before use as review targets. */
+            reviewCandidates?: string[];
             rules: {
                 /**
                  * @description Resume this session on the next event or wait for the current turn to finish.

@@ -271,12 +271,21 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	}
 	state.ReviewTargets = []string{}
 	for _, link := range links {
-		if link.Provider != domain.ForgeProviderGitHub || link.Host != "github.com" || link.Source != domain.ChangeRequestSourceManual {
+		if link.Provider != domain.ForgeProviderGitHub || link.Host != "github.com" {
 			continue
 		}
 		target := fmt.Sprintf("https://github.com/%s/pull/%d", link.RepoPath, link.Number)
-		if _, _, _, ok := domain.ReviewTarget(target); ok {
+		if _, _, _, ok := domain.ReviewTarget(target); !ok {
+			continue
+		}
+		switch link.Source {
+		case domain.ChangeRequestSourceManual:
 			state.ReviewTargets = append(state.ReviewTargets, target)
+		case domain.ChangeRequestSourceBranch:
+			// Branch matches can outlive a checkout. Only an operator can promote one to a target.
+			if link.State == domain.ChangeRequestStateOpen || link.State == domain.ChangeRequestStateDraft {
+				state.ReviewCandidates = append(state.ReviewCandidates, target)
+			}
 		}
 	}
 	state.SupportsWatch = true

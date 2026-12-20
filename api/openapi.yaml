@@ -4222,6 +4222,10 @@ components:
         reviewTargets:
           type: array
           items: { type: string }
+        reviewCandidates:
+          description: Open GitHub PRs discovered by branch. Require explicit linking before use as review targets.
+          type: array
+          items: { type: string }
         rules:
           type: array
           items:

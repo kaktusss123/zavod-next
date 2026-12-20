@@ -144,6 +144,7 @@ type SessionSchedules struct {
 	Enabled              bool             `json:"enabled"`
 	Seq                  int64            `json:"seq"`
 	ReviewTargets        []string         `json:"reviewTargets"`
+	ReviewCandidates     []string         `json:"reviewCandidates,omitempty"`
 	Rules                []Schedule       `json:"rules"`
 	Results              []ScheduleResult `json:"results"`
 }

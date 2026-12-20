@@ -4458,8 +4458,11 @@ type SessionSchedules struct {
 	// ReplacementPlan Explicit consent to use a replacement Pi with this protected history and revoke its previous grants.
 	ReplacementPlan *string          `json:"replacementPlan,omitempty"`
 	Results         []ScheduleResult `json:"results"`
-	ReviewTargets   []string         `json:"reviewTargets"`
-	Rules           []struct {
+
+	// ReviewCandidates Open GitHub PRs discovered by branch. Require explicit linking before use as review targets.
+	ReviewCandidates []string `json:"reviewCandidates,omitempty"`
+	ReviewTargets    []string `json:"reviewTargets"`
+	Rules            []struct {
 		Alert    *string `json:"alert,omitempty"`
 		Analysis *struct {
 			Created   *int `json:"created,omitempty"`

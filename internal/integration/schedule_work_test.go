@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +53,62 @@ func newReviewChat(t *testing.T) (*store.Store, *engine.Engine, *scriptedDriver,
 		t.Fatal(err)
 	}
 	return st, eng, drv, source, id
+}
+
+func TestBranchReviewNeedsConfirmation(t *testing.T) {
+	ctx := t.Context()
+	st, eng, _, _, _ := newReviewChat(t)
+	sess, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Branch", Harness: "codex", ModelID: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := sess.Session.ID
+	if _, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Watch this PR", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	remember := func(number int, source domain.ChangeRequestSource, state domain.ChangeRequestState) {
+		t.Helper()
+		item := domain.ChangeRequest{Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app",
+			Number: number, Branch: "feature", Source: source, State: state, URL: "https://github.com/unrelated/example/pull/9"}
+		if _, _, err := st.UpsertSessionChangeRequests(ctx, id, []domain.ChangeRequest{item}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() domain.SessionSchedules {
+		t.Helper()
+		v, err := eng.OwnSchedules(ctx, id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	remember(40, domain.ChangeRequestSourceMessage, domain.ChangeRequestStateOpen)
+	remember(41, domain.ChangeRequestSourceBranch, domain.ChangeRequestStateMerged)
+	remember(42, domain.ChangeRequestSourceBranch, domain.ChangeRequestStateOpen)
+	v := read()
+	if !slices.Equal(v.ReviewCandidates, []string{reviewURL}) || len(v.ReviewTargets) != 0 {
+		t.Fatalf("single candidate: %v, targets: %v", v.ReviewCandidates, v.ReviewTargets)
+	}
+	register := &domain.ScheduleChange{Action: "run_agent", ExpectedSeq: v.Seq, Spec: &domain.ScheduleSpec{Reason: "Run tests", ReviewURL: reviewURL}}
+	if _, err := eng.OwnSchedules(ctx, id, register); err == nil {
+		t.Fatal("unconfirmed candidate accepted")
+	}
+	remember(43, domain.ChangeRequestSourceBranch, domain.ChangeRequestStateDraft)
+	v = read()
+	if len(v.ReviewCandidates) != 2 || len(v.ReviewTargets) != 0 || len(v.Rules) != 0 {
+		t.Fatalf("ambiguous choice: %+v", v)
+	}
+	if _, err := eng.SetSessionChangeRequestLink(ctx, id, reviewURL, true); err != nil {
+		t.Fatal(err)
+	}
+	v = read()
+	if !slices.Equal(v.ReviewCandidates, []string{"https://github.com/acme/app/pull/43"}) || !slices.Equal(v.ReviewTargets, []string{reviewURL}) {
+		t.Fatalf("after selection: %v, targets: %v", v.ReviewCandidates, v.ReviewTargets)
+	}
+	register.ExpectedSeq = v.Seq
+	if v, err = eng.OwnSchedules(ctx, id, register); err != nil || len(v.Rules) != 1 || v.Rules[0].Spec.ReviewURL != reviewURL {
+		t.Fatalf("confirmed review registration: %v, %v", v.Rules, err)
+	}
 }
 
 func TestReviewNotificationAfterRegistration(t *testing.T) {

@@ -35,7 +35,7 @@
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
   let { api, summary, profile, permissionModeKinds, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
-    api: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule">;
+    api: Pick<ZavodApi, "getSessionSchedules" | "getScheduleMessages" | "changeSchedule" | "setSessionChangeRequestLink">;
     summary: SessionSummary;
     permissionModeKinds?: PermissionModeKindsMap;
     profile?: Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">;
@@ -171,7 +171,7 @@
     summary.scheduleSeq,
     summary.scheduleAlert,
     summary.archivedAt,
-    summary.changeRequests?.map((link) => [link.source, link.url]),
+    summary.changeRequests?.map((link) => [link.source, link.url, link.state]),
     ownerBusy,
     summary.queuedCount > 0,
     summary.pendingDialogsCount > 0,
@@ -228,6 +228,20 @@
       if (versionId) body.versionId = versionId;
     }
     await submit(body);
+  }
+
+  async function confirmReview(url: string) {
+    if (!api.setSessionChangeRequestLink || !view?.reviewCandidates?.includes(url) || busy || !online) return;
+    busy = true;
+    error = "";
+    try {
+      await api.setSessionChangeRequestLink(summary.nodeId, summary.id, { url, linked: true });
+    } catch {
+      error = "Не удалось подтвердить PR. Проверьте связь в проекте.";
+    } finally {
+      await load();
+      busy = false;
+    }
   }
 
   async function submit(body: Change) {
@@ -422,6 +436,17 @@
               {:else if view.supportsContinuation}
                 <p>Попросите агента в чате продолжить работу по событию или в нужное время. Он вернётся в этот разговор с прежними инструментами и правами.</p>
                 <p>«Просто напомни» вернёт разговор в список без вызова модели.</p>
+                {#if !view.archived && view.reviewCandidates?.length && api.setSessionChangeRequestLink}
+                  <div class="space-y-1">
+                    <p>Завод нашёл PR по ветке. Подтвердите нужный для этого разговора, затем попросите агента следить за ревью.</p>
+                    {#each view.reviewCandidates as url (url)}
+                      <button disabled={busy} onclick={() => confirmReview(url)}>Подтвердить {url.slice(19)}</button>
+                    {/each}
+                  </div>
+                {/if}
+                {#if view.reviewTargets.length || view.reviewCandidates?.length}
+                  <p>Следим за опубликованными ревью другого автора на текущем коммите GitHub PR. В PR должно быть не больше 100 ревью. Комментарии в общей ленте и обсуждения GitLab не учитываются.</p>
+                {/if}
               {:else}
                 <p>Уведомления не вызывают модель. Разборы требуют отдельного разрешения.</p>
               {/if}

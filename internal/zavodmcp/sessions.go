@@ -330,13 +330,14 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	}
 
 	addSessionTool[struct{}](server, client, "zavod_schedules",
-		"Read this session's tasks, results, playbooks, seq and targets. Look up linked MR/PR URLs in reviewTargets before asking for a link. "+
+		"Read this session's tasks, results, playbooks, seq and targets. Use only confirmed GitHub PRs from reviewTargets. For reviewCandidates, ask the user to confirm the matching PR in «Поручения» and re-read. Never guess between multiple matches. "+
+			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. General comments and GitLab discussions are unsupported. "+
 			"Register a watch with zavod_schedule_change even at seq=0. No date is needed. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
 		"Read zavod_schedules first. Use action=run_agent to read, explain, fix or test later with this chat's tools and permissions. "+
 			"Use action=notify_only for a simple reminder without a model. Both snooze the chat after your reply. "+
-			"For new reviews on the single linked MR/PR send just {action, expectedSeq: seq, spec: {reviewUrl: reviewTargets[0], reason: <verbatim user request>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
+			"For new reviews use {action, expectedSeq: seq, spec: {reviewUrl: <exact confirmed GitHub URL from reviewTargets>, reason: <verbatim user request>}}. For Git HEAD replace spec.reviewUrl with spec.bindingId from gitTargets. "+
 			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
 			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. After saving, quote the returned spec.reason exactly and confirm the action, trigger and how to cancel. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on time or an event, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+

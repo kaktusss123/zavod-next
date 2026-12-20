@@ -35,6 +35,11 @@ async function open(
   const currentOnline = fromStore(onlineStore);
   const api = {
     getSessionSchedules: vi.fn(async () => structuredClone(view)),
+    setSessionChangeRequestLink: vi.fn(async (_nodeId: string, _sessionId: string, body: { url: string; linked: boolean }) => {
+      view.reviewCandidates = view.reviewCandidates?.filter(url => url !== body.url);
+      view.reviewTargets.push(body.url);
+      return { changeRequests: [] };
+    }),
     changeSchedule: vi.fn(async (_nodeId: string, _sessionId: string, _body: Schemas["ScheduleChange"]) => { view.enabled = true; }),
     ...(extra?.getScheduleMessages ? { getScheduleMessages: extra.getScheduleMessages } : {}),
   };
@@ -80,6 +85,27 @@ async function open(
   const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
   return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, button, onScheduleLink };
 }
+
+it("offers branch PRs before setup and confirms only the chosen one without starting a watch", async () => {
+  const { component, api, button, view, refresh } = await open();
+  try {
+    view.supportsWatch = view.supportsContinuation = true;
+    const first = "https://github.com/acme/app/pull/24";
+    const second = "https://github.com/acme/app/pull/42";
+    view.reviewCandidates = [first];
+    await refresh();
+    expect(button("Подтвердить acme/app/pull/24")).toBeDefined();
+    view.reviewCandidates.push(second);
+    await refresh();
+    expect(api.setSessionChangeRequestLink).not.toHaveBeenCalled();
+    button("Подтвердить acme/app/pull/42").click();
+    await flushAll();
+    expect(api.setSessionChangeRequestLink).toHaveBeenCalledExactlyOnceWith("work", summary.id, { url: second, linked: true });
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    expect(button("Подтвердить acme/app/pull/24")).toBeDefined();
+    expect(button("Подтвердить acme/app/pull/42")).toBeUndefined();
+  } finally { await unmount(component); }
+});
 
 it("keeps the working session intact on approval and withdrawal and explains the separate context", async () => {
   const { api, dialog, component, view, refresh, button } = await open();
