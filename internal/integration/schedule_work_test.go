@@ -323,7 +323,8 @@ func TestScheduleCardWaitIsIndependentOfSubscriptions(t *testing.T) {
 	if err := drv.latestSession(id).completeLatestTurn(ctx, "Scheduled"); err != nil {
 		t.Fatal(err)
 	}
-	if c := card().Schedule; !c.Waiting || c.Count != 3 || c.Kind != "timer" || c.DailyAt != morning || c.NextAt != nil {
+	if c := card().Schedule; !c.Waiting || c.Count != 3 || c.Kind != "timer" || c.DailyAt != morning ||
+		c.NextAt == nil || !c.NextAt.Equal(now.Add(30*time.Minute)) {
 		t.Fatalf("an older watch masked the current wait: %+v", c)
 	}
 	ruleID := first.Rules[0].ID

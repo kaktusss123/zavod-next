@@ -180,11 +180,9 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 	}
 	spec := first.Spec
 	s.Waiting = snoozed && spec.AfterTurn != ""
+	s.NextAt = first.time()
 	if spec.Daily {
-		// An inbox check may temporarily keep its due row for another batch.
 		s.DailyAt, s.Zone = spec.At, spec.Zone
-	} else {
-		s.NextAt = first.time()
 	}
 	switch {
 	case spec.ReviewURL != "":
@@ -196,7 +194,8 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 	case first.Watch != nil:
 		s.Kind, s.Target = "git", first.Watch.ProjectName
 	case spec.BindingID != "":
-		s.Kind = "inbox"
+		// A manual inbox run can keep a temporary due time between batches.
+		s.Kind, s.NextAt = "inbox", nil
 	default:
 		s.Kind = "timer"
 	}

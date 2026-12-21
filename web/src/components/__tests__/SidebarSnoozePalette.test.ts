@@ -214,7 +214,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     const nextAt = new Date(Date.now() + 86_400_000).toISOString();
     const watch = { kind: "review", target: "125", count: 2, automatic: 1, waiting: true, nextAt };
     const check = { ...watch, kind: "review_check", count: 1, automatic: 0 };
-    const timer = { ...check, kind: "timer", dailyAt: "09:00:00" };
+    const timer = { ...check, kind: "timer", dailyAt: "09:00:00", nextAt: new Date(Date.now() + 60_000).toISOString() };
     const git = { ...check, kind: "git", target: "main", nextAt: undefined };
     const local = "node-local";
     for (const id of ["timer", "check", "review", "git", "manual"]) {
@@ -254,7 +254,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*автозапуск у 1 из 2/);
       toggle("timed");
       await flushAll();
-      expect(label("timer")).toContain("Ежедневно в 09:00");
+      expect(group("timed")!.querySelector('[data-testid="card-schedule"]')?.textContent).toContain("Ежедневно в 09:00");
       expect(label("check")).toContain("Проверка ревью PR #125");
       expect(label("review")).toBeUndefined();
       stores.archive.searchQuery = "#125";
