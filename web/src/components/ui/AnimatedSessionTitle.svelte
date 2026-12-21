@@ -214,7 +214,8 @@
 
   .zavod-animated-title.is-inline {
     display: inline-grid;
-    grid-template-columns: minmax(0, auto);
+    grid-template-columns: minmax(0, 1fr);
+    overflow-x: hidden;
   }
 
   .zavod-animated-title.is-block {

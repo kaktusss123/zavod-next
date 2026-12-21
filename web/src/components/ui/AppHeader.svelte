@@ -216,6 +216,9 @@
       ? hasActiveSession
       : !isSessionRoute || hasActiveSession,
   );
+  let showDesktopHeaderTask = $derived(
+    hasActiveSession && Boolean(session) && !layout.isPhone,
+  );
   const rightToggleLabel = $derived(
     layout.rightOpen
       ? "Скрыть детали сессии"
@@ -264,11 +267,11 @@
     layout.gutter + layout.scrollbarWidth + autoMargin + layout.floatingShiftPx,
   );
   let minLeftClearance = $derived(
-    showLeftToggle ? (layout.isPhone ? 58 : 46) : 0,
+    showLeftToggle ? (layout.isPhone ? 50 : 46) : 0,
   );
   let minRightClearance = $derived(
-    (showRightToggle ? (layout.isPhone ? 56 : 42) : 0) +
-      (hasActiveSession && taskControlWidth ? taskControlWidth + 8 : 0),
+    (showRightToggle ? (layout.isPhone ? 50 : 42) : 0) +
+      (showDesktopHeaderTask && taskControlWidth ? taskControlWidth + 8 : 0),
   );
   let headerPadLeft = $derived(
     minLeftClearance > 0 && effectiveLeftEdge < minLeftClearance
@@ -288,7 +291,7 @@
   class="zavod-center-header relative flex shrink-0 items-center"
 >
   {#if showLeftToggle}
-    <div class="absolute top-1/2 left-[0.625rem] z-20 -translate-y-1/2">
+    <div class="absolute top-1/2 z-20 -translate-y-1/2 {layout.isPhone ? 'left-1' : 'left-[0.625rem]'}">
       <Tooltip
         text="Открыть список сессий"
         detail={leftToggleDetail}
@@ -376,6 +379,10 @@
             {writeEnabled}
             isPhone={layout.isPhone}
             nodeBadgeLabel={headerNodeBadgeLabel}
+            {branchTaskRef}
+            {atlassian}
+            onSaveTask={saveHeaderSessionTask}
+            {onOpenJiraSettings}
             {onOpenLocalSearch}
             {onRestartProcess}
             {restartingProcess}
@@ -471,16 +478,15 @@
     </div>
   </div>
 
-  {#if showRightToggle || hasActiveSession}
-    <div class="absolute top-1/2 right-[0.375rem] z-20 flex -translate-y-1/2 items-center gap-1.5">
-      {#if hasActiveSession && session}
+  {#if showRightToggle || showDesktopHeaderTask}
+    <div class="absolute top-1/2 z-20 flex -translate-y-1/2 items-center gap-1.5 {layout.isPhone ? 'right-1' : 'right-[0.375rem]'}">
+      {#if showDesktopHeaderTask && session}
         <div class="inline-flex" use:measureTaskControl>
           {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
             {#if session.task}
               <HeaderTaskChip
                 task={session.task}
                 disabled={!writeEnabled}
-                isPhone={layout.isPhone}
                 onDetach={() => saveHeaderSessionTask(null)}
               />
             {:else}
@@ -492,7 +498,7 @@
                 disabled={!writeEnabled}
                 disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
                 align="end"
-                isPhone={layout.isPhone}
+                isPhone={false}
                 onSaveTask={saveHeaderSessionTask}
                 {onOpenJiraSettings}
               >
@@ -504,13 +510,13 @@
                     disabled={!writeEnabled}
                     data-testid="header-task-attach"
                     aria-label="Прикрепить задачу из Jira"
-                    class="inline-flex max-w-[10rem] shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[#353632] px-2 text-[0.75rem] text-[#c4c4bd] hover:bg-white/5 hover:text-white disabled:cursor-default disabled:opacity-45 {layout.isPhone ? 'min-h-[44px]' : 'min-h-7'}"
+                    class="inline-flex max-w-[10rem] min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[#353632] px-2 text-[0.75rem] text-[#c4c4bd] hover:bg-white/5 hover:text-white disabled:cursor-default disabled:opacity-45"
                   >
-                    {#if branchTaskRef && !layout.rightOpen && !layout.isPhone}
+                    {#if branchTaskRef && !layout.rightOpen}
                       <span data-testid="header-task-badge" class="truncate">{branchTaskRef}</span>
                     {:else}
                       <AtlassianMark product="jira" size={14} class="text-accent" />
-                      {#if !layout.isPhone}<span>Задача</span>{/if}
+                      <span>Задача</span>
                     {/if}
                     <Icon name="plus" size={14} class="shrink-0" />
                   </button>

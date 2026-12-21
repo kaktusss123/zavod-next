@@ -233,12 +233,12 @@ describe("Shared icons, portaled tooltips, and narrow-screen session header menu
     try {
       await flushAll();
 
-      // Header reserves space on both sides for 44px phone toggles
+      // Header reserves compact edge space on both sides for 44px phone toggles
       const headerTrack = host.querySelector<HTMLElement>(
         '[data-testid="center-header"] .zavod-column-track',
       )!;
-      expect(headerTrack.style.paddingLeft).toContain("58px");
-      expect(headerTrack.style.paddingRight).toContain("56px");
+      expect(headerTrack.style.paddingLeft).toContain("50px");
+      expect(headerTrack.style.paddingRight).toContain("50px");
       expect(host.querySelectorAll("[title]").length).toBe(0);
 
       // Composer exposes model and permission controls at 320px

@@ -94,10 +94,11 @@ describe("Header context transfer and single-line FeedPlanStrip polish", () => {
       expect(header.querySelectorAll("[title]").length).toBe(0);
 
       // On phone width, stack the node name as a subtitle under the title so the title keeps full width,
-      // and hide header-task-badge so narrow phones do not crush the title.
+      // and hide header-task-badge / header-task-attach so narrow phones do not crush the title.
       layout.setViewportWidth(390);
       await flushAll();
       expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+      expect(host.querySelector('[data-testid="header-task-attach"]')).toBeNull();
       const phoneDetailsBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="details-toggle-btn"]',
       )!;
