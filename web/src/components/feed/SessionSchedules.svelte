@@ -139,10 +139,14 @@
     if (!offerSeq || !view || view.archived || !api.changeSchedule) return;
     const rule = view.rules.find(r => r.state === "paused" && r.spec.discussion === "offer");
     if (!rule?.spec.reviewUrl) return;
+    const permissionLabel = profile?.permissionMode
+      ? getPermissionModeMeta(profile.permissionMode, permissionModeKinds).label
+      : undefined;
     return {
       nodeId: view.nodeId, sessionId: view.sessionId, epoch, rule, seq: view.seq,
       busy: busy || view.seq < offerSeq,
       available: view.enabled && !!view.discussionTargets?.includes(rule.spec.reviewUrl),
+      permissionLabel,
       send: async (body: Change) => await submit(body) ? "" : error || "Сверьте состояние поручений.",
     };
   }

@@ -24,11 +24,15 @@ function scheduleTime({ nextAt, dailyAt, zone }: CardSchedule, nowMs: number) {
   return day + " в " + at.toLocaleTimeString("ru-RU", { timeStyle });
 }
 
-export function discussionTarget(url: string) {
+export function discussionTarget(url: string): {
+  label: string;
+  project: string;
+  provider?: "github" | "gitlab";
+} {
   const mr = url.match(/^https?:\/\/(.+?)\/(?:-\/)?merge_requests\/(\d+)$/);
   const pr = url.match(/^https?:\/\/(.+?)\/pull\/(\d+)$/);
-  return mr ? { label: "MR !" + mr[2], project: mr[1] }
-    : pr ? { label: "PR #" + pr[2], project: pr[1] }
+  return mr ? { label: "MR !" + mr[2], project: mr[1], provider: "gitlab" }
+    : pr ? { label: "PR #" + pr[2], project: pr[1], provider: "github" }
     : { label: url, project: "" };
 }
 

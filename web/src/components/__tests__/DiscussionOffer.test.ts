@@ -51,13 +51,15 @@ async function render(gitlab = true) {
   };
 }
 
-it("accepts all GitLab replies in one tap without sending the job, condition or draft", async () => {
+it("accepts all GitLab replies without sending the job, condition or composer draft", async () => {
   const { offer, host, press, url, changeSchedule, getSessionSchedules, destroy } = await render();
   try {
     expect(offer()?.textContent).toContain("MR !125");
     expect(offer()?.textContent).toContain("git.example.test/team/sub/project");
     expect(getSessionSchedules).toHaveBeenCalledTimes(1);
     expect(changeSchedule).not.toHaveBeenCalled();
+    await press("Обо всём");
+    expect(offer()?.textContent).toContain("Без вызова ИИ");
     await press("Уведомлять обо всех");
     expect(changeSchedule).toHaveBeenCalledWith("node-local", "sess-1", {
       action: "accept_discussion", ruleId: "offer", expectedSeq: 7,
@@ -85,42 +87,67 @@ it("rejects silently and never presents the offer as a resumable paused schedule
   } finally { await destroy(); }
 });
 
-it("keeps editing separate from the GitHub chat and submits only the chosen authority", async () => {
+it("edits condition inline, preserves edits across collapse and mode switch, and submits only chosen authority", async () => {
   const { offer, host, press, url, changeSchedule, destroy } = await render(false);
   try {
     expect(offer()?.textContent).toContain("PR #125");
-    await press("Уведомлять по условию");
-    expect(offer()?.textContent).toContain("Когда уведомлять меня");
-    expect(offer()?.textContent).not.toContain("Проверь замечания");
+    // Opens on condition-filtered notify mode without pre-selecting auto-run.
+    expect(offer()?.getAttribute("data-mode")).toBe("notify");
+    expect(offer()?.textContent).toContain("Условие уведомления");
+    expect(offer()?.querySelector('[data-testid="discussion-reason-input"]')).toBeNull();
     expect(offer()?.textContent).not.toContain("Разрешить автозапуск");
-    await press("Изменить условие");
-    const editor = offer()!.querySelector("textarea")!;
-    editor.value = "Нужны правки";
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+    const condInput = offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!;
+    expect(condInput.value).toBe("Есть вопросы по коду");
+    condInput.value = "Нужны правки";
+    condInput.dispatchEvent(new Event("input", { bubbles: true }));
+    condInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await flushAll();
+    expect(offer()?.getAttribute("data-expanded")).toBe("false");
     await press("Следить за PR #125?");
-    await press("Готово");
+    expect(offer()?.getAttribute("data-expanded")).toBe("true");
+    expect(offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!.value).toBe("Нужны правки");
     expect(changeSchedule).not.toHaveBeenCalled();
+
     changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "unavailable"));
-    await press("Включить уведомления");
+    await press("Уведомлять по условию");
     expect(changeSchedule.mock.calls[0][2].spec).toEqual({
       reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "notify", reason: "Важные ответы",
     });
     expect(offer()?.textContent).toContain("Не удалось включить отбор");
-    await press("Назад");
-    expect(document.activeElement?.textContent?.trim()).toBe("Уведомлять по условию");
-    await press("Запускать агента по условию");
-    expect(offer()?.textContent).toContain("Нужны правки");
-    expect(offer()?.textContent).toContain("Что отправить агенту");
-    expect(offer()?.textContent).toContain("Проверь замечания");
-    expect(offer()?.textContent).toContain("со всеми его инструментами");
+
+    await press("Автозапуск");
+    expect(offer()?.getAttribute("data-mode")).toBe("work");
+    expect(offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!.value).toBe("Нужны правки");
+    expect(offer()?.textContent).toContain("Задание агенту");
+    expect(offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-reason-input"]')!.value).toBe("Проверь замечания");
+    expect(offer()?.textContent).toContain("с его инструментами");
     expect(changeSchedule).toHaveBeenCalledTimes(1);
+
     await press("Разрешить автозапуск");
     expect(changeSchedule.mock.calls[1][2].spec).toEqual({
       reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "work", reason: "Проверь замечания",
     });
     expect(host.querySelector<HTMLTextAreaElement>(".composer-textarea")?.value).toBe("А что с миграциями?");
+  } finally { await destroy(); }
+});
+
+it("disables submit on empty or over-limit text and still allows switching to all replies", async () => {
+  const { offer, press, changeSchedule, destroy } = await render(false);
+  try {
+    const condInput = offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!;
+    condInput.value = "   ";
+    condInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    const submitBtn = () => offer()!.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-submit"]')!;
+    expect(submitBtn().disabled).toBe(true);
+    expect(offer()?.textContent).toContain("Укажите условие отбора");
+
+    await press("Обо всём");
+    expect(submitBtn().disabled).toBe(false);
+    await press("Уведомлять обо всех");
+    expect(changeSchedule).toHaveBeenCalledTimes(1);
+    expect(changeSchedule.mock.calls[0][2].spec?.discussion).toBe("all");
   } finally { await destroy(); }
 });
 

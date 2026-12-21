@@ -813,10 +813,10 @@
     class="zavod-sidebar-body relative flex min-h-0 flex-1 flex-col overflow-hidden"
   >
   {#if phoneWait}
-    <button bind:this={waitBack} type="button" class="flex h-[var(--zavod-header-height)] shrink-0 items-center gap-2 px-4 text-sm"
+    <button bind:this={waitBack} type="button" class="flex h-[var(--zavod-header-height)] shrink-0 items-center gap-2 border-b border-border-subtle px-4 text-sm text-[#e4e6e2] transition-colors hover:bg-bg-hover cursor-pointer"
       data-testid="phone-waits-back" aria-label="Назад к активным чатам"
       onclick={() => { phoneWaitOpen = false; void tick().then(() => waitButton?.focus()); }}>
-      <Icon name="arrow-left" size={16} /> Отложенные <span class="text-xs text-text-muted">{waitCount}</span>
+      <Icon name="arrow-left" size={16} /> Отложенные <span class="text-xs tabular-nums text-text-muted">{waitCount}</span>
     </button>
     <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2" data-testid="phone-waits-list">
       {#each lists.groups as group (group.key)}
@@ -1060,9 +1060,10 @@
     <div class="flex bg-bg-panel {isArchiveFullscreen ? 'min-h-0 flex-1 flex-col' : 'shrink-0 border-t border-border-subtle py-1'} {isPhone ? 'items-stretch' : 'flex-col'}">
       {#if isPhone && !phoneArchive && waitCount}
         <button bind:this={waitButton} type="button" data-testid="phone-waits-toggle"
-          class="flex h-11 flex-1 items-center justify-center gap-2 text-[13px]"
+          class="mx-1 flex h-11 flex-1 items-center justify-center gap-2 rounded-[0.3125rem] text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
           onclick={() => { phoneWaitOpen = true; void tick().then(() => waitBack?.focus()); }}>
-          Отложенные <span class="text-xs text-text-muted">{waitCount}</span>
+          <span>Отложенные</span>
+          <span class="text-xs tabular-nums text-text-muted">{waitCount}</span>
         </button>
         {#if archivedSessions.length}<span class="h-4 w-px self-center bg-border-default"></span>{/if}
       {:else if !isPhone && !isArchiveFullscreen}

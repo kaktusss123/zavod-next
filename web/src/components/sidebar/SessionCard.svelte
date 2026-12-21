@@ -771,7 +771,7 @@
           >
             <!-- Line 1: eyebrow meta (status-colored executor mark, node, project, indicators, activity bars) -->
             <div
-              class="zavod-card-meta-row {scheduleHint && !isArchived ? (isPhone ? 'mr-11' : 'mr-7') : ''}"
+              class="zavod-card-meta-row {scheduleHint && !isArchived ? (isPhone ? 'mr-11' : 'mr-6') : ''}"
               data-action-count={actionCount}
             >
               <div
@@ -982,7 +982,7 @@
 
   {#if scheduleHint && !isArchived}
     <div
-      class="zavod-card-schedule absolute right-1 top-1 z-10"
+      class="zavod-card-schedule absolute right-[0.375rem] top-[0.3125rem] z-10"
       style:right={isPhone ? `calc(0.125rem + ${actionCount} * (2.75rem + 2px))` : undefined}
       style:top={isPhone ? "0.125rem" : undefined}
     >
@@ -996,12 +996,16 @@
             openSessionSchedules(item.nodeId, item.id);
             onSelect(item.nodeId, item.id);
           }}
-          class="flex items-center justify-center rounded-md hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'size-7'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+          class="flex items-center justify-center rounded-[0.375rem] transition-colors hover:bg-white/[0.12] hover:text-white enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
         >
           {#if item.schedule?.dailyAt}
-            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M16 8a6 6 0 0 0-12 0c0 5-2.5 6-2.5 8h7M8 19q.4 1 1.4 1.3" />
-              <path transform="translate(9.7 9.3) scale(.61)" stroke-width="2.65" d="M3 10a9 9 0 0 1 15-4l2 2M20 3v5h-5M21 14a9 9 0 0 1-15 4l-2-2M4 21v-5h5" />
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15.4 9.2V8.2a5 5 0 0 0-10 0c0 4.5-1.8 6-2.4 6.8h8" />
+              <path d="M8.6 18.2a2 2 0 0 0 2.9.5" />
+              <path d="M14.4 15.6a3.9 3.9 0 0 1 6.5.5" />
+              <path d="M21.2 13.7v2.6h-2.6" />
+              <path d="M20.6 19.4a3.9 3.9 0 0 1-6.5-.5" />
+              <path d="M13.8 21.3v-2.6h2.6" />
             </svg>
           {:else}
             <Icon name={item.schedule?.kind === "timer" ? "alarm-clock" : "bell"} size={13} />
@@ -1819,7 +1823,7 @@
   }
 
   .zavod-card-schedule ~ .zavod-card-action-desktop {
-    right: 2.125rem;
+    right: 2.1875rem;
   }
 
   .zavod-card-action-btn {
