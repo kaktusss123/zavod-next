@@ -295,7 +295,7 @@ func SessionServer(ctx context.Context, sessionDir, socket string) *mcp.Server {
 					CustomFields: in.CustomFields,
 				}
 			})
-			addJiraMutateTool(server, client, atlassian.JiraLinkIssues, "Create or remove a link between two in-scope Jira issues. For action='link', linkType accepts the link type name, outward phrase, or inward phrase (e.g. 'Blocks', 'blocks', 'is blocked by'). For action='unlink', pass linkId from jira_get_issue.", scope, writeDestructive, func(in jiraLinkIssuesInput) atlassian.Mutation {
+			addJiraMutateTool(server, client, atlassian.JiraLinkIssues, "Create or remove a link between two in-scope Jira issues. For action='link', linkType accepts the link type ID, name, outward phrase, or inward phrase (e.g. '10003', 'Blocks', 'blocks', 'is blocked by'). For action='unlink', pass linkId from jira_get_issue.", scope, writeDestructive, func(in jiraLinkIssuesInput) atlassian.Mutation {
 				return atlassian.Mutation{
 					Action:    in.Action,
 					Key:       in.Key,

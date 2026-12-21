@@ -39,11 +39,6 @@ type connection struct {
 	fieldsReady bool         `json:"-"`
 	fields      jiraFieldMap `json:"-"`
 	selfMu      sync.Mutex   `json:"-"`
-
-	metaMu          sync.Mutex                      `json:"-"`
-	prioritiesReady bool                            `json:"-"`
-	priorities      []JiraAllowedValue              `json:"-"`
-	issueTypes      map[string][]jiraCreateMetaType `json:"-"`
 }
 
 type Service struct {

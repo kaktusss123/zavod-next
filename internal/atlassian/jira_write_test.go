@@ -1009,3 +1009,161 @@ func TestJiraLocalizedLookupIDsAcrossCreateUpdateLink(t *testing.T) {
 		t.Fatalf("expected link type id 10005, got %+v", linkPayloads[1]["type"])
 	}
 }
+
+func TestJiraLookupAmbiguityMultiSelectNumericNamesAndFallback(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		createdPayload map[string]any
+		updatedPayload map[string]any
+		failMeta       bool
+	)
+
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		isFailing := failMeta
+		mu.Unlock()
+
+		switch {
+		case r.URL.Path == "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"pm_edge"}`)
+		case r.URL.Path == "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/priority":
+			if isFailing {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = fmt.Fprint(w, `[{"id":"10100","name":"1"},{"id":"10201","name":"Высокий"},{"id":"10202","name":"Высокий"}]`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes":
+			if isFailing {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"values":[
+				{"id":"10001","name":"Задача","subtask":false},
+				{"id":"10002","name":"Задача","subtask":false},
+				{"id":"10003","name":"10004","subtask":false},
+				{"id":"10004","name":"Unique","subtask":false}
+			]}`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes/10004":
+			_, _ = fmt.Fprint(w, `{"values":[
+				{"fieldId":"customfield_10999","name":"Команды","schema":{"type":"array"},"allowedValues":[{"id":"30001","value":"Команда A"},{"id":"30002","value":"Команда B"}]},
+				{"fieldId":"customfield_10998","name":"Регион","schema":{"type":"option"},"allowedValues":[{"id":"40001","value":"РФ"},{"id":"40002","value":"РФ"}]}
+			]}`)
+		case r.URL.Path == "/rest/api/2/project/APP/components", r.URL.Path == "/rest/api/2/project/APP/versions":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/issue" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			createdPayload = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"id":"800","key":"APP-300"}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-300" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"id":"800","key":"APP-300","fields":{"project":{"key":"APP"},"summary":"Edge","issuetype":{"name":"Unique"},"status":{"name":"Open"}}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-300/editmeta":
+			if isFailing {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"fields":{}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-300" && r.Method == http.MethodPut:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			updatedPayload = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	login.AccessMode = domain.AtlassianAccessReadWrite
+	mustConnect(t, s, jira, login)
+
+	// 1. Ambiguous issueType fails in BOTH jira_get_meta and jira_create_issue.
+	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraGetMeta, Project: "APP", IssueType: "Задача"}); err == nil ||
+		!strings.Contains(err.Error(), "10001: Задача") || !strings.Contains(err.Error(), "10002: Задача") {
+		t.Fatalf("expected ambiguous issueType error in get_meta, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraCreateIssue, Project: "APP", IssueType: "Задача", Summary: strPtr("x")}); err == nil ||
+		!strings.Contains(err.Error(), "10001: Задача") || !strings.Contains(err.Error(), "10002: Задача") {
+		t.Fatalf("expected ambiguous issueType error in create_issue, got %v", err)
+	}
+
+	// 2. Exact ID match ("10004") wins over an earlier type whose name is "10004",
+	// numeric priority name ("1") resolves to catalog ID "10100", and multi-select custom field resolves every element.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "10004",
+		Summary:   strPtr("Multi-select and numeric priority"),
+		Priority:  strPtr("1"),
+		CustomFields: map[string]any{
+			"customfield_10999": []any{"Команда A", map[string]any{"value": "Команда B"}},
+		},
+	}); err != nil {
+		t.Fatalf("create with exact id + numeric priority + multi-select: %v", err)
+	}
+	cf := createdPayload["fields"].(map[string]any)
+	if cf["issuetype"].(map[string]any)["id"] != "10004" || cf["priority"].(map[string]any)["id"] != "10100" {
+		t.Fatalf("unexpected issuetype/priority resolution: %+v", cf)
+	}
+	ms := cf["customfield_10999"].([]any)
+	if len(ms) != 2 || ms[0].(map[string]any)["id"] != "30001" || ms[1].(map[string]any)["id"] != "30002" {
+		t.Fatalf("expected multi-select resolved to IDs, got %+v", ms)
+	}
+
+	// 3. Ambiguous priority and ambiguous custom select field return clear errors.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "10004",
+		Summary:   strPtr("Ambig prio"),
+		Priority:  strPtr("Высокий"),
+	}); err == nil || !strings.Contains(err.Error(), "10201: Высокий") || !strings.Contains(err.Error(), "10202: Высокий") {
+		t.Fatalf("expected ambiguous priority error, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraCreateIssue,
+		Project:      "APP",
+		IssueType:    "10004",
+		Summary:      strPtr("Ambig select"),
+		CustomFields: map[string]any{"customfield_10998": "РФ"},
+	}); err == nil || !strings.Contains(err.Error(), "40001: РФ") || !strings.Contains(err.Error(), "40002: РФ") {
+		t.Fatalf("expected ambiguous custom select error, got %v", err)
+	}
+
+	// 4. Graceful degradation when /priority, /createmeta, and /editmeta fail with 500/404.
+	mu.Lock()
+	failMeta = true
+	mu.Unlock()
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraCreateIssue,
+		Project:      "APP",
+		IssueType:    "DevTask",
+		Summary:      strPtr("Fallback create"),
+		Priority:     strPtr("High"),
+		CustomFields: map[string]any{"customfield_10999": map[string]any{"value": "Команда A"}},
+	}); err != nil {
+		t.Fatalf("expected graceful fallback on create when metadata endpoints fail: %v", err)
+	}
+	cf = createdPayload["fields"].(map[string]any)
+	if cf["issuetype"].(map[string]any)["name"] != "DevTask" || cf["priority"].(map[string]any)["name"] != "High" {
+		t.Fatalf("unexpected fallback create fields: %+v", cf)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraUpdateIssue,
+		Key:          "APP-300",
+		Priority:     strPtr("Medium"),
+		CustomFields: map[string]any{"customfield_10999": map[string]any{"value": "Команда B"}},
+	}); err != nil {
+		t.Fatalf("expected graceful fallback on update when priority/editmeta fail: %v", err)
+	}
+	uf := updatedPayload["fields"].(map[string]any)
+	if uf["priority"].(map[string]any)["name"] != "Medium" || uf["customfield_10999"].(map[string]any)["value"] != "Команда B" {
+		t.Fatalf("unexpected fallback update fields: %+v", uf)
+	}
+}
