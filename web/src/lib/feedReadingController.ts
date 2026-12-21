@@ -84,7 +84,7 @@ export class FeedReadingController {
   private cancelRestoreFrame: (() => void) | null = null;
   private cancelLiveAnchorFrame: (() => void) | null = null;
   private pendingSnapshot: ReadingSnapshot | null = null;
-  private liveAnchor: ReadingAnchor | null = null;
+  private liveAnchor: ReadingAnchor | "awaiting-render" | null = null;
   private adjustingLiveAnchor = false;
   private liveAnchorRetries = 0;
   private adjustAttempts = 0;
@@ -153,7 +153,9 @@ export class FeedReadingController {
       this.liveAnchor = null;
       return;
     }
-    this.liveAnchor = captureReadingAnchor(container, this.tracker.lastSelection);
+    // A scroll can jump beyond all mounted turns. Capture the destination
+    // after the virtual list renders, even if the gesture has already ended.
+    this.liveAnchor = captureReadingAnchor(container, this.tracker.lastSelection) ?? "awaiting-render";
   }
 
   startForStream(saved: ReadingSnapshot | undefined): void {
@@ -304,6 +306,10 @@ export class FeedReadingController {
     }
 
     const anchor = this.liveAnchor;
+    if (anchor === "awaiting-render") {
+      this.onUserScroll();
+      return;
+    }
     const resolved = findAnchorElement(container, anchor);
     if (!resolved) {
       const turnIndex = turns.findIndex((t) => t.id === anchor.turnId);

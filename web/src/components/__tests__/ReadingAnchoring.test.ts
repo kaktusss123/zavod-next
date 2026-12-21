@@ -49,6 +49,12 @@ describe("Reading stability on same-address metadata updates and live viewport r
     return feed;
   }
 
+  function jumpTo(feed: HTMLElement, top: number) {
+    feed.scrollTop = top;
+    feed.dispatchEvent(new Event("scroll"));
+    flushSync();
+  }
+
   it("does not scroll back to unmounted turns after jumping straight to the top", async () => {
     const component = mount(StreamFeed, {
       target: host,
@@ -63,9 +69,7 @@ describe("Reading stability on same-address metadata updates and live viewport r
       expect(feed.querySelector('[data-turn-id="turn-1"]')).toBeNull();
       const scrollTo = vi.fn();
       feed.scrollTo = scrollTo;
-      feed.scrollTop = 0;
-      feed.dispatchEvent(new Event("scroll"));
-      flushSync();
+      jumpTo(feed, 0);
       expect(feed.querySelector('[data-turn-id="turn-1"]')).not.toBeNull();
       expect(scrollTo).not.toHaveBeenCalled();
       expect(feed.scrollTop).toBe(0);
@@ -74,7 +78,7 @@ describe("Reading stability on same-address metadata updates and live viewport r
     }
   });
 
-  it("keeps the visible turn steady when an earlier row shrinks and grows during upward scrolling", async () => {
+  it.each([8, 40])("keeps the visible turn steady when an earlier row resizes in a feed of %i turns", async (count) => {
     const resize = new Map<Element, (height: number) => void>();
     vi.stubGlobal("ResizeObserver", class {
       constructor(private callback: ResizeObserverCallback) {}
@@ -91,19 +95,33 @@ describe("Reading stability on same-address metadata updates and live viewport r
       target: host,
       props: {
         streamId: "stream-root",
-        events: makeMultiTurnEvents("s", "stream-root", 8),
+        events: makeMultiTurnEvents("s", "stream-root", count),
         streams: [],
         isPhone: true,
       },
     });
     try {
       const feed = getVirtualFeed();
-      const turn = feed.querySelector<HTMLElement>('[data-turn-id="turn-5"]')!;
-      const above = feed.querySelector<HTMLElement>('[data-index="2"]')!;
+      const target = () => feed.querySelector<HTMLElement>('[data-turn-id="turn-5"]')!;
+      const earlierRow = () => feed.querySelector<HTMLElement>('[data-index="2"]')!;
+      if (count === 40) {
+        // Measure the row before it leaves the virtual range.
+        jumpTo(feed, 0);
+        const row = earlierRow();
+        resize.get(row)!(row.getBoundingClientRect().height);
+        flushSync();
+        const top = target().getBoundingClientRect().top - feed.getBoundingClientRect().top;
+        jumpTo(feed, feed.scrollHeight - feed.clientHeight);
+        expect(target()).toBeNull();
+        jumpTo(feed, top + 20);
+      } else {
+        scrollElementToOffset(feed, target(), -20);
+        flushSync();
+      }
+      const turn = target();
+      const above = earlierRow();
       const offset = () =>
         turn.getBoundingClientRect().top - feed.getBoundingClientRect().top;
-      scrollElementToOffset(feed, turn, -20);
-      flushSync();
       expect(offset()).toBe(-20);
       // A remounted visualization first shows a loader, then the frame and its measured content.
       const initialHeight = feed.scrollHeight;
