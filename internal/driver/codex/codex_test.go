@@ -66,11 +66,12 @@ func TestCapabilitiesHonest(t *testing.T) {
 	}
 }
 
-func checkSessionMCP(t *testing.T, raw json.RawMessage, project, workspace string, shared bool) {
+func checkSessionConfig(t *testing.T, raw json.RawMessage, project, workspace string, shared bool) {
 	t.Helper()
 	var params struct {
 		Cwd    string
-		Config *struct {
+		Config struct {
+			UserInput   bool `json:"features.default_mode_request_user_input"`
 			UnloadDelay *int `json:"thread_unload_delay_secs"`
 			Servers     map[string]struct {
 				Command string
@@ -84,17 +85,17 @@ func checkSessionMCP(t *testing.T, raw json.RawMessage, project, workspace strin
 	if params.Cwd != project {
 		t.Fatalf("cwd = %q, want %q", params.Cwd, project)
 	}
-	if workspace == "" {
-		if params.Config != nil {
-			t.Fatal("unexpected config override without a session directory")
-		}
-		return
-	}
-	if params.Config == nil {
-		t.Fatal("missing session config")
+	if !params.Config.UserInput {
+		t.Fatal("request_user_input not enabled in Default mode")
 	}
 	if delay := params.Config.UnloadDelay; (delay != nil) != shared || (delay != nil && *delay != 0) {
 		t.Fatalf("unexpected unload delay for shared=%t: %s", shared, raw)
+	}
+	if workspace == "" {
+		if params.Config.Servers != nil {
+			t.Fatal("unexpected MCP override without a session directory")
+		}
+		return
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -106,7 +107,7 @@ func checkSessionMCP(t *testing.T, raw json.RawMessage, project, workspace strin
 	}
 }
 
-func TestSessionMCPOnStartAndResume(t *testing.T) {
+func TestSessionConfigOnStartAndResume(t *testing.T) {
 	workspace, project := t.TempDir(), t.TempDir()
 	for _, tc := range []struct{ native, method, dir string }{
 		{"", "thread/start", workspace},
@@ -118,18 +119,25 @@ func TestSessionMCPOnStartAndResume(t *testing.T) {
 		session, err := d.Start(t.Context(), domain.LaunchSpec{
 			SessionID: "session", WorkspaceDir: tc.dir, NativeSessionID: tc.native,
 			Projects: []domain.ProjectRef{{CanonicalPath: project}},
-		}, nil, nil)
+		}, nil, newRecordingSink())
 		if err != nil {
 			t.Fatal(err)
 		}
+		out := session.SendInput(t.Context(), domain.TurnInput{TurnID: "turn-1", Text: "hello"}, domain.DeliveryGuard{})
 		if err := session.Close(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+		if out.Err != nil {
+			t.Fatal(out.Err)
 		}
 		data, err := os.ReadFile(log)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var params json.RawMessage
+		var turn struct {
+			AdditionalContext map[string]struct{ Kind, Value string }
+		}
 		for line := range strings.Lines(string(data)) {
 			var request fakeReq
 			if err := json.Unmarshal([]byte(line), &request); err != nil {
@@ -138,8 +146,17 @@ func TestSessionMCPOnStartAndResume(t *testing.T) {
 			if request.Method == tc.method {
 				params = request.Params
 			}
+			if request.Method == "turn/start" {
+				if err := json.Unmarshal(request.Params, &turn); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		checkSessionMCP(t, params, project, tc.dir, false)
+		checkSessionConfig(t, params, project, tc.dir, false)
+		guide := turn.AdditionalContext["zavod"]
+		if guide.Kind != "application" || !strings.Contains(guide.Value, "request_user_input") {
+			t.Fatalf("missing question guidance after %s: %+v", tc.method, guide)
+		}
 	}
 }
 

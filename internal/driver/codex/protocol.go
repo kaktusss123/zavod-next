@@ -93,6 +93,11 @@ type sandboxPolicy struct {
 	ExcludeSlashTmp bool     `json:"excludeSlashTmp,omitempty"`
 }
 
+type additionalContextEntry struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
 type turnStartParams struct {
 	ThreadID            string         `json:"threadId"`
 	ClientUserMessageID string         `json:"clientUserMessageId,omitempty"`
@@ -104,6 +109,9 @@ type turnStartParams struct {
 	Model               string         `json:"model,omitempty"`
 	Effort              string         `json:"effort,omitempty"`
 	ServiceTier         string         `json:"serviceTier,omitempty"`
+
+	// Use application context to preserve the user's configured developer instructions.
+	AdditionalContext map[string]additionalContextEntry `json:"additionalContext,omitempty"`
 }
 
 func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, messageID, model string) turnStartParams {
@@ -120,6 +128,13 @@ func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, mes
 		Model:               model,
 		Effort:              spec.ThinkingLevel,
 		ServiceTier:         spec.ServiceTier,
+		AdditionalContext: map[string]additionalContextEntry{
+			"zavod": {
+				Kind: "application",
+				Value: "When you need the user to choose between options, use request_user_input to show the choices in ZAVOD. " +
+					"Do not list the choices in chat. If a decision is required and no answer arrives, ask in chat and wait for an explicit answer.",
+			},
+		},
 	}
 }
 

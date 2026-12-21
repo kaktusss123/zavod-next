@@ -99,6 +99,9 @@ func TestCompleteOnce(t *testing.T) {
 		if _, hasConfig := threadStartParams["config"]; hasConfig {
 			t.Fatalf("thread/start must not attach mcp_servers/config in one-shot mode: %+v", threadStartParams)
 		}
+		if _, ok := turnStartParams["additionalContext"]; ok {
+			t.Fatal("one-shot turn must not include interactive question guidance")
+		}
 		if cwd, _ := threadStartParams["cwd"].(string); cwd == "" {
 			t.Fatalf("thread/start missing temp cwd")
 		} else if _, err := os.Stat(cwd); !os.IsNotExist(err) {
