@@ -9,5 +9,5 @@
 {#if task.source === "jira"}
   <AtlassianMark product="jira" {size} class="text-accent" />
 {:else}
-  <Icon name="circle-dot" {size} class="text-accent" />
+  <Icon name="circle-dot" {size} class="shrink-0 text-accent" />
 {/if}
