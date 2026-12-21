@@ -58,7 +58,7 @@ it("accepts all GitLab replies in one tap without sending the job, condition or 
     expect(offer()?.textContent).toContain("git.example.test/team/sub/project");
     expect(getSessionSchedules).toHaveBeenCalledTimes(1);
     expect(changeSchedule).not.toHaveBeenCalled();
-    await press("Обо всех");
+    await press("Уведомлять обо всех");
     expect(changeSchedule).toHaveBeenCalledWith("node-local", "sess-1", {
       action: "accept_discussion", ruleId: "offer", expectedSeq: 7,
       spec: { at: "", zone: "", daily: false, discussion: "all", reviewUrl: url, reason: "Комментарии и ревью" },
@@ -89,10 +89,10 @@ it("keeps editing separate from the GitHub chat and submits only the chosen auth
   const { offer, host, press, url, changeSchedule, destroy } = await render(false);
   try {
     expect(offer()?.textContent).toContain("PR #125");
-    await press("Только о важных");
-    expect(offer()?.textContent).toContain("Условие срабатывания");
-    expect(offer()?.textContent).toContain("Задание для автозапуска");
-    expect(offer()?.textContent).toContain("В этом чате со всеми инструментами");
+    await press("Уведомлять по условию");
+    expect(offer()?.textContent).toContain("Когда уведомлять меня");
+    expect(offer()?.textContent).not.toContain("Проверь замечания");
+    expect(offer()?.textContent).not.toContain("Разрешить автозапуск");
     await press("Изменить условие");
     const editor = offer()!.querySelector("textarea")!;
     editor.value = "Нужны правки";
@@ -103,12 +103,20 @@ it("keeps editing separate from the GitHub chat and submits only the chosen auth
     await press("Готово");
     expect(changeSchedule).not.toHaveBeenCalled();
     changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "unavailable"));
-    await press("Только уведомлять меня");
+    await press("Включить уведомления");
     expect(changeSchedule.mock.calls[0][2].spec).toEqual({
       reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "notify", reason: "Важные ответы",
     });
     expect(offer()?.textContent).toContain("Не удалось включить отбор");
-    await press("Уведомлять и запускать агента");
+    await press("Назад");
+    expect(document.activeElement?.textContent?.trim()).toBe("Уведомлять по условию");
+    await press("Запускать агента по условию");
+    expect(offer()?.textContent).toContain("Нужны правки");
+    expect(offer()?.textContent).toContain("Что отправить агенту");
+    expect(offer()?.textContent).toContain("Проверь замечания");
+    expect(offer()?.textContent).toContain("со всеми его инструментами");
+    expect(changeSchedule).toHaveBeenCalledTimes(1);
+    await press("Разрешить автозапуск");
     expect(changeSchedule.mock.calls[1][2].spec).toEqual({
       reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "work", reason: "Проверь замечания",
     });
@@ -123,7 +131,7 @@ it("can dismiss a pending offer after its project is unlinked without another sc
     summary.changeRequests = [];
     await flushAll();
     expect(offer()?.textContent).toContain("наблюдение недоступно");
-    expect(offer()?.textContent).not.toContain("Обо всех");
+    expect(offer()?.textContent).not.toContain("Уведомлять обо всех");
     await press("Отклонить предложение");
     expect(changeSchedule.mock.calls[0][2].action).toBe("cancel");
   } finally { await destroy(); }

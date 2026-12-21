@@ -32,7 +32,9 @@ export function discussionTarget(url: string) {
     : { label: url, project: "" };
 }
 
-export function scheduleCardText(rule: CardSchedule, nowMs = Date.now()): string {
+const plural = new Intl.PluralRules("ru");
+
+export function scheduleWaitText(rule: CardSchedule, nowMs = Date.now()): string {
   const when = scheduleTime(rule, nowMs);
   const parts: string[] = [];
   if (rule.automatic && rule.count === 1) parts.push("Автозапуск");
@@ -58,11 +60,15 @@ export function scheduleCardText(rule: CardSchedule, nowMs = Date.now()): string
       parts.push(when || "Поручение");
   }
   if (rule.count > 1) {
-    parts.push(rule.automatic
-      ? "автозапуск у " + rule.automatic + " из " + rule.count
-      : "ещё " + (rule.count - 1));
+    const extra = rule.count - 1;
+    const form = plural.select(extra);
+    parts.push("ещё " + extra + (form === "one" ? " поручение" : form === "few" ? " поручения" : " поручений"));
   }
   return parts.join(" · ");
+}
+
+export function scheduleCardText(rule: CardSchedule, wait = scheduleWaitText(rule)) {
+  return rule.count > 1 && rule.automatic ? wait + " · Поручений с автозапуском агента — " + rule.automatic : wait;
 }
 
 export const scheduleStates = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };

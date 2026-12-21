@@ -300,7 +300,10 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       await flushAll();
       expect(label("git")).toContain("Ждёт изменения HEAD · main");
       expect(label("git")).not.toContain("напомнить");
-      expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*автозапуск у 1 из 2/);
+      expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*ещё 1 поручение · Поручений с автозапуском агента — 1/);
+      const wait = group("events")!.querySelector('[data-testid="session-card-node-local-review"] [data-testid="card-snooze-until"]');
+      expect(wait?.textContent).toContain("ещё 1 поручение");
+      expect(wait?.textContent).not.toContain("автозапуск");
       toggle("timed");
       await flushAll();
       expect(group("timed")!.querySelector('[data-testid="card-schedule"]')?.textContent).toContain("Ежедневно в 09:00");

@@ -18,7 +18,7 @@
 
   const target = $derived(discussionTarget(rule.spec.reviewUrl!));
   let expanded = $state(true);
-  let filter = $state(false);
+  let mode = $state<"notify" | "work">();
   let done = $state(false);
   let error = $state("");
   let editing = $state<Field>();
@@ -29,15 +29,17 @@
   let input = $state<HTMLTextAreaElement>();
   let notice = $state<HTMLParagraphElement>();
   let fold = $state<HTMLButtonElement>();
-  let more = $state<HTMLButtonElement>();
+  let notify = $state<HTMLButtonElement>();
+  let work = $state<HTMLButtonElement>();
   let when = $state<HTMLButtonElement>();
   let job = $state<HTMLButtonElement>();
 
-  async function choose(show: boolean) {
-    filter = show;
+  async function choose(next?: typeof mode) {
+    const previous = mode;
+    mode = next;
     error = "";
     await tick();
-    (show ? when : more)?.focus({ preventScroll: true });
+    (next ? when : previous === "work" ? work : notify)?.focus({ preventScroll: true });
   }
 
   async function edit(field?: Field) {
@@ -49,15 +51,15 @@
     (field ? input : previous === "condition" ? when : job)?.focus({ preventScroll: true });
   }
 
-  async function answer(mode?: Mode) {
+  async function answer(selected?: Mode) {
     if (done || busy) return;
     const base = { ruleId: rule.id, expectedSeq: seq };
-    error = await send(mode ? {
+    error = await send(selected ? {
       ...base, action: "accept_discussion",
       spec: {
         reviewUrl: rule.spec.reviewUrl, at: "", zone: "", daily: false,
-        discussion: mode, condition: mode === "all" ? undefined : text.condition,
-        reason: mode === "all" ? "Комментарии и ревью" : mode === "notify" ? "Важные ответы" : text.reason,
+        discussion: selected, condition: selected === "all" ? undefined : text.condition,
+        reason: selected === "all" ? "Комментарии и ревью" : selected === "notify" ? "Важные ответы" : text.reason,
       },
     } : { ...base, action: "cancel" });
     done = !error;
@@ -85,8 +87,8 @@
     }}
   >
     <div class="sticky top-0 z-10 flex items-start bg-[#191918]">
-      {#if expanded && filter && !editing}
-        <button aria-label="Назад" disabled={busy} onclick={() => choose(false)}><Icon name="arrow-left" /></button>
+      {#if expanded && mode && !editing}
+        <button aria-label="Назад" disabled={busy} onclick={() => choose()}><Icon name="arrow-left" /></button>
       {/if}
       <button
         bind:this={fold}
@@ -94,13 +96,13 @@
         class="min-w-0 flex-1 gap-2 py-2 text-left text-[15px] leading-snug font-semibold"
         onclick={() => expanded = !expanded}
       >
-        {#if !expanded || !filter || editing}<Icon name="bell" class="ml-3.5 text-text-secondary" />{/if}
+        {#if !expanded || !mode || editing}<Icon name="bell" class="ml-3.5 text-text-secondary" />{/if}
         <span class="flex-1">
           {#if !expanded}Следить за {target.label}?
           {:else if !available}{target.label} · наблюдение недоступно
           {:else if editing}{editing === "condition" ? "Какие ответы важны?" : "Что поручить агенту?"}
-          {:else if filter}Ответы в {target.label}
-          {:else}Отложить чат и сообщать о комментариях и ревью в {target.label}?{/if}
+          {:else if mode}{target.label} · {mode === "work" ? "Автозапуск" : "Уведомления"}
+          {:else}Следить за {target.label}?{/if}
         </span>
         <Icon name={expanded ? "chevron-down" : "chevron-up"} class="text-text-secondary" />
       </button>
@@ -133,29 +135,36 @@
             >Готово</button>
           </div>
         {:else}
-          {#if !filter}<p class="pb-2 text-[13px] leading-snug text-text-secondary">{target.project} · До слияния или закрытия.</p>{/if}
           {#if error}<p bind:this={notice} class="pb-2 scroll-mt-16 text-status-danger" role="alert">{error}</p>{/if}
-          {#if !filter}
-            <div class="grid grid-cols-[1fr_1.25fr] gap-1.5 pb-1 font-semibold">
-              <button class="rounded-full bg-[#efefe9] text-[#141413]" onclick={() => answer("all")}>Обо всех</button>
-              <button class="gap-1 rounded-full bg-[#2c2c29]" bind:this={more} onclick={() => choose(true)}>
-                Только о важных <Icon name="chevron-right" size={14} />
+          {#if !mode}
+            <p class="pb-2 text-[13px] text-text-secondary">{target.project}</p>
+            <p class="pb-2">Новые комментарии и ревью до слияния или закрытия.</p>
+            <div class="divide-y divide-border-default overflow-hidden rounded-xl bg-[#262623]">
+              <button class="option text-accent" onclick={() => answer("all")}>Уведомлять обо всех</button>
+              <button class="option" bind:this={notify} onclick={() => choose("notify")}>
+                Уведомлять по условию <Icon name="chevron-right" size={15} />
+              </button>
+              <button class="option" bind:this={work} onclick={() => choose("work")}>
+                Запускать агента по условию <Icon name="chevron-right" size={15} />
               </button>
             </div>
+            <p class="pt-2 text-[13px] text-text-secondary">Чат отложится до первого уведомления.</p>
           {:else}
-            <p class="pb-2 text-[13px] leading-snug text-text-secondary">ИИ проверяет комментарии и ревью.</p>
-            <p class="mb-1 font-semibold">Условие срабатывания</p>
+            <p class="pb-1 font-semibold">{mode === "work" ? "Когда запускать агента" : "Когда уведомлять меня"}</p>
             <button bind:this={when} class="field" onclick={() => edit("condition")} aria-label={"Изменить условие · " + text.condition}>
               <span>{text.condition}</span><Icon name="pencil" />
             </button>
-            <p class="pt-2 font-semibold">Что делать при совпадении?</p>
-            <button class="choice" onclick={() => answer("notify")}>Только уведомлять меня</button>
-            <p class="border-t border-border-default pt-2 pb-1 font-semibold">Задание для автозапуска</p>
-            <button bind:this={job} class="field" onclick={() => edit("reason")} aria-label={"Изменить задание · " + text.reason}>
-              <span>{text.reason}</span><Icon name="pencil" />
+            <p class="pt-1 text-[13px] leading-snug text-text-secondary">ИИ проверит новые комментарии и ревью по этому условию.</p>
+            {#if mode === "work"}
+              <p class="pt-3 pb-1 font-semibold">Что отправить агенту</p>
+              <button bind:this={job} class="field" onclick={() => edit("reason")} aria-label={"Изменить задание · " + text.reason}>
+                <span>{text.reason}</span><Icon name="pencil" />
+              </button>
+              <p id="discussion-tools" class="pt-1 text-[13px] leading-snug text-text-secondary">Агент продолжит этот чат со всеми его инструментами.</p>
+            {/if}
+            <button class="choice mt-3" onclick={() => answer(mode)} aria-describedby={mode === "work" ? "discussion-tools" : undefined}>
+              {mode === "work" ? "Разрешить автозапуск" : "Включить уведомления"}
             </button>
-            <p id="discussion-tools" class="pt-1 text-[13px] leading-snug text-text-secondary">В этом чате со всеми инструментами.</p>
-            <button class="choice" onclick={() => answer("work")} aria-describedby="discussion-tools">Уведомлять и запускать агента</button>
           {/if}
         {/if}
       </fieldset>
@@ -183,18 +192,17 @@
   }
   button:disabled { opacity: 0.55; cursor: default; }
   button:enabled:hover { filter: brightness(1.12); }
-  .field, .choice {
+  .field, .choice, .option {
     width: 100%;
     text-align: left;
     justify-content: space-between;
-    padding: 0.5rem 0.25rem;
+    padding: 0.5rem 0.625rem;
+    gap: 0.5rem;
   }
   .field {
-    padding-inline: 0.625rem;
-    gap: 0.75rem;
     border-radius: 0.75rem;
     white-space: pre-wrap;
     background: #262623;
   }
-  .choice { color: var(--color-accent); font-weight: 600; justify-content: center; background: #232c33; border-radius: 0.75rem; margin-block: 0.25rem; }
+  .choice { color: var(--color-accent); font-weight: 600; justify-content: center; background: #232c33; border-radius: 0.75rem; margin-bottom: 0.25rem; }
 </style>

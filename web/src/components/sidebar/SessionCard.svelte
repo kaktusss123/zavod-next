@@ -2,7 +2,7 @@
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick, untrack } from "svelte";
   import { openSessionSchedules } from "../feed/SessionSchedules.svelte";
-  import { backgroundLabel, isScheduleFailure, scheduleLabel, scheduleCardText } from "../../lib/schedulePresentation.js";
+  import { backgroundLabel, isScheduleFailure, scheduleLabel, scheduleWaitText, scheduleCardText } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
@@ -264,12 +264,13 @@
   );
   const stale = $derived(freshness !== "fresh");
   const scheduleSignal = $derived(freshness === "fresh" ? item.scheduleAlert : undefined);
-  const scheduleText = $derived(item.schedule ? scheduleCardText(item.schedule, nowMs) : "");
+  const waitText = $derived(item.schedule ? scheduleWaitText(item.schedule, nowMs) : "");
+  const scheduleText = $derived(item.schedule ? scheduleCardText(item.schedule, waitText) : "");
   const scheduleHint = $derived([scheduleSignal && scheduleLabel(scheduleSignal), scheduleText].filter(Boolean).join(" · "));
   const snoozeUntilLabel = $derived(
     snoozeEntry?.kind === "timed"
       ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
-      : snoozeEntry && item.schedule?.waiting ? scheduleText : null,
+      : snoozeEntry && item.schedule?.waiting ? waitText : null,
   );
   const stateLabel = $derived(describeSessionState(item, freshness));
   const project = $derived(formatProjectSummary(item));
@@ -451,6 +452,9 @@
   const actionCount = $derived(
     (showSnoozeAction ? 1 : 0) + (showArchiveAction ? 1 : 0),
   );
+
+  // Three touch targets leave too little room for the project beside a completion time.
+  const showAge = $derived(statusAge && !(isPhone && scheduleHint && actionCount === 2 && statusAgeKind === "completed"));
 
   const archiveBlock = $derived(
     getArchiveBlockReason(item, { nodeOnline, wsConnected, summarySynced }),
@@ -767,7 +771,7 @@
           >
             <!-- Line 1: eyebrow meta (status-colored executor mark, node, project, indicators, activity bars) -->
             <div
-              class="zavod-card-meta-row {scheduleHint && !isArchived ? (isPhone ? 'pl-9' : 'pl-6') : ''}"
+              class="zavod-card-meta-row {scheduleHint && !isArchived ? (isPhone ? 'mr-11' : 'mr-7') : ''}"
               data-action-count={actionCount}
             >
               <div
@@ -850,7 +854,7 @@
                 >
                   <span class="zavod-card-pip zavod-card-pip-error"></span>
                 </span>
-              {:else if activityBars.kind === "active" || statusAge}
+              {:else if activityBars.kind === "active" || showAge}
                 <span class="zavod-card-meta-right">
                   {#if activityBars.kind === "active"}
                     <span
@@ -879,7 +883,7 @@
                       {/each}
                     </span>
                   {/if}
-                  {#if statusAge}
+                  {#if showAge}
                     <time
                       datetime={statusAgeTimestamp}
                       data-testid="card-status-age"
@@ -977,7 +981,11 @@
   </BitsTooltip.Provider>
 
   {#if scheduleHint && !isArchived}
-    <div class="absolute left-0 top-0 z-10">
+    <div
+      class="zavod-card-schedule absolute right-1 top-1 z-10"
+      style:right={isPhone ? `calc(0.125rem + ${actionCount} * (2.75rem + 2px))` : undefined}
+      style:top={isPhone ? "0.125rem" : undefined}
+    >
       <Tooltip text={scheduleHint} placement="top" disabled={isPhone}>
         <button
           type="button"
@@ -988,7 +996,7 @@
             openSessionSchedules(item.nodeId, item.id);
             onSelect(item.nodeId, item.id);
           }}
-          class="flex items-center justify-center rounded-md hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'size-9'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+          class="flex items-center justify-center rounded-md hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'size-7'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
         >
           {#if item.schedule?.dailyAt}
             <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1808,6 +1816,10 @@
     right: 0.375rem;
     opacity: 0;
     pointer-events: none;
+  }
+
+  .zavod-card-schedule ~ .zavod-card-action-desktop {
+    right: 2.125rem;
   }
 
   .zavod-card-action-btn {
