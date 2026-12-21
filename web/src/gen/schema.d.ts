@@ -1529,7 +1529,8 @@ export interface components {
              * @description User timer or optional one-time watch reminder.
              */
             nextAt?: string;
-            daily: boolean;
+            /** @description Daily wall time in the specified zone. */
+            dailyAt?: string;
             zone?: string;
         };
         /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */

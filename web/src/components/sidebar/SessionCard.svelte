@@ -983,7 +983,7 @@
               aria-label="Вернуть в список: {item.title || item.id}"
               onclick={(e) => {
                 e.stopPropagation();
-                snooze.unsnooze(item.nodeId, item.id);
+                snooze.unsnooze(item.nodeId, item.id, { silent: item.schedule?.waiting });
               }}
               class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
             >

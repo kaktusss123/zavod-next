@@ -3324,7 +3324,7 @@ components:
     ScheduleSummary:
       type: object
       description: Active rules and one representative condition. No task text, results or internal poll timestamps.
-      required: [count, automatic, waiting, kind, daily]
+      required: [count, automatic, waiting, kind]
       properties:
         count: { type: integer, description: Number of active rules. }
         automatic: { type: integer, description: How many may invoke an agent. }
@@ -3332,7 +3332,7 @@ components:
         kind: { type: string, description: 'timer, review_check, review, git or inbox.' }
         target: { type: string, description: PR number or Git project name. }
         nextAt: { type: string, format: date-time, description: User timer or optional one-time watch reminder. }
-        daily: { type: boolean }
+        dailyAt: { type: string, description: Daily wall time in the specified zone. }
         zone: { type: string }
     SessionSummary:
       type: object

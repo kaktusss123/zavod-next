@@ -390,7 +390,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			return err
 		}
 		if cmd.Snooze != nil {
-			n, err := q.ForgetScheduleWait(ctx, cmd.SessionID)
+			n, err := q.ForgetScheduleWait(ctx, db.ForgetScheduleWaitParams{SessionID: cmd.SessionID})
 			if err != nil {
 				return err
 			}

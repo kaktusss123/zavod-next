@@ -180,7 +180,12 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 	}
 	spec := first.Spec
 	s.Waiting = snoozed && spec.AfterTurn != ""
-	s.NextAt, s.Daily, s.Zone = first.time(), spec.Daily, spec.Zone
+	if spec.Daily {
+		// An inbox check may temporarily keep its due row for another batch.
+		s.DailyAt, s.Zone = spec.At, spec.Zone
+	} else {
+		s.NextAt = first.time()
+	}
 	switch {
 	case spec.ReviewURL != "":
 		_, _, s.Target, _ = domain.ReviewTarget(spec.ReviewURL)
@@ -525,6 +530,11 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
+			if r.AfterTurn != "" && r.Revision == 0 {
+				if _, err := q.ForgetScheduleWait(ctx, db.ForgetScheduleWaitParams{SessionID: id, KeepTurn: r.AfterTurn}); err != nil {
+					return err
+				}
+			}
 			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
 			// A successful review check can finish an agent's wait silently.
 			if r.AfterTurn != "" && (stopped || change.Result != nil) {

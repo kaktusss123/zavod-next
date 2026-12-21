@@ -212,9 +212,9 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
   it("groups only hidden sessions by wait and keeps active subscriptions visible", async () => {
     const stores = createTestStores();
     const nextAt = new Date(Date.now() + 86_400_000).toISOString();
-    const watch = { kind: "review", target: "125", count: 2, automatic: 1, daily: false, waiting: true, nextAt };
+    const watch = { kind: "review", target: "125", count: 2, automatic: 1, waiting: true, nextAt };
     const check = { ...watch, kind: "review_check", count: 1, automatic: 0 };
-    const timer = { ...check, kind: "timer", daily: true };
+    const timer = { ...check, kind: "timer", dailyAt: "09:00:00" };
     const git = { ...check, kind: "git", target: "main", nextAt: undefined };
     const local = "node-local";
     for (const id of ["timer", "check", "review", "git", "manual"]) {
@@ -254,7 +254,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*автозапуск у 1 из 2/);
       toggle("timed");
       await flushAll();
-      expect(label("timer")).toContain("Ежедневно в ");
+      expect(label("timer")).toContain("Ежедневно в 09:00");
       expect(label("check")).toContain("Проверка ревью PR #125");
       expect(label("review")).toBeUndefined();
       stores.archive.searchQuery = "#125";
@@ -262,7 +262,8 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       expect(host.querySelectorAll("[data-session-select-btn]")).toHaveLength(3);
       expect(label("timer")).toBeUndefined();
       expect(label("review")).toBeDefined();
-      stores.snooze.unsnooze(local, "review", { silent: true });
+      host.querySelector<HTMLButtonElement>('[data-testid="session-unsnooze-btn-node-local-review"]')!.click();
+      expect(stores.snooze.undoToast).toBeNull();
       await flushAll();
       expect(group("events")).toBeNull();
       expect(label("review")).toBeDefined();
@@ -559,7 +560,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         "node-mac": [
           makeSummary({
             id: "sess-review", nodeId: "node-mac", title: "Review task",
-            schedule: { kind: "review", target: "125", count: 1, automatic: 0, waiting: true, daily: false },
+            schedule: { kind: "review", target: "125", count: 1, automatic: 0, waiting: true },
           }),
           makeSummary({ id: "sess-forever", nodeId: "node-mac", title: "Forever task", status: "waiting_input" }),
           makeSummary({ id: "sess-timed", nodeId: "node-mac", title: "Timed task", status: "running" }),

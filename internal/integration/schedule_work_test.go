@@ -306,6 +306,26 @@ func TestScheduleCardWaitIsIndependentOfSubscriptions(t *testing.T) {
 		c.Target != "42" || !c.Waiting || c.NextAt == nil || !c.NextAt.Equal(deadline) {
 		t.Fatalf("wrong condition or exposed poll time: %+v", c)
 	}
+	// The registrations above stay active, but they do not describe a new wait.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(),
+		Mode: domain.InputModeSend, Text: "Report each morning"}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	morning := now.Add(30 * time.Minute).Format("15:04:05")
+	if _, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "create", ExpectedSeq: state.Seq,
+		Spec: &domain.ScheduleSpec{Reason: "Morning", Zone: "UTC", At: morning, Daily: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	if c := card().Schedule; !c.Waiting || c.Count != 3 || c.Kind != "timer" || c.DailyAt != morning || c.NextAt != nil {
+		t.Fatalf("an older watch masked the current wait: %+v", c)
+	}
 	ruleID := first.Rules[0].ID
 	for _, mode := range []domain.SessionSnoozeMode{domain.SessionSnoozeModeNone, domain.SessionSnoozeModeForever} {
 		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Snooze: &domain.SessionSnoozePatch{Mode: mode}}); err != nil {
@@ -315,14 +335,14 @@ func TestScheduleCardWaitIsIndependentOfSubscriptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := card()
-		if c.Schedule.Waiting || c.Schedule.Count != 2 || c.SnoozeIndefinite != (mode == domain.SessionSnoozeModeForever) {
+		if c.Schedule.Waiting || c.Schedule.Count != 3 || c.SnoozeIndefinite != (mode == domain.SessionSnoozeModeForever) {
 			t.Fatalf("a silent poll overrode %s: %+v", mode, c)
 		}
 	}
 	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: ruleID}); err != nil {
 		t.Fatal(err)
 	}
-	if c := card(); !c.SnoozeIndefinite || c.Schedule.Count != 1 || c.Schedule.Kind != "timer" || !c.Schedule.Daily {
+	if c := card(); !c.SnoozeIndefinite || c.Schedule.Count != 2 || c.Schedule.Kind != "timer" || c.Schedule.DailyAt != morning {
 		t.Fatalf("pausing a subscription changed a manual snooze: %+v", c)
 	}
 }

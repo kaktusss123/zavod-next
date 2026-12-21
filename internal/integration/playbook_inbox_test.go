@@ -114,7 +114,7 @@ func TestPlaybookInboxDrainsDueRun(t *testing.T) {
 	// Keep the first worker occupied. Each completion must free exactly one slot.
 	var first string
 	for count := 2; count <= 5; count++ {
-		waitUntil(t, 8*time.Second, "inbox delivery", func() bool {
+		waitUntil(t, 18*time.Second, "inbox delivery", func() bool {
 			s = read()
 			return len(s.Results) >= count && s.Results[0].Execution.Status == "delivered" && s.Results[count-1].Execution.Status == "delivered"
 		})
@@ -126,12 +126,25 @@ func TestPlaybookInboxDrainsDueRun(t *testing.T) {
 			if s.Results[1].Object.ID != items[0].ID {
 				t.Fatal("wrong first item")
 			}
-			items[1].Version = "2"
-			writeItems()
+			// Simulate replacing the file as the next slot opens.
+			if err := os.WriteFile(filepath.Join(dir, "zavod-inbox.json"), []byte("["), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		} else if offer := s.Results[count-2].FollowUp; offer == nil || offer.Plan != "" || offer.Reason != "inbox_busy" {
 			t.Fatalf("offered a third simultaneous run: %+v", offer)
 		}
 		finish(s.Results[0].TargetSessionID)
+		if count == 2 {
+			waitUntil(t, 6*time.Second, "unavailable inbox", func() bool {
+				s = read()
+				return s.Rules[0].Alert == domain.ScheduleUnavailable
+			})
+			if len(s.Results) != 2 || !s.Rules[0].NextAt.Equal(due) || s.Rules[0].Grant.Remaining != 4 {
+				t.Fatalf("read failure consumed a task or advanced the run: %+v", s.Rules[0])
+			}
+			items[1].Version = "2"
+			writeItems()
+		}
 	}
 	if offer := read().Results[3].FollowUp; offer == nil || offer.Plan == "" {
 		t.Fatalf("update did not become available after a slot opened: %+v", offer)

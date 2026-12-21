@@ -125,6 +125,12 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 		if now.Before(due) {
 			return time.Time{}, domain.ErrConflict
 		}
+		// A failed read between batches gets one more attempt for this due time.
+		if last := r.LastCheck; last != nil && last.Status == "unavailable" && !last.CheckedAt.Before(due) {
+			if retry := last.CheckedAt.Add(10 * time.Second); now.Before(retry) {
+				return retry, nil
+			}
+		}
 		next, err := r.Spec.Next(now)
 		if err != nil {
 			return time.Time{}, err
@@ -138,6 +144,14 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 	reason := ""
 	if inboxScope(owner) != r.Playback.Scope {
 		reason = "plan_changed"
+	}
+	availableRuns := max(0, r.Grant.Remaining-r.Grant.Reserved)
+	availableSessions := max(0, r.Grant.Limit-len(r.Playback.Positions))
+	// Avoid polling the file while workers are busy. Recheck under the
+	// commit lock below because a manual turn can start during the read.
+	if intake == nil && reason == "" && availableRuns > 0 && availableSessions > 0 &&
+		(owner.Status == domain.SessionStatusRunning || e.inboxFull(r)) {
+		return now.Add(2 * time.Second), nil
 	}
 	rows, readErr := e.readInbox(ctx, s, r.Spec.BindingID)
 	e.commitPublishMu.Lock()
@@ -153,8 +167,6 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 		reason = e.scheduleBlock(ctx, current)
 	}
 	exhausted := r.Grant.Remaining <= 0 && r.Grant.Reserved == 0
-	availableRuns := max(0, r.Grant.Remaining-r.Grant.Reserved)
-	availableSessions := max(0, r.Grant.Limit-len(r.Playback.Positions))
 	if exhausted {
 		reason = "limit"
 	} else if reason == "" {
@@ -172,7 +184,7 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 		slots = 0
 		reason = ""
 	}
-	if intake == nil && reason == "" && slots == 0 && availableSessions > 0 && readErr == nil {
+	if intake == nil && reason == "" && slots == 0 && availableSessions > 0 {
 		return time.Now().Add(2 * time.Second), nil
 	}
 	var runs []domain.ScheduleRun
@@ -191,6 +203,9 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			}
 		}
 	case readErr != nil:
+		if last := r.LastCheck; intake == nil && reason == "" && last != nil && last.Unprocessed > 0 && !last.CheckedAt.Before(due) {
+			r.NextAt = &due
+		}
 		r.LastCheck = &domain.InboxCheck{CheckedAt: now, Status: "unavailable"}
 		r.Alert = domain.ScheduleUnavailable
 	default:

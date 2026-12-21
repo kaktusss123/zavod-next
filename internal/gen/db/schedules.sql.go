@@ -124,12 +124,19 @@ func (q *Queries) FinishPlaybookAttempt(ctx context.Context, arg FinishPlaybookA
 
 const forgetScheduleWait = `-- name: ForgetScheduleWait :execrows
 UPDATE session_schedules SET spec=json_remove(spec,'$.afterTurn')
-WHERE session_id=? AND state='active' AND json_extract(spec,'$.afterTurn') IS NOT NULL
+WHERE session_id=?1 AND state='active'
+ AND json_extract(spec,'$.afterTurn') <> CAST(?2 AS TEXT)
 `
 
-// A manual snooze or return replaces the reason for hiding the chat.
-func (q *Queries) ForgetScheduleWait(ctx context.Context, sessionID string) (int64, error) {
-	result, err := q.db.ExecContext(ctx, forgetScheduleWait, sessionID)
+type ForgetScheduleWaitParams struct {
+	SessionID string
+	KeepTurn  string
+}
+
+// Only registrations from the latest turn can explain a wait.
+// Manual snooze and return pass an empty turn to forget all registrations.
+func (q *Queries) ForgetScheduleWait(ctx context.Context, arg ForgetScheduleWaitParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetScheduleWait, arg.SessionID, arg.KeepTurn)
 	if err != nil {
 		return 0, err
 	}

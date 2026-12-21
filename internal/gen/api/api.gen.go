@@ -4200,8 +4200,10 @@ type ScheduleSummary struct {
 	Automatic int `json:"automatic"`
 
 	// Count Number of active rules.
-	Count int  `json:"count"`
-	Daily bool `json:"daily"`
+	Count int `json:"count"`
+
+	// DailyAt Daily wall time in the specified zone.
+	DailyAt *string `json:"dailyAt,omitempty"`
 
 	// Kind timer, review_check, review, git or inbox.
 	Kind string `json:"kind"`

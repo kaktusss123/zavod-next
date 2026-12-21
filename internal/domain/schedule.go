@@ -126,7 +126,7 @@ type ScheduleSummary struct {
 	Kind      string
 	Target    string
 	NextAt    *time.Time
-	Daily     bool
+	DailyAt   string
 	Zone      string
 }
 

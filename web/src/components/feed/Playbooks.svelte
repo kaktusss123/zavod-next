@@ -194,6 +194,8 @@
       <p>Рабочие разговоры с инструментами</p>
       {#if active && check?.unprocessed && !check.reason && grant && available > 0 && created < grant.limit}
         <p class="text-accent">Продолжим по мере освобождения исполнителей.</p>
+      {:else if active && check?.status === "unavailable" && rule.nextAt && Date.parse(rule.nextAt) <= Date.parse(check.checkedAt)}
+        <p>Повторим чтение файла через несколько секунд.</p>
       {:else if rule.nextAt}
         <p>Далее · {formatTime(rule.nextAt,rule.spec.zone)} · {rule.spec.zone}</p>
       {/if}

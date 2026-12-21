@@ -288,7 +288,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	if r := s.Schedule; r != nil {
 		schedule = &api.ScheduleSummary{
 			Count: r.Count, Automatic: r.Automatic, Waiting: r.Waiting, Kind: r.Kind,
-			Target: strPtr(r.Target), Daily: r.Daily, Zone: strPtr(r.Zone), NextAt: r.NextAt,
+			Target: strPtr(r.Target), DailyAt: strPtr(r.DailyAt), Zone: strPtr(r.Zone), NextAt: r.NextAt,
 		}
 	}
 	return api.SessionSummary{

@@ -144,9 +144,11 @@ UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
 UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 
 -- name: ForgetScheduleWait :execrows
--- A manual snooze or return replaces the reason for hiding the chat.
+-- Only registrations from the latest turn can explain a wait.
+-- Manual snooze and return pass an empty turn to forget all registrations.
 UPDATE session_schedules SET spec=json_remove(spec,'$.afterTurn')
-WHERE session_id=? AND state='active' AND json_extract(spec,'$.afterTurn') IS NOT NULL;
+WHERE session_id=sqlc.arg(session_id) AND state='active'
+ AND json_extract(spec,'$.afterTurn') <> CAST(sqlc.arg(keep_turn) AS TEXT);
 
 -- name: ListScheduleSignals :many
 SELECT a.session_id, a.seq, a.background,

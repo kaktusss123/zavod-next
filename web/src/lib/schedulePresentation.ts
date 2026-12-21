@@ -2,20 +2,16 @@ import type { Schemas } from "../gen/client.js";
 
 type CardSchedule = Schemas["ScheduleSummary"];
 
-function scheduleTime({ nextAt, daily, zone }: CardSchedule, nowMs: number) {
+function scheduleTime({ nextAt, dailyAt, zone }: CardSchedule, nowMs: number) {
+  if (dailyAt) {
+    const clock = dailyAt.length === 8 && dailyAt.endsWith(":00") ? dailyAt.slice(0, 5) : dailyAt;
+    const local = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return "Ежедневно в " + clock + (zone && zone !== local ? " · " + zone : "");
+  }
   if (!nextAt) return "";
   const at = new Date(nextAt);
   if (!Number.isFinite(at.getTime())) return "";
   const timeStyle = at.getSeconds() ? "medium" : "short";
-  if (daily) {
-    try {
-      const clock = at.toLocaleTimeString("ru-RU", { timeStyle, timeZone: zone });
-      const local = new Intl.DateTimeFormat().resolvedOptions().timeZone;
-      return "Ежедневно в " + clock + (zone && zone !== local ? " · " + zone : "");
-    } catch {
-      // Fall back to the next local occurrence if the zone is unknown.
-    }
-  }
   const today = new Date(nowMs);
   const tomorrow = new Date(nowMs);
   tomorrow.setDate(today.getDate() + 1);
