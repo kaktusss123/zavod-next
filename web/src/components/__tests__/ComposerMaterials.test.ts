@@ -504,7 +504,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     });
     const stores = createTestStores({ atlassian, patchSession });
     activateSession(stores, [], { task });
-    const layout = await mountApp(stores);
+    await mountApp(stores);
     const badge = () => host.querySelector<HTMLAnchorElement>('[data-testid="header-task-badge"]');
     const detach = () => host.querySelector<HTMLButtonElement>('[data-testid="header-task-remove"]');
     expect(host.querySelector('[data-testid="work-task-card"]')).toBeNull();
@@ -515,9 +515,6 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     expect(badge()?.contains(detach())).toBe(false);
     expect(badge()?.getAttribute("aria-label")).toContain("Jira");
     expect(detach()?.getAttribute("aria-label")).toContain("Отвязать");
-    layout.setViewportWidth(320);
-    await flushAll();
-    expect(badge()?.href).toBe(issue.url);
     detach()!.click();
     await flushAll();
     expect(patchSession).toHaveBeenCalledExactlyOnceWith("node-local", "sess-1", { taskPatch: {} });
@@ -538,6 +535,132 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     row!.click();
     await flushAll();
     expect(patchSession).toHaveBeenLastCalledWith("node-local", "sess-1", { taskPatch: { task } });
+  });
+
+  it("moves task management into the session title menu on phone widths while keeping the task key in the subtitle", async () => {
+    const atlassian = jiraApi();
+    const task = { key: issue.key, title: issue.title, url: issue.url, source: "jira" } as const;
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockResolvedValue({
+      id: "sess-1",
+      seq: 2,
+      nodeEpoch: "epoch-local",
+    });
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], { task });
+    const layout = await mountApp(stores);
+
+    layout.setViewportWidth(390);
+    await flushAll();
+
+    // Phone header keeps only 3 slots (menu, title+subtitle, details): no top-bar task chip or attach button.
+    expect(host.querySelector('[data-testid="header-task-badge"]')).toBeNull();
+    expect(host.querySelector('[data-testid="header-task-remove"]')).toBeNull();
+    expect(host.querySelector('[data-testid="header-task-attach"]')).toBeNull();
+    const titleTrigger = host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!;
+    expect(titleTrigger.querySelector('[data-testid="header-mobile-task-key"]')?.textContent?.trim()).toBe(issue.key);
+    expect(titleTrigger.querySelector('[data-testid="header-node-badge"]')).not.toBeNull();
+
+    // Tapping title opens the menu with link, title, detach, and change actions.
+    titleTrigger.click();
+    await flushAll();
+    const menu = () => document.body.querySelector<HTMLElement>('[data-testid="session-title-menu"]');
+    const taskLink = menu()?.querySelector<HTMLAnchorElement>('[data-testid="session-header-task-link"]');
+    expect(taskLink?.href).toBe(issue.url);
+    expect(taskLink?.target).toBe("_blank");
+    expect(taskLink?.rel).toContain("noopener");
+    expect(menu()?.querySelector('[data-testid="session-header-task-title"]')?.textContent?.trim()).toBe(issue.title);
+
+    // Offline read-only session still allows reading and opening the task link, while blocking detach/change.
+    stores.session.subscriptionError = "node_offline";
+    await flushAll();
+    expect(menu()?.querySelector<HTMLAnchorElement>('[data-testid="session-header-task-link"]')?.href).toBe(issue.url);
+    expect(menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-detach"]')?.disabled).toBe(true);
+    expect(menu()?.querySelector('[data-testid="session-header-task-change"]')).toBeNull();
+
+    // Restore connectivity and detach without triggering a Jira lookup.
+    stores.session.subscriptionError = null;
+    await flushAll();
+    menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-detach"]')!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledExactlyOnceWith("node-local", "sess-1", { taskPatch: {} });
+    expect(atlassian.lookupJiraIssues).not.toHaveBeenCalled();
+
+    // Simulate cleared session.task while sidebar summary still lags behind.
+    stores.shell.sessionsByNode["node-local"][0].task = task;
+    stores.session.session = { ...stores.session.session!, task: undefined };
+    await flushAll();
+    expect(titleTrigger.querySelector('[data-testid="header-mobile-task-key"]')).toBeNull();
+
+    // Attach from inside the same menu opens the inline Jira picker (no nested popover) and closes on selection.
+    atlassian.lookupJiraIssues.mockResolvedValue({ issues: [issue], truncated: false });
+    menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')!.click();
+    await flushAll();
+    const inlinePicker = menu()?.querySelector('[data-testid="session-header-task-picker"]');
+    expect(inlinePicker).not.toBeNull();
+    expect(document.querySelector('[data-testid="session-task-popover"]')).toBeNull();
+
+    // Losing connectivity while the inline picker is open returns to the main menu with disabled attach action.
+    stores.session.subscriptionError = "node_offline";
+    await flushAll();
+    expect(menu()?.querySelector('[data-testid="session-header-task-picker"]')).toBeNull();
+    expect(menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')?.disabled).toBe(true);
+
+    // Reconnecting lets the user reopen the inline picker and select the task.
+    stores.session.subscriptionError = null;
+    await flushAll();
+    menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')!.click();
+    await flushAll();
+    const reopenedPicker = menu()?.querySelector('[data-testid="session-header-task-picker"]');
+    expect(reopenedPicker).not.toBeNull();
+    const row = Array.from(reopenedPicker!.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes(issue.title),
+    );
+    row!.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenLastCalledWith("node-local", "sess-1", { taskPatch: { task } });
+    expect(menu()).toBeNull();
+
+    // Unsafe URLs render as plain text instead of an anchor in the mobile menu.
+    activateSession(stores, [], { id: "safe-sess", task: { key: "SAFE-1", url: "javascript:alert(1)" } });
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+    await flushAll();
+    const safeLink = menu()?.querySelector('[data-testid="session-header-task-link"]');
+    expect(safeLink?.tagName).toBe("SPAN");
+    expect(safeLink?.textContent?.trim()).toBe("SAFE-1");
+  });
+
+  it("surfaces mobile menu detach errors and routes disconnected Jira to settings on phone widths", async () => {
+    const atlassian = jiraApi();
+    atlassian.status.mockResolvedValue({ connections: [] });
+    const patchSession = vi.fn<ZavodApi["patchSession"]>().mockRejectedValue(new Error("Detach failed"));
+    const stores = createTestStores({ atlassian, patchSession });
+    activateSession(stores, [], { task: { key: issue.key, url: issue.url, source: "jira" } });
+    const layout = await mountApp(stores);
+
+    layout.setViewportWidth(360);
+    await flushAll();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+    await flushAll();
+    const menu = () => document.body.querySelector<HTMLElement>('[data-testid="session-title-menu"]');
+    const detachBtn = menu()!.querySelector<HTMLButtonElement>('[data-testid="session-header-task-detach"]')!;
+    detachBtn.click();
+    detachBtn.click();
+    await flushAll();
+    expect(patchSession).toHaveBeenCalledTimes(1);
+    expect(menu()?.querySelector('[role="alert"]')?.textContent).toContain("Detach failed");
+    expect(menu()?.querySelector<HTMLAnchorElement>('[data-testid="session-header-task-link"]')?.href).toBe(issue.url);
+
+    // Without a task and with Jira disconnected, tapping the attach item opens Jira settings directly.
+    stores.session.session = { ...stores.session.session!, task: undefined };
+    await flushAll();
+    const attachBtn = menu()!.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')!;
+    expect(attachBtn.textContent).toContain("Подключить Jira");
+    attachBtn.click();
+    await flushAll();
+    expect(menu()).toBeNull();
+    expect(document.querySelector('[data-setting-field="nodes.atlassian"] section[aria-label="Jira"] form')).not.toBeNull();
   });
 
   it("keeps the link on detach failure, prevents duplicate submissions and respects read-only sessions", async () => {

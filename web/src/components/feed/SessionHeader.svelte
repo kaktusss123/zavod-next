@@ -3,9 +3,13 @@
   import { tick, untrack } from "svelte";
   import type {
     NodeInfo,
+    Schemas,
     Session,
     SessionSummary,
   } from "../../gen/client.js";
+  import type { AtlassianApi } from "../../lib/api.js";
+  import { getJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
+  import { safeExternalHttpUrl } from "../../lib/crq.js";
   import {
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
@@ -25,9 +29,12 @@
   } from "../../stores/snooze.svelte.js";
   import ArchiveErrorAlert from "../sidebar/ArchiveErrorAlert.svelte";
   import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
+  import AtlassianMark from "../ui/AtlassianMark.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SessionTaskMark from "../ui/SessionTaskMark.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import JiraIssuePicker from "./JiraIssuePicker.svelte";
 
   interface Props {
     session: Session;
@@ -41,6 +48,10 @@
     writeEnabled: boolean;
     isPhone?: boolean;
     nodeBadgeLabel?: string | null;
+    branchTaskRef?: string | null;
+    atlassian?: Pick<AtlassianApi, "status" | "lookupJiraIssues">;
+    onSaveTask?: (task: Schemas["SessionTask"] | null) => Promise<void>;
+    onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     onOpenLocalSearch?: () => void;
     onRestartProcess?: () => void;
     restartingProcess?: boolean;
@@ -59,6 +70,10 @@
     writeEnabled,
     isPhone = false,
     nodeBadgeLabel = null,
+    branchTaskRef = null,
+    atlassian,
+    onSaveTask,
+    onOpenJiraSettings,
     onOpenLocalSearch,
     onRestartProcess,
     restartingProcess = false,
@@ -68,6 +83,10 @@
   let menuOpen = $state(false);
   let editingTitle = $state(false);
   let choosingSnooze = $state(false);
+  let choosingTask = $state(false);
+  let jiraUnavailable = $state(false);
+  let taskSaving = $state(false);
+  let taskError = $state<string | null>(null);
   let customSnoozeOpen = $state(false);
   let customSnoozeDraft = $state("2ч");
   let titleDraft = $state("");
@@ -79,6 +98,7 @@
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
   let renameRequestId = 0;
+  let taskRequestId = 0;
   let lastSessionKey: string | null = null;
 
   const uid = $props.id();
@@ -109,14 +129,99 @@
     untrack(() => {
       if (lastSessionKey !== null && lastSessionKey !== key) {
         renameRequestId += 1;
+        taskRequestId += 1;
         editingTitle = false;
         savingTitle = false;
         renameError = null;
+        choosingTask = false;
+        jiraUnavailable = false;
+        taskSaving = false;
+        taskError = null;
       }
       lastSessionKey = key;
     });
   });
-  const stackNodeSubtitle = $derived(Boolean(nodeBadgeLabel));
+  const mobileTask = $derived(isPhone ? (session.task ?? null) : null);
+  const mobileTaskKey = $derived(mobileTask?.key ?? null);
+  const mobileTaskHref = $derived(safeExternalHttpUrl(mobileTask?.url));
+  const mobileTaskLabel = $derived(
+    mobileTask
+      ? `${mobileTask.source === "jira" ? "Jira" : "Задача"} ${mobileTask.key}`
+      : "",
+  );
+  const showMobileTaskControls = $derived(isPhone && Boolean(onSaveTask));
+  const cachedJiraConnected = $derived(getJiraConnected(atlassian, activeNodeId));
+  const canUseJira = $derived(Boolean(atlassian && activeNodeId));
+  const directTaskToSettings = $derived(
+    !session.task &&
+      cachedJiraConnected === false &&
+      Boolean(activeNodeId && onOpenJiraSettings),
+  );
+  const showMobileJiraPicker = $derived(
+    canUseJira && cachedJiraConnected !== false && !jiraUnavailable,
+  );
+  const stackNodeSubtitle = $derived(Boolean(nodeBadgeLabel || mobileTaskKey));
+
+  $effect(() => {
+    if ((!isPhone || !writeEnabled) && choosingTask) {
+      choosingTask = false;
+      taskError = null;
+    }
+  });
+
+  function handleOpenJiraSettingsFromMenu(): void {
+    choosingTask = false;
+    taskError = null;
+    suppressCloseAutoFocus = true;
+    menuOpen = false;
+    if (activeNodeId) {
+      onOpenJiraSettings?.(activeNodeId, titleTriggerEl);
+    }
+  }
+
+  function openTaskPickerSubview(): void {
+    if (!writeEnabled || taskSaving) return;
+    if (directTaskToSettings) {
+      handleOpenJiraSettingsFromMenu();
+      return;
+    }
+    choosingSnooze = false;
+    customSnoozeOpen = false;
+    editingTitle = false;
+    taskError = null;
+    jiraUnavailable = cachedJiraConnected === false;
+    choosingTask = true;
+  }
+
+  async function commitMobileTask(
+    next: Schemas["SessionTask"] | null,
+    closeMenuOnSuccess: boolean,
+  ): Promise<void> {
+    if (!onSaveTask || !writeEnabled || taskSaving) return;
+    const reqId = ++taskRequestId;
+    taskSaving = true;
+    taskError = null;
+    try {
+      await onSaveTask(next);
+      if (reqId !== taskRequestId) return;
+      choosingTask = false;
+      if (closeMenuOnSuccess) {
+        menuOpen = false;
+      }
+    } catch (err) {
+      if (reqId !== taskRequestId) return;
+      taskError =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : next === null
+            ? "Не удалось отвязать задачу."
+            : "Не удалось сохранить задачу сессии.";
+    } finally {
+      if (reqId === taskRequestId) {
+        taskSaving = false;
+      }
+    }
+  }
   const isRunningSession = $derived(
     summary
       ? classifySessionTone(summary) === "running"
@@ -408,9 +513,14 @@
     menuOpen = next;
     if (!next) {
       renameRequestId += 1;
+      taskRequestId += 1;
       editingTitle = false;
       savingTitle = false;
       choosingSnooze = false;
+      choosingTask = false;
+      jiraUnavailable = false;
+      taskSaving = false;
+      taskError = null;
       customSnoozeOpen = false;
       renameError = null;
     }
@@ -426,10 +536,10 @@
           bind:this={titleTriggerEl}
           type="button"
           data-testid="session-title-menu-trigger"
-          class="zavod-session-title-btn {stackNodeSubtitle ? 'is-stacked' : ''}"
+          class="zavod-session-title-btn {stackNodeSubtitle ? 'is-stacked' : ''} {isPhone ? 'is-phone' : ''}"
         >
           {#if stackNodeSubtitle}
-            <span class="flex w-full min-w-0 items-center gap-1.5">
+            <span class="flex w-full min-w-0 items-center {isPhone ? 'gap-1' : 'gap-1.5'}">
               <AnimatedSessionTitle
                 testId="session-title"
                 text={session.title || session.id}
@@ -442,11 +552,26 @@
                 <Icon name="chevron-down" size={14} />
               </span>
             </span>
-            <span
-              data-testid="header-node-badge"
-              class="zavod-session-node-subtitle"
-            >
-              {nodeBadgeLabel}
+            <span class="zavod-session-meta-subtitle">
+              {#if mobileTaskKey}
+                <span
+                  data-testid="header-mobile-task-key"
+                  class="zavod-session-task-subtitle {nodeBadgeLabel ? 'has-node' : ''}"
+                >
+                  {mobileTaskKey}
+                </span>
+                {#if nodeBadgeLabel}
+                  <span class="zavod-session-meta-sep" aria-hidden="true">·</span>
+                {/if}
+              {/if}
+              {#if nodeBadgeLabel}
+                <span
+                  data-testid="header-node-badge"
+                  class="zavod-session-node-subtitle"
+                >
+                  {nodeBadgeLabel}
+                </span>
+              {/if}
             </span>
           {:else}
             <AnimatedSessionTitle
@@ -478,7 +603,7 @@
         trapFocus={false}
         data-testid="session-title-menu"
         onInteractOutside={(e) => {
-          if (editingTitle && savingTitle) {
+          if ((editingTitle && savingTitle) || taskSaving) {
             e.preventDefault();
           }
         }}
@@ -494,7 +619,7 @@
           }
         }}
         style="z-index: var(--zavod-z-menu);"
-        class="zavod-session-title-menu relative z-[var(--zavod-z-menu)]"
+        class="zavod-session-title-menu relative z-[var(--zavod-z-menu)] {choosingTask ? 'is-task-picker' : ''}"
       >
         <div class="zavod-session-menu-body">
           {#if editingTitle}
@@ -695,6 +820,92 @@
                 </button>
               </div>
             {/if}
+          {:else if choosingTask && showMobileTaskControls}
+            <div
+              data-testid="session-header-task-picker"
+              class="zavod-session-menu-actions"
+            >
+              <button
+                type="button"
+                disabled={taskSaving}
+                onclick={() => {
+                  choosingTask = false;
+                  taskError = null;
+                }}
+                class="zavod-session-menu-item min-h-[44px] text-[#aaa9a2]!"
+              >
+                <span>← Назад</span>
+              </button>
+              <div class="my-1 border-t border-[#3b3c39]"></div>
+
+              {#if !session.task && branchTaskRef}
+                <div class="zavod-session-task-detected">
+                  Определена из ветки: <code class="font-mono">{branchTaskRef}</code>. Выберите задачу, чтобы закрепить за сессией.
+                </div>
+              {/if}
+
+              {#if taskError}
+                <div class="zavod-session-task-error" role="alert">
+                  <Icon name="circle-alert" size={13} class="shrink-0" />
+                  <span>{taskError}</span>
+                </div>
+              {/if}
+
+              {#if showMobileJiraPicker}
+                <div class="zavod-session-task-picker-wrap">
+                  {#key activeNodeId}
+                    <JiraIssuePicker
+                      api={atlassian}
+                      nodeId={activeNodeId}
+                      mode="session-task"
+                      hideFooter={true}
+                      currentTaskKey={session.task?.key ?? null}
+                      onSelectTask={(next) => void commitMobileTask(next, true)}
+                      onNotConnected={() => {
+                        if (!session.task && activeNodeId && onOpenJiraSettings) {
+                          handleOpenJiraSettingsFromMenu();
+                        } else {
+                          jiraUnavailable = true;
+                        }
+                      }}
+                      onSettings={onOpenJiraSettings && activeNodeId
+                        ? handleOpenJiraSettingsFromMenu
+                        : undefined}
+                    />
+                  {/key}
+                </div>
+                {#if onOpenJiraSettings && activeNodeId}
+                  <div class="zavod-session-task-settings-bar">
+                    <button
+                      type="button"
+                      class="zavod-session-task-settings-btn"
+                      onclick={handleOpenJiraSettingsFromMenu}
+                    >
+                      <Icon name="settings" size={12} />
+                      <span>Настройки Jira</span>
+                    </button>
+                  </div>
+                {/if}
+              {:else}
+                <div class="zavod-session-task-disconnected">
+                  <p class="m-0 text-[0.75rem] leading-snug text-[#bdbeb8]">
+                    {activeNodeId
+                      ? "Jira не подключена на этом узле."
+                      : "Выберите доступный узел для подключения Jira."}
+                  </p>
+                  {#if onOpenJiraSettings && activeNodeId}
+                    <button
+                      type="button"
+                      data-testid="session-header-task-connect-jira"
+                      class="zavod-session-task-connect-btn"
+                      onclick={handleOpenJiraSettingsFromMenu}
+                    >
+                      Подключить Jira
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
           {:else}
             <div class="zavod-session-menu-actions">
               <div
@@ -703,6 +914,111 @@
               >
                 {session.title || session.id}
               </div>
+
+              {#if showMobileTaskControls}
+                {#if mobileTask}
+                  <div
+                    data-testid="session-header-task-card"
+                    class="zavod-session-menu-task"
+                  >
+                    <div class="zavod-session-menu-task-head">
+                      <div class="zavod-session-menu-task-id">
+                        <SessionTaskMark task={mobileTask} />
+                        {#if mobileTaskHref}
+                          <a
+                            href={mobileTaskHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="session-header-task-link"
+                            aria-label={`Открыть ${mobileTaskLabel} в новой вкладке`}
+                            class="zavod-session-menu-task-link"
+                          >
+                            <span class="min-w-0 truncate font-mono font-medium">{mobileTask.key}</span>
+                            <Icon name="external-link" size={12} class="shrink-0" />
+                          </a>
+                        {:else}
+                          <span
+                            data-testid="session-header-task-link"
+                            class="zavod-session-menu-task-key min-w-0 truncate font-mono font-medium"
+                          >
+                            {mobileTask.key}
+                          </span>
+                        {/if}
+                      </div>
+                      <Tooltip
+                        text={!writeEnabled ? "Сессия сейчас недоступна для изменения" : ""}
+                        disabled={writeEnabled}
+                        placement="bottom"
+                      >
+                        <button
+                          type="button"
+                          data-testid="session-header-task-detach"
+                          aria-label={`Отвязать ${mobileTask.key} от сессии`}
+                          disabled={!writeEnabled || taskSaving}
+                          onclick={() => void commitMobileTask(null, false)}
+                          class="zavod-session-menu-task-detach"
+                        >
+                          Отвязать
+                        </button>
+                      </Tooltip>
+                    </div>
+                    {#if mobileTask.title}
+                      <p
+                        data-testid="session-header-task-title"
+                        class="zavod-session-menu-task-title"
+                      >
+                        {mobileTask.title}
+                      </p>
+                    {/if}
+                    {#if taskError}
+                      <div class="zavod-session-task-error mt-1" role="alert">
+                        <Icon name="circle-alert" size={13} class="shrink-0" />
+                        <span>{taskError}</span>
+                      </div>
+                    {/if}
+                  </div>
+                  {#if writeEnabled}
+                    <button
+                      type="button"
+                      data-testid="session-header-task-change"
+                      disabled={taskSaving}
+                      onclick={openTaskPickerSubview}
+                      class="zavod-session-menu-item min-h-[44px]"
+                    >
+                      <AtlassianMark product="jira" size={14} class="shrink-0 text-accent" />
+                      <span>Сменить задачу…</span>
+                    </button>
+                  {/if}
+                {:else}
+                  <Tooltip
+                    text={!writeEnabled ? "Сессия сейчас недоступна для изменения" : ""}
+                    disabled={writeEnabled}
+                    placement="bottom"
+                    class="w-full"
+                  >
+                    <button
+                      type="button"
+                      data-testid="session-header-task-attach"
+                      disabled={!writeEnabled || taskSaving}
+                      onclick={openTaskPickerSubview}
+                      class="zavod-session-menu-item min-h-[44px] justify-between"
+                    >
+                      <span class="inline-flex min-w-0 items-center gap-2">
+                        <AtlassianMark product="jira" size={14} class="shrink-0 text-accent" />
+                        <span class="truncate">
+                          {directTaskToSettings ? "Подключить Jira…" : "Прикрепить задачу…"}
+                        </span>
+                      </span>
+                      {#if branchTaskRef && !directTaskToSettings}
+                        <span class="shrink-0 font-mono text-[0.75rem] text-[#9b9b94]">
+                          {branchTaskRef}
+                        </span>
+                      {/if}
+                    </button>
+                  </Tooltip>
+                {/if}
+                <div class="my-1 border-t border-[#3b3c39]"></div>
+              {/if}
               {#if onOpenLocalSearch}
                 <button
                   type="button"
@@ -891,8 +1207,46 @@
     line-height: 1.25rem;
   }
 
+  .zavod-session-title-btn.is-phone {
+    padding-inline: 0.25rem;
+  }
+
+  .zavod-session-meta-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    min-width: 0;
+    line-height: 0.875rem;
+  }
+
+  .zavod-session-task-subtitle {
+    flex: none;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 0.65625rem;
+    font-weight: 500;
+    line-height: 0.875rem;
+    color: rgba(148, 199, 242, 0.88);
+  }
+
+  .zavod-session-task-subtitle.has-node {
+    max-width: 65%;
+  }
+
+  .zavod-session-meta-sep {
+    flex: none;
+    font-size: 0.6875rem;
+    line-height: 0.875rem;
+    color: var(--chalk-4, #5a5852);
+  }
+
   .zavod-session-node-subtitle {
     display: block;
+    min-width: 0;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -922,6 +1276,175 @@
     font-family: var(--sans, system-ui, sans-serif);
     font-size: 0.875rem;
     line-height: 1.5;
+  }
+
+  :global(.zavod-session-title-menu.is-task-picker) {
+    width: min(372px, calc(100vw - 16px));
+  }
+
+  .zavod-session-menu-task {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.375rem 0.625rem 0.4375rem;
+    border-radius: 0.375rem;
+    background: #1a1b18;
+  }
+
+  .zavod-session-menu-task-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  .zavod-session-menu-task-id {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+  }
+
+  .zavod-session-menu-task-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2.75rem;
+    min-width: 0;
+    font-size: 0.8125rem;
+    color: var(--zavod-accent, #94c7f2);
+    text-decoration: none;
+  }
+
+  .zavod-session-menu-task-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .zavod-session-menu-task-key {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 2.75rem;
+    font-size: 0.8125rem;
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-session-menu-task-detach {
+    flex: none;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    min-height: 2.75rem;
+    padding: 0.25rem 0.625rem;
+    color: #9c9b95;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+
+  .zavod-session-menu-task-detach:hover:enabled {
+    background: rgba(239, 107, 96, 0.14);
+    color: var(--zavod-status-danger, #ef6b60);
+  }
+
+  .zavod-session-menu-task-detach:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .zavod-session-menu-task-title {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: #bdbeb8;
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .zavod-session-task-detected {
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.375rem;
+    background: #1a1b18;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: #9c9b95;
+  }
+
+  .zavod-session-task-error {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.4375rem 0.625rem;
+    border-radius: 0.375rem;
+    background: var(--zavod-status-danger-soft);
+    color: var(--zavod-status-danger);
+    font-size: 0.75rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .zavod-session-task-picker-wrap {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 20rem;
+    padding: 0.25rem 0.125rem;
+  }
+
+  .zavod-session-task-settings-bar {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0.25rem 0.25rem 0.125rem;
+    border-top: 1px solid #3b3c39;
+  }
+
+  .zavod-session-task-settings-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-height: 2.75rem;
+    border: 0;
+    border-radius: 0.375rem;
+    padding: 0.25rem 0.625rem;
+    background: transparent;
+    color: #9c9b95;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+
+  .zavod-session-task-settings-btn:hover {
+    background: #383936;
+    color: #eeeeee;
+  }
+
+  .zavod-session-task-disconnected {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.5rem;
+  }
+
+  .zavod-session-task-connect-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.75rem;
+    padding: 0 0.75rem;
+    border: 0;
+    border-radius: 0.4375rem;
+    background: var(--zavod-primary-bg);
+    color: var(--zavod-primary-fg);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    cursor: pointer;
   }
 
   .zavod-session-menu-body {
