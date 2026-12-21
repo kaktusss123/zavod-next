@@ -40,7 +40,7 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"propose_discussion to offer optional PR/MR notifications. create for a timed missing-review check or an inbox draft. notify_only for timers and ongoing watches. run_agent for future work in this session. Also check, edit, pause, resume, cancel or save_playbook."`
+	Action      string             `json:"action" jsonschema:"propose_discussion to offer one-click PR/MR watch with proactive review assessment. create for a timed missing-review check or an inbox draft. notify_only for timers and ongoing watches. run_agent for future work in this session. Also check, edit, pause, resume, cancel or save_playbook."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
 	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for propose_discussion, run_agent, notify_only, create and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for propose_discussion, run_agent, notify_only, create and edit only."`
@@ -57,8 +57,8 @@ type playbookInput struct {
 // MCP permits an omitted deadline. Keep the stored spec and its grant
 // fingerprints stable, including false and empty timing fields.
 type scheduleSpecInput struct {
-	Condition       string `json:"condition,omitempty" jsonschema:"Only for propose_discussion. Suggest a short editable criterion for important comments, up to 1000 characters."`
-	Reason          string `json:"reason,omitempty" jsonschema:"Required for propose_discussion. For direct tasks omit if this message is one complete task. For confirmations, edits, inbox drafts or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
+	Condition       string `json:"condition,omitempty" jsonschema:"Optional for propose_discussion. Overrides the default noise filter (human review comments/questions; ignores bots and CI), up to 1000 characters."`
+	Reason          string `json:"reason,omitempty" jsonschema:"Optional for propose_discussion (short one-line summary in the user's language of what you will assess and propose on new review comments, without editing files before confirmation). For direct tasks omit if this message is one complete task. For confirmations, edits, inbox drafts or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
 	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
 	Daily           bool   `json:"daily,omitempty"`
@@ -335,8 +335,8 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"Use zavod_schedule_change even at seq=0. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
-		"Read zavod_schedules first. To offer monitoring of comments or replies on a linked PR or MR, use action=propose_discussion with spec.reviewUrl from discussionTargets, spec.condition (which replies matter), and spec.reason (the proposed task for this chat). Write both in the user’s language. "+
-			"This only offers a choice above the composer. Do not activate, repeat a declined offer or ask separately. Never schedule work or snooze on your own initiative. Use other actions only on explicit user instruction. "+
+		"Read zavod_schedules first. To offer watching comments or reviews on a linked PR or MR, use action=propose_discussion with spec.reviewUrl from discussionTargets and optionally a short one-line spec.reason in the user's language describing what you will assess and propose (evaluate whether findings are valid and suggest fixes/replies without editing files until confirmed); spec.condition is optional (bots and noise are filtered by default). "+
+			"This only shows a one-click prompt above the composer. Do not activate, repeat a declined offer or ask separately. Never schedule work or snooze on your own initiative. Use other actions only on explicit user instruction. "+
 			"For direct timers and review tasks only, if this message is one complete task, omit spec.reason. The server saves it exactly and keeps chat history. "+
 			"After a confirmation or clarification, set spec.reason to the original instruction with all constraints, or ask for it if unclear. "+
 			"Use action=run_agent for timed work or a GitHub review with this chat's tools and permissions. Verify continuation=here in the saved rule. "+

@@ -16,6 +16,11 @@ type discussionReader interface {
 	DiscussionSnapshot(context.Context, domain.ChangeRequest) (domain.SourceSnapshot, error)
 }
 
+const (
+	defaultDiscussionCondition = "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later."
+	defaultDiscussionReason    = "Разберу замечания, оценю, по делу ли они, и предложу варианты правок."
+)
+
 func hasReviewTarget(state domain.SessionSchedules, spec domain.ScheduleSpec) bool {
 	if spec.Discussion != "" {
 		_, ok := state.Discussions[spec.ReviewURL]
@@ -53,23 +58,35 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 	}
 	spec := *c.Spec
 	if spec.At != "" || spec.Zone != "" || spec.Daily || spec.BindingID != "" || spec.PlaybookID != "" || spec.PlaybookVersion != 0 ||
-		strings.TrimSpace(spec.Reason) == "" || utf8.RuneCountInString(spec.Reason) > 4000 || strings.ContainsRune(spec.Reason+spec.Condition, 0) {
+		strings.ContainsRune(spec.Reason+spec.Condition, 0) {
 		return domain.ErrBadRequest
 	}
 	if offer {
 		if spec.Discussion != "" {
 			return domain.ErrBadRequest
 		}
+		if strings.TrimSpace(spec.Reason) == "" {
+			spec.Reason = defaultDiscussionReason
+		}
+		if strings.TrimSpace(spec.Condition) == "" {
+			spec.Condition = defaultDiscussionCondition
+		}
 		spec.Discussion = "offer"
 	} else if spec.Discussion != "all" && spec.Discussion != "notify" && spec.Discussion != "work" {
 		return domain.ErrBadRequest
 	}
-	if spec.Discussion == "all" {
-		if spec.Condition != "" {
+	if utf8.RuneCountInString(spec.Reason) > 4000 || utf8.RuneCountInString(spec.Condition) > 1000 {
+		return domain.ErrBadRequest
+	}
+	switch spec.Discussion {
+	case "all":
+		if spec.Condition != "" || strings.TrimSpace(spec.Reason) == "" {
 			return domain.ErrBadRequest
 		}
-	} else if strings.TrimSpace(spec.Condition) == "" || utf8.RuneCountInString(spec.Condition) > 1000 {
-		return domain.ErrBadRequest
+	case "notify":
+		if strings.TrimSpace(spec.Condition) == "" || strings.TrimSpace(spec.Reason) == "" {
+			return domain.ErrBadRequest
+		}
 	}
 
 	validate := func(state domain.SessionSchedules) error {
@@ -134,15 +151,30 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 				return u, domain.ErrConflict
 			}
 			r, _ := state.Rule(c.RuleID)
-			r.Spec, r.State = spec, domain.ScheduleActive
+			resolved := spec
+			if resolved.Discussion == "work" {
+				if strings.TrimSpace(resolved.Condition) == "" {
+					resolved.Condition = r.Spec.Condition
+					if strings.TrimSpace(resolved.Condition) == "" {
+						resolved.Condition = defaultDiscussionCondition
+					}
+				}
+				if strings.TrimSpace(resolved.Reason) == "" {
+					resolved.Reason = r.Spec.Reason
+					if strings.TrimSpace(resolved.Reason) == "" {
+						resolved.Reason = defaultDiscussionReason
+					}
+				}
+			}
+			r.Spec, r.State = resolved, domain.ScheduleActive
 			r.Watch = &domain.ScheduleWatch{InitialHead: snap.Head, Head: snap.Head, Seen: snap.Published}
-			if spec.Condition != "" {
+			if resolved.Condition != "" {
 				if _, ok := e.drivers[s.Harness].(domain.OneShotCompleter); !ok || s.ModelID == "" {
 					return u, fmt.Errorf("%w: chat model unavailable for filtering", domain.ErrBadRequest)
 				}
 				r.FilterScope = ownerScope(s)
 			}
-			if spec.Discussion == "work" {
+			if resolved.Discussion == "work" {
 				if s.NativeSessionID == "" || s.PendingHandoffPath != "" || s.QueuePaused {
 					return u, domain.ErrConflict
 				}

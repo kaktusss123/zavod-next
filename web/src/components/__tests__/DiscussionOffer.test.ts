@@ -7,7 +7,7 @@ import { scheduleCardText } from "../../lib/schedulePresentation.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { activateSession, createTestStores, flushAll } from "./shellFixtures.js";
 
-async function render(gitlab = true) {
+async function render(gitlab = true, permissionMode?: string) {
   window.history.replaceState(null, "", "/");
   const url = gitlab ? "https://git.example.test/team/sub/project/-/merge_requests/125" : "https://github.com/org/repo/pull/125";
   const view: Schemas["SessionSchedules"] = {
@@ -16,7 +16,7 @@ async function render(gitlab = true) {
     rules: [{
       id: "offer", sessionId: "sess-1", revision: 7, state: "paused",
       spec: { reviewUrl: url, discussion: "offer", at: "", zone: "", daily: false,
-        condition: "Есть вопросы по коду", reason: "Проверь замечания" },
+        condition: "Есть вопросы по коду", reason: "Разберу замечания и предложу варианты" },
     }],
   };
   const getSessionSchedules = vi.fn(async () => structuredClone(view));
@@ -26,6 +26,9 @@ async function render(gitlab = true) {
   });
   const stores = createTestStores({ getSessionSchedules, changeSchedule });
   activateSession(stores);
+  if (permissionMode && stores.session.session) {
+    stores.session.session.permissionMode = permissionMode;
+  }
   stores.composer.setDraftText("node-local", "sess-1", "А что с миграциями?");
   const summary = stores.shell.getSessionSummary("node-local", "sess-1")!;
   summary.scheduleSeq = 7;
@@ -51,26 +54,30 @@ async function render(gitlab = true) {
   };
 }
 
-it("accepts all GitLab replies without sending the job, condition or composer draft", async () => {
+it("accepts GitLab watch in one click with proactive work mode without touching composer draft", async () => {
   const { offer, host, press, url, changeSchedule, getSessionSchedules, destroy } = await render();
   try {
     expect(offer()?.textContent).toContain("MR !125");
     expect(offer()?.textContent).toContain("git.example.test/team/sub/project");
+    expect(offer()?.textContent).toContain("Разберу замечания и предложу варианты");
+    expect(offer()?.querySelector('[role="radiogroup"]')).toBeNull();
     expect(getSessionSchedules).toHaveBeenCalledTimes(1);
     expect(changeSchedule).not.toHaveBeenCalled();
-    await press("Обо всём");
-    expect(offer()?.textContent).toContain("Без вызова ИИ");
-    await press("Уведомлять обо всех");
+
+    await press("Следить за MR !125");
     expect(changeSchedule).toHaveBeenCalledWith("node-local", "sess-1", {
       action: "accept_discussion", ruleId: "offer", expectedSeq: 7,
-      spec: { at: "", zone: "", daily: false, discussion: "all", reviewUrl: url, reason: "Комментарии и ревью" },
+      spec: {
+        at: "", zone: "", daily: false, discussion: "work", reviewUrl: url,
+        condition: "Есть вопросы по коду", reason: "Разберу замечания и предложу варианты",
+      },
     });
     expect(offer()).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>(".composer-textarea")?.value).toBe("А что с миграциями?");
   } finally { await destroy(); }
 });
 
-it("rejects silently and never presents the offer as a resumable paused schedule", async () => {
+it("rejects silently without touching draft and never presents the offer as a resumable paused schedule", async () => {
   const { offer, host, press, changeSchedule, destroy } = await render();
   try {
     host.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
@@ -84,81 +91,41 @@ it("rejects silently and never presents the offer as a resumable paused schedule
       action: "cancel", ruleId: "offer", expectedSeq: 7,
     });
     expect(offer()).toBeNull();
-  } finally { await destroy(); }
-});
-
-it("edits condition inline, preserves edits across collapse and mode switch, and submits only chosen authority", async () => {
-  const { offer, host, press, url, changeSchedule, destroy } = await render(false);
-  try {
-    expect(offer()?.textContent).toContain("PR #125");
-    // Opens on condition-filtered notify mode without pre-selecting auto-run.
-    expect(offer()?.getAttribute("data-mode")).toBe("notify");
-    expect(offer()?.textContent).toContain("Условие уведомления");
-    expect(offer()?.querySelector('[data-testid="discussion-reason-input"]')).toBeNull();
-    expect(offer()?.textContent).not.toContain("Разрешить автозапуск");
-
-    const condInput = offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!;
-    expect(condInput.value).toBe("Есть вопросы по коду");
-    condInput.value = "Нужны правки";
-    condInput.dispatchEvent(new Event("input", { bubbles: true }));
-    condInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    await flushAll();
-    expect(offer()?.getAttribute("data-expanded")).toBe("false");
-    await press("Следить за PR #125?");
-    expect(offer()?.getAttribute("data-expanded")).toBe("true");
-    expect(offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!.value).toBe("Нужны правки");
-    expect(changeSchedule).not.toHaveBeenCalled();
-
-    changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "unavailable"));
-    await press("Уведомлять по условию");
-    expect(changeSchedule.mock.calls[0][2].spec).toEqual({
-      reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "notify", reason: "Важные ответы",
-    });
-    expect(offer()?.textContent).toContain("Не удалось включить отбор");
-
-    await press("Автозапуск");
-    expect(offer()?.getAttribute("data-mode")).toBe("work");
-    expect(offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!.value).toBe("Нужны правки");
-    expect(offer()?.textContent).toContain("Задание агенту");
-    expect(offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-reason-input"]')!.value).toBe("Проверь замечания");
-    expect(offer()?.textContent).toContain("с его инструментами");
-    expect(changeSchedule).toHaveBeenCalledTimes(1);
-
-    await press("Разрешить автозапуск");
-    expect(changeSchedule.mock.calls[1][2].spec).toEqual({
-      reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "work", reason: "Проверь замечания",
-    });
     expect(host.querySelector<HTMLTextAreaElement>(".composer-textarea")?.value).toBe("А что с миграциями?");
   } finally { await destroy(); }
 });
 
-it("disables submit on empty or over-limit text and still allows switching to all replies", async () => {
-  const { offer, press, changeSchedule, destroy } = await render(false);
+it("keeps offer open on server error, surfaces elevated permission mode, and allows retry", async () => {
+  const { offer, host, press, url, changeSchedule, destroy } = await render(false, "full-access");
   try {
-    const condInput = offer()!.querySelector<HTMLTextAreaElement>('[data-testid="discussion-condition-input"]')!;
-    condInput.value = "   ";
-    condInput.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-    const submitBtn = () => offer()!.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-submit"]')!;
-    expect(submitBtn().disabled).toBe(true);
-    expect(offer()?.textContent).toContain("Укажите условие отбора");
+    expect(offer()?.textContent).toContain("PR #125");
+    expect(offer()?.querySelector('[data-testid="discussion-offer-permission"]')?.textContent).toContain("Полный доступ");
+    expect(offer()?.getAttribute("data-elevated")).toBe("true");
 
-    await press("Обо всём");
-    expect(submitBtn().disabled).toBe(false);
-    await press("Уведомлять обо всех");
-    expect(changeSchedule).toHaveBeenCalledTimes(1);
-    expect(changeSchedule.mock.calls[0][2].spec?.discussion).toBe("all");
+    changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "unavailable"));
+    await press("Следить за PR #125");
+    expect(offer()?.textContent).toContain("Не удалось включить отбор");
+    expect(offer()).not.toBeNull();
+
+    await press("Следить за PR #125");
+    expect(changeSchedule).toHaveBeenCalledTimes(2);
+    expect(changeSchedule.mock.calls[1][2].spec).toEqual({
+      reviewUrl: url, at: "", zone: "", daily: false,
+      condition: "Есть вопросы по коду", discussion: "work", reason: "Разберу замечания и предложу варианты",
+    });
+    expect(offer()).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>(".composer-textarea")?.value).toBe("А что с миграциями?");
   } finally { await destroy(); }
 });
 
-it("can dismiss a pending offer after its project is unlinked without another schedule change", async () => {
+it("can dismiss a pending offer after its project is unlinked without showing watch CTA", async () => {
   const { summary, view, offer, changeSchedule, press, destroy } = await render();
   try {
     view.discussionTargets = [];
     summary.changeRequests = [];
     await flushAll();
     expect(offer()?.textContent).toContain("наблюдение недоступно");
-    expect(offer()?.textContent).not.toContain("Уведомлять обо всех");
+    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeNull();
     await press("Отклонить предложение");
     expect(changeSchedule.mock.calls[0][2].action).toBe("cancel");
   } finally { await destroy(); }

@@ -173,8 +173,8 @@ func TestDiscussionOffer(t *testing.T) {
 					t.Fatalf("wrong replies: %+v", got)
 				}
 				waitUntil(t, 4*time.Second, "same chat", func() bool { return len(chat.inputs()) == 2 })
-				if !strings.Contains(chat.inputs()[1].Text, "check code") {
-					t.Fatal("missing edited instruction")
+				if !strings.Contains(chat.inputs()[1].Text, "check code") || !strings.Contains(chat.inputs()[1].Text, "Critically evaluate each finding") {
+					t.Fatalf("missing edited instruction or review guidance: %s", chat.inputs()[1].Text)
 				}
 				if err = chat.completeLatestTurn(ctx, "Done"); err != nil {
 					t.Fatal(err)
@@ -196,4 +196,41 @@ func TestDiscussionOffer(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("defaults", func(t *testing.T) {
+		ctx := t.Context()
+		model := &discussionDriver{scriptedDriver: newGuardedScheduleDriver()}
+		_, e, d, source, id := reviewChat(t, model.scriptedDriver, model)
+		if _, err := e.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "ready", Mode: domain.InputModeSend}); err != nil {
+			t.Fatal(err)
+		}
+		chat := d.latestSession(id)
+		source.set(domain.SourceSnapshot{Head: "a", Published: []string{"old"}}, nil)
+		// Agent may omit condition and reason; server fills safe review-assessment defaults.
+		proposal := domain.ScheduleChange{Action: "propose_discussion", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL}}
+		saved, err := e.OwnSchedules(ctx, id, &proposal)
+		if err != nil || len(saved.Rules) != 1 {
+			t.Fatalf("default proposal: %v %+v", err, saved)
+		}
+		rule := saved.Rules[0]
+		if rule.Spec.Condition == "" || rule.Spec.Reason == "" {
+			t.Fatalf("defaults not filled: %+v", rule.Spec)
+		}
+		if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
+			t.Fatal(err)
+		}
+		accept := domain.ScheduleChange{
+			Action:      "accept_discussion",
+			ExpectedSeq: saved.Seq,
+			RuleID:      rule.ID,
+			Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL},
+		}
+		if err := acceptScheduleChangeErr(ctx, e, id, accept); err != nil {
+			t.Fatalf("accept defaults: %v", err)
+		}
+		view, err := e.SessionSchedules(ctx, id)
+		if err != nil || len(view.Rules) != 1 || view.Rules[0].Work == nil || view.Rules[0].Spec.Condition == "" || view.Rules[0].Spec.Reason == "" {
+			t.Fatalf("accepted default watch: %v %+v", err, view)
+		}
+	})
 }
