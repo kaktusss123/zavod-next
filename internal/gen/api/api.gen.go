@@ -43,6 +43,24 @@ func (e ArchiveBlockReason) Valid() bool {
 	}
 }
 
+// Defines values for AtlassianAccessMode.
+const (
+	AtlassianAccessModeReadOnly  AtlassianAccessMode = "read_only"
+	AtlassianAccessModeReadWrite AtlassianAccessMode = "read_write"
+)
+
+// Valid indicates whether the value is a known member of the AtlassianAccessMode enum.
+func (e AtlassianAccessMode) Valid() bool {
+	switch e {
+	case AtlassianAccessModeReadOnly:
+		return true
+	case AtlassianAccessModeReadWrite:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AtlassianEdition.
 const (
 	AtlassianEditionCloud      AtlassianEdition = "cloud"
@@ -2324,10 +2342,14 @@ type ArchivePolicy struct {
 	Revision int64 `json:"revision"`
 }
 
+// AtlassianAccessMode defines model for AtlassianAccessMode.
+type AtlassianAccessMode string
+
 // AtlassianConnection defines model for AtlassianConnection.
 type AtlassianConnection struct {
-	Account string `json:"account"`
-	BaseUrl string `json:"baseUrl"`
+	AccessMode *AtlassianAccessMode `json:"accessMode,omitempty"`
+	Account    string               `json:"account"`
+	BaseUrl    string               `json:"baseUrl"`
 
 	// CloudId Cloud site ID for scoped API tokens
 	CloudId string           `json:"cloudId"`
@@ -2346,7 +2368,8 @@ type AtlassianEdition string
 
 // AtlassianLogin defines model for AtlassianLogin.
 type AtlassianLogin struct {
-	BaseUrl string `json:"baseUrl"`
+	AccessMode *AtlassianAccessMode `json:"accessMode,omitempty"`
+	BaseUrl    string               `json:"baseUrl"`
 
 	// CloudId Cloud site ID for scoped API tokens
 	CloudId *string          `json:"cloudId,omitempty"`
@@ -2358,7 +2381,7 @@ type AtlassianLogin struct {
 	// Scope Project or space keys, or a single "*" to permit all visible to this account
 	Scope []string `json:"scope"`
 
-	// Token Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope only.
+	// Token Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope or accessMode only.
 	Token *string `json:"token,omitempty"`
 }
 

@@ -212,6 +212,163 @@ func TestAtlassianPeerSettingsAndSessionMCP(t *testing.T) {
 	}
 }
 
+func TestAtlassianJiraWriteModeAndDowngradeMCP(t *testing.T) {
+	const token = "test-write-mode-credential"
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("missing Data Center credentials")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/jira/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"pm_bot","displayName":"PM Bot"}`)
+		case r.URL.Path == "/jira/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[{"id":"customfield_10101","name":"Epic Link","custom":true,"schema":{"custom":"com.pyxis.greenhopper.jira:gh-epic-link"}}]`)
+		case r.URL.Path == "/jira/rest/api/2/issue/createmeta/TEAM/issuetypes":
+			_, _ = fmt.Fprint(w, `{"values":[{"id":"10001","name":"DevTask"}]}`)
+		case r.URL.Path == "/jira/rest/api/2/priority":
+			_, _ = fmt.Fprint(w, `[{"name":"Medium"}]`)
+		case r.URL.Path == "/jira/rest/api/2/project/TEAM/components":
+			_, _ = fmt.Fprint(w, `[{"name":"Core"}]`)
+		case r.URL.Path == "/jira/rest/api/2/project/TEAM/versions":
+			_, _ = fmt.Fprint(w, `[{"name":"Pre-release","released":false,"archived":false}]`)
+		case r.URL.Path == "/jira/rest/api/2/issue" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"id":"501","key":"TEAM-55"}`)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"id":"501","key":"TEAM-55","fields":{"project":{"key":"TEAM"},"summary":"Created task","issuetype":{"name":"DevTask"},"status":{"name":"Задача в работе","statusCategory":{"key":"indeterminate"}},"issuelinks":[{"id":"707","type":{"name":"Blocks","outward":"blocks","inward":"is blocked by"},"outwardIssue":{"key":"TEAM-56","fields":{"summary":"Peer task","status":{"name":"Сделать"}}}}]}}`)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-56" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"id":"502","key":"TEAM-56","fields":{"project":{"key":"TEAM"},"summary":"Peer task","issuetype":{"name":"DevTask"},"status":{"name":"Сделать","statusCategory":{"key":"new"}}}}`)
+		case r.URL.Path == "/jira/rest/api/2/issueLinkType" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"issueLinkTypes":[{"id":"10","name":"Blocks","outward":"blocks","inward":"is blocked by"}]}`)
+		case r.URL.Path == "/jira/rest/api/2/issueLink" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/jira/rest/api/2/issueLink/707" && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55" && r.Method == http.MethodPut:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55/transitions" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"transitions":[{"id":"21","name":"Start","to":{"name":"Задача в работе","statusCategory":{"key":"indeterminate"}},"fields":{}}]}`)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55/transitions" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55/comment" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"id":"99","updated":"2026-12-21T16:00:00Z","author":{"displayName":"PM Bot"}}`)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer provider.Close()
+
+	hub, node, nodeID, _ := startPeerPayloadNodes(t, provider.Client().Transport)
+	id := createPeerPayloadSession(t, node, "jira-write")
+	sess, err := node.store.GetSession(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge, err := zavodmcp.Listen(node.atlassian, node.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	target := hub.baseURL + "/api/nodes/" + nodeID + "/atlassian"
+	call := func(method, path string, body any, status int) string {
+		t.Helper()
+		code, raw := httpJSON(t, method, path, "", body)
+		if code != status || strings.Contains(string(raw), token) {
+			t.Fatalf("settings status %d: %s", code, raw)
+		}
+		return string(raw)
+	}
+
+	// 1. Connect in default read_only mode.
+	login := domain.AtlassianLogin{Edition: "datacenter", BaseURL: provider.URL + "/jira", Scope: []string{"TEAM"}, Token: token}
+	if got := call("PUT", target+"/jira", login, 200); !strings.Contains(got, `"accessMode":"read_only"`) {
+		t.Fatalf("expected read_only default, got %s", got)
+	}
+
+	// Confluence rejects read_write.
+	badConf := domain.AtlassianLogin{Edition: "datacenter", BaseURL: provider.URL + "/jira", Scope: []string{"DOC"}, Token: token, AccessMode: domain.AtlassianAccessReadWrite}
+	call("PUT", target+"/confluence", badConf, 400)
+
+	connectMCP := func(ctx context.Context) *mcp.ClientSession {
+		t.Helper()
+		bin, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc := exec.CommandContext(ctx, bin, "mcp", "--session-dir", sess.WorkspaceDir)
+		proc.Env = append(os.Environ(), "ZAVOD_TEST_MCP_SOCKET="+bridge.Path)
+		proc.Stderr = os.Stderr
+		client, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, &mcp.CommandTransport{Command: proc}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+
+	// In read_only mode, only 2 viz + 4 read Jira tools = 6 tools are exposed.
+	roClient := connectMCP(ctx)
+	roTools, err := roClient.ListTools(ctx, nil)
+	if err != nil || len(roTools.Tools) != 6 {
+		t.Fatalf("read_only tools = %d (%v)", len(roTools.Tools), err)
+	}
+	_ = roClient.Close()
+
+	// 2. Switch to read_write reusing the stored token (no token sent).
+	enableWrite := domain.AtlassianLogin{Edition: "datacenter", BaseURL: provider.URL + "/jira", Scope: []string{"TEAM"}, AccessMode: domain.AtlassianAccessReadWrite}
+	if got := call("PUT", target+"/jira", enableWrite, 200); !strings.Contains(got, `"accessMode":"read_write"`) {
+		t.Fatalf("expected read_write, got %s", got)
+	}
+
+	// Fresh MCP session sees 2 viz + 4 read + 6 write/meta Jira tools = 12 tools.
+	rwClient := connectMCP(ctx)
+	defer func() { _ = rwClient.Close() }()
+	rwTools, err := rwClient.ListTools(ctx, nil)
+	if err != nil || len(rwTools.Tools) != 12 {
+		t.Fatalf("read_write tools = %d (%v)", len(rwTools.Tools), err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{atlassian.JiraGetMeta, map[string]any{"project": "TEAM"}, "DevTask"},
+		{atlassian.JiraCreateIssue, map[string]any{"project": "TEAM", "issueType": "DevTask", "summary": "Created task"}, "TEAM-55"},
+		{atlassian.JiraTransitionIssue, map[string]any{"key": "TEAM-55", "to": "Задача в работе"}, "Start"},
+		{atlassian.JiraComment, map[string]any{"key": "TEAM-55", "body": "Ready"}, `"commentId":"99"`},
+		{atlassian.JiraUpdateIssue, map[string]any{"key": "TEAM-55", "addLabels": []string{"pm"}}, "TEAM-55"},
+		{atlassian.JiraLinkIssues, map[string]any{"action": "link", "key": "TEAM-55", "targetKey": "TEAM-56", "linkType": "blocks"}, `"linkType":"Blocks"`},
+		{atlassian.JiraLinkIssues, map[string]any{"action": "unlink", "key": "TEAM-55", "linkId": "707"}, `"linkId":"707"`},
+	} {
+		res, err := rwClient.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("%s failed: %+v %v", tc.name, res, err)
+		}
+		raw := res.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(raw, tc.want) || strings.Contains(raw, token) {
+			t.Fatalf("%s unexpected output: %s", tc.name, raw)
+		}
+	}
+
+	// 3. Downgrade back to read_only: the already-running MCP session is immediately blocked on writes, while reads keep working.
+	disableWrite := domain.AtlassianLogin{Edition: "datacenter", BaseURL: provider.URL + "/jira", Scope: []string{"TEAM"}, AccessMode: domain.AtlassianAccessReadOnly}
+	call("PUT", target+"/jira", disableWrite, 200)
+
+	if res, err := rwClient.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.JiraComment, Arguments: map[string]any{"key": "TEAM-55", "body": "Blocked"}}); err == nil && !res.IsError {
+		t.Fatal("expected write call to be rejected immediately after downgrade to read_only")
+	}
+	if res, err := rwClient.CallTool(ctx, &mcp.CallToolParams{Name: atlassian.JiraIssue, Arguments: map[string]any{"key": "TEAM-55"}}); err != nil || res.IsError {
+		t.Fatalf("expected read call to keep working after downgrade, got %+v %v", res, err)
+	}
+}
+
 func TestSessionTaskEndToEndOverPeerAndManifest(t *testing.T) {
 	hub, node, nodeID, _ := startPeerPayloadNodes(t, nil)
 	sessionsURL := hub.baseURL + "/api/nodes/" + nodeID + "/sessions"

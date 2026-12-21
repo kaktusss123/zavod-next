@@ -3004,6 +3004,8 @@ export interface components {
             /** @description Present for a direct lookup even when the issue has no description */
             description?: string;
         };
+        /** @enum {string} */
+        AtlassianAccessMode: "read_only" | "read_write";
         AtlassianLogin: {
             edition: components["schemas"]["AtlassianEdition"];
             baseUrl: string;
@@ -3015,9 +3017,11 @@ export interface components {
             scope: string[];
             /**
              * Format: password
-             * @description Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope only.
+             * @description Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope or accessMode only.
              */
             token?: string;
+            /** @description Access level for MCP tools. Defaults to read_only; read_write is supported for Jira only. */
+            accessMode?: components["schemas"]["AtlassianAccessMode"];
         };
         AtlassianConnection: {
             edition: components["schemas"]["AtlassianEdition"];
@@ -3030,6 +3034,7 @@ export interface components {
             scope: string[];
             product: components["schemas"]["AtlassianProduct"];
             account: string;
+            accessMode?: components["schemas"]["AtlassianAccessMode"];
         };
         AtlassianStatus: {
             /** @description Products whose saved credentials could not be read on this node */
