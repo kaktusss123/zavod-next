@@ -20,7 +20,6 @@ afterEach(() => {
   }
   document.body.innerHTML = "";
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 async function flushMicrotasks(): Promise<void> {
@@ -47,7 +46,7 @@ const sampleTask = {
   url: "https://jira.example/browse/DP-4812",
 };
 
-const sampleCrq = {
+const sampleGitLabCrq = {
   provider: "gitlab" as const,
   host: "gitlab.example.com",
   repoPath: "org/nessie-instance",
@@ -58,6 +57,20 @@ const sampleCrq = {
   state: "open" as const,
   ciState: "running" as const,
   source: "branch" as const,
+  updatedAt: "2026-12-21T12:00:00Z",
+};
+
+const sampleGitHubCrq = {
+  provider: "github" as const,
+  host: "github.com",
+  repoPath: "kaktusss123/zavod-next",
+  number: 133,
+  projectName: "zavod-next",
+  title: "Move phone header task controls",
+  url: "https://github.com/kaktusss123/zavod-next/pull/133",
+  state: "merged" as const,
+  ciState: "passed" as const,
+  source: "action" as const,
   updatedAt: "2026-12-21T12:00:00Z",
 };
 
@@ -117,61 +130,135 @@ function mountCard(
   return host;
 }
 
-describe("SessionCard link layout (footer row + split preview)", () => {
-  it("uses single-line full-width title and footer chip row on active cards with task and CRQ", async () => {
-    const host = mountCard(
+describe("SessionCard unified footer link layout", () => {
+  it("shows expanded task key and formatted CRQ number (!N / #N) on active cards", async () => {
+    const gitlabHost = mountCard(
       makeSummary({
+        id: "sess-gl",
         status: "running",
         task: sampleTask,
-        changeRequests: [sampleCrq],
+        changeRequests: [sampleGitLabCrq],
+      }),
+    );
+    const githubHost = mountCard(
+      makeSummary({
+        id: "sess-gh",
+        status: "running",
+        changeRequests: [sampleGitHubCrq],
       }),
     );
     await flushMicrotasks();
 
-    const card = host.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-1"]');
-    expect(card?.getAttribute("data-links-layout")).toBe("footer");
+    const glCard = gitlabHost.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-gl"]');
+    expect(glCard?.getAttribute("data-links-layout")).toBe("footer");
+    expect(glCard?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("false");
 
-    const title = card?.querySelector<HTMLElement>(".zavod-animated-title");
-    expect(title?.getAttribute("data-multiline")).toBe("false");
-
-    const taskChip = card?.querySelector<HTMLAnchorElement>('[data-testid="session-task-badge"]');
+    const taskChip = glCard?.querySelector<HTMLAnchorElement>('[data-testid="session-task-badge"]');
     expect(taskChip?.getAttribute("data-task-badge-mode")).toBe("chip");
     expect(taskChip?.textContent).toContain("DP-4812");
     expect(taskChip?.href).toBe(sampleTask.url);
 
-    const crqBtn = card?.querySelector<HTMLButtonElement>('[data-testid="session-crq-btn-node-local-sess-1"]');
-    expect(crqBtn).not.toBeNull();
+    const glCrqBtn = glCard?.querySelector<HTMLButtonElement>('[data-testid="session-crq-btn-node-local-sess-gl"]');
+    expect(glCrqBtn?.textContent?.trim()).toBe("!92");
+
+    const ghCard = githubHost.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-gh"]');
+    expect(ghCard?.getAttribute("data-links-layout")).toBe("footer");
+    expect(ghCard?.querySelector('[data-testid="session-task-badge"]')).toBeNull();
+    const ghCrqBtn = ghCard?.querySelector<HTMLButtonElement>('[data-testid="session-crq-btn-node-local-sess-gh"]');
+    expect(ghCrqBtn?.textContent?.trim()).toBe("#133");
   });
 
-  it("uses footer row for waiting and calm cards without preview, and keeps multiline title when no links exist", async () => {
-    const waitingHost = mountCard(
+  it("shows +N label when a session has multiple change requests", async () => {
+    const fiveCrqs = Array.from({ length: 5 }, (_, idx) => ({
+      ...sampleGitLabCrq,
+      number: 90 + idx,
+      url: `https://gitlab.example.com/org/nessie-instance/-/merge_requests/${90 + idx}`,
+    }));
+    const host = mountCard(
       makeSummary({
-        id: "sess-wait",
-        status: "waiting_input",
-        pendingDialogsCount: 1,
-        changeRequests: [sampleCrq],
+        id: "sess-multi",
+        status: "running",
+        task: sampleTask,
+        changeRequests: fiveCrqs,
       }),
     );
-    const plainHost = mountCard(
+    await flushMicrotasks();
+
+    const crqBtn = host.querySelector<HTMLButtonElement>('[data-testid="session-crq-btn-node-local-sess-multi"]');
+    expect(crqBtn?.textContent?.trim()).toBe("+5");
+  });
+
+  it("clamps preview to 1 line and uses the same expanded footer row on finished cards (desktop and phone)", async () => {
+    const fiveCrqs = Array.from({ length: 5 }, (_, idx) => ({
+      ...sampleGitLabCrq,
+      number: 100 + idx,
+      url: `https://gitlab.example.com/org/nessie-instance/-/merge_requests/${100 + idx}`,
+    }));
+    const summary = makeSummary({
+      id: "sess-done",
+      status: "idle",
+      task: sampleTask,
+      changeRequests: fiveCrqs,
+      result: {
+        turnId: "t-1",
+        status: "completed",
+        text: "Готово: Jira переведена, MR в argo-deploy опубликован",
+      },
+    });
+
+    for (const isPhone of [false, true]) {
+      const host = mountCard(summary, { isPhone });
+      await flushMicrotasks();
+
+      const card = host.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-done"]');
+      expect(card?.getAttribute("data-links-layout")).toBe("footer");
+      expect(card?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("false");
+
+      const preview = card?.querySelector<HTMLElement>(".zavod-card-preview");
+      expect(preview?.getAttribute("data-preview-lines")).toBe("1");
+      expect(preview?.classList.contains("is-single-line")).toBe(true);
+
+      const taskBadge = card?.querySelector<HTMLElement>('[data-testid="session-task-badge"]');
+      expect(taskBadge?.getAttribute("data-task-badge-mode")).toBe("chip");
+      expect(taskBadge?.textContent).toContain("DP-4812");
+
+      const crqBtn = card?.querySelector<HTMLButtonElement>('[data-testid="session-crq-btn-node-local-sess-done"]');
+      expect(crqBtn?.textContent?.trim()).toBe("+5");
+    }
+  });
+
+  it("keeps 2-line preview on finished cards without links and multiline title on plain running cards", async () => {
+    const donePlainHost = mountCard(
       makeSummary({
-        id: "sess-plain",
+        id: "sess-done-plain",
+        status: "idle",
+        result: {
+          turnId: "t-1",
+          status: "completed",
+          text: "Готово: две строки предпросмотра, когда нет задачи и CRQ",
+        },
+      }),
+    );
+    const runPlainHost = mountCard(
+      makeSummary({
+        id: "sess-run-plain",
         status: "running",
       }),
     );
     await flushMicrotasks();
 
-    const waitingCard = waitingHost.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-wait"]');
-    expect(waitingCard?.getAttribute("data-links-layout")).toBe("footer");
-    expect(waitingCard?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("false");
-    expect(waitingCard?.querySelector('[data-testid="session-task-badge"]')).toBeNull();
-    expect(waitingCard?.querySelector('[data-testid="session-crq-btn-node-local-sess-wait"]')).not.toBeNull();
+    const doneCard = donePlainHost.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-done-plain"]');
+    expect(doneCard?.getAttribute("data-links-layout")).toBeNull();
+    const preview = doneCard?.querySelector<HTMLElement>(".zavod-card-preview");
+    expect(preview?.getAttribute("data-preview-lines")).toBe("2");
+    expect(preview?.classList.contains("is-single-line")).toBe(false);
 
-    const plainCard = plainHost.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-plain"]');
-    expect(plainCard?.getAttribute("data-links-layout")).toBeNull();
-    expect(plainCard?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("true");
+    const runCard = runPlainHost.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-run-plain"]');
+    expect(runCard?.getAttribute("data-links-layout")).toBeNull();
+    expect(runCard?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("true");
   });
 
-  it("keeps snoozed cards on multiline title and corner icon-only links so snooze schedule fits", async () => {
+  it("uses the same expanded footer row on snoozed cards with links", async () => {
     const snooze = new SnoozeStore();
     try {
       snooze.snoozeTimed("node-local", "sess-snoozed", Date.parse("2026-12-22T10:00:00Z"));
@@ -180,125 +267,25 @@ describe("SessionCard link layout (footer row + split preview)", () => {
           id: "sess-snoozed",
           status: "idle",
           task: sampleTask,
-          changeRequests: [sampleCrq],
+          changeRequests: [sampleGitLabCrq],
         }),
         { snooze },
       );
       await flushMicrotasks();
 
       const card = host.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-snoozed"]');
-      expect(card?.getAttribute("data-links-layout")).toBe("corner");
-      expect(card?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("true");
+      expect(card?.getAttribute("data-links-layout")).toBe("footer");
+      expect(card?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("false");
       expect(card?.querySelector('[data-testid="card-snooze-until"]')).not.toBeNull();
 
-      const taskIcon = card?.querySelector<HTMLElement>('[data-testid="session-task-badge"]');
-      expect(taskIcon?.getAttribute("data-task-badge-mode")).toBe("icon");
-      expect(taskIcon?.textContent?.trim()).toBe("");
+      const taskBadge = card?.querySelector<HTMLElement>('[data-testid="session-task-badge"]');
+      expect(taskBadge?.getAttribute("data-task-badge-mode")).toBe("chip");
+      expect(taskBadge?.textContent).toContain("DP-4812");
+
+      const crqBtn = card?.querySelector<HTMLButtonElement>('[data-testid="session-crq-btn-node-local-sess-snoozed"]');
+      expect(crqBtn?.textContent?.trim()).toBe("!92");
     } finally {
       snooze.destroy();
     }
-  });
-
-  it("splits desktop preview into full-width line 1 and corner-sharing line 2, re-splitting on resize", async () => {
-    const resizeCallbacks: ResizeObserverCallback[] = [];
-    class FakeResizeObserver {
-      constructor(cb: ResizeObserverCallback) {
-        resizeCallbacks.push(cb);
-      }
-      observe(): void {}
-      unobserve(): void {}
-      disconnect(): void {}
-    }
-    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
-
-    let titleWidth = 230;
-    const linksWidth = 80;
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => {
-      return {
-        font: "",
-        measureText: (value: string) => ({ width: Array.from(value).length * 10 }),
-      } as unknown as CanvasRenderingContext2D;
-    });
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains("zavod-card-title-row") ? titleWidth : 0;
-    });
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains("zavod-card-links") ? linksWidth : 0;
-    });
-    const origGetComputedStyle = window.getComputedStyle.bind(window);
-    vi.spyOn(window, "getComputedStyle").mockImplementation((el: Element) => {
-      const base = origGetComputedStyle(el);
-      if (el instanceof HTMLElement && el.classList.contains("zavod-card-preview")) {
-        return {
-          ...base,
-          fontStyle: "normal",
-          fontWeight: "400",
-          fontSize: "14.625px",
-          fontFamily: "system-ui, sans-serif",
-        } as CSSStyleDeclaration;
-      }
-      return base;
-    });
-
-    const previewText = "nessie-instance !92 (6b2e06a8): кодсканирование упало";
-    const host = mountCard(
-      makeSummary({
-        id: "sess-done",
-        status: "idle",
-        task: sampleTask,
-        changeRequests: [sampleCrq],
-        result: { turnId: "t-1", status: "completed", text: previewText },
-      }),
-    );
-    await flushMicrotasks();
-
-    const card = host.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-done"]');
-    expect(card?.getAttribute("data-links-layout")).toBe("corner");
-    expect(card?.querySelector(".zavod-animated-title")?.getAttribute("data-multiline")).toBe("false");
-    expect(card?.querySelector('[data-testid="session-task-badge"]')?.getAttribute("data-task-badge-mode")).toBe("icon");
-
-    const preview = card?.querySelector<HTMLElement>(".zavod-card-preview");
-    expect(preview?.getAttribute("data-preview-split")).toBe("true");
-    expect(preview?.querySelector(".zavod-card-preview-l1")?.textContent).toBe("nessie-instance !92");
-    expect(preview?.querySelector(".zavod-card-preview-l2")?.textContent).toBe("(6b2e06a8): кодсканирование упало");
-    expect(preview?.textContent?.replace(/\s+/g, " ").trim()).toBe(previewText);
-
-    // Narrow sidebar triggers re-split via ResizeObserver
-    titleWidth = 170;
-    for (const cb of resizeCallbacks) {
-      cb([], {} as ResizeObserver);
-    }
-    await flushMicrotasks();
-    expect(preview?.querySelector(".zavod-card-preview-l1")?.textContent).toBe("nessie-instance");
-    expect(preview?.querySelector(".zavod-card-preview-l2")?.textContent).toBe("!92 (6b2e06a8): кодсканирование упало");
-  });
-
-  it("keeps phone preview unsplit so 44px corner targets never collide with line 1", async () => {
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => {
-      return {
-        font: "",
-        measureText: (value: string) => ({ width: Array.from(value).length * 10 }),
-      } as unknown as CanvasRenderingContext2D;
-    });
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(260);
-    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(96);
-
-    const host = mountCard(
-      makeSummary({
-        id: "sess-phone",
-        status: "idle",
-        task: sampleTask,
-        changeRequests: [sampleCrq],
-        result: { turnId: "t-1", status: "completed", text: "nessie-instance !92 (6b2e06a8): кодсканирование упало" },
-      }),
-      { isPhone: true },
-    );
-    await flushMicrotasks();
-
-    const card = host.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-phone"]');
-    expect(card?.getAttribute("data-links-layout")).toBe("corner");
-    const preview = card?.querySelector<HTMLElement>(".zavod-card-preview");
-    expect(preview?.getAttribute("data-preview-split")).toBeNull();
-    expect(preview?.querySelector(".zavod-card-preview-l1")).toBeNull();
   });
 });

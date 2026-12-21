@@ -126,7 +126,7 @@ describe("CRQ badges & Forge integrations UI", () => {
     expect(btn).not.toBeNull();
     expect(btn?.getAttribute("data-crq-state")).toBe("open");
     expect(btn?.getAttribute("data-crq-ci")).toBe("failed");
-    expect(btn?.textContent).toContain("2");
+    expect(btn?.textContent?.trim()).toBe("+2");
     const task = host.querySelector<HTMLAnchorElement>('[data-testid="session-task-badge"]');
     expect(task?.href).toBe(item.task?.url);
     expect(task?.getAttribute("aria-label")).toContain("WEB-47");
