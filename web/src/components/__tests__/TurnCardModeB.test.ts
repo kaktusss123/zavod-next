@@ -1490,4 +1490,135 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(Boolean(steerBubble.compareDocumentPosition(activeSeries) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     unmount(postCard);
   });
+
+  it("folds mid-turn subagent_wake steers inside a single work spoiler while keeping standalone wake headers and delivery issues visible", () => {
+    // 1. Multiple mid-turn subagent wakes inside one user turn collapse into a single fold with total duration.
+    const multiWakeEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-21T17:36:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Run $arena with neon and opus", inputMode: "send", deliveryAttemptId: "att-main", deliveryState: "delivered" }, { createdAt: "2026-12-21T17:36:00.000Z" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-1", category: "subagent", name: "zavod_create_session", status: "completed", summary: "launch neon & opus" }, { createdAt: "2026-12-21T17:36:30.000Z" }),
+      makeEvent(4, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] neon\n\nNeon details", inputMode: "steer", deliveryAttemptId: "att-w1", deliveryState: "delivered" }, { createdAt: "2026-12-21T17:37:34.000Z" }),
+      makeEvent(5, { kind: "turn", status: "started", deliveryAttemptId: "att-w1", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T17:37:34.000Z" }),
+      makeEvent(6, { kind: "tool_call", toolCallId: "tc-2", category: "read", name: "read_file", status: "completed", summary: "neon.md" }, { createdAt: "2026-12-21T17:38:00.000Z" }),
+      makeEvent(7, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] opus\n\nOpus details", inputMode: "steer", deliveryAttemptId: "att-w2", deliveryState: "delivered" }, { createdAt: "2026-12-21T17:38:40.000Z" }),
+      makeEvent(8, { kind: "turn", status: "started", deliveryAttemptId: "att-w2", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T17:38:40.000Z" }),
+      makeEvent(9, { kind: "tool_call", toolCallId: "tc-3", category: "read", name: "read_file", status: "completed", summary: "opus.md" }, { createdAt: "2026-12-21T17:40:00.000Z" }),
+      makeEvent(10, { kind: "message", role: "assistant", text: "I would pick option B from Neon.", messageId: "m-final" }, { createdAt: "2026-12-21T17:45:08.000Z" }),
+      makeEvent(11, { kind: "turn", status: "completed" }, { createdAt: "2026-12-21T17:45:08.000Z" }),
+    ];
+    const [multiWakeTurn] = projectStreamTurns(multiWakeEvents, "sess-1:root", { sessionId: "sess-1" });
+    const card = mount(TurnCard, { target, props: { turn: multiWakeTurn, streams: [makeStream()], allEvents: multiWakeEvents } });
+    flushSync();
+
+    const folds = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]'));
+    expect(folds).toHaveLength(1);
+    expect(folds[0].textContent?.trim()).toBe("Работа заняла 9 мин 8 с");
+    expect(folds[0].getAttribute("aria-expanded")).toBe("false");
+    expect(target.querySelectorAll('[data-testid="subagent-wake-divider"]')).toHaveLength(0);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).not.toBeNull();
+    expect(target.textContent).toContain("I would pick option B from Neon.");
+
+    // Expanding the single work spoiler reveals both wakes in order and keeps them collapsible inside.
+    folds[0].click();
+    flushSync();
+    expect(folds[0].getAttribute("aria-expanded")).toBe("true");
+    const wakes = Array.from(target.querySelectorAll<HTMLElement>('[data-message-origin="subagent_wake"]'));
+    expect(wakes).toHaveLength(2);
+    expect(wakes.every((el) => el.closest('[data-fold-work-segment="true"]') !== null)).toBe(true);
+    const workSegments = target.querySelectorAll('[data-fold-work-segment="true"]');
+    expect(workSegments).toHaveLength(5);
+    const track = target.querySelector<HTMLElement>(".fold-track.is-expanded")!;
+    // Row 1 = user message; rows 2..6 = 5 folded work segments (3 action groups + 2 wakes).
+    expect(track.style.gridRow).toBe("2 / span 5");
+    const wakeToggles = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="subagent-wake-toggle"]'));
+    wakeToggles[0].click();
+    flushSync();
+    expect(target.querySelector('[data-testid="subagent-wake-body"]')?.textContent).toContain("Neon details");
+    unmount(card);
+
+    // 2. Real user steer still splits work phases while mid-turn wakes stay folded inside their phase;
+    //    when a folded wake is the final work item before the answer, expanding hides the duplicate divider.
+    const mixedEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-21T10:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Start task", inputMode: "send", deliveryAttemptId: "att-m", deliveryState: "delivered" }, { createdAt: "2026-12-21T10:00:00.000Z" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T10:00:20.000Z" }),
+      makeEvent(4, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] first", inputMode: "steer", deliveryAttemptId: "att-w1", deliveryState: "delivered" }, { createdAt: "2026-12-21T10:01:00.000Z" }),
+      makeEvent(5, { kind: "turn", status: "started", deliveryAttemptId: "att-w1", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T10:01:00.000Z" }),
+      makeEvent(6, { kind: "tool_call", toolCallId: "tc-2", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T10:01:30.000Z" }),
+      makeEvent(7, { kind: "message", role: "user", text: "Also compare costs", inputMode: "steer", deliveryAttemptId: "att-user-steer", deliveryState: "delivered" }, { createdAt: "2026-12-21T10:02:00.000Z" }),
+      makeEvent(8, { kind: "turn", status: "started", deliveryAttemptId: "att-user-steer", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T10:02:00.000Z" }),
+      makeEvent(9, { kind: "tool_call", toolCallId: "tc-3", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T10:02:30.000Z" }),
+      makeEvent(10, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] second", inputMode: "steer", deliveryAttemptId: "att-w2", deliveryState: "delivered" }, { createdAt: "2026-12-21T10:03:00.000Z" }),
+      makeEvent(11, { kind: "turn", status: "started", deliveryAttemptId: "att-w2", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T10:03:00.000Z" }),
+      makeEvent(12, { kind: "message", role: "assistant", text: "Compared both.", messageId: "m-final" }, { createdAt: "2026-12-21T10:03:30.000Z" }),
+      makeEvent(13, { kind: "turn", status: "completed" }, { createdAt: "2026-12-21T10:03:30.000Z" }),
+    ];
+    const [mixedTurn] = projectStreamTurns(mixedEvents, "sess-1:root", { sessionId: "sess-1" });
+    const mixedCard = mount(TurnCard, { target, props: { turn: mixedTurn, streams: [makeStream()], allEvents: mixedEvents } });
+    flushSync();
+
+    const mixedFolds = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]'));
+    expect(mixedFolds.map((btn) => btn.textContent?.trim())).toEqual([
+      "Работа заняла 2 мин",
+      "Работа заняла 1 мин 30 с",
+    ]);
+    const userSteer = target.querySelector<HTMLElement>('[data-delivery-attempt-id="att-user-steer"]')!;
+    expect(userSteer).not.toBeNull();
+    expect(userSteer.closest("[data-fold-work-segment]")).toBeNull();
+    expect(target.querySelectorAll('[data-testid="subagent-wake-divider"]')).toHaveLength(0);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).not.toBeNull();
+
+    mixedFolds[1].click();
+    flushSync();
+    expect(target.querySelectorAll('[data-testid="subagent-wake-divider"]')).toHaveLength(1);
+    expect(target.querySelector('[data-testid="turn-fold-divider"]')).toBeNull();
+    unmount(mixedCard);
+
+    // 3. Standalone subagent_wake turn keeps its leading divider outside the fold, while folding any subsequent mid-turn wake.
+    const standaloneWakeEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-21T11:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] primary", inputMode: "send", deliveryAttemptId: "att-root-wake", deliveryState: "delivered" }, { createdAt: "2026-12-21T11:00:00.000Z" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T11:00:10.000Z" }),
+      makeEvent(4, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] secondary", inputMode: "steer", deliveryAttemptId: "att-mid-wake", deliveryState: "delivered" }, { createdAt: "2026-12-21T11:00:25.000Z" }),
+      makeEvent(5, { kind: "turn", status: "started", deliveryAttemptId: "att-mid-wake", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T11:00:25.000Z" }),
+      makeEvent(6, { kind: "tool_call", toolCallId: "tc-2", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T11:00:40.000Z" }),
+      makeEvent(7, { kind: "message", role: "assistant", text: "Standalone wake summary.", messageId: "m-final" }, { createdAt: "2026-12-21T11:01:00.000Z" }),
+      makeEvent(8, { kind: "turn", status: "completed" }, { createdAt: "2026-12-21T11:01:00.000Z" }),
+    ];
+    const [standaloneWakeTurn] = projectStreamTurns(standaloneWakeEvents, "sess-1:root", { sessionId: "sess-1" });
+    const standaloneCard = mount(TurnCard, { target, props: { turn: standaloneWakeTurn, streams: [makeStream()], allEvents: standaloneWakeEvents } });
+    flushSync();
+
+    const standaloneFolds = Array.from(target.querySelectorAll<HTMLButtonElement>('[data-testid="turn-summary-fold"]'));
+    expect(standaloneFolds).toHaveLength(1);
+    expect(standaloneFolds[0].textContent?.trim()).toBe("Работа заняла 1 мин");
+    const visibleWakes = Array.from(target.querySelectorAll<HTMLElement>('[data-message-origin="subagent_wake"]'));
+    expect(visibleWakes).toHaveLength(1);
+    expect(visibleWakes[0].dataset.deliveryAttemptId).toBe("att-root-wake");
+    expect(visibleWakes[0].closest("[data-fold-work-segment]")).toBeNull();
+    expect(Boolean(visibleWakes[0].compareDocumentPosition(standaloneFolds[0]) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    unmount(standaloneCard);
+
+    // 4. Mid-turn subagent_wake with a delivery problem stays visible outside the fold so errors are never hidden.
+    const failedWakeEvents: StreamEvent[] = [
+      makeEvent(1, { kind: "turn", status: "started" }, { createdAt: "2026-12-21T12:00:00.000Z" }),
+      makeEvent(2, { kind: "message", role: "user", text: "Start task", inputMode: "send", deliveryAttemptId: "att-m", deliveryState: "delivered" }, { createdAt: "2026-12-21T12:00:00.000Z" }),
+      makeEvent(3, { kind: "tool_call", toolCallId: "tc-1", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T12:00:10.000Z" }),
+      makeEvent(4, { kind: "message", role: "user", origin: "subagent_wake", text: "[Subagent completed] lost", inputMode: "steer", deliveryAttemptId: "att-w-err", deliveryState: "uncertain" }, { createdAt: "2026-12-21T12:00:20.000Z" }),
+      makeEvent(5, { kind: "turn", status: "started", deliveryAttemptId: "att-w-err", deliveryEvidence: "registered" }, { createdAt: "2026-12-21T12:00:20.000Z" }),
+      makeEvent(6, { kind: "tool_call", toolCallId: "tc-2", category: "read", name: "read_file", status: "completed" }, { createdAt: "2026-12-21T12:00:30.000Z" }),
+      makeEvent(7, { kind: "message", role: "assistant", text: "Done anyway.", messageId: "m-final" }, { createdAt: "2026-12-21T12:00:40.000Z" }),
+      makeEvent(8, { kind: "turn", status: "completed" }, { createdAt: "2026-12-21T12:00:40.000Z" }),
+    ];
+    const [failedWakeTurn] = projectStreamTurns(failedWakeEvents, "sess-1:root", { sessionId: "sess-1" });
+    const failedCard = mount(TurnCard, { target, props: { turn: failedWakeTurn, streams: [makeStream()], allEvents: failedWakeEvents } });
+    flushSync();
+
+    const failedWakeEl = target.querySelector<HTMLElement>('[data-delivery-attempt-id="att-w-err"]')!;
+    expect(failedWakeEl).not.toBeNull();
+    expect(failedWakeEl.closest("[data-fold-work-segment]")).toBeNull();
+    expect(target.querySelector('[data-testid="subagent-wake-delivery-note"]')).not.toBeNull();
+    expect(target.querySelectorAll('[data-testid="turn-summary-fold"]')).toHaveLength(2);
+    unmount(failedCard);
+  });
 });
