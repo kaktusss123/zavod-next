@@ -42,13 +42,26 @@ func validJiraLookup(site string, result domain.JiraLookupResult) bool {
 	return true
 }
 
+func prepareAtlassianPeerCommand(cmd domain.AtlassianCommand) domain.AtlassianCommand {
+	if cmd.Login == nil || cmd.Login.AccessMode != domain.AtlassianAccessReadOnly {
+		return cmd
+	}
+	// Omit the default read_only mode on the wire so older peer nodes using
+	// strict JSON decoding continue to accept read-only connect/scope updates,
+	// while explicit read_write still fails closed on unsupported peers.
+	loginCopy := *cmd.Login
+	loginCopy.AccessMode = ""
+	cmd.Login = &loginCopy
+	return cmd
+}
+
 func (h *Hub) ManageAtlassian(ctx context.Context, nodeID string, cmd domain.AtlassianCommand) (domain.AtlassianStatus, error) {
 	pc, ok := h.getPeer(nodeID)
 	if !ok {
 		return domain.AtlassianStatus{}, domain.ErrNodeOffline
 	}
 	var status domain.AtlassianStatus
-	if err := h.callStrictRPCOnPeer(ctx, pc, methodAtlassian, cmd, nil, &status); err != nil {
+	if err := h.callStrictRPCOnPeer(ctx, pc, methodAtlassian, prepareAtlassianPeerCommand(cmd), nil, &status); err != nil {
 		return domain.AtlassianStatus{}, err
 	}
 	if status.Connections == nil {

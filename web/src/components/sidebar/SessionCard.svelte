@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { openSessionSchedules } from "../feed/SessionSchedules.svelte";
   import { backgroundLabel, isScheduleFailure, scheduleLabel, scheduleCardText } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
@@ -49,6 +49,12 @@
     parseCustomSnoozeDuration,
     type SnoozeStore,
   } from "../../stores/snooze.svelte.js";
+  import {
+    createCanvasTextMeasurer,
+    readElementFont,
+    splitPreviewLines,
+    type PreviewLineSplit,
+  } from "../../lib/previewLineSplit.js";
   import { normalizeNodeColorId, resolveNodeIconWithLocality } from "../../lib/nodeIcons.js";
   import AnimatedSessionTitle from "../ui/AnimatedSessionTitle.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
@@ -125,6 +131,10 @@
   let customSnoozeDraft = $state("");
   let snoozeMenuEl = $state<HTMLDivElement | null>(null);
   let customSnoozeInputEl = $state<HTMLInputElement | null>(null);
+  let titleRowEl = $state<HTMLDivElement | null>(null);
+  let previewEl = $state<HTMLParagraphElement | null>(null);
+  let linksEl = $state<HTMLDivElement | null>(null);
+  let previewSplit = $state<PreviewLineSplit | null>(null);
   const tone = $derived(classifySessionTone(item));
   const isRunningTone = $derived(tone === "running");
   const snoozeEntry = $derived(
@@ -369,6 +379,66 @@
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
   );
   const previewVisible = $derived(showPreview && !snoozeEntry);
+  const hasLinks = $derived(Boolean(item.task || crqSummary));
+  // Cards without a preview or snooze line keep a single full-width title and
+  // place the linked task key + CRQ badge in a compact bottom row so badges
+  // never narrow both lines of a multiline title or grow card height.
+  const useFooterLinksRow = $derived(
+    !previewVisible && !snoozeUntilLabel && hasLinks,
+  );
+  // Desktop preview cards split line 1 across the full card width while line 2
+  // yields to the bottom-right badges; phone keeps subgrid for 44px hit targets.
+  const useSplitPreview = $derived(
+    previewVisible && hasLinks && !isPhone && !snoozeUntilLabel,
+  );
+  const linksLayout = $derived<"footer" | "corner" | undefined>(
+    useFooterLinksRow ? "footer" : hasLinks ? "corner" : undefined,
+  );
+
+  $effect(() => {
+    const text = sanitizedPreview;
+    if (!useSplitPreview || !text || !titleRowEl || !previewEl || !linksEl) {
+      previewSplit = null;
+      return;
+    }
+    const widthSource = titleRowEl;
+    const textEl = previewEl;
+    const badgesEl = linksEl;
+
+    const recompute = () => {
+      const fullWidth = widthSource.clientWidth;
+      if (fullWidth <= 0) {
+        previewSplit = null;
+        return;
+      }
+      const measurer = createCanvasTextMeasurer(readElementFont(textEl));
+      if (!measurer) {
+        previewSplit = null;
+        return;
+      }
+      const linksWidth = badgesEl.offsetWidth;
+      const tailWidth = Math.max(0, fullWidth - linksWidth - 8);
+      const next = splitPreviewLines(text, fullWidth, tailWidth, measurer);
+      const prev = untrack(() => previewSplit);
+      if (
+        !prev ||
+        prev.line1 !== next.line1 ||
+        prev.line2 !== next.line2 ||
+        prev.separator !== next.separator
+      ) {
+        previewSplit = next;
+      }
+    };
+
+    recompute();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(recompute);
+    observer.observe(widthSource);
+    observer.observe(badgesEl);
+    return () => observer.disconnect();
+  });
   const showSnoozeAction = $derived(
     !isArchived && Boolean(snooze) && (snoozeEntry !== null || !isRunningTone),
   );
@@ -431,19 +501,29 @@
   {/if}
 {/snippet}
 
-{#snippet taskBadge(task: Schemas["SessionTask"])}
+{#snippet taskBadge(task: Schemas["SessionTask"], showKey: boolean)}
   {@const label = `${task.source === "jira" ? "Jira" : "Задача"} ${task.key}`}
-  <Tooltip text={label} detail={task.title} placement="right" disabled={isPhone}>
+  <Tooltip
+    text={label}
+    detail={task.title}
+    placement={showKey ? "top" : "right"}
+    disabled={isPhone}
+    class={showKey ? "min-w-0 max-w-full" : ""}
+  >
     {#if taskHref && !isPhone}
       <a
         data-testid="session-task-badge"
+        data-task-badge-mode={showKey ? "chip" : "icon"}
         href={taskHref}
         target="_blank"
         rel="noopener noreferrer"
         aria-label={`${label} · новая вкладка`}
-        class="zavod-card-link-btn"
+        class="zavod-card-link-btn {showKey ? 'zavod-card-task-chip' : ''}"
       >
         <SessionTaskMark {task} size={13} />
+        {#if showKey}
+          <span class="zavod-card-task-key">{task.key}</span>
+        {/if}
       </a>
     {:else}
       <Popover.Root>
@@ -453,10 +533,14 @@
               {...props}
               type="button"
               data-testid="session-task-badge"
+              data-task-badge-mode={showKey ? "chip" : "icon"}
               aria-label={label}
-              class="zavod-card-link-btn"
+              class="zavod-card-link-btn {showKey ? 'zavod-card-task-chip' : ''}"
             >
               <SessionTaskMark {task} size={13} />
+              {#if showKey}
+                <span class="zavod-card-task-key">{task.key}</span>
+              {/if}
             </button>
           {/snippet}
         </Popover.Trigger>
@@ -646,6 +730,7 @@
   data-snooze-woken={isSnoozeWoken ? "true" : undefined}
   data-active={active ? "true" : "false"}
   data-phone={isPhone ? "true" : undefined}
+  data-links-layout={linksLayout}
   data-snooze-menu-open={snoozeMenuOpen ? "true" : undefined}
   data-status-group-gap={statusGroupGap ? "true" : undefined}
   class="zavod-session-card {statusGroupGap ? 'mt-2' : ''}"
@@ -806,13 +891,13 @@
               {/if}
             </div>
 
-            <!-- Line 2: full-width title (1 line with preview, up to 2 lines without preview; never clipped by top-right actions) -->
-            <div class="zavod-card-title-row">
+            <!-- Line 2: full-width title (1 line with preview or footer links row, up to 2 lines otherwise) -->
+            <div bind:this={titleRowEl} class="zavod-card-title-row">
               <AnimatedSessionTitle
                 text={item.title || item.id}
                 sessionKey={addressKey}
                 generating={showTitleGenerating}
-                multiline={!previewVisible}
+                multiline={!previewVisible && !useFooterLinksRow}
                 class="zavod-card-title"
               />
               <span class="sr-only">
@@ -839,8 +924,19 @@
 
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}
-              <p class="zavod-card-preview">
-                {sanitizedPreview}
+              <p
+                bind:this={previewEl}
+                data-preview-split={previewSplit ? "true" : undefined}
+                class="zavod-card-preview {previewSplit ? 'is-split' : ''}"
+              >
+                {#if previewSplit}
+                  {#if previewSplit.line1 !== null}
+                    <span class="zavod-card-preview-l1">{previewSplit.line1}</span>{previewSplit.separator}
+                  {/if}
+                  <span class="zavod-card-preview-l2">{previewSplit.line2}</span>
+                {:else}
+                  {sanitizedPreview}
+                {/if}
               </p>
             {/if}
 
@@ -901,10 +997,10 @@
     </button>
   {/if}
 
-  {#if item.task || crqSummary}
-    <div class="zavod-card-links">
+  {#if hasLinks}
+    <div bind:this={linksEl} class="zavod-card-links">
       {#if item.task}
-        {@render taskBadge(item.task)}
+        {@render taskBadge(item.task, useFooterLinksRow)}
       {/if}
       {#if crqSummary}
         <Popover.Root bind:open={crqPopoverOpen}>
@@ -921,7 +1017,7 @@
                   e.stopPropagation();
                   crqPopoverOpen = !crqPopoverOpen;
                 }}
-                class="zavod-card-link-btn {stale ? 'is-stale' : ''}"
+                class="zavod-card-link-btn zavod-card-crq-btn {stale ? 'is-stale' : ''}"
               >
                 <ForgeMark
                   providers={crqSummary.providers}
@@ -1505,29 +1601,98 @@
     transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
-  /* Only the last line shares space with the task and pull request controls. */
-  .zavod-session-card:has(.zavod-card-links) {
+  /* Corner layout (preview or snooze): bottom-right links share column 2 with the last block or split line 2. */
+  .zavod-session-card[data-links-layout="corner"] {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .zavod-session-card:has(.zavod-card-links) .zavod-session-select-btn {
+  .zavod-session-card[data-links-layout="corner"] .zavod-session-select-btn {
     display: grid;
     grid-area: 1 / 1 / 2 / -1;
     grid-template-columns: subgrid;
   }
 
-  .zavod-session-select-btn > :not(:last-child) {
+  .zavod-session-card[data-links-layout="corner"] .zavod-session-select-btn > :not(:last-child) {
     grid-column: 1 / -1;
   }
 
-  .zavod-card-links {
+  .zavod-session-card[data-links-layout="corner"] .zavod-card-preview.is-split {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: subgrid;
+    min-width: 0;
+    -webkit-line-clamp: unset;
+    line-clamp: unset;
+    overflow: hidden;
+  }
+
+  .zavod-card-preview-l1 {
+    grid-column: 1 / -1;
+    display: block;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .zavod-card-preview-l2 {
+    grid-column: 1 / 2;
+    display: block;
+    min-width: 0;
+    min-height: 1.1875rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .zavod-session-card[data-links-layout="corner"] .zavod-card-links {
     grid-area: 1 / 2;
     place-self: end;
     margin: 0 0.5625rem 0.375rem 0.375rem;
     z-index: 2;
     display: inline-flex;
     align-items: center;
+  }
+
+  /* Footer layout (no preview, no snooze): full-width 1-line title + compact bottom links row. */
+  .zavod-session-card[data-links-layout="footer"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .zavod-session-card[data-links-layout="footer"] .zavod-session-select-btn {
+    grid-area: 1 / 1;
+    padding-bottom: 1.8125rem;
+  }
+
+  .zavod-session-card[data-links-layout="footer"][data-phone="true"] .zavod-session-select-btn {
+    padding-bottom: 3rem;
+  }
+
+  .zavod-session-card[data-links-layout="footer"] .zavod-card-links {
+    grid-area: 1 / 1;
+    align-self: end;
+    justify-self: stretch;
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-width: 0;
+    margin: 0 0.375rem 0.25rem;
+    z-index: 2;
+    pointer-events: none;
+  }
+
+  .zavod-session-card[data-links-layout="footer"] .zavod-card-links > :global(*) {
+    pointer-events: auto;
+  }
+
+  .zavod-session-card[data-links-layout="footer"] .zavod-card-link-btn {
+    min-height: 1.375rem;
+  }
+
+  .zavod-session-card[data-links-layout="footer"] .zavod-card-crq-btn {
+    margin-left: auto;
+    flex: none;
   }
 
   .zavod-card-link-btn {
@@ -1542,8 +1707,35 @@
     border-radius: 0.3125rem;
     background: transparent;
     color: #c0c4c7;
+    text-decoration: none;
     cursor: pointer;
     --zavod-forge-badge-ring: #171817;
+  }
+
+  .zavod-card-task-chip {
+    min-width: 0;
+    max-width: 100%;
+    justify-content: flex-start;
+    gap: 0.3125rem;
+    padding: 0 0.25rem;
+    color: #b8bcb8;
+    transition:
+      background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .zavod-card-task-chip:hover {
+    color: var(--chalk, #ecebe6);
+  }
+
+  .zavod-card-task-key {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 0.75rem;
+    font-weight: 450;
+    line-height: 1rem;
   }
 
   .zavod-card-link-btn:hover {
@@ -1555,7 +1747,11 @@
     min-height: 44px;
   }
 
-  .zavod-session-card[data-phone="true"]:has(.zavod-card-links) .zavod-session-select-btn > :last-child {
+  .zavod-session-card[data-links-layout="footer"][data-phone="true"] .zavod-card-link-btn {
+    min-height: 44px;
+  }
+
+  .zavod-session-card[data-phone="true"][data-links-layout="corner"] .zavod-session-select-btn > :last-child {
     min-height: 40px;
   }
 
@@ -1774,6 +1970,7 @@
     .zavod-card-meta-right,
     .zavod-card-pips,
     .zavod-card-status-age,
+    .zavod-card-task-chip,
     .zavod-card-action,
     .zavod-card-action-btn {
       transition: none;

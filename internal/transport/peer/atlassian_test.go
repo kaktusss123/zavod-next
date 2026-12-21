@@ -1,6 +1,8 @@
 package peer
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -26,5 +28,45 @@ func TestJiraLookupResponseValidation(t *testing.T) {
 		if validJiraLookup(site, domain.JiraLookupResult{Issues: issues}) {
 			t.Fatalf("malformed response accepted: %+v", issues)
 		}
+	}
+}
+
+func TestPrepareAtlassianPeerCommandBackwardsCompatibility(t *testing.T) {
+	roCmd := domain.AtlassianCommand{
+		Product: "jira",
+		Login: &domain.AtlassianLogin{
+			Edition:    "datacenter",
+			BaseURL:    "https://jira.example.org",
+			Scope:      []string{"TEAM"},
+			AccessMode: domain.AtlassianAccessReadOnly,
+		},
+	}
+	preparedRO := prepareAtlassianPeerCommand(roCmd)
+	if roCmd.Login.AccessMode != domain.AtlassianAccessReadOnly {
+		t.Fatal("input login must not be mutated")
+	}
+	rawRO, err := json.Marshal(preparedRO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawRO), "accessMode") {
+		t.Fatalf("default read_only must omit accessMode on peer wire for older nodes: %s", rawRO)
+	}
+
+	rwCmd := domain.AtlassianCommand{
+		Product: "jira",
+		Login: &domain.AtlassianLogin{
+			Edition:    "datacenter",
+			BaseURL:    "https://jira.example.org",
+			Scope:      []string{"TEAM"},
+			AccessMode: domain.AtlassianAccessReadWrite,
+		},
+	}
+	rawRW, err := json.Marshal(prepareAtlassianPeerCommand(rwCmd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawRW), `"accessMode":"read_write"`) {
+		t.Fatalf("explicit read_write must be preserved on peer wire: %s", rawRW)
 	}
 }

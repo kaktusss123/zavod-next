@@ -19,28 +19,43 @@ const (
 	customSchemaEpicName    = "com.pyxis.greenhopper.jira:gh-epic-label"
 	customSchemaParentLink  = "com.atlassian.jpo:jpo-custom-field-parent"
 	customSchemaStoryPoints = "com.pyxis.greenhopper.jira:jsw-story-points"
+	customSchemaSprint      = "com.pyxis.greenhopper.jira:gh-sprint"
 	customSchemaFloat       = "com.atlassian.jira.plugin.system.customfieldtypes:float"
 
 	maxDiscoveredCustomFields = 4
 )
 
-var customFieldIDPattern = regexp.MustCompile(`^customfield_([1-9][0-9]{0,11})$`)
+var (
+	customFieldIDPattern = regexp.MustCompile(`^customfield_([1-9][0-9]{0,11})$`)
+	dcSprintKVBoundary   = regexp.MustCompile(`,([a-zA-Z][a-zA-Z0-9]*)=`)
+)
+
+type SprintRef struct {
+	ID        int    `json:"id"`
+	Name      string `json:"name"`
+	State     string `json:"state,omitempty"`
+	BoardID   int    `json:"boardId,omitempty"`
+	BoardName string `json:"boardName,omitempty"`
+	StartDate string `json:"startDate,omitempty"`
+	EndDate   string `json:"endDate,omitempty"`
+}
 
 type jiraFieldMap struct {
 	epicLinkIDs    []string
 	epicNameIDs    []string
 	parentLinkIDs  []string
 	storyPointsIDs []string
+	sprintIDs      []string
 }
 
 func (m jiraFieldMap) requestIDs() []string {
-	total := len(m.epicLinkIDs) + len(m.epicNameIDs) + len(m.parentLinkIDs) + len(m.storyPointsIDs)
+	total := len(m.epicLinkIDs) + len(m.epicNameIDs) + len(m.parentLinkIDs) + len(m.storyPointsIDs) + len(m.sprintIDs)
 	if total == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, total)
 	out := make([]string, 0, total)
-	for _, group := range [][]string{m.epicLinkIDs, m.epicNameIDs, m.parentLinkIDs, m.storyPointsIDs} {
+	for _, group := range [][]string{m.epicLinkIDs, m.epicNameIDs, m.parentLinkIDs, m.storyPointsIDs, m.sprintIDs} {
 		for _, id := range group {
 			if _, ok := seen[id]; ok {
 				continue
@@ -101,7 +116,7 @@ func (s *Service) jiraFields(ctx context.Context, c *connection) (jiraFieldMap, 
 }
 
 func classifyJiraFields(fields []jiraFieldMeta) jiraFieldMap {
-	var epicLinks, epicNames, parentLinks, jswPoints, floatPoints []string
+	var epicLinks, epicNames, parentLinks, jswPoints, floatPoints, sprints []string
 	for _, f := range fields {
 		id := strings.TrimSpace(f.ID)
 		if !customFieldIDPattern.MatchString(id) {
@@ -118,6 +133,8 @@ func classifyJiraFields(fields []jiraFieldMeta) jiraFieldMap {
 			parentLinks = append(parentLinks, id)
 		case customSchemaStoryPoints:
 			jswPoints = append(jswPoints, id)
+		case customSchemaSprint:
+			sprints = append(sprints, id)
 		case customSchemaFloat:
 			if strings.EqualFold(name, "Story Points") || strings.EqualFold(name, "Story point estimate") {
 				floatPoints = append(floatPoints, id)
@@ -133,6 +150,7 @@ func classifyJiraFields(fields []jiraFieldMeta) jiraFieldMap {
 		epicNameIDs:    sortAndCapFieldIDs(epicNames),
 		parentLinkIDs:  sortAndCapFieldIDs(parentLinks),
 		storyPointsIDs: points,
+		sprintIDs:      sortAndCapFieldIDs(sprints),
 	}
 }
 
@@ -260,6 +278,142 @@ func extractCustomFloat(raw map[string]json.RawMessage, ids []string) *float64 {
 		}
 	}
 	return nil
+}
+
+// extractCustomSprints decodes Jira Software gh-sprint custom field values in both
+// Jira Cloud JSON object form and Jira Data Center Java Sprint.toString() form.
+func extractCustomSprints(raw map[string]json.RawMessage, ids []string) []SprintRef {
+	seen := make(map[int]struct{})
+	var out []SprintRef
+	add := func(s SprintRef) {
+		if s.ID <= 0 || s.Name == "" {
+			return
+		}
+		if _, dup := seen[s.ID]; dup {
+			return
+		}
+		seen[s.ID] = struct{}{}
+		s.State = strings.ToLower(strings.TrimSpace(s.State))
+		out = append(out, s)
+	}
+	for _, id := range ids {
+		val, ok := raw[id]
+		if !ok || len(val) == 0 || string(val) == "null" {
+			continue
+		}
+		var list []json.RawMessage
+		if json.Unmarshal(val, &list) != nil {
+			continue
+		}
+		for _, elem := range list {
+			var str string
+			if json.Unmarshal(elem, &str) == nil {
+				if parsed, ok := parseDataCenterSprintString(str); ok {
+					add(parsed)
+				}
+				continue
+			}
+			var obj struct {
+				ID            int    `json:"id"`
+				Name          string `json:"name"`
+				State         string `json:"state"`
+				BoardID       int    `json:"boardId"`
+				OriginBoardID int    `json:"originBoardId"`
+				StartDate     string `json:"startDate"`
+				EndDate       string `json:"endDate"`
+			}
+			if json.Unmarshal(elem, &obj) == nil && obj.ID > 0 {
+				boardID := obj.BoardID
+				if boardID <= 0 {
+					boardID = obj.OriginBoardID
+				}
+				add(SprintRef{
+					ID:        obj.ID,
+					Name:      strings.TrimSpace(obj.Name),
+					State:     obj.State,
+					BoardID:   boardID,
+					StartDate: strings.TrimSpace(obj.StartDate),
+					EndDate:   strings.TrimSpace(obj.EndDate),
+				})
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	stateRank := func(state string) int {
+		switch state {
+		case "active":
+			return 0
+		case "future":
+			return 1
+		default:
+			return 2
+		}
+	}
+	slices.SortFunc(out, func(a, b SprintRef) int {
+		if r := cmp.Compare(stateRank(a.State), stateRank(b.State)); r != 0 {
+			return r
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	if len(out) > maxLinkedItems {
+		out = out[:maxLinkedItems]
+	}
+	return out
+}
+
+func parseDataCenterSprintString(s string) (SprintRef, bool) {
+	open := strings.IndexByte(s, '[')
+	closeIdx := strings.LastIndexByte(s, ']')
+	if open < 0 || closeIdx <= open+1 {
+		return SprintRef{}, false
+	}
+	inner := s[open+1 : closeIdx]
+	matches := dcSprintKVBoundary.FindAllStringSubmatchIndex(inner, -1)
+	starts := make([]int, 0, len(matches)+1)
+	starts = append(starts, 0)
+	for _, m := range matches {
+		starts = append(starts, m[0]+1)
+	}
+	var out SprintRef
+	for i, start := range starts {
+		end := len(inner)
+		if i+1 < len(starts) {
+			end = starts[i+1] - 1
+		}
+		part := inner[start:end]
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v == "<null>" {
+			v = ""
+		}
+		switch strings.TrimSpace(k) {
+		case "id":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				out.ID = n
+			}
+		case "rapidViewId":
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				out.BoardID = n
+			}
+		case "state":
+			out.State = strings.ToLower(v)
+		case "name":
+			out.Name = v
+		case "startDate":
+			out.StartDate = v
+		case "endDate":
+			out.EndDate = v
+		}
+	}
+	if out.ID <= 0 || out.Name == "" {
+		return SprintRef{}, false
+	}
+	return out, true
 }
 
 // hasAmbiguousUnparenthesizedOR reports whether a Jira text search query mixes

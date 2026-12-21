@@ -10,7 +10,12 @@
   } from "../../lib/activeToolSeries.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
-  import { formatMessageTime, piFailureLabel } from "../../lib/deliveryPresentation.js";
+  import {
+    formatMessageTime,
+    piFailureLabel,
+    hasDeliveryIssueNotice,
+    resolveUserMessageDeliveryView,
+  } from "../../lib/deliveryPresentation.js";
   import { answerBlocks } from "../../lib/markdown.js";
   import {
     computeConfirmedElapsedMs,
@@ -440,19 +445,36 @@
     const spanByStartIndex = Object.create(null) as Record<number, FoldSpan>;
     const spanBySegmentIndex = Object.create(null) as Record<number, FoldSpan>;
 
+    const isFoldableMidTurnSubagentWake = (seg: XRayTurnSegment): boolean => {
+      if (seg.kind !== "user_message") return false;
+      if (seg.message.origin !== "subagent_wake") return false;
+      if (
+        seg.message.inputMode !== "steer" &&
+        seg.message.id === primaryUserMessageId
+      ) {
+        return false;
+      }
+      const view = resolveUserMessageDeliveryView(seg.message, turn.status, {
+        turnHasAgentActivity: false,
+      });
+      return !hasDeliveryIssueNotice(view);
+    };
+    const isFoldBoundary = (seg: XRayTurnSegment): boolean =>
+      seg.kind === "user_message" && !isFoldableMidTurnSubagentWake(seg);
+
     let i = 0;
     let sawSteerBefore = false;
     while (i < finalAssistantIndex) {
       const seg = segments[i];
-      if (seg.kind === "user_message") {
-        if (seg.message.inputMode === "steer") {
+      if (isFoldBoundary(seg)) {
+        if (seg.kind === "user_message" && seg.message.inputMode === "steer") {
           sawSteerBefore = true;
         }
         i += 1;
         continue;
       }
       const runStart = i;
-      while (i < finalAssistantIndex && segments[i].kind !== "user_message") {
+      while (i < finalAssistantIndex && !isFoldBoundary(segments[i])) {
         i += 1;
       }
       const runEnd = i;
@@ -588,14 +610,20 @@
     foldPartition !== null && foldPartition.spans.some((span) => isSpanExpanded(span)),
   );
 
-  // Avoid stacking two separators when the last visible work item is a compaction,
-  // and omit the divider when a steer sits directly before the final answer.
+  // Avoid stacking two separators when the last visible work item already renders
+  // a horizontal divider (compaction or folded subagent wake), and omit the
+  // divider when a steer sits directly before the final answer.
   const lastFoldSpan = $derived(foldPartition?.spans.at(-1) ?? null);
+  const lastFoldSegment = $derived(lastFoldSpan?.segments.at(-1) ?? null);
+  const lastFoldSegmentIsDivider = $derived(
+    lastFoldSegment?.kind === "compaction" ||
+      (lastFoldSegment?.kind === "user_message" &&
+        lastFoldSegment.message.origin === "subagent_wake"),
+  );
   const showFoldDivider = $derived(
     lastFoldSpan !== null &&
       lastFoldSpan.touchesFinalAnswer &&
-      (!isSpanExpanded(lastFoldSpan) ||
-        lastFoldSpan.segments.at(-1)?.kind !== "compaction"),
+      (!isSpanExpanded(lastFoldSpan) || !lastFoldSegmentIsDivider),
   );
 
   const foldSpanLabels = $derived.by<Record<string, string>>(() => {

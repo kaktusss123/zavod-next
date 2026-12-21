@@ -21,6 +21,7 @@ import (
 
 const (
 	maxAtlassianRequestBytes = 32 << 10
+	maxAtlassianMutateBytes  = 256 << 10
 	maxSessionRequestBytes   = 1 << 20
 	maxBridgeResponseBytes   = 4 << 20
 )
@@ -69,9 +70,15 @@ type request struct {
 	Query      atlassian.Query `json:"query"`
 }
 
+type mutateRequest struct {
+	SessionDir string             `json:"sessionDir"`
+	Mutation   atlassian.Mutation `json:"mutation"`
+}
+
 type bridgeCapabilities struct {
-	Products map[string][]string `json:"products"`
-	Sessions bool                `json:"sessions"`
+	Products      map[string][]string `json:"products"`
+	ProductAccess map[string]string   `json:"productAccess,omitempty"`
+	Sessions      bool                `json:"sessions"`
 }
 
 type sessionAction string
@@ -219,15 +226,21 @@ func validateSessionAccess(caller domain.Session, action sessionAction, target s
 	}
 }
 
-func (b *Bridge) productsMap() map[string][]string {
+func (b *Bridge) productsMap() (map[string][]string, map[string]string) {
 	products := make(map[string][]string)
+	access := make(map[string]string)
 	if b.service == nil {
-		return products
+		return products, access
 	}
 	for _, c := range b.service.Status().Connections {
 		products[c.Product] = c.Scope
+		mode := c.AccessMode
+		if mode == "" {
+			mode = domain.AtlassianAccessReadOnly
+		}
+		access[c.Product] = mode
 	}
-	return products
+	return products, access
 }
 
 func (b *Bridge) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +252,42 @@ func (b *Bridge) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveSessionRoute(w, r)
 		return
 	}
+	if r.URL.Path == "/mutate" {
+		b.serveAtlassianMutateRoute(w, r)
+		return
+	}
 	b.serveAtlassianRoute(w, r)
+}
+
+func (b *Bridge) serveAtlassianMutateRoute(w http.ResponseWriter, r *http.Request) {
+	var req mutateRequest
+	if err := decodeBridgeBody(w, r, maxAtlassianMutateBytes, &req); err != nil {
+		writeBridgeDecodeError(w, err)
+		return
+	}
+	ctx := r.Context()
+	if _, ok := b.validateCaller(ctx, req.SessionDir); !ok {
+		http.Error(w, "session unavailable", http.StatusForbidden)
+		return
+	}
+	if b.service == nil {
+		http.Error(w, "Atlassian service unavailable", http.StatusBadRequest)
+		return
+	}
+	res, err := b.service.Mutate(ctx, req.Mutation)
+	if err != nil {
+		if errors.Is(err, domain.ErrForbidden) {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if _, ok := b.validateCaller(ctx, req.SessionDir); !ok {
+		http.Error(w, "session unavailable", http.StatusForbidden)
+		return
+	}
+	writeBridgeJSON(w, res)
 }
 
 func (b *Bridge) serveAtlassianRoute(w http.ResponseWriter, r *http.Request) {
@@ -255,11 +303,14 @@ func (b *Bridge) serveAtlassianRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/products":
-		writeBridgeJSON(w, b.productsMap())
+		products, _ := b.productsMap()
+		writeBridgeJSON(w, products)
 	case "/capabilities":
+		products, access := b.productsMap()
 		writeBridgeJSON(w, bridgeCapabilities{
-			Products: b.productsMap(),
-			Sessions: b.getRouter() != nil,
+			Products:      products,
+			ProductAccess: access,
+			Sessions:      b.getRouter() != nil,
 		})
 	case "/query":
 		if b.service == nil {
@@ -370,6 +421,10 @@ func newBridgeClient(sessionDir, socket string) bridgeClient {
 
 func (c bridgeClient) call(ctx context.Context, path string, q atlassian.Query) ([]byte, error) {
 	return c.postJSON(ctx, path, request{SessionDir: c.sessionDir, Query: q}, maxAtlassianRequestBytes)
+}
+
+func (c bridgeClient) callMutate(ctx context.Context, m atlassian.Mutation) ([]byte, error) {
+	return c.postJSON(ctx, "/mutate", mutateRequest{SessionDir: c.sessionDir, Mutation: m}, maxAtlassianMutateBytes)
 }
 
 func (c bridgeClient) callSession(ctx context.Context, path string, payload any) ([]byte, error) {
