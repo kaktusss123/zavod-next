@@ -610,8 +610,9 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     await flushAll();
     menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')!.click();
     await flushAll();
-    const reopenedPicker = menu()?.querySelector('[data-testid="session-header-task-picker"]')!;
-    const row = Array.from(reopenedPicker.querySelectorAll("button")).find((b) =>
+    const reopenedPicker = menu()?.querySelector('[data-testid="session-header-task-picker"]');
+    expect(reopenedPicker).not.toBeNull();
+    const row = Array.from(reopenedPicker!.querySelectorAll("button")).find((b) =>
       b.textContent?.includes(issue.title),
     );
     row!.click();
