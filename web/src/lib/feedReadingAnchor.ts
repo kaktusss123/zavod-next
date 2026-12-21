@@ -283,7 +283,10 @@ export function captureReadingAnchor(
     .sort((a, b) => a.rect.top - b.rect.top);
 
   for (const { el: turnEl, rect: turnRect } of turns) {
-    if (turnRect.bottom <= scrollRect.top + 2) continue;
+    // A large upward scroll can leave every mounted turn below the viewport
+    // until the virtual list renders the new range.
+    if (turnRect.top >= scrollRect.bottom - MIN_VISIBLE_BLOCK_SLIVER_PX) break;
+    if (turnRect.bottom <= scrollRect.top + MIN_VISIBLE_BLOCK_SLIVER_PX) continue;
     const turnId = turnEl.dataset.turnId;
     if (!turnId) continue;
 
