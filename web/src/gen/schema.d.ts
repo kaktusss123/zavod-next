@@ -1977,7 +1977,7 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_inbox" | "save_playbook" | "rerun_inbox";
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_inbox" | "save_playbook" | "rerun_inbox" | "accept_discussion";
             playbook?: components["schemas"]["Playbook"];
             plan?: string;
             /** @description Cumulative inbox budget. Each approval allows up to ten more turns above the spent count. */
@@ -1997,8 +1997,11 @@ export interface components {
             zone: string;
             daily: boolean;
             reason: string;
-            /** @description Exact manually linked GitHub PR from reviewTargets */
+            /** @description Exact linked review or discussion URL */
             reviewUrl?: string;
+            /** @enum {string} */
+            discussion?: "offer" | "all" | "notify" | "work";
+            condition?: string;
             /** @description A Git notification or local inbox project. Git HEAD cannot start an agent. */
             bindingId?: string;
             playbookId?: string;
@@ -2018,6 +2021,7 @@ export interface components {
                 name: string;
             }[];
             reviewTargets: string[];
+            discussionTargets?: string[];
             /** @description Open GitHub PRs discovered by branch. Require explicit linking before use as review targets. */
             reviewCandidates?: string[];
             rules: {

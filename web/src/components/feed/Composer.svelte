@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import type { AtlassianApi } from "../../lib/api.js";
   import { getJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
   import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
@@ -124,6 +124,7 @@
     wsConnected: boolean;
     centered?: boolean;
     questionOpen?: boolean;
+    discussionOffer?: Snippet;
     animateFirstSendGlide?: boolean;
     isPhone?: boolean;
     textareaEl?: HTMLTextAreaElement | null;
@@ -161,6 +162,7 @@
     wsConnected,
     centered = false,
     questionOpen = false,
+    discussionOffer,
     animateFirstSendGlide = false,
     isPhone = false,
     textareaEl = $bindable(null),
@@ -1546,6 +1548,7 @@
         ? 'is-dragging'
         : ''}"
     >
+      {@render discussionOffer?.()}
       {#if showComposerRunline}
         <div class="zavod-composer-runline" aria-hidden="true"></div>
       {/if}

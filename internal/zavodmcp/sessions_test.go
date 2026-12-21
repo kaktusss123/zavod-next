@@ -289,7 +289,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if required := fields["spec"].Required; len(required) != 0 {
 		t.Errorf("a linked review watch may use the current message with just a URL, required fields: %v", required)
 	}
-	specKeys := []string{"reason", "playbookId", "playbookVersion", "reviewUrl", "bindingId", "daily", "at", "zone"}
+	specKeys := []string{"condition", "reason", "playbookId", "playbookVersion", "reviewUrl", "bindingId", "daily", "at", "zone"}
 	if len(fields["spec"].Properties) != len(specKeys) {
 		t.Errorf("unexpected schedule spec: %s", raw)
 	}
@@ -301,7 +301,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true", "Git HEAD can only notify", "action=create with spec.reviewUrl", "action=notify_only with spec.reviewUrl"} {
+	for _, term := range []string{"action=propose_discussion", "discussionTargets", "save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true", "Git HEAD can only notify", "action=create with spec.reviewUrl", "action=notify_only with spec.reviewUrl"} {
 		if !strings.Contains(tool.Description, term) {
 			t.Errorf("missing schedule guidance: %s", term)
 		}
@@ -353,7 +353,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	defer func() { _ = client.Close() }()
 
 	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
-	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "action=notify_only", "action=create", "zavod_visualize_guide"} {
+	for _, name := range []string{"MR/PR", "action=propose_discussion", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "action=notify_only", "action=create", "zavod_visualize_guide"} {
 		if !strings.Contains(firstLine, name) {
 			t.Errorf("missing initial session tool hint for %s", name)
 		}

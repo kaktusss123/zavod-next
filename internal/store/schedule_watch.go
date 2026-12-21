@@ -33,6 +33,7 @@ func watchAlert(ctx context.Context, q *db.Queries, id string) (string, error) {
 }
 
 type storedScheduleSpec struct {
+	FilterScope string `json:"filterScope,omitempty"`
 	domain.ScheduleSpec
 	AfterTurn string               `json:"afterTurn,omitempty"`
 	Work      *domain.ScheduleWork `json:"work,omitempty"`
@@ -44,7 +45,7 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
 	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?,
  due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
  playback=CASE WHEN playback<>'' THEN json_set(playback,'$.Grant.revoked',json('true')) ELSE playback END
- WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR playback<>'')`, seq, id)
+ WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL OR playback<>'')`, seq, id)
 	if err != nil {
 		return err
 	}
@@ -80,7 +81,7 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 	if result != nil {
 		r.AfterTurn = ""
 	}
-	spec, err := json.Marshal(storedScheduleSpec{r.Spec, r.AfterTurn, r.Work})
+	spec, err := json.Marshal(storedScheduleSpec{ScheduleSpec: r.Spec, AfterTurn: r.AfterTurn, Work: r.Work, FilterScope: r.FilterScope})
 	if err != nil {
 		return err
 	}

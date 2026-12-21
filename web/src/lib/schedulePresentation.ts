@@ -24,6 +24,14 @@ function scheduleTime({ nextAt, dailyAt, zone }: CardSchedule, nowMs: number) {
   return day + " в " + at.toLocaleTimeString("ru-RU", { timeStyle });
 }
 
+export function discussionTarget(url: string) {
+  const mr = url.match(/^https?:\/\/(.+?)\/(?:-\/)?merge_requests\/(\d+)$/);
+  const pr = url.match(/^https?:\/\/(.+?)\/pull\/(\d+)$/);
+  return mr ? { label: "MR !" + mr[2], project: mr[1] }
+    : pr ? { label: "PR #" + pr[2], project: pr[1] }
+    : { label: url, project: "" };
+}
+
 export function scheduleCardText(rule: CardSchedule, nowMs = Date.now()): string {
   const when = scheduleTime(rule, nowMs);
   const parts: string[] = [];
@@ -31,9 +39,13 @@ export function scheduleCardText(rule: CardSchedule, nowMs = Date.now()): string
   switch (rule.kind) {
     case "review":
     case "git":
-      parts.push(rule.kind === "review"
-        ? "Ждёт ревью PR #" + rule.target
-        : "Ждёт изменения HEAD" + (rule.target ? " · " + rule.target : ""));
+      if (rule.kind === "git") {
+        parts.push("Ждёт изменения HEAD" + (rule.target ? " · " + rule.target : ""));
+      } else if (rule.target?.startsWith("!") || rule.target?.startsWith("#")) {
+        parts.push("Ждёт ответа в " + (rule.target[0] === "!" ? "MR " : "PR ") + rule.target);
+      } else {
+        parts.push("Ждёт ревью PR #" + rule.target);
+      }
       if (when) parts.push("напомнить " + when.toLowerCase().replace(/^сегодня /, ""));
       break;
     case "review_check":

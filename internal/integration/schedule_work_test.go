@@ -21,6 +21,11 @@ const reviewURL = "https://github.com/acme/app/pull/42"
 
 func newReviewChat(t *testing.T) (*store.Store, *engine.Engine, *scriptedDriver, *mutableWatchSources, string) {
 	t.Helper()
+	return reviewChat(t, newGuardedScheduleDriver(), nil)
+}
+
+func reviewChat(t *testing.T, drv *scriptedDriver, model domain.HarnessDriver) (*store.Store, *engine.Engine, *scriptedDriver, *mutableWatchSources, string) {
+	t.Helper()
 	ctx := t.Context()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
 	if err != nil {
@@ -32,9 +37,11 @@ func newReviewChat(t *testing.T) (*store.Store, *engine.Engine, *scriptedDriver,
 		t.Fatal(err)
 	}
 	source := &mutableWatchSources{Client: client, snap: domain.SourceSnapshot{Head: "a"}}
-	drv := newGuardedScheduleDriver()
+	if model == nil {
+		model = drv
+	}
 	drv.name = "codex"
-	eng, err := engine.New(engine.Config{Store: st, Forge: source, Drivers: map[string]domain.HarnessDriver{"codex": drv}, ProcessKiller: &recordingKiller{}})
+	eng, err := engine.New(engine.Config{Store: st, Forge: source, Drivers: map[string]domain.HarnessDriver{"codex": model}, ProcessKiller: &recordingKiller{}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -190,6 +190,13 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 		s.Kind = "review_check"
 		if first.Watch != nil {
 			s.Kind = "review"
+			if spec.Discussion != "" {
+				if s.Target != "" {
+					s.Target = "#" + s.Target
+				} else if _, n, ok := strings.Cut(spec.ReviewURL, "/-/merge_requests/"); ok {
+					s.Target = "!" + n
+				}
+			}
 		}
 	case first.Watch != nil:
 		s.Kind, s.Target = "git", first.Watch.ProjectName
@@ -342,6 +349,25 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	}
 	state.ReviewTargets = []string{}
 	for _, link := range links {
+		if link.Source == domain.ChangeRequestSourceManual {
+			var url string
+			switch link.Provider {
+			case domain.ForgeProviderGitHub:
+				if link.Host == "github.com" {
+					url = fmt.Sprintf("https://github.com/%s/pull/%d", link.RepoPath, link.Number)
+				}
+			case domain.ForgeProviderGitLab:
+				url = fmt.Sprintf("https://%s/%s/-/merge_requests/%d", link.Host, link.RepoPath, link.Number)
+			}
+			if url != "" {
+				if state.Discussions == nil {
+					state.Discussions = make(map[string]domain.ChangeRequest)
+				}
+				link.URL = url
+				state.Discussions[url] = link
+				state.DiscussionTargets = append(state.DiscussionTargets, url)
+			}
+		}
 		if link.Provider != domain.ForgeProviderGitHub || link.Host != "github.com" {
 			continue
 		}
@@ -415,7 +441,7 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 	}
 	var saved storedScheduleSpec
 	err := json.Unmarshal([]byte(spec), &saved)
-	r.Spec, r.AfterTurn, r.Work = saved.ScheduleSpec, saved.AfterTurn, saved.Work
+	r.Spec, r.AfterTurn, r.Work, r.FilterScope = saved.ScheduleSpec, saved.AfterTurn, saved.Work, saved.FilterScope
 	if r.Work != nil {
 		if r.Spec.BindingID != "" || (r.Watch != nil) != (r.Spec.ReviewURL != "") {
 			return r, domain.ErrConflict
@@ -529,7 +555,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
-			if r.AfterTurn != "" && r.Revision == 0 {
+			if r.AfterTurn != "" && (r.Revision == 0 || change.Snooze) {
 				if _, err := q.ForgetScheduleWait(ctx, db.ForgetScheduleWaitParams{SessionID: id, KeepTurn: r.AfterTurn}); err != nil {
 					return err
 				}
@@ -580,7 +606,13 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			if change.Result != nil && change.Result.Execution != nil && change.Result.Execution.AttemptID != "" {
 				return domain.ErrConflict
 			}
-			return saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result)
+			if err := saveSchedule(ctx, q, id, event.Seq, change.Rule, change.Result); err != nil {
+				return err
+			}
+			if change.Snooze && change.Rule.AfterTurn == change.Rule.ID {
+				return snoozeAfterRegistration(ctx, tx, id, change.Rule.ID, s.now())
+			}
+			return nil
 		}
 		if change.Enabled && state.Enabled {
 			return nil

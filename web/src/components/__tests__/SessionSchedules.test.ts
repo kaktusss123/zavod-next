@@ -59,7 +59,7 @@ async function open(
     },
   });
   await flushAll();
-  expect(api.getSessionSchedules).not.toHaveBeenCalled();
+  expect(api.getSessionSchedules).toHaveBeenCalledTimes(online && seq ? 1 : 0);
   document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
   await flushAll();
   const dialog = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;

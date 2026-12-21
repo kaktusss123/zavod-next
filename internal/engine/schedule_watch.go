@@ -27,13 +27,19 @@ func gitTarget(state domain.SessionSchedules, id string) *domain.ProjectRef {
 
 func sameTarget(before, after domain.SessionSchedules, spec domain.ScheduleSpec) bool {
 	if spec.BindingID == "" {
-		return slices.Contains(before.ReviewTargets, spec.ReviewURL) && slices.Contains(after.ReviewTargets, spec.ReviewURL)
+		return hasReviewTarget(before, spec) && hasReviewTarget(after, spec)
 	}
 	a, b := gitTarget(before, spec.BindingID), gitTarget(after, spec.BindingID)
 	return a != nil && b != nil && a.CanonicalPath == b.CanonicalPath && a.Kind == b.Kind
 }
 
 func (e *Engine) readSource(ctx context.Context, state domain.SessionSchedules, spec domain.ScheduleSpec) (domain.SourceSnapshot, error) {
+	if spec.Discussion != "" {
+		if reader, ok := e.forge.(discussionReader); ok && hasReviewTarget(state, spec) {
+			return reader.DiscussionSnapshot(ctx, state.Discussions[spec.ReviewURL])
+		}
+		return domain.SourceSnapshot{}, domain.ErrForbidden
+	}
 	if spec.BindingID != "" {
 		p := gitTarget(state, spec.BindingID)
 		if reader, ok := e.workspace.(projectHeadReader); ok && p != nil {
@@ -103,12 +109,45 @@ func (e *Engine) checkWatch(ctx context.Context, state domain.SessionSchedules, 
 	if !manual && rule.PollAt.After(time.Now()) {
 		return time.Time{}, domain.ErrConflict
 	}
-	if rule.Work != nil && rule.Work.Pending != nil {
-		return e.continueSchedule(ctx, state, &rule, rule.Work.Pending, intake)
+	pending := rule.Work != nil && rule.Work.Pending != nil
+	if pending {
+		if rule.Spec.Discussion == "" {
+			return e.continueSchedule(ctx, state, &rule, rule.Work.Pending, intake)
+		}
+		// Wait locally while busy. Revalidate the open MR before delivery.
+		if !manual {
+			s, err := e.store.GetSession(ctx, state.SessionID)
+			if err != nil {
+				return time.Time{}, err
+			}
+			if s.Status != domain.SessionStatusIdle {
+				return time.Now().Add(2 * time.Second), nil
+			}
+		}
 	}
 	started := time.Now().UTC()
 	snap, err := e.readSource(ctx, state, rule.Spec)
 	update := observe(rule, snap, err == nil, started, time.Now().UTC())
+	if err == nil && rule.Spec.Discussion != "" {
+		if snap.Closed {
+			update.Rule.State = domain.ScheduleCompleted
+			if pending {
+				update.Rule.Work.Pending = nil
+			}
+			update.Quiet = false
+			update.Result = &domain.ScheduleResult{RuleID: rule.ID, ReviewURL: rule.Spec.ReviewURL, Reason: "Обсуждение завершено", StartedAt: &started, Outcome: domain.ScheduleChanged, CheckedAt: time.Now().UTC(), DueAt: started, Head: snap.Head}
+			return time.Time{}, e.commitObservation(ctx, state, update, intake)
+		}
+		if pending {
+			rule.Watch.Unavailable = false
+			return e.continueSchedule(ctx, state, &rule, rule.Work.Pending, intake)
+		}
+		if update.Result != nil && rule.Spec.Condition != "" {
+			if !e.filterDiscussion(ctx, state, &update, snap) {
+				return time.Time{}, e.commitObservation(ctx, state, update, intake)
+			}
+		}
+	}
 	if rule.Work != nil && update.Result != nil && update.Result.Outcome == domain.ScheduleChanged {
 		return e.continueSchedule(ctx, state, update.Rule, update.Result, intake)
 	}

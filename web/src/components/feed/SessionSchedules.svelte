@@ -113,10 +113,10 @@
   const insert = $derived(editingPlaybook ? undefined : appendDraft);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
-  const sessionRules = $derived(view?.rules.filter(r => !r.instruction || r.continuation) ?? []);
+  const sessionRules = $derived(view?.rules.filter(r => r.spec.discussion !== "offer" && (!r.instruction || r.continuation)) ?? []);
   const openRules = $derived(sessionRules.filter(isOpenSchedule));
   const alerts = $derived(sessionRules.filter(rule => !isOpenSchedule(rule) && rule.alert));
-  const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert) ?? []);
+  const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert && rule.spec.discussion !== "offer") ?? []);
   const workingProfile = $derived([summary.harness, profile?.modelId, profile?.thinkingLevel, profile?.serviceTier,
     "права · " + (profile?.permissionMode ? getPermissionModeMeta(profile.permissionMode, permissionModeKinds).label : "по умолчанию")].filter(Boolean).join(" · "));
 
@@ -133,6 +133,20 @@
 
   // Show the saved rule from the owner, never a model's promise or a tool argument.
   const waitingSeq = $derived(online && supported && summary.snoozeIndefinite && summary.schedule?.waiting !== false && summary.scheduleSeq);
+  // The header and composer share the owner snapshot for the open chat.
+  const offerSeq = $derived(online && supported && !summary.archivedAt && summary.scheduleSeq);
+  export function discussionOffer() {
+    if (!offerSeq || !view || view.archived || !api.changeSchedule) return;
+    const rule = view.rules.find(r => r.state === "paused" && r.spec.discussion === "offer");
+    if (!rule?.spec.reviewUrl) return;
+    return {
+      nodeId: view.nodeId, sessionId: view.sessionId, epoch, rule, seq: view.seq,
+      busy: busy || view.seq < offerSeq,
+      available: view.enabled && !!view.discussionTargets?.includes(rule.spec.reviewUrl),
+      send: async (body: Change) => await submit(body) ? "" : error || "Сверьте состояние поручений.",
+    };
+  }
+
   export function savedWait() {
     if (!waitingSeq || view?.seq !== waitingSeq || view.archived || !view.enabled) return;
     const active = sessionRules.filter(r => r.state === "active");
@@ -146,7 +160,7 @@
   }
 
   async function load() {
-    if (!api.getSessionSchedules || (!open && !waitingSeq) || !online || !supported) return;
+    if (!api.getSessionSchedules || (!open && !waitingSeq && !offerSeq) || !online || !supported) return;
     const token = ++readVersion;
     const { nodeId, id } = summary;
     try {
@@ -169,7 +183,9 @@
     summary.status === "stopping" ||
     summary.status === "waiting_input",
   );
-  const readKey = $derived(!open ? waitingSeq : online && supported && JSON.stringify([
+  const readKey = $derived(!open
+    ? (offerSeq || waitingSeq) && JSON.stringify([offerSeq, waitingSeq, summary.changeRequests?.map(link => [link.source, link.url])])
+    : online && supported && JSON.stringify([
     summary.scheduleSeq,
     summary.scheduleAlert,
     summary.archivedAt,
@@ -262,7 +278,9 @@
       } else if (action === "approve_inbox" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
         error = "Разрешение не выдано. Дождитесь завершения работы и проверьте условия запуска.";
       } else if (err instanceof ApiError && err.status === 400) {
-        if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
+        if (action === "accept_discussion" && err.message.includes("discussion unavailable")) error = "Обсуждение закрыто или недоступно. Проверьте доступ.";
+        else if (action === "accept_discussion" && body.spec?.discussion !== "all") error = "Не удалось включить отбор. Проверьте модель чата и доступ к обсуждению.";
+        else if (action === "accept_discussion" || err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
         else if (err.message.includes("expected a reason of 1 to 300")) error = "Текст не сохранён. На этой машине действует ограничение в 300 символов. Полный текст оставлен в форме.";
         else if (err.message.includes("full instruction")) error = "Текст не сохранён. Укажите от 1 до 4000 символов без нулевого байта.";
         else if (err.message.includes("time zone")) error = "Неизвестный часовой пояс. Укажите, например, Europe/Moscow.";
@@ -380,7 +398,7 @@
                   </div>
                 </div>
               {/if}
-              <p>Попросите агента в чате продолжить работу после ревью GitHub или в нужное время. Он вернётся в этот разговор с прежними инструментами и правами.</p>
+              <p>Попросите агента продолжить работу после ревью GitHub или в нужное время. Он вернётся в этот разговор с прежними инструментами и правами.</p>
               <p>«Просто напомни» и наблюдение за Git HEAD возвращают разговор в список без вызова модели.</p>
               {#if !view.archived && view.reviewCandidates?.length && api.setSessionChangeRequestLink}
                 <div class="space-y-1">
@@ -391,7 +409,10 @@
                 </div>
               {/if}
               {#if view.reviewTargets.length || view.reviewCandidates?.length}
-                <p>Следим за опубликованными ревью другого автора на текущем коммите GitHub PR. В PR должно быть не больше 100 ревью. Комментарии в общей ленте и обсуждения GitLab не учитываются.</p>
+                <p>Проверка ревью GitHub учитывает опубликованные ревью другого автора на текущем коммите. В PR должно быть не больше 100 ревью.</p>
+              {/if}
+              {#if view.discussionTargets?.length}
+                <p>Для комментариев и ответов в GitHub или GitLab попросите агента предложить наблюдение за обсуждением. Выберите, о чём сообщать, над полем сообщения.</p>
               {/if}
               {#if !view.enabled && view.seq > 0}
                 <p>Включите поручения, чтобы агент мог сохранять инструкции, назначать работу и создавать напоминания в этом разговоре.</p>
@@ -430,6 +451,7 @@
                     {/if}
                   </div>
                   {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
+                  {#if rule.spec.condition}<p class="whitespace-pre-wrap">Условие отбора · {rule.spec.condition}</p>{/if}
                   {#if rule.continuation}
                     <p>Исполнитель · {summary.harness} · в этом разговоре с его обычными правами</p>
                     {#if rule.instruction}
@@ -452,12 +474,16 @@
                     {@render executionActions(last)}
                   {/if}
                   {#if rule.watch}
-                    <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
+                    {#if rule.spec.discussion}
+                      <p>Комментарии и ревью до слияния или закрытия{rule.spec.condition ? " · отбор моделью чата" : ""}</p>
+                    {:else}
+                      <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
+                    {/if}
                     {#if rule.watch.unavailable}
                       <div class="text-status-danger">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
                     {/if}
                     {#if isOpenSchedule(rule)}
-                      <p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : rule.spec.at ? "Контрольный срок снят. Наблюдение до отмены." : "Без срока · до отмены"}</p>
+                      {#if !rule.spec.discussion}<p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : rule.spec.at ? "Контрольный срок снят. Наблюдение до отмены." : "Без срока · до отмены"}</p>{/if}
                       {#if checked === rule.id && !rule.watch.unavailable}<p role="status">Сверка завершена</p>{/if}
                     {/if}
                   {:else}
@@ -475,7 +501,7 @@
                     {#if isOpenSchedule(rule)}
                       {#if canSchedule}
                         {#if rule.watch && rule.state === "active"}<button disabled={busy} onclick={() => change("check", rule)}>Проверить сейчас</button>{/if}
-                        {#if !rule.watch || rule.nextAt || rule.continuation === "here"}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(rule))}>Изменить</button>{/if}
+                        {#if !rule.spec.discussion && (!rule.watch || rule.nextAt || rule.continuation === "here")}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(rule))}>Изменить</button>{/if}
                         <button disabled={busy} onclick={() => change(rule.state === "active" ? "pause" : "resume", rule)}>{rule.state === "active" ? "Пауза" : "Возобновить"}</button>
                       {/if}
                       <button disabled={busy} onclick={() => change("cancel", rule)}>Отменить</button>
@@ -501,7 +527,7 @@
                     {:else}
                     <h4 class={result.outcome === "unavailable" ? "text-status-danger" : "font-medium"}>
                       {result.reason} ·
-                      {#if result.outcome === "changed"}{result.reviewUrl ? "Новое ревью" : "Изменился HEAD"}
+                      {#if result.outcome === "changed"}{result.reviewUrl ? (view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью") : "Изменился HEAD"}
                       {:else if result.outcome === "unavailable" && !result.startedAt}Не удалось проверить ревью
                       {:else}{scheduleLabel(result.outcome)}{/if}
                     </h4>

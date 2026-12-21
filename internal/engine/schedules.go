@@ -82,6 +82,12 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if e.schedules == nil {
 		return domain.ErrUnsupportedCapability
 	}
+	if c.Action == "propose_discussion" || c.Action == "accept_discussion" {
+		return e.changeDiscussion(ctx, id, c, intake)
+	}
+	if c.Spec != nil && (c.Spec.Discussion != "" || c.Spec.Condition != "") {
+		return domain.ErrBadRequest
+	}
 	playbook := c.Action == "save_playbook" || c.Action == "approve_inbox" || c.Action == "rerun_inbox" ||
 		c.Action == "create" && c.Spec != nil && c.Spec.PlaybookID != ""
 	if playbook || c.RuleID != "" {
@@ -90,6 +96,17 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 			return err
 		}
 		selected, _ := state.Rule(c.RuleID)
+		if selected.Spec.Discussion != "" {
+			switch c.Action {
+			case "cancel":
+			case "pause", "resume", "check", "dismiss", "ack":
+				if selected.Spec.Discussion == "offer" || intake == nil && c.Action != "pause" {
+					return domain.ErrForbidden
+				}
+			default:
+				return domain.ErrForbidden
+			}
+		}
 		if playbook || selected.IsInbox() {
 			return e.changePlaybook(ctx, state, selected, c, intake)
 		}
@@ -318,11 +335,16 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	default:
 		return update, domain.ErrBadRequest
 	}
-	if (c.Spec != nil || c.Action == "resume") && rule.Spec.ReviewURL != "" && !slices.Contains(state.ReviewTargets, rule.Spec.ReviewURL) {
+	if (c.Spec != nil || c.Action == "resume") && rule.Spec.ReviewURL != "" && !hasReviewTarget(state, rule.Spec) {
 		return update, fmt.Errorf("%w: select a manually linked GitHub pull request", domain.ErrForbidden)
 	}
 	if (c.Spec != nil || c.Action == "resume") && rule.Spec.BindingID != "" && gitTarget(state, rule.Spec.BindingID) == nil {
 		return update, domain.ErrForbidden
+	}
+	if rule.Watch != nil && rule.Spec.ReviewURL != "" && (create || c.Action == "resume") {
+		if err := checkDiscussionOverlap(state, rule.ID, rule.Spec); err != nil {
+			return update, err
+		}
 	}
 	if runAgent || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
 		if runAgent && rule.Spec.PlaybookID != "" && currentBook(state, rule.Spec.PlaybookID, rule.Spec.PlaybookVersion) == nil {

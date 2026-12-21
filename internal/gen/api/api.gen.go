@@ -1626,25 +1626,28 @@ func (e RuntimeSettingsScope) Valid() bool {
 
 // Defines values for ScheduleChangeAction.
 const (
-	ScheduleChangeActionAck          ScheduleChangeAction = "ack"
-	ScheduleChangeActionApproveInbox ScheduleChangeAction = "approve_inbox"
-	ScheduleChangeActionCancel       ScheduleChangeAction = "cancel"
-	ScheduleChangeActionCheck        ScheduleChangeAction = "check"
-	ScheduleChangeActionCreate       ScheduleChangeAction = "create"
-	ScheduleChangeActionDisable      ScheduleChangeAction = "disable"
-	ScheduleChangeActionDismiss      ScheduleChangeAction = "dismiss"
-	ScheduleChangeActionEdit         ScheduleChangeAction = "edit"
-	ScheduleChangeActionEnable       ScheduleChangeAction = "enable"
-	ScheduleChangeActionPause        ScheduleChangeAction = "pause"
-	ScheduleChangeActionRerunInbox   ScheduleChangeAction = "rerun_inbox"
-	ScheduleChangeActionResume       ScheduleChangeAction = "resume"
-	ScheduleChangeActionSavePlaybook ScheduleChangeAction = "save_playbook"
-	ScheduleChangeActionWatch        ScheduleChangeAction = "watch"
+	ScheduleChangeActionAcceptDiscussion ScheduleChangeAction = "accept_discussion"
+	ScheduleChangeActionAck              ScheduleChangeAction = "ack"
+	ScheduleChangeActionApproveInbox     ScheduleChangeAction = "approve_inbox"
+	ScheduleChangeActionCancel           ScheduleChangeAction = "cancel"
+	ScheduleChangeActionCheck            ScheduleChangeAction = "check"
+	ScheduleChangeActionCreate           ScheduleChangeAction = "create"
+	ScheduleChangeActionDisable          ScheduleChangeAction = "disable"
+	ScheduleChangeActionDismiss          ScheduleChangeAction = "dismiss"
+	ScheduleChangeActionEdit             ScheduleChangeAction = "edit"
+	ScheduleChangeActionEnable           ScheduleChangeAction = "enable"
+	ScheduleChangeActionPause            ScheduleChangeAction = "pause"
+	ScheduleChangeActionRerunInbox       ScheduleChangeAction = "rerun_inbox"
+	ScheduleChangeActionResume           ScheduleChangeAction = "resume"
+	ScheduleChangeActionSavePlaybook     ScheduleChangeAction = "save_playbook"
+	ScheduleChangeActionWatch            ScheduleChangeAction = "watch"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleChangeAction enum.
 func (e ScheduleChangeAction) Valid() bool {
 	switch e {
+	case ScheduleChangeActionAcceptDiscussion:
+		return true
 	case ScheduleChangeActionAck:
 		return true
 	case ScheduleChangeActionApproveInbox:
@@ -1729,6 +1732,30 @@ func (e ScheduleResultTrigger) Valid() bool {
 	case ScheduleResultTriggerInboxRetry:
 		return true
 	case ScheduleResultTriggerInboxUpdate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ScheduleSpecDiscussion.
+const (
+	ScheduleSpecDiscussionAll    ScheduleSpecDiscussion = "all"
+	ScheduleSpecDiscussionNotify ScheduleSpecDiscussion = "notify"
+	ScheduleSpecDiscussionOffer  ScheduleSpecDiscussion = "offer"
+	ScheduleSpecDiscussionWork   ScheduleSpecDiscussion = "work"
+)
+
+// Valid indicates whether the value is a known member of the ScheduleSpecDiscussion enum.
+func (e ScheduleSpecDiscussion) Valid() bool {
+	switch e {
+	case ScheduleSpecDiscussionAll:
+		return true
+	case ScheduleSpecDiscussionNotify:
+		return true
+	case ScheduleSpecDiscussionOffer:
+		return true
+	case ScheduleSpecDiscussionWork:
 		return true
 	default:
 		return false
@@ -4181,18 +4208,23 @@ type ScheduleSpec struct {
 	At string `json:"at"`
 
 	// BindingId A Git notification or local inbox project. Git HEAD cannot start an agent.
-	BindingId       *string `json:"bindingId,omitempty"`
-	Daily           bool    `json:"daily"`
-	PlaybookId      *string `json:"playbookId,omitempty"`
-	PlaybookVersion *int    `json:"playbookVersion,omitempty"`
-	Reason          string  `json:"reason"`
+	BindingId       *string                 `json:"bindingId,omitempty"`
+	Condition       *string                 `json:"condition,omitempty"`
+	Daily           bool                    `json:"daily"`
+	Discussion      *ScheduleSpecDiscussion `json:"discussion,omitempty"`
+	PlaybookId      *string                 `json:"playbookId,omitempty"`
+	PlaybookVersion *int                    `json:"playbookVersion,omitempty"`
+	Reason          string                  `json:"reason"`
 
-	// ReviewUrl Exact manually linked GitHub PR from reviewTargets
+	// ReviewUrl Exact linked review or discussion URL
 	ReviewUrl *string `json:"reviewUrl,omitempty"`
 
 	// Zone IANA time zone
 	Zone string `json:"zone"`
 }
+
+// ScheduleSpecDiscussion defines model for ScheduleSpec.Discussion.
+type ScheduleSpecDiscussion string
 
 // ScheduleSummary Active rules and one representative condition. No task text, results or internal poll timestamps.
 type ScheduleSummary struct {
@@ -4431,10 +4463,11 @@ type SessionResyncRequiredFrameType string
 
 // SessionSchedules defines model for SessionSchedules.
 type SessionSchedules struct {
-	Archived   bool        `json:"archived"`
-	Background *Background `json:"background,omitempty"`
-	Enabled    bool        `json:"enabled"`
-	GitTargets []struct {
+	Archived          bool        `json:"archived"`
+	Background        *Background `json:"background,omitempty"`
+	DiscussionTargets []string    `json:"discussionTargets,omitempty"`
+	Enabled           bool        `json:"enabled"`
+	GitTargets        []struct {
 		BindingId string `json:"bindingId"`
 		Name      string `json:"name"`
 	} `json:"gitTargets,omitempty"`

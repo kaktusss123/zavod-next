@@ -12,6 +12,8 @@ import (
 
 // ScheduleSpec describes a timer or a watch with an optional first deadline.
 type ScheduleSpec struct {
+	Discussion      string `json:"discussion,omitempty"`
+	Condition       string `json:"condition,omitempty"`
 	PlaybookID      string `json:"playbookId,omitempty"`
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
 	BindingID       string `json:"bindingId,omitempty" jsonschema:"Select gitTargets for Git watches or inboxTargets for daily inbox playbooks."`
@@ -29,6 +31,7 @@ type ScheduleWork struct {
 }
 
 type Schedule struct {
+	FilterScope  string         `json:"-"`
 	AfterTurn    string         `json:"-"`
 	Work         *ScheduleWork  `json:"-"`
 	Continuation string         `json:"continuation,omitempty"`
@@ -83,6 +86,8 @@ type ScheduleVersion struct {
 }
 
 type SourceSnapshot struct {
+	Closed    bool
+	Text      map[string]string `json:"-"` // Untrusted discussion content, only for the current poll.
 	Head      string
 	Published []string
 	Versions  []ScheduleVersion
@@ -131,22 +136,24 @@ type ScheduleSummary struct {
 }
 
 type SessionSchedules struct {
-	Unconfigured     bool             `json:"-"`
-	Playbooks        []Playbook       `json:"playbooks,omitempty"`
-	InboxTargets     []GitTarget      `json:"inboxTargets,omitempty"`
-	Background       *Background      `json:"background,omitempty"`
-	Problem          *ScheduleResult  `json:"problem,omitempty"`
-	GitTargets       []GitTarget      `json:"gitTargets,omitempty"`
-	Archived         bool             `json:"archived"`
-	NodeID           string           `json:"nodeId"`
-	NodeEpoch        string           `json:"nodeEpoch"`
-	SessionID        string           `json:"sessionId"`
-	Enabled          bool             `json:"enabled"`
-	Seq              int64            `json:"seq"`
-	ReviewTargets    []string         `json:"reviewTargets"`
-	ReviewCandidates []string         `json:"reviewCandidates,omitempty"`
-	Rules            []Schedule       `json:"rules"`
-	Results          []ScheduleResult `json:"results"`
+	DiscussionTargets []string                 `json:"discussionTargets,omitempty"`
+	Discussions       map[string]ChangeRequest `json:"-"`
+	Unconfigured      bool                     `json:"-"`
+	Playbooks         []Playbook               `json:"playbooks,omitempty"`
+	InboxTargets      []GitTarget              `json:"inboxTargets,omitempty"`
+	Background        *Background              `json:"background,omitempty"`
+	Problem           *ScheduleResult          `json:"problem,omitempty"`
+	GitTargets        []GitTarget              `json:"gitTargets,omitempty"`
+	Archived          bool                     `json:"archived"`
+	NodeID            string                   `json:"nodeId"`
+	NodeEpoch         string                   `json:"nodeEpoch"`
+	SessionID         string                   `json:"sessionId"`
+	Enabled           bool                     `json:"enabled"`
+	Seq               int64                    `json:"seq"`
+	ReviewTargets     []string                 `json:"reviewTargets"`
+	ReviewCandidates  []string                 `json:"reviewCandidates,omitempty"`
+	Rules             []Schedule               `json:"rules"`
+	Results           []ScheduleResult         `json:"results"`
 }
 
 func (s SessionSchedules) Rule(id string) (Schedule, bool) {
@@ -173,6 +180,7 @@ type ScheduleChange struct {
 
 // ScheduleUpdate is the complete change to persist with one session event.
 type ScheduleUpdate struct {
+	Snooze  bool
 	Input   *BeginDirectInputReq
 	Book    *Playbook
 	Runs    []ScheduleRun

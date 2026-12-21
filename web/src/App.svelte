@@ -3,6 +3,7 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import type { AttachmentRef, Schemas, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
+  import DiscussionOffer from "./components/feed/DiscussionOffer.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
@@ -197,6 +198,8 @@
   let feedRegionEl = $state<HTMLDivElement | null>(null);
   let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let header = $state<ReturnType<typeof AppHeader>>();
+  const offer = $derived(header?.discussionOffer());
   let composerRef = $state<{
     handleStopSession(): boolean;
     hasOpenOverlay(): boolean;
@@ -2258,6 +2261,7 @@
       : 'bg-[#0c0d0b]'} {hasVisiblePermission ? 'permission-pane' : ''}"
   >
     <AppHeader
+      bind:this={header}
       {layout}
       session={app.session.session}
       sessionStore={app.session}
@@ -2626,7 +2630,9 @@
           ? hasVisiblePermission
             ? 'shrink-0 max-h-[45%] mt-auto'
             : 'shrink-0 max-h-[45%]'
-          : 'shrink-0 max-h-[65dvh]'
+          : offer
+            ? 'shrink-0 max-h-[85%]'
+            : 'shrink-0 max-h-[65dvh]'
         : 'flex-1'}"
     >
       <div
@@ -2670,7 +2676,15 @@
           </div>
         {/if}
 
+        {#snippet discussionOffer()}
+          {#if offer && offer.nodeId === app.session.activeNodeId && offer.sessionId === app.session.session?.id && offer.epoch === activeNode?.nodeEpoch}
+            {#key JSON.stringify([offer.nodeId, offer.epoch, offer.sessionId, offer.rule.id, offer.rule.revision])}
+              <DiscussionOffer {...offer} hidden={hasDialogSurface} />
+            {/key}
+          {/if}
+        {/snippet}
         <Composer
+          {discussionOffer}
           bind:this={composerRef}
           {questionOpen}
           mode={isSessionRoute ? "session" : "draft"}

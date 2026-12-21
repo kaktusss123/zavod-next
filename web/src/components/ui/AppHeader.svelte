@@ -6,6 +6,7 @@
     Session,
     SessionSummary,
   } from "../../gen/client.js";
+  import { discussionTarget } from "../../lib/schedulePresentation.js";
   import SessionSchedules from "../feed/SessionSchedules.svelte";
   import type { AtlassianApi, ZavodApi } from "../../lib/api.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -98,6 +99,9 @@
   let taskControlWidth = $state(0);
   let schedules = $state<ReturnType<typeof SessionSchedules>>();
   const wait = $derived(schedules?.savedWait());
+  export function discussionOffer() {
+    return schedules?.discussionOffer();
+  }
 
   function measureTaskControl(element: HTMLElement) {
     const measure = () => {
@@ -617,7 +621,10 @@
         {#if wait.total > 1}<p>Активных поручений {wait.total} · с запуском в чате {wait.here}</p>{/if}
         <p class="text-text-secondary [overflow-wrap:anywhere]">
           {rule.continuation ? "Запуск в этом чате" : "Только уведомление"} ·
-          {#if spec.reviewUrl}
+          {#if spec.discussion && spec.reviewUrl}
+            {@const target = discussionTarget(spec.reviewUrl)}
+            {target.label} · {target.project}
+          {:else if spec.reviewUrl}
             {rule.watch ? "Новое ревью" : "Проверка ревью"} · {spec.reviewUrl.slice(19).replace("/pull/", "#")}
           {:else if rule.watch}
             Git HEAD · {rule.watch.projectName}
@@ -626,7 +633,7 @@
           {/if}
           {rule.nextAt ? " · " + spec.at + " " + spec.zone : ""}
         </p>
-        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.reason}</p>
+        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.condition ?? spec.reason}</p>
       </div>
       <button class="min-h-11 shrink-0 px-1 text-accent" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
     </div>
