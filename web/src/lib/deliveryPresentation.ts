@@ -87,6 +87,16 @@ function isTerminalTurnStatus(status?: TurnStatus): boolean {
   );
 }
 
+export function hasDeliveryIssueNotice(view: UserMessageDeliveryView): boolean {
+  return Boolean(
+    view.showNotice &&
+      view.headline &&
+      (view.tone === "danger" ||
+        view.tone === "uncertain" ||
+        view.tone === "warning"),
+  );
+}
+
 export function formatMessageTime(isoTimestamp?: string): string | null {
   if (!isoTimestamp) return null;
   const parsed = new Date(isoTimestamp);

@@ -3,6 +3,7 @@
   import ChevronUp from "lucide-svelte/icons/chevron-up";
   import Network from "lucide-svelte/icons/network";
   import {
+    hasDeliveryIssueNotice,
     resolveUserMessageDeliveryView,
     type DeliveryNoticeTone,
   } from "../../lib/deliveryPresentation.js";
@@ -39,15 +40,7 @@
   const view = $derived(
     resolveUserMessageDeliveryView(message, turnStatus, { turnHasAgentActivity }),
   );
-  const showDeliveryIssue = $derived(
-    Boolean(
-      view.showNotice &&
-        view.headline &&
-        (view.tone === "danger" ||
-          view.tone === "uncertain" ||
-          view.tone === "warning"),
-    ),
-  );
+  const showDeliveryIssue = $derived(hasDeliveryIssueNotice(view));
 
   const noticeClasses: Readonly<Record<DeliveryNoticeTone, string>> = {
     neutral: "border-border-default bg-bg-surface text-text-secondary",
