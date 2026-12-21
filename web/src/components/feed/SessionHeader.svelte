@@ -163,7 +163,7 @@
   const stackNodeSubtitle = $derived(Boolean(nodeBadgeLabel || mobileTaskKey));
 
   $effect(() => {
-    if (!isPhone && choosingTask) {
+    if ((!isPhone || !writeEnabled) && choosingTask) {
       choosingTask = false;
       taskError = null;
     }
@@ -933,13 +933,13 @@
                             aria-label={`Открыть ${mobileTaskLabel} в новой вкладке`}
                             class="zavod-session-menu-task-link"
                           >
-                            <span class="font-mono font-medium">{mobileTask.key}</span>
+                            <span class="min-w-0 truncate font-mono font-medium">{mobileTask.key}</span>
                             <Icon name="external-link" size={12} class="shrink-0" />
                           </a>
                         {:else}
                           <span
                             data-testid="session-header-task-link"
-                            class="zavod-session-menu-task-key font-mono font-medium"
+                            class="zavod-session-menu-task-key min-w-0 truncate font-mono font-medium"
                           >
                             {mobileTask.key}
                           </span>
@@ -1322,9 +1322,12 @@
   }
 
   .zavod-session-menu-task-key {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 2.75rem;
     font-size: 0.8125rem;
     color: var(--chalk, #ecebe6);
   }

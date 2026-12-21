@@ -598,7 +598,20 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     const inlinePicker = menu()?.querySelector('[data-testid="session-header-task-picker"]');
     expect(inlinePicker).not.toBeNull();
     expect(document.querySelector('[data-testid="session-task-popover"]')).toBeNull();
-    const row = Array.from(inlinePicker!.querySelectorAll("button")).find((b) =>
+
+    // Losing connectivity while the inline picker is open returns to the main menu with disabled attach action.
+    stores.session.subscriptionError = "node_offline";
+    await flushAll();
+    expect(menu()?.querySelector('[data-testid="session-header-task-picker"]')).toBeNull();
+    expect(menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')?.disabled).toBe(true);
+
+    // Reconnecting lets the user reopen the inline picker and select the task.
+    stores.session.subscriptionError = null;
+    await flushAll();
+    menu()?.querySelector<HTMLButtonElement>('[data-testid="session-header-task-attach"]')!.click();
+    await flushAll();
+    const reopenedPicker = menu()?.querySelector('[data-testid="session-header-task-picker"]')!;
+    const row = Array.from(reopenedPicker.querySelectorAll("button")).find((b) =>
       b.textContent?.includes(issue.title),
     );
     row!.click();
