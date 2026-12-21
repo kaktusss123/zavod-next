@@ -1543,13 +1543,10 @@
     pointer-events: auto;
   }
 
-  .zavod-session-card[data-links-layout="footer"] .zavod-card-link-btn {
-    min-height: 1.375rem;
-  }
-
   .zavod-session-card[data-links-layout="footer"] .zavod-card-crq-btn {
     margin-left: auto;
     flex: none;
+    gap: 0.375rem;
   }
 
   .zavod-card-link-btn {
@@ -1558,7 +1555,7 @@
     justify-content: center;
     gap: 0.25rem;
     min-width: 1.625rem;
-    min-height: 1.5625rem;
+    min-height: 1.375rem;
     padding: 0 0.25rem;
     border: 0;
     border-radius: 0.3125rem;
@@ -1601,10 +1598,6 @@
 
   .zavod-session-card[data-phone="true"] .zavod-card-link-btn {
     min-width: 44px;
-    min-height: 44px;
-  }
-
-  .zavod-session-card[data-links-layout="footer"][data-phone="true"] .zavod-card-link-btn {
     min-height: 44px;
   }
 
