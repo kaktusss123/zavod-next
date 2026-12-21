@@ -236,7 +236,15 @@ func TestAtlassianJiraWriteModeAndDowngradeMCP(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprint(w, `{"id":"501","key":"TEAM-55"}`)
 		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55" && r.Method == http.MethodGet:
-			_, _ = fmt.Fprint(w, `{"id":"501","key":"TEAM-55","fields":{"project":{"key":"TEAM"},"summary":"Created task","issuetype":{"name":"DevTask"},"status":{"name":"Задача в работе","statusCategory":{"key":"indeterminate"}}}}`)
+			_, _ = fmt.Fprint(w, `{"id":"501","key":"TEAM-55","fields":{"project":{"key":"TEAM"},"summary":"Created task","issuetype":{"name":"DevTask"},"status":{"name":"Задача в работе","statusCategory":{"key":"indeterminate"}},"issuelinks":[{"id":"707","type":{"name":"Blocks","outward":"blocks","inward":"is blocked by"},"outwardIssue":{"key":"TEAM-56","fields":{"summary":"Peer task","status":{"name":"Сделать"}}}}]}}`)
+		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-56" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"id":"502","key":"TEAM-56","fields":{"project":{"key":"TEAM"},"summary":"Peer task","issuetype":{"name":"DevTask"},"status":{"name":"Сделать","statusCategory":{"key":"new"}}}}`)
+		case r.URL.Path == "/jira/rest/api/2/issueLinkType" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"issueLinkTypes":[{"id":"10","name":"Blocks","outward":"blocks","inward":"is blocked by"}]}`)
+		case r.URL.Path == "/jira/rest/api/2/issueLink" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+		case r.URL.Path == "/jira/rest/api/2/issueLink/707" && r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55" && r.Method == http.MethodPut:
 			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/jira/rest/api/2/issue/TEAM-55/transitions" && r.Method == http.MethodGet:
@@ -336,6 +344,8 @@ func TestAtlassianJiraWriteModeAndDowngradeMCP(t *testing.T) {
 		{atlassian.JiraTransitionIssue, map[string]any{"key": "TEAM-55", "to": "Задача в работе"}, "Start"},
 		{atlassian.JiraComment, map[string]any{"key": "TEAM-55", "body": "Ready"}, `"commentId":"99"`},
 		{atlassian.JiraUpdateIssue, map[string]any{"key": "TEAM-55", "addLabels": []string{"pm"}}, "TEAM-55"},
+		{atlassian.JiraLinkIssues, map[string]any{"action": "link", "key": "TEAM-55", "targetKey": "TEAM-56", "linkType": "blocks"}, `"linkType":"Blocks"`},
+		{atlassian.JiraLinkIssues, map[string]any{"action": "unlink", "key": "TEAM-55", "linkId": "707"}, `"linkId":"707"`},
 	} {
 		res, err := rwClient.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
 		if err != nil || res.IsError || len(res.Content) != 1 {

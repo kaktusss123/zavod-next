@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,7 +28,10 @@ const (
 	maxMetaSprints     = 30
 )
 
-var errWriteDisabled = fmt.Errorf("%w: Jira write access is disabled on this node", domain.ErrForbidden)
+var (
+	errWriteDisabled      = fmt.Errorf("%w: Jira write access is disabled on this node", domain.ErrForbidden)
+	jiraProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+)
 
 type Mutation struct {
 	Operation string `json:"operation"`
@@ -197,6 +201,9 @@ func (s *Service) Mutate(ctx context.Context, m Mutation) (any, error) {
 		result, err = s.getProjectMeta(ctx, c, m)
 	}
 	if err != nil {
+		if c.containsCredential(err.Error()) || strings.Contains(err.Error(), string(quotedToken[1:len(quotedToken)-1])) {
+			return nil, errMalformed
+		}
 		return nil, err
 	}
 
@@ -436,7 +443,7 @@ func (s *Service) transitionIssue(ctx context.Context, c *connection, m Mutation
 		StatusCategory:  chosen.ToStatusCategory,
 		TransitionedVia: chosen.Name,
 	}
-	if refreshed, err := s.getIssue(ctx, c, key, true, false); err == nil {
+	if refreshed, err := s.refreshMutationSummary(ctx, c, key, false); err == nil {
 		out.Title = refreshed.Title
 		out.Status = refreshed.Status
 		out.StatusCategory = refreshed.StatusCategory
@@ -444,6 +451,28 @@ func (s *Service) transitionIssue(ctx context.Context, c *connection, m Mutation
 		out.Assignee = refreshed.Assignee
 	}
 	return out, nil
+}
+
+func (s *Service) refreshMutationSummary(ctx context.Context, c *connection, key string, includeSprints bool) (Item, error) {
+	fieldList := []string{"project", "summary", "issuetype", "status", "resolution", "priority", "assignee", "labels", "components", "fixVersions"}
+	var fmap jiraFieldMap
+	if includeSprints {
+		var err error
+		fmap, err = s.jiraFields(ctx, c)
+		if err != nil {
+			return Item{}, err
+		}
+		fieldList = append(fieldList, fmap.sprintIDs...)
+	}
+	var issue jiraIssue
+	if err := s.request(ctx, c, "/rest/api/2/issue/"+key, url.Values{"fields": {strings.Join(fieldList, ",")}}, nil, &issue); err != nil {
+		return Item{}, err
+	}
+	parsed, err := issue.parse(c, fmap)
+	if err != nil {
+		return Item{}, err
+	}
+	return parsed.item, nil
 }
 
 func (s *Service) writeComment(ctx context.Context, c *connection, m Mutation) (CommentMutationResult, error) {
@@ -686,7 +715,7 @@ func parseSprintIDArg(raw string, allowBacklog bool) (int, bool, error) {
 
 func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (IssueMutationResult, error) {
 	project := strings.ToUpper(strings.TrimSpace(m.Project))
-	if !scopeKey.MatchString(project) || project == "*" || !c.allows(project) {
+	if !jiraProjectKeyPattern.MatchString(project) || !c.allows(project) {
 		return IssueMutationResult{}, errUnavailable
 	}
 	issueType := strings.TrimSpace(m.IssueType)
@@ -706,16 +735,18 @@ func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (I
 
 	var parentKey, epicKey string
 	if m.ParentKey != nil && strings.TrimSpace(*m.ParentKey) != "" {
-		parentKey = strings.ToUpper(strings.TrimSpace(*m.ParentKey))
-		if !c.allows(domain.JiraProjectKey(parentKey)) {
-			return IssueMutationResult{}, errUnavailable
+		verifiedParent, _, err := s.verifyIssueInScope(ctx, c, *m.ParentKey)
+		if err != nil {
+			return IssueMutationResult{}, err
 		}
+		parentKey = verifiedParent
 	}
 	if m.EpicKey != nil && strings.TrimSpace(*m.EpicKey) != "" {
-		epicKey = strings.ToUpper(strings.TrimSpace(*m.EpicKey))
-		if !c.allows(domain.JiraProjectKey(epicKey)) {
-			return IssueMutationResult{}, errUnavailable
+		verifiedEpic, _, err := s.verifyIssueInScope(ctx, c, *m.EpicKey)
+		if err != nil {
+			return IssueMutationResult{}, err
 		}
+		epicKey = verifiedEpic
 	}
 	if parentKey != "" && epicKey != "" && c.Edition == cloud {
 		return IssueMutationResult{}, errors.New("provide either parentKey or epicKey on Jira Cloud, not both")
@@ -867,7 +898,7 @@ func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (I
 			out.SprintWarning = fmt.Sprintf("issue %s was created, but moving to sprint %d failed: %v", createdKey, sprintID, err)
 		}
 	}
-	if refreshed, err := s.getIssue(ctx, c, createdKey, true, true); err == nil {
+	if refreshed, err := s.refreshMutationSummary(ctx, c, createdKey, sprintID > 0); err == nil {
 		out.Title = refreshed.Title
 		out.IssueType = refreshed.IssueType
 		out.Status = refreshed.Status
@@ -989,20 +1020,25 @@ func (s *Service) updateIssue(ctx context.Context, c *connection, m Mutation) (I
 		return IssueMutationResult{}, errors.New("provide either parentKey or epicKey on Jira Cloud, not both")
 	}
 	if m.ParentKey != nil {
-		pk := strings.ToUpper(strings.TrimSpace(*m.ParentKey))
+		pk := strings.TrimSpace(*m.ParentKey)
 		if pk == "" {
 			fields["parent"] = nil
 		} else {
-			if !c.allows(domain.JiraProjectKey(pk)) {
-				return IssueMutationResult{}, errUnavailable
+			verifiedParent, _, err := s.verifyIssueInScope(ctx, c, pk)
+			if err != nil {
+				return IssueMutationResult{}, err
 			}
-			fields["parent"] = map[string]string{"key": pk}
+			fields["parent"] = map[string]string{"key": verifiedParent}
 		}
 	}
 	if m.EpicKey != nil {
-		ek := strings.ToUpper(strings.TrimSpace(*m.EpicKey))
-		if ek != "" && !c.allows(domain.JiraProjectKey(ek)) {
-			return IssueMutationResult{}, errUnavailable
+		ek := strings.TrimSpace(*m.EpicKey)
+		if ek != "" {
+			verifiedEpic, _, err := s.verifyIssueInScope(ctx, c, ek)
+			if err != nil {
+				return IssueMutationResult{}, err
+			}
+			ek = verifiedEpic
 		}
 		if c.Edition == cloud {
 			if ek == "" {
@@ -1076,7 +1112,7 @@ func (s *Service) updateIssue(ctx context.Context, c *connection, m Mutation) (I
 		URL:           c.site() + "/browse/" + key,
 		SprintWarning: sprintWarn,
 	}
-	if refreshed, err := s.getIssue(ctx, c, key, true, true); err == nil {
+	if refreshed, err := s.refreshMutationSummary(ctx, c, key, hasSprintMove); err == nil {
 		out.Title = refreshed.Title
 		out.IssueType = refreshed.IssueType
 		out.Status = refreshed.Status
@@ -1230,7 +1266,7 @@ func (s *Service) manageLinks(ctx context.Context, c *connection, m Mutation) (L
 
 func (s *Service) getProjectMeta(ctx context.Context, c *connection, m Mutation) (JiraProjectMeta, error) {
 	project := strings.ToUpper(strings.TrimSpace(m.Project))
-	if !scopeKey.MatchString(project) || project == "*" || !c.allows(project) {
+	if !jiraProjectKeyPattern.MatchString(project) || !c.allows(project) {
 		return JiraProjectMeta{}, errUnavailable
 	}
 
@@ -1238,9 +1274,6 @@ func (s *Service) getProjectMeta(ctx context.Context, c *connection, m Mutation)
 
 	issueTypes, createFields, err := s.fetchCreateMeta(ctx, c, project, strings.TrimSpace(m.IssueType))
 	if err != nil {
-		if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) {
-			return JiraProjectMeta{}, err
-		}
 		return JiraProjectMeta{}, err
 	}
 	meta.IssueTypes = issueTypes
@@ -1375,6 +1408,9 @@ func (s *Service) fetchCreateMeta(ctx context.Context, c *connection, project, r
 		}
 		if matchedID == "" {
 			return types, nil, fmt.Errorf("issueType %q not found in project %s", requestedType, project)
+		}
+		if !idPattern.MatchString(matchedID) {
+			return types, nil, errMalformed
 		}
 		var fieldsResp struct {
 			Values []jiraRawFieldSpec `json:"values"`

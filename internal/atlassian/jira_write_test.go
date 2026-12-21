@@ -534,6 +534,8 @@ func TestJiraCloudWriteAndSecurityInvariants(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"id":"900","key":"APP-90"}`)
 		case r.URL.Path == "/rest/api/2/issue/APP-90":
 			_, _ = fmt.Fprint(w, `{"id":"900","key":"APP-90","fields":{"project":{"key":"APP"},"summary":"Cloud task","status":{"name":"To Do"}}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-1":
+			_, _ = fmt.Fprint(w, `{"id":"909","key":"APP-1","fields":{"project":{"key":"APP"},"summary":"Cloud epic","issuetype":{"name":"Epic"},"status":{"name":"In Progress"}}}`)
 		case r.URL.Path == "/rest/api/2/issue/APP-91":
 			// Issue was moved to an out-of-scope project SECRET.
 			_, _ = fmt.Fprint(w, `{"id":"901","key":"SECRET-1","fields":{"project":{"key":"SECRET"},"summary":"Moved","status":{"name":"Open"}}}`)
@@ -541,7 +543,10 @@ func TestJiraCloudWriteAndSecurityInvariants(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = fmt.Fprintf(w, `{"errorMessages":["Body invalid"],"errors":{"body":"too long %s"}}`, fixtureToken)
 		case r.URL.Path == "/rest/api/2/issue/APP-92":
-			_, _ = fmt.Fprint(w, `{"id":"902","key":"APP-92","fields":{"project":{"key":"APP"},"summary":"Bad","status":{"name":"Open"}}}`)
+			_, _ = fmt.Fprint(w, `{"id":"902","key":"APP-92","fields":{"project":{"key":"APP"},"summary":"Bad","status":{"name":"Open"},"issuelinks":[{"id":"888","type":{"name":"Relates","outward":"relates to","inward":"relates to"},"outwardIssue":{"key":"SECRET-9","fields":{"summary":"Secret","status":{"name":"Open"}}}}]}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-92/transitions":
+			// Transition name contains the credential; Mutate must redact inbound errors.
+			_, _ = fmt.Fprintf(w, `{"transitions":[{"id":"11","name":"Leak %s","to":{"name":"Done","statusCategory":{"key":"done"}},"fields":{}}]}`, fixtureToken)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -601,5 +606,84 @@ func TestJiraCloudWriteAndSecurityInvariants(t *testing.T) {
 	_, err := s.Mutate(t.Context(), Mutation{Operation: JiraComment, Key: "APP-92", Body: "test"})
 	if !errors.Is(err, errBadQuery) || !strings.Contains(err.Error(), "Body invalid") || strings.Contains(err.Error(), fixtureToken) {
 		t.Fatalf("unexpected 400 error formatting: %v", err)
+	}
+
+	// Inbound error containing credential from a 200 OK Jira payload is redacted to errMalformed.
+	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraTransitionIssue, Key: "APP-92", To: "Nonexistent"}); !errors.Is(err, errMalformed) || strings.Contains(err.Error(), fixtureToken) {
+		t.Fatalf("expected credential-bearing transition error redacted to errMalformed, got %v", err)
+	}
+
+	// Moved issue rejected as epicKey/parentKey in createIssue and updateIssue.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "Task",
+		Summary:   strPtr("Attach moved epic"),
+		EpicKey:   strPtr("APP-91"),
+	}); !errors.Is(err, errUnavailable) {
+		t.Fatalf("expected errUnavailable for moved epicKey on create, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraUpdateIssue,
+		Key:       "APP-90",
+		ParentKey: strPtr("APP-91"),
+	}); !errors.Is(err, errUnavailable) {
+		t.Fatalf("expected errUnavailable for moved parentKey on update, got %v", err)
+	}
+
+	// Link/unlink reject out-of-scope targets and out-of-scope or foreign link IDs.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraLinkIssues,
+		Action:    "link",
+		Key:       "APP-90",
+		TargetKey: "SECRET-9",
+		LinkType:  "Blocks",
+	}); !errors.Is(err, errUnavailable) {
+		t.Fatalf("expected errUnavailable for out-of-scope link target, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraLinkIssues,
+		Action:    "unlink",
+		Key:       "APP-92",
+		LinkID:    "888",
+	}); !errors.Is(err, errUnavailable) {
+		t.Fatalf("expected errUnavailable when unlinking link to out-of-scope issue, got %v", err)
+	}
+
+	// Dot-segment project keys are rejected even under wildcard scope ["*"].
+	wildLogin := login
+	wildLogin.Scope = []string{"*"}
+	wildLogin.Token = ""
+	mustConnect(t, s, jira, wildLogin)
+	for _, badProject := range []string{".", "..", "APP.DOT"} {
+		if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraGetMeta, Project: badProject}); !errors.Is(err, errUnavailable) {
+			t.Fatalf("expected errUnavailable for bad project %q in get_meta, got %v", badProject, err)
+		}
+		if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraCreateIssue, Project: badProject, IssueType: "Task", Summary: strPtr("x")}); !errors.Is(err, errUnavailable) {
+			t.Fatalf("expected errUnavailable for bad project %q in create, got %v", badProject, err)
+		}
+	}
+}
+
+func TestExtractCustomSprintsCloudObjects(t *testing.T) {
+	raw := map[string]json.RawMessage{
+		"customfield_10020": json.RawMessage(`[
+			{"id":10,"name":"Sprint 10","state":"closed","boardId":4,"startDate":"2026-10-01","endDate":"2026-10-14"},
+			{"id":12,"name":"Sprint 12","state":"FUTURE","originBoardId":7},
+			{"id":11,"name":"Sprint 11","state":"active","boardId":4,"originBoardId":9}
+		]`),
+	}
+	sprints := extractCustomSprints(raw, []string{"customfield_10020"})
+	if len(sprints) != 3 {
+		t.Fatalf("expected 3 sprints, got %+v", sprints)
+	}
+	if sprints[0].ID != 11 || sprints[0].State != "active" || sprints[0].BoardID != 4 {
+		t.Fatalf("unexpected active sprint: %+v", sprints[0])
+	}
+	if sprints[1].ID != 12 || sprints[1].State != "future" || sprints[1].BoardID != 7 {
+		t.Fatalf("unexpected future sprint with originBoardId fallback: %+v", sprints[1])
+	}
+	if sprints[2].ID != 10 || sprints[2].State != "closed" {
+		t.Fatalf("unexpected closed sprint: %+v", sprints[2])
 	}
 }
