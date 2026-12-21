@@ -8,6 +8,7 @@
 
   type Product = Schemas["AtlassianProduct"];
   type Edition = Schemas["AtlassianEdition"];
+  type AccessMode = Schemas["AtlassianAccessMode"];
   type Connection = Schemas["AtlassianConnection"];
 
   interface Props {
@@ -41,6 +42,7 @@
   let editing = $state<Product | null>(null);
   let removing = $state<Product | null>(null);
   let edition = $state<Edition>("cloud");
+  let accessMode = $state<AccessMode>("read_only");
   let baseUrl = $state("");
   let email = $state("");
   let cloudId = $state("");
@@ -221,6 +223,7 @@
     reset();
     editing = product;
     edition = current?.edition ?? "cloud";
+    accessMode = product === "jira" && current?.accessMode === "read_write" ? "read_write" : "read_only";
     baseUrl = current?.baseUrl ?? "";
     email = current?.email ?? "";
     cloudId = current?.cloudId ?? "";
@@ -364,11 +367,12 @@
       baseUrl: baseUrl.trim(),
       edition,
       scope,
+      ...(product === "jira" ? { accessMode } : {}),
       ...(trimmedToken ? { token: trimmedToken } : {}),
       ...(edition === "cloud" ? { email: email.trim(), cloudId: cloudId.trim() } : {}),
     };
     const successText = current && !trimmedToken
-      ? "Область доступа обновлена и проверена."
+      ? "Настройки подключения обновлены и проверены."
       : "Подключение проверено.";
     void request(() => api.connect(nodeId, product, body), {
       success: successText,
@@ -404,7 +408,7 @@
 >
   <div class="atlIntro">
     <p class="atlIntroText">
-      Поиск и чтение через <code class="atlCode">zavod mcp</code> во всех сессиях этого узла. Токены хранятся зашифрованными на узле и не передаются агенту.
+      Доступ к Jira и Confluence через <code class="atlCode">zavod mcp</code> во всех сессиях этого узла. Токены хранятся зашифрованными на узле и не передаются агенту.
     </p>
     {#if online}
       <button
@@ -501,6 +505,14 @@
 
                   {#if current}
                     <span class="atlEditionPill">{current.edition === "cloud" ? "Cloud" : "Data Center"}</span>
+                    {#if product.id === "jira"}
+                      <span
+                        class="atlAccessPill"
+                        class:atlAccessPillWrite={current.accessMode === "read_write"}
+                      >
+                        {current.accessMode === "read_write" ? "Чтение и запись" : "Только чтение"}
+                      </span>
+                    {/if}
                   {/if}
                 </div>
 
@@ -759,6 +771,43 @@
                         </span>
                       </div>
                     {/if}
+                  </div>
+                {/if}
+
+                {#if product.id === "jira"}
+                  <div class="atlField">
+                    <span class="atlLabel" id={`atl-access-${product.id}`}>Доступ агентов</span>
+                    <div class="atlSeg" role="radiogroup" aria-labelledby={`atl-access-${product.id}`}>
+                      <label class="atlSegBtn" class:atlSegActive={accessMode === "read_only"}>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`atl-access-${nodeId}-${product.id}`}
+                          value="read_only"
+                          checked={accessMode === "read_only"}
+                          onchange={() => (accessMode = "read_only")}
+                        />
+                        <span>Только чтение</span>
+                      </label>
+                      <label class="atlSegBtn" class:atlSegActive={accessMode === "read_write"}>
+                        <input
+                          type="radio"
+                          class="sr-only"
+                          name={`atl-access-${nodeId}-${product.id}`}
+                          value="read_write"
+                          checked={accessMode === "read_write"}
+                          onchange={() => (accessMode = "read_write")}
+                        />
+                        <span>Чтение и запись</span>
+                      </label>
+                    </div>
+                    <span class="atlFieldHint" class:atlFieldHintWarn={accessMode === "read_write"}>
+                      {#if accessMode === "read_write"}
+                        Агенты (включая субагентов) могут создавать, изменять, переводить и комментировать задачи. Активные сессии получат инструменты записи после перезапуска.{edition === "cloud" && cloudId.trim() ? " Для ограниченного токена Cloud нужен скоуп write:jira-work." : ""}
+                      {:else}
+                        Агенты видят только инструменты поиска и чтения задач — без лишней нагрузки на контекст и риска изменений.
+                      {/if}
+                    </span>
                   </div>
                 {/if}
 
@@ -1062,6 +1111,24 @@
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     line-height: 1.35;
+  }
+
+  .atlAccessPill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.0625rem 0.4375rem;
+    border-radius: 0.3125rem;
+    border: 1px solid var(--zavod-border-subtle);
+    background: var(--zavod-bg-surface);
+    color: var(--zavod-text-muted);
+    font-size: 0.6875rem;
+    line-height: 1.35;
+  }
+
+  .atlAccessPillWrite {
+    border-color: rgba(227, 163, 59, 0.28);
+    background: var(--zavod-status-warning-soft);
+    color: var(--zavod-status-warning);
   }
 
   .atlMetaLine {

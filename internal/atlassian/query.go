@@ -28,6 +28,12 @@ const (
 	JiraIssue            = "jira_get_issue"
 	JiraComments         = "jira_list_comments"
 	JiraAttachment       = "jira_download_attachment"
+	JiraCreateIssue      = "jira_create_issue"
+	JiraUpdateIssue      = "jira_update_issue"
+	JiraTransitionIssue  = "jira_transition_issue"
+	JiraComment          = "jira_comment"
+	JiraLinkIssues       = "jira_link_issues"
+	JiraGetMeta          = "jira_get_meta"
 	ConfluenceSearch     = "confluence_search"
 	ConfluencePage       = "confluence_get_page"
 	ConfluenceAttachment = "confluence_download_attachment"
@@ -43,19 +49,25 @@ const (
 )
 
 type Query struct {
-	Operation    string `json:"operation"`
-	Text         string `json:"text,omitempty"`
-	Scope        string `json:"scope,omitempty"`
-	Key          string `json:"key,omitempty"`
-	PageID       string `json:"pageId,omitempty"`
-	AttachmentID string `json:"attachmentId,omitempty"`
-	Cursor       string `json:"cursor,omitempty"`
-	EpicKey      string `json:"epicKey,omitempty"`
-	IssueType    string `json:"issueType,omitempty"`
-	Status       string `json:"status,omitempty"`
-	UpdatedAfter string `json:"updatedAfter,omitempty"`
-	Format       string `json:"format,omitempty"`
-	Section      string `json:"section,omitempty"`
+	Operation          string `json:"operation"`
+	Text               string `json:"text,omitempty"`
+	Scope              string `json:"scope,omitempty"`
+	Key                string `json:"key,omitempty"`
+	PageID             string `json:"pageId,omitempty"`
+	AttachmentID       string `json:"attachmentId,omitempty"`
+	Cursor             string `json:"cursor,omitempty"`
+	EpicKey            string `json:"epicKey,omitempty"`
+	IssueType          string `json:"issueType,omitempty"`
+	Status             string `json:"status,omitempty"`
+	Assignee           string `json:"assignee,omitempty"`
+	Priority           string `json:"priority,omitempty"`
+	Label              string `json:"label,omitempty"`
+	FixVersion         string `json:"fixVersion,omitempty"`
+	Sprint             string `json:"sprint,omitempty"`
+	UpdatedAfter       string `json:"updatedAfter,omitempty"`
+	IncludeTransitions bool   `json:"includeTransitions,omitempty"`
+	Format             string `json:"format,omitempty"`
+	Section            string `json:"section,omitempty"`
 
 	// Only the composer pins the site and Cloud tenant chosen when the picker opened.
 	expectedSite    string
@@ -75,8 +87,25 @@ type IssueRef struct {
 }
 
 type IssueLink struct {
+	ID       string `json:"id,omitempty"`
 	Relation string `json:"relation"`
 	IssueRef
+}
+
+type JiraFieldSpec struct {
+	Key           string   `json:"key"`
+	Name          string   `json:"name"`
+	Required      bool     `json:"required,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	AllowedValues []string `json:"allowedValues,omitempty"`
+}
+
+type JiraTransition struct {
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	ToStatus         string          `json:"toStatus"`
+	ToStatusCategory string          `json:"toStatusCategory,omitempty"`
+	RequiredFields   []JiraFieldSpec `json:"requiredFields,omitempty"`
 }
 
 type Attachment struct {
@@ -100,38 +129,44 @@ type AttachmentDownload struct {
 }
 
 type Item struct {
-	ID                     string       `json:"id"`
-	Key                    string       `json:"key,omitempty"`
-	Title                  string       `json:"title,omitempty"`
-	URL                    string       `json:"url,omitempty"`
-	IssueType              string       `json:"issueType,omitempty"`
-	Status                 string       `json:"status,omitempty"`
-	StatusCategory         string       `json:"statusCategory,omitempty"`
-	Priority               string       `json:"priority,omitempty"`
-	Assignee               string       `json:"assignee,omitempty"`
-	Reporter               string       `json:"reporter,omitempty"`
-	Created                string       `json:"created,omitempty"`
-	Updated                string       `json:"updated,omitempty"`
-	FixVersions            []string     `json:"fixVersions,omitempty"`
-	StoryPoints            *float64     `json:"storyPoints,omitempty"`
-	Author                 string       `json:"author,omitempty"`
-	Space                  string       `json:"space,omitempty"`
-	Version                int          `json:"version,omitempty"`
-	Headings               []string     `json:"headings,omitempty"`
-	HeadingsTotal          int          `json:"headingsTotal,omitempty"`
-	HeadingsTruncated      bool         `json:"headingsTruncated,omitempty"`
-	Body                   string       `json:"body,omitempty"`
-	Epic                   *IssueRef    `json:"epic,omitempty"`
-	EpicIssues             []IssueRef   `json:"epicIssues,omitempty"`
-	EpicIssuesTotal        int          `json:"epicIssuesTotal,omitempty"`
-	EpicIssuesTruncated    bool         `json:"epicIssuesTruncated,omitempty"`
-	Parent                 *IssueRef    `json:"parent,omitempty"`
-	Subtasks               []IssueRef   `json:"subtasks,omitempty"`
-	Links                  []IssueLink  `json:"links,omitempty"`
-	Attachments            []Attachment `json:"attachments,omitempty"`
-	AttachmentsTotal       int          `json:"attachmentsTotal,omitempty"`
-	AttachmentsTruncated   bool         `json:"attachmentsTruncated,omitempty"`
-	AttachmentsUnavailable bool         `json:"attachmentsUnavailable,omitempty"`
+	ID                     string           `json:"id"`
+	Key                    string           `json:"key,omitempty"`
+	Title                  string           `json:"title,omitempty"`
+	URL                    string           `json:"url,omitempty"`
+	IssueType              string           `json:"issueType,omitempty"`
+	Status                 string           `json:"status,omitempty"`
+	StatusCategory         string           `json:"statusCategory,omitempty"`
+	Priority               string           `json:"priority,omitempty"`
+	Assignee               string           `json:"assignee,omitempty"`
+	Reporter               string           `json:"reporter,omitempty"`
+	Created                string           `json:"created,omitempty"`
+	Updated                string           `json:"updated,omitempty"`
+	Resolution             string           `json:"resolution,omitempty"`
+	DueDate                string           `json:"dueDate,omitempty"`
+	Labels                 []string         `json:"labels,omitempty"`
+	Components             []string         `json:"components,omitempty"`
+	FixVersions            []string         `json:"fixVersions,omitempty"`
+	StoryPoints            *float64         `json:"storyPoints,omitempty"`
+	Sprints                []SprintRef      `json:"sprints,omitempty"`
+	Transitions            []JiraTransition `json:"transitions,omitempty"`
+	Author                 string           `json:"author,omitempty"`
+	Space                  string           `json:"space,omitempty"`
+	Version                int              `json:"version,omitempty"`
+	Headings               []string         `json:"headings,omitempty"`
+	HeadingsTotal          int              `json:"headingsTotal,omitempty"`
+	HeadingsTruncated      bool             `json:"headingsTruncated,omitempty"`
+	Body                   string           `json:"body,omitempty"`
+	Epic                   *IssueRef        `json:"epic,omitempty"`
+	EpicIssues             []IssueRef       `json:"epicIssues,omitempty"`
+	EpicIssuesTotal        int              `json:"epicIssuesTotal,omitempty"`
+	EpicIssuesTruncated    bool             `json:"epicIssuesTruncated,omitempty"`
+	Parent                 *IssueRef        `json:"parent,omitempty"`
+	Subtasks               []IssueRef       `json:"subtasks,omitempty"`
+	Links                  []IssueLink      `json:"links,omitempty"`
+	Attachments            []Attachment     `json:"attachments,omitempty"`
+	AttachmentsTotal       int              `json:"attachmentsTotal,omitempty"`
+	AttachmentsTruncated   bool             `json:"attachmentsTruncated,omitempty"`
+	AttachmentsUnavailable bool             `json:"attachmentsUnavailable,omitempty"`
 }
 
 type Result struct {
@@ -274,6 +309,10 @@ func omitContinuationLists(item *Item) {
 	item.EpicIssuesTotal = 0
 	item.EpicIssuesTruncated = false
 	item.FixVersions = nil
+	item.Labels = nil
+	item.Components = nil
+	item.Sprints = nil
+	item.Transitions = nil
 }
 
 func capHeadings(all []string) ([]string, int, bool) {
@@ -469,9 +508,14 @@ func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor
 	epicKey := strings.ToUpper(strings.TrimSpace(q.EpicKey))
 	issueType := strings.TrimSpace(q.IssueType)
 	status := strings.TrimSpace(q.Status)
+	assignee := strings.TrimSpace(q.Assignee)
+	priority := strings.TrimSpace(q.Priority)
+	label := strings.TrimSpace(q.Label)
+	fixVersion := strings.TrimSpace(q.FixVersion)
+	sprint := strings.TrimSpace(q.Sprint)
 	updatedAfter := strings.TrimSpace(q.UpdatedAfter)
-	if c.Product != jira && (epicKey != "" || issueType != "" || status != "" || updatedAfter != "") {
-		return Result{}, errors.New("epicKey, issueType, status, and updatedAfter are only supported for jira_search")
+	if c.Product != jira && (epicKey != "" || issueType != "" || status != "" || assignee != "" || priority != "" || label != "" || fixVersion != "" || sprint != "" || updatedAfter != "") {
+		return Result{}, errors.New("structured Jira filters are only supported for jira_search")
 	}
 	if c.Product == jira && text != "" && hasAmbiguousUnparenthesizedOR(text) {
 		return Result{}, errAmbiguousOR
@@ -516,6 +560,56 @@ func (s *Service) search(ctx context.Context, c *connection, q Query, pos cursor
 			return Result{}, errors.New("invalid status filter")
 		}
 		filters = append(filters, `status = "`+escapeJQLString(status)+`"`)
+	}
+	if assignee != "" {
+		if len(assignee) > 128 || strings.IndexFunc(assignee, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid assignee filter")
+		}
+		switch strings.ToLower(assignee) {
+		case "me", "self", "currentuser()":
+			filters = append(filters, "assignee = currentUser()")
+		case "unassigned", "none", "empty":
+			filters = append(filters, "assignee is EMPTY")
+		default:
+			filters = append(filters, `assignee = "`+escapeJQLString(assignee)+`"`)
+		}
+	}
+	if priority != "" {
+		if len(priority) > 128 || strings.IndexFunc(priority, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid priority filter")
+		}
+		filters = append(filters, `priority = "`+escapeJQLString(priority)+`"`)
+	}
+	if label != "" {
+		if len(label) > 128 || strings.IndexFunc(label, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid label filter")
+		}
+		filters = append(filters, `labels = "`+escapeJQLString(label)+`"`)
+	}
+	if fixVersion != "" {
+		if len(fixVersion) > 128 || strings.IndexFunc(fixVersion, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid fixVersion filter")
+		}
+		filters = append(filters, `fixVersion = "`+escapeJQLString(fixVersion)+`"`)
+	}
+	if sprint != "" {
+		if len(sprint) > 128 || strings.IndexFunc(sprint, unicode.IsControl) >= 0 {
+			return Result{}, errors.New("invalid sprint filter")
+		}
+		switch strings.ToLower(sprint) {
+		case "active", "open":
+			filters = append(filters, "sprint in openSprints()")
+		case "future":
+			filters = append(filters, "sprint in futureSprints()")
+		case "backlog", "none", "empty":
+			filters = append(filters, "sprint is EMPTY")
+		default:
+			if idPattern.MatchString(sprint) {
+				filters = append(filters, "sprint = "+sprint)
+			} else {
+				filters = append(filters, `sprint = "`+escapeJQLString(sprint)+`"`)
+			}
+		}
 	}
 	if updatedAfter != "" {
 		if len(updatedAfter) != 10 {
@@ -589,6 +683,7 @@ type jiraLinkedIssue struct {
 }
 
 type jiraIssueLink struct {
+	ID   string
 	Type struct {
 		Name    string
 		Inward  string
@@ -612,12 +707,16 @@ type jiraIssueFields struct {
 	Description string
 	Created     string
 	Updated     string
+	DueDate     string
 	Project     struct{ Key string }
 	IssueType   jiraIssueType
 	Status      jiraStatus
+	Resolution  *struct{ Name string }
 	Priority    struct{ Name string }
 	Assignee    struct{ DisplayName string }
 	Reporter    struct{ DisplayName string }
+	Labels      []string
+	Components  []struct{ Name string }
 	FixVersions []struct{ Name string }
 	Parent      *jiraLinkedIssue
 	Subtasks    []jiraLinkedIssue
@@ -704,8 +803,28 @@ func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue,
 		Reporter:       strings.TrimSpace(fields.Reporter.DisplayName),
 		Created:        strings.TrimSpace(fields.Created),
 		Updated:        fields.Updated,
+		DueDate:        strings.TrimSpace(fields.DueDate),
 		Body:           fields.Description,
 		URL:            c.site() + "/browse/" + issue.Key,
+	}
+	if fields.Resolution != nil {
+		item.Resolution = strings.TrimSpace(fields.Resolution.Name)
+	}
+	for _, lbl := range fields.Labels {
+		if len(item.Labels) >= maxLinkedItems {
+			break
+		}
+		if name := strings.TrimSpace(lbl); name != "" {
+			item.Labels = append(item.Labels, name)
+		}
+	}
+	for _, comp := range fields.Components {
+		if len(item.Components) >= maxLinkedItems {
+			break
+		}
+		if name := strings.TrimSpace(comp.Name); name != "" {
+			item.Components = append(item.Components, name)
+		}
 	}
 	for _, v := range fields.FixVersions {
 		if len(item.FixVersions) >= maxLinkedItems {
@@ -735,13 +854,17 @@ func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue,
 			break
 		}
 		link := fields.IssueLinks[i]
+		linkID := strings.TrimSpace(link.ID)
+		if !idPattern.MatchString(linkID) {
+			linkID = ""
+		}
 		if link.OutwardIssue != nil {
 			if ref, ok := link.OutwardIssue.issueRef(c); ok {
 				rel := strings.TrimSpace(link.Type.Outward)
 				if rel == "" {
 					rel = strings.TrimSpace(link.Type.Name)
 				}
-				item.Links = append(item.Links, IssueLink{Relation: rel, IssueRef: ref})
+				item.Links = append(item.Links, IssueLink{ID: linkID, Relation: rel, IssueRef: ref})
 			}
 		} else if link.InwardIssue != nil {
 			if ref, ok := link.InwardIssue.issueRef(c); ok {
@@ -749,7 +872,7 @@ func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue,
 				if rel == "" {
 					rel = strings.TrimSpace(link.Type.Name)
 				}
-				item.Links = append(item.Links, IssueLink{Relation: rel, IssueRef: ref})
+				item.Links = append(item.Links, IssueLink{ID: linkID, Relation: rel, IssueRef: ref})
 			}
 		}
 	}
@@ -771,6 +894,7 @@ func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue,
 		var rawMap map[string]json.RawMessage
 		if json.Unmarshal(issue.RawFields, &rawMap) == nil {
 			parsed.item.StoryPoints = extractCustomFloat(rawMap, fmap.storyPointsIDs)
+			parsed.item.Sprints = extractCustomSprints(rawMap, fmap.sprintIDs)
 			parsed.epicKey = extractCustomIssueKey(rawMap, fmap.epicLinkIDs)
 			parsed.epicName = extractCustomString(rawMap, fmap.epicNameIDs)
 			parsed.parentLink = extractCustomIssueKey(rawMap, fmap.parentLinkIDs)
@@ -912,7 +1036,7 @@ func (s *Service) getIssue(ctx context.Context, c *connection, key string, detai
 	fieldList := []string{"project", "summary", "status", "issuetype", "assignee", "updated"}
 	var fmap jiraFieldMap
 	if details {
-		fieldList = append(fieldList, "priority", "reporter", "created", "fixVersions", "description", "parent", "subtasks", "issuelinks", "attachment")
+		fieldList = append(fieldList, "priority", "reporter", "created", "duedate", "resolution", "labels", "components", "fixVersions", "description", "parent", "subtasks", "issuelinks", "attachment")
 		if enrich {
 			var err error
 			fmap, err = s.jiraFields(ctx, c)
@@ -973,6 +1097,16 @@ func (s *Service) issue(ctx context.Context, c *connection, q Query, pos cursor)
 		return Result{}, err
 	}
 	if q.Operation == JiraIssue {
+		if q.IncludeTransitions && pos.Offset == 0 {
+			transitions, err := s.listIssueTransitions(ctx, c, item.Key)
+			if err != nil {
+				if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) {
+					return Result{}, err
+				}
+			} else {
+				item.Transitions = transitions
+			}
+		}
 		return c.document(item, pos, q.maxChunk, chunkScope{operation: JiraIssue})
 	}
 	var page struct {

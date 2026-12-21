@@ -31,11 +31,14 @@ const (
 
 type connection struct {
 	domain.AtlassianConnection
-	Token string
+	Token         string
+	SelfAccountID string `json:"selfAccountId,omitempty"`
+	SelfUsername  string `json:"selfUsername,omitempty"`
 
 	fieldsMu    sync.Mutex   `json:"-"`
 	fieldsReady bool         `json:"-"`
 	fields      jiraFieldMap `json:"-"`
+	selfMu      sync.Mutex   `json:"-"`
 }
 
 type Service struct {
@@ -110,8 +113,21 @@ func normalize(product string, login domain.AtlassianLogin) (*connection, error)
 		seen[lower] = struct{}{}
 		keys = append(keys, key)
 	}
+	accessMode := strings.TrimSpace(login.AccessMode)
+	if accessMode == "" {
+		accessMode = domain.AtlassianAccessReadOnly
+	}
+	switch accessMode {
+	case domain.AtlassianAccessReadOnly:
+	case domain.AtlassianAccessReadWrite:
+		if product != jira {
+			return nil, fmt.Errorf("%w: read_write access mode is supported for Jira only", domain.ErrBadRequest)
+		}
+	default:
+		return nil, fmt.Errorf("%w: invalid accessMode", domain.ErrBadRequest)
+	}
 	return &connection{AtlassianConnection: domain.AtlassianConnection{
-		Product: product, Edition: login.Edition, BaseURL: u.String(), Email: email, CloudID: id, Scope: keys,
+		Product: product, Edition: login.Edition, BaseURL: u.String(), Email: email, CloudID: id, Scope: keys, AccessMode: accessMode,
 	}, Token: token}, nil
 }
 
@@ -242,6 +258,12 @@ func (s *Service) load(product string) (*connection, error) {
 	}
 	var c connection
 	if err = json.Unmarshal(plain, &c); err != nil || c.Product != product || len(c.Scope) == 0 {
+		return nil, errStorage
+	}
+	if c.AccessMode == "" {
+		c.AccessMode = domain.AtlassianAccessReadOnly
+	}
+	if c.AccessMode != domain.AtlassianAccessReadOnly && (c.AccessMode != domain.AtlassianAccessReadWrite || product != jira) {
 		return nil, errStorage
 	}
 	s.active[product] = &c

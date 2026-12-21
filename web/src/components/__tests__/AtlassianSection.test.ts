@@ -12,7 +12,7 @@ const configured: Schemas["AtlassianStatus"] = {
   connections: [{
     product: "jira", edition: "cloud", account: "Test reader",
     baseUrl: "https://team.atlassian.net", email: "user@example.org",
-    cloudId: "site-id", scope: ["TEAM"],
+    cloudId: "site-id", scope: ["TEAM"], accessMode: "read_only",
   }],
 };
 
@@ -77,7 +77,7 @@ describe("Atlassian connections", () => {
     await settle();
     expect(connect).toHaveBeenCalledWith("work", "jira", {
       edition: "cloud", baseUrl: "https://team.atlassian.net", token: "fixture-value",
-      scope: ["TEAM"], email: "user@example.org", cloudId: "site-id",
+      scope: ["TEAM"], email: "user@example.org", cloudId: "site-id", accessMode: "read_only",
     });
     expect(field('input[type="password"]').value).toBe("fixture-value");
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("Не удалось войти");
@@ -147,6 +147,7 @@ describe("Atlassian connections", () => {
       edition: "datacenter",
       baseUrl: "https://jira.cloud.ru",
       scope: ["*"],
+      accessMode: "read_only",
       token: "pat-secret-1",
     });
     expect(onConnectionChanged).toHaveBeenCalledWith("work", "jira", true);
@@ -164,9 +165,26 @@ describe("Atlassian connections", () => {
     await settle();
     expect(connect).toHaveBeenCalledWith("work", "jira", {
       edition: "cloud", baseUrl: "https://team.atlassian.net",
-      scope: ["TEAM", "DOCS"], email: "user@example.org", cloudId: "site-id",
+      scope: ["TEAM", "DOCS"], email: "user@example.org", cloudId: "site-id", accessMode: "read_only",
     });
     expect(document.body.textContent).toContain("DOCS");
+
+    // Switching Jira accessMode to read_write also reuses the stored token and displays the write badge.
+    const writeUpdated: Schemas["AtlassianStatus"] = {
+      connections: [{ ...configured.connections[0]!, scope: ["TEAM", "DOCS"], accessMode: "read_write" }],
+    };
+    connect.mockResolvedValueOnce(writeUpdated);
+    click("Изменить");
+    field('input[type="radio"][value="read_write"]').click();
+    await settle();
+    expect(document.body.textContent).toContain("write:jira-work");
+    click("Сохранить");
+    await settle();
+    expect(connect).toHaveBeenLastCalledWith("work", "jira", {
+      edition: "cloud", baseUrl: "https://team.atlassian.net",
+      scope: ["TEAM", "DOCS"], email: "user@example.org", cloudId: "site-id", accessMode: "read_write",
+    });
+    expect(document.body.textContent).toContain("Чтение и запись");
 
     // Changing the site URL forces token re-entry before submit is enabled.
     click("Изменить");
@@ -202,8 +220,12 @@ describe("Atlassian connections", () => {
       email: "user@example.org",
       cloudId: "",
       scope: ["*"],
+      ...(product === "jira" ? { accessMode: "read_only" } : {}),
       token: "fixture-token",
     });
+    if (product === "confluence") {
+      expect(document.querySelector('input[type="radio"][value="read_write"]')).toBeNull();
+    }
   });
 
   it("preserves reauth state and open edit draft across read-only status refresh and tolerates duplicate scope keys", async () => {

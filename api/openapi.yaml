@@ -6160,6 +6160,10 @@ components:
           type: string
           description: Present for a direct lookup even when the issue has no description
 
+    AtlassianAccessMode:
+      type: string
+      enum: [read_only, read_write]
+
     AtlassianLogin:
       type: object
       additionalProperties: false
@@ -6186,7 +6190,10 @@ components:
           type: string
           writeOnly: true
           format: password
-          description: Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope only.
+          description: Required when creating a connection or changing edition, baseUrl, email, or cloudId. Omit to reuse the stored token when updating scope or accessMode only.
+        accessMode:
+          $ref: '#/components/schemas/AtlassianAccessMode'
+          description: Access level for MCP tools. Defaults to read_only; read_write is supported for Jira only.
 
     AtlassianConnection:
       type: object
@@ -6213,6 +6220,8 @@ components:
           $ref: '#/components/schemas/AtlassianProduct'
         account:
           type: string
+        accessMode:
+          $ref: '#/components/schemas/AtlassianAccessMode'
 
     AtlassianStatus:
       type: object
