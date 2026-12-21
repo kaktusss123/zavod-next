@@ -470,7 +470,7 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 		return e.checkWatch(ctx, state, rule, intake, manual)
 	}
 	if rule.IsInbox() {
-		return time.Time{}, e.runPlaybook(ctx, state, rule, intake, false)
+		return e.runPlaybook(ctx, state, rule, intake)
 	}
 	if rule.Work != nil {
 		return e.checkWorkTimer(ctx, state, rule)

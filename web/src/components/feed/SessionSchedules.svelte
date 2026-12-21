@@ -1,13 +1,16 @@
 <script module lang="ts">
   // Consumed once by the destination header on the same node.
-  let destination: {node: string; session: string; turn?: string; result?: number} | undefined;
+  let destination = $state<{node: string; session: string; turn?: string; result?: number}>();
+  export function openSessionSchedules(node: string, session: string) {
+    destination = {node, session};
+  }
 </script>
 
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import Playbooks from "./Playbooks.svelte";
   import ScheduleEditor, { scheduleDraft, type ScheduleDraft } from "./ScheduleEditor.svelte";
-  import { onMount, tick, untrack } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
   import {
@@ -64,10 +67,10 @@
 
   let jump = $state<string>();
   let focusResult = $state<number>();
-  onMount(() => {
+  $effect(() => {
     const link = destination;
-    destination = undefined;
     if (link?.node !== summary.nodeId || link.session !== summary.id) return;
+    destination = undefined;
     if (link.result) {
       focusResult = link.result;
       before = link.result + 1;
@@ -129,7 +132,7 @@
   }
 
   // Show the saved rule from the owner, never a model's promise or a tool argument.
-  const waitingSeq = $derived(online && supported && summary.snoozeIndefinite && summary.scheduleSeq);
+  const waitingSeq = $derived(online && supported && summary.snoozeIndefinite && summary.schedule?.waiting !== false && summary.scheduleSeq);
   export function savedWait() {
     if (!waitingSeq || view?.seq !== waitingSeq || view.archived || !view.enabled) return;
     const active = sessionRules.filter(r => r.state === "active");

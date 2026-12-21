@@ -3321,6 +3321,19 @@ components:
           type: string
           description: Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available.
 
+    ScheduleSummary:
+      type: object
+      description: Active rules and one representative condition. No task text, results or internal poll timestamps.
+      required: [count, automatic, waiting, kind, daily]
+      properties:
+        count: { type: integer, description: Number of active rules. }
+        automatic: { type: integer, description: How many may invoke an agent. }
+        waiting: { type: boolean, description: The session is snoozed by a registration turn. }
+        kind: { type: string, description: 'timer, review_check, review, git or inbox.' }
+        target: { type: string, description: PR number or Git project name. }
+        nextAt: { type: string, format: date-time, description: User timer or optional one-time watch reminder. }
+        daily: { type: boolean }
+        zone: { type: string }
     SessionSummary:
       type: object
       description: Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
@@ -3342,6 +3355,7 @@ components:
           type: integer
           format: int64
           description: Present only when the owner supports scoped schedules. Zero until first change.
+        schedule: { $ref: '#/components/schemas/ScheduleSummary' }
         scheduleAlert:
           type: string
           description: Most important undismissed schedule notification. No private details.

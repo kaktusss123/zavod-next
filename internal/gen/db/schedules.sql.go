@@ -122,6 +122,20 @@ func (q *Queries) FinishPlaybookAttempt(ctx context.Context, arg FinishPlaybookA
 	return err
 }
 
+const forgetScheduleWait = `-- name: ForgetScheduleWait :execrows
+UPDATE session_schedules SET spec=json_remove(spec,'$.afterTurn')
+WHERE session_id=? AND state='active' AND json_extract(spec,'$.afterTurn') IS NOT NULL
+`
+
+// A manual snooze or return replaces the reason for hiding the chat.
+func (q *Queries) ForgetScheduleWait(ctx context.Context, sessionID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, forgetScheduleWait, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const invalidateScheduleChecks = `-- name: InvalidateScheduleChecks :exec
 UPDATE session_schedule_access SET seq=? WHERE session_id=?
 `
@@ -176,6 +190,16 @@ func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResul
 
 const listScheduleSignals = `-- name: ListScheduleSignals :many
 SELECT a.session_id, a.seq, a.background,
+ -- The same indexed read serves one card, a pair or the whole sidebar.
+ -- A watch's due_at is a poll time. Only its deadline belongs on a card.
+ CAST((SELECT json_group_array(json_object(
+   'id',r.id, 'spec',json_remove(r.spec,'$.reason','$.work.pending'),
+   'watch',json_remove(NULLIF(r.watch,''),'$.Published'),
+   'timer',CASE WHEN r.watch='' THEN r.due_at END))
+   FROM session_schedules r
+   WHERE r.session_id=a.session_id AND r.state='active' AND a.enabled=1
+    AND EXISTS (SELECT 1 FROM node_meta n WHERE n.node_id=a.node_id AND n.node_epoch=a.node_epoch)
+ ) AS TEXT) AS active_rules,
  CAST(COALESCE((
    SELECT json_set(r.result,'$.seq',r.seq) FROM session_schedule_results r
    LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
@@ -233,11 +257,12 @@ type ListScheduleSignalsParams struct {
 }
 
 type ListScheduleSignalsRow struct {
-	SessionID  string
-	Seq        int64
-	Background string
-	Run        string
-	Alert      string
+	SessionID   string
+	Seq         int64
+	Background  string
+	ActiveRules string
+	Run         string
+	Alert       string
 }
 
 func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSignalsParams) ([]ListScheduleSignalsRow, error) {
@@ -253,6 +278,7 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSigna
 			&i.SessionID,
 			&i.Seq,
 			&i.Background,
+			&i.ActiveRules,
 			&i.Run,
 			&i.Alert,
 		); err != nil {

@@ -1,4 +1,5 @@
 import type { NodeInfo, ProjectRef, Schemas, SessionSummary } from "../gen/client.js";
+import { scheduleCardText } from "./schedulePresentation.js";
 import type { SnoozeEntry } from "../stores/snooze.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
@@ -121,6 +122,7 @@ export type PaletteItem =
       readonly archived: boolean;
       readonly offline: boolean;
       readonly snooze?: PaletteSnoozeInfo | null;
+      readonly waitLabel?: string;
       readonly disambiguator: string | null;
       readonly activityBars: ActivityBarsView;
       readonly phraseJump: PalettePhraseJump | null;
@@ -355,6 +357,8 @@ export function buildSearchPaletteResults(
         : projectName
       : null;
     const archived = isArchivedGroupItem(summary);
+    const scheduleLabel = !archived && summary.schedule ? scheduleCardText(summary.schedule) : undefined;
+    const waitLabel = summary.schedule?.waiting ? scheduleLabel : undefined;
     const rawSnooze =
       !archived && input.getSnooze
         ? input.getSnooze(summary.nodeId, summary.id)
@@ -405,6 +409,7 @@ export function buildSearchPaletteResults(
           archived,
           offline,
           snooze: snoozeInfo,
+          waitLabel,
           disambiguator,
           activityBars,
           phraseJump: null,
@@ -456,6 +461,10 @@ export function buildSearchPaletteResults(
             ? "Название"
             : `Сообщение: ${serverHit.snippet}`;
       }
+    }
+    if (tier < 0 && scheduleLabel?.toLowerCase().includes(needle)) {
+      tier = 2;
+      matchReason = scheduleLabel;
     }
     if (tier < 0 && summary.firstProjectName?.toLowerCase().includes(needle)) {
       tier = 2;
@@ -518,6 +527,7 @@ export function buildSearchPaletteResults(
           archived,
           offline,
           snooze: snoozeInfo,
+          waitLabel,
           disambiguator,
           activityBars,
           phraseJump,

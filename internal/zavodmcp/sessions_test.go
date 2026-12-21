@@ -301,7 +301,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true", "Git HEAD can only notify"} {
+	for _, term := range []string{"save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true", "Git HEAD can only notify", "action=create with spec.reviewUrl", "action=notify_only with spec.reviewUrl"} {
 		if !strings.Contains(tool.Description, term) {
 			t.Errorf("missing schedule guidance: %s", term)
 		}
@@ -353,7 +353,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	defer func() { _ = client.Close() }()
 
 	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
-	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "action=notify_only", "zavod_visualize_guide"} {
+	for _, name := range []string{"MR/PR", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "action=notify_only", "action=create", "zavod_visualize_guide"} {
 		if !strings.Contains(firstLine, name) {
 			t.Errorf("missing initial session tool hint for %s", name)
 		}

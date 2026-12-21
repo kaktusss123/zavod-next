@@ -1512,6 +1512,26 @@ export interface components {
             /** @description Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available. */
             text: string;
         };
+        /** @description Active rules and one representative condition. No task text, results or internal poll timestamps. */
+        ScheduleSummary: {
+            /** @description Number of active rules. */
+            count: number;
+            /** @description How many may invoke an agent. */
+            automatic: number;
+            /** @description The session is snoozed by a registration turn. */
+            waiting: boolean;
+            /** @description timer, review_check, review, git or inbox. */
+            kind: string;
+            /** @description PR number or Git project name. */
+            target?: string;
+            /**
+             * Format: date-time
+             * @description User timer or optional one-time watch reminder.
+             */
+            nextAt?: string;
+            daily: boolean;
+            zone?: string;
+        };
         /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
             background?: components["schemas"]["Background"];
@@ -1520,6 +1540,7 @@ export interface components {
              * @description Present only when the owner supports scoped schedules. Zero until first change.
              */
             scheduleSeq?: number;
+            schedule?: components["schemas"]["ScheduleSummary"];
             /** @description Most important undismissed schedule notification. No private details. */
             scheduleAlert?: string;
             id: string;

@@ -1,5 +1,62 @@
 import type { Schemas } from "../gen/client.js";
 
+type CardSchedule = Schemas["ScheduleSummary"];
+
+function scheduleTime({ nextAt, daily, zone }: CardSchedule, nowMs: number) {
+  if (!nextAt) return "";
+  const at = new Date(nextAt);
+  if (!Number.isFinite(at.getTime())) return "";
+  const timeStyle = at.getSeconds() ? "medium" : "short";
+  if (daily) {
+    try {
+      const clock = at.toLocaleTimeString("ru-RU", { timeStyle, timeZone: zone });
+      const local = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return "Ежедневно в " + clock + (zone && zone !== local ? " · " + zone : "");
+    } catch {
+      // Fall back to the next local occurrence if the zone is unknown.
+    }
+  }
+  const today = new Date(nowMs);
+  const tomorrow = new Date(nowMs);
+  tomorrow.setDate(today.getDate() + 1);
+  const day = at.toDateString() === today.toDateString() ? "Сегодня"
+    : at.toDateString() === tomorrow.toDateString() ? "Завтра"
+    : at.toLocaleDateString("ru-RU", {
+        day: "numeric", month: "short",
+        year: at.getFullYear() === today.getFullYear() ? undefined : "numeric",
+      });
+  return day + " в " + at.toLocaleTimeString("ru-RU", { timeStyle });
+}
+
+export function scheduleCardText(rule: CardSchedule, nowMs = Date.now()): string {
+  const when = scheduleTime(rule, nowMs);
+  const parts: string[] = [];
+  if (rule.automatic && rule.count === 1) parts.push("Автозапуск");
+  switch (rule.kind) {
+    case "review":
+    case "git":
+      parts.push(rule.kind === "review"
+        ? "Ждёт ревью PR #" + rule.target
+        : "Ждёт изменения HEAD" + (rule.target ? " · " + rule.target : ""));
+      if (when) parts.push("напомнить " + when.toLowerCase().replace(/^сегодня /, ""));
+      break;
+    case "review_check":
+      parts.push("Проверка ревью PR #" + rule.target, when);
+      break;
+    case "inbox":
+      parts.push("Входящие", when);
+      break;
+    default:
+      parts.push(when || "Поручение");
+  }
+  if (rule.count > 1) {
+    parts.push(rule.automatic
+      ? "автозапуск у " + rule.automatic + " из " + rule.count
+      : "ещё " + (rule.count - 1));
+  }
+  return parts.join(" · ");
+}
+
 export const scheduleStates = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
 
 export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number]) {
@@ -42,6 +99,7 @@ export const reasons: Readonly<Record<string, string>> = {
   item_removed: "записи нет в zavod-inbox.json — верните её и нажмите «Проверить сейчас»",
   target_deleted: "фоновый разговор удалён", target_archived: "фоновый разговор в архиве",
   revoked: "разрешение отозвано", busy: "сессия занята",
+  inbox_busy: "уже заняты два разговора по заявкам",
   dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
   uncertain: "нужно сверить доставку", unavailable: "источник недоступен",
   plan_changed: "условия изменились", session_changed: "сессия изменилась",

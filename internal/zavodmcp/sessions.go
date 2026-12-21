@@ -40,7 +40,7 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"run_agent for scheduled work (including saved instructions) or GitHub reviews. notify_only for reminders and local Git HEAD. create only for inbox drafts. Also check, edit, pause, resume, cancel or save_playbook."`
+	Action      string             `json:"action" jsonschema:"create for a timed missing-review check or an inbox draft. notify_only for timers and ongoing watches. run_agent for future work in this session. Also check, edit, pause, resume, cancel or save_playbook."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
 	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for run_agent, notify_only, create and save_playbook."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for run_agent, notify_only, create and edit only."`
@@ -61,7 +61,7 @@ type scheduleSpecInput struct {
 	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
 	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
 	Daily           bool   `json:"daily,omitempty"`
-	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Exact URL from reviewTargets. New reviews trigger the watch automatically. Never use daily. Omit at and zone unless a deadline was requested."`
+	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"Exact URL from reviewTargets. create + at + zone checks once for a missing review. notify_only watches for new reviews, optionally with a one-time deadline. Never use daily for PRs."`
 	BindingID       string `json:"bindingId,omitempty" jsonschema:"Git HEAD from gitTargets or an inbox from inboxTargets."`
 	PlaybookID      string `json:"playbookId,omitempty"`
 	PlaybookVersion int    `json:"playbookVersion,omitempty"`
@@ -331,15 +331,16 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	addSessionTool[struct{}](server, client, "zavod_schedules",
 		"Read this session's tasks, results, playbooks, seq and targets. Use only confirmed GitHub PRs from reviewTargets. For reviewCandidates, ask the user to confirm the matching PR in «Поручения» and re-read. Never guess between multiple matches. "+
 			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. General comments and GitLab discussions are unsupported. "+
-			"Register a watch with zavod_schedule_change even at seq=0. No date is needed. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
+			"Register a task with zavod_schedule_change even at seq=0. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
 		"Read zavod_schedules first. If this message is one complete task, omit spec.reason. The server saves it exactly and keeps chat history. "+
 			"After a confirmation or clarification, set spec.reason to the original instruction with all constraints, or ask for it if unclear. "+
 			"Use action=run_agent for timed work or a GitHub review with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
-			"Use action=notify_only for a reminder or a Git HEAD notification. It will never resume you. Both snooze this chat after your reply. Quote the saved spec.reason verbatim to the user and confirm which mode was saved. "+
-			"For new reviews set spec.reviewUrl to the exact confirmed GitHub URL from reviewTargets. Local Git HEAD can only notify. Use action=notify_only and spec.bindingId from gitTargets, never run_agent. "+
-			"The server watches until cancelled. Omit dates unless the user asks for a deadline. A deadline adds one notice if nothing changes. "+
+			"For PRs use the exact GitHub URL from reviewTargets. 'Remind me at T if the PR lacks review': action=create with spec.reviewUrl, spec.at and spec.zone. Check ONCE at T. Any qualifying review on the current commit, even a pre-existing one, suppresses the notice. "+
+			"'Notify me of new reviews': action=notify_only with spec.reviewUrl. Watch until cancelled, ignoring existing reviews. Omit time unless also asked to remind if nothing new arrives by T: add spec.at and spec.zone to that same watch. This fallback fires at most once. "+
+			"Use notify_only without a source for a simple reminder. Local Git HEAD can only notify. Use action=notify_only and spec.bindingId from gitTargets, never run_agent. "+
+			"These waits snooze this chat after your reply. Only run_agent resumes you. Quote the saved spec.reason verbatim and confirm which mode was saved. "+
 			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
 			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on a timer or GitHub review, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
 			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
@@ -415,7 +416,8 @@ func ownSchedules(ctx context.Context, d sessionDeps, c *domain.ScheduleChange) 
 	if c != nil && c.Action == "create" && c.Spec != nil && c.Spec.PlaybookID != "" && c.Spec.BindingID == "" {
 		return domain.SessionSchedules{}, fmt.Errorf("%w: create requires spec.bindingId for an inbox. To run a saved instruction in this chat, use action=run_agent", domain.ErrBadRequest)
 	}
-	// A reminder uses a timer unless a specific event source was requested.
+	// A source on notify_only means a subscription, even with a deadline.
+	// A timed presence check arrives as create and stays a timer.
 	if c != nil && c.Action == "notify_only" {
 		if c.Spec == nil || c.Spec.PlaybookID != "" {
 			return domain.SessionSchedules{}, domain.ErrBadRequest

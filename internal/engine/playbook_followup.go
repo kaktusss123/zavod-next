@@ -87,6 +87,12 @@ func shellBlockReason(summary domain.SessionSummary) string {
 	}
 }
 
+func (e *Engine) inboxFull(r domain.Schedule) bool {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+	return e.inboxSlotsLocked(r) == 0
+}
+
 func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.SessionSchedules, owner domain.Session) {
 	if state.Archived || state.Background != nil || domain.IsAgent(ctx) {
 		return
@@ -161,7 +167,7 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = "uncertain"
 		case pos.Missing:
 			fu.Reason = "item_removed"
-		case r.Playback.Scope != ownerScope(owner):
+		case r.Playback.Scope != inboxScope(owner):
 			fu.Reason = "plan_changed"
 		case res.Execution.Status == "delivered":
 			fu.Reason = "busy"
@@ -169,6 +175,8 @@ func (e *Engine) offerBackgroundFollowUps(ctx context.Context, state *domain.Ses
 			fu.Reason = targetReason
 		case ownerBlock != "":
 			fu.Reason = ownerBlock
+		case e.inboxFull(r):
+			fu.Reason = "inbox_busy"
 		default:
 			targetSess, gErr := e.store.GetSession(ctx, res.TargetSessionID)
 			switch {
@@ -283,7 +291,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 		}
 		return err
 	}
-	if reason := verifyBackgroundTarget(beforeOwner, beforeTarget); reason != "" || r.Playback.Scope != ownerScope(beforeOwner) {
+	if reason := verifyBackgroundTarget(beforeOwner, beforeTarget); reason != "" || r.Playback.Scope != inboxScope(beforeOwner) {
 		return domain.ErrConflict
 	}
 	if followUpPlan(state, r, *proj, beforeTarget, prev.Seq, item.ID, item.Version, itemHash, mode) != c.Plan {
@@ -306,7 +314,7 @@ func (e *Engine) rerunPlaybook(ctx context.Context, state domain.SessionSchedule
 	if !samePlayOwner(beforeOwner, owner) || !samePlayOwner(beforeTarget, targetSess) {
 		return domain.ErrConflict
 	}
-	if e.scheduleBlock(ctx, owner) != "" || e.scheduleBlock(ctx, targetSess) != "" {
+	if e.inboxSlotsLocked(r) == 0 || e.scheduleBlock(ctx, owner) != "" || e.scheduleBlock(ctx, targetSess) != "" {
 		return domain.ErrConflict
 	}
 

@@ -65,7 +65,7 @@
   <strong>{book.name} · v{book.version}</strong>
   <div class="whitespace-pre-wrap rounded-md bg-white/5 p-2">{book.text}</div>
   <p>{owner} · {workingProfile}</p>
-  <p>{project(binding)} / zavod-inbox.json · до двух новых заявок за проверку, включая уже имеющиеся. Для каждой создадим рабочий разговор с инструментами и правами этого исполнителя. История и проекты отсюда не переносятся.</p>
+  <p>{project(binding)} / zavod-inbox.json · все новые заявки в пределах лимита, включая уже имеющиеся. Одновременно разбираются до двух заявок этого правила. Для каждой создадим рабочий разговор с инструментами и правами этого исполнителя. История и проекты отсюда не переносятся.</p>
   <p>Агент получит инструкцию и запись целиком. Используйте доверенный источник. Ходы могут быть платными.</p>
 {/snippet}
 
@@ -192,7 +192,11 @@
       <h4 class="font-medium">{rule.spec.reason} · {active ? "Включено" : rule.state === "paused" ? (exhausted ? "На паузе · лимит исчерпан" : "На паузе") : "Отменено"}</h4>
       <p>Ежедневно · {rule.spec.at} · {rule.spec.zone} · {project(file) ?? "Проект отсоединён"} / zavod-inbox.json</p>
       <p>Рабочие разговоры с инструментами</p>
-      {#if rule.nextAt}<p>Далее · {formatTime(rule.nextAt,rule.spec.zone)} · {rule.spec.zone}</p>{/if}
+      {#if active && check?.unprocessed && !check.reason && grant && available > 0 && created < grant.limit}
+        <p class="text-accent">Продолжим по мере освобождения исполнителей.</p>
+      {:else if rule.nextAt}
+        <p>Далее · {formatTime(rule.nextAt,rule.spec.zone)} · {rule.spec.zone}</p>
+      {/if}
       <details><summary class="cursor-pointer">{book.name} · v{book.version}</summary><div class="whitespace-pre-wrap">{book.text}</div></details>
       {#if latest && book.version !== latest.version}<p>В правиле v{book.version}. Редакция v{latest.version} не применена.</p>{/if}
       {#if grant}
@@ -210,7 +214,7 @@
           {#if check.reason}<div class="text-status-danger">Пропуск · {reasons[check.reason] ?? check.reason}</div>{/if}
         {/if}
       {/if}
-      {#if rule.grantChanged}<p class="text-status-danger">Изменились настройки разговора. Поставьте правило на паузу и подтвердите условия заново.</p>{/if}
+      {#if rule.grantChanged}<p class="text-status-danger">Изменились условия запуска. Поставьте правило на паузу и подтвердите условия заново.</p>{/if}
       {#if enabled && rule.state === "paused" && plan}
         {#key plan}
           {@const minimum = Math.max(used + 1, created)}

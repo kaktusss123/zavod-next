@@ -7,7 +7,7 @@ import type {
 } from "../gen/client.js";
 import type { WSConnectionStatus } from "../stores/ws.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
-import { isScheduleFailure } from "./schedulePresentation.js";
+import { isScheduleFailure, scheduleCardText } from "./schedulePresentation.js";
 
 export type SessionStatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
 
@@ -483,6 +483,7 @@ export function matchesSessionFilter(
     item.id.toLowerCase().includes(q) ||
     nodeName.toLowerCase().includes(q) ||
     (item.firstProjectName?.toLowerCase().includes(q) ?? false) ||
+    (!!item.schedule && scheduleCardText(item.schedule).toLowerCase().includes(q)) ||
     (item.result?.text.toLowerCase().includes(q) ?? false)
   );
 }

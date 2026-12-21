@@ -143,8 +143,23 @@ UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
 -- name: InvalidateScheduleChecks :exec
 UPDATE session_schedule_access SET seq=? WHERE session_id=?;
 
+-- name: ForgetScheduleWait :execrows
+-- A manual snooze or return replaces the reason for hiding the chat.
+UPDATE session_schedules SET spec=json_remove(spec,'$.afterTurn')
+WHERE session_id=? AND state='active' AND json_extract(spec,'$.afterTurn') IS NOT NULL;
+
 -- name: ListScheduleSignals :many
 SELECT a.session_id, a.seq, a.background,
+ -- The same indexed read serves one card, a pair or the whole sidebar.
+ -- A watch's due_at is a poll time. Only its deadline belongs on a card.
+ CAST((SELECT json_group_array(json_object(
+   'id',r.id, 'spec',json_remove(r.spec,'$.reason','$.work.pending'),
+   'watch',json_remove(NULLIF(r.watch,''),'$.Published'),
+   'timer',CASE WHEN r.watch='' THEN r.due_at END))
+   FROM session_schedules r
+   WHERE r.session_id=a.session_id AND r.state='active' AND a.enabled=1
+    AND EXISTS (SELECT 1 FROM node_meta n WHERE n.node_id=a.node_id AND n.node_epoch=a.node_epoch)
+ ) AS TEXT) AS active_rules,
  CAST(COALESCE((
    SELECT json_set(r.result,'$.seq',r.seq) FROM session_schedule_results r
    LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)

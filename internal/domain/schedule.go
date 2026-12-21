@@ -118,6 +118,18 @@ type ScheduleResult struct {
 	Head              string             `json:"head,omitempty"`
 }
 
+// ScheduleSummary is the public projection of active rules, never the instruction.
+type ScheduleSummary struct {
+	Count     int
+	Automatic int
+	Waiting   bool
+	Kind      string
+	Target    string
+	NextAt    *time.Time
+	Daily     bool
+	Zone      string
+}
+
 type SessionSchedules struct {
 	Unconfigured     bool             `json:"-"`
 	Playbooks        []Playbook       `json:"playbooks,omitempty"`

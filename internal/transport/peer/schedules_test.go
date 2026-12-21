@@ -23,7 +23,7 @@ func TestLegacyShellDoesNotDescribeWatchesAsTimers(t *testing.T) {
 	seq := int64(3)
 	rows := []domain.SessionSummary{
 		{ID: "timer", ScheduleSeq: &seq, ScheduleAlert: domain.ScheduleReminder},
-		{ID: "changed", ScheduleSeq: &seq, ScheduleAlert: domain.ScheduleChanged},
+		{ID: "changed", ScheduleSeq: &seq, ScheduleAlert: domain.ScheduleChanged, Schedule: &domain.ScheduleSummary{Kind: "review", Count: 1}},
 		{ID: "unchanged", ScheduleSeq: &seq, ScheduleAlert: domain.ScheduleUnchanged},
 	}
 	engine := &stubPeerShellEngine{onSubscribe: func(context.Context) (domain.ShellSubscription, error) {
@@ -39,11 +39,11 @@ func TestLegacyShellDoesNotDescribeWatchesAsTimers(t *testing.T) {
 		t.Fatalf("ordinary timer or sessions lost: %+v", items)
 	}
 	for _, item := range items {
-		if item.ScheduleSeq != nil || item.ScheduleAlert != "" {
+		if item.ScheduleSeq != nil || item.Schedule != nil || item.ScheduleAlert != "" {
 			t.Errorf("unsupported schedule for %s visible on a legacy hub", item.ID)
 		}
 	}
-	if rows[1].ScheduleAlert != domain.ScheduleChanged || rows[2].ScheduleAlert != domain.ScheduleUnchanged {
+	if rows[1].Schedule == nil || rows[1].ScheduleAlert != domain.ScheduleChanged || rows[2].ScheduleAlert != domain.ScheduleUnchanged {
 		t.Fatal("legacy projection mutated the owner's snapshot")
 	}
 }

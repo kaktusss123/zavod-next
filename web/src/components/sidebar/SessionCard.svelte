@@ -1,7 +1,8 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
-  import { backgroundLabel, isScheduleFailure, scheduleLabel } from "../../lib/schedulePresentation.js";
+  import { openSessionSchedules } from "../feed/SessionSchedules.svelte";
+  import { backgroundLabel, isScheduleFailure, scheduleLabel, scheduleCardText } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
@@ -131,7 +132,7 @@
   );
   const snoozeUntilLabel = $derived(
     snoozeEntry?.kind === "timed"
-      ? formatSnoozeUntil(snoozeEntry.untilMs)
+      ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
       : null,
   );
   const snoozeWokenLabel = $derived.by(() => {
@@ -881,6 +882,24 @@
       </BitsTooltip.Portal>
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
+
+  {#if item.schedule && !isArchived}
+    {@const condition = scheduleCardText(item.schedule, nowMs)}
+    <button
+      type="button"
+      data-testid="card-schedule"
+      aria-label={"Поручения · " + item.title + ". " + condition}
+      disabled={stale}
+      onclick={() => {
+        openSessionSchedules(item.nodeId, item.id);
+        onSelect(item.nodeId, item.id);
+      }}
+      class="col-span-full mx-1 mb-1 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-xs leading-4 hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'min-h-11' : 'min-h-7'} {item.schedule.automatic ? 'text-accent' : 'text-text-secondary'}"
+    >
+      <Icon name={item.schedule.automatic ? "play" : "bell"} size={13} class="shrink-0" />
+      <span class="min-w-0 [overflow-wrap:anywhere]">{condition}</span>
+    </button>
+  {/if}
 
   {#if item.task || crqSummary}
     <div class="zavod-card-links">

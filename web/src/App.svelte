@@ -1573,7 +1573,11 @@
   });
 
   function handleSelectSession(nodeId: string, sessionId: string): void {
-    app.snooze.clearWoken(nodeId, sessionId);
+    if (app.snooze.get(nodeId, sessionId)) {
+      app.snooze.unsnooze(nodeId, sessionId, { silent: true });
+    } else {
+      app.snooze.clearWoken(nodeId, sessionId);
+    }
     navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
       layout.closeLeft();

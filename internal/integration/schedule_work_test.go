@@ -142,7 +142,7 @@ func TestBranchReviewNeedsConfirmation(t *testing.T) {
 }
 
 func TestReviewNotificationAfterRegistration(t *testing.T) {
-	for _, mode := range []string{"normal", "early", "two", "disabled", "queued", "unavailable", "operator", "silent check"} {
+	for _, mode := range []string{"normal", "early", "two", "disabled", "queued", "unavailable", "operator", "reviewed", "missing"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			st, eng, drv, source, id := newReviewChat(t)
@@ -164,8 +164,12 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 			}
 			req := domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{Reason: "Remind me", ReviewURL: reviewURL}}
 			at := time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04:05")
-			if mode == "silent check" {
-				req.Action, req.Spec.At, req.Spec.Zone = "create", at, "UTC"
+			conditional := mode == "reviewed" || mode == "missing"
+			if conditional {
+				req.Action, req.Spec.At, req.Spec.Zone = "create", time.Now().UTC().Add(3*time.Second).Format("2006-01-02T15:04:05"), "UTC"
+				if mode == "reviewed" {
+					source.set(domain.SourceSnapshot{Head: "a", Versions: []domain.ScheduleVersion{{ID: "existing"}}}, nil)
+				}
 			}
 			if mode == "unavailable" {
 				source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
@@ -224,8 +228,22 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 			if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
 				t.Fatal(err)
 			}
-			if session().SnoozeIndefinite != (mode == "normal" || mode == "disabled") {
+			if session().SnoozeIndefinite != (mode == "normal" || mode == "disabled" || conditional) {
 				t.Fatal("wrong visibility after the registration turn")
+			}
+			if conditional {
+				waitUntil(t, 6*time.Second, "conditional review check", func() bool { return !session().SnoozeIndefinite })
+				info, err := eng.SessionSchedules(ctx, id)
+				card, cardErr := st.GetShellSession(ctx, "", id)
+				want := ""
+				if mode == "missing" {
+					want = domain.ScheduleMissing
+				}
+				if err != nil || cardErr != nil || len(info.Results) != 1 || info.Results[0].Outcome != mode ||
+					info.Rules[0].State != domain.ScheduleCompleted || info.Rules[0].Watch != nil ||
+					card.ScheduleAlert != want || source.reads.Load() != 1 || len(chat.inputs()) != 1 {
+					t.Fatalf("conditional review: %+v, card=%q, %v / %v", info, card.ScheduleAlert, err, cardErr)
+				}
 			}
 			if mode == "disabled" {
 				if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"}); err != nil {
@@ -247,6 +265,65 @@ func TestReviewNotificationAfterRegistration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScheduleCardWaitIsIndependentOfSubscriptions(t *testing.T) {
+	ctx := t.Context()
+	st, eng, drv, _, id := newReviewChat(t)
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(),
+		Mode: domain.InputModeSend, Text: "Two tasks"}); err != nil {
+		t.Fatal(err)
+	}
+	card := func() domain.SessionSummary {
+		t.Helper()
+		c, err := st.GetShellSession(ctx, "", id)
+		if err != nil || c.Schedule == nil {
+			t.Fatalf("missing schedule summary: %+v, %v", c, err)
+		}
+		return c
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	deadline := now.Add(2 * time.Hour)
+	first, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "watch", Spec: &domain.ScheduleSpec{
+		ReviewURL: reviewURL, Reason: "Watch", Zone: "UTC", At: deadline.Format("2006-01-02T15:04:05"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "run_agent", ExpectedSeq: first.Seq,
+		Spec: &domain.ScheduleSpec{Reason: "Check the build", Zone: "UTC", At: now.Add(time.Hour).Format("15:04:05"), Daily: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card().Schedule.Waiting {
+		t.Fatal("a subscription hid an active turn")
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Done"); err != nil {
+		t.Fatal(err)
+	}
+	if c := card().Schedule; c.Count != 2 || c.Automatic != 1 || c.Kind != "review" ||
+		c.Target != "42" || !c.Waiting || c.NextAt == nil || !c.NextAt.Equal(deadline) {
+		t.Fatalf("wrong condition or exposed poll time: %+v", c)
+	}
+	ruleID := first.Rules[0].ID
+	for _, mode := range []domain.SessionSnoozeMode{domain.SessionSnoozeModeNone, domain.SessionSnoozeModeForever} {
+		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Snooze: &domain.SessionSnoozePatch{Mode: mode}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		c := card()
+		if c.Schedule.Waiting || c.Schedule.Count != 2 || c.SnoozeIndefinite != (mode == domain.SessionSnoozeModeForever) {
+			t.Fatalf("a silent poll overrode %s: %+v", mode, c)
+		}
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: ruleID}); err != nil {
+		t.Fatal(err)
+	}
+	if c := card(); !c.SnoozeIndefinite || c.Schedule.Count != 1 || c.Schedule.Kind != "timer" || !c.Schedule.Daily {
+		t.Fatalf("pausing a subscription changed a manual snooze: %+v", c)
 	}
 }
 

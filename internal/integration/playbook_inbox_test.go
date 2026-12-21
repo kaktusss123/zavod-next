@@ -37,6 +37,112 @@ func newGuardedScheduleDriver() *scriptedDriver {
 	return drv
 }
 
+func TestPlaybookInboxDrainsDueRun(t *testing.T) {
+	ctx := t.Context()
+	drv := newGuardedScheduleDriver()
+	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
+	defer func() {
+		_ = eng.Shutdown(ctx)
+		_ = st.Close()
+	}()
+	dir := t.TempDir()
+	items := make([]domain.InboxItem, 5)
+	for i := range items {
+		items[i] = domain.InboxItem{InboxRef: domain.InboxRef{ID: string(rune('A' + i)), Version: "1"}, Title: "Task", Body: "Check"}
+	}
+	writeItems := func() {
+		t.Helper()
+		data, err := json.Marshal(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "zavod-inbox.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeItems()
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Inbox", Harness: "pi", ModelID: "gpt-5.4", ProjectPaths: []string{dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	read := func() domain.SessionSchedules {
+		t.Helper()
+		s, err := eng.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	change := func(c domain.ScheduleChange) {
+		t.Helper()
+		if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
+			t.Fatalf("%s: %v", c.Action, err)
+		}
+	}
+	send := func() {
+		t.Helper()
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{CommandID: uuid.NewString(), SessionID: id, Mode: domain.InputModeSend, Text: "Manual work"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finish := func(target string) {
+		t.Helper()
+		if err := drv.latestSession(target).completeLatestTurn(ctx, "Done"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send()
+	finish(id)
+	change(domain.ScheduleChange{Action: "enable"})
+	change(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Tasks", Text: "Summarize"}})
+	s := read()
+	at := time.Now().UTC().Add(4 * time.Second)
+	change(domain.ScheduleChange{Action: "create", Spec: &domain.ScheduleSpec{
+		Reason: "Morning", Zone: "UTC", Daily: true, At: at.Format("15:04:05"),
+		PlaybookID: s.Playbooks[0].ID, PlaybookVersion: 1, BindingID: s.InboxTargets[0].BindingID,
+	}})
+	r := read().Rules[0]
+	change(domain.ScheduleChange{Action: "approve_inbox", RuleID: r.ID, Plan: r.ApprovalPlan, Limit: 6})
+	due := *read().Rules[0].NextAt
+	send()
+	time.Sleep(time.Until(due.Add(750 * time.Millisecond)))
+	if s = read(); len(s.Results) != 0 || !s.Rules[0].NextAt.Equal(due) {
+		t.Fatalf("busy owner must keep the due run: %+v", s.Rules[0])
+	}
+	finish(id)
+	// Keep the first worker occupied. Each completion must free exactly one slot.
+	var first string
+	for count := 2; count <= 5; count++ {
+		waitUntil(t, 8*time.Second, "inbox delivery", func() bool {
+			s = read()
+			return len(s.Results) >= count && s.Results[0].Execution.Status == "delivered" && s.Results[count-1].Execution.Status == "delivered"
+		})
+		if len(s.Results) != count || !s.Results[0].DueAt.Equal(due) || s.Results[0].Object.ID != items[count-1].ID {
+			t.Fatalf("wrong batch at %d: %+v", count, s.Results)
+		}
+		if count == 2 {
+			first = s.Results[1].TargetSessionID
+			if s.Results[1].Object.ID != items[0].ID {
+				t.Fatal("wrong first item")
+			}
+			items[1].Version = "2"
+			writeItems()
+		} else if offer := s.Results[count-2].FollowUp; offer == nil || offer.Plan != "" || offer.Reason != "inbox_busy" {
+			t.Fatalf("offered a third simultaneous run: %+v", offer)
+		}
+		finish(s.Results[0].TargetSessionID)
+	}
+	if offer := read().Results[3].FollowUp; offer == nil || offer.Plan == "" {
+		t.Fatalf("update did not become available after a slot opened: %+v", offer)
+	}
+	finish(first)
+	r = read().Rules[0]
+	if r.LastCheck.Unprocessed != 0 || r.Grant.Remaining != 1 || r.Grant.Reserved != 0 || r.Grant.Created != 5 || !r.NextAt.Equal(due.Add(24*time.Hour)) {
+		t.Fatalf("wrong final budget or deadline: %+v, %+v", r, r.Grant)
+	}
+}
+
 func TestPlaybookInbox(t *testing.T) {
 	ctx := t.Context()
 	drv := newGuardedScheduleDriver()

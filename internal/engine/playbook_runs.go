@@ -74,7 +74,7 @@ func selectInbox(r *domain.Schedule, rows []domain.InboxItem, available int, now
 			r.Playback.Positions[item.ID] = old
 			continue
 		}
-		if len(next) >= min(2, available) {
+		if len(next) >= available {
 			check.Unprocessed++
 			continue
 		}
@@ -99,29 +99,44 @@ func hasPendingInboxUpdate(positions map[string]domain.InboxPosition) bool {
 	return false
 }
 
-func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, intake *domain.IntakeIdentity, manual bool) error {
+// Count live work, not reservations: a delivered turn still occupies a
+// worker. The caller holds commitPublishMu through admission and launch.
+func (e *Engine) inboxSlotsLocked(r domain.Schedule) int {
+	free := 2
+	for _, p := range r.Playback.Positions {
+		if _, busy := e.liveArchiveBlockReasonLocked(p.SessionID); busy {
+			free--
+			if free == 0 {
+				break
+			}
+		}
+	}
+	return free
+}
+
+func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r domain.Schedule, intake *domain.IntakeIdentity) (time.Time, error) {
 	if !s.Enabled || s.Archived || r.State != domain.ScheduleActive || r.Grant == nil || r.Grant.Revoked || r.NextAt == nil || r.Instruction == nil || !r.IsInbox() {
-		return domain.ErrConflict
+		return time.Time{}, domain.ErrConflict
 	}
 	now := time.Now().UTC()
 	due := now
-	if !manual {
+	if intake == nil {
 		due = *r.NextAt
 		if now.Before(due) {
-			return domain.ErrConflict
+			return time.Time{}, domain.ErrConflict
 		}
 		next, err := r.Spec.Next(now)
 		if err != nil {
-			return err
+			return time.Time{}, err
 		}
 		r.NextAt = &next
 	}
 	owner, err := e.store.GetSession(ctx, s.SessionID)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	reason := ""
-	if ownerScope(owner) != r.Playback.Scope {
+	if inboxScope(owner) != r.Playback.Scope {
 		reason = "plan_changed"
 	}
 	rows, readErr := e.readInbox(ctx, s, r.Spec.BindingID)
@@ -129,7 +144,7 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 	defer e.commitPublishMu.Unlock()
 	current, err := e.store.GetSession(ctx, owner.ID)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if !samePlayOwner(owner, current) {
 		reason = "configuration"
@@ -148,6 +163,17 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 		} else if availableSessions <= 0 {
 			reason = "session_limit"
 		}
+	}
+	// A full worker pool or a manual turn is temporary. Leave the due row
+	// in place and yield the lane without publishing another shell update.
+	slots := e.inboxSlotsLocked(r)
+	waiting := reason == "busy" || reason == "queue" || reason == "dialog"
+	if waiting {
+		slots = 0
+		reason = ""
+	}
+	if intake == nil && reason == "" && slots == 0 && availableSessions > 0 && readErr == nil {
+		return time.Now().Add(2 * time.Second), nil
 	}
 	var runs []domain.ScheduleRun
 	var cmds []domain.SubmitInputCmd
@@ -173,7 +199,12 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 			budget = 0
 		}
 		previous := r.LastCheck
-		items := selectInbox(&r, rows, budget, now)
+		items := selectInbox(&r, rows, min(budget, slots), now)
+		if r.LastCheck.Unprocessed > 0 && budget > len(items) {
+			// Positions are the durable cursor. Keep the same due time until
+			// the source or budget is exhausted, including across a restart.
+			r.NextAt = &due
+		}
 		// Keep the check and retry available after the user dismisses
 		// the cap. Only signal a change in the number of skipped items.
 		dismissedCap := reason == "session_limit" && r.Alert == "" &&
@@ -208,12 +239,12 @@ func (e *Engine) runPlaybook(ctx context.Context, s domain.SessionSchedules, r d
 		return domain.ScheduleUpdate{Enabled: true, Rule: &r, Runs: runs}, nil
 	})
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	for i, run := range runs {
 		e.startObservationLocked(ctx, r, run.Result, cmds[i], proj)
 	}
-	return nil
+	return time.Time{}, nil
 }
 
 // Every item gets a fresh workspace and history without the owner's projects.

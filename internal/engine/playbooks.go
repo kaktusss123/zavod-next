@@ -17,6 +17,12 @@ func fingerprint(value any) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+// Previously a check could launch at most two items in total. An old
+// approval must not silently opt into spending the entire remaining budget.
+func inboxScope(s domain.Session) string {
+	return fingerprint([]string{"drain-inbox", ownerScope(s)})
+}
+
 func playPlan(s domain.SessionSchedules, r domain.Schedule, b domain.Playbook, scope string) string {
 	return fingerprint([]any{"playbook-v1", s.NodeID, s.NodeEpoch, s.SessionID, r.ID, r.Revision, r.Spec, b, scope})
 }
@@ -31,7 +37,7 @@ func (e *Engine) offerInbox(ctx context.Context, state *domain.SessionSchedules)
 	if err != nil || s.NativeSessionID == "" {
 		return
 	}
-	scope := ownerScope(s)
+	scope := inboxScope(s)
 	for i, r := range state.Rules {
 		if !state.Enabled || !r.IsInbox() || r.Instruction == nil {
 			continue
@@ -123,7 +129,8 @@ func (e *Engine) changePlaybook(ctx context.Context, s domain.SessionSchedules, 
 		return domain.ErrConflict
 	}
 	if c.Action == "check" {
-		return e.runPlaybook(ctx, s, r, intake, true)
+		_, err := e.runPlaybook(ctx, s, r, intake)
+		return err
 	}
 	if c.Action == "rerun_inbox" {
 		return e.rerunPlaybook(ctx, s, r, c, intake)
@@ -225,7 +232,7 @@ func (e *Engine) confirmPlaybook(ctx context.Context, state domain.SessionSchedu
 	if err != nil {
 		return err
 	}
-	scope := ownerScope(owner)
+	scope := inboxScope(owner)
 	if owner.NativeSessionID == "" || playPlan(state, r, *r.Instruction, scope) != c.Plan || e.scheduleBlock(ctx, owner) != "" {
 		return domain.ErrConflict
 	}

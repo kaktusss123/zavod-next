@@ -389,6 +389,18 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if err != nil {
 			return err
 		}
+		if cmd.Snooze != nil {
+			n, err := q.ForgetScheduleWait(ctx, cmd.SessionID)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				// An in-flight poll must not write the old registration back.
+				if err := q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: cmd.SessionID, Seq: ev.Seq}); err != nil {
+					return err
+				}
+			}
+		}
 		if cmd.MutatesArchive() {
 			rev := ev.Seq
 			sess.ArchiveRevision = &rev

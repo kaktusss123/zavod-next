@@ -4194,6 +4194,29 @@ type ScheduleSpec struct {
 	Zone string `json:"zone"`
 }
 
+// ScheduleSummary Active rules and one representative condition. No task text, results or internal poll timestamps.
+type ScheduleSummary struct {
+	// Automatic How many may invoke an agent.
+	Automatic int `json:"automatic"`
+
+	// Count Number of active rules.
+	Count int  `json:"count"`
+	Daily bool `json:"daily"`
+
+	// Kind timer, review_check, review, git or inbox.
+	Kind string `json:"kind"`
+
+	// NextAt User timer or optional one-time watch reminder.
+	NextAt *time.Time `json:"nextAt,omitempty"`
+
+	// Target PR number or Git project name.
+	Target *string `json:"target,omitempty"`
+
+	// Waiting The session is snoozed by a registration turn.
+	Waiting bool    `json:"waiting"`
+	Zone    *string `json:"zone,omitempty"`
+}
+
 // SecretFile Safe metadata for one session-scoped 0600 secret file. Never contains bytes or filesystem paths.
 type SecretFile struct {
 	CreatedAt        time.Time            `json:"createdAt"`
@@ -4592,6 +4615,9 @@ type SessionSummary struct {
 
 	// RunningSubagentCount Number of known subagent streams currently running in this session. Omission indicates unknown count and is distinct from `0`.
 	RunningSubagentCount *int32 `json:"runningSubagentCount,omitempty"`
+
+	// Schedule Active rules and one representative condition. No task text, results or internal poll timestamps.
+	Schedule *ScheduleSummary `json:"schedule,omitempty"`
 
 	// ScheduleAlert Most important undismissed schedule notification. No private details.
 	ScheduleAlert *string `json:"scheduleAlert,omitempty"`

@@ -121,7 +121,81 @@ func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleS
 		}
 		summary.ScheduleSeq = &signal.Seq
 		summary.ScheduleAlert = signal.Alert
+		if summary.ArchivedAt == nil {
+			summary.Schedule = summarizeSchedules(signal.ActiveRules, summary.SnoozeIndefinite)
+		}
 	}
+}
+
+// Only active rules on an enabled owner reach the card. Prefer the rules
+// that actually put it to sleep, then events, then the nearest user time.
+// The ID breaks ties without reordering a card on each poll or edit.
+type cardRule struct {
+	ID    string
+	Spec  storedScheduleSpec
+	Watch *storedWatch
+	Timer int64
+}
+
+func (r cardRule) time() *time.Time {
+	if r.Watch != nil {
+		return r.Watch.Deadline
+	}
+	t := time.Unix(r.Timer, 0).UTC()
+	return &t
+}
+
+func (r cardRule) before(other cardRule, snoozed bool) bool {
+	switch {
+	case snoozed && (r.Spec.AfterTurn == "") != (other.Spec.AfterTurn == ""):
+		return r.Spec.AfterTurn != ""
+	case (r.Watch == nil) != (other.Watch == nil):
+		return r.Watch != nil
+	}
+	a, b := r.time(), other.time()
+	if a == nil || b == nil {
+		if a != b {
+			return a != nil
+		}
+	} else if !a.Equal(*b) {
+		return a.Before(*b)
+	}
+	return r.ID < other.ID
+}
+
+func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
+	var rules []cardRule
+	if raw == "" || raw == "[]" || json.Unmarshal([]byte(raw), &rules) != nil || len(rules) == 0 {
+		return nil
+	}
+	s := &domain.ScheduleSummary{Count: len(rules)}
+	first := rules[0]
+	for _, r := range rules {
+		if r.Spec.Work != nil || r.Spec.PlaybookID != "" {
+			s.Automatic++
+		}
+		if r.before(first, snoozed) {
+			first = r
+		}
+	}
+	spec := first.Spec
+	s.Waiting = snoozed && spec.AfterTurn != ""
+	s.NextAt, s.Daily, s.Zone = first.time(), spec.Daily, spec.Zone
+	switch {
+	case spec.ReviewURL != "":
+		_, _, s.Target, _ = domain.ReviewTarget(spec.ReviewURL)
+		s.Kind = "review_check"
+		if first.Watch != nil {
+			s.Kind = "review"
+		}
+	case first.Watch != nil:
+		s.Kind, s.Target = "git", first.Watch.ProjectName
+	case spec.BindingID != "":
+		s.Kind = "inbox"
+	default:
+		s.Kind = "timer"
+	}
+	return s
 }
 
 // A turn may contain follow-up input. Only a single plain user message
@@ -452,7 +526,8 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
 			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
-			if r.AfterTurn != "" && (stopped || r.Watch == nil && r.Spec.ReviewURL != "") {
+			// A successful review check can finish an agent's wait silently.
+			if r.AfterTurn != "" && (stopped || change.Result != nil) {
 				r.AfterTurn = ""
 				wake = true
 			}

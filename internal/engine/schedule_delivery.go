@@ -122,7 +122,7 @@ func (e *Engine) checkScheduleWrite(ctx context.Context, w directSendWork) error
 		}
 		return e.checkContinuationWrite(ctx, owner, state, *r)
 	}
-	if err != nil || ownerScope(owner) != r.Playback.Scope || e.scheduleBlock(ctx, owner) != "" {
+	if err != nil || inboxScope(owner) != r.Playback.Scope || e.scheduleBlock(ctx, owner) != "" {
 		return errScheduleRevoked
 	}
 	rt := e.getOrCreateRuntime(r.SessionID)

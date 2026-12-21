@@ -28,7 +28,7 @@ func TestPlaybookPositionAndBudget(t *testing.T) {
 		}
 	}
 	check(0, 0, 1, 0, 3)
-	check(5, 2, 1, 0, 1)
+	check(2, 2, 1, 0, 1)
 	batch[0].Body = "changed"
 	batch[2] = batch[0]
 	check(1, 1, 2, 1, 0)

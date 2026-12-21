@@ -219,6 +219,11 @@ func (m *mutableWatchSources) ProjectHead(context.Context, domain.ProjectRef) (s
 	return m.snap.Head, m.err
 }
 
+func (m *mutableWatchSources) CheckReview(ctx context.Context, target string) (string, bool, error) {
+	snap, err := m.ReviewSnapshot(ctx, target)
+	return snap.Head, len(snap.Versions) > 0, err
+}
+
 func (m *mutableWatchSources) ReviewSnapshot(context.Context, string) (domain.SourceSnapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

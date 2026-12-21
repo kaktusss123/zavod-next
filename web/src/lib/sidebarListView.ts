@@ -1,4 +1,5 @@
 import type { NodeInfo, SessionSummary } from "../gen/client.js";
+import type { SnoozeStore } from "../stores/snooze.svelte.js";
 import type { ScopedArchiveError } from "../stores/archive.svelte.js";
 import { filterArchiveItems, sortArchivedNewestFirst } from "./archiveList.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
@@ -89,6 +90,31 @@ export function buildSidebarSessionLists(
     activeSessions,
     archivedSessions: sortArchivedNewestFirst(rawArchived),
   };
+}
+
+// Membership always comes from snooze. An active subscription alone never
+// moves a session out of the main list, even after a quiet source poll.
+export function groupByWait(items: readonly SessionSummary[], snooze?: SnoozeStore) {
+  const active: SessionSummary[] = [];
+  const timed: { item: SessionSummary; at: number }[] = [];
+  const events: SessionSummary[] = [];
+  const forever: SessionSummary[] = [];
+  for (const item of items) {
+    const entry = snooze?.get(item.nodeId, item.id);
+    const rule = item.schedule;
+    if (!entry) active.push(item);
+    else if (entry.kind === "timed") timed.push({ item, at: entry.untilMs });
+    else if (!rule?.waiting) forever.push(item);
+    else if (rule.kind === "review" || rule.kind === "git") events.push(item);
+    else timed.push({ item, at: rule.nextAt ? Date.parse(rule.nextAt) : Infinity });
+  }
+  timed.sort((a, b) => a.at - b.at);
+  const groups = [
+    { key: "timed", label: "По времени", items: timed.map(t => t.item) },
+    { key: "events", label: "Ждут события", items: events },
+    { key: "forever", label: "Без срока", items: forever },
+  ] as const;
+  return { active, groups: groups.filter(g => g.items.length > 0) };
 }
 
 /**
