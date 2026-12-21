@@ -127,7 +127,9 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
     try {
       await flushAll();
-      const bell = host.querySelector<HTMLButtonElement>('[data-testid="card-schedule"]')!;
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const bell = document.querySelector<HTMLButtonElement>('[data-testid="card-schedule"]')!;
       expect(bell.classList.contains("text-status-danger")).toBe(true);
       expect(bell.getAttribute("aria-label")).toContain("Сбой проверки");
       delete item.scheduleAlert;
