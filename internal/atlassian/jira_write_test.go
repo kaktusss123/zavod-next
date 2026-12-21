@@ -960,7 +960,7 @@ func TestJiraLocalizedLookupIDsAcrossCreateUpdateLink(t *testing.T) {
 		t.Fatalf("expected epic id + auto-filled epicName, got %+v", f2)
 	}
 
-	// 5. Update with localized priority ("Средний") and custom select ("Команда B") -> both resolve to IDs via priority cache + editmeta.
+	// 5. Update with localized priority ("Средний") and custom select ("Команда B") -> both resolve to IDs via /priority + /editmeta.
 	if _, err := s.Mutate(t.Context(), Mutation{
 		Operation:    JiraUpdateIssue,
 		Key:          "APP-201",

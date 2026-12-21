@@ -30,6 +30,7 @@ const (
 
 var (
 	errWriteDisabled      = fmt.Errorf("%w: Jira write access is disabled on this node", domain.ErrForbidden)
+	errAmbiguousOption    = errors.New("ambiguous option")
 	jiraProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
 )
 
@@ -1578,7 +1579,7 @@ func matchCreateMetaType(raw string, types []jiraCreateMetaType) (*jiraCreateMet
 		for _, it := range matched {
 			parts = append(parts, it.ID+": "+it.Name)
 		}
-		return nil, fmt.Errorf("ambiguous issueType %q; specify exact ID (%s)", trimmed, strings.Join(parts, ", "))
+		return nil, fmt.Errorf("%w: issueType %q; specify exact ID (%s)", errAmbiguousOption, trimmed, strings.Join(parts, ", "))
 	}
 }
 
@@ -1736,7 +1737,7 @@ func (s *Service) resolveCreateIssueMeta(
 ) (map[string]string, map[string][]JiraAllowedValue, *jiraCreateMetaType, error) {
 	_, matched, rawFields, err := s.fetchCreateMetaData(ctx, c, project, rawType, needFieldOptions)
 	if err != nil {
-		if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) || strings.HasPrefix(err.Error(), "ambiguous issueType ") {
+		if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) || errors.Is(err, errAmbiguousOption) {
 			return nil, nil, nil, err
 		}
 		// If createmeta is unavailable or fields endpoint failed after matching
