@@ -30,6 +30,7 @@ const (
 
 var (
 	errWriteDisabled      = fmt.Errorf("%w: Jira write access is disabled on this node", domain.ErrForbidden)
+	errAmbiguousOption    = errors.New("ambiguous option")
 	jiraProjectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
 )
 
@@ -142,7 +143,7 @@ type JiraProjectMeta struct {
 	Project           string              `json:"project"`
 	IssueTypes        []JiraIssueTypeMeta `json:"issueTypes,omitempty"`
 	CreateFields      []JiraFieldSpec     `json:"createFields,omitempty"`
-	Priorities        []string            `json:"priorities,omitempty"`
+	Priorities        []JiraAllowedValue  `json:"priorities,omitempty"`
 	Components        []string            `json:"components,omitempty"`
 	Versions          []string            `json:"versions,omitempty"`
 	VersionsTruncated bool                `json:"versionsTruncated,omitempty"`
@@ -261,7 +262,11 @@ func (s *Service) listIssueTransitions(ctx context.Context, c *connection, key s
 			continue
 		}
 		var reqFields []JiraFieldSpec
+		fieldOpts := make(map[string][]JiraAllowedValue)
 		for fkey, rawSpec := range tr.Fields {
+			if opts := parseAllowedValues(rawSpec.AllowedValues, 0); len(opts) > 0 {
+				fieldOpts[strings.TrimSpace(fkey)] = opts
+			}
 			if !rawSpec.Required {
 				continue
 			}
@@ -274,6 +279,7 @@ func (s *Service) listIssueTransitions(ctx context.Context, c *connection, key s
 			ToStatus:         strings.TrimSpace(tr.To.Name),
 			ToStatusCategory: strings.TrimSpace(tr.To.StatusCategory.Key),
 			RequiredFields:   reqFields,
+			fieldOptions:     fieldOpts,
 		})
 	}
 	return out, nil
@@ -290,6 +296,41 @@ type jiraRawFieldSpec struct {
 	AllowedValues []json.RawMessage `json:"allowedValues"`
 }
 
+func parseAllowedValues(raw []json.RawMessage, limit int) []JiraAllowedValue {
+	var allowed []JiraAllowedValue
+	for _, val := range raw {
+		if limit > 0 && len(allowed) >= limit {
+			break
+		}
+		var obj struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+			ID    string `json:"id"`
+		}
+		if json.Unmarshal(val, &obj) == nil {
+			id := strings.TrimSpace(obj.ID)
+			name := strings.TrimSpace(obj.Name)
+			if name == "" {
+				name = strings.TrimSpace(obj.Value)
+			}
+			if name == "" {
+				name = id
+			}
+			if name != "" {
+				allowed = append(allowed, JiraAllowedValue{ID: id, Name: name})
+			}
+			continue
+		}
+		var s string
+		if json.Unmarshal(val, &s) == nil {
+			if trimmed := strings.TrimSpace(s); trimmed != "" {
+				allowed = append(allowed, JiraAllowedValue{Name: trimmed})
+			}
+		}
+	}
+	return allowed
+}
+
 func parseFieldSpec(key string, raw jiraRawFieldSpec) JiraFieldSpec {
 	k := strings.TrimSpace(key)
 	if k == "" {
@@ -302,38 +343,105 @@ func parseFieldSpec(key string, raw jiraRawFieldSpec) JiraFieldSpec {
 	if name == "" {
 		name = k
 	}
-	var allowed []string
-	for _, val := range raw.AllowedValues {
-		if len(allowed) >= maxMetaFieldValues {
-			break
-		}
-		var obj struct {
-			Name  string `json:"name"`
-			Value string `json:"value"`
-			ID    string `json:"id"`
-		}
-		if json.Unmarshal(val, &obj) == nil {
-			for _, candidate := range []string{obj.Name, obj.Value, obj.ID} {
-				if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-					allowed = append(allowed, trimmed)
-					break
-				}
-			}
-			continue
-		}
-		var s string
-		if json.Unmarshal(val, &s) == nil {
-			if trimmed := strings.TrimSpace(s); trimmed != "" {
-				allowed = append(allowed, trimmed)
-			}
-		}
-	}
 	return JiraFieldSpec{
 		Key:           k,
 		Name:          name,
 		Required:      raw.Required,
 		Type:          strings.TrimSpace(raw.Schema.Type),
-		AllowedValues: allowed,
+		AllowedValues: parseAllowedValues(raw.AllowedValues, maxMetaFieldValues),
+	}
+}
+
+func formatAllowedValue(av JiraAllowedValue) string {
+	if av.ID != "" && av.ID != av.Name {
+		return av.ID + ": " + av.Name
+	}
+	return av.Name
+}
+
+// resolveNamedOption matches raw against catalog options by exact ID first, then
+// case-insensitive Name. Returns (id, true, nil) on unambiguous match,
+// ("", false, nil) when no catalog entry matches (allowing name fallback), or an
+// ambiguity error listing all matching "id: name" options.
+func resolveNamedOption(fieldLabel, raw string, options []JiraAllowedValue) (string, bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(options) == 0 {
+		return "", false, nil
+	}
+	for _, opt := range options {
+		if opt.ID != "" && opt.ID == trimmed {
+			return opt.ID, true, nil
+		}
+	}
+	var matched []JiraAllowedValue
+	for _, opt := range options {
+		if opt.ID != "" && strings.EqualFold(opt.Name, trimmed) {
+			matched = append(matched, opt)
+		}
+	}
+	switch len(matched) {
+	case 0:
+		return "", false, nil
+	case 1:
+		return matched[0].ID, true, nil
+	default:
+		parts := make([]string, 0, len(matched))
+		for _, opt := range matched {
+			parts = append(parts, formatAllowedValue(opt))
+		}
+		return "", false, fmt.Errorf("ambiguous %s %q; specify exact ID (%s)", fieldLabel, trimmed, strings.Join(parts, ", "))
+	}
+}
+
+func resolveOptionFieldValue(fieldKey string, val any, options []JiraAllowedValue) (any, error) {
+	if len(options) == 0 || val == nil {
+		return val, nil
+	}
+	switch typed := val.(type) {
+	case string:
+		id, ok, err := resolveNamedOption(fieldKey, typed, options)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return map[string]string{"id": id}, nil
+		}
+		return val, nil
+	case map[string]any:
+		if idVal, hasID := typed["id"]; hasID && strings.TrimSpace(fmt.Sprint(idVal)) != "" {
+			return val, nil
+		}
+		if len(typed) != 1 {
+			return val, nil
+		}
+		var candidate string
+		if s, ok := typed["name"].(string); ok {
+			candidate = s
+		} else if s, ok := typed["value"].(string); ok {
+			candidate = s
+		} else {
+			return val, nil
+		}
+		id, ok, err := resolveNamedOption(fieldKey, candidate, options)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return map[string]string{"id": id}, nil
+		}
+		return val, nil
+	case []any:
+		out := make([]any, len(typed))
+		for i, elem := range typed {
+			resolved, err := resolveOptionFieldValue(fieldKey, elem, options)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = resolved
+		}
+		return out, nil
+	default:
+		return val, nil
 	}
 }
 
@@ -348,7 +456,12 @@ func formatTransitionsHint(transitions []JiraTransition) string {
 			reqNames := make([]string, 0, len(tr.RequiredFields))
 			for _, f := range tr.RequiredFields {
 				if len(f.AllowedValues) > 0 {
-					reqNames = append(reqNames, fmt.Sprintf("%s [%s]", f.Key, strings.Join(f.AllowedValues[:min(len(f.AllowedValues), 6)], ", ")))
+					limit := min(len(f.AllowedValues), 6)
+					vals := make([]string, 0, limit)
+					for _, av := range f.AllowedValues[:limit] {
+						vals = append(vals, formatAllowedValue(av))
+					}
+					reqNames = append(reqNames, fmt.Sprintf("%s [%s]", f.Key, strings.Join(vals, ", ")))
 				} else {
 					reqNames = append(reqNames, f.Key)
 				}
@@ -415,13 +528,28 @@ func (s *Service) transitionIssue(ctx context.Context, c *connection, m Mutation
 		if trimmedKey == "" || strings.EqualFold(trimmedKey, "project") {
 			return IssueMutationResult{}, errors.New("invalid transition field key")
 		}
-		fields[trimmedKey] = v
+		resolved, err := resolveOptionFieldValue(trimmedKey, v, chosen.fieldOptions[trimmedKey])
+		if err != nil {
+			return IssueMutationResult{}, err
+		}
+		fields[trimmedKey] = resolved
 	}
 	if res := strings.TrimSpace(m.Resolution); res != "" {
 		if len(res) > 128 || strings.IndexFunc(res, unicode.IsControl) >= 0 {
 			return IssueMutationResult{}, errors.New("invalid resolution")
 		}
-		fields["resolution"] = map[string]string{"name": res}
+		id, ok, err := resolveNamedOption("resolution", res, chosen.fieldOptions["resolution"])
+		if err != nil {
+			return IssueMutationResult{}, err
+		}
+		switch {
+		case ok:
+			fields["resolution"] = map[string]string{"id": id}
+		case idPattern.MatchString(res):
+			fields["resolution"] = map[string]string{"id": res}
+		default:
+			fields["resolution"] = map[string]string{"name": res}
+		}
 	}
 	if len(fields) > 0 {
 		payload["fields"] = fields
@@ -761,9 +889,9 @@ func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (I
 		sprintID = id
 	}
 
-	issueTypeField := map[string]string{"name": issueType}
-	if idPattern.MatchString(issueType) {
-		issueTypeField = map[string]string{"id": issueType}
+	issueTypeField, createOpts, resolvedTypeMeta, err := s.resolveCreateIssueMeta(ctx, c, project, issueType, len(m.CustomFields) > 0)
+	if err != nil {
+		return IssueMutationResult{}, err
 	}
 
 	fields := map[string]any{
@@ -772,7 +900,12 @@ func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (I
 		"summary":   summary,
 	}
 	for k, v := range m.CustomFields {
-		fields[strings.TrimSpace(k)] = v
+		trimmedKey := strings.TrimSpace(k)
+		resolved, err := resolveOptionFieldValue(trimmedKey, v, createOpts[trimmedKey])
+		if err != nil {
+			return IssueMutationResult{}, err
+		}
+		fields[trimmedKey] = resolved
 	}
 
 	if m.Description != nil && *m.Description != "" {
@@ -783,7 +916,11 @@ func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (I
 		if len(prio) > 128 || strings.IndexFunc(prio, unicode.IsControl) >= 0 {
 			return IssueMutationResult{}, errors.New("invalid priority")
 		}
-		fields["priority"] = map[string]string{"name": prio}
+		prioField, err := s.resolvePriorityField(ctx, c, prio)
+		if err != nil {
+			return IssueMutationResult{}, err
+		}
+		fields["priority"] = prioField
 	}
 	if m.Assignee != nil && strings.TrimSpace(*m.Assignee) != "" {
 		assigneeObj, err := s.resolveAssigneePayload(ctx, c, project, "", *m.Assignee)
@@ -830,6 +967,9 @@ func (s *Service) createIssue(ctx context.Context, c *connection, m Mutation) (I
 	}
 
 	isEpicCreate := strings.EqualFold(issueType, "Epic") || strings.EqualFold(issueType, "Эпик") || strings.TrimSpace(m.EpicName) != ""
+	if !isEpicCreate && resolvedTypeMeta != nil {
+		isEpicCreate = strings.EqualFold(resolvedTypeMeta.Name, "Epic") || strings.EqualFold(resolvedTypeMeta.Name, "Эпик") || strings.EqualFold(resolvedTypeMeta.UntranslatedName, "Epic")
+	}
 	needFields := m.StoryPoints != nil || (c.Edition == datacenter && (epicKey != "" || isEpicCreate))
 	var fmap jiraFieldMap
 	if needFields {
@@ -924,8 +1064,23 @@ func (s *Service) updateIssue(ctx context.Context, c *connection, m Mutation) (I
 
 	fields := make(map[string]any)
 	update := make(map[string]any)
-	for k, v := range m.CustomFields {
-		fields[strings.TrimSpace(k)] = v
+	if len(m.CustomFields) > 0 {
+		var editOpts map[string][]JiraAllowedValue
+		if opts, err := s.fetchEditFieldOptions(ctx, c, key); err != nil {
+			if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) {
+				return IssueMutationResult{}, err
+			}
+		} else {
+			editOpts = opts
+		}
+		for k, v := range m.CustomFields {
+			trimmedKey := strings.TrimSpace(k)
+			resolved, err := resolveOptionFieldValue(trimmedKey, v, editOpts[trimmedKey])
+			if err != nil {
+				return IssueMutationResult{}, err
+			}
+			fields[trimmedKey] = resolved
+		}
 	}
 
 	if m.Summary != nil {
@@ -943,7 +1098,11 @@ func (s *Service) updateIssue(ctx context.Context, c *connection, m Mutation) (I
 		if prio == "" || len(prio) > 128 || strings.IndexFunc(prio, unicode.IsControl) >= 0 {
 			return IssueMutationResult{}, errors.New("invalid priority")
 		}
-		fields["priority"] = map[string]string{"name": prio}
+		prioField, err := s.resolvePriorityField(ctx, c, prio)
+		if err != nil {
+			return IssueMutationResult{}, err
+		}
+		fields["priority"] = prioField
 	}
 	if m.Assignee != nil {
 		assigneeObj, err := s.resolveAssigneePayload(ctx, c, existingFields.Project.Key, key, *m.Assignee)
@@ -1180,40 +1339,49 @@ func (s *Service) manageLinks(ctx context.Context, c *connection, m Mutation) (L
 			return LinkMutationResult{}, err
 		}
 		var (
-			matchedName string
-			isInward    bool
+			matched  []JiraLinkTypeMeta
+			isInward bool
 		)
 		for _, lt := range linkTypes {
-			if strings.EqualFold(lt.Name, rawType) || strings.EqualFold(lt.Outward, rawType) {
-				matchedName = lt.Name
-				isInward = false
+			if lt.ID != "" && lt.ID == rawType {
+				matched = []JiraLinkTypeMeta{lt}
 				break
 			}
 		}
-		if matchedName == "" {
+		if len(matched) == 0 {
 			for _, lt := range linkTypes {
-				if strings.EqualFold(lt.Inward, rawType) {
-					matchedName = lt.Name
-					isInward = true
-					break
+				if strings.EqualFold(lt.Name, rawType) || strings.EqualFold(lt.Outward, rawType) {
+					matched = append(matched, lt)
 				}
 			}
 		}
-		if matchedName == "" {
-			names := make([]string, 0, len(linkTypes))
+		if len(matched) == 0 {
 			for _, lt := range linkTypes {
-				names = append(names, fmt.Sprintf("%s (%s / %s)", lt.Name, lt.Outward, lt.Inward))
+				if strings.EqualFold(lt.Inward, rawType) {
+					matched = append(matched, lt)
+					isInward = true
+				}
 			}
-			return LinkMutationResult{}, fmt.Errorf("unknown linkType %q; available: %s", rawType, strings.Join(names, "; "))
 		}
+		if len(matched) == 0 {
+			return LinkMutationResult{}, fmt.Errorf("unknown linkType %q; available: %s", rawType, formatLinkTypesHint(linkTypes))
+		}
+		if len(matched) > 1 {
+			return LinkMutationResult{}, fmt.Errorf("ambiguous linkType %q; specify exact ID (%s)", rawType, formatLinkTypesHint(matched))
+		}
+		chosenLink := matched[0]
 		// In Jira REST API POST /rest/api/2/issueLink, inwardIssue performs the
 		// outward relation on outwardIssue (e.g. inwardIssue "blocks" outwardIssue).
 		inwardKey, outwardKey := key, targetKey
 		if isInward {
 			inwardKey, outwardKey = targetKey, key
 		}
+		typeObj := map[string]string{"name": chosenLink.Name}
+		if chosenLink.ID != "" {
+			typeObj = map[string]string{"id": chosenLink.ID}
+		}
 		payload := map[string]any{
-			"type":         map[string]string{"name": matchedName},
+			"type":         typeObj,
 			"inwardIssue":  map[string]string{"key": inwardKey},
 			"outwardIssue": map[string]string{"key": outwardKey},
 		}
@@ -1224,7 +1392,7 @@ func (s *Service) manageLinks(ctx context.Context, c *connection, m Mutation) (L
 			Action:    "link",
 			Key:       key,
 			TargetKey: targetKey,
-			LinkType:  matchedName,
+			LinkType:  chosenLink.Name,
 		}, nil
 
 	case "unlink":
@@ -1279,19 +1447,12 @@ func (s *Service) getProjectMeta(ctx context.Context, c *connection, m Mutation)
 	meta.IssueTypes = issueTypes
 	meta.CreateFields = createFields
 
-	var priorities []struct {
-		Name string `json:"name"`
-	}
-	if err := s.request(ctx, c, "/rest/api/2/priority", nil, nil, &priorities); err != nil {
+	if priorities, err := s.listPriorities(ctx, c); err != nil {
 		if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) {
 			return JiraProjectMeta{}, err
 		}
 	} else {
-		for _, p := range priorities {
-			if name := strings.TrimSpace(p.Name); name != "" {
-				meta.Priorities = append(meta.Priorities, name)
-			}
-		}
+		meta.Priorities = priorities
 	}
 
 	var components []struct {
@@ -1376,8 +1537,62 @@ func (s *Service) getProjectMeta(ctx context.Context, c *connection, m Mutation)
 	return meta, nil
 }
 
-func (s *Service) fetchCreateMeta(ctx context.Context, c *connection, project, requestedType string) ([]JiraIssueTypeMeta, []JiraFieldSpec, error) {
-	// Jira Cloud and Jira Data Center 9+ support paginated per-project createmeta.
+type jiraRawNamedField struct {
+	key  string
+	spec jiraRawFieldSpec
+}
+
+type jiraCreateMetaType struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	UntranslatedName string `json:"untranslatedName"`
+	Subtask          bool   `json:"subtask"`
+}
+
+func matchCreateMetaType(raw string, types []jiraCreateMetaType) (*jiraCreateMetaType, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(types) == 0 {
+		return nil, nil
+	}
+	// 1. Exact ID match wins first.
+	for i := range types {
+		if types[i].ID == trimmed {
+			cp := types[i]
+			return &cp, nil
+		}
+	}
+	// 2. Case-insensitive Name or UntranslatedName match.
+	var matched []jiraCreateMetaType
+	for _, it := range types {
+		if strings.EqualFold(it.Name, trimmed) || (it.UntranslatedName != "" && strings.EqualFold(it.UntranslatedName, trimmed)) {
+			matched = append(matched, it)
+		}
+	}
+	switch len(matched) {
+	case 0:
+		return nil, nil
+	case 1:
+		cp := matched[0]
+		return &cp, nil
+	default:
+		parts := make([]string, 0, len(matched))
+		for _, it := range matched {
+			parts = append(parts, it.ID+": "+it.Name)
+		}
+		return nil, fmt.Errorf("%w: issueType %q; specify exact ID (%s)", errAmbiguousOption, trimmed, strings.Join(parts, ", "))
+	}
+}
+
+// fetchCreateMetaData negotiates DC 9+/Cloud paginated createmeta with fallback
+// to DC 8.x createmeta in one place. When requestedType is non-empty, it
+// resolves the type via exact-ID-first ambiguity-safe matching; when needFields
+// is true and a type matched, it also returns that type's raw create fields.
+func (s *Service) fetchCreateMetaData(
+	ctx context.Context,
+	c *connection,
+	project, requestedType string,
+	needFields bool,
+) ([]jiraCreateMetaType, *jiraCreateMetaType, []jiraRawNamedField, error) {
 	var modern struct {
 		Values     []jiraCreateMetaType `json:"values"`
 		IssueTypes []jiraCreateMetaType `json:"issueTypes"`
@@ -1388,58 +1603,41 @@ func (s *Service) fetchCreateMeta(ctx context.Context, c *connection, project, r
 		if len(rawTypes) == 0 {
 			rawTypes = modern.IssueTypes
 		}
-		types := make([]JiraIssueTypeMeta, 0, len(rawTypes))
-		var matchedID string
-		for _, it := range rawTypes {
-			id := strings.TrimSpace(it.ID)
-			name := strings.TrimSpace(it.Name)
-			if id == "" || name == "" {
-				continue
-			}
-			types = append(types, JiraIssueTypeMeta{ID: id, Name: name, Subtask: it.Subtask})
-			if requestedType != "" && matchedID == "" {
-				if id == requestedType || strings.EqualFold(name, requestedType) || (it.UntranslatedName != "" && strings.EqualFold(it.UntranslatedName, requestedType)) {
-					matchedID = id
-				}
-			}
-		}
+		types := normalizeCreateMetaTypes(rawTypes)
 		if requestedType == "" {
-			return types, nil, nil
+			return types, nil, nil, nil
 		}
-		if matchedID == "" {
-			return types, nil, fmt.Errorf("issueType %q not found in project %s", requestedType, project)
+		matched, err := matchCreateMetaType(requestedType, types)
+		if err != nil || matched == nil {
+			return types, nil, nil, err
 		}
-		if !idPattern.MatchString(matchedID) {
-			return types, nil, errMalformed
+		if !needFields {
+			return types, matched, nil, nil
+		}
+		if !idPattern.MatchString(matched.ID) {
+			return types, matched, nil, errMalformed
 		}
 		var fieldsResp struct {
 			Values []jiraRawFieldSpec `json:"values"`
 			Fields []jiraRawFieldSpec `json:"fields"`
 		}
-		if err := s.request(ctx, c, "/rest/api/2/issue/createmeta/"+url.PathEscape(project)+"/issuetypes/"+url.PathEscape(matchedID), url.Values{"maxResults": {"100"}}, nil, &fieldsResp); err != nil {
-			return types, nil, err
+		if err := s.request(ctx, c, "/rest/api/2/issue/createmeta/"+url.PathEscape(project)+"/issuetypes/"+url.PathEscape(matched.ID), url.Values{"maxResults": {"100"}}, nil, &fieldsResp); err != nil {
+			return types, matched, nil, err
 		}
 		rawFields := fieldsResp.Values
 		if len(rawFields) == 0 {
 			rawFields = fieldsResp.Fields
 		}
-		specs := make([]JiraFieldSpec, 0, len(rawFields))
+		named := make([]jiraRawNamedField, 0, len(rawFields))
 		for _, rf := range rawFields {
-			spec := parseFieldSpec("", rf)
-			if spec.Key != "" {
-				specs = append(specs, spec)
-			}
+			named = append(named, jiraRawNamedField{spec: rf})
 		}
-		sortFieldSpecs(specs)
-		if len(specs) > maxMetaItems {
-			specs = specs[:maxMetaItems]
-		}
-		return types, specs, nil
+		return types, matched, named, nil
 	}
 
 	// Fallback for Jira Data Center 8.x when the DC 9+ endpoint returns 404.
 	if !errors.Is(err, errUnavailable) {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var legacy struct {
 		Projects []struct {
@@ -1451,52 +1649,208 @@ func (s *Service) fetchCreateMeta(ctx context.Context, c *connection, project, r
 		} `json:"projects"`
 	}
 	params := url.Values{"projectKeys": {project}}
-	if requestedType != "" {
+	if requestedType != "" && needFields {
 		params.Set("expand", "projects.issuetypes.fields")
 	}
 	if err := s.request(ctx, c, "/rest/api/2/issue/createmeta", params, nil, &legacy); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if len(legacy.Projects) == 0 {
-		return nil, nil, errUnavailable
+		return nil, nil, nil, errUnavailable
 	}
-	var types []JiraIssueTypeMeta
-	var specs []JiraFieldSpec
-	foundType := false
+	rawTypes := make([]jiraCreateMetaType, 0, len(legacy.Projects[0].IssueTypes))
+	fieldsByID := make(map[string]map[string]jiraRawFieldSpec, len(legacy.Projects[0].IssueTypes))
 	for _, it := range legacy.Projects[0].IssueTypes {
+		rawTypes = append(rawTypes, it.jiraCreateMetaType)
+		if id := strings.TrimSpace(it.ID); id != "" {
+			fieldsByID[id] = it.Fields
+		}
+	}
+	types := normalizeCreateMetaTypes(rawTypes)
+	if requestedType == "" {
+		return types, nil, nil, nil
+	}
+	matched, err := matchCreateMetaType(requestedType, types)
+	if err != nil || matched == nil || !needFields {
+		return types, matched, nil, err
+	}
+	rawMap := fieldsByID[matched.ID]
+	named := make([]jiraRawNamedField, 0, len(rawMap))
+	for fkey, rf := range rawMap {
+		named = append(named, jiraRawNamedField{key: fkey, spec: rf})
+	}
+	return types, matched, named, nil
+}
+
+func normalizeCreateMetaTypes(raw []jiraCreateMetaType) []jiraCreateMetaType {
+	out := make([]jiraCreateMetaType, 0, len(raw))
+	for _, it := range raw {
 		id := strings.TrimSpace(it.ID)
 		name := strings.TrimSpace(it.Name)
 		if id == "" || name == "" {
 			continue
 		}
-		types = append(types, JiraIssueTypeMeta{ID: id, Name: name, Subtask: it.Subtask})
-		if requestedType != "" && !foundType {
-			if id == requestedType || strings.EqualFold(name, requestedType) || (it.UntranslatedName != "" && strings.EqualFold(it.UntranslatedName, requestedType)) {
-				foundType = true
-				for fkey, rf := range it.Fields {
-					spec := parseFieldSpec(fkey, rf)
-					if spec.Key != "" {
-						specs = append(specs, spec)
-					}
-				}
-			}
-		}
+		out = append(out, jiraCreateMetaType{
+			ID:               id,
+			Name:             name,
+			UntranslatedName: strings.TrimSpace(it.UntranslatedName),
+			Subtask:          it.Subtask,
+		})
 	}
-	if requestedType != "" && !foundType {
-		return types, nil, fmt.Errorf("issueType %q not found in project %s", requestedType, project)
+	return out
+}
+
+func (s *Service) fetchCreateMeta(ctx context.Context, c *connection, project, requestedType string) ([]JiraIssueTypeMeta, []JiraFieldSpec, error) {
+	types, matched, rawFields, err := s.fetchCreateMetaData(ctx, c, project, requestedType, requestedType != "")
+	metaTypes := make([]JiraIssueTypeMeta, 0, len(types))
+	for _, it := range types {
+		metaTypes = append(metaTypes, JiraIssueTypeMeta{ID: it.ID, Name: it.Name, Subtask: it.Subtask})
+	}
+	if err != nil {
+		return metaTypes, nil, err
+	}
+	if requestedType == "" {
+		return metaTypes, nil, nil
+	}
+	if matched == nil {
+		return metaTypes, nil, fmt.Errorf("issueType %q not found in project %s", requestedType, project)
+	}
+	specs := make([]JiraFieldSpec, 0, len(rawFields))
+	for _, rf := range rawFields {
+		spec := parseFieldSpec(rf.key, rf.spec)
+		if spec.Key != "" {
+			specs = append(specs, spec)
+		}
 	}
 	sortFieldSpecs(specs)
 	if len(specs) > maxMetaItems {
 		specs = specs[:maxMetaItems]
 	}
-	return types, specs, nil
+	return metaTypes, specs, nil
 }
 
-type jiraCreateMetaType struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	UntranslatedName string `json:"untranslatedName"`
-	Subtask          bool   `json:"subtask"`
+func (s *Service) resolveCreateIssueMeta(
+	ctx context.Context,
+	c *connection,
+	project, rawType string,
+	needFieldOptions bool,
+) (map[string]string, map[string][]JiraAllowedValue, *jiraCreateMetaType, error) {
+	_, matched, rawFields, err := s.fetchCreateMetaData(ctx, c, project, rawType, needFieldOptions)
+	if err != nil {
+		if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) || errors.Is(err, errAmbiguousOption) {
+			return nil, nil, nil, err
+		}
+		// If createmeta is unavailable or fields endpoint failed after matching
+		// the issue type, preserve any matched type ID and degrade gracefully.
+		if matched != nil {
+			return map[string]string{"id": matched.ID}, nil, matched, nil
+		}
+		if idPattern.MatchString(rawType) {
+			return map[string]string{"id": rawType}, nil, nil, nil
+		}
+		return map[string]string{"name": rawType}, nil, nil, nil
+	}
+	if matched == nil {
+		if idPattern.MatchString(rawType) {
+			return map[string]string{"id": rawType}, nil, nil, nil
+		}
+		return map[string]string{"name": rawType}, nil, nil, nil
+	}
+	var opts map[string][]JiraAllowedValue
+	if len(rawFields) > 0 {
+		opts = make(map[string][]JiraAllowedValue, len(rawFields))
+		for _, rf := range rawFields {
+			k := strings.TrimSpace(rf.key)
+			if k == "" {
+				k = strings.TrimSpace(rf.spec.FieldID)
+			}
+			if k == "" {
+				k = strings.TrimSpace(rf.spec.Key)
+			}
+			if k == "" {
+				continue
+			}
+			if allowed := parseAllowedValues(rf.spec.AllowedValues, 0); len(allowed) > 0 {
+				opts[k] = allowed
+			}
+		}
+	}
+	return map[string]string{"id": matched.ID}, opts, matched, nil
+}
+
+func formatLinkTypesHint(types []JiraLinkTypeMeta) string {
+	parts := make([]string, 0, len(types))
+	for _, lt := range types {
+		if lt.ID != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s (%s / %s)", lt.ID, lt.Name, lt.Outward, lt.Inward))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s / %s)", lt.Name, lt.Outward, lt.Inward))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (s *Service) listPriorities(ctx context.Context, c *connection) ([]JiraAllowedValue, error) {
+	var raw []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := s.request(ctx, c, "/rest/api/2/priority", nil, nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]JiraAllowedValue, 0, len(raw))
+	for _, p := range raw {
+		id := strings.TrimSpace(p.ID)
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			name = id
+		}
+		if name != "" {
+			out = append(out, JiraAllowedValue{ID: id, Name: name})
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) resolvePriorityField(ctx context.Context, c *connection, prio string) (map[string]string, error) {
+	priorities, err := s.listPriorities(ctx, c)
+	if err != nil {
+		if errors.Is(err, errRevoked) || errors.Is(err, errCredentials) {
+			return nil, err
+		}
+		if idPattern.MatchString(prio) {
+			return map[string]string{"id": prio}, nil
+		}
+		return map[string]string{"name": prio}, nil
+	}
+	id, ok, err := resolveNamedOption("priority", prio, priorities)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case ok:
+		return map[string]string{"id": id}, nil
+	case idPattern.MatchString(prio):
+		return map[string]string{"id": prio}, nil
+	default:
+		return map[string]string{"name": prio}, nil
+	}
+}
+
+func (s *Service) fetchEditFieldOptions(ctx context.Context, c *connection, key string) (map[string][]JiraAllowedValue, error) {
+	var resp struct {
+		Fields map[string]jiraRawFieldSpec `json:"fields"`
+	}
+	if err := s.request(ctx, c, "/rest/api/2/issue/"+key+"/editmeta", nil, nil, &resp); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]JiraAllowedValue)
+	for fkey, rf := range resp.Fields {
+		if opts := parseAllowedValues(rf.AllowedValues, 0); len(opts) > 0 {
+			out[strings.TrimSpace(fkey)] = opts
+		}
+	}
+	return out, nil
 }
 
 func sortFieldSpecs(specs []JiraFieldSpec) {
