@@ -140,11 +140,6 @@
   const snoozeEntry = $derived(
     snooze ? snooze.get(item.nodeId, item.id) : null,
   );
-  const snoozeUntilLabel = $derived(
-    snoozeEntry?.kind === "timed"
-      ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
-      : null,
-  );
   const snoozeWokenLabel = $derived.by(() => {
     if (
       Boolean(item.archivedAt) ||
@@ -268,6 +263,14 @@
     getNodeSummaryFreshness({ wsConnected, nodeOnline, summarySynced }),
   );
   const stale = $derived(freshness !== "fresh");
+  const scheduleSignal = $derived(freshness === "fresh" ? item.scheduleAlert : undefined);
+  const scheduleText = $derived(item.schedule ? scheduleCardText(item.schedule, nowMs) : "");
+  const scheduleHint = $derived([scheduleSignal && scheduleLabel(scheduleSignal), scheduleText].filter(Boolean).join(" · "));
+  const snoozeUntilLabel = $derived(
+    snoozeEntry?.kind === "timed"
+      ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
+      : snoozeEntry && item.schedule?.waiting ? scheduleText : null,
+  );
   const stateLabel = $derived(describeSessionState(item, freshness));
   const project = $derived(formatProjectSummary(item));
   const tooltipProjects = $derived(
@@ -764,7 +767,7 @@
           >
             <!-- Line 1: eyebrow meta (status-colored executor mark, node, project, indicators, activity bars) -->
             <div
-              class="zavod-card-meta-row"
+              class="zavod-card-meta-row {scheduleHint && !isArchived ? (isPhone ? 'pl-9' : 'pl-6') : ''}"
               data-action-count={actionCount}
             >
               <div
@@ -915,12 +918,6 @@
             {#if item.background}
               <div class="mt-1 truncate text-xs text-text-secondary">{backgroundLabel(item.background)}</div>
             {/if}
-            {#if item.scheduleAlert && freshness === "fresh"}
-              <span data-testid="card-schedule-alert" class="mt-1 flex items-center gap-1 text-xs {isScheduleFailure(item.scheduleAlert) ? 'text-status-danger' : 'text-accent'}">
-                <Icon name="bell" size={12} />
-                {scheduleLabel(item.scheduleAlert, true)}
-              </span>
-            {/if}
 
             <!-- Line 3: up to 2 lines of confirmed result or error (never reserved while running or snoozed) -->
             {#if previewVisible}
@@ -979,22 +976,32 @@
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
 
-  {#if item.schedule && !isArchived}
-    {@const condition = scheduleCardText(item.schedule, nowMs)}
-    <button
-      type="button"
-      data-testid="card-schedule"
-      aria-label={"Поручения · " + item.title + ". " + condition}
-      disabled={stale}
-      onclick={() => {
-        openSessionSchedules(item.nodeId, item.id);
-        onSelect(item.nodeId, item.id);
-      }}
-      class="col-span-full mx-1 mb-1 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-xs leading-4 hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'min-h-11' : 'min-h-7'} {item.schedule.automatic ? 'text-accent' : 'text-text-secondary'}"
-    >
-      <Icon name={item.schedule.automatic ? "play" : "bell"} size={13} class="shrink-0" />
-      <span class="min-w-0 [overflow-wrap:anywhere]">{condition}</span>
-    </button>
+  {#if scheduleHint && !isArchived}
+    <div class="absolute left-0 top-0 z-10">
+      <Tooltip text={scheduleHint} placement="top" disabled={isPhone}>
+        <button
+          type="button"
+          data-testid="card-schedule"
+          aria-label={"Поручения · " + item.title + ". " + scheduleHint}
+          disabled={stale}
+          onclick={() => {
+            openSessionSchedules(item.nodeId, item.id);
+            onSelect(item.nodeId, item.id);
+          }}
+          class="flex items-center justify-center rounded-md hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'size-9'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+        >
+          {#if item.schedule?.dailyAt}
+            <span class="relative inline-flex">
+              <Icon name="refresh-cw" size={17} />
+              <Icon name="bell" size={11} class="absolute -bottom-1 -right-1" />
+            </span>
+          {:else}
+            <Icon name={item.schedule?.kind === "timer" ? "alarm-clock" : "bell"} size={15} />
+          {/if}
+          <span class="sr-only" data-testid={scheduleSignal ? "card-schedule-alert" : undefined}>{scheduleHint}</span>
+        </button>
+      </Tooltip>
+    </div>
   {/if}
 
   {#if hasLinks}

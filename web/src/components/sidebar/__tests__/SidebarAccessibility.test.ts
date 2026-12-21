@@ -117,6 +117,29 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     }
   });
 
+  it("clears the error color on recovery without removing the watch shortcut", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const item = stores.shell.sessionsByNode["node-local"][0];
+    item.schedule = { count: 1, automatic: 0, waiting: false, kind: "review", target: "!125" };
+    item.scheduleAlert = "unavailable";
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const bell = host.querySelector<HTMLButtonElement>('[data-testid="card-schedule"]')!;
+      expect(bell.classList.contains("text-status-danger")).toBe(true);
+      expect(bell.getAttribute("aria-label")).toContain("Сбой проверки");
+      delete item.scheduleAlert;
+      await flushAll();
+      expect(bell.classList.contains("text-text-secondary")).toBe(true);
+      expect(bell.getAttribute("aria-label")).toContain("MR !125");
+      expect(bell.getAttribute("aria-label")).not.toContain("Сбой проверки");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("shows schedule signals across 12 sessions including snoozed ones and restores the manual list", async () => {
     const stores = createTestStores();
     stores.shell.sessionsByNode["node-local"] = Array.from({ length: 12 }, (_, i) =>
