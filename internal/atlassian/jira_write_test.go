@@ -240,7 +240,7 @@ func TestJiraDataCenterWriteLifecycle(t *testing.T) {
 		case r.URL.Path == "/rest/api/2/issue/createmeta":
 			_, _ = fmt.Fprint(w, `{"projects":[{"key":"APP","issuetypes":[{"id":"10001","name":"DevTask","fields":{"summary":{"required":true,"name":"Summary","schema":{"type":"string"}}}}]}]}`)
 		case r.URL.Path == "/rest/api/2/priority":
-			_, _ = fmt.Fprint(w, `[{"name":"High"},{"name":"Medium"}]`)
+			_, _ = fmt.Fprint(w, `[{"id":"2","name":"High"},{"id":"3","name":"Medium"}]`)
 		case r.URL.Path == "/rest/api/2/project/APP/components":
 			_, _ = fmt.Fprint(w, `[{"name":"Nessie"},{"name":"Metastore"}]`)
 		case r.URL.Path == "/rest/api/2/project/APP/versions":
@@ -508,8 +508,9 @@ func TestJiraDataCenterWriteLifecycle(t *testing.T) {
 	for i, lp := range linkPayloads {
 		inward := lp["inwardIssue"].(map[string]any)["key"]
 		outward := lp["outwardIssue"].(map[string]any)["key"]
-		if inward != "APP-101" || outward != "APP-102" {
-			t.Fatalf("link %d wrong direction: inward=%v outward=%v", i, inward, outward)
+		linkTypeObj := lp["type"].(map[string]any)
+		if inward != "APP-101" || outward != "APP-102" || linkTypeObj["id"] != "10" {
+			t.Fatalf("link %d wrong payload: inward=%v outward=%v type=%v", i, inward, outward, linkTypeObj)
 		}
 	}
 	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraLinkIssues, Action: "unlink", Key: "APP-101", LinkID: "777"}); err != nil {
@@ -528,6 +529,8 @@ func TestJiraCloudWriteAndSecurityInvariants(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"accountId":"acc-cloud-1","displayName":"Cloud User"}`)
 		case r.URL.Path == "/rest/api/2/field":
 			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes":
+			_, _ = fmt.Fprint(w, `{"values":[{"id":"10010","name":"Task","subtask":false}]}`)
 		case r.URL.Path == "/rest/api/2/issue" && r.Method == http.MethodPost:
 			_ = json.NewDecoder(r.Body).Decode(&createdBody)
 			w.WriteHeader(http.StatusCreated)
@@ -685,5 +688,482 @@ func TestExtractCustomSprintsCloudObjects(t *testing.T) {
 	}
 	if sprints[2].ID != 10 || sprints[2].State != "closed" {
 		t.Fatalf("unexpected closed sprint: %+v", sprints[2])
+	}
+}
+
+func TestJiraTransitionResolutionLocalizedIDAndFallback(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		transitionBody map[string]any
+		postCount      int
+	)
+
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"dev_ru","displayName":"Dev RU"}`)
+		case r.URL.Path == "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/issue/APP-50" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"id":"500","key":"APP-50","fields":{"project":{"key":"APP"},"summary":"Localized board task","issuetype":{"name":"DevTask"},"status":{"name":"Задача в работе","statusCategory":{"key":"indeterminate"}}}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-50/transitions" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{
+				"transitions":[
+					{
+						"id":"41",
+						"name":"Готово",
+						"to":{"name":"Сделано","statusCategory":{"key":"done"}},
+						"fields":{
+							"resolution":{
+								"required":true,
+								"name":"Резолюция",
+								"schema":{"type":"resolution"},
+								"allowedValues":[
+									{"id":"10000","name":"Выполнен"},
+									{"id":"10001","name":"Дубликат"},
+									{"id":"10002","name":"Дубликат"}
+								]
+							},
+							"customfield_10500":{
+								"required":false,
+								"name":"Подтверждено",
+								"schema":{"type":"option"},
+								"allowedValues":[
+									{"id":"20001","value":"Да"},
+									{"id":"20002","value":"Нет"}
+								]
+							}
+						}
+					}
+				]
+			}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-50/transitions" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			transitionBody = body
+			postCount++
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	login.AccessMode = domain.AtlassianAccessReadWrite
+	mustConnect(t, s, jira, login)
+
+	// 1. jira_get_issue(includeTransitions=true) exposes both id and name in allowedValues.
+	issueRes := mustQuery(t, s, Query{Operation: JiraIssue, Key: "APP-50", IncludeTransitions: true})
+	tr := issueRes.Items[0].Transitions[0]
+	if len(tr.RequiredFields) != 1 || len(tr.RequiredFields[0].AllowedValues) != 3 {
+		t.Fatalf("unexpected required fields: %+v", tr.RequiredFields)
+	}
+	if tr.RequiredFields[0].AllowedValues[0] != (JiraAllowedValue{ID: "10000", Name: "Выполнен"}) {
+		t.Fatalf("expected id+name in allowedValues, got %+v", tr.RequiredFields[0].AllowedValues[0])
+	}
+
+	// Transition mismatch hint includes "id: name" pairs for disambiguation.
+	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraTransitionIssue, Key: "APP-50", To: "Missing"}); err == nil ||
+		!strings.Contains(err.Error(), "10000: Выполнен") || !strings.Contains(err.Error(), "10001: Дубликат") || !strings.Contains(err.Error(), "10002: Дубликат") {
+		t.Fatalf("expected id:name hints in mismatch error, got %v", err)
+	}
+
+	// 2. Localized resolution name resolves to {"id": "10000"} + custom select field resolves to {"id": "20001"}.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:  JiraTransitionIssue,
+		Key:        "APP-50",
+		To:         "Сделано",
+		Resolution: "выполнен",
+		Fields:     map[string]any{"customfield_10500": "Да"},
+	}); err != nil {
+		t.Fatalf("localized transition failed: %v", err)
+	}
+	resField := transitionBody["fields"].(map[string]any)["resolution"].(map[string]any)
+	if resField["id"] != "10000" || resField["name"] != nil {
+		t.Fatalf("expected resolution {\"id\":\"10000\"}, got %+v", resField)
+	}
+	cfField := transitionBody["fields"].(map[string]any)["customfield_10500"].(map[string]any)
+	if cfField["id"] != "20001" {
+		t.Fatalf("expected custom select resolved to id 20001, got %+v", cfField)
+	}
+
+	// 3. Unmatched English resolution falls back to {"name": "Done"}.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:  JiraTransitionIssue,
+		Key:        "APP-50",
+		To:         "Сделано",
+		Resolution: "Done",
+	}); err != nil {
+		t.Fatalf("english fallback transition failed: %v", err)
+	}
+	resField = transitionBody["fields"].(map[string]any)["resolution"].(map[string]any)
+	if resField["name"] != "Done" || resField["id"] != nil {
+		t.Fatalf("expected resolution fallback {\"name\":\"Done\"}, got %+v", resField)
+	}
+
+	// 4. Ambiguous localized resolution ("Дубликат") returns error listing both IDs without POSTing.
+	beforePosts := postCount
+	_, err := s.Mutate(t.Context(), Mutation{
+		Operation:  JiraTransitionIssue,
+		Key:        "APP-50",
+		To:         "Сделано",
+		Resolution: "Дубликат",
+	})
+	if err == nil || !strings.Contains(err.Error(), "10001: Дубликат") || !strings.Contains(err.Error(), "10002: Дубликат") || postCount != beforePosts {
+		t.Fatalf("expected ambiguity error without POST, got err=%v posts=%d->%d", err, beforePosts, postCount)
+	}
+
+	// 5. Explicit resolution ID disambiguates cleanly.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:  JiraTransitionIssue,
+		Key:        "APP-50",
+		To:         "Сделано",
+		Resolution: "10002",
+	}); err != nil {
+		t.Fatalf("explicit resolution id transition failed: %v", err)
+	}
+	resField = transitionBody["fields"].(map[string]any)["resolution"].(map[string]any)
+	if resField["id"] != "10002" {
+		t.Fatalf("expected resolution {\"id\":\"10002\"}, got %+v", resField)
+	}
+}
+
+func TestJiraLocalizedLookupIDsAcrossCreateUpdateLink(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		createdPayloads []map[string]any
+		updatedPayloads []map[string]any
+		linkPayloads    []map[string]any
+	)
+
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"pm_ru","displayName":"PM RU"}`)
+		case r.URL.Path == "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[{"id":"customfield_10103","name":"Epic Name","custom":true,"schema":{"type":"string","custom":"com.pyxis.greenhopper.jira:gh-epic-label"}}]`)
+		case r.URL.Path == "/rest/api/2/priority":
+			_, _ = fmt.Fprint(w, `[{"id":"2","name":"Высокий"},{"id":"3","name":"Средний"}]`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes":
+			_, _ = fmt.Fprint(w, `{"values":[
+				{"id":"10002","name":"Ошибка","untranslatedName":"Bug","subtask":false},
+				{"id":"10003","name":"Эпик","untranslatedName":"Epic","subtask":false}
+			]}`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes/10002":
+			_, _ = fmt.Fprint(w, `{"values":[
+				{"fieldId":"customfield_10999","name":"Команда","required":false,"schema":{"type":"option"},"allowedValues":[{"id":"30001","value":"Команда A"},{"id":"30002","value":"Команда B"}]}
+			]}`)
+		case r.URL.Path == "/rest/api/2/project/APP/components":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/project/APP/versions":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/issue" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			createdPayloads = append(createdPayloads, body)
+			n := len(createdPayloads)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"id":"%d","key":"APP-%d"}`, 700+n, 200+n)
+		case (r.URL.Path == "/rest/api/2/issue/APP-201" || r.URL.Path == "/rest/api/2/issue/APP-202" || r.URL.Path == "/rest/api/2/issue/APP-203") && r.Method == http.MethodGet:
+			key := strings.TrimPrefix(r.URL.Path, "/rest/api/2/issue/")
+			_, _ = fmt.Fprintf(w, `{"id":"701","key":%q,"fields":{"project":{"key":"APP"},"summary":"Localized","issuetype":{"name":"Ошибка"},"status":{"name":"Открыт"}}}`, key)
+		case r.URL.Path == "/rest/api/2/issue/APP-201/editmeta":
+			_, _ = fmt.Fprint(w, `{"fields":{"customfield_10999":{"name":"Команда","schema":{"type":"option"},"allowedValues":[{"id":"30001","value":"Команда A"},{"id":"30002","value":"Команда B"}]}}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-201" && r.Method == http.MethodPut:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			updatedPayloads = append(updatedPayloads, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/rest/api/2/issueLinkType":
+			_, _ = fmt.Fprint(w, `{"issueLinkTypes":[
+				{"id":"10003","name":"Блокирует","outward":"блокирует","inward":"заблокировано"},
+				{"id":"10004","name":"Дубликат 1","outward":"дублирует","inward":"дублируется"},
+				{"id":"10005","name":"Дубликат 2","outward":"дублирует","inward":"дублируется"}
+			]}`)
+		case r.URL.Path == "/rest/api/2/issueLink" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			linkPayloads = append(linkPayloads, body)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	login.AccessMode = domain.AtlassianAccessReadWrite
+	mustConnect(t, s, jira, login)
+
+	// 1. jira_get_meta returns id+name for priorities and allowedValues.
+	metaRaw, err := s.Mutate(t.Context(), Mutation{Operation: JiraGetMeta, Project: "APP", IssueType: "Bug"})
+	if err != nil {
+		t.Fatalf("get_meta: %v", err)
+	}
+	meta := metaRaw.(JiraProjectMeta)
+	if len(meta.Priorities) != 2 || meta.Priorities[0] != (JiraAllowedValue{ID: "2", Name: "Высокий"}) {
+		t.Fatalf("expected priorities with id+name, got %+v", meta.Priorities)
+	}
+	if len(meta.CreateFields) != 1 || meta.CreateFields[0].AllowedValues[0] != (JiraAllowedValue{ID: "30001", Name: "Команда A"}) {
+		t.Fatalf("expected createFields allowedValues with id+name, got %+v", meta.CreateFields)
+	}
+
+	// 2. Create with localized issueType ("Ошибка"), localized priority ("Высокий"), and custom select ("Команда A") -> all resolve to IDs.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraCreateIssue,
+		Project:      "APP",
+		IssueType:    "Ошибка",
+		Summary:      strPtr("Bug 1"),
+		Priority:     strPtr("Высокий"),
+		CustomFields: map[string]any{"customfield_10999": map[string]any{"value": "Команда A"}},
+	}); err != nil {
+		t.Fatalf("create localized bug: %v", err)
+	}
+	f0 := createdPayloads[0]["fields"].(map[string]any)
+	if f0["issuetype"].(map[string]any)["id"] != "10002" ||
+		f0["priority"].(map[string]any)["id"] != "2" ||
+		f0["customfield_10999"].(map[string]any)["id"] != "30001" {
+		t.Fatalf("expected IDs for issuetype/priority/customfield, got %+v", f0)
+	}
+
+	// 3. Create with English untranslated issueType ("Bug") resolves to ID "10002", and English priority ("High") falls back to name.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "Bug",
+		Summary:   strPtr("Bug 2"),
+		Priority:  strPtr("High"),
+	}); err != nil {
+		t.Fatalf("create english fallback bug: %v", err)
+	}
+	f1 := createdPayloads[1]["fields"].(map[string]any)
+	if f1["issuetype"].(map[string]any)["id"] != "10002" || f1["priority"].(map[string]any)["name"] != "High" {
+		t.Fatalf("unexpected english fallback fields: %+v", f1)
+	}
+
+	// 4. Create Epic by numeric ID detects Epic and auto-fills DC epicName custom field.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "10003",
+		Summary:   strPtr("New Q1 Epic"),
+	}); err != nil {
+		t.Fatalf("create epic by id: %v", err)
+	}
+	f2 := createdPayloads[2]["fields"].(map[string]any)
+	if f2["issuetype"].(map[string]any)["id"] != "10003" || f2["customfield_10103"] != "New Q1 Epic" {
+		t.Fatalf("expected epic id + auto-filled epicName, got %+v", f2)
+	}
+
+	// 5. Update with localized priority ("Средний") and custom select ("Команда B") -> both resolve to IDs via /priority + /editmeta.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraUpdateIssue,
+		Key:          "APP-201",
+		Priority:     strPtr("Средний"),
+		CustomFields: map[string]any{"customfield_10999": "Команда B"},
+	}); err != nil {
+		t.Fatalf("update localized fields: %v", err)
+	}
+	uf := updatedPayloads[0]["fields"].(map[string]any)
+	if uf["priority"].(map[string]any)["id"] != "3" || uf["customfield_10999"].(map[string]any)["id"] != "30002" {
+		t.Fatalf("expected updated priority & customfield resolved to IDs, got %+v", uf)
+	}
+
+	// 6. Link by localized phrase resolves to type.id, ambiguous linkType returns both IDs, explicit ID disambiguates.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraLinkIssues,
+		Action:    "link",
+		Key:       "APP-201",
+		TargetKey: "APP-202",
+		LinkType:  "блокирует",
+	}); err != nil {
+		t.Fatalf("localized link: %v", err)
+	}
+	if linkPayloads[0]["type"].(map[string]any)["id"] != "10003" {
+		t.Fatalf("expected link type id 10003, got %+v", linkPayloads[0]["type"])
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraLinkIssues,
+		Action:    "link",
+		Key:       "APP-201",
+		TargetKey: "APP-202",
+		LinkType:  "дублирует",
+	}); err == nil || !strings.Contains(err.Error(), "10004") || !strings.Contains(err.Error(), "10005") {
+		t.Fatalf("expected ambiguous linkType error listing IDs, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraLinkIssues,
+		Action:    "link",
+		Key:       "APP-201",
+		TargetKey: "APP-202",
+		LinkType:  "10005",
+	}); err != nil {
+		t.Fatalf("link by explicit id: %v", err)
+	}
+	if linkPayloads[1]["type"].(map[string]any)["id"] != "10005" {
+		t.Fatalf("expected link type id 10005, got %+v", linkPayloads[1]["type"])
+	}
+}
+
+func TestJiraLookupAmbiguityMultiSelectNumericNamesAndFallback(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		createdPayload map[string]any
+		updatedPayload map[string]any
+		failMeta       bool
+	)
+
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		isFailing := failMeta
+		mu.Unlock()
+
+		switch {
+		case r.URL.Path == "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"pm_edge"}`)
+		case r.URL.Path == "/rest/api/2/field":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/priority":
+			if isFailing {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = fmt.Fprint(w, `[{"id":"10100","name":"1"},{"id":"10201","name":"Высокий"},{"id":"10202","name":"Высокий"}]`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes":
+			if isFailing {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"values":[
+				{"id":"10001","name":"Задача","subtask":false},
+				{"id":"10002","name":"Задача","subtask":false},
+				{"id":"10003","name":"10004","subtask":false},
+				{"id":"10004","name":"Unique","subtask":false}
+			]}`)
+		case r.URL.Path == "/rest/api/2/issue/createmeta/APP/issuetypes/10004":
+			_, _ = fmt.Fprint(w, `{"values":[
+				{"fieldId":"customfield_10999","name":"Команды","schema":{"type":"array"},"allowedValues":[{"id":"30001","value":"Команда A"},{"id":"30002","value":"Команда B"}]},
+				{"fieldId":"customfield_10998","name":"Регион","schema":{"type":"option"},"allowedValues":[{"id":"40001","value":"РФ"},{"id":"40002","value":"РФ"}]}
+			]}`)
+		case r.URL.Path == "/rest/api/2/project/APP/components", r.URL.Path == "/rest/api/2/project/APP/versions":
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/rest/api/2/issue" && r.Method == http.MethodPost:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			createdPayload = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprint(w, `{"id":"800","key":"APP-300"}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-300" && r.Method == http.MethodGet:
+			_, _ = fmt.Fprint(w, `{"id":"800","key":"APP-300","fields":{"project":{"key":"APP"},"summary":"Edge","issuetype":{"name":"Unique"},"status":{"name":"Open"}}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-300/editmeta":
+			if isFailing {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = fmt.Fprint(w, `{"fields":{}}`)
+		case r.URL.Path == "/rest/api/2/issue/APP-300" && r.Method == http.MethodPut:
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			updatedPayload = body
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	login.AccessMode = domain.AtlassianAccessReadWrite
+	mustConnect(t, s, jira, login)
+
+	// 1. Ambiguous issueType fails in BOTH jira_get_meta and jira_create_issue.
+	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraGetMeta, Project: "APP", IssueType: "Задача"}); err == nil ||
+		!strings.Contains(err.Error(), "10001: Задача") || !strings.Contains(err.Error(), "10002: Задача") {
+		t.Fatalf("expected ambiguous issueType error in get_meta, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{Operation: JiraCreateIssue, Project: "APP", IssueType: "Задача", Summary: strPtr("x")}); err == nil ||
+		!strings.Contains(err.Error(), "10001: Задача") || !strings.Contains(err.Error(), "10002: Задача") {
+		t.Fatalf("expected ambiguous issueType error in create_issue, got %v", err)
+	}
+
+	// 2. Exact ID match ("10004") wins over an earlier type whose name is "10004",
+	// numeric priority name ("1") resolves to catalog ID "10100", and multi-select custom field resolves every element.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "10004",
+		Summary:   strPtr("Multi-select and numeric priority"),
+		Priority:  strPtr("1"),
+		CustomFields: map[string]any{
+			"customfield_10999": []any{"Команда A", map[string]any{"value": "Команда B"}},
+		},
+	}); err != nil {
+		t.Fatalf("create with exact id + numeric priority + multi-select: %v", err)
+	}
+	cf := createdPayload["fields"].(map[string]any)
+	if cf["issuetype"].(map[string]any)["id"] != "10004" || cf["priority"].(map[string]any)["id"] != "10100" {
+		t.Fatalf("unexpected issuetype/priority resolution: %+v", cf)
+	}
+	ms := cf["customfield_10999"].([]any)
+	if len(ms) != 2 || ms[0].(map[string]any)["id"] != "30001" || ms[1].(map[string]any)["id"] != "30002" {
+		t.Fatalf("expected multi-select resolved to IDs, got %+v", ms)
+	}
+
+	// 3. Ambiguous priority and ambiguous custom select field return clear errors.
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation: JiraCreateIssue,
+		Project:   "APP",
+		IssueType: "10004",
+		Summary:   strPtr("Ambig prio"),
+		Priority:  strPtr("Высокий"),
+	}); err == nil || !strings.Contains(err.Error(), "10201: Высокий") || !strings.Contains(err.Error(), "10202: Высокий") {
+		t.Fatalf("expected ambiguous priority error, got %v", err)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraCreateIssue,
+		Project:      "APP",
+		IssueType:    "10004",
+		Summary:      strPtr("Ambig select"),
+		CustomFields: map[string]any{"customfield_10998": "РФ"},
+	}); err == nil || !strings.Contains(err.Error(), "40001: РФ") || !strings.Contains(err.Error(), "40002: РФ") {
+		t.Fatalf("expected ambiguous custom select error, got %v", err)
+	}
+
+	// 4. Graceful degradation when /priority, /createmeta, and /editmeta fail with 500/404.
+	mu.Lock()
+	failMeta = true
+	mu.Unlock()
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraCreateIssue,
+		Project:      "APP",
+		IssueType:    "DevTask",
+		Summary:      strPtr("Fallback create"),
+		Priority:     strPtr("High"),
+		CustomFields: map[string]any{"customfield_10999": map[string]any{"value": "Команда A"}},
+	}); err != nil {
+		t.Fatalf("expected graceful fallback on create when metadata endpoints fail: %v", err)
+	}
+	cf = createdPayload["fields"].(map[string]any)
+	if cf["issuetype"].(map[string]any)["name"] != "DevTask" || cf["priority"].(map[string]any)["name"] != "High" {
+		t.Fatalf("unexpected fallback create fields: %+v", cf)
+	}
+	if _, err := s.Mutate(t.Context(), Mutation{
+		Operation:    JiraUpdateIssue,
+		Key:          "APP-300",
+		Priority:     strPtr("Medium"),
+		CustomFields: map[string]any{"customfield_10999": map[string]any{"value": "Команда B"}},
+	}); err != nil {
+		t.Fatalf("expected graceful fallback on update when priority/editmeta fail: %v", err)
+	}
+	uf := updatedPayload["fields"].(map[string]any)
+	if uf["priority"].(map[string]any)["name"] != "Medium" || uf["customfield_10999"].(map[string]any)["value"] != "Команда B" {
+		t.Fatalf("unexpected fallback update fields: %+v", uf)
 	}
 }

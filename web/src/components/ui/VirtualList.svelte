@@ -300,7 +300,8 @@
   }
 
   // The virtualizer has already compensated for measurements above the
-  // viewport. Reading old row offsets here would undo that compensation.
+  // viewport; reading anchors must see the new row positions after render
+  // without undoing that compensation.
   $effect(() => {
     if (!virtualizer) return;
     void virtualItems;

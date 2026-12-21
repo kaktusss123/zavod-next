@@ -188,7 +188,7 @@ func TestSharedServerKeepsMCPPerThread(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkSessionMCP(t, raw, project, spec.WorkspaceDir, true)
+		checkSessionConfig(t, raw, project, spec.WorkspaceDir, true)
 	}
 }
 

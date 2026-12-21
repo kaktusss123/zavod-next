@@ -282,7 +282,7 @@ func openThread(
 	sess *Session,
 	spec domain.LaunchSpec,
 ) error {
-	config := make(map[string]any)
+	config := map[string]any{"features.default_mode_request_user_input": true}
 	if sess.server != nil {
 		config["thread_unload_delay_secs"] = 0
 	}

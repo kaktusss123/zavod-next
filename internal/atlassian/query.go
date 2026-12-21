@@ -92,12 +92,17 @@ type IssueLink struct {
 	IssueRef
 }
 
+type JiraAllowedValue struct {
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name"`
+}
+
 type JiraFieldSpec struct {
-	Key           string   `json:"key"`
-	Name          string   `json:"name"`
-	Required      bool     `json:"required,omitempty"`
-	Type          string   `json:"type,omitempty"`
-	AllowedValues []string `json:"allowedValues,omitempty"`
+	Key           string             `json:"key"`
+	Name          string             `json:"name"`
+	Required      bool               `json:"required,omitempty"`
+	Type          string             `json:"type,omitempty"`
+	AllowedValues []JiraAllowedValue `json:"allowedValues,omitempty"`
 }
 
 type JiraTransition struct {
@@ -106,6 +111,8 @@ type JiraTransition struct {
 	ToStatus         string          `json:"toStatus"`
 	ToStatusCategory string          `json:"toStatusCategory,omitempty"`
 	RequiredFields   []JiraFieldSpec `json:"requiredFields,omitempty"`
+
+	fieldOptions map[string][]JiraAllowedValue `json:"-"`
 }
 
 type Attachment struct {

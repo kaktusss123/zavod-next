@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import { formatSessionHash } from "../../lib/sessionRoute.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
+import StreamFeed from "../feed/StreamFeed.svelte";
 import {
   buildSixtyParagraphEvents,
   clickSessionCard,
@@ -35,6 +36,108 @@ describe("Reading stability on same-address metadata updates and live viewport r
     window.getSelection()?.removeAllRanges();
     geometry.restore();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function getVirtualFeed() {
+    flushSync();
+    const feed = getFeedScroll(host);
+    const content = feed.firstElementChild as HTMLElement;
+    Object.defineProperty(feed, "scrollHeight", {
+      get: () => parseFloat(content.style.height),
+    });
+    return feed;
+  }
+
+  function jumpTo(feed: HTMLElement, top: number) {
+    feed.scrollTop = top;
+    feed.dispatchEvent(new Event("scroll"));
+    flushSync();
+  }
+
+  it("does not scroll back to unmounted turns after jumping straight to the top", async () => {
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "stream-root",
+        events: makeMultiTurnEvents("s", "stream-root", 40),
+        streams: [],
+      },
+    });
+    try {
+      const feed = getVirtualFeed();
+      expect(feed.querySelector('[data-turn-id="turn-1"]')).toBeNull();
+      const scrollTo = vi.fn();
+      feed.scrollTo = scrollTo;
+      jumpTo(feed, 0);
+      expect(feed.querySelector('[data-turn-id="turn-1"]')).not.toBeNull();
+      expect(scrollTo).not.toHaveBeenCalled();
+      expect(feed.scrollTop).toBe(0);
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it.each([8, 40])("keeps the visible turn steady when an earlier row resizes in a feed of %i turns", async (count) => {
+    const resize = new Map<Element, (height: number) => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        resize.set(target, (blockSize) => {
+          const entry = { target, borderBoxSize: [{ blockSize }] };
+          this.callback([entry as unknown as ResizeObserverEntry], this);
+        });
+      }
+      unobserve(target: Element) { resize.delete(target); }
+      disconnect() {}
+    });
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "stream-root",
+        events: makeMultiTurnEvents("s", "stream-root", count),
+        streams: [],
+        isPhone: true,
+      },
+    });
+    try {
+      const feed = getVirtualFeed();
+      const target = () => feed.querySelector<HTMLElement>('[data-turn-id="turn-5"]')!;
+      const earlierRow = () => feed.querySelector<HTMLElement>('[data-index="2"]')!;
+      if (count === 40) {
+        // Measure the row before it leaves the virtual range.
+        jumpTo(feed, 0);
+        const row = earlierRow();
+        resize.get(row)!(row.getBoundingClientRect().height);
+        flushSync();
+        const top = target().getBoundingClientRect().top - feed.getBoundingClientRect().top;
+        jumpTo(feed, feed.scrollHeight - feed.clientHeight);
+        expect(target()).toBeNull();
+        jumpTo(feed, top + 20);
+      } else {
+        scrollElementToOffset(feed, target(), -20);
+        flushSync();
+      }
+      const turn = target();
+      const above = earlierRow();
+      const offset = () =>
+        turn.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      expect(offset()).toBe(-20);
+      // A remounted visualization first shows a loader, then the frame and its measured content.
+      const initialHeight = feed.scrollHeight;
+      const rowHeight = above.getBoundingClientRect().height;
+      for (const height of [120, 360, 540]) {
+        resize.get(above)!(height);
+        flushSync();
+        expect(feed.scrollHeight).toBe(initialHeight - rowHeight + height);
+        expect(offset()).toBe(-20);
+      }
+      scrollElementToOffset(feed, turn, 30);
+      flushSync();
+      expect(offset()).toBe(30);
+    } finally {
+      await unmount(component);
+    }
   });
 
   it("keeps unpinned state, button, selection, focus, and exact -12.59px offset when archiving an open remote task and returning at narrower width", async () => {
