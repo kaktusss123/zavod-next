@@ -18,7 +18,7 @@ type discussionReader interface {
 
 const (
 	defaultDiscussionCondition = "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later."
-	defaultDiscussionReason    = "Разберу замечания, оценю, по делу ли они, и предложу варианты правок."
+	defaultDiscussionReason    = "Разберу новые замечания"
 )
 
 func hasReviewTarget(state domain.SessionSchedules, spec domain.ScheduleSpec) bool {

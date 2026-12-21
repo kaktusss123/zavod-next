@@ -16,7 +16,7 @@ async function render(gitlab = true, permissionMode?: string) {
     rules: [{
       id: "offer", sessionId: "sess-1", revision: 7, state: "paused",
       spec: { reviewUrl: url, discussion: "offer", at: "", zone: "", daily: false,
-        condition: "Есть вопросы по коду", reason: "Разберу замечания и предложу варианты" },
+        condition: "Есть вопросы по коду", reason: "Разберу новые замечания" },
     }],
   };
   const getSessionSchedules = vi.fn(async () => structuredClone(view));
@@ -58,18 +58,18 @@ it("accepts GitLab watch in one click with proactive work mode without touching 
   const { offer, host, press, url, changeSchedule, getSessionSchedules, destroy } = await render();
   try {
     expect(offer()?.textContent).toContain("MR !125");
-    expect(offer()?.textContent).toContain("git.example.test/team/sub/project");
-    expect(offer()?.textContent).toContain("Разберу замечания и предложу варианты");
+    expect(offer()?.querySelector('[title="git.example.test/team/sub/project"]')).not.toBeNull();
+    expect(offer()?.textContent).toContain("Разберу новые замечания");
     expect(offer()?.querySelector('[role="radiogroup"]')).toBeNull();
     expect(getSessionSchedules).toHaveBeenCalledTimes(1);
     expect(changeSchedule).not.toHaveBeenCalled();
 
-    await press("Следить за MR !125");
+    await press("Следить");
     expect(changeSchedule).toHaveBeenCalledWith("node-local", "sess-1", {
       action: "accept_discussion", ruleId: "offer", expectedSeq: 7,
       spec: {
         at: "", zone: "", daily: false, discussion: "work", reviewUrl: url,
-        condition: "Есть вопросы по коду", reason: "Разберу замечания и предложу варианты",
+        condition: "Есть вопросы по коду", reason: "Разберу новые замечания",
       },
     });
     expect(offer()).toBeNull();
@@ -86,7 +86,7 @@ it("rejects silently without touching draft and never presents the offer as a re
     document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!.dispatchEvent(
       new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await flushAll();
-    await press("Отклонить предложение");
+    await press("Не следить");
     expect(changeSchedule).toHaveBeenCalledWith("node-local", "sess-1", {
       action: "cancel", ruleId: "offer", expectedSeq: 7,
     });
@@ -103,15 +103,15 @@ it("keeps offer open on server error, surfaces elevated permission mode, and all
     expect(offer()?.getAttribute("data-elevated")).toBe("true");
 
     changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "unavailable"));
-    await press("Следить за PR #125");
+    await press("Следить");
     expect(offer()?.textContent).toContain("Не удалось включить отбор");
     expect(offer()).not.toBeNull();
 
-    await press("Следить за PR #125");
+    await press("Следить");
     expect(changeSchedule).toHaveBeenCalledTimes(2);
     expect(changeSchedule.mock.calls[1][2].spec).toEqual({
       reviewUrl: url, at: "", zone: "", daily: false,
-      condition: "Есть вопросы по коду", discussion: "work", reason: "Разберу замечания и предложу варианты",
+      condition: "Есть вопросы по коду", discussion: "work", reason: "Разберу новые замечания",
     });
     expect(offer()).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>(".composer-textarea")?.value).toBe("А что с миграциями?");
@@ -126,7 +126,7 @@ it("can dismiss a pending offer after its project is unlinked without showing wa
     await flushAll();
     expect(offer()?.textContent).toContain("наблюдение недоступно");
     expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeNull();
-    await press("Отклонить предложение");
+    await press("Скрыть");
     expect(changeSchedule.mock.calls[0][2].action).toBe("cancel");
   } finally { await destroy(); }
 });
