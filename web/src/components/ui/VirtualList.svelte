@@ -285,8 +285,15 @@
       lastVisibleKeysSig = sig;
       onVisibleItemsChange?.();
     }
-    onLayoutChange?.();
   }
+
+  // Reading anchors must see the new row positions, including size changes
+  // above the viewport while scrolling back through the feed.
+  $effect(() => {
+    void virtualItems;
+    void totalSize;
+    untrack(() => onLayoutChange?.());
+  });
 
   export function getScrollElement(): HTMLDivElement | null {
     return scrollElement;

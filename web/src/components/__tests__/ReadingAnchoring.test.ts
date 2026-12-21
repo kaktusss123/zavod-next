@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import { formatSessionHash } from "../../lib/sessionRoute.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
+import StreamFeed from "../feed/StreamFeed.svelte";
 import {
   buildSixtyParagraphEvents,
   clickSessionCard,
@@ -35,6 +36,60 @@ describe("Reading stability on same-address metadata updates and live viewport r
     window.getSelection()?.removeAllRanges();
     geometry.restore();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps the visible turn steady when an earlier row shrinks and grows during upward scrolling", async () => {
+    const resize = new Map<Element, (height: number) => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        resize.set(target, (blockSize) => {
+          const entry = { target, borderBoxSize: [{ blockSize }] };
+          this.callback([entry as unknown as ResizeObserverEntry], this);
+        });
+      }
+      unobserve(target: Element) { resize.delete(target); }
+      disconnect() {}
+    });
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "stream-root",
+        events: makeMultiTurnEvents("s", "stream-root", 8),
+        streams: [],
+        isPhone: true,
+      },
+    });
+    try {
+      flushSync();
+      const feed = getFeedScroll(host);
+      const content = feed.firstElementChild as HTMLElement;
+      Object.defineProperty(feed, "scrollHeight", {
+        get: () => parseFloat(content.style.height),
+      });
+      const turn = feed.querySelector<HTMLElement>('[data-turn-id="turn-5"]')!;
+      const above = feed.querySelector<HTMLElement>('[data-index="2"]')!;
+      const offset = () =>
+        turn.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      scrollElementToOffset(feed, turn, -20);
+      flushSync();
+      expect(offset()).toBe(-20);
+      // A remounted visualization first shows a loader, then the frame and its measured content.
+      const initialHeight = feed.scrollHeight;
+      const rowHeight = above.getBoundingClientRect().height;
+      for (const height of [120, 360, 540]) {
+        resize.get(above)!(height);
+        flushSync();
+        expect(feed.scrollHeight).toBe(initialHeight - rowHeight + height);
+        expect(offset()).toBe(-20);
+      }
+      scrollElementToOffset(feed, turn, 30);
+      flushSync();
+      expect(offset()).toBe(30);
+    } finally {
+      await unmount(component);
+    }
   });
 
   it("keeps unpinned state, button, selection, focus, and exact -12.59px offset when archiving an open remote task and returning at narrower width", async () => {
