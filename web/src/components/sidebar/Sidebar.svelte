@@ -206,7 +206,7 @@
   const isArchiveFullscreen = $derived(
     !isGlobalFiltering &&
       archive.archiveOpen &&
-      archive.archiveExpanded &&
+      (isPhone || archive.archiveExpanded) &&
       archivedSessions.length > 0,
   );
   const filteredLists = $derived(
@@ -231,6 +231,16 @@
     !signalsOnly && !backgroundOnly && !isGlobalFiltering &&
     (archivedSessions.length > 0 || lists.groups.length > 0),
   );
+  const waitCount = $derived(lists.groups.reduce((sum, group) => sum + group.items.length, 0));
+  let phoneWaitOpen = $state(false);
+  const phoneWait = $derived(isPhone && showBottomDrawers && phoneWaitOpen && waitCount > 0);
+  const phoneArchive = $derived(isPhone && showBottomDrawers && isArchiveFullscreen);
+  let waitButton = $state<HTMLButtonElement>();
+  let waitBack = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (!isPhone || !waitCount) phoneWaitOpen = false;
+  });
+
   const searchArchiveOpen = $derived(
     filteredArchivedSessions.length > 0 && !searchCollapsedDrawers.archive,
   );
@@ -483,6 +493,7 @@
     ) {
       archive.archiveExpanded = false;
     }
+    if (isPhone && archiveDisappeared) archive.archiveOpen = false;
 
     if (!capturedFocusRecovery) {
       capturedFocusRecovery = captureSidebarFocusRecovery(sidebarEl);
@@ -686,6 +697,7 @@
   aria-label="Sessions sidebar"
   class="zavod-sidebar relative flex h-full w-full flex-col"
 >
+  {#if !phoneWait && !phoneArchive}
   <!-- 50px header matching desktop reference: collapse + brand on left, search + new on right -->
   <div
     class="zavod-sidebar-header relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between {isPhone
@@ -795,11 +807,26 @@
     </div>
   {/if}
 
+  {/if}
   <div
     data-testid="sidebar-body"
     class="zavod-sidebar-body relative flex min-h-0 flex-1 flex-col overflow-hidden"
   >
-  {#if signalsOnly || backgroundOnly}
+  {#if phoneWait}
+    <button bind:this={waitBack} type="button" class="flex h-[var(--zavod-header-height)] shrink-0 items-center gap-2 px-4 text-sm"
+      data-testid="phone-waits-back" aria-label="Назад к активным чатам"
+      onclick={() => { phoneWaitOpen = false; void tick().then(() => waitButton?.focus()); }}>
+      <Icon name="arrow-left" size={16} /> Отложенные <span class="text-xs text-text-muted">{waitCount}</span>
+    </button>
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2" data-testid="phone-waits-list">
+      {#each lists.groups as group (group.key)}
+        <section data-testid="snoozed-{group.key}-section" aria-label={group.label}>
+          <h3 class="flex justify-between px-2 py-2 text-xs text-text-secondary">{group.label}<span>{group.items.length}</span></h3>
+          {@render cardList(group.items)}
+        </section>
+      {/each}
+    </div>
+  {:else if signalsOnly || backgroundOnly}
     <div data-testid="sidebar-schedule-results" class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
       {#if signals.offlineNodeCount || signals.awaitingSyncNodeCount || signals.wsDisconnected}
         <p role="status" class="px-1 pb-2 text-xs text-status-warning">
@@ -823,7 +850,7 @@
         <p role="status" class="px-2 py-4 text-xs text-text-secondary">На доступных машинах нет сигналов.</p>
       {/if}
     </div>
-  {:else}
+  {:else if !phoneArchive}
     <!-- In-place expandable node switcher + offline node banners -->
     <NodeSwitcher
       nodes={displayNodeList}
@@ -1029,9 +1056,16 @@
   />
 
   <!-- Collapsible Snooze & Archive drawers at bottom (mutually exclusive outside search; matching drawers auto-open during search) -->
-  {#if showBottomDrawers}
-    <div class="flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel py-[0.25rem] {isArchiveFullscreen ? 'min-h-0 flex-1 border-t-0 py-0' : ''}">
-      {#if !isArchiveFullscreen}
+  {#if showBottomDrawers && !phoneWait}
+    <div class="flex bg-bg-panel {isArchiveFullscreen ? 'min-h-0 flex-1 flex-col' : 'shrink-0 border-t border-border-subtle py-1'} {isPhone ? 'items-stretch' : 'flex-col'}">
+      {#if isPhone && !phoneArchive && waitCount}
+        <button bind:this={waitButton} type="button" data-testid="phone-waits-toggle"
+          class="flex h-11 flex-1 items-center justify-center gap-2 text-[13px]"
+          onclick={() => { phoneWaitOpen = true; void tick().then(() => waitBack?.focus()); }}>
+          Отложенные <span class="text-xs text-text-muted">{waitCount}</span>
+        </button>
+        {#if archivedSessions.length}<span class="h-4 w-px self-center bg-border-default"></span>{/if}
+      {:else if !isPhone && !isArchiveFullscreen}
         {@render waitGroups()}
       {/if}
       {#if archivedSessions.length > 0}

@@ -99,7 +99,7 @@
           {#if !expanded}Следить за {target.label}?
           {:else if !available}{target.label} · наблюдение недоступно
           {:else if editing}{editing === "condition" ? "Какие ответы важны?" : "Что поручить агенту?"}
-          {:else if filter}Что важно в {target.label}?
+          {:else if filter}Ответы в {target.label}
           {:else}Отложить чат и сообщать о комментариях и ревью в {target.label}?{/if}
         </span>
         <Icon name={expanded ? "chevron-down" : "chevron-up"} class="text-text-secondary" />
@@ -143,16 +143,19 @@
               </button>
             </div>
           {:else}
-            <p class="pb-2 text-[13px] leading-snug text-text-secondary">Модель этого чата прочтёт новые комментарии и ревью.</p>
+            <p class="pb-2 text-[13px] leading-snug text-text-secondary">ИИ проверяет комментарии и ревью.</p>
+            <p class="mb-1 font-semibold">Условие срабатывания</p>
             <button bind:this={when} class="field" onclick={() => edit("condition")} aria-label={"Изменить условие · " + text.condition}>
               <span>{text.condition}</span><Icon name="pencil" />
             </button>
+            <p class="pt-2 font-semibold">Что делать при совпадении?</p>
             <button class="choice" onclick={() => answer("notify")}>Только уведомлять меня</button>
-            <p class="border-t border-border-default py-2 text-[13px] leading-snug text-text-secondary">Или поручить агенту со всеми инструментами чата</p>
+            <p class="border-t border-border-default pt-2 pb-1 font-semibold">Задание для автозапуска</p>
             <button bind:this={job} class="field" onclick={() => edit("reason")} aria-label={"Изменить задание · " + text.reason}>
               <span>{text.reason}</span><Icon name="pencil" />
             </button>
-            <button class="choice" onclick={() => answer("work")}>Автоматически запускать агента</button>
+            <p id="discussion-tools" class="pt-1 text-[13px] leading-snug text-text-secondary">В этом чате со всеми инструментами.</p>
+            <button class="choice" onclick={() => answer("work")} aria-describedby="discussion-tools">Уведомлять и запускать агента</button>
           {/if}
         {/if}
       </fieldset>
@@ -165,7 +168,7 @@
     margin: calc(1px - 0.625rem) calc(1px - 0.6875rem) 0.625rem;
     border-bottom: 1px solid var(--color-border-default);
     border-radius: var(--composer-top-radius) var(--composer-top-radius) 0 0;
-    max-height: min(60dvh, 30rem);
+    max-height: min(63dvh, 30rem);
     overflow-y: auto;
     overflow-wrap: anywhere;
     overscroll-behavior: contain;
@@ -193,5 +196,5 @@
     white-space: pre-wrap;
     background: #262623;
   }
-  .choice { color: var(--color-accent); font-weight: 600; }
+  .choice { color: var(--color-accent); font-weight: 600; justify-content: center; background: #232c33; border-radius: 0.75rem; margin-block: 0.25rem; }
 </style>

@@ -305,7 +305,8 @@ describe("Sidebar list survival, scroll restoration, and filter focus recovery",
         scrollTo(mainBefore, 750);
 
         await clickWithFocus(q(root, "archive-group-toggle"));
-        await clickWithFocus(q(root, "archive-expand-toggle"));
+        if (width === 1365) await clickWithFocus(q(root, "archive-expand-toggle"));
+        expect(root.querySelector('[data-testid="sidebar-main-list"]')).toBeNull();
         const archiveInput = q<HTMLInputElement>(root, "archive-filter-input");
         archiveInput.focus();
         expect(document.activeElement).toBe(archiveInput);

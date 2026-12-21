@@ -409,7 +409,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     }
   });
 
-  it("keeps main list, archive content, expand toggle, and Nodes footer accessible with 2 nodes, 6 active tasks, and 65 archived tasks", async () => {
+  it("opens the phone archive in place of the main list and keeps the footer accessible with 2 nodes, 6 active tasks, and 65 archived tasks", async () => {
     const stores = createTestStores();
     stores.shell.nodes["node-remote-1"] = makeRemoteNode(1, "online");
     const activeItems = Array.from({ length: 6 }, (_, i) =>
@@ -448,7 +448,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
         '[data-testid="left-drawer"]',
       )!;
 
-      // Open archive without full expand
+      // The phone uses a single list at a time.
       const archiveToggle = leftDrawer.querySelector<HTMLButtonElement>(
         '[data-testid="archive-group-toggle"]',
       )!;
@@ -457,9 +457,6 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       await flushAll();
 
       const body = leftDrawer.querySelector<HTMLElement>('[data-testid="sidebar-body"]')!;
-      const mainList = leftDrawer.querySelector<HTMLElement>(
-        '[data-testid="sidebar-main-list"]',
-      )!;
       const archiveScroll = leftDrawer.querySelector<HTMLElement>(
         '[data-testid="archive-scroll-list"]',
       )!;
@@ -471,31 +468,15 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       )!;
 
       expect(body).not.toBeNull();
-      expect(mainList).not.toBeNull();
-      expect(mainList.classList.contains("zavod-sidebar-main-list")).toBe(true);
-      expect(mainList.querySelectorAll('[data-session-select-btn="true"]').length).toBe(6);
-      expect(archiveScroll).not.toBeNull();
-      expect(archiveScroll.dataset.expanded).toBe("false");
-      expect(expandBtn).not.toBeNull();
-      expect(expandBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(settingsBtn).not.toBeNull();
-
-      // Expand archive -> hides main list, expands archive, keeps Settings footer mounted
-      expandBtn.click();
-      await flushAll();
       expect(leftDrawer.querySelector('[data-testid="sidebar-main-list"]')).toBeNull();
-      expect(
-        leftDrawer.querySelector<HTMLElement>('[data-testid="archive-scroll-list"]')
-          ?.dataset.expanded,
-      ).toBe("true");
-      expect(leftDrawer.querySelector('[data-testid="sidebar-settings-btn"]')).not.toBeNull();
-
-      // Collapse archive back -> restores main list
-      expandBtn.click();
+      expect(archiveScroll.dataset.expanded).toBe("true");
+      expect(expandBtn).toBeNull();
+      expect(settingsBtn).not.toBeNull();
+      archiveToggle.click();
       await flushAll();
-      expect(
-        leftDrawer.querySelector('[data-testid="sidebar-main-list"]'),
-      ).not.toBeNull();
+      const restored = leftDrawer.querySelector('[data-testid="sidebar-main-list"]')!;
+      expect(restored.classList.contains("zavod-sidebar-main-list")).toBe(true);
+      expect(restored.querySelectorAll('[data-session-select-btn="true"]')).toHaveLength(6);
     } finally {
       unmount(component);
     }

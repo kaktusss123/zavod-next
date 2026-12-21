@@ -991,12 +991,12 @@
           class="flex items-center justify-center rounded-md hover:bg-white/5 enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'size-9'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
         >
           {#if item.schedule?.dailyAt}
-            <span class="relative inline-flex">
-              <Icon name="refresh-cw" size={17} />
-              <Icon name="bell" size={11} class="absolute -bottom-1 -right-1" />
-            </span>
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M16 8a6 6 0 0 0-12 0c0 5-2.5 6-2.5 8h7M8 19q.4 1 1.4 1.3" />
+              <path transform="translate(9.7 9.3) scale(.61)" stroke-width="2.65" d="M3 10a9 9 0 0 1 15-4l2 2M20 3v5h-5M21 14a9 9 0 0 1-15 4l-2-2M4 21v-5h5" />
+            </svg>
           {:else}
-            <Icon name={item.schedule?.kind === "timer" ? "alarm-clock" : "bell"} size={15} />
+            <Icon name={item.schedule?.kind === "timer" ? "alarm-clock" : "bell"} size={13} />
           {/if}
           <span class="sr-only" data-testid={scheduleSignal ? "card-schedule-alert" : undefined}>{scheduleHint}</span>
         </button>

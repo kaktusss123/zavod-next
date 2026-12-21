@@ -90,6 +90,9 @@ it("keeps editing separate from the GitHub chat and submits only the chosen auth
   try {
     expect(offer()?.textContent).toContain("PR #125");
     await press("Только о важных");
+    expect(offer()?.textContent).toContain("Условие срабатывания");
+    expect(offer()?.textContent).toContain("Задание для автозапуска");
+    expect(offer()?.textContent).toContain("В этом чате со всеми инструментами");
     await press("Изменить условие");
     const editor = offer()!.querySelector("textarea")!;
     editor.value = "Нужны правки";
@@ -105,7 +108,7 @@ it("keeps editing separate from the GitHub chat and submits only the chosen auth
       reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "notify", reason: "Важные ответы",
     });
     expect(offer()?.textContent).toContain("Не удалось включить отбор");
-    await press("Автоматически запускать агента");
+    await press("Уведомлять и запускать агента");
     expect(changeSchedule.mock.calls[1][2].spec).toEqual({
       reviewUrl: url, at: "", zone: "", daily: false, condition: "Нужны правки", discussion: "work", reason: "Проверь замечания",
     });

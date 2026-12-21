@@ -209,6 +209,55 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     }
   });
 
+  it("opens one phone list with all waiting groups and keeps the archive separate", async () => {
+    const stores = createTestStores();
+    const node = "node-local";
+    stores.shell.sessionsByNode = { [node]: [
+      makeSummary({ id: "normal" }),
+      makeSummary({ id: "timer" }),
+      makeSummary({ id: "manual" }),
+      makeSummary({ id: "watch", schedule: { kind: "review", count: 1, automatic: 0, waiting: true, target: "!125" } }),
+      makeSummary({ id: "old", archivedAt: new Date().toISOString() }),
+    ] };
+    stores.snooze.snoozeForever(node, "manual", { silent: true });
+    stores.snooze.snoozeForever(node, "watch", { silent: true });
+    stores.snooze.snoozeTimed(node, "timer", Date.now() + 60000, { silent: true });
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws, shell: stores.shell, session: stores.session, isPhone: true,
+        archive: stores.archive, snooze: stores.snooze,
+        onOpenCreate: vi.fn(), onSelectSession: vi.fn(),
+      },
+    });
+    const button = (id: string) => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]');
+    try {
+      await flushAll();
+      expect(button("phone-waits-toggle")?.textContent).toMatch(/Отложенные\s*3/);
+      expect(button("snoozed-events-toggle")).toBeNull();
+      button("phone-waits-toggle")!.click();
+      await flushAll();
+      const list = button("phone-waits-list")!;
+      expect([...list.querySelectorAll("section")].map(s => s.getAttribute("aria-label"))).toEqual(["По времени", "Ждут события", "Без срока"]);
+      expect(list.querySelectorAll("[data-session-select-btn]")).toHaveLength(3);
+      expect(button("archive-group-toggle")).toBeNull();
+      button("phone-waits-back")!.click();
+      await flushAll();
+      expect(document.activeElement).toBe(button("phone-waits-toggle"));
+      button("archive-group-toggle")!.click();
+      await flushAll();
+      expect(button("archive-panel")).not.toBeNull();
+      expect(button("phone-waits-toggle")).toBeNull();
+      expect(button("sidebar-main-list")).toBeNull();
+      button("archive-group-toggle")!.click();
+      await flushAll();
+      expect(button("sidebar-main-list")).not.toBeNull();
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
   it("groups only hidden sessions by wait and keeps active subscriptions visible", async () => {
     const stores = createTestStores();
     const nextAt = new Date(Date.now() + 86_400_000).toISOString();

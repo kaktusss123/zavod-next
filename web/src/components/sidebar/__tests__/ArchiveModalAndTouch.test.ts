@@ -172,6 +172,10 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
       expect(patchSession).toHaveBeenCalledTimes(1);
 
+      // The phone archive occupies the drawer. Return to the restored card.
+      drawer.querySelector<HTMLButtonElement>('[data-testid="archive-group-toggle"]')!.click();
+      await flushAll();
+
       // Reopen via card archive button: conflict places alert above title, resets scroll without hijacking Cancel focus
       drawer
         .querySelector<HTMLButtonElement>(
