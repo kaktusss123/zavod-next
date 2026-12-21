@@ -39,6 +39,41 @@ describe("Reading stability on same-address metadata updates and live viewport r
     vi.unstubAllGlobals();
   });
 
+  function getVirtualFeed() {
+    flushSync();
+    const feed = getFeedScroll(host);
+    const content = feed.firstElementChild as HTMLElement;
+    Object.defineProperty(feed, "scrollHeight", {
+      get: () => parseFloat(content.style.height),
+    });
+    return feed;
+  }
+
+  it("does not scroll back to unmounted turns after jumping straight to the top", async () => {
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "stream-root",
+        events: makeMultiTurnEvents("s", "stream-root", 40),
+        streams: [],
+      },
+    });
+    try {
+      const feed = getVirtualFeed();
+      expect(feed.querySelector('[data-turn-id="turn-1"]')).toBeNull();
+      const scrollTo = vi.fn();
+      feed.scrollTo = scrollTo;
+      feed.scrollTop = 0;
+      feed.dispatchEvent(new Event("scroll"));
+      flushSync();
+      expect(feed.querySelector('[data-turn-id="turn-1"]')).not.toBeNull();
+      expect(scrollTo).not.toHaveBeenCalled();
+      expect(feed.scrollTop).toBe(0);
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("keeps the visible turn steady when an earlier row shrinks and grows during upward scrolling", async () => {
     const resize = new Map<Element, (height: number) => void>();
     vi.stubGlobal("ResizeObserver", class {
@@ -62,12 +97,7 @@ describe("Reading stability on same-address metadata updates and live viewport r
       },
     });
     try {
-      flushSync();
-      const feed = getFeedScroll(host);
-      const content = feed.firstElementChild as HTMLElement;
-      Object.defineProperty(feed, "scrollHeight", {
-        get: () => parseFloat(content.style.height),
-      });
+      const feed = getVirtualFeed();
       const turn = feed.querySelector<HTMLElement>('[data-turn-id="turn-5"]')!;
       const above = feed.querySelector<HTMLElement>('[data-index="2"]')!;
       const offset = () =>
