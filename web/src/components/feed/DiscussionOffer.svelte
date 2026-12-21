@@ -8,6 +8,8 @@
   type Change = Schemas["ScheduleChange"];
 
   const DEFAULT_SUMMARY = "Разберу новые замечания";
+  const DEFAULT_CONDITION =
+    "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later.";
 
   let { rule, seq, busy, send, hidden, available, elevatedPermission }: {
     rule: Schemas["SessionSchedules"]["rules"][number];
@@ -21,10 +23,21 @@
 
   const target = $derived(discussionTarget(rule.spec.reviewUrl!));
   const summaryText = $derived(rule.spec.reason.trim() || DEFAULT_SUMMARY);
+  const rawCondition = $derived(rule.spec.condition?.trim() ?? "");
+  const hasCustomCondition = $derived(
+    rawCondition !== "" && rawCondition !== DEFAULT_CONDITION,
+  );
+  const conditionText = $derived(
+    hasCustomCondition
+      ? rawCondition
+      : "замечания и вопросы по делу (без ботов и CI)",
+  );
   const permBadgeId = $derived(`discussion-perm-${rule.id}`);
+  const detailsId = $derived(`discussion-details-${rule.id}`);
 
   let done = $state(false);
   let submitting = $state(false);
+  let detailsOpen = $state(false);
   let error = $state("");
   let noticeEl = $state<HTMLDivElement>();
 
@@ -95,6 +108,21 @@
             </span>
           {/if}
         </div>
+        {#if available}
+          <button
+            type="button"
+            data-testid="discussion-offer-info"
+            aria-expanded={detailsOpen}
+            aria-controls={detailsId}
+            aria-label="Условие отбора и что произойдёт"
+            title="Условие отбора и что произойдёт"
+            class="offer-info-btn"
+            class:is-open={detailsOpen}
+            onclick={() => { detailsOpen = !detailsOpen; }}
+          >
+            <Icon name="circle-help" size={14} />
+          </button>
+        {/if}
       </div>
 
       <div class="offer-actions">
@@ -125,6 +153,18 @@
         {/if}
       </div>
     </div>
+
+    {#if available && detailsOpen}
+      <div id={detailsId} data-testid="discussion-offer-details" class="offer-details">
+        <p>
+          Новые комментарии отберёт модель триггеров (или модель чата). На замечания по делу агент сделает разбор в этом чате без правок кода и ответов в PR/MR.
+        </p>
+        <p class="offer-details-cond">
+          <span class="offer-details-label">Отбор:</span>
+          <span>{conditionText}</span>
+        </p>
+      </div>
+    {/if}
 
     {#if error}
       <div bind:this={noticeEl} role="alert" class="offer-error">
@@ -292,6 +332,55 @@
     cursor: default;
   }
 
+  .offer-info-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin: -0.1875rem -0.125rem -0.1875rem 0;
+    border: 0;
+    border-radius: 9999px;
+    background: transparent;
+    color: #7b7b75;
+    cursor: pointer;
+    transition:
+      background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      color 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .offer-info-btn:hover,
+  .offer-info-btn.is-open {
+    background: rgba(240, 236, 224, 0.08);
+    color: #deddd7;
+  }
+
+  .offer-details {
+    margin-top: 0.4375rem;
+    border-top: 1px solid var(--zavod-border-subtle);
+    padding-top: 0.4375rem;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: #9e9e97;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .offer-details p {
+    margin: 0;
+  }
+
+  .offer-details-cond {
+    color: #b8b8b1;
+  }
+
+  .offer-details-label {
+    color: #82827c;
+    margin-right: 0.25rem;
+  }
+
   .offer-error {
     margin-top: 0.4375rem;
     display: flex;
@@ -356,6 +445,12 @@
   @media (pointer: coarse) {
     .offer-btn {
       min-height: 44px;
+    }
+
+    .offer-info-btn {
+      width: 2.25rem;
+      height: 2.25rem;
+      margin: -0.5rem -0.375rem -0.5rem 0;
     }
   }
 

@@ -61,6 +61,12 @@ it("accepts GitLab watch in one click with proactive work mode without touching 
     expect(offer()?.querySelector('[title="git.example.test/team/sub/project"]')).not.toBeNull();
     expect(offer()?.textContent).toContain("Разберу новые замечания");
     expect(offer()?.querySelector('[role="radiogroup"]')).toBeNull();
+    expect(offer()?.querySelector('[data-testid="discussion-offer-details"]')).toBeNull();
+    offer()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-info"]')?.click();
+    await flushAll();
+    const details = offer()?.querySelector('[data-testid="discussion-offer-details"]');
+    expect(details?.textContent).toContain("без правок кода");
+    expect(details?.textContent).toContain("Есть вопросы по коду");
     expect(getSessionSchedules).toHaveBeenCalledTimes(1);
     expect(changeSchedule).not.toHaveBeenCalled();
 
@@ -75,6 +81,52 @@ it("accepts GitLab watch in one click with proactive work mode without touching 
     expect(offer()).toBeNull();
     expect(host.querySelector<HTMLTextAreaElement>(".composer-textarea")?.value).toBe("А что с миграциями?");
   } finally { await destroy(); }
+});
+
+it("opens schedules from a snoozed card bell without unsnoozing the session", async () => {
+  window.history.replaceState(null, "", "/");
+  const getSessionSchedules = vi.fn(async (): Promise<Schemas["SessionSchedules"]> => ({
+    nodeId: "node-local", sessionId: "sess-1", nodeEpoch: "epoch-1", seq: 3, enabled: true,
+    archived: false, playbooks: [], discussionTargets: [], reviewTargets: [], results: [],
+    rules: [{
+      id: "r1", sessionId: "sess-1", revision: 3, state: "active",
+      spec: { at: "2027-01-01T10:00", zone: "UTC", daily: false, reason: "Напомни" },
+      nextAt: "2027-01-01T10:00:00Z",
+    }],
+  }));
+  const stores = createTestStores({ getSessionSchedules });
+  activateSession(stores);
+  const summary = stores.shell.getSessionSummary("node-local", "sess-1")!;
+  summary.scheduleSeq = 3;
+  summary.schedule = { ruleId: "r1", count: 1, automatic: 0, waiting: true, kind: "timer", nextAt: "2027-01-01T10:00:00Z" };
+  stores.snooze.snoozeTimed("node-local", "sess-1", Date.now() + 86_400_000, { silent: true });
+  const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+  const appHost = document.createElement("div");
+  document.body.appendChild(appHost);
+  const app = mount(App, { target: appHost, props: { stores, layout, autoStart: false } });
+  try {
+    await flushAll();
+    const timedToggle = appHost.querySelector<HTMLButtonElement>('[data-testid="snoozed-timed-section"] button');
+    expect(timedToggle).not.toBeNull();
+    timedToggle!.click();
+    await flushAll();
+    const bell = appHost.querySelector<HTMLButtonElement>('[data-testid="session-card-node-local-sess-1"] [data-testid="card-schedule"]');
+    expect(bell).not.toBeNull();
+    bell!.click();
+    await flushAll();
+    expect(stores.snooze.get("node-local", "sess-1")).not.toBeNull();
+    expect(document.querySelector('[data-testid="schedule-dialog"]')).not.toBeNull();
+    // Selecting the card body itself still wakes the snoozed session as before.
+    const cardBtn = appHost.querySelector<HTMLButtonElement>('[data-testid="session-card-node-local-sess-1"] [data-session-select-btn]');
+    expect(cardBtn).not.toBeNull();
+    cardBtn!.click();
+    await flushAll();
+    expect(stores.snooze.get("node-local", "sess-1")).toBeNull();
+  } finally {
+    await unmount(app);
+    stores.destroy();
+    appHost.remove();
+  }
 });
 
 it("rejects silently without touching draft and never presents the offer as a resumable paused schedule", async () => {

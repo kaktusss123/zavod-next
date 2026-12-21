@@ -125,6 +125,7 @@ type ScheduleResult struct {
 
 // ScheduleSummary is the public projection of active rules, never the instruction.
 type ScheduleSummary struct {
+	RuleID    string
 	Count     int
 	Automatic int
 	Waiting   bool

@@ -121,6 +121,7 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 			PermissionRules:      rules,
 			AutoRename:           autoRename,
 			NewSessionDefaults:   newSessionDefaultsToAPI(st.Settings.NewSessionDefaults),
+			TriggerModel:         triggerModelToAPI(st.Settings.TriggerModel),
 		},
 	}
 }
@@ -174,6 +175,15 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 			out.NewSessionDefaults.ThinkingLevel = *in.NewSessionDefaults.ThinkingLevel
 		}
 	}
+	if in.TriggerModel != nil {
+		out.TriggerModel = &domain.TriggerModel{
+			Harness: in.TriggerModel.Harness,
+			ModelID: in.TriggerModel.ModelId,
+		}
+		if in.TriggerModel.ThinkingLevel != nil {
+			out.TriggerModel.ThinkingLevel = *in.TriggerModel.ThinkingLevel
+		}
+	}
 	if len(in.HarnessDefaultModes) > 0 {
 		out.HarnessDefaultModes = make(map[string]string, len(in.HarnessDefaultModes))
 		for k, v := range in.HarnessDefaultModes {
@@ -214,5 +224,16 @@ func newSessionDefaultsToAPI(d *domain.NewSessionDefaults) *api.NewSessionDefaul
 		Harness:       d.Harness,
 		ModelId:       strPtr(d.ModelID),
 		ThinkingLevel: strPtr(d.ThinkingLevel),
+	}
+}
+
+func triggerModelToAPI(m *domain.TriggerModel) *api.TriggerModel {
+	if m == nil {
+		return nil
+	}
+	return &api.TriggerModel{
+		Harness:       m.Harness,
+		ModelId:       m.ModelID,
+		ThinkingLevel: strPtr(m.ThinkingLevel),
 	}
 }

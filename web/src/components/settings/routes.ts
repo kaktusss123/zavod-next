@@ -70,6 +70,7 @@ const AGENTS_FIELDS = new Set<string>([
   "nodes.harnessLaunch",
   "nodes.newSessionDefaults",
   "nodes.autoRename",
+  "nodes.triggerModel",
 ]);
 
 const INTEGRATIONS_FIELDS = new Set<string>([

@@ -3,6 +3,7 @@ import { ApiError } from "../../lib/api.js";
 import type { NodeColorId, NodeIconId } from "../../lib/nodeIcons.js";
 import {
   normalizeNewSessionDefaults,
+  normalizeTriggerModel,
   type PreferencesStore,
 } from "../../stores/preferences.svelte.js";
 import { nodeIsLocal, type NodeRemoteSettingsCacheEntry } from "./types.js";
@@ -212,6 +213,43 @@ export class RemoteNodeSettingsController {
     return {
       ok: false,
       error: this.cache[node.nodeId]?.error ?? "Не удалось сохранить умолчания новой сессии.",
+    };
+  }
+
+  async saveTriggerModel(
+    node: NodeInfo | null,
+    next: Schemas["TriggerModel"] | null | undefined,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> {
+    if (!node) return { ok: false, error: "Узел не выбран." };
+    if (node.state !== "online" || node.supportsNodeSettings !== true) {
+      return { ok: false, error: "Узел недоступен для записи." };
+    }
+    const normalized = normalizeTriggerModel(next);
+    const isLocal = nodeIsLocal(node, this.host.getLocalNodeId());
+    if (isLocal) {
+      return this.host.getPreferences().setTriggerModel(normalized);
+    }
+    if (!this.host.getOnSaveNodeSettings()) {
+      return { ok: false, error: "Сохранение настроек удалённого узла недоступно." };
+    }
+    if (!this.cache[node.nodeId]?.state) {
+      await this.load(node.nodeId, true);
+    }
+    const ok = await this.save(node.nodeId, (cur) => {
+      const updated: Schemas["NodeSettings"] = { ...cur };
+      if (normalized) {
+        updated.triggerModel = normalized;
+      } else {
+        delete updated.triggerModel;
+      }
+      return updated;
+    });
+    if (ok) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: this.cache[node.nodeId]?.error ?? "Не удалось сохранить модель для триггеров.",
     };
   }
 

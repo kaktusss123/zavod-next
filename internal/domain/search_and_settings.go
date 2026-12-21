@@ -69,6 +69,14 @@ type NewSessionDefaults struct {
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
 }
 
+// TriggerModel is the preferred one-shot harness/model for evaluating trigger conditions on a node.
+// Absence falls back to the owning session's chat model.
+type TriggerModel struct {
+	Harness       string `json:"harness"`
+	ModelID       string `json:"modelId"`
+	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+}
+
 // NodeSettings holds versioned preferences and per-harness permission rules
 // persisted on the owning node and synchronized across clients.
 type NodeSettings struct {
@@ -87,6 +95,7 @@ type NodeSettings struct {
 	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
 	AutoRename           AutoRenameSettings                `json:"autoRename,omitzero"`
 	NewSessionDefaults   *NewSessionDefaults               `json:"newSessionDefaults,omitempty"`
+	TriggerModel         *TriggerModel                     `json:"triggerModel,omitempty"`
 }
 
 // NodeSettingsState pairs persisted node settings with their optimistic concurrency version.
@@ -289,6 +298,12 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 	}
 	out.NewSessionDefaults = defaults
 
+	triggerModel, err := normalizeTriggerModel(in.TriggerModel)
+	if err != nil {
+		return NodeSettings{}, err
+	}
+	out.TriggerModel = triggerModel
+
 	return out, nil
 }
 
@@ -340,6 +355,35 @@ func normalizeNewSessionDefaults(in *NewSessionDefaults) (*NewSessionDefaults, e
 	}
 	if len(out.ThinkingLevel) > maxNewSessionThinkingLen {
 		return nil, fmt.Errorf("%w: invalid newSessionDefaults.thinkingLevel %q", ErrBadRequest, in.ThinkingLevel)
+	}
+	return &out, nil
+}
+
+// normalizeTriggerModel returns nil (fallback to session chat model) when the
+// input is absent or entirely empty; otherwise both harness and modelId are required.
+func normalizeTriggerModel(in *TriggerModel) (*TriggerModel, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if hasControlRune(in.Harness) || hasControlRune(in.ModelID) || hasControlRune(in.ThinkingLevel) {
+		return nil, fmt.Errorf("%w: invalid triggerModel", ErrBadRequest)
+	}
+	out := TriggerModel{
+		Harness:       strings.TrimSpace(strings.ToLower(in.Harness)),
+		ModelID:       strings.TrimSpace(in.ModelID),
+		ThinkingLevel: strings.TrimSpace(in.ThinkingLevel),
+	}
+	if out == (TriggerModel{}) {
+		return nil, nil
+	}
+	if out.Harness == "" || len(out.Harness) > maxNewSessionHarnessLen {
+		return nil, fmt.Errorf("%w: invalid triggerModel.harness %q", ErrBadRequest, in.Harness)
+	}
+	if out.ModelID == "" || len(out.ModelID) > maxAutoRenameModelIDLen {
+		return nil, fmt.Errorf("%w: invalid triggerModel.modelId", ErrBadRequest)
+	}
+	if len(out.ThinkingLevel) > maxAutoRenameThinkingLen {
+		return nil, fmt.Errorf("%w: invalid triggerModel.thinkingLevel %q", ErrBadRequest, in.ThinkingLevel)
 	}
 	return &out, nil
 }

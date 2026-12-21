@@ -455,6 +455,8 @@
                       : Promise.resolve(false)}
                   onSaveNewSessionDefaults={(next) =>
                     remoteSettings.saveNewSessionDefaults(currentNode, next)}
+                  onSaveTriggerModel={(next) =>
+                    remoteSettings.saveTriggerModel(currentNode, next)}
                   pendingReset={undo.pendingReset}
                   onRequestReset={(p) => undo.requestReset(p)}
                   onConfirmReset={() => undo.confirmReset()}

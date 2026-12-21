@@ -1519,4 +1519,67 @@ describe("Settings redesign v2 contracts", () => {
       prefs.destroy();
     }
   });
+
+  it("persists and resets node triggerModel in Agents settings", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const node = makeRichNode();
+    let version = 1;
+    const savedBodies: Schemas["UpdateNodeSettingsRequest"][] = [];
+    const getNodeSettings = vi.fn().mockResolvedValue({
+      version,
+      settings: {},
+    });
+    const updateNodeSettings = vi.fn(
+      async (_nodeId: string, body: Schemas["UpdateNodeSettingsRequest"]) => {
+        savedBodies.push(structuredClone(body));
+        version += 1;
+        return { version, settings: body.settings };
+      },
+    );
+    await prefs.loadNodeSettings(node.nodeId, { getNodeSettings, updateNodeSettings });
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        localNodeId: node.nodeId,
+        activeNode: node,
+        nodes: [node],
+        onLoadNodeSettings: getNodeSettings,
+        onSaveNodeSettings: updateNodeSettings,
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushMicrotasks();
+      const trigger = document.querySelector<HTMLButtonElement>('[data-testid="trigger-model-trigger"]');
+      expect(trigger).not.toBeNull();
+      expect(trigger!.textContent).toContain("Модель чата");
+
+      const res = await prefs.setTriggerModel({
+        harness: "codex",
+        modelId: "gpt-5.4",
+        thinkingLevel: "low",
+      });
+      await flushMicrotasks();
+      expect(res.ok).toBe(true);
+      expect(savedBodies.at(-1)?.settings.triggerModel).toEqual({
+        harness: "codex",
+        modelId: "gpt-5.4",
+        thinkingLevel: "low",
+      });
+
+      const resetBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-model-chat-btn"]');
+      expect(resetBtn).not.toBeNull();
+      resetBtn!.click();
+      await flushMicrotasks();
+      expect(prefs.triggerModel).toBeUndefined();
+      expect(savedBodies.at(-1)?.settings.triggerModel).toBeUndefined();
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
+    }
+  });
 });

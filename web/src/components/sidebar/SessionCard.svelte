@@ -79,7 +79,11 @@
     error?: ScopedArchiveError;
     snooze?: SnoozeStore;
     statusGroupGap?: boolean;
-    onSelect: (nodeId: string, sessionId: string) => void;
+    onSelect: (
+      nodeId: string,
+      sessionId: string,
+      options?: { readonly preserveSnooze?: boolean },
+    ) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onDismissError: (nodeId: string, sessionId: string) => void;
@@ -927,7 +931,7 @@
           disabled={stale}
           onclick={() => {
             openSessionSchedules(item.nodeId, item.id);
-            onSelect(item.nodeId, item.id);
+            onSelect(item.nodeId, item.id, { preserveSnooze: true });
           }}
           class="flex items-center justify-center rounded-[0.375rem] transition-colors hover:bg-white/[0.12] hover:text-white enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
         >

@@ -179,6 +179,7 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 		}
 	}
 	spec := first.Spec
+	s.RuleID = first.ID
 	s.Waiting = snoozed && spec.AfterTurn != ""
 	s.NextAt = first.time()
 	if spec.Daily {

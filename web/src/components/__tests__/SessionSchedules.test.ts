@@ -243,6 +243,21 @@ it("displays only the current owner's saved wait in a snoozed chat with the draw
     view.rules.push({ ...view.rules[0], id: "notice", revision: ++view.seq, continuation: undefined });
     await setSummary({ scheduleSeq: view.seq });
     expect(component.savedWait()).toMatchObject({ total: 2, here: 1, rule: { id: "notice" } });
+    // Event watch wins over a more recently edited timer in both summary.ruleId and fallback ordering.
+    view.rules = [
+      { ...view.rules[0], id: "review-rule", revision: 7, watch: { initialHead: "a", head: "a", unavailable: false } },
+      { ...view.rules[0], id: "timer-newer", revision: ++view.seq, watch: undefined, nextAt: "2027-01-01T10:00:00Z" },
+    ];
+    await setSummary({
+      scheduleSeq: view.seq,
+      schedule: { ruleId: "review-rule", count: 2, automatic: 1, waiting: true, kind: "review", target: "#42" },
+    });
+    expect(component.savedWait()?.rule.id).toBe("review-rule");
+    await setSummary({
+      scheduleSeq: view.seq,
+      schedule: { count: 2, automatic: 1, waiting: true, kind: "review", target: "#42" },
+    });
+    expect(component.savedWait()?.rule.id).toBe("review-rule");
     await setSummary({ scheduleSeq: view.seq + 1 });
     expect(component.savedWait()).toBeUndefined();
     view.seq += 2;

@@ -1758,19 +1758,13 @@ func (e ScheduleResultTrigger) Valid() bool {
 
 // Defines values for ScheduleSpecDiscussion.
 const (
-	ScheduleSpecDiscussionAll    ScheduleSpecDiscussion = "all"
-	ScheduleSpecDiscussionNotify ScheduleSpecDiscussion = "notify"
-	ScheduleSpecDiscussionOffer  ScheduleSpecDiscussion = "offer"
-	ScheduleSpecDiscussionWork   ScheduleSpecDiscussion = "work"
+	ScheduleSpecDiscussionOffer ScheduleSpecDiscussion = "offer"
+	ScheduleSpecDiscussionWork  ScheduleSpecDiscussion = "work"
 )
 
 // Valid indicates whether the value is a known member of the ScheduleSpecDiscussion enum.
 func (e ScheduleSpecDiscussion) Valid() bool {
 	switch e {
-	case ScheduleSpecDiscussionAll:
-		return true
-	case ScheduleSpecDiscussionNotify:
-		return true
 	case ScheduleSpecDiscussionOffer:
 		return true
 	case ScheduleSpecDiscussionWork:
@@ -3640,6 +3634,9 @@ type NodeSettings struct {
 	PermissionRules      map[string]HarnessPermissionRules `json:"permissionRules,omitempty"`
 	ReadingFont          *NodeSettingsReadingFont          `json:"readingFont,omitempty"`
 	ReadingFontSize      *int                              `json:"readingFontSize,omitempty"`
+
+	// TriggerModel Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model.
+	TriggerModel *TriggerModel `json:"triggerModel,omitempty"`
 }
 
 // NodeSettingsActionGroupDefault defines model for NodeSettings.ActionGroupDefault.
@@ -4265,6 +4262,9 @@ type ScheduleSummary struct {
 
 	// NextAt User timer or optional one-time watch reminder.
 	NextAt *time.Time `json:"nextAt,omitempty"`
+
+	// RuleId Representative active rule ID matching this summary.
+	RuleId *string `json:"ruleId,omitempty"`
 
 	// Target PR number or Git project name.
 	Target *string `json:"target,omitempty"`
@@ -5014,6 +5014,13 @@ type ToolCallEventPayloadKind string
 
 // ToolCallStatus defines model for ToolCallStatus.
 type ToolCallStatus string
+
+// TriggerModel Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model.
+type TriggerModel struct {
+	Harness       string  `json:"harness"`
+	ModelId       string  `json:"modelId"`
+	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+}
 
 // TurnEventPayload defines model for TurnEventPayload.
 type TurnEventPayload struct {

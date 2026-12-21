@@ -12,6 +12,7 @@
   import NewSessionDefaultsCard from "./NewSessionDefaultsCard.svelte";
   import NodeScopeBar from "./NodeScopeBar.svelte";
   import SettingsResetPreview from "./SettingsResetPreview.svelte";
+  import TriggerModelCard from "./TriggerModelCard.svelte";
   import type { ExternalLaunchSync, PendingResetPreview } from "./types.js";
 
   type HarnessLaunchSpec = Schemas["HarnessLaunchSpec"];
@@ -52,6 +53,9 @@
     ) => Promise<boolean>;
     onSaveNewSessionDefaults: (
       next: Schemas["NewSessionDefaults"] | null,
+    ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onSaveTriggerModel: (
+      next: Schemas["TriggerModel"] | null,
     ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
     pendingReset: PendingResetPreview | null;
     onRequestReset: (preview: PendingResetPreview) => void;
@@ -97,6 +101,7 @@
     onSaveNodeSettings,
     onSaveRemoteSettings,
     onSaveNewSessionDefaults,
+    onSaveTriggerModel,
     pendingReset,
     onRequestReset,
     onConfirmReset,
@@ -262,5 +267,18 @@
         {onRefreshNodes}
       />
     {/key}
+
+    <TriggerModelCard
+      {node}
+      {isLocal}
+      {preferences}
+      {isPhone}
+      highlighted={highlightedField === "nodes.triggerModel"}
+      {remoteSettings}
+      {remoteLoading}
+      {remoteError}
+      {onSaveTriggerModel}
+      {onRefreshNodes}
+    />
   {/if}
 </div>

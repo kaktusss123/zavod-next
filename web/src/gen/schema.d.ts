@@ -1362,6 +1362,12 @@ export interface components {
             modelId?: string;
             thinkingLevel?: string;
         };
+        /** @description Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model. */
+        TriggerModel: {
+            harness: string;
+            modelId: string;
+            thinkingLevel?: string;
+        };
         NodeSettings: {
             /** @enum {string} */
             feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
@@ -1387,6 +1393,7 @@ export interface components {
             };
             autoRename?: components["schemas"]["AutoRenameSettings"];
             newSessionDefaults?: components["schemas"]["NewSessionDefaults"];
+            triggerModel?: components["schemas"]["TriggerModel"];
         };
         NodeSettingsResponse: {
             /** Format: int64 */
@@ -1514,6 +1521,8 @@ export interface components {
         };
         /** @description Active rules and one representative condition. No task text, results or internal poll timestamps. */
         ScheduleSummary: {
+            /** @description Representative active rule ID matching this summary. */
+            ruleId?: string;
             /** @description Number of active rules. */
             count: number;
             /** @description How many may invoke an agent. */
@@ -2000,7 +2009,7 @@ export interface components {
             /** @description Exact linked review or discussion URL */
             reviewUrl?: string;
             /** @enum {string} */
-            discussion?: "offer" | "all" | "notify" | "work";
+            discussion?: "offer" | "work";
             condition?: string;
             /** @description A Git notification or local inbox project. Git HEAD cannot start an agent. */
             bindingId?: string;

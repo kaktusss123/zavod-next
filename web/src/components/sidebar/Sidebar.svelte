@@ -59,7 +59,11 @@
     onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
     onOpenSettings?: (triggerEl?: HTMLElement | null) => void;
     onOpenUpdates?: (triggerEl?: HTMLElement | null) => void;
-    onSelectSession: (nodeId: string, sessionId: string) => void;
+    onSelectSession: (
+      nodeId: string,
+      sessionId: string,
+      options?: { readonly preserveSnooze?: boolean },
+    ) => void;
     onCollapse?: () => void;
     onUndoArchive?: () => void;
     onDismissUndoToast?: () => void;

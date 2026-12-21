@@ -3051,6 +3051,21 @@ components:
           type: string
           maxLength: 32
 
+    TriggerModel:
+      type: object
+      description: Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model.
+      required: [harness, modelId]
+      properties:
+        harness:
+          type: string
+          maxLength: 32
+        modelId:
+          type: string
+          maxLength: 256
+        thinkingLevel:
+          type: string
+          maxLength: 64
+
     NodeSettings:
       type: object
       properties:
@@ -3098,6 +3113,8 @@ components:
           $ref: '#/components/schemas/AutoRenameSettings'
         newSessionDefaults:
           $ref: '#/components/schemas/NewSessionDefaults'
+        triggerModel:
+          $ref: '#/components/schemas/TriggerModel'
 
     NodeSettingsResponse:
       type: object
@@ -3326,6 +3343,7 @@ components:
       description: Active rules and one representative condition. No task text, results or internal poll timestamps.
       required: [count, automatic, waiting, kind]
       properties:
+        ruleId: { type: string, description: Representative active rule ID matching this summary. }
         count: { type: integer, description: Number of active rules. }
         automatic: { type: integer, description: How many may invoke an agent. }
         waiting: { type: boolean, description: The session is snoozed by a registration turn. }
@@ -4230,7 +4248,7 @@ components:
         daily: { type: boolean }
         reason: { type: string, minLength: 1, maxLength: 4000 }
         reviewUrl: { type: string, description: Exact linked review or discussion URL }
-        discussion: { type: string, enum: [offer, all, notify, work] }
+        discussion: { type: string, enum: [offer, work] }
         condition: { type: string, maxLength: 1000 }
         bindingId: { type: string, description: A Git notification or local inbox project. Git HEAD cannot start an agent. }
         playbookId: { type: string }

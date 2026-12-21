@@ -154,7 +154,18 @@
   export function savedWait() {
     if (!waitingSeq || view?.seq !== waitingSeq || view.archived || !view.enabled) return;
     const active = sessionRules.filter(r => r.state === "active");
-    const rule = active.sort((a, b) => b.revision - a.revision)[0];
+    if (active.length === 0) return;
+    const preferredId = summary.schedule?.ruleId;
+    const rule = (preferredId ? active.find(r => r.id === preferredId) : undefined)
+      ?? [...active].sort((a, b) => {
+        const aw = Boolean(a.watch);
+        const bw = Boolean(b.watch);
+        if (aw !== bw) return aw ? -1 : 1;
+        const at = a.nextAt ? Date.parse(a.nextAt) : Number.POSITIVE_INFINITY;
+        const bt = b.nextAt ? Date.parse(b.nextAt) : Number.POSITIVE_INFINITY;
+        if (at !== bt) return at - bt;
+        return a.id.localeCompare(b.id);
+      })[0];
     if (rule) return { rule, total: active.length, here: active.filter(r => r.continuation).length };
   }
   let focusWait = "";
@@ -283,8 +294,8 @@
         error = "Разрешение не выдано. Дождитесь завершения работы и проверьте условия запуска.";
       } else if (err instanceof ApiError && err.status === 400) {
         if (action === "accept_discussion" && err.message.includes("discussion unavailable")) error = "Обсуждение закрыто или недоступно. Проверьте доступ.";
-        else if (action === "accept_discussion" && body.spec?.discussion !== "all") error = "Не удалось включить отбор. Проверьте модель чата и доступ к обсуждению.";
-        else if (action === "accept_discussion" || err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
+        else if (action === "accept_discussion") error = "Не удалось включить отбор. Проверьте модель триггеров или чата и доступ к обсуждению.";
+        else if (err.message.includes("watch source")) error = "Наблюдение не создано. Не удалось прочитать источник целиком. Проверьте доступ и повторите.";
         else if (err.message.includes("expected a reason of 1 to 300")) error = "Текст не сохранён. На этой машине действует ограничение в 300 символов. Полный текст оставлен в форме.";
         else if (err.message.includes("full instruction")) error = "Текст не сохранён. Укажите от 1 до 4000 символов без нулевого байта.";
         else if (err.message.includes("time zone")) error = "Неизвестный часовой пояс. Укажите, например, Europe/Moscow.";

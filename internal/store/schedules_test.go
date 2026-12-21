@@ -235,3 +235,14 @@ func TestScheduleToolNameMatchingControls(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeSchedulesReportsRepresentativeRuleID(t *testing.T) {
+	raw := `[
+		{"ID":"timer-newer","Spec":{"Reason":"Later","AfterTurn":"t1"},"Timer":1800000000},
+		{"ID":"review-watch","Spec":{"ReviewURL":"https://github.com/acme/app/pull/42","Discussion":"work","AfterTurn":"t1"},"Watch":{"InitialHead":"a","Head":"a"}}
+	]`
+	got := summarizeSchedules(raw, true)
+	if got == nil || got.RuleID != "review-watch" || got.Kind != "review" || got.Target != "#42" || got.Count != 2 {
+		t.Fatalf("summarizeSchedules = %+v, want ruleId=review-watch kind=review target=#42 count=2", got)
+	}
+}

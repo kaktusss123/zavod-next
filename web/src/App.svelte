@@ -1575,11 +1575,17 @@
     }
   });
 
-  function handleSelectSession(nodeId: string, sessionId: string): void {
-    if (app.snooze.get(nodeId, sessionId)) {
-      app.snooze.unsnooze(nodeId, sessionId, { silent: true });
-    } else {
-      app.snooze.clearWoken(nodeId, sessionId);
+  function handleSelectSession(
+    nodeId: string,
+    sessionId: string,
+    options?: { readonly preserveSnooze?: boolean },
+  ): void {
+    if (!options?.preserveSnooze) {
+      if (app.snooze.get(nodeId, sessionId)) {
+        app.snooze.unsnooze(nodeId, sessionId, { silent: true });
+      } else {
+        app.snooze.clearWoken(nodeId, sessionId);
+      }
     }
     navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
