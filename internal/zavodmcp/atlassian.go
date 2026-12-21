@@ -47,7 +47,7 @@ type attachmentInput struct {
 type jiraTransitionInput struct {
 	Key        string         `json:"key" jsonschema:"Jira issue key such as TEAM-123."`
 	To         string         `json:"to" jsonschema:"Target status name, transition name, or transition ID (matched case-insensitively). On mismatch or missing required fields, the error lists available transitions."`
-	Resolution string         `json:"resolution,omitempty" jsonschema:"Optional resolution name (such as Done, Won't Do) when required by the workflow transition."`
+	Resolution string         `json:"resolution,omitempty" jsonschema:"Optional resolution ID or name (localized or English, e.g. '10000', 'Выполнен', 'Done') when required by the workflow transition."`
 	Comment    string         `json:"comment,omitempty" jsonschema:"Optional comment to add during the transition (plain text or Jira Wiki Markup)."`
 	Fields     map[string]any `json:"fields,omitempty" jsonschema:"Optional additional Jira transition screen fields as a JSON object."`
 }
@@ -61,7 +61,7 @@ type jiraCreateIssueInput struct {
 	IssueType    string         `json:"issueType" jsonschema:"Jira issue type name (e.g. Task, DevTask, Epic, Bug) or numeric issue type ID from jira_get_meta."`
 	Summary      string         `json:"summary" jsonschema:"Single-line issue summary (1-255 characters)."`
 	Description  string         `json:"description,omitempty" jsonschema:"Optional issue description in plain text or Jira Wiki Markup."`
-	Priority     string         `json:"priority,omitempty" jsonschema:"Optional exact Jira priority name."`
+	Priority     string         `json:"priority,omitempty" jsonschema:"Optional Jira priority ID or name (localized or English)."`
 	Assignee     string         `json:"assignee,omitempty" jsonschema:"Optional assignee: 'me', display name, email, username, or accountId."`
 	DueDate      string         `json:"dueDate,omitempty" jsonschema:"Optional due date in YYYY-MM-DD format."`
 	StoryPoints  *float64       `json:"storyPoints,omitempty" jsonschema:"Optional non-negative Story Points number (fractional values allowed)."`
@@ -78,7 +78,7 @@ type jiraUpdateIssueInput struct {
 	Key          string         `json:"key" jsonschema:"Jira issue key such as TEAM-123."`
 	Summary      *string        `json:"summary,omitempty" jsonschema:"New single-line issue summary."`
 	Description  *string        `json:"description,omitempty" jsonschema:"New description in plain text or Jira Wiki Markup."`
-	Priority     *string        `json:"priority,omitempty" jsonschema:"New exact Jira priority name."`
+	Priority     *string        `json:"priority,omitempty" jsonschema:"New Jira priority ID or name (localized or English)."`
 	Assignee     *string        `json:"assignee,omitempty" jsonschema:"New assignee ('me', 'unassigned' or '' to clear, or user name/email/ID)."`
 	DueDate      *string        `json:"dueDate,omitempty" jsonschema:"New due date in YYYY-MM-DD format, or '' to clear."`
 	StoryPoints  *float64       `json:"storyPoints,omitempty" jsonschema:"New non-negative Story Points number."`
@@ -95,7 +95,7 @@ type jiraLinkIssuesInput struct {
 	Action    string `json:"action" jsonschema:"Operation: 'link' to create a link between two issues, or 'unlink' to remove an existing link."`
 	Key       string `json:"key" jsonschema:"Source Jira issue key such as TEAM-123."`
 	TargetKey string `json:"targetKey,omitempty" jsonschema:"Target Jira issue key (required for action='link')."`
-	LinkType  string `json:"linkType,omitempty" jsonschema:"Link type name, outward phrase, or inward phrase such as 'Blocks', 'blocks', 'is blocked by', or 'Relates' (required for action='link')."`
+	LinkType  string `json:"linkType,omitempty" jsonschema:"Link type ID, name, outward phrase, or inward phrase such as '10003', 'Blocks', 'blocks', 'is blocked by', or 'Relates' (required for action='link')."`
 	LinkID    string `json:"linkId,omitempty" jsonschema:"Numeric link ID from jira_get_issue links[].id (required for action='unlink')."`
 }
 type jiraGetMetaInput struct {
