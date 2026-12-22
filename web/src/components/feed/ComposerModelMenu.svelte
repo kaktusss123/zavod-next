@@ -611,7 +611,7 @@
             disabled={isDisabled}
             data-testid={triggerTestId}
             aria-label={triggerAriaLabel}
-            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-md text-sm leading-[1.125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-md text-sm leading-[1.125rem] font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
               : activeModelProvider
                 ? 'min-h-[2rem] px-2 py-[0.1875rem]'
@@ -844,7 +844,7 @@
                     data-testid="composer-thinking-clear"
                     disabled={disabled || thinkingSaving}
                     onclick={() => handleClear("thinkingLevel")}
-                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
@@ -857,7 +857,7 @@
                     data-testid="composer-speed-clear"
                     disabled={disabled || serviceTierSaving}
                     onclick={() => handleClear("serviceTier")}
-                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
@@ -978,7 +978,7 @@
                               lastAutoRefreshMs = Date.now();
                               void onRefreshCapabilities({ refresh: true });
                             }}
-                            class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                            class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3 text-xs'
                               : ''}"
                           >
@@ -996,7 +996,7 @@
                             data-testid="composer-model-clear"
                             disabled={disabled || modelSaving}
                             onclick={() => handleClear("modelId")}
-                            class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                            class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3 text-xs'
                               : ''}"
                           >
@@ -1050,7 +1050,7 @@
                             lastAutoRefreshMs = Date.now();
                             void onRefreshCapabilities({ refresh: true });
                           }}
-                          class="inline-flex shrink-0 items-center justify-center rounded-md bg-bg-elevated text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer {isPhone
+                          class="inline-flex shrink-0 items-center justify-center rounded-md bg-bg-elevated text-text-secondary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary disabled:opacity-45 cursor-pointer {isPhone
                             ? 'h-[44px] w-[44px]'
                             : 'h-[1.9375rem] w-[1.9375rem]'}"
                         >
@@ -1070,7 +1070,7 @@
                         data-testid="composer-provider-toggle"
                         aria-expanded={phoneProviderExpanded}
                         onclick={() => (phoneProviderExpanded = !phoneProviderExpanded)}
-                        class="flex w-full items-center justify-between gap-2 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-left text-[0.8125rem] text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+                        class="flex w-full items-center justify-between gap-2 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-left text-[0.8125rem] text-text-primary transition-colors hover:bg-bg-elevated cursor-pointer {isPhone
                           ? 'min-h-[44px]'
                           : 'min-h-[2rem]'}"
                       >
@@ -1121,7 +1121,7 @@
                             type="button"
                             data-testid="composer-provider-show-all"
                             onclick={() => selectProvider(null)}
-                            class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+                            class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3'
                               : ''}"
                           >
@@ -1139,7 +1139,7 @@
                                 modelSearch = "";
                                 modelSearchEl?.focus();
                               }}
-                              class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+                              class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover cursor-pointer {isPhone
                                 ? 'min-h-[44px] px-3'
                                 : ''}"
                             >
@@ -1205,7 +1205,7 @@
                           lastAutoRefreshMs = Date.now();
                           void onRefreshCapabilities({ refresh: true });
                         }}
-                        class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                        class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                           ? 'min-h-[44px] px-3 text-xs'
                           : ''}"
                       >

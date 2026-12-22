@@ -33,7 +33,7 @@
         type="button"
         data-testid="composer-apply-restart-btn"
         onclick={onRequestApplyRestart}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary cursor-pointer {isPhone
           ? 'min-h-[44px] px-3'
           : ''}"
       >

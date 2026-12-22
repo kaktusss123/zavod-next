@@ -1515,7 +1515,7 @@
                   type="button"
                   data-testid="file-viewer-candidate-btn"
                   onclick={() => onSelectAmbiguousCandidate?.(candidate)}
-                  class="flex w-full items-center gap-2.5 rounded-xl bg-bg-elevated px-3.5 py-2.5 text-left transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+                  class="flex w-full items-center gap-2.5 rounded-xl bg-bg-elevated px-3.5 py-2.5 text-left transition-colors hover:bg-bg-elevated-hover cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : '[@media(pointer:coarse)]:min-h-[44px]'}"
                 >

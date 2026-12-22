@@ -35,9 +35,9 @@
 >
   <span
     aria-hidden="true"
-    class="relative inline-flex h-[1.25rem] w-[2.125rem] items-center rounded-full border p-[2px] transition-colors duration-150 {checked
-      ? 'border-transparent bg-switch-on'
-      : 'border-border-default bg-switch-off'}"
+    class="relative inline-flex h-[1.25rem] w-[2.125rem] items-center rounded-full p-[2px] transition-colors duration-150 {checked
+      ? 'bg-switch-on'
+      : 'bg-switch-off ring-1 ring-inset ring-border-default'}"
   >
     <span
       class="inline-block h-[1rem] w-[1rem] rounded-full transition-transform duration-150 {checked

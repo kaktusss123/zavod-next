@@ -9,6 +9,7 @@
   } from "../../lib/deliveryPresentation.js";
   import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     segmentId: string;
@@ -69,22 +70,23 @@
   >
     <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
     {#if hasDetails}
-      <button
-        type="button"
-        data-testid="subagent-wake-toggle"
-        aria-expanded={expanded}
-        onclick={() => (expanded = !expanded)}
-        title={previewHeadline || label}
-        class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
-      >
-        <Network class="h-3.5 w-3.5 shrink-0 text-text-muted" />
-        <span class="shrink-0">{label}</span>
-        {#if expanded}
-          <ChevronUp class="h-3 w-3 shrink-0 text-text-muted" />
-        {:else}
-          <ChevronDown class="h-3 w-3 shrink-0 text-text-muted" />
-        {/if}
-      </button>
+      <Tooltip text={previewHeadline || label} placement="top" class="min-w-0 max-w-full">
+        <button
+          type="button"
+          data-testid="subagent-wake-toggle"
+          aria-expanded={expanded}
+          onclick={() => (expanded = !expanded)}
+          class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
+        >
+          <Network class="h-3.5 w-3.5 shrink-0 text-text-muted" />
+          <span class="shrink-0">{label}</span>
+          {#if expanded}
+            <ChevronUp class="h-3 w-3 shrink-0 text-text-muted" />
+          {:else}
+            <ChevronDown class="h-3 w-3 shrink-0 text-text-muted" />
+          {/if}
+        </button>
+      </Tooltip>
     {:else}
       <span class="inline-flex items-center gap-1.5 text-text-secondary">
         <Network class="h-3.5 w-3.5 shrink-0 text-text-muted" />

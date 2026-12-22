@@ -445,7 +445,7 @@
                   type="button"
                   data-testid="archive-load-more-btn"
                   onclick={() => void revealNextPage()}
-                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[0.6875rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[0.6875rem] text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''}"
                 >

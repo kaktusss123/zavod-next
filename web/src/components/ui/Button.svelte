@@ -26,7 +26,7 @@
     primary:
       "bg-primary-bg text-primary-fg hover:bg-primary-bg-hover border-transparent font-medium",
     secondary:
-      "bg-bg-elevated text-text-primary hover:bg-bg-hover border-border-default",
+      "bg-bg-elevated text-text-primary hover:bg-bg-elevated-hover border-border-default",
     ghost:
       "bg-transparent text-text-secondary hover:text-text-primary hover:bg-bg-hover border-transparent",
     danger:

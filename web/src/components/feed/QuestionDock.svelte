@@ -647,7 +647,7 @@
             data-testid="question-restore-btn"
             aria-expanded="false"
             onclick={reopenQuestion}
-            class="question-restore flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-composer border border-status-warning-border bg-bg-surface px-4 py-2 text-left text-sm font-medium text-text-primary hover:bg-bg-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+            class="question-restore flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-composer border border-status-warning-border bg-bg-surface px-4 py-2 text-left text-sm font-medium text-text-primary hover:bg-bg-elevated focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
           >
             <Icon name="circle-help" size={17} class="text-status-warning-text" />
             <span class="sr-only">Развернуть вопрос</span>

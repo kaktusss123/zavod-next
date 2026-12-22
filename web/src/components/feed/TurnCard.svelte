@@ -1359,7 +1359,7 @@
                             type="button"
                             data-testid="external-subagent-open-btn"
                             onclick={() => onInspectSubagent(childId)}
-                            class="shrink-0 cursor-pointer rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover"
+                            class="shrink-0 cursor-pointer rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover"
                           >
                             Открыть в инспекторе →
                           </button>

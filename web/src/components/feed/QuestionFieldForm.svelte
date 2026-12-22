@@ -65,10 +65,10 @@
   }
 
   const secondaryPillClass = $derived(
-    `rounded-full border border-border-default bg-bg-elevated px-3.5 py-1.5 text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
+    `rounded-full border border-border-default bg-bg-elevated px-3.5 py-1.5 text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
   );
   const primaryPillClass = $derived(
-    `rounded-full bg-primary-bg px-4 py-1.5 text-[0.8125rem] font-medium text-primary-fg transition-colors hover:bg-primary-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:bg-bg-elevated disabled:text-primary-fg disabled:opacity-70 cursor-pointer ${touchBtnClass}`,
+    `rounded-full bg-primary-bg px-4 py-1.5 text-[0.8125rem] font-medium text-primary-fg transition-colors hover:bg-primary-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:bg-bg-elevated disabled:text-text-muted disabled:opacity-70 cursor-pointer ${touchBtnClass}`,
   );
 
   const selectedValues = $derived(draft.selectedValues ?? []);

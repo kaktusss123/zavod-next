@@ -180,13 +180,13 @@
               type="button"
               data-testid="attachment-preview-reset-btn"
               onclick={resetTransform}
-              class="inline-flex h-[1.53125rem] items-center justify-center rounded-md border border-border-subtle bg-bg-hover px-[0.5625rem] py-[3px] text-[0.6875rem] text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              class="inline-flex h-[1.53125rem] items-center justify-center rounded-md border border-border-subtle bg-bg-surface px-[0.5625rem] py-[3px] text-[0.6875rem] text-text-secondary hover:bg-bg-elevated hover:text-text-primary cursor-pointer"
             >
               Reset
             </button>
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex h-[1.53125rem] shrink-0 items-center justify-center gap-1 rounded-md border border-border-subtle bg-bg-hover px-[0.5625rem] py-[3px] text-[0.6875rem] text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+              class="inline-flex h-[1.53125rem] shrink-0 items-center justify-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-[0.5625rem] py-[3px] text-[0.6875rem] text-text-secondary hover:bg-bg-elevated hover:text-text-primary cursor-pointer"
               aria-label="Закрыть просмотр файла"
             >
               <span>× Close</span>

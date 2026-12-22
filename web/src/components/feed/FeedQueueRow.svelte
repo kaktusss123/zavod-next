@@ -284,7 +284,7 @@
                 type="button"
                 data-testid="queue-edit-copy-unsaved"
                 onclick={() => void copyText(editDraft.text, editCopyKey)}
-                class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary hover:bg-bg-hover cursor-pointer {touchBtnClass}"
+                class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary hover:bg-bg-elevated cursor-pointer {touchBtnClass}"
               >
                 <Icon name={editCopyState === "copied" ? "check" : "copy"} size={13} />
                 {editCopyState === "copied"
@@ -344,7 +344,7 @@
             data-testid="queue-edit-cancel"
             disabled={editDraft.phase === "submitting"}
             onclick={() => onCancelEdit(message.id)}
-            class="inline-flex items-center justify-center rounded-lg border border-border-default bg-bg-surface text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer {touchBtnClass}"
+            class="inline-flex items-center justify-center rounded-lg border border-border-default bg-bg-surface text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary disabled:opacity-45 cursor-pointer {touchBtnClass}"
           >
             {editConflict ? "Отбросить правку" : "Отмена"}
           </button>

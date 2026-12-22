@@ -1183,7 +1183,7 @@
     aria-label={selectedPaths.length > 0
       ? `Проекты сессии: ${formatProjectsSummary(selectedPaths)}`
       : "Выбрать проекты сессии"}
-    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-md px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-md px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-text-secondary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
       ? 'min-h-[44px]'
       : 'min-h-[1.875rem]'}"
   >
@@ -1309,7 +1309,7 @@
             type="button"
             data-testid="projects-clone-toggle"
             onclick={() => enterCloneMode(queryLooksLikeGitUrl ? query : "")}
-            class="inline-flex items-center gap-1 rounded-md border border-border-default bg-bg-surface px-2 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md border border-border-default bg-bg-surface px-2 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-elevated hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
               ? 'min-h-[44px] px-2.5'
               : 'h-7'}"
           >
@@ -1324,7 +1324,7 @@
               data-testid="projects-browse-toggle"
               aria-label="Обзор папок"
               onclick={() => enterBrowseMode()}
-              class="inline-flex items-center gap-1 rounded-md border border-border-default bg-bg-elevated px-2 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+              class="inline-flex items-center gap-1 rounded-md border border-border-default bg-bg-elevated px-2 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-elevated-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                 ? 'min-h-[44px] px-2.5'
                 : 'h-7'}"
             >
@@ -1404,7 +1404,7 @@
                       ? 'min-h-[44px] min-w-[44px] px-2.5'
                       : 'py-0.5'} {isActiveRoot
                       ? 'bg-bg-elevated font-medium text-text-primary'
-                      : 'bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                      : 'bg-bg-surface text-text-secondary hover:bg-bg-elevated hover:text-text-primary'}"
                   >
                     {root.label}
                   </button>
@@ -1493,7 +1493,7 @@
                   type="button"
                   data-testid="projects-clone-use-existing"
                   onclick={() => selectConflictExistingPath(cloneError!.conflictPath!)}
-                  class="inline-flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+                  class="inline-flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''}"
                 >
@@ -1600,7 +1600,7 @@
                     ? 'min-h-[44px] px-2.5'
                     : 'py-0.5'} {isCurrentRoot
                     ? 'bg-bg-elevated font-medium text-text-primary'
-                    : 'bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
+                    : 'bg-bg-surface text-text-secondary hover:bg-bg-elevated hover:text-text-primary'}"
                 >
                   {root.label}
                 </button>
@@ -1661,7 +1661,7 @@
                   ? 'min-h-[44px] px-2.5'
                   : 'py-1'} {currentSelected
                   ? 'bg-primary-bg text-primary-fg'
-                  : 'bg-bg-elevated text-text-primary hover:bg-bg-hover'}"
+                  : 'bg-bg-elevated text-text-primary hover:bg-bg-elevated-hover'}"
               >
                 {#if currentPending}
                   <Icon name="loader-circle" size={11} class="animate-spin" />
@@ -1783,7 +1783,7 @@
                 type="button"
                 data-testid="projects-clone-from-query"
                 onclick={() => enterCloneMode(query)}
-                class="flex w-full items-center gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+                class="flex w-full items-center gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : ''}"
               >
@@ -1960,7 +1960,7 @@
                 type="button"
                 data-testid="projects-clone-from-query"
                 onclick={() => enterCloneMode(query)}
-                class="flex w-full items-center gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+                class="flex w-full items-center gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : ''}"
               >
@@ -2005,7 +2005,7 @@
               <button
                 type="button"
                 onclick={() => enterBrowseMode()}
-                class="inline-flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover cursor-pointer"
+                class="inline-flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-elevated-hover cursor-pointer"
               >
                 <Icon name="folder" size={13} />
                 <span>Открыть обзор папок</span>

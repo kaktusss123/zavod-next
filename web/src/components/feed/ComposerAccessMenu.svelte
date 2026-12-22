@@ -208,7 +208,7 @@
                     ? "border-status-warning-border bg-status-warning-soft text-status-warning-text hover:bg-status-warning/15"
                     : "border-border-default bg-bg-field text-text-primary hover:border-border-strong hover:bg-bg-surface"
                 } ${triggerClass}`
-              : `inline-flex items-center justify-center rounded-md text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-hover data-[state=open]:bg-bg-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
+              : `inline-flex items-center justify-center rounded-md text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-elevated-hover data-[state=open]:bg-bg-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
                   isPhone
                     ? "h-11 w-11 shrink-0 p-0"
                     : "min-h-[2rem] min-w-0 max-w-[12.5rem] gap-[0.3125rem] px-[0.375rem] py-[0.3125rem]"
@@ -304,7 +304,7 @@
                     data-testid="composer-access-clear"
                     disabled={disabled || saving}
                     onclick={handleClear}
-                    class="inline-flex max-w-full items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-left text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex max-w-full items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-left text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
