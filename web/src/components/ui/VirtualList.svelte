@@ -137,6 +137,8 @@
     const el = scrollElement;
     if (!el) return;
     cancelSmoothScroll();
+    const inst = virtualizer;
+    inst?.cancelScroll();
     const isTargetReady = options?.isTargetReady;
     const isSettledNow = (): boolean =>
       (isTargetReady ? isTargetReady() : true) &&
@@ -163,7 +165,6 @@
     // animated jumps so unmeasured intermediate rows neither jerk scrollTop
     // backward nor trigger false user-scroll anchor captures.
     smoothScrolling = true;
-    const inst = virtualizer;
     if (inst) {
       inst.shouldAdjustScrollPositionOnItemSizeChange = () => false;
       smoothScrollVirtualizer = inst;
@@ -603,6 +604,7 @@
         initialOffset,
         overscan: initialOverscan,
         scrollToFn: (offset, options, instance) => {
+          const prevProgrammatic = programmaticScroll;
           programmaticScroll = true;
           try {
             elementScroll(offset, options, instance);
@@ -610,7 +612,7 @@
             lastClientHeight = el.clientHeight;
             lastScrollTop = el.scrollTop;
           } finally {
-            programmaticScroll = false;
+            programmaticScroll = prevProgrammatic;
           }
         },
         observeElementRect,

@@ -37,6 +37,7 @@ class MockResizeObserver {
   static instances: MockResizeObserver[] = [];
   callback: ResizeObserverCallback;
   observed = new Set<Element>();
+  static pendingInitial = new Set<Element>();
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback;
@@ -45,14 +46,31 @@ class MockResizeObserver {
 
   observe(target: Element): void {
     this.observed.add(target);
+    MockResizeObserver.pendingInitial.add(target);
   }
 
   unobserve(target: Element): void {
     this.observed.delete(target);
+    MockResizeObserver.pendingInitial.delete(target);
   }
 
   disconnect(): void {
+    for (const target of this.observed) {
+      MockResizeObserver.pendingInitial.delete(target);
+    }
     this.observed.clear();
+  }
+
+  static flushInitial(resolveHeight: (target: Element) => number | null): void {
+    const queued = Array.from(MockResizeObserver.pendingInitial);
+    MockResizeObserver.pendingInitial.clear();
+    for (const target of queued) {
+      if (!target.isConnected) continue;
+      const height = resolveHeight(target);
+      if (height !== null && height > 0) {
+        MockResizeObserver.trigger(target, height);
+      }
+    }
   }
 
   static trigger(target: Element, height: number): void {
@@ -101,6 +119,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
     virtualizerSpy.constructCount = 0;
     heightsByTurnId.clear();
     MockResizeObserver.instances = [];
+    MockResizeObserver.pendingInitial.clear();
 
     originalResizeObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
@@ -953,9 +972,24 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
         return new DOMRect(0, rowTop - el.scrollTop, 800, height);
       };
 
+      const flushRowObservations = (): void => {
+        MockResizeObserver.flushInitial((target) => {
+          if (!(target instanceof HTMLElement) || target.dataset.index === undefined) {
+            return null;
+          }
+          const turnId = target.querySelector<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+          return turnId ? (heightsByTurnId.get(turnId) ?? 140) : null;
+        });
+      };
+
       const driveFrames = (startTs: number, maxSteps = 80): number => {
         let ts = startTs;
         for (let step = 0; step < maxSteps && frames.size > 0; step += 1) {
+          // Match browser timing: newly observed rows report their measured
+          // size via ResizeObserver and pending async scroll events fire
+          // before the next animation frame.
+          flushRowObservations();
+          flushSync();
           while (pendingNativeScrolls.length > 0) {
             pendingNativeScrolls.shift()!();
           }
@@ -967,6 +1001,8 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
           flushSync();
           ts += 24;
         }
+        flushRowObservations();
+        flushSync();
         while (pendingNativeScrolls.length > 0) {
           pendingNativeScrolls.shift()!();
         }
@@ -975,11 +1011,18 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       };
 
       try {
+        flushRowObservations();
+        flushSync();
         frames.clear();
         onUserScroll.mockClear();
+        const scrollToSpy = vi.spyOn(el, "scrollTo");
+        const initialHeight = el.scrollHeight;
 
         // Upward jump from bottom (turn-50) to distant unmeasured turn-11 (index 10).
-        const onDoneUp = vi.fn();
+        let scrollToCallsAtDoneUp = -1;
+        const onDoneUp = vi.fn(() => {
+          scrollToCallsAtDoneUp = scrollToSpy.mock.calls.length;
+        });
         component.smoothScrollToIndex(10, {
           align: "start",
           targetSelector: '[data-turn-id="turn-11"]',
@@ -987,14 +1030,25 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
         });
         const afterUpTs = driveFrames(1000);
 
+        // Unmeasured intermediate and target rows must have actually measured
+        // and grown total height well beyond initial 140px estimates, without
+        // TanStack Virtual's scroll adjustment fighting during the jump or
+        // firing false onUserScroll events (even on post-jump adjustments).
+        expect(el.scrollHeight).toBeGreaterThan(initialHeight + 10_000);
+        expect(scrollToCallsAtDoneUp).toBe(0);
         expect(onDoneUp).toHaveBeenCalledTimes(1);
         expect(onUserScroll).not.toHaveBeenCalled();
         const turn11 = el.querySelector<HTMLElement>('[data-turn-id="turn-11"]');
         expect(turn11).not.toBeNull();
         expect(Math.abs(turn11!.getBoundingClientRect().top - 12)).toBeLessThanOrEqual(2);
 
-        // Downward jump from turn-11 to distant unmeasured turn-41 (index 40).
-        const onDoneDown = vi.fn();
+        // Downward jump back to turn-41 (index 40) also aligns accurately without
+        // triggering virtualizer scrollTo or false user-scroll events.
+        scrollToSpy.mockClear();
+        let scrollToCallsAtDoneDown = -1;
+        const onDoneDown = vi.fn(() => {
+          scrollToCallsAtDoneDown = scrollToSpy.mock.calls.length;
+        });
         component.smoothScrollToIndex(40, {
           align: "start",
           targetSelector: '[data-turn-id="turn-41"]',
@@ -1002,6 +1056,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
         });
         driveFrames(afterUpTs + 100);
 
+        expect(scrollToCallsAtDoneDown).toBe(0);
         expect(onDoneDown).toHaveBeenCalledTimes(1);
         expect(onUserScroll).not.toHaveBeenCalled();
         const turn41 = el.querySelector<HTMLElement>('[data-turn-id="turn-41"]');
@@ -1093,8 +1148,21 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
         return new DOMRect(0, rowTop - el.scrollTop, 800, height);
       };
 
+      const flushRowObservations = (): void => {
+        MockResizeObserver.flushInitial((target) => {
+          if (!(target instanceof HTMLElement) || target.dataset.index === undefined) {
+            return null;
+          }
+          const turnId = target.querySelector<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+          return turnId ? (heightsByTurnId.get(turnId) ?? 140) : null;
+        });
+      };
+
       try {
+        flushRowObservations();
+        flushSync();
         frames.clear();
+        const initialHeight = el.scrollHeight;
         const onDone = vi.fn();
         component.smoothScrollToIndex(5, {
           align: "start",
@@ -1108,6 +1176,8 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
         let ts = 100;
         for (let step = 0; step < 20 && frames.size > 0; step += 1) {
           flushSync();
+          flushRowObservations();
+          flushSync();
           const next = frames.entries().next();
           if (next.done) break;
           const [id, cb] = next.value;
@@ -1115,7 +1185,9 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
           cb(ts);
           ts += 16;
         }
+        flushRowObservations();
         flushSync();
+        expect(el.scrollHeight).toBeGreaterThan(initialHeight + 4_000);
         expect(onDone).toHaveBeenCalledTimes(1);
         const turn6 = el.querySelector<HTMLElement>('[data-turn-id="turn-6"]');
         expect(turn6).not.toBeNull();

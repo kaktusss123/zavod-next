@@ -1,4 +1,4 @@
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import { formatSessionHash } from "../../lib/sessionRoute.js";
@@ -128,6 +128,7 @@ describe("Reading stability on same-address metadata updates and live viewport r
     }).flat();
 
     const resize = new Map<Element, (height: number) => void>();
+    const pendingInitialObservations = new Set<Element>();
     vi.stubGlobal("ResizeObserver", class {
       constructor(private callback: ResizeObserverCallback) {}
       observe(target: Element) {
@@ -135,10 +136,32 @@ describe("Reading stability on same-address metadata updates and live viewport r
           const entry = { target, borderBoxSize: [{ blockSize }] };
           this.callback([entry as unknown as ResizeObserverEntry], this);
         });
+        pendingInitialObservations.add(target);
       }
-      unobserve(target: Element) { resize.delete(target); }
+      unobserve(target: Element) {
+        resize.delete(target);
+        pendingInitialObservations.delete(target);
+      }
       disconnect() {}
     });
+
+    const flushInitialRowMeasures = (): void => {
+      const queued = Array.from(pendingInitialObservations);
+      pendingInitialObservations.clear();
+      for (const target of queued) {
+        if (
+          !(target instanceof HTMLElement) ||
+          !target.isConnected ||
+          target.dataset.index === undefined
+        ) {
+          continue;
+        }
+        const height = Math.round(target.getBoundingClientRect().height);
+        if (height > 0) {
+          resize.get(target)?.(height);
+        }
+      }
+    };
 
     const frames = new Map<number, FrameRequestCallback>();
     let nextRafId = 1;
@@ -203,11 +226,16 @@ describe("Reading stability on same-address metadata updates and live viewport r
 
       frames.clear();
       pendingScrolls.length = 0;
+      flushInitialRowMeasures();
+      flushSync();
+      const initialHeight = feed.scrollHeight;
       targetMark!.click();
       flushSync();
 
       let ts = 1000;
       for (let step = 0; step < 80 && frames.size > 0; step += 1) {
+        flushInitialRowMeasures();
+        flushSync();
         while (pendingScrolls.length > 0) {
           pendingScrolls.shift()!();
         }
@@ -219,11 +247,19 @@ describe("Reading stability on same-address metadata updates and live viewport r
         flushSync();
         ts += 24;
       }
+      flushInitialRowMeasures();
+      flushSync();
       while (pendingScrolls.length > 0) {
         pendingScrolls.shift()!();
       }
-      await Promise.resolve();
+      await tick();
       flushSync();
+
+      // Confirm intermediate unmeasured rows actually reported real heights
+      // (>1200px vs 140px estimate) via ResizeObserver during the jump, and
+      // finalizeJump updated in-view minimap highlights.
+      expect(feed.scrollHeight).toBeGreaterThan(initialHeight + 10_000);
+      expect(targetMark!.dataset.inView).toBe("true");
 
       const turn10 = feed.querySelector<HTMLElement>('[data-turn-id="turn-10"]');
       expect(turn10).not.toBeNull();
@@ -232,8 +268,8 @@ describe("Reading stability on same-address metadata updates and live viewport r
       expect(Math.abs(turn10Offset - 12)).toBeLessThanOrEqual(4);
 
       // Post-jump reading anchoring (#139) still holds: resizing an earlier turn
-      // keeps turn-10 steady in place.
-      const earlierRow = feed.querySelector<HTMLElement>('[data-index="8"]');
+      // strictly above the viewport keeps turn-10 steady in place.
+      const earlierRow = feed.querySelector<HTMLElement>('[data-index="7"]');
       expect(earlierRow).not.toBeNull();
       const prevHeight = earlierRow!.getBoundingClientRect().height;
       resize.get(earlierRow!)?.(prevHeight + 240);
