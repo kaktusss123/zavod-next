@@ -139,6 +139,8 @@ describe("crq helpers", () => {
     expect(crqCIColorClass("failed")).toBe("text-status-danger");
     expect(crqCIColorClass("running")).toBe("text-status-warning");
     expect(crqCIColorClass("pending")).toBe("text-status-warning");
+    expect(crqCIColorClass("cancelled")).toBe("text-text-secondary");
+    expect(crqCIColorClass("skipped")).toBe("text-text-secondary");
     expect(crqCIColorClass("none")).toBe("text-text-secondary");
     expect(crqCIColorClass("unknown")).toBe("text-text-secondary");
   });
