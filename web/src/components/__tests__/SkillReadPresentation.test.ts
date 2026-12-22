@@ -154,7 +154,7 @@ describe("Skill read presentation in TurnCard", () => {
       const head = row!.querySelector<HTMLElement>(".zavod-st-head");
       expect(head).not.toBeNull();
       // Verb is SKILL and visible subject shows only the skill name, while sr-only tooltip carries the full path.
-      const visibleSubject = head!.querySelector<HTMLElement>("span.text-\\[\\#e5e4de\\]");
+      const visibleSubject = head!.querySelector<HTMLElement>("span.text-text-primary");
       expect(visibleSubject?.textContent?.trim()).toBe(name);
       expect(head!.textContent).toContain("SKILL");
       const srDesc = head!.querySelector<HTMLElement>(".sr-only");
