@@ -394,6 +394,9 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: cmd.SessionID, Seq: ev.Seq}
 	})
+	if err == nil && sess.ArchivedAt != nil {
+		s.scheduleHistoryCompaction(cmd.SessionID)
+	}
 	return sess, ev, err
 }
 
@@ -633,6 +636,9 @@ func (s *Store) DeleteSessionCommand(ctx context.Context, sessionID string, inta
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, Seq: res.Seq, TargetDeleted: true}
 	})
+	if err == nil {
+		s.noteRowsPruned()
+	}
 	return res, err
 }
 

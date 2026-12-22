@@ -86,6 +86,7 @@ SELECT
         SELECT 1 FROM native_session_origins origin
         JOIN sessions s ON s.id = origin.session_id AND s.native_session_id = origin.native_session_id
         WHERE s.id = args.session_id
+          AND s.compacted_through_seq = 0
     )
     AND NOT EXISTS (
         SELECT 1 FROM delivery_attempts a

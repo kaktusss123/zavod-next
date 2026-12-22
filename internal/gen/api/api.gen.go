@@ -4507,8 +4507,11 @@ type ToolCallCategory string
 
 // ToolCallDetailsResponse defines model for ToolCallDetailsResponse.
 type ToolCallDetailsResponse struct {
-	Error           *string `json:"error,omitempty"`
-	Output          *string `json:"output,omitempty"`
+	Error  *string `json:"error,omitempty"`
+	Output *string `json:"output,omitempty"`
+
+	// OutputPruned True when raw output was removed by the archived session cold-storage retention policy.
+	OutputPruned    *bool   `json:"outputPruned,omitempty"`
 	OutputTruncated *bool   `json:"outputTruncated,omitempty"`
 	RawArguments    *string `json:"rawArguments,omitempty"`
 

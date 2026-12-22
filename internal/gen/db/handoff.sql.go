@@ -90,13 +90,14 @@ func (q *Queries) DeleteSessionHarnessThread(ctx context.Context, arg DeleteSess
 }
 
 const getMaxSessionEventSeq = `-- name: GetMaxSessionEventSeq :one
-SELECT CAST(COALESCE(MAX(seq), 0) AS INTEGER) AS max_seq
-FROM stream_events
-WHERE session_id = ?
+SELECT CAST(MAX(
+    COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0),
+    COALESCE((SELECT MAX(seq) FROM stream_events WHERE session_id = ?1), 0)
+) AS INTEGER) AS max_seq
 `
 
-func (q *Queries) GetMaxSessionEventSeq(ctx context.Context, sessionID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, getMaxSessionEventSeq, sessionID)
+func (q *Queries) GetMaxSessionEventSeq(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getMaxSessionEventSeq, id)
 	var max_seq int64
 	err := row.Scan(&max_seq)
 	return max_seq, err

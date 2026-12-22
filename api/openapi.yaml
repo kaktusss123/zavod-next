@@ -5285,6 +5285,9 @@ components:
           type: string
         outputTruncated:
           type: boolean
+        outputPruned:
+          type: boolean
+          description: True when raw output was removed by the archived session cold-storage retention policy.
         error:
           type: string
         secretFile:

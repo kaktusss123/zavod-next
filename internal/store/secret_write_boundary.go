@@ -196,6 +196,14 @@ func (s *Store) prepareEventForWriteTx(
 		if info.toolCall != nil {
 			tc = *info.toolCall
 		}
+		if tc.ChildStreamID != "" {
+			if err := q.InsertSessionSecretChildStream(ctx, db.InsertSessionSecretChildStreamParams{
+				SessionID:     sessionID,
+				ChildStreamID: tc.ChildStreamID,
+			}); err != nil {
+				return "", nil, "", false, mapSQLiteErr(err, "record secret child stream on write")
+			}
+		}
 		payload, err = marshalRedactedToolCallPayload(tc)
 		if err != nil {
 			return "", nil, "", false, err

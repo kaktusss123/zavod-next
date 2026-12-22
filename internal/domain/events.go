@@ -209,6 +209,7 @@ type ToolCallDetails struct {
 	RawArguments    string         `json:"rawArguments,omitempty"`
 	Output          string         `json:"output,omitempty"`
 	OutputTruncated bool           `json:"outputTruncated,omitempty"`
+	OutputPruned    bool           `json:"outputPruned,omitempty"`
 	Error           string         `json:"error,omitempty"`
 	SecretFile      *SecretFileRef `json:"secretFile,omitempty"`
 }

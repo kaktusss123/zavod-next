@@ -935,3 +935,11 @@ func extractQueryPair(t *testing.T, rawQuery, k1, k2 string) (string, string) {
 	}
 	return vals.Get(k1), vals.Get(k2)
 }
+
+func TestServeRejectsNegativeColdArchiveAge(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	err := runServe(context.Background(), []string{"--cold-archive-age=-1h"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "--cold-archive-age") {
+		t.Fatalf("runServe(--cold-archive-age=-1h) = %v, want error mentioning --cold-archive-age", err)
+	}
+}

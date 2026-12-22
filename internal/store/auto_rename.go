@@ -34,52 +34,38 @@ func (s *Store) ReadSessionDialogue(ctx context.Context, sessionID string) ([]do
 			return mapSQLiteErr(err, "read session dialogue lookup")
 		}
 
-		rows, err := tx.QueryContext(ctx, `
-SELECT turn_id, payload_json
-FROM stream_events
-WHERE session_id = ?
-  AND stream_id = ?
-  AND kind = ?
-ORDER BY seq ASC`,
-			sessionID, rootStreamID(sessionID), string(domain.StreamEventKindMessage),
-		)
-		if err != nil {
-			return fmt.Errorf("query root dialogue events: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-
+		rootID := rootStreamID(sessionID)
 		parsed := make([]rawMessageEvent, 0, 16)
 		turnHasNonDeltaAssistant := make(map[string]bool)
 
-		for rows.Next() {
-			var turnID, rawJSON string
-			if err := rows.Scan(&turnID, &rawJSON); err != nil {
-				return fmt.Errorf("scan dialogue event: %w", err)
+		if err := s.iterateSessionEventsTx(ctx, tx, secretProjectionState{}, sessionID, 0, 0, false, func(ev domain.StreamEvent) (bool, error) {
+			if ev.StreamID != rootID || ev.Kind != domain.StreamEventKindMessage {
+				return true, nil
 			}
-			if domain.HasSecretMarkerJSON([]byte(rawJSON)) {
-				continue
+			if domain.HasSecretMarkerJSON(ev.PayloadJSON) {
+				return true, nil
 			}
 			var payload domain.MessageEventPayload
-			if err := json.Unmarshal([]byte(rawJSON), &payload); err != nil {
-				continue
+			if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
+				return true, nil
 			}
 			if payload.Origin == domain.MessageOriginUpdateResume || payload.Origin == domain.MessageOriginSubagentWake {
-				continue
+				return true, nil
 			}
 			role := strings.ToLower(strings.TrimSpace(payload.Role))
 			if role != "user" && role != "assistant" {
-				continue
+				return true, nil
 			}
-			if role == "assistant" && !payload.Delta && strings.TrimSpace(payload.Text) != "" && turnID != "" {
-				turnHasNonDeltaAssistant[turnID] = true
+			if role == "assistant" && !payload.Delta && strings.TrimSpace(payload.Text) != "" && ev.TurnID != "" {
+				turnHasNonDeltaAssistant[ev.TurnID] = true
 			}
 			parsed = append(parsed, rawMessageEvent{
-				turnID:  turnID,
+				turnID:  ev.TurnID,
 				role:    role,
 				payload: payload,
 			})
-		}
-		if err := rows.Err(); err != nil {
+			return true, nil
+		}); err != nil {
 			return fmt.Errorf("iterate dialogue events: %w", err)
 		}
 

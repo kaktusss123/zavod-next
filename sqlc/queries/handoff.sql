@@ -92,9 +92,10 @@ SET
 WHERE id = ? AND deleted_at IS NULL;
 
 -- name: GetMaxSessionEventSeq :one
-SELECT CAST(COALESCE(MAX(seq), 0) AS INTEGER) AS max_seq
-FROM stream_events
-WHERE session_id = ?;
+SELECT CAST(MAX(
+    COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0),
+    COALESCE((SELECT MAX(seq) FROM stream_events WHERE session_id = ?1), 0)
+) AS INTEGER) AS max_seq;
 
 -- name: HasQueuedMessages :one
 SELECT CAST(

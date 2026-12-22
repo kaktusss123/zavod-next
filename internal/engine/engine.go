@@ -565,6 +565,44 @@ func (e *Engine) NodeInfo(ctx context.Context) (domain.NodeInfo, error) {
 	return e.nodeInfo(ctx, false)
 }
 
+// IsIdleForStorageMaintenance reports whether the engine currently has no
+// active launches, turns, restarts, pending dialogs, running subagents, or
+// update-restart work in memory so SQLite storage maintenance can safely run
+// an idle-window VACUUM.
+func (e *Engine) IsIdleForStorageMaintenance(_ context.Context) bool {
+	e.stateMu.RLock()
+	if e.shuttingDown || e.updateRestartFrozen {
+		e.stateMu.RUnlock()
+		return false
+	}
+	e.stateMu.RUnlock()
+
+	e.sessionsMu.Lock()
+	if len(e.deletedRuntimes) > 0 {
+		e.sessionsMu.Unlock()
+		return false
+	}
+	runtimes := make([]*sessionRuntime, 0, len(e.sessions))
+	for _, rt := range e.sessions {
+		runtimes = append(runtimes, rt)
+	}
+	e.sessionsMu.Unlock()
+
+	for _, rt := range runtimes {
+		rt.mu.Lock()
+		busy := rt.launching || rt.restarting || rt.stopping || rt.turnActive || rt.dispatching ||
+			rt.queuePending || len(rt.openDialogs) > 0 || len(rt.runningSubagents) > 0 ||
+			rt.status == domain.SessionStatusRunning ||
+			rt.status == domain.SessionStatusStopping ||
+			rt.status == domain.SessionStatusWaitingInput
+		rt.mu.Unlock()
+		if busy {
+			return false
+		}
+	}
+	return true
+}
+
 func (e *Engine) isShuttingDown() bool {
 	e.stateMu.RLock()
 	defer e.stateMu.RUnlock()

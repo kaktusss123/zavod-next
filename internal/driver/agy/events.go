@@ -11,7 +11,10 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-const maxToolOutputBytes = 128 << 10
+const (
+	maxToolOutputBytes  = 128 << 10
+	maxBashRawArgsBytes = 16 << 10
+)
 
 type usageWire struct {
 	InputTokens       *int64 `json:"inputTokens"`
@@ -487,7 +490,11 @@ func (t *toolSnapshot) applyWithClock(update toolUpdate, content json.RawMessage
 	}
 	p.Status = mapToolCallStatus(update.Status, p.Status)
 	if input := firstText(rawValue(update.RawInput), rawValue(update.Args)); input != "" {
-		p.RawArguments = boundedText(input, maxToolOutputBytes)
+		limit := maxToolOutputBytes
+		if p.Category == domain.ToolCallCategoryBash {
+			limit = maxBashRawArgsBytes
+		}
+		p.RawArguments = boundedText(input, limit)
 	}
 	if p.Name == "update_steps" {
 		if entries, ok := parseUpdateStepsInput(update.RawInput); ok {

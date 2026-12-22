@@ -112,23 +112,73 @@ INSERT INTO stream_events (
     ?, ?, ?, ?, ?, ?, ?, ?
 );
 
--- name: DeleteSessionHistoryChunks :exec
+-- name: DeleteUnsealedSessionHistoryChunks :exec
 DELETE FROM session_history_chunks
+WHERE session_id = ?1
+  AND chunk_seq > COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0);
+
+-- name: ListSealedHistoryChunkPayloadsUpTo :many
+SELECT c.format_version, c.payload_flate
+FROM session_history_chunks c
+JOIN sessions s ON s.id = c.session_id
+WHERE c.session_id = ?1
+  AND s.compacted_through_seq > 0
+  AND c.chunk_seq <= s.compacted_through_seq
+  AND c.from_seq < ?2
+ORDER BY c.chunk_seq ASC;
+
+-- name: UpsertSessionSecretMark :exec
+INSERT INTO session_secret_marks (
+    session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq
+) VALUES (
+    ?, ?, ?, ?, ?
+)
+ON CONFLICT(session_id, stream_id, turn_id, tool_call_id) DO UPDATE SET
+    invalidate_through_seq = MIN(session_secret_marks.invalidate_through_seq, excluded.invalidate_through_seq);
+
+-- name: InsertSessionSecretChildStream :exec
+INSERT OR IGNORE INTO session_secret_child_streams (session_id, child_stream_id)
+VALUES (?, ?);
+
+-- name: ListSecretChildStreamsBySession :many
+SELECT child_stream_id
+FROM session_secret_child_streams
 WHERE session_id = ?;
 
 -- name: ListSecretMarksBySession :many
-SELECT se.stream_id AS stream_id,
-       se.turn_id AS turn_id,
-       se.secret_tool_call_id AS tool_call_id,
-       CAST(CASE WHEN MIN(se.seq) > 0 THEN MIN(se.seq) - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
-FROM stream_events se
-WHERE se.session_id = sqlc.arg(session_id)
-  AND se.secret_tool_call_id <> ''
-GROUP BY se.stream_id, se.turn_id, se.secret_tool_call_id;
+WITH combined AS (
+    SELECT sm.stream_id AS stream_id,
+           sm.turn_id AS turn_id,
+           sm.tool_call_id AS tool_call_id,
+           sm.invalidate_through_seq AS invalidate_through_seq
+    FROM session_secret_marks sm
+    WHERE sm.session_id = sqlc.arg(session_id)
+    UNION ALL
+    SELECT se.stream_id AS stream_id,
+           se.turn_id AS turn_id,
+           se.secret_tool_call_id AS tool_call_id,
+           CAST(CASE WHEN se.seq > 0 THEN se.seq - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
+    FROM stream_events se
+    WHERE se.session_id = sqlc.arg(session_id)
+      AND se.secret_tool_call_id <> ''
+)
+SELECT stream_id,
+       turn_id,
+       tool_call_id,
+       CAST(MIN(invalidate_through_seq) AS INTEGER) AS invalidate_through_seq
+FROM combined
+GROUP BY stream_id, turn_id, tool_call_id;
 
 -- name: HasSecretToolCall :one
 SELECT CAST(
     CASE WHEN EXISTS (
+        SELECT 1
+        FROM session_secret_marks sm
+        WHERE sm.session_id = sqlc.arg(session_id)
+          AND sm.stream_id = sqlc.arg(stream_id)
+          AND sm.turn_id = sqlc.arg(turn_id)
+          AND sm.tool_call_id = sqlc.arg(tool_call_id)
+    ) OR EXISTS (
         SELECT 1
         FROM stream_events se
         WHERE se.session_id = sqlc.arg(session_id)
