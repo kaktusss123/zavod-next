@@ -48,7 +48,12 @@ func TestInlineVisualTools(t *testing.T) {
 		return r.Content[0].(*mcp.TextContent).Text
 	}
 	guide := call("zavod_visualize_guide", map[string]any{})
-	if !strings.Contains(guide, "zavod_visualize") || !strings.Contains(guide, "--primary") || !strings.Contains(guide, dir) {
+	if !strings.Contains(guide, "zavod_visualize") ||
+		!strings.Contains(guide, "--primary") ||
+		!strings.Contains(guide, "--font-mono") ||
+		!strings.Contains(guide, "--focus-ring") ||
+		!strings.Contains(guide, "0.85rem") ||
+		!strings.Contains(guide, dir) {
 		t.Fatalf("missing visual instructions or sessionDir: %s", guide)
 	}
 	const html = "<button>Compare</button>"

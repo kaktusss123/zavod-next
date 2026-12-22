@@ -3,7 +3,13 @@ import { SvelteMap } from "svelte/reactivity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import StreamFeed from "../feed/StreamFeed.svelte";
 import type { FileContent, StreamEvent } from "../../gen/client.js";
-import { visualizationReader, visualizationToggle, type VisualizationReader } from "../../lib/visualization.js";
+import {
+  visualizationDocument,
+  visualizationReader,
+  visualizationThemeVars,
+  visualizationToggle,
+  type VisualizationReader,
+} from "../../lib/visualization.js";
 import { buildSixtyParagraphEvents, settleFrames } from "./readingFixtures.js";
 import { makeRootStream } from "./shellFixtures.js";
 
@@ -61,6 +67,10 @@ describe("visual replies", () => {
     cleanup();
     read.mockReset();
     onToggle.mockReset();
+    document.documentElement.style.removeProperty("--zavod-reading-font-size");
+    document.documentElement.style.removeProperty("--zavod-reading-font");
+    document.documentElement.style.removeProperty("--zavod-focus-ring");
+    document.documentElement.style.removeProperty("font-size");
   });
 
   it("keeps two isolated frames in the requested order within assistant Markdown", async () => {
@@ -373,5 +383,72 @@ describe("visual replies", () => {
     expect(panel.style.getPropertyValue("--frame-height")).toBe("120px");
     expect(panel.style.getPropertyValue("--visible-height")).toBe("120px");
     expect(toggle()).toBeNull();
+  });
+
+  it("matches host reading typography in srcdoc and falls back to host root font size", async () => {
+    document.documentElement.style.setProperty("font-size", "18px");
+    document.documentElement.style.setProperty("--zavod-reading-font-size", "19px");
+    document.documentElement.style.setProperty("--zavod-reading-font", "var(--font-mono)");
+    document.documentElement.style.setProperty("--zavod-focus-ring", "#e5c284");
+
+    await open(marker);
+    const frame = host.querySelector("iframe")!;
+    expect(frame.srcdoc).toContain("--reading-font-size:19px;");
+    expect(frame.srcdoc).toContain("--reading-font:var(--font-mono);");
+    expect(frame.srcdoc).toContain("--font-mono:");
+    expect(frame.srcdoc).toContain("--focus-ring:#e5c284;");
+    expect(frame.srcdoc).toContain("font-size:var(--reading-font-size)");
+    expect(frame.srcdoc).toContain("font-family:var(--reading-font);font-size:1rem;");
+    expect(frame.srcdoc).not.toContain("14px/1.5");
+
+    document.documentElement.style.removeProperty("--zavod-reading-font-size");
+    const fallbackVars = visualizationThemeVars();
+    expect(fallbackVars["--reading-font-size"]).toBe("18px");
+
+    document.documentElement.style.setProperty("--zavod-reading-font-size", "17px;}body{display:none}</style>");
+    const sanitized = visualizationDocument("<p>ok</p>");
+    expect(sanitized).toContain("--reading-font-size:17pxbodydisplay:none/style;");
+    expect(sanitized).not.toContain("17px;}body");
+  });
+
+  it("pushes live typography updates to mounted frames without reloading them", async () => {
+    document.documentElement.style.setProperty("--zavod-reading-font-size", "15px");
+    await open(marker);
+    const frame = host.querySelector("iframe")!;
+    const frameWindow = frame.contentWindow!;
+    const postSpy = vi.spyOn(frameWindow, "postMessage");
+
+    frame.dispatchEvent(new Event("load"));
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "zavod-viz-theme",
+        vars: expect.objectContaining({ "--reading-font-size": "15px" }),
+      }),
+      "*",
+    );
+
+    // Unchanged resize must not emit redundant theme messages.
+    window.dispatchEvent(new Event("resize"));
+    await settleFrames();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    // Updating reading size/font on <html> pushes a live theme update without remounting the iframe.
+    document.documentElement.style.setProperty("--zavod-reading-font-size", "21px");
+    document.documentElement.style.setProperty("--zavod-reading-font", '"Avenir Next", sans-serif');
+    await settleFrames();
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    expect(postSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "zavod-viz-theme",
+        vars: expect.objectContaining({
+          "--reading-font-size": "21px",
+          "--reading-font": '"Avenir Next", sans-serif',
+        }),
+      }),
+      "*",
+    );
+    expect(host.querySelector("iframe")?.contentWindow).toBe(frameWindow);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
