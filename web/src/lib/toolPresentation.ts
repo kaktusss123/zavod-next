@@ -1,5 +1,6 @@
 import {
   classifySubagentControlTool,
+  formatRussianStepCount,
   formatToolSummary,
   isSubagentLaunchTool,
   redactSecretsInSummary,
@@ -58,10 +59,23 @@ export interface ActiveActionCaption {
   readonly detail: string;
 }
 
+export type ToolDisplayCategory = ToolCallCategory | "wait" | "skill";
+
+export interface SkillReadInfo {
+  readonly name: string;
+  readonly rawPath: string;
+  readonly displayPath: string;
+}
+
 export type ExpandedActionEntry =
   | { readonly kind: "action"; readonly action: XRayActionItem }
   | {
       readonly kind: "read_batch";
+      readonly id: string;
+      readonly tools: readonly XRayToolCall[];
+    }
+  | {
+      readonly kind: "skill_batch";
       readonly id: string;
       readonly tools: readonly XRayToolCall[];
     };
@@ -1539,10 +1553,251 @@ function parseSchedule(tool: XRayToolCall) {
 }
 
 const SHELL_BOILERPLATE_PROGS = new Set(["export", "unset", "set", "shopt", "setopt"]);
+const SKILL_MD_HINT_RE = /skill\.md/i;
+const SKILL_PATH_RE = /(?:^|\/)skills\/(?:[^/]+\/)*([^/]+)\/SKILL\.md(?::\d+(?:-\d+)?)?$/i;
+const SHELL_READ_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  head: new Set(["-n", "-c", "--lines", "--bytes"]),
+  tail: new Set(["-n", "-c", "--lines", "--bytes"]),
+  sed: new Set(["-e", "-f", "--expression", "--file"]),
+  nl: new Set(["-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w"]),
+  bat: new Set([
+    "-l",
+    "--language",
+    "-r",
+    "--line-range",
+    "--style",
+    "--theme",
+    "--color",
+    "--paging",
+    "--tabs",
+    "--wrap",
+    "--file-name",
+  ]),
+};
 const DISPLAY_CATEGORY_CACHE_MAX = 4096;
 const DISPLAY_CATEGORY_MAX_KEY_LEN = 4096;
-const displayCategoryByTool = new WeakMap<XRayToolCall, ToolCallCategory | "wait">();
+const displayCategoryByTool = new WeakMap<XRayToolCall, ToolDisplayCategory>();
+const skillReadByTool = new WeakMap<XRayToolCall, SkillReadInfo | null>();
 const bashDisplayCategoryByKey = new Map<string, ToolCallCategory>();
+
+function resolveRelativePath(baseDir: string | undefined, target: string): string {
+  const cleanTarget = target.trim().replace(/^["'`]+|["'`]+$/g, "");
+  if (!baseDir || !cleanTarget) return cleanTarget;
+  if (
+    cleanTarget.startsWith("/") ||
+    cleanTarget.startsWith("~") ||
+    cleanTarget.startsWith("$HOME") ||
+    /^[A-Za-z]:[\\/]/.test(cleanTarget)
+  ) {
+    return cleanTarget;
+  }
+  const cleanBase = baseDir.trim().replace(/^["'`]+|["'`]+$/g, "").replace(/\/+$/, "");
+  if (!cleanBase) return cleanTarget;
+  return `${cleanBase}/${cleanTarget.replace(/^\.\//, "")}`;
+}
+
+export function parseSkillPath(rawPath: string): SkillReadInfo | null {
+  if (!rawPath || !SKILL_MD_HINT_RE.test(rawPath)) return null;
+  const safe = collapseWs(redactSecretsInSummary(rawPath));
+  let cleaned = safe.replace(FILE_PREFIX_RE, "").trim();
+  cleaned = cleaned.replace(/^["'`]+|["'`]+$/g, "").trim().replace(/\\/g, "/");
+  const match = SKILL_PATH_RE.exec(cleaned);
+  if (!match) return null;
+  const name = match[1]?.trim() ?? "";
+  if (!name || name === "." || name === "..") return null;
+  const displayPath = cleaned
+    .replace(/^(?:\.\.\/)+/, "")
+    .replace(/^\/?(?:Users|home)\/[^/]+(?=\/|$)/, "~")
+    .replace(/^\/?root(?=\/|$)/, "~");
+  return {
+    name,
+    rawPath: cleaned,
+    displayPath,
+  };
+}
+
+function extractCodexReadActionPath(
+  rawArguments: string | undefined,
+  fallbackCwd?: string,
+): string | null {
+  if (!rawArguments || !SKILL_MD_HINT_RE.test(rawArguments)) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawArguments);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    const cwd = typeof rec.cwd === "string" && rec.cwd.trim() ? rec.cwd.trim() : fallbackCwd;
+    if (Array.isArray(rec.actions) && rec.actions.length === 1) {
+      const action = rec.actions[0];
+      if (action && typeof action === "object" && !Array.isArray(action)) {
+        const actionRec = action as Record<string, unknown>;
+        if (actionRec.type === "read" && typeof actionRec.path === "string" && actionRec.path.trim()) {
+          return resolveRelativePath(cwd, actionRec.path.trim());
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function extractShellSkillReadPath(rawCommand: string, cwd?: string): string | null {
+  if (!rawCommand || !SKILL_MD_HINT_RE.test(rawCommand)) return null;
+  const unwrapped = unwrapShellCommand(rawCommand);
+  try {
+    const rawSegs = splitShellSegments(unwrapped);
+    let cdDir: string | null = null;
+    let targetSeg: AnalyzedSegment | null = null;
+
+    for (const rawSeg of rawSegs) {
+      const seg = analyzeSegment(rawSeg);
+      if (seg.words.length === 0 || isEchoSeparator(seg)) continue;
+      if (UNEXPECTED_LEADING.has(seg.words[seg.progAt]?.raw ?? "")) return null;
+      if (seg.compound || seg.heredoc) return null;
+      if (SHELL_BOILERPLATE_PROGS.has(seg.prog) && targetSeg === null) continue;
+      if (isSimpleCdSegment(seg)) {
+        const dir = seg.cmdWords[1]?.value ?? null;
+        if (targetSeg === null) {
+          cdDir = dir ? resolveRelativePath(cdDir ?? cwd, dir) : cdDir;
+          continue;
+        }
+        if (cdDir !== null && dir && resolveRelativePath(cwd, dir) === cdDir) continue;
+        return null;
+      }
+      if (targetSeg !== null) return null;
+      targetSeg = seg;
+    }
+
+    if (!targetSeg || !SHELL_READ_PROGS.has(targetSeg.prog)) return null;
+
+    const restAfterCmd = targetSeg.words.slice(targetSeg.progAt);
+    for (let i = 0; i < restAfterCmd.length; i += 1) {
+      const w = restAfterCmd[i]!;
+      if (w.raw === "|") {
+        const nextProg = progBase(restAfterCmd[i + 1]?.value ?? "");
+        if (!SHELL_READ_PROGS.has(nextProg)) return null;
+      } else if (/^\d?>/.test(w.raw)) {
+        return null;
+      }
+    }
+
+    const prog = targetSeg.prog;
+    const valueFlags = SHELL_READ_VALUE_FLAGS[prog];
+    const positional: string[] = [];
+    let sedHasExplicitExpr = false;
+    let afterDoubleDash = false;
+
+    for (let i = 1; i < targetSeg.cmdWords.length; i += 1) {
+      const word = targetSeg.cmdWords[i]!;
+      const val = word.value;
+      if (!afterDoubleDash && val === "--") {
+        afterDoubleDash = true;
+        continue;
+      }
+      if (!afterDoubleDash && (isFlag(val) || /^-\d+$/.test(val))) {
+        if (prog === "sed") {
+          if (
+            /^-[A-Za-z]*i/.test(val) ||
+            val === "--in-place" ||
+            val.startsWith("--in-place=")
+          ) {
+            return null;
+          }
+          if (val === "-e" || val === "-f" || val === "--expression" || val === "--file") {
+            sedHasExplicitExpr = true;
+          } else if (
+            val.startsWith("-e") ||
+            val.startsWith("-f") ||
+            val.startsWith("--expression=") ||
+            val.startsWith("--file=")
+          ) {
+            sedHasExplicitExpr = true;
+            continue;
+          }
+        }
+        if (valueFlags?.has(val)) {
+          i += 1;
+        }
+        continue;
+      }
+      positional.push(val);
+    }
+
+    const files =
+      prog === "sed" && !sedHasExplicitExpr && positional.length >= 2
+        ? positional.slice(1)
+        : positional;
+
+    if (files.length !== 1) return null;
+    return resolveRelativePath(cdDir ?? cwd, files[0]!);
+  } catch {
+    return null;
+  }
+}
+
+export function extractSkillRead(tool: XRayToolCall): SkillReadInfo | null {
+  if (tool.category !== "read" && tool.category !== "bash") return null;
+  const cached = skillReadByTool.get(tool);
+  if (cached !== undefined) return cached;
+
+  let result: SkillReadInfo | null = null;
+  const codexPath = extractCodexReadActionPath(tool.rawArguments, tool.cwd);
+  if (codexPath) {
+    result = parseSkillPath(codexPath);
+  }
+
+  if (!result && tool.category === "read") {
+    const argPath = extractRawArgField(tool.rawArguments, [
+      "path",
+      "file_path",
+      "filePath",
+      "Path",
+      "TargetFile",
+    ]);
+    if (argPath) {
+      result =
+        parseSkillPath(argPath) ??
+        parseSkillPath(resolveRelativePath(tool.cwd, argPath));
+    }
+    if (!result && tool.summary) {
+      const strippedSummary = tool.summary
+        .trim()
+        .replace(FILE_PREFIX_RE, "")
+        .trim()
+        .replace(/^["'`]+|["'`]+$/g, "")
+        .trim();
+      result =
+        parseSkillPath(strippedSummary) ??
+        parseSkillPath(resolveRelativePath(tool.cwd, strippedSummary));
+      if (!result) {
+        const shellPath = extractShellSkillReadPath(tool.summary, tool.cwd);
+        if (shellPath) result = parseSkillPath(shellPath);
+      }
+    }
+    if (!result && tool.rawArguments) {
+      const cmd = extractRawArgField(tool.rawArguments, [
+        "command",
+        "cmd",
+        "CommandLine",
+        "script",
+        "argv",
+      ]);
+      if (cmd) {
+        const shellPath = extractShellSkillReadPath(cmd, tool.cwd);
+        if (shellPath) result = parseSkillPath(shellPath);
+      }
+    }
+  } else if (!result) {
+    const rawCmd = resolveToolRawInput(tool);
+    const shellPath = extractShellSkillReadPath(rawCmd, tool.cwd);
+    if (shellPath) {
+      result = parseSkillPath(shellPath);
+    }
+  }
+
+  skillReadByTool.set(tool, result);
+  return result;
+}
 
 function isSimpleCdSegment(seg: AnalyzedSegment): boolean {
   return (
@@ -1602,13 +1857,15 @@ function resolveShellDisplayCategory(rawCommand: string): ToolCallCategory {
   }
 }
 
-export function resolveToolDisplayCategory(tool: XRayToolCall): ToolCallCategory | "wait" {
+export function resolveToolDisplayCategory(tool: XRayToolCall): ToolDisplayCategory {
   const cached = displayCategoryByTool.get(tool);
   if (cached !== undefined) return cached;
 
-  let result: ToolCallCategory | "wait";
+  let result: ToolDisplayCategory;
   if (parseSchedule(tool)) {
     result = "wait";
+  } else if (extractSkillRead(tool)) {
+    result = "skill";
   } else if (tool.category !== "bash") {
     result = tool.category;
   } else {
@@ -1825,10 +2082,20 @@ export function formatToolStation(
   let moreScriptCount = 0;
   const collabAction = classifySubagentControlTool(tool);
   const schedule = parseSchedule(tool);
+  const skillRead = extractSkillRead(tool);
 
   if (schedule) {
     verb = "WAIT";
     subjectParts = [{ text: schedule.delay, tone: "bright" }];
+  } else if (skillRead) {
+    verb = "SKILL";
+    subjectParts = [{ text: skillRead.name, tone: "bright" }];
+    if (tool.category === "bash") {
+      const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
+      for (const c of parsed.context) addChip(c);
+      scriptLines = parsed.scriptLines;
+      moreScriptCount = parsed.moreScriptCount;
+    }
   } else if (tool.category === "bash") {
     const parsed = parseShellCommand(rawInput, tool.output, tool.exitCode);
     if (parsed.parsed) {
@@ -1947,15 +2214,17 @@ export function formatToolStation(
 
   const visibleSubject = subjectParts.map((p) => p.text).join("").trim();
   const rawTooltip =
-    collabAction !== null
-      ? (collabAction === "send"
+    skillRead !== null
+      ? skillRead.displayPath
+      : collabAction !== null
+        ? (collabAction === "send"
+            ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
+            : "")
+        : tool.category === "subagent"
           ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
-          : "")
-      : tool.category === "subagent"
-        ? (extractSubagentDescriptor(tool, childStreamTitle).task ?? "")
-        : tool.name.toLowerCase() === "define_subagent"
-          ? (parseDefineSubagentArgs(tool.rawArguments)?.description ?? "")
-          : safeSummary;
+          : tool.name.toLowerCase() === "define_subagent"
+            ? (parseDefineSubagentArgs(tool.rawArguments)?.description ?? "")
+            : safeSummary;
   const fullTooltip =
     rawTooltip &&
     rawTooltip.trim() !== visibleSubject &&
@@ -1984,6 +2253,8 @@ export function extractToolDisplayPath(tool: XRayToolCall): string {
 export function formatActiveActionCaption(tool: XRayToolCall): ActiveActionCaption {
   const schedule = parseSchedule(tool);
   if (schedule) return { verb: "Жду", detail: schedule.delay };
+  const skillRead = extractSkillRead(tool);
+  if (skillRead) return { verb: "Читаю скилл", detail: truncateText(skillRead.name, 48) };
   const rawInput = resolveToolRawInput(tool);
   const safeSummary = tool.summary?.trim()
     ? formatToolSummary(tool)
@@ -2155,10 +2426,9 @@ export function selectActiveSeriesEntry(
   };
 }
 
-function isGroupableRead(action: XRayActionItem): action is XRayToolCall {
+function isGroupableToolBase(action: XRayActionItem): action is XRayToolCall {
   return (
     action.kind === "tool_call" &&
-    action.category === "read" &&
     action.status === "completed" &&
     !action.error &&
     !action.childStreamId &&
@@ -2167,14 +2437,16 @@ function isGroupableRead(action: XRayActionItem): action is XRayToolCall {
 }
 
 /**
- * Collapses consecutive completed `read` tool calls (2+) into a single expandable
- * batch entry so long read bursts stay scannable without losing access to any file.
+ * Collapses consecutive completed skill reads (2+) and consecutive completed
+ * ordinary `read` tool calls (2+) into separate expandable batch entries so
+ * loaded skills stay distinct and scannable alongside file reads.
  */
 export function groupExpandedActions(
   actions: readonly XRayActionItem[],
 ): ExpandedActionEntry[] {
   const result: ExpandedActionEntry[] = [];
   let readRun: XRayToolCall[] = [];
+  let skillRun: XRayToolCall[] = [];
 
   const flushReads = () => {
     if (readRun.length === 0) return;
@@ -2190,15 +2462,39 @@ export function groupExpandedActions(
     readRun = [];
   };
 
-  for (const action of actions) {
-    if (isGroupableRead(action)) {
-      readRun.push(action);
+  const flushSkills = () => {
+    if (skillRun.length === 0) return;
+    if (skillRun.length === 1) {
+      result.push({ kind: "action", action: skillRun[0] });
     } else {
-      flushReads();
-      result.push({ kind: "action", action });
+      result.push({
+        kind: "skill_batch",
+        id: `skill-batch:${skillRun[0].id}:${skillRun.length}`,
+        tools: skillRun,
+      });
     }
+    skillRun = [];
+  };
+
+  for (const action of actions) {
+    if (isGroupableToolBase(action)) {
+      if (extractSkillRead(action) !== null) {
+        flushReads();
+        skillRun.push(action);
+        continue;
+      }
+      if (action.category === "read") {
+        flushSkills();
+        readRun.push(action);
+        continue;
+      }
+    }
+    flushReads();
+    flushSkills();
+    result.push({ kind: "action", action });
   }
   flushReads();
+  flushSkills();
   return result;
 }
 
@@ -2208,4 +2504,68 @@ export function formatRussianFileCount(count: number): string {
   if (mod10 === 1 && mod100 !== 11) return `${count} файл`;
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} файла`;
   return `${count} файлов`;
+}
+
+export function formatRussianSkillCount(count: number): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return `${count} скилл`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${count} скилла`;
+  return `${count} скиллов`;
+}
+
+export function extractUniqueSkillNames(tools: readonly XRayToolCall[]): string[] {
+  const names: string[] = [];
+  for (const t of tools) {
+    const skill = extractSkillRead(t);
+    if (skill && !names.includes(skill.name)) {
+      names.push(skill.name);
+    }
+  }
+  return names;
+}
+
+const MAX_INLINE_SKILL_NAMES = 3;
+
+export function formatActionGroupSummary(
+  actions: readonly XRayActionItem[],
+  fallbackSummary: string,
+): string {
+  const tools = actions.filter((a): a is XRayToolCall => a.kind === "tool_call");
+  if (tools.length === 0) return fallbackSummary;
+
+  const categories: ToolDisplayCategory[] = [];
+  const skillNames: string[] = [];
+  let hasBash = false;
+  let hasRead = false;
+  let hasSearch = false;
+
+  for (const t of tools) {
+    const mayBeSkill =
+      (t.summary !== undefined && SKILL_MD_HINT_RE.test(t.summary)) ||
+      (t.rawArguments !== undefined && SKILL_MD_HINT_RE.test(t.rawArguments));
+    if (t.category === "bash" && !mayBeSkill && hasBash && hasRead && hasSearch) {
+      continue;
+    }
+    const cat = resolveToolDisplayCategory(t);
+    if (cat === "bash") hasBash = true;
+    else if (cat === "read") hasRead = true;
+    else if (cat === "search") hasSearch = true;
+    if (!categories.includes(cat)) categories.push(cat);
+    if (cat === "skill") {
+      const skill = extractSkillRead(t);
+      if (skill && !skillNames.includes(skill.name)) {
+        skillNames.push(skill.name);
+      }
+    }
+  }
+
+  const formattedCategories = categories.map((cat) => {
+    if (cat !== "skill" || skillNames.length === 0) return cat;
+    const preview = skillNames.slice(0, MAX_INLINE_SKILL_NAMES);
+    const extra = skillNames.length - preview.length;
+    return `skill (${preview.join(", ")}${extra > 0 ? ` +${extra}` : ""})`;
+  });
+
+  return `${formatRussianStepCount(actions.length)} · ${formattedCategories.join(", ")}`;
 }
