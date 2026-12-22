@@ -261,7 +261,7 @@ describe("SessionCard unified footer link layout", () => {
   it("uses the same expanded footer row on snoozed cards with links", async () => {
     const snooze = new SnoozeStore();
     try {
-      snooze.snoozeTimed("node-local", "sess-snoozed", Date.parse("2026-12-22T10:00:00Z"));
+      snooze.snoozeTimed("node-local", "sess-snoozed", Date.now() + 3_600_000);
       const host = mountCard(
         makeSummary({
           id: "sess-snoozed",
