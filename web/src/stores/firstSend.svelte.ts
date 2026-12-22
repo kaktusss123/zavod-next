@@ -36,8 +36,11 @@ import {
   type FirstSendDraft,
   type FirstSendFile,
   type FirstSendHandoff,
+  type FirstSendIssue,
   type NewSessionDefaults,
+  type PendingLaunchPhase,
   type PersistedFirstSendAttemptLink,
+  type SidebarPendingLaunch,
   type TextSelection,
 } from "../lib/firstSendState.js";
 import {
@@ -59,6 +62,7 @@ import {
   isPermissionModeKind,
 } from "../lib/permissionModes.js";
 import { UPLOAD_CANCELED_MESSAGE } from "../lib/sessionUploads.js";
+import { sessionAddressKey } from "../lib/sessionList.js";
 import { uuidv7 } from "../lib/uuidv7.js";
 
 export const FIRST_SEND_DRAFT_STORAGE_KEY = "zavod.firstSendDraft.v1";
@@ -261,6 +265,48 @@ const REPLACEABLE_STATUSES = new Set<FirstSendFile["status"]>([
   "uncertain",
 ]);
 
+function nowIso(): string {
+  return new Date(Date.now()).toISOString();
+}
+
+function derivePendingLaunchTitle(
+  explicitTitle: string | undefined,
+  text: string,
+): string {
+  const trimmedTitle = explicitTitle?.trim();
+  if (trimmedTitle) return trimmedTitle;
+  const compact = text.trim().replace(/\s+/g, " ");
+  if (compact) {
+    return compact.length > 60 ? `${compact.slice(0, 60).trimEnd()}…` : compact;
+  }
+  return "Новая сессия";
+}
+
+function projectPathBasename(path: string | undefined): string | undefined {
+  if (!path) return undefined;
+  const trimmed = path.replace(/[\\/]+$/, "");
+  if (!trimmed) return undefined;
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] || trimmed;
+}
+
+interface BackgroundLaunchRecord {
+  readonly createCommandId: string;
+  readonly nodeId: string;
+  readonly nodeEpoch: string | null;
+  readonly createRequest: Readonly<Schemas["CreateSessionRequest"]>;
+  readonly text: string;
+  readonly files: FirstSendFile[];
+  readonly createdAt: string;
+  sessionId: string | null;
+  inputCommandId: string | null;
+  phase: PendingLaunchPhase;
+  error: string | null;
+  issue: FirstSendIssue | null;
+  createUncertain: boolean;
+  preparationError: Schemas["ProjectPreparationError"] | null;
+}
+
 /**
  * Single in-memory owner of the home first-send draft and sequential
  * create -> upload -> send pipeline. Cross-reload command reconciliation is
@@ -271,11 +317,18 @@ export class FirstSendStore {
   files = $state<FirstSendFile[]>([]);
   pendingAttachmentNames = $state<string[]>([]);
   attempt = $state<FirstSendAttempt | null>(null);
+  attemptCreatedAt = $state<string | null>(null);
   activity = $state<"idle" | "submitting" | "reconciling">("idle");
   onHomeView = $state(true);
   lastCompletedHandoff = $state.raw<FirstSendHandoff | null>(null);
   recoveryNotice = $state<string | null>(null);
   preparationError = $state<Schemas["ProjectPreparationError"] | null>(null);
+  backgroundLaunches = $state<BackgroundLaunchRecord[]>([]);
+  recentlyDispatchedKeys = $state<Record<string, true>>({});
+  private readonly recentlyDispatchedTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
+  private readonly backgroundUploadControllers: Record<string, AbortController> =
+    Object.create(null);
   private syncPreferences = $state({
     worktree: readSyncPreference("worktree"),
     checkout: readSyncPreference("checkout"),
@@ -341,6 +394,59 @@ export class FirstSendStore {
     this.attempt !== null &&
       (this.attemptNeedsRecovery || this.activity !== "submitting"),
   );
+
+  pendingSidebarLaunches = $derived.by<readonly SidebarPendingLaunch[]>(() => {
+    const out: SidebarPendingLaunch[] = [];
+    const cur = this.attempt;
+    if (cur && (this.activity === "submitting" || this.showRecoveryPanel)) {
+      const hasError =
+        this.showRecoveryPanel &&
+        Boolean(cur.issue || this.recoveryNotice || this.preparationError);
+      const phase: PendingLaunchPhase = hasError
+        ? "error"
+        : cur.input.kind === "accepted"
+          ? "dispatching"
+          : "creating";
+      const projectPaths = cur.createRequest?.projectPaths ?? this.draft.projectPaths;
+      out.push({
+        key: cur.createCommandId,
+        createCommandId: cur.createCommandId,
+        nodeId: cur.nodeId,
+        sessionId: cur.sessionId,
+        title: derivePendingLaunchTitle(
+          cur.createRequest?.title ?? this.draft.title,
+          this.draft.text,
+        ),
+        harness: cur.createRequest?.harness ?? this.draft.harness ?? "",
+        projectCount: projectPaths.length,
+        firstProjectName: projectPathBasename(projectPaths[0]),
+        createdAt: this.attemptCreatedAt ?? nowIso(),
+        phase,
+        error: hasError
+          ? (cur.issue?.message ?? this.recoveryNotice ?? "Не удалось запустить сессию.")
+          : null,
+        source: "primary",
+      });
+    }
+    for (const launch of this.backgroundLaunches) {
+      const projectPaths = launch.createRequest.projectPaths ?? [];
+      out.push({
+        key: launch.createCommandId,
+        createCommandId: launch.createCommandId,
+        nodeId: launch.nodeId,
+        sessionId: launch.sessionId,
+        title: derivePendingLaunchTitle(launch.createRequest.title, launch.text),
+        harness: launch.createRequest.harness,
+        projectCount: projectPaths.length,
+        firstProjectName: projectPathBasename(projectPaths[0]),
+        createdAt: launch.createdAt,
+        phase: launch.phase,
+        error: launch.error,
+        source: "background",
+      });
+    }
+    return out;
+  });
 
   isInputFrozen = $derived.by<boolean>(() => {
     const cur = this.attempt;
@@ -868,12 +974,417 @@ export class FirstSendStore {
       input: { kind: "idle" },
       issue: null,
     };
+    this.attemptCreatedAt = nowIso();
     this.pendingAttachmentNames = [];
     this.restoredAttemptLink = null;
     this.recoveryNotice = null;
     this.preparationError = null;
     this.persistDraft();
     return this.continueAttempt();
+  }
+
+  /**
+   * Freezes the current draft into an independent background launch, clears
+   * the home form immediately so the user can queue the next session without
+   * waiting, and drives create -> upload -> input asynchronously.
+   */
+  async submitInBackground(): Promise<FirstSendActionResult> {
+    if (this.activity !== "idle" || this.attempt !== null) {
+      return { kind: "busy" };
+    }
+    if (!this.isConnected()) return { kind: "invalid", reason: DISCONNECTED_REASON };
+
+    const node = this.draft.nodeId ? this.getNode(this.draft.nodeId) : undefined;
+    const route = node ? this.getRoute?.(node.nodeId) : undefined;
+    const checked = validateLaunchDraft(this.draft, node, this.files, this.syncRepos, route);
+    if (!checked.ok) return { kind: "invalid", reason: checked.reason };
+
+    if (!this.hasUnoptimizedPendingImages()) {
+      const budget = this.checkInlineImageBudget();
+      if (!budget.ok) {
+        return { kind: "invalid", reason: budget.message };
+      }
+    }
+
+    const nodeEpoch =
+      route?.kind === "addressed"
+        ? route.nodeEpoch
+        : (node?.nodeEpoch?.trim() ?? "");
+    const createCommandId = this.generateId();
+    const record: BackgroundLaunchRecord = {
+      createCommandId,
+      nodeId: node!.nodeId,
+      nodeEpoch: nodeEpoch || null,
+      createRequest: checked.request,
+      text: this.draft.text,
+      files: this.files
+        .filter((f) => f.status !== "removed")
+        .map((f) => ({ ...f })),
+      createdAt: nowIso(),
+      sessionId: null,
+      inputCommandId: null,
+      phase: "creating",
+      error: null,
+      issue: null,
+      createUncertain: false,
+      preparationError: null,
+    };
+
+    this.backgroundLaunches = [record, ...this.backgroundLaunches];
+    this.resetAttemptState(true, node!.nodeId);
+    this.clearPersistedDraft();
+    void this.runBackgroundLaunch(createCommandId);
+    return { kind: "background_started", createCommandId };
+  }
+
+  getBackgroundLaunch(createCommandId: string): BackgroundLaunchRecord | undefined {
+    return this.backgroundLaunches.find((item) => item.createCommandId === createCommandId);
+  }
+
+  retryBackgroundLaunch(createCommandId: string): void {
+    const existing = this.getBackgroundLaunch(createCommandId);
+    if (!existing || existing.phase !== "error") return;
+    this.patchBackgroundLaunch(createCommandId, {
+      phase: "creating",
+      error: null,
+      issue: null,
+      preparationError: null,
+    });
+    void this.runBackgroundLaunch(createCommandId);
+  }
+
+  dismissBackgroundLaunch(createCommandId: string): void {
+    const existing = this.getBackgroundLaunch(createCommandId);
+    if (!existing) return;
+    for (const file of existing.files) {
+      const ctrlKey = `${createCommandId}\u0000${file.attachmentId}`;
+      const ctrl = this.backgroundUploadControllers[ctrlKey];
+      if (ctrl) {
+        delete this.backgroundUploadControllers[ctrlKey];
+        ctrl.abort();
+      }
+    }
+    this.backgroundLaunches = this.backgroundLaunches.filter(
+      (item) => item.createCommandId !== createCommandId,
+    );
+  }
+
+  restoreBackgroundLaunchToDraft(createCommandId: string): boolean {
+    const existing = this.getBackgroundLaunch(createCommandId);
+    if (!existing || existing.phase !== "error") return false;
+    if (
+      this.activity !== "idle" ||
+      this.attempt !== null ||
+      this.draft.text.trim().length > 0 ||
+      this.files.some((f) => f.status !== "removed")
+    ) {
+      return false;
+    }
+    const req = existing.createRequest;
+    const node = this.getNode(existing.nodeId);
+    const baseDraft: FirstSendDraft = {
+      ...createEmptyFirstSendDraft(),
+      text: existing.text,
+      nodeId: existing.nodeId,
+      projectPaths: [...(req.projectPaths ?? [])],
+      baseByProject: { ...(req.baseByProject ?? {}) },
+      worktreeBranch: req.worktreeBranch ?? "",
+      harness: req.harness,
+      modelId: req.modelId ?? null,
+      thinkingLevel: req.thinkingLevel ?? null,
+      serviceTier: req.serviceTier ?? null,
+      permissionMode: req.permissionMode ?? null,
+      title: req.title ?? "",
+      task: req.task ? { ...req.task } : null,
+      launchChoiceExplicit: true,
+    };
+    this.draft = node
+      ? reconcileDraftWithCapabilities(
+          baseDraft,
+          node.capabilities,
+          this.getPreferredPermissionModes(),
+          this.getNewSessionDefaults(node.nodeId),
+        )
+      : baseDraft;
+    this.files = existing.files.map((f) => ({ ...f }));
+    this.pendingAttachmentNames = [];
+    if (existing.sessionId !== null || existing.createUncertain) {
+      this.attempt = {
+        nodeId: existing.nodeId,
+        nodeEpoch: existing.nodeEpoch,
+        createCommandId: existing.createCommandId,
+        createRequest: existing.createRequest,
+        sessionId: existing.sessionId,
+        createUncertain: existing.createUncertain,
+        createConflict: null,
+        input: existing.inputCommandId
+          ? {
+              kind: "uncertain",
+              commandId: existing.inputCommandId,
+              pending: freezePendingInput(
+                existing.inputCommandId,
+                existing.text,
+                existing.files.flatMap((f) => (f.status === "accepted" && f.ref ? [f.ref] : [])),
+              ),
+            }
+          : { kind: "idle" },
+        issue:
+          existing.issue ??
+          (existing.error
+            ? { code: "internal_error", message: existing.error }
+            : null),
+      };
+      this.attemptCreatedAt = existing.createdAt;
+      this.attemptNeedsRecovery = true;
+      this.recoveryNotice = null;
+      this.preparationError = null;
+    } else {
+      this.attempt = null;
+      this.attemptCreatedAt = null;
+      this.attemptNeedsRecovery = false;
+      this.preparationError = existing.preparationError;
+      this.recoveryNotice = existing.preparationError ? null : existing.error;
+    }
+    this.dismissBackgroundLaunch(createCommandId);
+    this.persistDraft();
+    return true;
+  }
+
+  private patchBackgroundLaunch(
+    createCommandId: string,
+    patch: Partial<BackgroundLaunchRecord>,
+  ): void {
+    this.backgroundLaunches = this.backgroundLaunches.map((item) =>
+      item.createCommandId === createCommandId ? { ...item, ...patch } : item,
+    );
+  }
+
+  private markRecentlyDispatched(nodeId: string, sessionId: string): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const prevTimer = this.recentlyDispatchedTimers[key];
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+    }
+    this.recentlyDispatchedKeys = { ...this.recentlyDispatchedKeys, [key]: true };
+    if (typeof setTimeout === "undefined") return;
+    this.recentlyDispatchedTimers[key] = setTimeout(() => {
+      delete this.recentlyDispatchedTimers[key];
+      if (key in this.recentlyDispatchedKeys) {
+        const next = { ...this.recentlyDispatchedKeys };
+        delete next[key];
+        this.recentlyDispatchedKeys = next;
+      }
+    }, 3000);
+  }
+
+  private async runBackgroundLaunch(createCommandId: string): Promise<void> {
+    const current = () => this.getBackgroundLaunch(createCommandId);
+    let record = current();
+    if (!record) return;
+
+    const offlineReason = this.checkTargetOnline(record.nodeId);
+    if (offlineReason) {
+      this.patchBackgroundLaunch(createCommandId, {
+        phase: "error",
+        error: offlineReason,
+      });
+      return;
+    }
+
+    // Optimize images if needed and verify inline image budget before creating.
+    const nextFiles = [...record.files];
+    for (let i = 0; i < nextFiles.length; i++) {
+      const item = nextFiles[i]!;
+      if (
+        item.status === "pending" &&
+        item.file !== null &&
+        isOptimizableImageFile(item.file) &&
+        !this.optimizedFiles.has(item.file)
+      ) {
+        try {
+          const optimized = await this.optimizeImage(item.file);
+          if (!current()) return;
+          this.optimizedFiles.add(optimized);
+          nextFiles[i] = { ...item, file: optimized };
+        } catch {
+          // Keep original file if optimization fails.
+        }
+      }
+    }
+    this.patchBackgroundLaunch(createCommandId, { files: nextFiles });
+    const budgetItems: InlineImageBudgetItem[] = [];
+    for (const item of nextFiles) {
+      if (item.status === "removed") continue;
+      if (item.status === "accepted" && item.ref) {
+        budgetItems.push({
+          name: item.ref.name,
+          sizeBytes: item.ref.sizeBytes,
+          mimeType: item.ref.mimeType,
+        });
+      } else if (item.file) {
+        budgetItems.push({
+          name: item.file.name || "Вложение",
+          sizeBytes: item.file.size,
+          mimeType: item.file.type || "application/octet-stream",
+        });
+      }
+    }
+    const budget = validateInlineImageBudget(budgetItems);
+    if (!budget.ok) {
+      this.patchBackgroundLaunch(createCommandId, {
+        phase: "error",
+        error: budget.message,
+      });
+      return;
+    }
+
+    record = current();
+    if (!record) return;
+
+    // Step 1: Create session if not yet confirmed.
+    let sessionId = record.sessionId;
+    if (!sessionId) {
+      try {
+        const res = await this.api.createSession(
+          record.nodeId,
+          record.createCommandId,
+          record.createRequest,
+        );
+        if (!current()) return;
+        sessionId = assertCreateSessionResponse(res, record.createCommandId);
+        if (record.createRequest.projectPaths && record.createRequest.projectPaths.length > 0) {
+          this.knownProjects.promoteRecent(record.nodeId, record.createRequest.projectPaths);
+        }
+        this.patchBackgroundLaunch(createCommandId, {
+          sessionId,
+          createUncertain: false,
+          error: null,
+        });
+      } catch (err) {
+        if (!current()) return;
+        const classified = classifyFirstSendError(err, "create");
+        const problem =
+          err instanceof ApiError && err.status === 400
+            ? (err.preparation ?? null)
+            : null;
+        this.patchBackgroundLaunch(createCommandId, {
+          phase: "error",
+          createUncertain: classified.isUncertain,
+          error: classified.issue.message,
+          issue: classified.issue,
+          preparationError: problem,
+        });
+        return;
+      }
+    }
+
+    // Step 2: Upload pending files.
+    record = current();
+    if (!record || !sessionId) return;
+    const uploadedFiles = [...record.files];
+    for (let i = 0; i < uploadedFiles.length; i++) {
+      const item = uploadedFiles[i]!;
+      if (item.status === "removed" || item.status === "accepted") continue;
+      if (!item.file) {
+        this.patchBackgroundLaunch(createCommandId, {
+          phase: "error",
+          error: "Отсутствует локальный файл для загрузки.",
+        });
+        return;
+      }
+      const ctrlKey = `${createCommandId}\u0000${item.attachmentId}`;
+      const controller = new AbortController();
+      this.backgroundUploadControllers[ctrlKey] = controller;
+      try {
+        const rawRef = await this.api.putSessionUpload(
+          record.nodeId,
+          sessionId,
+          item.attachmentId,
+          item.file,
+          { signal: controller.signal },
+        );
+        if (!current()) return;
+        const ref = assertUploadResponse(rawRef, item.attachmentId);
+        uploadedFiles[i] = { ...item, status: "accepted", ref, issue: null };
+        this.patchBackgroundLaunch(createCommandId, { files: [...uploadedFiles] });
+      } catch (err) {
+        if (!current()) return;
+        const failure = applyUploadFailure(item.status, err);
+        uploadedFiles[i] = { ...item, ...failure.patch };
+        this.patchBackgroundLaunch(createCommandId, {
+          files: [...uploadedFiles],
+          phase: "error",
+          error: failure.reason,
+        });
+        return;
+      } finally {
+        if (this.backgroundUploadControllers[ctrlKey] === controller) {
+          delete this.backgroundUploadControllers[ctrlKey];
+        }
+      }
+    }
+
+    // Step 3: Submit first input.
+    record = current();
+    if (!record || !sessionId) return;
+    const acceptedAttachments = record.files.flatMap((item) =>
+      item.status === "accepted" && item.ref ? [item.ref] : [],
+    );
+    const inputCommandId = record.inputCommandId ?? this.generateId();
+    const pending = freezePendingInput(
+      inputCommandId,
+      record.text,
+      acceptedAttachments,
+    );
+    this.patchBackgroundLaunch(createCommandId, { inputCommandId });
+    try {
+      const res = await this.api.submitInput(
+        record.nodeId,
+        sessionId,
+        pending.commandId,
+        pending.request,
+      );
+      if (!current()) return;
+      assertSubmitInputResponse(res, pending.commandId);
+      const deliveryState = res.deliveryState ?? null;
+      if (deliveryState === "delivered" || deliveryState === "dispatching") {
+        this.markRecentlyDispatched(record.nodeId, sessionId);
+        this.patchBackgroundLaunch(createCommandId, {
+          phase: "dispatching",
+          error: null,
+          issue: null,
+        });
+        if (typeof setTimeout !== "undefined") {
+          setTimeout(() => {
+            const latest = this.getBackgroundLaunch(createCommandId);
+            if (latest?.phase === "dispatching") {
+              this.backgroundLaunches = this.backgroundLaunches.filter(
+                (item) => item.createCommandId !== createCommandId,
+              );
+            }
+          }, 3000);
+        } else {
+          this.backgroundLaunches = this.backgroundLaunches.filter(
+            (item) => item.createCommandId !== createCommandId,
+          );
+        }
+        return;
+      }
+      this.patchBackgroundLaunch(createCommandId, {
+        phase: "error",
+        error:
+          acceptedDeliveryIssue(deliveryState)?.message ??
+          "Не удалось доставить первое сообщение.",
+      });
+    } catch (err) {
+      if (!current()) return;
+      const classified = classifyFirstSendError(err, "input");
+      this.patchBackgroundLaunch(createCommandId, {
+        phase: "error",
+        error: classified.issue.message,
+        issue: classified.issue,
+      });
+    }
   }
 
   async reconcileRestoredAttempt(): Promise<FirstSendActionResult> {
@@ -1324,11 +1835,41 @@ export class FirstSendStore {
       this.persistDraft();
       this.recoveryNotice = "Созданная сессия была удалена. Текст остался в этой вкладке.";
     }
+    if (
+      this.backgroundLaunches.some(
+        (item) =>
+          item.nodeId === nodeId &&
+          item.sessionId !== null &&
+          removedIds.includes(item.sessionId),
+      )
+    ) {
+      for (const item of this.backgroundLaunches) {
+        if (
+          item.nodeId === nodeId &&
+          item.sessionId !== null &&
+          removedIds.includes(item.sessionId)
+        ) {
+          this.dismissBackgroundLaunch(item.createCommandId);
+        }
+      }
+    }
   }
 
   destroy(): void {
     this.attemptEpoch++;
     this.abortAllUploads();
+    for (const ctrl of Object.values(this.backgroundUploadControllers)) {
+      ctrl.abort();
+    }
+    for (const key of Object.keys(this.backgroundUploadControllers)) {
+      delete this.backgroundUploadControllers[key];
+    }
+    for (const timer of Object.values(this.recentlyDispatchedTimers)) {
+      clearTimeout(timer);
+    }
+    for (const key of Object.keys(this.recentlyDispatchedTimers)) {
+      delete this.recentlyDispatchedTimers[key];
+    }
     this.activity = "idle";
     this.knownProjects.destroy();
   }
@@ -1540,6 +2081,7 @@ export class FirstSendStore {
     preservedNodeId?: string | null,
   ): void {
     this.attempt = null;
+    this.attemptCreatedAt = null;
     this.restoredAttemptLink = null;
     this.attemptNeedsRecovery = false;
     this.recoveryNotice = null;
@@ -1785,6 +2327,7 @@ export class FirstSendStore {
         ],
         uploadedCount: attachments.length,
       };
+      this.markRecentlyDispatched(nodeId, sessionId);
       this.resetAttemptState(true, nodeId);
       this.clearPersistedDraft();
       return {

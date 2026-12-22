@@ -35,6 +35,8 @@
     formatWaitingAgeLabel,
     getNodeSummaryFreshness,
     getSessionStatusChangedAt,
+    isPendingLaunchSessionId,
+    parsePendingLaunchCommandId,
     sanitizeSessionPreview,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
@@ -74,12 +76,16 @@
     reconciling: boolean;
     titleGenerating?: boolean;
     error?: ScopedArchiveError;
+    pendingLaunchError?: string | null;
+    pendingLaunchCommandId?: string | null;
     snooze?: SnoozeStore;
     statusGroupGap?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onDismissError: (nodeId: string, sessionId: string) => void;
+    onRetryPendingLaunch?: (createCommandId: string) => void;
+    onDismissPendingLaunch?: (createCommandId: string) => void;
   }
 
   let {
@@ -98,12 +104,16 @@
     reconciling,
     titleGenerating,
     error,
+    pendingLaunchError = null,
+    pendingLaunchCommandId = null,
     snooze,
     statusGroupGap = false,
     onSelect,
     onArchive,
     onRestore,
     onDismissError,
+    onRetryPendingLaunch,
+    onDismissPendingLaunch,
   }: Props = $props();
 
   const nodeIconId = $derived(resolveNodeIconWithLocality(node, isLocalNode));
@@ -384,11 +394,18 @@
   const linksLayout = $derived<"footer" | undefined>(
     hasLinks ? "footer" : undefined,
   );
+  const isPendingLaunch = $derived(isPendingLaunchSessionId(item.id));
+  const effectivePendingCommandId = $derived(
+    pendingLaunchCommandId ?? parsePendingLaunchCommandId(item.id),
+  );
   const showSnoozeAction = $derived(
-    !isArchived && Boolean(snooze) && (snoozeEntry !== null || !isRunningTone),
+    !isPendingLaunch &&
+      !isArchived &&
+      Boolean(snooze) &&
+      (snoozeEntry !== null || !isRunningTone),
   );
   const showArchiveAction = $derived(
-    !snoozeEntry && (isArchived || !isRunningTone),
+    !isPendingLaunch && !snoozeEntry && (isArchived || !isRunningTone),
   );
   const actionCount = $derived(
     (showSnoozeAction ? 1 : 0) + (showArchiveAction ? 1 : 0),
@@ -1227,6 +1244,44 @@
         </button>
       </Tooltip>
     {/if}
+    </div>
+  {/if}
+
+  {#if pendingLaunchError && effectivePendingCommandId}
+    <div
+      role="alert"
+      data-testid="pending-launch-error-{effectivePendingCommandId}"
+      class="col-span-full mx-2 mb-2 rounded-md border border-status-danger/30 bg-status-danger-soft px-2 py-1.5 text-[0.6875rem] leading-[0.95rem] text-status-danger"
+    >
+      <p class="break-words [overflow-wrap:anywhere]">{pendingLaunchError}</p>
+      <div class="mt-1.5 flex items-center gap-1.5">
+        {#if onRetryPendingLaunch}
+          <button
+            type="button"
+            data-testid="pending-launch-retry-{effectivePendingCommandId}"
+            onclick={(e) => {
+              e.stopPropagation();
+              onRetryPendingLaunch(effectivePendingCommandId);
+            }}
+            class="rounded border border-status-danger/35 bg-bg-surface/80 px-2 py-0.5 text-[0.6875rem] font-medium text-text-primary hover:bg-bg-hover cursor-pointer"
+          >
+            Повторить
+          </button>
+        {/if}
+        {#if onDismissPendingLaunch}
+          <button
+            type="button"
+            data-testid="pending-launch-dismiss-{effectivePendingCommandId}"
+            onclick={(e) => {
+              e.stopPropagation();
+              onDismissPendingLaunch(effectivePendingCommandId);
+            }}
+            class="rounded px-2 py-0.5 text-[0.6875rem] text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+          >
+            Убрать
+          </button>
+        {/if}
+      </div>
     </div>
   {/if}
 

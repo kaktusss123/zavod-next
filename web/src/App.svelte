@@ -73,7 +73,19 @@
     type PaletteItem,
     type SearchPaletteResult,
   } from "./lib/searchPalette.js";
-  import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
+  import { getArchiveBlockReason } from "./lib/archivePolicy.js";
+  import {
+    computeSidebarSignals,
+    getNodeSummaryFreshness,
+    isPendingLaunchSessionId,
+    parsePendingLaunchCommandId,
+    sessionAddressKey,
+  } from "./lib/sessionList.js";
+  import {
+    buildSidebarSessionLists,
+    pickNextInboxSession,
+    projectSessionsByNode,
+  } from "./lib/sidebarListView.js";
   import {
     SessionNavigationController,
     type NavFileSnapshot,
@@ -95,6 +107,7 @@
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { visualizationReader } from "./lib/visualization.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
+  import type { InputMode } from "./stores/composer.svelte.js";
   import {
     applyNodeAliasesToList,
   } from "./stores/preferences.svelte.js";
@@ -537,6 +550,37 @@
       if (handleStopSession()) {
         event.preventDefault();
       }
+      return;
+    }
+
+    // Cmd+E (macOS) / Ctrl+E (Win/Linux) archives the active session and advances to the next inbox session.
+    if (!event.shiftKey && (key === "e" || event.code === "KeyE")) {
+      if (event.repeat) return;
+      if (!hasActiveSession || hasBlockingStopLayer()) {
+        return;
+      }
+      const summary = activeSessionSummary;
+      if (!summary || summary.archivedAt) {
+        return;
+      }
+      event.preventDefault();
+      if (app.archive.isInFlight(summary.nodeId, summary.id)) {
+        return;
+      }
+      if (app.archive.isReconciling(summary.nodeId, summary.id)) {
+        navigationNotice = "Дождитесь завершения сверки состояния с узлом.";
+        return;
+      }
+      const block = getArchiveBlockReason(summary, {
+        nodeOnline: activeNode?.state === "online",
+        wsConnected: app.ws.status === "connected",
+        summarySynced: activeNodeSummarySynced,
+      });
+      if (block) {
+        navigationNotice = block.message;
+        return;
+      }
+      handleArchiveSession(summary);
     }
   }
 
@@ -1135,10 +1179,19 @@
     }
     changeRequestEdit = null;
   }
+  const projectedSessionsByNode = $derived(
+    projectSessionsByNode({
+      sessionsByNode: app.shell.sessionsByNode,
+      drafts: app.composer.sessionDrafts,
+      pendingArchiveActions: app.archive.pendingActionByKey,
+      pendingLaunches: app.firstSend.pendingSidebarLaunches,
+      recentlyDispatchedKeys: app.firstSend.recentlyDispatchedKeys,
+    }),
+  );
   const sidebarSignals = $derived(
     computeSidebarSignals(
       app.shell.nodeList,
-      app.shell.sessionsByNode,
+      projectedSessionsByNode,
       app.ws.status,
       app.shell.nodeSummarySynced,
       (nodeId, sessionId) => app.snooze.get(nodeId, sessionId) !== null,
@@ -1567,7 +1620,150 @@
     }
   });
 
+  function isFreshSummaryNode(nodeId: string): boolean {
+    const node = app.shell.getNode(nodeId);
+    return (
+      getNodeSummaryFreshness({
+        wsConnected: app.ws.status === "connected",
+        nodeOnline: node?.state === "online",
+        summarySynced: app.shell.isNodeSummarySynced(nodeId),
+      }) === "fresh"
+    );
+  }
+
+  function getOrderedVisibleActiveSessions(
+    anchorSession?: { readonly nodeId: string; readonly sessionId: string },
+  ): readonly SessionSummary[] {
+    let sourceByNode = projectedSessionsByNode;
+    if (anchorSession) {
+      const rawAnchor = app.shell.getSessionSummary(
+        anchorSession.nodeId,
+        anchorSession.sessionId,
+      );
+      if (rawAnchor && !rawAnchor.archivedAt) {
+        const list = sourceByNode[anchorSession.nodeId] ?? [];
+        sourceByNode = {
+          ...sourceByNode,
+          [anchorSession.nodeId]: list.map((item) =>
+            item.id === anchorSession.sessionId ? rawAnchor : item,
+          ),
+        };
+      }
+    }
+    const { activeSessions } = buildSidebarSessionLists(
+      app.shell.nodeList,
+      sourceByNode,
+      app.archive.selectedNodeFilter,
+    );
+    return activeSessions.filter(
+      (item) => app.snooze.get(item.nodeId, item.id) === null,
+    );
+  }
+
+  function focusComposerSoon(): void {
+    void tick().then(() => {
+      if (
+        !hasOpenModal() &&
+        !layout.hasOpenOverlayDrawer &&
+        isFocusableElement(composerTextareaEl)
+      ) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
+  function advanceInbox(
+    excludeNodeId: string,
+    excludeSessionId: string,
+    anchorOrderedSessions?: readonly SessionSummary[],
+    focusComposer = true,
+  ): void {
+    const excludeKey = sessionAddressKey(excludeNodeId, excludeSessionId);
+    const ordered =
+      anchorOrderedSessions ??
+      getOrderedVisibleActiveSessions({
+        nodeId: excludeNodeId,
+        sessionId: excludeSessionId,
+      });
+    const next = pickNextInboxSession(
+      ordered,
+      excludeKey,
+      isFreshSummaryNode,
+      new Set([excludeKey]),
+    );
+    if (next) {
+      handleSelectSession(next.nodeId, next.id);
+      if (focusComposer) {
+        focusComposerSoon();
+      }
+      return;
+    }
+    handleOpenHome();
+  }
+
+  function handleArchiveSession(item: SessionSummary): void {
+    app.snooze.dismissUndo();
+    const isActive =
+      app.session.activeNodeId === item.nodeId &&
+      app.session.activeSessionId === item.id;
+    const anchorList = isActive ? getOrderedVisibleActiveSessions() : undefined;
+    void app.archive.requestArchive(item);
+    if (
+      isActive &&
+      app.archive.getPendingAction(item.nodeId, item.id) === "hide"
+    ) {
+      advanceInbox(item.nodeId, item.id, anchorList, true);
+    }
+  }
+
+  function handleRestoreSession(item: SessionSummary): void {
+    app.snooze.dismissUndo();
+    void app.archive.requestRestore(item);
+    if (app.archive.getPendingAction(item.nodeId, item.id) === "restore") {
+      app.archive.closeArchiveDrawer();
+      handleSelectSession(item.nodeId, item.id);
+    }
+  }
+
+  function handleSessionSubmitStarted(info: {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly mode: InputMode | "continue";
+    readonly advance: boolean;
+  }): void {
+    const rawSummary = app.shell.getSessionSummary(info.nodeId, info.sessionId);
+    const wasArchived = Boolean(
+      rawSummary?.archivedAt ??
+        (app.session.activeNodeId === info.nodeId &&
+        app.session.activeSessionId === info.sessionId
+          ? app.session.session?.archivedAt
+          : null),
+    );
+    if (wasArchived && app.archive.archiveOpen) {
+      app.archive.closeArchiveDrawer();
+    }
+    if (info.advance) {
+      advanceInbox(info.nodeId, info.sessionId, undefined, true);
+    }
+  }
+
   function handleSelectSession(nodeId: string, sessionId: string): void {
+    if (isPendingLaunchSessionId(sessionId)) {
+      const cmdId = parsePendingLaunchCommandId(sessionId);
+      if (cmdId) {
+        const bgLaunch = app.firstSend.getBackgroundLaunch(cmdId);
+        if (bgLaunch?.phase === "error") {
+          const restored = app.firstSend.restoreBackgroundLaunchToDraft(cmdId);
+          if (!restored) {
+            navigationNotice =
+              "Очистите текущий черновик новой сессии или повторите запуск прямо на карточке.";
+            return;
+          }
+        }
+      }
+      handleOpenHome();
+      return;
+    }
     app.snooze.clearWoken(nodeId, sessionId);
     navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
@@ -2221,6 +2417,8 @@
       preferences={app.preferences}
       updates={app.updates}
       quotas={app.quotas}
+      sessionsByNodeOverride={projectedSessionsByNode}
+      pendingLaunches={app.firstSend.pendingSidebarLaunches}
       draftNodeId={app.firstSend.draft.nodeId}
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
@@ -2229,6 +2427,10 @@
       onOpenSettings={(triggerEl) => openSettingsModal(triggerEl)}
       onOpenUpdates={(triggerEl) => openUpdatesModal("sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
+      onArchiveSession={handleArchiveSession}
+      onRestoreSession={handleRestoreSession}
+      onRetryPendingLaunch={(cmdId) => app.firstSend.retryBackgroundLaunch(cmdId)}
+      onDismissPendingLaunch={(cmdId) => app.firstSend.dismissBackgroundLaunch(cmdId)}
       onCollapse={() => togglePanel("left")}
       onUndoArchive={() => void shellFocus.runUndoAction()}
       onDismissUndoToast={() => shellFocus.dismissUndoToast()}
@@ -2283,6 +2485,8 @@
         shellFocus.rememberModalOpen("canvas", trigger);
         openSettingsModal(undefined, "nodes", "nodes.atlassian");
       }}
+      onArchiveSession={handleArchiveSession}
+      onRestoreSession={handleRestoreSession}
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
@@ -2668,6 +2872,7 @@
           bind:textareaEl={composerTextareaEl}
           onGlideStateChange={(gliding) => (composerGliding = gliding)}
           onFirstSendCompleted={handleFirstSendCompleted}
+          onSessionSubmitStarted={handleSessionSubmitStarted}
           onOpenSession={handleSelectSession}
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
           atlassian={app.api.atlassian}
@@ -3079,7 +3284,27 @@
   isPhone={layout.isPhone}
   onConfirm={() => {
     shellFocus.markArchiveConfirmSubmitted();
-    void app.archive.confirmPendingAction();
+    const pending = app.archive.pendingConfirm;
+    const anchorList =
+      pending?.mode === "guarded_hide" &&
+      app.session.activeNodeId === pending.nodeId &&
+      app.session.activeSessionId === pending.sessionId
+        ? getOrderedVisibleActiveSessions()
+        : undefined;
+    void app.archive.confirmPendingAction().then((outcome) => {
+      if (!pending || outcome.status !== "completed") return;
+      if (pending.mode === "guarded_hide") {
+        if (
+          app.session.activeNodeId === pending.nodeId &&
+          app.session.activeSessionId === pending.sessionId
+        ) {
+          advanceInbox(pending.nodeId, pending.sessionId, anchorList, true);
+        }
+      } else if (pending.mode === "legacy_restore") {
+        app.archive.closeArchiveDrawer();
+        handleSelectSession(pending.nodeId, pending.sessionId);
+      }
+    });
   }}
   onCancel={() => app.archive.cancelPendingConfirm()}
   onAfterClose={() => shellFocus.handleArchiveConfirmAfterClose()}

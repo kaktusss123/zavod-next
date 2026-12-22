@@ -223,12 +223,12 @@ func TestDirectSendPreWriteBoundaryFailureReleasesBusyStatusAndRespectsRaces(t *
 			t.Fatalf("AcceptCommand #1: %v", err)
 		}
 
-		// Wait until background direct send finishes not_sent and releases session back to idle.
+		// Wait until background direct send finishes not_sent and transitions session to error (not stuck busy).
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			gotSess, gErr := st.GetSession(ctx, sess.ID)
 			gotRec, rErr := eng.GetCommandReceipt(ctx, rec1.Address)
-			if gErr == nil && rErr == nil && gotSess.Status == domain.SessionStatusIdle && gotRec.DeliveryState == domain.DeliveryStateNotSent {
+			if gErr == nil && rErr == nil && gotSess.Status == domain.SessionStatusError && gotRec.DeliveryState == domain.DeliveryStateNotSent {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -238,8 +238,8 @@ func TestDirectSendPreWriteBoundaryFailureReleasesBusyStatusAndRespectsRaces(t *
 			t.Fatalf("receipt #1 = (%+v, %v), want NotSent", gotRec, err)
 		}
 		gotSess, err := st.GetSession(ctx, sess.ID)
-		if err != nil || gotSess.Status != domain.SessionStatusIdle {
-			t.Fatalf("session after pre-write failure = (%+v, %v), want idle", gotSess, err)
+		if err != nil || gotSess.Status != domain.SessionStatusError {
+			t.Fatalf("session after pre-write failure = (%+v, %v), want error", gotSess, err)
 		}
 		if got := driverWrites.Load(); got != 0 {
 			t.Fatalf("driver received %d writes on pre-write failure, want 0", got)
@@ -418,12 +418,12 @@ func TestQueuedDispatchPreWriteBoundaryFailureReleasesBusyStatusAndPreservesOrde
 		t.Fatalf("ResumeQueue: %v", err)
 	}
 
-	// Wait for the failed dispatch attempt to settle back to idle without looping.
+	// Wait for the failed dispatch attempt to settle to error without looping.
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		snap, sErr := st.ReadSessionSnapshot(ctx, sess.ID)
 		if sErr == nil && st.markWriteCalls.Load() == 1 &&
-			snap.Session.Status == domain.SessionStatusIdle &&
+			snap.Session.Status == domain.SessionStatusError &&
 			len(snap.Queue) == 2 && snap.Queue[0].State == domain.QueuedMessageStateQueued {
 			break
 		}
@@ -441,8 +441,8 @@ func TestQueuedDispatchPreWriteBoundaryFailureReleasesBusyStatusAndPreservesOrde
 	if err != nil {
 		t.Fatalf("ReadSessionSnapshot: %v", err)
 	}
-	if snap.Session.Status != domain.SessionStatusIdle {
-		t.Fatalf("session status = %s, want idle", snap.Session.Status)
+	if snap.Session.Status != domain.SessionStatusError {
+		t.Fatalf("session status = %s, want error", snap.Session.Status)
 	}
 	if len(snap.Queue) != 2 || snap.Queue[0].Text != "first-queued" || snap.Queue[1].Text != "second-queued" ||
 		snap.Queue[0].State != domain.QueuedMessageStateQueued {
@@ -751,5 +751,71 @@ func TestMetaJSONAttachmentDeliveredDirectAndQueued(t *testing.T) {
 	mu.Unlock()
 	if len(gotPaths) != 2 || gotPaths[0] != "uploads/att-meta-report.meta.json" || gotPaths[1] != "uploads/att-meta-report.meta.json" {
 		t.Fatalf("delivered attachment paths = %+v, want two report.meta.json paths", gotPaths)
+	}
+}
+
+func TestDirectSendEarlyLaunchFailureMarksSessionError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	st := newIntakeFaultMockStore()
+	var failStart atomic.Bool
+	failStart.Store(true)
+	drv := &mockDriver{
+		name: "codex",
+		onStart: func(_ context.Context, spec domain.LaunchSpec, onSpawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			if failStart.Swap(false) {
+				return nil, domain.ErrPayloadTooLarge
+			}
+			ds := newMockDriverSession(1800+int(spec.LaunchAttemptID), "native-ok", sink)
+			if err := onSpawned(domain.RuntimeLease{PID: ds.PID(), PGID: ds.PGID()}); err != nil {
+				return nil, err
+			}
+			ds.sendHook = func(_ context.Context, _ domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
+				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+			}
+			return ds, nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store: st, Workspace: &mockWorkspace{}, Drivers: map[string]domain.HarnessDriver{"codex": drv}, ProcessKiller: &mockKiller{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createTestSession(t, eng, "codex")
+	cmd1 := "0195a3b0-7c1d-7e2f-8a3b-4c5d6e7f0099"
+	rec1, err := acceptInputCommand(t, eng, ctx, cmd1, sess.ID, domain.InputModeSend, "first")
+	if err != nil {
+		t.Fatalf("AcceptCommand: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		gotSess, gErr := st.GetSession(ctx, sess.ID)
+		gotRec, rErr := eng.GetCommandReceipt(ctx, rec1.Address)
+		if gErr == nil && rErr == nil && gotSess.Status == domain.SessionStatusError && gotRec.DeliveryState == domain.DeliveryStateNotSent {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	gotSess, err := st.GetSession(ctx, sess.ID)
+	if err != nil || gotSess.Status != domain.SessionStatusError {
+		t.Fatalf("session after early launch failure = (%+v, %v), want error", gotSess, err)
+	}
+
+	// Retry after error status must still be accepted immediately.
+	res, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-retry-after-err", SessionID: sess.ID, Mode: domain.InputModeSend, Text: "second",
+	})
+	if err != nil || res.DeliveryState != domain.DeliveryStateDelivered {
+		t.Fatalf("retry SubmitInput after error = (%+v, %v), want Delivered", res, err)
 	}
 }

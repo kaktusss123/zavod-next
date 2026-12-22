@@ -142,8 +142,16 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
       });
       await flushAll();
 
+      // Restoring from archive on phone closes the drawer and selects sess-1; reopen drawer to exercise modal-over-drawer Undo flow
+      expect(stores.session.activeSessionId).toBe("sess-1");
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const reopenedDrawer = document.body.querySelector<HTMLElement>(
+        '[data-testid="left-drawer"]',
+      )!;
+
       // Undo opens confirmation modal above mobile drawer
-      const undoBtn = drawer.querySelector<HTMLButtonElement>(
+      const undoBtn = reopenedDrawer.querySelector<HTMLButtonElement>(
         '[data-testid="archive-undo-btn"]',
       )!;
       undoBtn.focus();
@@ -168,12 +176,12 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
       expect(
         document.body.querySelector('[data-testid="left-drawer"]'),
       ).not.toBeNull();
-      expect(drawer.contains(document.activeElement)).toBe(true);
+      expect(reopenedDrawer.contains(document.activeElement)).toBe(true);
       expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
       expect(patchSession).toHaveBeenCalledTimes(1);
 
       // Reopen via card archive button: conflict places alert above title, resets scroll without hijacking Cancel focus
-      drawer
+      reopenedDrawer
         .querySelector<HTMLButtonElement>(
           '[data-testid="session-archive-btn-node-local-sess-1"]',
         )!
@@ -284,7 +292,7 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
         stores.shell.getSessionSummary("node-local", "sess-2")!,
       );
       await flushAll();
-      const summaryEl = drawer.querySelector<HTMLElement>(
+      const summaryEl = reopenedDrawer.querySelector<HTMLElement>(
         '[data-testid="archive-undo-summary"]',
       )!;
       expect(summaryEl.textContent?.trim()).toBe("В списке");
@@ -393,7 +401,7 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
       expect(host.querySelector('[data-testid="archive-section"]')).toBeNull();
       expect(document.activeElement).toBe(collapseBtn);
 
-      // 2. Confirmed undo-of-restore lands focus on surviving neighbor sess-2 (never dying sess-1 or BODY)
+      // 2. Confirmed undo-of-restore archives active sess-1 and advances away to home composer (never dying sess-1 or BODY)
       const undoBtn = host.querySelector<HTMLButtonElement>(
         '[data-testid="archive-undo-btn"]',
       )!;
@@ -407,10 +415,11 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
       submitBtn.click();
       await flushAll();
 
-      const neighborSelectBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="session-card-node-local-sess-2"] button[data-session-select-btn="true"]',
+      const composerTa = host.querySelector<HTMLTextAreaElement>(
+        '[data-testid="composer-region"] textarea',
       )!;
-      expect(document.activeElement).toBe(neighborSelectBtn);
+      expect(stores.session.activeSessionId).toBeNull();
+      expect(document.activeElement).toBe(composerTa);
 
       stores.shell.handleFrame({
         type: "shell.delta",
@@ -432,7 +441,7 @@ describe("Archive confirm modal, mobile drawer, and keyboard focus regressions",
         ],
       });
       await flushAll();
-      expect(document.activeElement).toBe(neighborSelectBtn);
+      expect(document.activeElement).toBe(composerTa);
 
       // 3. Direct undo recovers focus off disabled button & respects late focus move to composer
       await stores.archive.requestArchive(

@@ -100,6 +100,7 @@ export class ArchiveStore {
   // Guarded archive/restore state
   pendingConfirm = $state<PendingArchiveConfirmation | null>(null);
   inFlightByKey = $state<Record<string, boolean>>({});
+  pendingActionByKey = $state<Record<string, ArchiveAction>>({});
   reconcilingByKey = $state<
     Record<
       string,
@@ -112,6 +113,8 @@ export class ArchiveStore {
   private readonly shell: ArchiveShellReader;
   private readonly ws: ArchiveConnectionReader;
   private readonly undo = new UndoTimerStore();
+  private readonly optimisticTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
   private nextMutationSeq = 0;
 
   constructor(
@@ -134,6 +137,15 @@ export class ArchiveStore {
 
   isInFlight(nodeId: string, sessionId: string): boolean {
     return Boolean(this.inFlightByKey[sessionAddressKey(nodeId, sessionId)]);
+  }
+
+  getPendingAction(nodeId: string, sessionId: string): ArchiveAction | null {
+    return this.pendingActionByKey[sessionAddressKey(nodeId, sessionId)] ?? null;
+  }
+
+  closeArchiveDrawer(): void {
+    this.archiveOpen = false;
+    this.archiveExpanded = false;
   }
 
   isReconciling(nodeId: string, sessionId: string): boolean {
@@ -191,10 +203,47 @@ export class ArchiveStore {
     return { status: "failed", message: failure.message };
   }
 
-  private markInFlight(nodeId: string, sessionId: string, busy: boolean): void {
+  private setPendingAction(key: string, action: ArchiveAction | null): void {
+    const existingTimer = this.optimisticTimers[key];
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      delete this.optimisticTimers[key];
+    }
+    if (action) {
+      this.pendingActionByKey = { ...this.pendingActionByKey, [key]: action };
+    } else if (key in this.pendingActionByKey) {
+      const next = { ...this.pendingActionByKey };
+      delete next[key];
+      this.pendingActionByKey = next;
+    }
+  }
+
+  private holdOptimisticActionBriefly(key: string, action: ArchiveAction): void {
+    this.setPendingAction(key, action);
+    if (typeof setTimeout === "undefined") {
+      this.setPendingAction(key, null);
+      return;
+    }
+    this.optimisticTimers[key] = setTimeout(() => {
+      delete this.optimisticTimers[key];
+      if (!this.inFlightByKey[key] && this.pendingActionByKey[key] === action) {
+        this.setPendingAction(key, null);
+      }
+    }, 3000);
+  }
+
+  private markInFlight(
+    nodeId: string,
+    sessionId: string,
+    busy: boolean,
+    action?: ArchiveAction,
+  ): void {
     const key = sessionAddressKey(nodeId, sessionId);
     if (busy) {
       this.inFlightByKey = { ...this.inFlightByKey, [key]: true };
+      if (action) {
+        this.setPendingAction(key, action);
+      }
     } else if (key in this.inFlightByKey) {
       const next = { ...this.inFlightByKey };
       delete next[key];
@@ -407,7 +456,9 @@ export class ArchiveStore {
     sessionId: string,
     title: string,
   ): Promise<ArchiveActionOutcome> {
-    this.markInFlight(nodeId, sessionId, true);
+    const key = sessionAddressKey(nodeId, sessionId);
+    let completed = false;
+    this.markInFlight(nodeId, sessionId, true, "restore");
     this.clearError(nodeId, sessionId);
     try {
       const response = await this.api.patchSession(nodeId, sessionId, {
@@ -423,6 +474,7 @@ export class ArchiveStore {
           shouldReconcile: true,
         });
       }
+      completed = true;
       return { status: "completed" };
     } catch (err) {
       return this.recordFailure(
@@ -433,6 +485,11 @@ export class ArchiveStore {
       );
     } finally {
       this.markInFlight(nodeId, sessionId, false);
+      if (completed) {
+        this.holdOptimisticActionBriefly(key, "restore");
+      } else {
+        this.setPendingAction(key, null);
+      }
     }
   }
 
@@ -452,8 +509,10 @@ export class ArchiveStore {
       undoRequiresConfirmation,
     } = params;
 
+    const key = sessionAddressKey(nodeId, sessionId);
     const requestSeq = ++this.nextMutationSeq;
-    this.markInFlight(nodeId, sessionId, true);
+    let completed = false;
+    this.markInFlight(nodeId, sessionId, true, action);
     this.clearError(nodeId, sessionId);
     try {
       const response = await this.api.patchSession(nodeId, sessionId, {
@@ -509,6 +568,7 @@ export class ArchiveStore {
           this.requestReconciliation(nodeId, sessionId);
         }
       }
+      completed = true;
       return { status: "completed" };
     } catch (err) {
       return this.recordFailure(
@@ -519,6 +579,11 @@ export class ArchiveStore {
       );
     } finally {
       this.markInFlight(nodeId, sessionId, false);
+      if (completed) {
+        this.holdOptimisticActionBriefly(key, action);
+      } else {
+        this.setPendingAction(key, null);
+      }
     }
   }
 
@@ -580,6 +645,9 @@ export class ArchiveStore {
   }
 
   destroy(): void {
+    for (const timer of Object.values(this.optimisticTimers)) {
+      clearTimeout(timer);
+    }
     this.undo.destroy();
   }
 }

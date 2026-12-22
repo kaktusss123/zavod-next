@@ -544,14 +544,15 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       archiveBtn.click();
       await flushAll();
 
-      // Undo toast appears in normal flow (not absolute overlay) and open conversation remains active
+      // Undo toast appears in normal flow (not absolute overlay), and archiving the active session
+      // immediately advances away from it (to home when no inbox session remains)
       const undoSlot = host.querySelector<HTMLElement>('[data-testid="sidebar-undo-slot"]')!;
       expect(undoSlot).not.toBeNull();
       expect(undoSlot.className).not.toContain("absolute");
       expect(host.querySelector('[data-testid="archive-undo-toast"]')).not.toBeNull();
-      expect(stores.session.activeSessionId).toBe("sess-1");
+      expect(stores.session.activeSessionId).toBeNull();
 
-      // Authoritative WS delta moves sess-1 to archive -> focus recovers to neighbor sess-2
+      // Authoritative WS delta confirms sess-1 in archive -> undo slot sits above archive section
       stores.shell.handleFrame({
         type: "shell.delta",
         nodeId: "node-local",
@@ -578,10 +579,11 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
         ),
       ).toBe(true);
 
-      const secondCardBtn = host.querySelector<HTMLButtonElement>(
-        '[data-testid="session-card-node-local-sess-2"] button[data-session-select-btn="true"]',
+      // Focus landed in the new-session composer after advancing away from archived active sess-1
+      const composerTa = host.querySelector<HTMLTextAreaElement>(
+        '[data-testid="composer-region"] textarea',
       )!;
-      expect(document.activeElement).toBe(secondCardBtn);
+      expect(document.activeElement).toBe(composerTa);
 
       // 409 conflict on sess-2 calls subscribe.shell and renders scoped error on sess-2 only
       sendSpy.mockClear();
@@ -602,7 +604,9 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
         host.querySelector('[data-testid="session-archive-error-node-local-sess-1"]'),
       ).toBeNull();
 
-      // Title menu exposes Restore action alongside separate Delete session
+      // Re-open archived sess-1 so title menu exposes Restore action
+      activateSession(stores, [], { id: "sess-1", archivedAt: "2026-12-06T02:00:00Z" });
+      await flushAll();
       host
         .querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!
         .click();
@@ -940,8 +944,8 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
         sendSpy.mock.calls.some(([frame]) => frame.type === "subscribe.shell"),
       ).toBe(true);
 
-      // Active conversation and collapsed archive group are preserved
-      expect(stores.session.activeSessionId).toBe("sess-1");
+      // Active view already advanced to home when sess-1 was archived, and collapsed archive group stays closed
+      expect(stores.session.activeSessionId).toBeNull();
       expect(stores.archive.archiveOpen).toBe(false);
 
       // Error remains visible in-flow above the archive section with exact address and task/node context

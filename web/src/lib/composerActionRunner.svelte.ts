@@ -31,6 +31,12 @@ export interface ComposerActionContext {
   readonly tryHandleExactAppCommand: () => boolean;
   readonly onValidationError: (reason: string | null) => void;
   readonly onFirstSendResult: (result: FirstSendActionResult) => void;
+  readonly onSessionSubmitStarted?: (info: {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly mode: InputMode | "continue";
+    readonly advance: boolean;
+  }) => void;
 }
 
 /**
@@ -68,16 +74,18 @@ export class ComposerActionRunner {
   async execute(
     kind: ComposerActionKind,
     ctx: ComposerActionContext,
+    options?: { readonly advance?: boolean },
   ): Promise<void> {
+    const advance = Boolean(options?.advance);
     if (kind === "stop") {
       await this.stop(ctx);
       return;
     }
     if (kind === "continue") {
-      await this.continueAfterStop(ctx);
+      await this.continueAfterStop(ctx, advance);
       return;
     }
-    await this.runEditableTextAction(ctx, () => this.submit(kind, ctx));
+    await this.runEditableTextAction(ctx, () => this.submit(kind, ctx, advance));
   }
 
   async stop(
@@ -124,23 +132,24 @@ export class ComposerActionRunner {
       return true;
     }
 
-    const useCtrlForAlt =
-      !isMacPlatform() &&
+    const mac = isMacPlatform();
+    const isAdvanceShortcut =
       !touchPhone &&
-      ctx.isBusySession &&
-      ctx.actions.primary.kind !== "stop";
-    const isAltShortcut =
-      (event.metaKey && !event.ctrlKey) ||
-      (useCtrlForAlt && event.ctrlKey && !event.metaKey);
-    if (isAltShortcut) {
+      ((mac && event.metaKey && !event.ctrlKey) ||
+        (!mac && event.ctrlKey && !event.metaKey));
+    if (isAdvanceShortcut) {
       event.preventDefault();
-      this.triggerFromKeyboard(ctx.actions.alternative, ctx);
+      if (ctx.mode === "draft") {
+        this.triggerFromKeyboard(ctx.actions.primary, ctx, true);
+      } else if (ctx.actions.primary.kind !== "stop") {
+        this.triggerFromKeyboard(ctx.actions.primary, ctx, true);
+      }
       return true;
     }
 
     if (!event.ctrlKey && touchPhone) return false;
     event.preventDefault();
-    this.triggerFromKeyboard(ctx.actions.primary, ctx);
+    this.triggerFromKeyboard(ctx.actions.primary, ctx, false);
     return true;
   }
 
@@ -162,6 +171,7 @@ export class ComposerActionRunner {
   private async submit(
     targetMode: InputMode,
     ctx: ComposerActionContext,
+    advance = false,
   ): Promise<void> {
     if (ctx.mode === "draft") {
       if (!ctx.canSubmitDraft) {
@@ -169,25 +179,52 @@ export class ComposerActionRunner {
         return;
       }
       ctx.onValidationError(null);
-      ctx.onFirstSendResult(await ctx.firstSend.submit());
+      const res = advance
+        ? await ctx.firstSend.submitInBackground()
+        : await ctx.firstSend.submit();
+      ctx.onFirstSendResult(res);
       return;
     }
     if (!ctx.canSubmitSession || !ctx.nodeId || !ctx.session) return;
+    const targetNodeId = ctx.nodeId;
+    const targetSessionId = ctx.session.id;
+    const wasSubmitting = ctx.composer.getDraft(targetNodeId, targetSessionId).submitting;
     if (targetMode === "steer") {
       if (!ctx.steerAvailability.ok) return;
-      await ctx.composer.submitInput(ctx.nodeId, ctx.session.id, "steer", {
+      const promise = ctx.composer.submitInput(targetNodeId, targetSessionId, "steer", {
         expectedTurnId: ctx.steerAvailability.expectedTurnId,
         isBusySession: ctx.isBusySession,
       });
+      if (!wasSubmitting && ctx.composer.getDraft(targetNodeId, targetSessionId).submitting) {
+        ctx.onSessionSubmitStarted?.({
+          nodeId: targetNodeId,
+          sessionId: targetSessionId,
+          mode: "steer",
+          advance,
+        });
+      }
+      await promise;
       return;
     }
     if (targetMode === "send" && ctx.isBusySession) return;
-    await ctx.composer.submitInput(ctx.nodeId, ctx.session.id, targetMode, {
+    const promise = ctx.composer.submitInput(targetNodeId, targetSessionId, targetMode, {
       isBusySession: ctx.isBusySession,
     });
+    if (!wasSubmitting && ctx.composer.getDraft(targetNodeId, targetSessionId).submitting) {
+      ctx.onSessionSubmitStarted?.({
+        nodeId: targetNodeId,
+        sessionId: targetSessionId,
+        mode: targetMode,
+        advance,
+      });
+    }
+    await promise;
   }
 
-  private async continueAfterStop(ctx: ComposerActionContext): Promise<void> {
+  private async continueAfterStop(
+    ctx: ComposerActionContext,
+    advance = false,
+  ): Promise<void> {
     if (
       !ctx.canContinueAfterStop ||
       !ctx.canSubmitContinue ||
@@ -196,22 +233,35 @@ export class ComposerActionRunner {
     ) {
       return;
     }
-    await ctx.composer.submitContinue(ctx.nodeId, ctx.session.id);
+    const targetNodeId = ctx.nodeId;
+    const targetSessionId = ctx.session.id;
+    const wasSubmitting = ctx.composer.getDraft(targetNodeId, targetSessionId).submitting;
+    const promise = ctx.composer.submitContinue(targetNodeId, targetSessionId);
+    if (!wasSubmitting && ctx.composer.getDraft(targetNodeId, targetSessionId).submitting) {
+      ctx.onSessionSubmitStarted?.({
+        nodeId: targetNodeId,
+        sessionId: targetSessionId,
+        mode: "continue",
+        advance,
+      });
+    }
+    await promise;
   }
 
   private triggerFromKeyboard(
     descriptor: ComposerActionDescriptor | null,
     ctx: ComposerActionContext,
+    advance = false,
   ): void {
     if (!descriptor || descriptor.busy) return;
     if (descriptor.kind === "stop") {
-      if (!descriptor.disabled) void this.execute("stop", ctx);
+      if (!descriptor.disabled && !advance) void this.execute("stop", ctx);
       return;
     }
     if (descriptor.disabled) {
       if (!this.executing) ctx.tryHandleExactAppCommand();
       return;
     }
-    void this.execute(descriptor.kind, ctx);
+    void this.execute(descriptor.kind, ctx, { advance });
   }
 }

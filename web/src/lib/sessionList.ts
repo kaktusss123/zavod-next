@@ -67,6 +67,22 @@ export interface SidebarSignalSummary extends NodeSignalCounts {
   readonly wsDisconnected: boolean;
 }
 
+export const PENDING_LAUNCH_ID_PREFIX = "__zavod_pending_launch__:";
+
+export function buildPendingLaunchSessionId(createCommandId: string): string {
+  return `${PENDING_LAUNCH_ID_PREFIX}${createCommandId}`;
+}
+
+export function isPendingLaunchSessionId(sessionId: string): boolean {
+  return sessionId.startsWith(PENDING_LAUNCH_ID_PREFIX);
+}
+
+export function parsePendingLaunchCommandId(sessionId: string): string | null {
+  return isPendingLaunchSessionId(sessionId)
+    ? sessionId.slice(PENDING_LAUNCH_ID_PREFIX.length)
+    : null;
+}
+
 export function sessionAddressKey(nodeId: string, sessionId: string): string {
   return `${nodeId}\u0000${sessionId}`;
 }
@@ -94,6 +110,7 @@ export function classifySessionTone(item: SessionSummary): SessionTone {
   if (
     item.status === "running" ||
     item.status === "stopping" ||
+    item.archive?.blockedBy === "delivery" ||
     hasRunningSubagents(item)
   ) {
     return "running";

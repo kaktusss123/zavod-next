@@ -1,9 +1,14 @@
 import type { NodeInfo, SessionSummary } from "../gen/client.js";
 import type { ScopedArchiveError } from "../stores/archive.svelte.js";
+import type { ArchiveAction } from "./archiveDecision.js";
 import { filterArchiveItems, sortArchivedNewestFirst } from "./archiveList.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
+import type { SessionDraft } from "./composerSubmissionActions.js";
+import type { SidebarPendingLaunch } from "./firstSendState.js";
 import {
+  buildPendingLaunchSessionId,
   classifySessionTone,
+  isPendingLaunchSessionId,
   matchesSessionFilter,
   sessionAddressKey,
   type SessionStatusFilter,
@@ -20,6 +25,240 @@ const ACTIVE_TONE_RANK: Readonly<Record<SessionTone, number>> = {
 
 export function activeSessionStatusRank(item: SessionSummary): number {
   return ACTIVE_TONE_RANK[classifySessionTone(item)];
+}
+
+export function isInboxSessionTone(tone: SessionTone): boolean {
+  return tone === "error" || tone === "attention" || tone === "result";
+}
+
+export interface SidebarOptimisticProjectionInput {
+  readonly sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>;
+  readonly drafts?: Readonly<Record<string, SessionDraft>>;
+  readonly pendingArchiveActions?: Readonly<Record<string, ArchiveAction>>;
+  readonly pendingLaunches?: readonly SidebarPendingLaunch[];
+  readonly recentlyDispatchedKeys?: Readonly<Record<string, true>>;
+}
+
+const OPTIMISTIC_ARCHIVED_AT = "9999-12-31T23:59:59.999Z";
+
+function isDirectDraftSubmitting(draft: SessionDraft): boolean {
+  if (draft.submitting) {
+    return !draft.pendingSubmission || draft.pendingSubmission.mode === "send";
+  }
+  return (
+    draft.pendingSubmission !== null &&
+    draft.pendingSubmission.mode === "send" &&
+    draft.error === null &&
+    !draft.outcomeUncertain &&
+    !draft.ownerUncertain &&
+    !draft.notSent
+  );
+}
+
+function isAnyDraftSubmitting(draft: SessionDraft): boolean {
+  if (draft.submitting) return true;
+  return (
+    draft.pendingSubmission !== null &&
+    draft.error === null &&
+    !draft.outcomeUncertain &&
+    !draft.ownerUncertain &&
+    !draft.notSent
+  );
+}
+
+function hasDraftFailure(draft: SessionDraft): boolean {
+  return draft.error !== null || draft.notSent || draft.ownerUncertain;
+}
+
+/**
+ * Pure projection layering optimistic client-local transitions (in-flight sends,
+ * send errors, pending archive/restore ops, and newly submitted draft launches)
+ * over authoritative ShellStore summaries without ever mutating ShellStore.
+ */
+export function projectSessionsByNode(
+  input: SidebarOptimisticProjectionInput,
+): Readonly<Record<string, readonly SessionSummary[]>> {
+  const drafts = input.drafts;
+  const pendingArchiveActions = input.pendingArchiveActions;
+  const pendingLaunches = input.pendingLaunches ?? [];
+  const recentlyDispatched = input.recentlyDispatchedKeys;
+
+  const hasDrafts = drafts !== undefined && Object.keys(drafts).length > 0;
+  const hasArchiveOps =
+    pendingArchiveActions !== undefined && Object.keys(pendingArchiveActions).length > 0;
+  const hasLaunches = pendingLaunches.length > 0;
+  const hasRecentlyDispatched =
+    recentlyDispatched !== undefined && Object.keys(recentlyDispatched).length > 0;
+
+  if (!hasDrafts && !hasArchiveOps && !hasLaunches && !hasRecentlyDispatched) {
+    return input.sessionsByNode;
+  }
+
+  const launchBySessionKey = new Map<string, SidebarPendingLaunch>();
+  const launchesByNode = new Map<string, SidebarPendingLaunch[]>();
+  for (const launch of pendingLaunches) {
+    if (launch.sessionId) {
+      launchBySessionKey.set(sessionAddressKey(launch.nodeId, launch.sessionId), launch);
+    }
+    const arr = launchesByNode.get(launch.nodeId);
+    if (arr) arr.push(launch);
+    else launchesByNode.set(launch.nodeId, [launch]);
+  }
+
+  const out: Record<string, readonly SessionSummary[]> = {};
+  const nodeIds = new Set<string>(Object.keys(input.sessionsByNode));
+  for (const nodeId of launchesByNode.keys()) {
+    nodeIds.add(nodeId);
+  }
+
+  for (const nodeId of nodeIds) {
+    const rawItems = input.sessionsByNode[nodeId] ?? [];
+    const seenSessionIds = new Set<string>();
+    let changed = false;
+
+    const projected = rawItems.map((item) => {
+      seenSessionIds.add(item.id);
+      const key = sessionAddressKey(item.nodeId, item.id);
+      let next = item;
+
+      const archiveOp = pendingArchiveActions?.[key];
+      if (archiveOp === "hide" && !next.archivedAt) {
+        next = { ...next, archivedAt: OPTIMISTIC_ARCHIVED_AT };
+      } else if (archiveOp === "restore" && next.archivedAt) {
+        next = { ...next, archivedAt: undefined };
+      }
+
+      const draft = drafts?.[key];
+      if (draft) {
+        if (isDirectDraftSubmitting(draft)) {
+          if (
+            next.status !== "running" ||
+            next.result !== undefined ||
+            next.archivedAt !== undefined
+          ) {
+            next = {
+              ...next,
+              status: "running",
+              result: undefined,
+              archivedAt: undefined,
+            };
+          }
+        } else if (isAnyDraftSubmitting(draft)) {
+          if (next.archivedAt !== undefined) {
+            next = { ...next, archivedAt: undefined };
+          }
+        } else if (hasDraftFailure(draft)) {
+          if (next.status !== "error") {
+            next = { ...next, status: "error" };
+          }
+        }
+      }
+
+      const launch = launchBySessionKey.get(key);
+      if (launch) {
+        if (launch.phase === "error" && next.status !== "error") {
+          next = { ...next, status: "error" };
+        } else if (
+          launch.phase === "dispatching" &&
+          (next.status !== "running" || next.result !== undefined)
+        ) {
+          next = { ...next, status: "running", result: undefined };
+        }
+      } else if (
+        recentlyDispatched?.[key] &&
+        next.status === "idle" &&
+        !next.result &&
+        next.archive?.blockedBy !== "delivery"
+      ) {
+        next = { ...next, status: "running", result: undefined };
+      }
+
+      if (next !== item) {
+        changed = true;
+      }
+      return next;
+    });
+
+    const nodeLaunches = launchesByNode.get(nodeId) ?? [];
+    for (const launch of nodeLaunches) {
+      if (launch.sessionId && seenSessionIds.has(launch.sessionId)) {
+        continue;
+      }
+      changed = true;
+      projected.push({
+        id: launch.sessionId ?? buildPendingLaunchSessionId(launch.createCommandId),
+        nodeId: launch.nodeId,
+        title: launch.title,
+        kind: "user",
+        harness: launch.harness,
+        status:
+          launch.phase === "error"
+            ? "error"
+            : launch.phase === "dispatching"
+              ? "running"
+              : "idle",
+        queuePaused: false,
+        hasUncertain: false,
+        pendingDialogsCount: 0,
+        queuedCount: 0,
+        projectCount: launch.projectCount,
+        ...(launch.firstProjectName ? { firstProjectName: launch.firstProjectName } : {}),
+        createdAt: launch.createdAt,
+        updatedAt: launch.createdAt,
+      });
+    }
+
+    out[nodeId] = changed ? projected : rawItems;
+  }
+
+  return out;
+}
+
+/**
+ * Picks the next inbox session (`error`, `attention`, or `result`) in sidebar
+ * order after `currentKey` (wrapping around to the top), or the first inbox
+ * session when `currentKey` is not in the inbox list. Returns `null` when no
+ * actionable inbox session remains.
+ */
+export function pickNextInboxSession(
+  orderedVisibleActiveSessions: readonly SessionSummary[],
+  currentKey: string | null,
+  isFreshNode: (nodeId: string) => boolean,
+  excludeKeys?: ReadonlySet<string>,
+): SessionSummary | null {
+  const isCandidate = (item: SessionSummary): boolean => {
+    if (isPendingLaunchSessionId(item.id)) return false;
+    const key = sessionAddressKey(item.nodeId, item.id);
+    if (excludeKeys?.has(key)) return false;
+    if (currentKey !== null && key === currentKey) return false;
+    if (!isFreshNode(item.nodeId)) return false;
+    return isInboxSessionTone(classifySessionTone(item));
+  };
+
+  if (currentKey !== null) {
+    const currentIdx = orderedVisibleActiveSessions.findIndex(
+      (item) => sessionAddressKey(item.nodeId, item.id) === currentKey,
+    );
+    if (currentIdx >= 0) {
+      const currentItem = orderedVisibleActiveSessions[currentIdx]!;
+      if (isInboxSessionTone(classifySessionTone(currentItem))) {
+        for (let i = currentIdx + 1; i < orderedVisibleActiveSessions.length; i++) {
+          const candidate = orderedVisibleActiveSessions[i]!;
+          if (isCandidate(candidate)) return candidate;
+        }
+        for (let i = 0; i < currentIdx; i++) {
+          const candidate = orderedVisibleActiveSessions[i]!;
+          if (isCandidate(candidate)) return candidate;
+        }
+        return null;
+      }
+    }
+  }
+
+  for (const item of orderedVisibleActiveSessions) {
+    if (isCandidate(item)) return item;
+  }
+  return null;
 }
 
 export interface SidebarSessionLists {
