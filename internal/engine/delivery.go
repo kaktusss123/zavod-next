@@ -444,7 +444,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		if err != nil {
 			finCtx, cancelFin := newFinalizationContext()
 			defer cancelFin()
-			e.markUnsentDirectSendErrorIfCurrent(finCtx, rt, stopGen, turnID)
+			e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 			e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
 			return domain.SubmitInputResult{}, err
 		}
@@ -461,7 +461,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			finCtx, cancelFin := newFinalizationContext()
 			defer cancelFin()
 			if !errors.Is(err, domain.ErrLaunchSuperseded) && !errors.Is(err, domain.ErrNotFound) {
-				e.markUnsentDirectSendErrorIfCurrent(finCtx, rt, stopGen, turnID)
+				e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 			}
 			e.finishUnsentIntake(work.attemptID, code)
 			return domain.SubmitInputResult{}, err
@@ -693,14 +693,14 @@ func isUnsentDeliveryError(outcome domain.DeliveryOutcome) bool {
 		return false
 	}
 	switch outcome.ErrorCode {
-	case "superseded", "stopped", "queue_paused", "aborted":
+	case "superseded", "launch_superseded", "stopped", "queue_paused", "aborted":
 		return false
 	default:
 		return true
 	}
 }
 
-func (e *Engine) markUnsentDirectSendErrorIfCurrent(ctx context.Context, rt *sessionRuntime, stopGen uint64, turnID string) {
+func (e *Engine) markUnsentTurnErrorIfCurrent(ctx context.Context, rt *sessionRuntime, stopGen uint64, turnID string) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 

@@ -115,6 +115,10 @@ export class ArchiveStore {
   private readonly undo = new UndoTimerStore();
   private readonly optimisticTimers: Record<string, ReturnType<typeof setTimeout>> =
     Object.create(null);
+  private readonly pendingMetaByKey: Record<
+    string,
+    { readonly nodeId: string; readonly sessionId: string }
+  > = Object.create(null);
   private nextMutationSeq = 0;
 
   constructor(
@@ -146,6 +150,24 @@ export class ArchiveStore {
   closeArchiveDrawer(): void {
     this.archiveOpen = false;
     this.archiveExpanded = false;
+  }
+
+  reconcileWithShell(): void {
+    const entries = Object.entries(this.pendingActionByKey);
+    if (entries.length === 0) return;
+    for (const [key, action] of entries) {
+      if (this.inFlightByKey[key]) continue;
+      const meta = this.pendingMetaByKey[key];
+      if (!meta) continue;
+      const summary = this.shell.getSessionSummary(meta.nodeId, meta.sessionId);
+      const confirmed =
+        action === "hide"
+          ? Boolean(summary?.archivedAt)
+          : summary !== undefined && !summary.archivedAt;
+      if (confirmed) {
+        this.setPendingAction(key, null);
+      }
+    }
   }
 
   isReconciling(nodeId: string, sessionId: string): boolean {
@@ -203,23 +225,47 @@ export class ArchiveStore {
     return { status: "failed", message: failure.message };
   }
 
-  private setPendingAction(key: string, action: ArchiveAction | null): void {
+  private setPendingAction(
+    key: string,
+    action: ArchiveAction | null,
+    meta?: { readonly nodeId: string; readonly sessionId: string },
+  ): void {
     const existingTimer = this.optimisticTimers[key];
     if (existingTimer !== undefined) {
       clearTimeout(existingTimer);
       delete this.optimisticTimers[key];
     }
     if (action) {
+      if (meta) {
+        this.pendingMetaByKey[key] = meta;
+      }
       this.pendingActionByKey = { ...this.pendingActionByKey, [key]: action };
-    } else if (key in this.pendingActionByKey) {
-      const next = { ...this.pendingActionByKey };
-      delete next[key];
-      this.pendingActionByKey = next;
+    } else {
+      delete this.pendingMetaByKey[key];
+      if (key in this.pendingActionByKey) {
+        const next = { ...this.pendingActionByKey };
+        delete next[key];
+        this.pendingActionByKey = next;
+      }
     }
   }
 
-  private holdOptimisticActionBriefly(key: string, action: ArchiveAction): void {
-    this.setPendingAction(key, action);
+  private holdOptimisticActionBriefly(
+    nodeId: string,
+    sessionId: string,
+    action: ArchiveAction,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const summary = this.shell.getSessionSummary(nodeId, sessionId);
+    const alreadyConfirmed =
+      action === "hide"
+        ? Boolean(summary?.archivedAt)
+        : summary !== undefined && !summary.archivedAt;
+    if (alreadyConfirmed) {
+      this.setPendingAction(key, null);
+      return;
+    }
+    this.setPendingAction(key, action, { nodeId, sessionId });
     if (typeof setTimeout === "undefined") {
       this.setPendingAction(key, null);
       return;
@@ -242,7 +288,7 @@ export class ArchiveStore {
     if (busy) {
       this.inFlightByKey = { ...this.inFlightByKey, [key]: true };
       if (action) {
-        this.setPendingAction(key, action);
+        this.setPendingAction(key, action, { nodeId, sessionId });
       }
     } else if (key in this.inFlightByKey) {
       const next = { ...this.inFlightByKey };
@@ -486,7 +532,7 @@ export class ArchiveStore {
     } finally {
       this.markInFlight(nodeId, sessionId, false);
       if (completed) {
-        this.holdOptimisticActionBriefly(key, "restore");
+        this.holdOptimisticActionBriefly(nodeId, sessionId, "restore");
       } else {
         this.setPendingAction(key, null);
       }
@@ -580,7 +626,7 @@ export class ArchiveStore {
     } finally {
       this.markInFlight(nodeId, sessionId, false);
       if (completed) {
-        this.holdOptimisticActionBriefly(key, action);
+        this.holdOptimisticActionBriefly(nodeId, sessionId, action);
       } else {
         this.setPendingAction(key, null);
       }

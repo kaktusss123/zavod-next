@@ -147,6 +147,7 @@ export interface SidebarPendingLaunch {
   readonly createdAt: string;
   readonly phase: PendingLaunchPhase;
   readonly error: string | null;
+  readonly canRetry: boolean;
   readonly source: "primary" | "background";
 }
 

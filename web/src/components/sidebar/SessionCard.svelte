@@ -78,6 +78,7 @@
     error?: ScopedArchiveError;
     pendingLaunchError?: string | null;
     pendingLaunchCommandId?: string | null;
+    pendingLaunchCanRetry?: boolean;
     snooze?: SnoozeStore;
     statusGroupGap?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
@@ -106,6 +107,7 @@
     error,
     pendingLaunchError = null,
     pendingLaunchCommandId = null,
+    pendingLaunchCanRetry = false,
     snooze,
     statusGroupGap = false,
     onSelect,
@@ -1255,7 +1257,7 @@
     >
       <p class="break-words [overflow-wrap:anywhere]">{pendingLaunchError}</p>
       <div class="mt-1.5 flex items-center gap-1.5">
-        {#if onRetryPendingLaunch}
+        {#if pendingLaunchCanRetry && onRetryPendingLaunch}
           <button
             type="button"
             data-testid="pending-launch-retry-{effectivePendingCommandId}"

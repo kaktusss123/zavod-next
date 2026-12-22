@@ -1,4 +1,10 @@
-import type { AttachmentRef, Capabilities, NodeInfo, Schemas } from "../gen/client.js";
+import type {
+  AttachmentRef,
+  Capabilities,
+  NodeInfo,
+  Schemas,
+  SessionSummary,
+} from "../gen/client.js";
 import { ApiError, type ZavodApi } from "../lib/api.js";
 import {
   validateInlineImageBudget,
@@ -36,7 +42,6 @@ import {
   type FirstSendDraft,
   type FirstSendFile,
   type FirstSendHandoff,
-  type FirstSendIssue,
   type NewSessionDefaults,
   type PendingLaunchPhase,
   type PersistedFirstSendAttemptLink,
@@ -293,17 +298,13 @@ function projectPathBasename(path: string | undefined): string | undefined {
 interface BackgroundLaunchRecord {
   readonly createCommandId: string;
   readonly nodeId: string;
-  readonly nodeEpoch: string | null;
   readonly createRequest: Readonly<Schemas["CreateSessionRequest"]>;
   readonly text: string;
   readonly files: FirstSendFile[];
   readonly createdAt: string;
-  sessionId: string | null;
-  inputCommandId: string | null;
+  attempt: FirstSendAttempt;
   phase: PendingLaunchPhase;
   error: string | null;
-  issue: FirstSendIssue | null;
-  createUncertain: boolean;
   preparationError: Schemas["ProjectPreparationError"] | null;
 }
 
@@ -326,6 +327,8 @@ export class FirstSendStore {
   backgroundLaunches = $state<BackgroundLaunchRecord[]>([]);
   recentlyDispatchedKeys = $state<Record<string, true>>({});
   private readonly recentlyDispatchedTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
+  private readonly backgroundCleanupTimers: Record<string, ReturnType<typeof setTimeout>> =
     Object.create(null);
   private readonly backgroundUploadControllers: Record<string, AbortController> =
     Object.create(null);
@@ -425,6 +428,7 @@ export class FirstSendStore {
         error: hasError
           ? (cur.issue?.message ?? this.recoveryNotice ?? "Не удалось запустить сессию.")
           : null,
+        canRetry: hasError && findContinuationBlocker(cur, this.files) === null,
         source: "primary",
       });
     }
@@ -434,7 +438,7 @@ export class FirstSendStore {
         key: launch.createCommandId,
         createCommandId: launch.createCommandId,
         nodeId: launch.nodeId,
-        sessionId: launch.sessionId,
+        sessionId: launch.attempt.sessionId,
         title: derivePendingLaunchTitle(launch.createRequest.title, launch.text),
         harness: launch.createRequest.harness,
         projectCount: projectPaths.length,
@@ -442,6 +446,9 @@ export class FirstSendStore {
         createdAt: launch.createdAt,
         phase: launch.phase,
         error: launch.error,
+        canRetry:
+          launch.phase === "error" &&
+          findContinuationBlocker(launch.attempt, launch.files) === null,
         source: "background",
       });
     }
@@ -1014,19 +1021,25 @@ export class FirstSendStore {
     const record: BackgroundLaunchRecord = {
       createCommandId,
       nodeId: node!.nodeId,
-      nodeEpoch: nodeEpoch || null,
       createRequest: checked.request,
       text: this.draft.text,
       files: this.files
         .filter((f) => f.status !== "removed")
         .map((f) => ({ ...f })),
       createdAt: nowIso(),
-      sessionId: null,
-      inputCommandId: null,
+      attempt: {
+        nodeId: node!.nodeId,
+        nodeEpoch: nodeEpoch || null,
+        createCommandId,
+        createRequest: checked.request,
+        sessionId: null,
+        createUncertain: false,
+        createConflict: null,
+        input: { kind: "idle" },
+        issue: null,
+      },
       phase: "creating",
       error: null,
-      issue: null,
-      createUncertain: false,
       preparationError: null,
     };
 
@@ -1044,16 +1057,22 @@ export class FirstSendStore {
   retryBackgroundLaunch(createCommandId: string): void {
     const existing = this.getBackgroundLaunch(createCommandId);
     if (!existing || existing.phase !== "error") return;
+    if (findContinuationBlocker(existing.attempt, existing.files) !== null) return;
+    this.clearBackgroundCleanupTimer(createCommandId);
     this.patchBackgroundLaunch(createCommandId, {
       phase: "creating",
       error: null,
-      issue: null,
       preparationError: null,
+      attempt: {
+        ...existing.attempt,
+        issue: null,
+      },
     });
     void this.runBackgroundLaunch(createCommandId);
   }
 
   dismissBackgroundLaunch(createCommandId: string): void {
+    this.clearBackgroundCleanupTimer(createCommandId);
     const existing = this.getBackgroundLaunch(createCommandId);
     if (!existing) return;
     for (const file of existing.files) {
@@ -1067,6 +1086,81 @@ export class FirstSendStore {
     this.backgroundLaunches = this.backgroundLaunches.filter(
       (item) => item.createCommandId !== createCommandId,
     );
+  }
+
+  dismissBackgroundLaunchForSession(nodeId: string, sessionId: string): void {
+    const matches = this.backgroundLaunches.filter(
+      (item) => item.nodeId === nodeId && item.attempt.sessionId === sessionId,
+    );
+    for (const item of matches) {
+      this.dismissBackgroundLaunch(item.createCommandId);
+    }
+  }
+
+  reconcileBackgroundLaunchesWithShell(
+    sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>,
+  ): void {
+    if (this.backgroundLaunches.length > 0) {
+      const toDismiss: string[] = [];
+      for (const launch of this.backgroundLaunches) {
+        const sid = launch.attempt.sessionId;
+        if (!sid) continue;
+        const summary = sessionsByNode[launch.nodeId]?.find((item) => item.id === sid);
+        if (!summary) continue;
+        if (launch.phase === "dispatching") {
+          toDismiss.push(launch.createCommandId);
+        } else if (
+          launch.phase === "error" &&
+          (summary.status !== "idle" ||
+            Boolean(summary.result) ||
+            summary.archive?.blockedBy === "delivery")
+        ) {
+          toDismiss.push(launch.createCommandId);
+        }
+      }
+      for (const cmdId of toDismiss) {
+        this.dismissBackgroundLaunch(cmdId);
+      }
+    }
+    const dispatchedKeys = Object.keys(this.recentlyDispatchedKeys);
+    if (dispatchedKeys.length > 0) {
+      let changed = false;
+      const next = { ...this.recentlyDispatchedKeys };
+      for (const key of dispatchedKeys) {
+        for (const items of Object.values(sessionsByNode)) {
+          const found = items.find(
+            (item) => sessionAddressKey(item.nodeId, item.id) === key,
+          );
+          if (found) {
+            if (
+              found.status !== "idle" ||
+              Boolean(found.result) ||
+              found.archive?.blockedBy === "delivery"
+            ) {
+              delete next[key];
+              const timer = this.recentlyDispatchedTimers[key];
+              if (timer !== undefined) {
+                clearTimeout(timer);
+                delete this.recentlyDispatchedTimers[key];
+              }
+              changed = true;
+            }
+            break;
+          }
+        }
+      }
+      if (changed) {
+        this.recentlyDispatchedKeys = next;
+      }
+    }
+  }
+
+  private clearBackgroundCleanupTimer(createCommandId: string): void {
+    const timer = this.backgroundCleanupTimers[createCommandId];
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      delete this.backgroundCleanupTimers[createCommandId];
+    }
   }
 
   restoreBackgroundLaunchToDraft(createCommandId: string): boolean {
@@ -1108,32 +1202,12 @@ export class FirstSendStore {
       : baseDraft;
     this.files = existing.files.map((f) => ({ ...f }));
     this.pendingAttachmentNames = [];
-    if (existing.sessionId !== null || existing.createUncertain) {
-      this.attempt = {
-        nodeId: existing.nodeId,
-        nodeEpoch: existing.nodeEpoch,
-        createCommandId: existing.createCommandId,
-        createRequest: existing.createRequest,
-        sessionId: existing.sessionId,
-        createUncertain: existing.createUncertain,
-        createConflict: null,
-        input: existing.inputCommandId
-          ? {
-              kind: "uncertain",
-              commandId: existing.inputCommandId,
-              pending: freezePendingInput(
-                existing.inputCommandId,
-                existing.text,
-                existing.files.flatMap((f) => (f.status === "accepted" && f.ref ? [f.ref] : [])),
-              ),
-            }
-          : { kind: "idle" },
-        issue:
-          existing.issue ??
-          (existing.error
-            ? { code: "internal_error", message: existing.error }
-            : null),
-      };
+    if (
+      existing.attempt.sessionId !== null ||
+      existing.attempt.createUncertain ||
+      existing.attempt.createConflict !== null
+    ) {
+      this.attempt = { ...existing.attempt };
       this.attemptCreatedAt = existing.createdAt;
       this.attemptNeedsRecovery = true;
       this.recoveryNotice = null;
@@ -1191,6 +1265,15 @@ export class FirstSendStore {
       return;
     }
 
+    const blocker = findContinuationBlocker(record.attempt, record.files);
+    if (blocker) {
+      this.patchBackgroundLaunch(createCommandId, {
+        phase: "error",
+        error: blocker,
+      });
+      return;
+    }
+
     // Optimize images if needed and verify inline image budget before creating.
     const nextFiles = [...record.files];
     for (let i = 0; i < nextFiles.length; i++) {
@@ -1242,36 +1325,48 @@ export class FirstSendStore {
     if (!record) return;
 
     // Step 1: Create session if not yet confirmed.
-    let sessionId = record.sessionId;
+    let sessionId = record.attempt.sessionId;
     if (!sessionId) {
       try {
         const res = await this.api.createSession(
           record.nodeId,
-          record.createCommandId,
+          record.attempt.createCommandId,
           record.createRequest,
         );
         if (!current()) return;
-        sessionId = assertCreateSessionResponse(res, record.createCommandId);
+        sessionId = assertCreateSessionResponse(res, record.attempt.createCommandId);
         if (record.createRequest.projectPaths && record.createRequest.projectPaths.length > 0) {
           this.knownProjects.promoteRecent(record.nodeId, record.createRequest.projectPaths);
         }
+        const latest = current();
+        if (!latest) return;
         this.patchBackgroundLaunch(createCommandId, {
-          sessionId,
-          createUncertain: false,
+          attempt: {
+            ...latest.attempt,
+            sessionId,
+            createUncertain: false,
+            createConflict: null,
+            issue: null,
+          },
           error: null,
         });
       } catch (err) {
-        if (!current()) return;
-        const classified = classifyFirstSendError(err, "create");
+        const latest = current();
+        if (!latest) return;
+        const { nextAttempt, reason } = applyCreateFailure(latest.attempt, err);
         const problem =
           err instanceof ApiError && err.status === 400
             ? (err.preparation ?? null)
             : null;
         this.patchBackgroundLaunch(createCommandId, {
           phase: "error",
-          createUncertain: classified.isUncertain,
-          error: classified.issue.message,
-          issue: classified.issue,
+          attempt: nextAttempt ?? {
+            ...latest.attempt,
+            createUncertain: false,
+            createConflict: null,
+            issue: classifyFirstSendError(err, "create", latest.attempt.createUncertain).issue,
+          },
+          error: reason,
           preparationError: problem,
         });
         return;
@@ -1327,16 +1422,18 @@ export class FirstSendStore {
     // Step 3: Submit first input.
     record = current();
     if (!record || !sessionId) return;
+    const prevInput = record.attempt.input;
     const acceptedAttachments = record.files.flatMap((item) =>
       item.status === "accepted" && item.ref ? [item.ref] : [],
     );
-    const inputCommandId = record.inputCommandId ?? this.generateId();
-    const pending = freezePendingInput(
-      inputCommandId,
-      record.text,
-      acceptedAttachments,
-    );
-    this.patchBackgroundLaunch(createCommandId, { inputCommandId });
+    const pending =
+      prevInput.kind === "uncertain" && prevInput.pending !== null
+        ? prevInput.pending
+        : freezePendingInput(
+            this.generateId(),
+            record.text,
+            acceptedAttachments,
+          );
     try {
       const res = await this.api.submitInput(
         record.nodeId,
@@ -1344,20 +1441,33 @@ export class FirstSendStore {
         pending.commandId,
         pending.request,
       );
-      if (!current()) return;
+      const latest = current();
+      if (!latest) return;
       assertSubmitInputResponse(res, pending.commandId);
       const deliveryState = res.deliveryState ?? null;
       if (deliveryState === "delivered" || deliveryState === "dispatching") {
-        this.markRecentlyDispatched(record.nodeId, sessionId);
+        this.markRecentlyDispatched(latest.nodeId, sessionId);
         this.patchBackgroundLaunch(createCommandId, {
           phase: "dispatching",
+          attempt: {
+            ...latest.attempt,
+            input: {
+              kind: "accepted",
+              commandId: pending.commandId,
+              deliveryAttemptId: res.deliveryAttemptId ?? null,
+              deliveryState: deliveryState === "dispatching" ? "dispatching" : null,
+              sentText: latest.text,
+            },
+            issue: null,
+          },
           error: null,
-          issue: null,
         });
+        this.clearBackgroundCleanupTimer(createCommandId);
         if (typeof setTimeout !== "undefined") {
-          setTimeout(() => {
-            const latest = this.getBackgroundLaunch(createCommandId);
-            if (latest?.phase === "dispatching") {
+          this.backgroundCleanupTimers[createCommandId] = setTimeout(() => {
+            delete this.backgroundCleanupTimers[createCommandId];
+            const afterWait = this.getBackgroundLaunch(createCommandId);
+            if (afterWait?.phase === "dispatching") {
               this.backgroundLaunches = this.backgroundLaunches.filter(
                 (item) => item.createCommandId !== createCommandId,
               );
@@ -1370,19 +1480,37 @@ export class FirstSendStore {
         }
         return;
       }
+      const deliveryIssue = acceptedDeliveryIssue(deliveryState);
       this.patchBackgroundLaunch(createCommandId, {
         phase: "error",
+        attempt: {
+          ...latest.attempt,
+          input: {
+            kind: "accepted",
+            commandId: pending.commandId,
+            deliveryAttemptId: res.deliveryAttemptId ?? null,
+            deliveryState,
+            sentText: latest.text,
+          },
+          issue: deliveryIssue,
+        },
         error:
-          acceptedDeliveryIssue(deliveryState)?.message ??
+          deliveryIssue?.message ??
           "Не удалось доставить первое сообщение.",
       });
     } catch (err) {
-      if (!current()) return;
-      const classified = classifyFirstSendError(err, "input");
+      const latest = current();
+      if (!latest) return;
+      const { nextAttempt, reason } = applyInputFailure(
+        latest.attempt,
+        prevInput,
+        pending,
+        err,
+      );
       this.patchBackgroundLaunch(createCommandId, {
         phase: "error",
-        error: classified.issue.message,
-        issue: classified.issue,
+        attempt: nextAttempt,
+        error: reason,
       });
     }
   }
@@ -1839,15 +1967,15 @@ export class FirstSendStore {
       this.backgroundLaunches.some(
         (item) =>
           item.nodeId === nodeId &&
-          item.sessionId !== null &&
-          removedIds.includes(item.sessionId),
+          item.attempt.sessionId !== null &&
+          removedIds.includes(item.attempt.sessionId),
       )
     ) {
       for (const item of this.backgroundLaunches) {
         if (
           item.nodeId === nodeId &&
-          item.sessionId !== null &&
-          removedIds.includes(item.sessionId)
+          item.attempt.sessionId !== null &&
+          removedIds.includes(item.attempt.sessionId)
         ) {
           this.dismissBackgroundLaunch(item.createCommandId);
         }
@@ -1863,6 +1991,12 @@ export class FirstSendStore {
     }
     for (const key of Object.keys(this.backgroundUploadControllers)) {
       delete this.backgroundUploadControllers[key];
+    }
+    for (const timer of Object.values(this.backgroundCleanupTimers)) {
+      clearTimeout(timer);
+    }
+    for (const key of Object.keys(this.backgroundCleanupTimers)) {
+      delete this.backgroundCleanupTimers[key];
     }
     for (const timer of Object.values(this.recentlyDispatchedTimers)) {
       clearTimeout(timer);

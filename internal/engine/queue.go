@@ -264,6 +264,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
+		e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, domain.DeliveryErrorSecretFileUnavailable)
 		return
 	}
@@ -274,6 +275,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
 		e.cfg.Logger.Warn("read pending handoff brief for queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
+		e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "input_preparation_failed")
 		return
 	}
@@ -292,6 +294,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		default:
 			e.cfg.Logger.Warn("prepare queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
 		}
+		e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code)
 		return
 	}
@@ -305,6 +308,9 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		code := "launch_failed"
 		if errors.Is(err, domain.ErrPayloadTooLarge) {
 			code = domain.DeliveryErrorPayloadTooLarge
+		}
+		if !errors.Is(err, domain.ErrLaunchSuperseded) && !errors.Is(err, domain.ErrNotFound) {
+			e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		}
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code)
 		cancelFin()

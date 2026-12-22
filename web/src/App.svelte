@@ -74,6 +74,7 @@
     type SearchPaletteResult,
   } from "./lib/searchPalette.js";
   import { getArchiveBlockReason } from "./lib/archivePolicy.js";
+  import { isMacPlatform } from "./lib/composerActions.js";
   import {
     computeSidebarSignals,
     getNodeSummaryFreshness,
@@ -83,8 +84,11 @@
   } from "./lib/sessionList.js";
   import {
     buildSidebarSessionLists,
+    hasDraftFailure,
+    hasShellAdvancedSinceSend,
     pickNextInboxSession,
     projectSessionsByNode,
+    type OptimisticDispatchedEntry,
   } from "./lib/sidebarListView.js";
   import {
     SessionNavigationController,
@@ -554,7 +558,10 @@
     }
 
     // Cmd+E (macOS) / Ctrl+E (Win/Linux) archives the active session and advances to the next inbox session.
-    if (!event.shiftKey && (key === "e" || event.code === "KeyE")) {
+    const archiveMod = isMacPlatform()
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey;
+    if (archiveMod && !event.shiftKey && (key === "e" || event.code === "KeyE")) {
       if (event.repeat) return;
       if (!hasActiveSession || hasBlockingStopLayer()) {
         return;
@@ -847,6 +854,12 @@
   });
 
   onDestroy(() => {
+    for (const timer of Object.values(optimisticDispatchedTimers)) {
+      clearTimeout(timer);
+    }
+    for (const key of Object.keys(optimisticDispatchedTimers)) {
+      delete optimisticDispatchedTimers[key];
+    }
     if (ownsStores) {
       app.preferences.destroy();
       app.destroy();
@@ -1179,6 +1192,70 @@
     }
     changeRequestEdit = null;
   }
+  let optimisticDispatchedByKey = $state<Record<string, OptimisticDispatchedEntry>>({});
+  const optimisticDispatchedTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
+
+  function clearOptimisticDispatched(key: string): void {
+    const timer = optimisticDispatchedTimers[key];
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      delete optimisticDispatchedTimers[key];
+    }
+    if (key in optimisticDispatchedByKey) {
+      const next = { ...optimisticDispatchedByKey };
+      delete next[key];
+      optimisticDispatchedByKey = next;
+    }
+  }
+
+  function recordOptimisticDispatched(
+    nodeId: string,
+    sessionId: string,
+    entry: OptimisticDispatchedEntry,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const prevTimer = optimisticDispatchedTimers[key];
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+    }
+    optimisticDispatchedByKey = { ...optimisticDispatchedByKey, [key]: entry };
+    if (typeof setTimeout === "undefined") return;
+    optimisticDispatchedTimers[key] = setTimeout(() => {
+      delete optimisticDispatchedTimers[key];
+      clearOptimisticDispatched(key);
+    }, 3000);
+  }
+
+  $effect(() => {
+    const sessionsByNode = app.shell.sessionsByNode;
+    const drafts = app.composer.sessionDrafts;
+    const dispatchedEntries = Object.entries(optimisticDispatchedByKey);
+    untrack(() => {
+      for (const [key, entry] of dispatchedEntries) {
+        const draft = drafts[key];
+        if (draft && !draft.submitting && hasDraftFailure(draft)) {
+          clearOptimisticDispatched(key);
+          continue;
+        }
+        // Find matching raw summary across nodes to see if shell has advanced.
+        for (const items of Object.values(sessionsByNode)) {
+          const found = items.find(
+            (item) => sessionAddressKey(item.nodeId, item.id) === key,
+          );
+          if (found) {
+            if (hasShellAdvancedSinceSend(found, entry)) {
+              clearOptimisticDispatched(key);
+            }
+            break;
+          }
+        }
+      }
+      app.archive.reconcileWithShell();
+      app.firstSend.reconcileBackgroundLaunchesWithShell(sessionsByNode);
+    });
+  });
+
   const projectedSessionsByNode = $derived(
     projectSessionsByNode({
       sessionsByNode: app.shell.sessionsByNode,
@@ -1186,6 +1263,7 @@
       pendingArchiveActions: app.archive.pendingActionByKey,
       pendingLaunches: app.firstSend.pendingSidebarLaunches,
       recentlyDispatchedKeys: app.firstSend.recentlyDispatchedKeys,
+      optimisticDispatchedByKey,
     }),
   );
   const sidebarSignals = $derived(
@@ -1731,6 +1809,7 @@
     readonly mode: InputMode | "continue";
     readonly advance: boolean;
   }): void {
+    app.firstSend.dismissBackgroundLaunchForSession(info.nodeId, info.sessionId);
     const rawSummary = app.shell.getSessionSummary(info.nodeId, info.sessionId);
     const wasArchived = Boolean(
       rawSummary?.archivedAt ??
@@ -1739,6 +1818,12 @@
           ? app.session.session?.archivedAt
           : null),
     );
+    recordOptimisticDispatched(info.nodeId, info.sessionId, {
+      baselineResultTurnId: rawSummary?.result?.turnId ?? null,
+      baselineUpdatedAt: rawSummary?.updatedAt ?? null,
+      wasArchived,
+      directSend: info.mode === "send" || info.mode === "continue",
+    });
     if (wasArchived && app.archive.archiveOpen) {
       app.archive.closeArchiveDrawer();
     }

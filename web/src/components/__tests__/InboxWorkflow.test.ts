@@ -466,4 +466,267 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
       unmount(component);
     }
   });
+
+  it("unfreezes backgrounded sessions on shell.delta after two-phase dispatching Cmd+Enter", async () => {
+    const req1 = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockReturnValueOnce(req1.promise);
+
+    const stores = createTestStores({ submitInput });
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      items: [
+        makeResultSummary("s1", "2026-12-06T00:05:00Z"),
+        makeResultSummary("s2", "2026-12-06T00:04:00Z"),
+      ],
+    });
+    activateSession(stores, [], { id: "s1", title: "Ready s1", status: "idle" });
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const ta = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      ta.value = "Follow up on s1";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      ta.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+
+      expect(stores.session.activeSessionId).toBe("s2");
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-s1"]')?.getAttribute("data-tone"),
+      ).toBe("running");
+
+      // Phase 1 resolves with dispatching while user is on s2
+      req1.resolve({
+        commandId: submitInput.mock.calls[0][2],
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "att-s1-2",
+        deliveryState: "dispatching",
+      });
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-s1"]')?.getAttribute("data-tone"),
+      ).toBe("running");
+
+      // Server emits delivery-blocked delta -> stays green via authoritative blockedBy
+      stores.shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 11,
+        removedIds: [],
+        upserts: [
+          makeResultSummary("s1", "2026-12-06T00:05:01Z", {
+            archive: { revision: 11, requiresConfirmation: false, blockedBy: "delivery" },
+          }),
+        ],
+      });
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-s1"]')?.getAttribute("data-tone"),
+      ).toBe("running");
+
+      // Phase-2 error delta must turn s1 red (never frozen green)
+      stores.shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 12,
+        removedIds: [],
+        upserts: [
+          makeSummary({
+            id: "s1",
+            title: "Ready s1",
+            status: "error",
+            archive: { revision: 12, requiresConfirmation: false },
+            updatedAt: "2026-12-06T00:05:02Z",
+          }),
+        ],
+      });
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-s1"]')?.getAttribute("data-tone"),
+      ).toBe("error");
+
+      // Subsequent completion delta turns s1 blue (`result`) and makes it eligible for inbox advance again
+      stores.shell.handleFrame({
+        type: "shell.delta",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 13,
+        removedIds: [],
+        upserts: [
+          makeResultSummary("s1", "2026-12-06T00:05:05Z", {
+            result: { turnId: "turn-s1-new", status: "completed", text: "Done s1b" },
+            archive: { revision: 13, requiresConfirmation: false },
+          }),
+        ],
+      });
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-s1"]')?.getAttribute("data-tone"),
+      ).toBe("result");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("does not archive on Ctrl+E on macOS so native line-end editing stays intact", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockResolvedValue(makeSession({ id: "s1", archivedAt: "2026-12-06T02:00:00Z", archiveRevision: 11 }));
+
+    const stores = createTestStores({ patchSession });
+    stores.shell.sessionsByNode = {
+      "node-local": [makeResultSummary("s1", "2026-12-06T00:05:00Z")],
+    };
+    activateSession(stores, [], { id: "s1", title: "Ready s1", status: "idle" });
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+
+      const ta = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      ta.focus();
+      const ctrlE = new KeyboardEvent("keydown", {
+        key: "e",
+        code: "KeyE",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      ta.dispatchEvent(ctrlE);
+      await flushAll();
+
+      expect(ctrlE.defaultPrevented).toBe(false);
+      expect(patchSession).not.toHaveBeenCalled();
+      expect(stores.session.activeSessionId).toBe("s1");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("issues a fresh commandId when retrying a background launch after not_sent and hides Retry on uncertain delivery", async () => {
+    const createSession = vi
+      .fn<ZavodApi["createSession"]>()
+      .mockImplementationOnce(async (_n, cmdId) => ({
+        commandId: cmdId,
+        session: makeSession({ id: "bg-retry", title: "Retry task", status: "idle" }),
+        created: true,
+      }))
+      .mockImplementationOnce(async (_n, cmdId) => ({
+        commandId: cmdId,
+        session: makeSession({ id: "bg-uncertain", title: "Uncertain task", status: "idle" }),
+        created: true,
+      }));
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockImplementationOnce(async (_n, _s, cmdId) => ({
+        commandId: cmdId,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "att-fail",
+        deliveryState: "not_sent",
+      }))
+      .mockImplementationOnce(async (_n, _s, cmdId) => ({
+        commandId: cmdId,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "att-ok",
+        deliveryState: "dispatching",
+      }))
+      .mockImplementationOnce(async (_n, _s, cmdId) => ({
+        commandId: cmdId,
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "att-unc",
+        deliveryState: "uncertain",
+      }));
+
+    const stores = createTestStores({ createSession, submitInput });
+    stores.firstSend.setNodeId("node-local");
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const ta = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      ta.focus();
+      ta.value = "Retry task";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      ta.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+
+      const retryCmdId = stores.firstSend.backgroundLaunches[0]!.createCommandId;
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      const firstInputCmdId = submitInput.mock.calls[0][2];
+      const retryBtn = host.querySelector<HTMLButtonElement>(
+        `[data-testid="pending-launch-retry-${retryCmdId}"]`,
+      );
+      expect(retryBtn).not.toBeNull();
+
+      // Clicking Retry must reuse the created session and send a NEW commandId
+      retryBtn!.click();
+      await flushAll();
+      expect(createSession).toHaveBeenCalledTimes(1);
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(submitInput.mock.calls[1][2]).not.toBe(firstInputCmdId);
+
+      // Now trigger a second background launch whose input ends in deliveryState: "uncertain"
+      ta.value = "Uncertain task";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      ta.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+
+      const uncertainLaunch = stores.firstSend.backgroundLaunches.find(
+        (item) => item.text === "Uncertain task",
+      )!;
+      expect(
+        host.querySelector(`[data-testid="pending-launch-error-${uncertainLaunch.createCommandId}"]`),
+      ).not.toBeNull();
+      // Blind Retry MUST be hidden for uncertain delivery; only Dismiss is offered
+      expect(
+        host.querySelector(`[data-testid="pending-launch-retry-${uncertainLaunch.createCommandId}"]`),
+      ).toBeNull();
+      expect(
+        host.querySelector(`[data-testid="pending-launch-dismiss-${uncertainLaunch.createCommandId}"]`),
+      ).not.toBeNull();
+    } finally {
+      unmount(component);
+    }
+  });
 });

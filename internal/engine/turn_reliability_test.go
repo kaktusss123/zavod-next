@@ -819,3 +819,61 @@ func TestDirectSendEarlyLaunchFailureMarksSessionError(t *testing.T) {
 		t.Fatalf("retry SubmitInput after error = (%+v, %v), want Delivered", res, err)
 	}
 }
+
+func TestQueuedDispatchEarlyLaunchFailureMarksSessionError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	st := newIntakeFaultMockStore()
+	var startCalls atomic.Int32
+	drv := &mockDriver{
+		name: "codex",
+		onStart: func(_ context.Context, _ domain.LaunchSpec, _ func(domain.RuntimeLease) error, _ domain.DriverEventSink) (domain.DriverSession, error) {
+			startCalls.Add(1)
+			return nil, errors.New("driver start failed")
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store: st, Workspace: &mockWorkspace{}, Drivers: map[string]domain.HarnessDriver{"codex": drv}, ProcessKiller: &mockKiller{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(context.Background()) }()
+
+	sess := createTestSession(t, eng, "codex")
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "cmd-queued-early-fail", SessionID: sess.ID, Mode: domain.InputModeQueue, Text: "queued-first",
+	}); err != nil {
+		t.Fatalf("SubmitInput(queue): %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, sErr := st.ReadSessionSnapshot(ctx, sess.ID)
+		if sErr == nil && startCalls.Load() == 1 &&
+			snap.Session.Status == domain.SessionStatusError &&
+			len(snap.Queue) == 1 && snap.Queue[0].State == domain.QueuedMessageStateQueued {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	snap, err := st.ReadSessionSnapshot(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	if snap.Session.Status != domain.SessionStatusError {
+		t.Fatalf("session status = %s, want error", snap.Session.Status)
+	}
+	if len(snap.Queue) != 1 || snap.Queue[0].Text != "queued-first" || snap.Queue[0].State != domain.QueuedMessageStateQueued {
+		t.Fatalf("queue after early launch failure = %+v, want [queued-first(queued)]", snap.Queue)
+	}
+	if got := startCalls.Load(); got != 1 {
+		t.Fatalf("driver Start calls = %d, want 1 (no dispatch retry loop)", got)
+	}
+}

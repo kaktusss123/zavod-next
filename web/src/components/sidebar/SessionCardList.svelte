@@ -159,6 +159,7 @@
       error={archive.getError(item.nodeId, item.id)}
       pendingLaunchError={bgError?.error ?? null}
       pendingLaunchCommandId={bgError?.createCommandId ?? null}
+      pendingLaunchCanRetry={bgError?.canRetry ?? false}
       {snooze}
       statusGroupGap={hasGroupGap}
       {onSelect}

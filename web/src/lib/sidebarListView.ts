@@ -31,43 +31,56 @@ export function isInboxSessionTone(tone: SessionTone): boolean {
   return tone === "error" || tone === "attention" || tone === "result";
 }
 
+export interface OptimisticDispatchedEntry {
+  readonly baselineResultTurnId: string | null;
+  readonly baselineUpdatedAt: string | null;
+  readonly wasArchived: boolean;
+  readonly directSend: boolean;
+}
+
 export interface SidebarOptimisticProjectionInput {
   readonly sessionsByNode: Readonly<Record<string, readonly SessionSummary[]>>;
   readonly drafts?: Readonly<Record<string, SessionDraft>>;
   readonly pendingArchiveActions?: Readonly<Record<string, ArchiveAction>>;
   readonly pendingLaunches?: readonly SidebarPendingLaunch[];
   readonly recentlyDispatchedKeys?: Readonly<Record<string, true>>;
+  readonly optimisticDispatchedByKey?: Readonly<
+    Record<string, OptimisticDispatchedEntry>
+  >;
 }
 
 const OPTIMISTIC_ARCHIVED_AT = "9999-12-31T23:59:59.999Z";
 
 function isDirectDraftSubmitting(draft: SessionDraft): boolean {
-  if (draft.submitting) {
-    return !draft.pendingSubmission || draft.pendingSubmission.mode === "send";
-  }
   return (
-    draft.pendingSubmission !== null &&
-    draft.pendingSubmission.mode === "send" &&
-    draft.error === null &&
-    !draft.outcomeUncertain &&
-    !draft.ownerUncertain &&
-    !draft.notSent
+    draft.submitting &&
+    (!draft.pendingSubmission || draft.pendingSubmission.mode === "send")
   );
 }
 
 function isAnyDraftSubmitting(draft: SessionDraft): boolean {
-  if (draft.submitting) return true;
-  return (
-    draft.pendingSubmission !== null &&
-    draft.error === null &&
-    !draft.outcomeUncertain &&
-    !draft.ownerUncertain &&
-    !draft.notSent
-  );
+  return draft.submitting;
 }
 
-function hasDraftFailure(draft: SessionDraft): boolean {
+export function hasDraftFailure(draft: SessionDraft): boolean {
   return draft.error !== null || draft.notSent || draft.ownerUncertain;
+}
+
+export function hasShellAdvancedSinceSend(
+  item: SessionSummary,
+  entry: OptimisticDispatchedEntry,
+): boolean {
+  if (item.status !== "idle") return true;
+  if (item.archive?.blockedBy === "delivery") return true;
+  if ((item.result?.turnId ?? null) !== entry.baselineResultTurnId) return true;
+  if (
+    entry.baselineUpdatedAt !== null &&
+    item.updatedAt !== entry.baselineUpdatedAt
+  ) {
+    return true;
+  }
+  if (entry.wasArchived && !item.archivedAt) return true;
+  return false;
 }
 
 /**
@@ -82,6 +95,7 @@ export function projectSessionsByNode(
   const pendingArchiveActions = input.pendingArchiveActions;
   const pendingLaunches = input.pendingLaunches ?? [];
   const recentlyDispatched = input.recentlyDispatchedKeys;
+  const optimisticDispatched = input.optimisticDispatchedByKey;
 
   const hasDrafts = drafts !== undefined && Object.keys(drafts).length > 0;
   const hasArchiveOps =
@@ -89,8 +103,16 @@ export function projectSessionsByNode(
   const hasLaunches = pendingLaunches.length > 0;
   const hasRecentlyDispatched =
     recentlyDispatched !== undefined && Object.keys(recentlyDispatched).length > 0;
+  const hasOptimisticDispatched =
+    optimisticDispatched !== undefined && Object.keys(optimisticDispatched).length > 0;
 
-  if (!hasDrafts && !hasArchiveOps && !hasLaunches && !hasRecentlyDispatched) {
+  if (
+    !hasDrafts &&
+    !hasArchiveOps &&
+    !hasLaunches &&
+    !hasRecentlyDispatched &&
+    !hasOptimisticDispatched
+  ) {
     return input.sessionsByNode;
   }
 
@@ -129,6 +151,7 @@ export function projectSessionsByNode(
       }
 
       const draft = drafts?.[key];
+      const draftFailed = Boolean(draft && !draft.submitting && hasDraftFailure(draft));
       if (draft) {
         if (isDirectDraftSubmitting(draft)) {
           if (
@@ -147,29 +170,43 @@ export function projectSessionsByNode(
           if (next.archivedAt !== undefined) {
             next = { ...next, archivedAt: undefined };
           }
-        } else if (hasDraftFailure(draft)) {
-          if (next.status !== "error") {
+        } else if (draftFailed) {
+          if (next.status === "idle" || next.status === "interrupted") {
             next = { ...next, status: "error" };
           }
         }
       }
 
-      const launch = launchBySessionKey.get(key);
-      if (launch) {
-        if (launch.phase === "error" && next.status !== "error") {
-          next = { ...next, status: "error" };
-        } else if (
-          launch.phase === "dispatching" &&
-          (next.status !== "running" || next.result !== undefined)
-        ) {
-          next = { ...next, status: "running", result: undefined };
+      const dispatchedEntry = !draftFailed ? optimisticDispatched?.[key] : undefined;
+      if (
+        dispatchedEntry &&
+        !draft?.submitting &&
+        !hasShellAdvancedSinceSend(item, dispatchedEntry)
+      ) {
+        if (dispatchedEntry.directSend) {
+          next = {
+            ...next,
+            status: "running",
+            result: undefined,
+            archivedAt: undefined,
+          };
+        } else if (next.archivedAt !== undefined) {
+          next = { ...next, archivedAt: undefined };
         }
-      } else if (
-        recentlyDispatched?.[key] &&
+      }
+
+      const launch = launchBySessionKey.get(key);
+      const canOverlayFreshLaunch =
         next.status === "idle" &&
         !next.result &&
-        next.archive?.blockedBy !== "delivery"
-      ) {
+        next.archive?.blockedBy !== "delivery";
+      if (launch) {
+        if (launch.phase === "error" && canOverlayFreshLaunch) {
+          next = { ...next, status: "error" };
+        } else if (launch.phase === "dispatching" && canOverlayFreshLaunch) {
+          next = { ...next, status: "running", result: undefined };
+        }
+      } else if (recentlyDispatched?.[key] && canOverlayFreshLaunch) {
         next = { ...next, status: "running", result: undefined };
       }
 
