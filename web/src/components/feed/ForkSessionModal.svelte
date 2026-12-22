@@ -198,7 +198,7 @@
                 type="text"
                 bind:value={titleDraft}
                 disabled={submitting}
-                class="w-full rounded-lg border border-border-default bg-bg-input px-2.5 py-1.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none disabled:opacity-60"
+                class="w-full rounded-lg border border-border-default bg-bg-field px-2.5 py-1.5 text-sm text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none disabled:opacity-60"
               />
             </div>
 
@@ -215,7 +215,7 @@
                   data-testid="fork-harness-select"
                   bind:value={selectedHarness}
                   disabled={submitting}
-                  class="w-full rounded-lg border border-border-default bg-bg-input px-2.5 py-1.5 text-sm text-text-primary focus:border-accent focus:outline-none disabled:opacity-60"
+                  class="w-full rounded-lg border border-border-default bg-bg-field px-2.5 py-1.5 text-sm text-text-primary focus:border-accent focus:outline-none disabled:opacity-60"
                 >
                   {#each readyHarnesses as h (h)}
                     <option value={h}>{h}</option>

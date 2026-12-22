@@ -226,7 +226,6 @@
         data-testid="user-fork-btn"
         data-fork-message="true"
         aria-label="Создать ответвление от сообщения"
-        title="Создать ответвление"
         onclick={(e) => onForkMessage(message, e.currentTarget)}
         class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring cursor-pointer"
       >

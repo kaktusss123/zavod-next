@@ -1629,7 +1629,6 @@
                 data-testid="assistant-fork-btn"
                 data-fork-assistant="true"
                 aria-label="Создать ответвление от ответа"
-                title="Создать ответвление"
                 onclick={(e) => onForkMessage(msg, e.currentTarget)}
                 class="msg-copy-btn"
               >
