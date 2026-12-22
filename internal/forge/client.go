@@ -447,7 +447,7 @@ func buildEnvFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvide
 		}
 	}
 	for k, v := range overrides {
-		if v != "" {
+		if v != "" && !domain.IsDangerousExecEnvKey(k) {
 			envMap[k] = v
 		}
 	}

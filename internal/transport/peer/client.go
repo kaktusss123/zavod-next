@@ -353,6 +353,10 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			_ = conn.Close(websocket.StatusPolicyViolation, "reserved remote node id")
 			return fmt.Errorf("%w: remote hub advertised reserved nodeId %q", domain.ErrBadRequest, remoteInfo.NodeID)
 		}
+		if remoteInfo.NodeID != "" && remoteInfo.NodeID == info.NodeID {
+			_ = conn.Close(websocket.StatusPolicyViolation, "cannot connect a node to itself")
+			return fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest)
+		}
 		c.mu.Lock()
 		expectedHubID := c.expectedHubNodeID
 		c.mu.Unlock()
@@ -382,10 +386,6 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if remoteInfo.NodeID == "" {
 			_ = conn.Close(websocket.StatusProtocolError, "missing remote node id")
 			return fmt.Errorf("%w: remote hub did not advertise nodeId", domain.ErrBadRequest)
-		}
-		if remoteInfo.NodeID == info.NodeID {
-			_ = conn.Close(websocket.StatusPolicyViolation, "cannot connect a node to itself")
-			return fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest)
 		}
 		if remoteInfo.Name == "" && c.peerName != "" {
 			remoteInfo.Name = c.peerName

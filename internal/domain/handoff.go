@@ -191,15 +191,10 @@ func PermissionModeExceeds(
 		}
 	}
 
-	// Target declares no permission modes (e.g., an unprompted harness like pi):
-	// allow only when targetMode is empty and the caller is not restricted to read-only/plan.
+	// Target declares no permission modes (unprompted harness such as pi, or unprobed):
+	// treat as unrestricted so only callers already proven unrestricted may cross into it.
 	if len(targetCaps.PermissionModes) == 0 && effectiveTarget == "" && targetCaps.Harness != "" {
-		if hasSource {
-			if sourceRank, ok := permissionModeStrictnessRank(sourceKind); ok && sourceRank == 0 {
-				return true
-			}
-		}
-		return false
+		return !hasSource || sourceKind != PermissionModeKindUnrestricted
 	}
 
 	// Fail closed whenever the target policy cannot be proven <= source policy.

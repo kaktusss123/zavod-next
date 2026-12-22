@@ -658,6 +658,93 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 		t.Fatalf("omitted permissionMode for read-only caller resolved to %q, want read-only", clampedSess.PermissionMode)
 	}
 
+	// 3b. Default out-of-the-box local Codex caller (empty PermissionMode + empty DefaultPermissionMode):
+	//     same-node same-harness omitted permissionMode succeeds, while explicit non-read-only modes and pi are blocked.
+	defaultCallerRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Default Codex Caller",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultClient := connectMCPClientForSession(t, ctx, defaultCallerRes.Session.WorkspaceDir, roBridge.Path)
+	var sameDefaultResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+		"harness": "codex",
+	}, &sameDefaultResp)
+	if sameDefaultResp.Session.ID == "" {
+		t.Fatal("expected local empty-default Codex caller to create local Codex session with omitted permissionMode")
+	}
+	for _, mode := range []string{"on-request", "auto", "never"} {
+		if errMsg := callMCPError(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+			"harness":        "codex",
+			"permissionMode": mode,
+		}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+			t.Fatalf("empty-default caller -> codex %q error = %q, want forbidden", mode, errMsg)
+		}
+	}
+	if errMsg := callMCPError(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+		t.Fatalf("empty-default caller -> pi error = %q, want forbidden", errMsg)
+	}
+
+	// 3c. Explicit on-request caller is blocked from escaping into unprompted pi; never and pi callers may spawn pi.
+	onReqRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "On-Request Caller",
+		Harness:        "codex",
+		PermissionMode: "on-request",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onReqClient := connectMCPClientForSession(t, ctx, onReqRes.Session.WorkspaceDir, roBridge.Path)
+	if errMsg := callMCPError(t, ctx, onReqClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+		t.Fatalf("on-request caller -> pi error = %q, want forbidden", errMsg)
+	}
+	if errMsg := callMCPError(t, ctx, onReqClient, "zavod_create_session", map[string]any{
+		"harness": "missing-harness",
+	}); !strings.Contains(strings.ToLower(errMsg), "not available") {
+		t.Fatalf("missing harness error = %q, want not available", errMsg)
+	}
+
+	neverRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "Unrestricted Caller",
+		Harness:        "codex",
+		PermissionMode: "never",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	neverClient := connectMCPClientForSession(t, ctx, neverRes.Session.WorkspaceDir, roBridge.Path)
+	var piFromNever struct {
+		Session struct {
+			ID           string `json:"id"`
+			WorkspaceDir string `json:"workspaceDir"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, neverClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}, &piFromNever)
+	piClient := connectMCPClientForSession(t, ctx, piFromNever.Session.WorkspaceDir, roBridge.Path)
+	var piFromPi struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, piClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}, &piFromPi)
+	if piFromPi.Session.ID == "" {
+		t.Fatal("expected pi -> pi creation to succeed")
+	}
+
 	// 4. A subagent session cannot escape lineage/depth via kind="standard".
 	var subResp struct {
 		Session struct {

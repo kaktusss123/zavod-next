@@ -811,41 +811,9 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 	if listErr != nil {
 		return mcpCreateSessionResponse{}, listErr
 	}
-	callerCaps := findHarnessCapabilities(nodes, localID, deps.caller.Harness)
-	targetCaps := findHarnessCapabilities(nodes, targetNodeID, harness)
-	requestedMode := strings.TrimSpace(args.PermissionMode)
-	if requestedMode == "" {
-		if len(targetCaps.PermissionModes) > 0 {
-			if strings.TrimSpace(targetCaps.DefaultPermissionMode) == "" ||
-				domain.PermissionModeExceeds("", targetCaps, deps.caller.PermissionMode, callerCaps) {
-				requestedMode = domain.ResolveHandoffPermissionMode("", deps.caller.PermissionMode, callerCaps, targetCaps)
-			}
-		} else if strings.EqualFold(targetCaps.Harness, deps.caller.Harness) {
-			requestedMode = strings.TrimSpace(deps.caller.PermissionMode)
-		}
-	}
-	if requestedMode != "" && len(targetCaps.PermissionModes) > 0 && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
-		return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported permissionMode %q for harness %q", domain.ErrBadRequest, requestedMode, harness)
-	}
-	if domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {
-		return mcpCreateSessionResponse{}, fmt.Errorf("%w: permissionMode %q exceeds caller session permission level", domain.ErrForbidden, requestedMode)
-	}
 
 	title := strings.TrimSpace(args.Title)
 	projectPaths := slices.Clone(args.ProjectPaths)
-	cmd := domain.CreateSessionCmd{
-		CommandID:      uuid.NewString(),
-		Title:          title,
-		TitleManual:    title != "",
-		Harness:        harness,
-		ModelID:        strings.TrimSpace(args.ModelID),
-		ThinkingLevel:  strings.TrimSpace(args.ThinkingLevel),
-		ServiceTier:    strings.TrimSpace(args.ServiceTier),
-		PermissionMode: requestedMode,
-		ProjectPaths:   projectPaths,
-		WorktreeBranch: strings.TrimSpace(args.WorktreeBranch),
-	}
-
 	if isSubagent {
 		if deps.subagents == nil {
 			return mcpCreateSessionResponse{}, fmt.Errorf("%w: subagent sessions are not available", domain.ErrUnsupportedCapability)
@@ -866,7 +834,53 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 			if args.InheritProjects != nil && *args.InheritProjects && len(projectPaths) == 0 {
 				return mcpCreateSessionResponse{}, fmt.Errorf("%w: inheritProjects cannot be true for a remote node without explicit projectPaths", domain.ErrBadRequest)
 			}
-		} else if len(projectPaths) == 0 && (args.InheritProjects == nil || *args.InheritProjects) {
+		}
+	}
+
+	callerCaps, _ := findHarnessCapabilities(nodes, localID, deps.caller.Harness)
+	targetCaps, targetFound := findHarnessCapabilities(nodes, targetNodeID, harness)
+	if !targetFound {
+		return mcpCreateSessionResponse{}, fmt.Errorf("%w: harness %q is not available on target node %q", domain.ErrBadRequest, harness, targetNodeID)
+	}
+	requestedMode := strings.TrimSpace(args.PermissionMode)
+	sameLocalDefault := isLocal &&
+		strings.EqualFold(harness, deps.caller.Harness) &&
+		requestedMode == "" &&
+		strings.TrimSpace(deps.caller.PermissionMode) == ""
+	if !sameLocalDefault {
+		if requestedMode == "" {
+			if len(targetCaps.PermissionModes) > 0 {
+				if strings.TrimSpace(targetCaps.DefaultPermissionMode) == "" ||
+					domain.PermissionModeExceeds("", targetCaps, deps.caller.PermissionMode, callerCaps) {
+					requestedMode = domain.ResolveHandoffPermissionMode("", deps.caller.PermissionMode, callerCaps, targetCaps)
+				}
+			} else if strings.EqualFold(targetCaps.Harness, deps.caller.Harness) {
+				requestedMode = strings.TrimSpace(deps.caller.PermissionMode)
+			}
+		}
+		if requestedMode != "" && len(targetCaps.PermissionModes) > 0 && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
+			return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported permissionMode %q for harness %q", domain.ErrBadRequest, requestedMode, harness)
+		}
+		if domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {
+			return mcpCreateSessionResponse{}, fmt.Errorf("%w: permissionMode %q exceeds caller session permission level", domain.ErrForbidden, requestedMode)
+		}
+	}
+
+	cmd := domain.CreateSessionCmd{
+		CommandID:      uuid.NewString(),
+		Title:          title,
+		TitleManual:    title != "",
+		Harness:        harness,
+		ModelID:        strings.TrimSpace(args.ModelID),
+		ThinkingLevel:  strings.TrimSpace(args.ThinkingLevel),
+		ServiceTier:    strings.TrimSpace(args.ServiceTier),
+		PermissionMode: requestedMode,
+		ProjectPaths:   projectPaths,
+		WorktreeBranch: strings.TrimSpace(args.WorktreeBranch),
+	}
+
+	if isSubagent {
+		if isLocal && len(projectPaths) == 0 && (args.InheritProjects == nil || *args.InheritProjects) {
 			detail, detailErr := router.GetSessionDetail(ctx, localID, deps.caller.ID)
 			if detailErr != nil {
 				return mcpCreateSessionResponse{}, detailErr
@@ -1128,18 +1142,18 @@ func buildSafeArchivePatch(
 	}, nil
 }
 
-func findHarnessCapabilities(nodes []domain.NodeInfo, nodeID, harness string) domain.Capabilities {
+func findHarnessCapabilities(nodes []domain.NodeInfo, nodeID, harness string) (domain.Capabilities, bool) {
 	for _, n := range nodes {
 		if n.NodeID != nodeID {
 			continue
 		}
 		for _, c := range n.Capabilities {
 			if strings.EqualFold(c.Harness, harness) {
-				return c
+				return c, true
 			}
 		}
 	}
-	return domain.Capabilities{Harness: harness}
+	return domain.Capabilities{Harness: harness}, false
 }
 
 func toMCPSessionMeta(s domain.Session) mcpSessionMeta {
