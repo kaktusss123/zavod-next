@@ -208,7 +208,7 @@
                     ? "border-status-warning-border bg-status-warning-soft text-status-warning-text hover:bg-status-warning/15"
                     : "border-border-default bg-bg-field text-text-primary hover:border-border-strong hover:bg-bg-surface"
                 } ${triggerClass}`
-              : `inline-flex items-center justify-center rounded-md text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-elevated-hover data-[state=open]:bg-bg-elevated disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
+              : `inline-flex items-center justify-center rounded-md text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-hover data-[state=open]:bg-bg-elevated data-[state=open]:hover:bg-bg-elevated-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${
                   isPhone
                     ? "h-11 w-11 shrink-0 p-0"
                     : "min-h-[2rem] min-w-0 max-w-[12.5rem] gap-[0.3125rem] px-[0.375rem] py-[0.3125rem]"

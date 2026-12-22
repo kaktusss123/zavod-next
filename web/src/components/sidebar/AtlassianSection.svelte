@@ -1038,7 +1038,7 @@
   .atlMarkConnected {
     color: var(--zavod-accent);
     background: var(--zavod-accent-soft);
-    border-color: rgba(148, 199, 242, 0.22);
+    border-color: var(--zavod-accent-border);
   }
 
   .atlMarkWarn {
@@ -1126,9 +1126,9 @@
   }
 
   .atlAccessPillWrite {
-    border-color: rgba(227, 163, 59, 0.28);
+    border-color: var(--zavod-status-warning-border);
     background: var(--zavod-status-warning-soft);
-    color: var(--zavod-status-warning);
+    color: var(--zavod-status-warning-text);
   }
 
   .atlMetaLine {
@@ -1238,14 +1238,14 @@
   .atlFormAlertWarn {
     border: 1px solid var(--zavod-status-warning-border);
     background: var(--zavod-status-warning-soft);
-    color: var(--zavod-status-warning);
+    color: var(--zavod-status-warning-text);
   }
 
   .atlInlineAlertDanger,
   .atlFormAlertDanger {
-    border: 1px solid rgba(239, 107, 96, 0.26);
+    border: 1px solid var(--zavod-status-danger-border);
     background: var(--zavod-status-danger-soft);
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .atlDangerDrawer {
@@ -1255,8 +1255,8 @@
     justify-content: space-between;
     gap: 0.75rem 1rem;
     padding: 0.75rem 1rem;
-    border-top: 1px solid rgba(239, 107, 96, 0.18);
-    background: rgba(239, 107, 96, 0.05);
+    border-top: 1px solid var(--zavod-status-danger-border);
+    background: var(--zavod-status-danger-soft);
   }
 
   .atlDangerError { flex: 1 0 100%; }
@@ -1469,7 +1469,7 @@
   }
 
   .atlFieldHintWarn {
-    color: #d6b67a;
+    color: var(--zavod-status-warning-text);
   }
 
   .atlFormFooter {
@@ -1548,7 +1548,7 @@
   }
 
   .atlBtnGhostDanger:hover:enabled {
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
     background: var(--zavod-status-danger-soft);
   }
 
@@ -1559,19 +1559,19 @@
   }
 
   .atlBtnPrimary:hover:enabled {
-    background: #ffffff;
+    background: var(--zavod-primary-bg-hover);
     border-color: transparent;
   }
 
   .atlBtnDanger {
     border-color: var(--zavod-status-danger-border);
     background: var(--zavod-status-danger-soft);
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .atlBtnDanger:hover:enabled {
     background: var(--zavod-status-danger-border);
-    border-color: rgba(239, 107, 96, 0.5);
+    border-color: var(--zavod-status-danger);
   }
 
   .atlBtn:disabled {

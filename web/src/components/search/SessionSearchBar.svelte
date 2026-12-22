@@ -86,7 +86,7 @@
     data-testid="session-search-bar"
     role="search"
     aria-label="Поиск в разговоре"
-    class="find-bar-l zavod-column-track shrink-0 border-b border-border-default bg-bg-panel text-[0.8125rem] leading-[1.125rem] text-text-primary transition-colors focus-within:border-b-[color-mix(in_srgb,#4fd69c_42%,transparent)]"
+    class="find-bar-l zavod-column-track shrink-0 border-b border-border-default bg-bg-panel text-[0.8125rem] leading-[1.125rem] text-text-primary transition-colors focus-within:border-b-status-running/45"
   >
     <div
       class="zavod-column-shell mx-auto flex flex-wrap items-center gap-[3px] {isPhone
@@ -106,7 +106,7 @@
           oninput={(event) => onQueryChange(event.currentTarget.value)}
           onkeydown={handleKeydown}
           placeholder="В разговоре"
-          class="min-w-0 flex-1 border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-text-primary caret-[#4fd69c] placeholder:text-text-muted shadow-none focus:shadow-none focus:outline-none {isPhone
+          class="min-w-0 flex-1 border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-text-primary caret-status-running placeholder:text-text-muted shadow-none focus:shadow-none focus:outline-none {isPhone
             ? 'min-h-[44px] text-base leading-[1.25rem]'
             : 'text-[0.9375rem] leading-[1.25rem]'}"
         />

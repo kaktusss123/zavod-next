@@ -1230,7 +1230,7 @@
     font-size: 0.65625rem;
     font-weight: 500;
     line-height: 0.875rem;
-    color: rgba(148, 199, 242, 0.88);
+    color: var(--zavod-accent-text);
   }
 
   .zavod-session-task-subtitle.has-node {

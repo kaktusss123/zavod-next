@@ -305,7 +305,7 @@
 
   .stpClearBtn:hover:enabled {
     background: var(--zavod-status-danger-soft);
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .stpCurrentTitle {
@@ -335,7 +335,7 @@
     gap: 0.375rem;
     padding: 0.4375rem 0.75rem;
     background: var(--zavod-status-danger-soft);
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
     font-size: 0.75rem;
   }
 

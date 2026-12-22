@@ -1183,7 +1183,7 @@
     aria-label={selectedPaths.length > 0
       ? `Проекты сессии: ${formatProjectsSummary(selectedPaths)}`
       : "Выбрать проекты сессии"}
-    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-md px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-text-secondary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-md px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:hover:bg-bg-elevated-hover data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
       ? 'min-h-[44px]'
       : 'min-h-[1.875rem]'}"
   >

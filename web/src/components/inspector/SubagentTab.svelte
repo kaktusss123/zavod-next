@@ -783,7 +783,7 @@
             searchJumpSeq += 1;
           }}
           onkeydown={handleSearchKeydown}
-          class="zavod-subagent-find-input min-w-0 flex-1 border-0 bg-transparent px-1 py-1 text-[0.8125rem] leading-[1.125rem] text-text-primary caret-[#4fd69c] placeholder:text-text-muted focus:outline-none"
+          class="zavod-subagent-find-input min-w-0 flex-1 border-0 bg-transparent px-1 py-1 text-[0.8125rem] leading-[1.125rem] text-text-primary caret-status-running placeholder:text-text-muted focus:outline-none"
         />
         <span
           data-testid="subagent-search-counter"

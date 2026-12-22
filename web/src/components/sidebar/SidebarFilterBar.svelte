@@ -159,7 +159,7 @@
   }
 
   .zavod-filter-clear:hover {
-    background: var(--zavod-border-subtle);
+    background: var(--zavod-bg-hover);
     color: var(--zavod-text-primary);
   }
 
@@ -176,12 +176,12 @@
   }
 
   .zavod-filter-pill:hover {
-    background: var(--zavod-bg-hover);
+    background: var(--zavod-bg-elevated);
     color: var(--zavod-text-primary);
   }
 
   .zavod-filter-pill[aria-pressed="true"] {
-    background: var(--zavod-bg-active);
+    background: var(--zavod-bg-elevated-hover);
     color: var(--zavod-text-primary);
     font-weight: 500;
     box-shadow: inset 0 0 0 1px var(--zavod-border-strong);

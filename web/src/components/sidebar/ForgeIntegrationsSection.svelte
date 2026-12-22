@@ -719,7 +719,7 @@
   }
 
   .zavod-forge-hit {
-    border-color: rgba(158, 188, 227, 0.55);
-    box-shadow: 0 0 0 1px rgba(158, 188, 227, 0.25);
+    border-color: var(--zavod-accent-border);
+    box-shadow: 0 0 0 1px var(--zavod-accent-soft);
   }
 </style>

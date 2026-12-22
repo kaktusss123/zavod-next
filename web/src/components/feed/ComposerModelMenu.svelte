@@ -611,7 +611,7 @@
             disabled={isDisabled}
             data-testid={triggerTestId}
             aria-label={triggerAriaLabel}
-            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-md text-sm leading-[1.125rem] font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-md text-sm leading-[1.125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:hover:bg-bg-elevated-hover data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
               : activeModelProvider
                 ? 'min-h-[2rem] px-2 py-[0.1875rem]'

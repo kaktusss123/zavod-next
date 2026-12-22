@@ -412,7 +412,7 @@
               class="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-xs leading-[1.125rem] transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
                 ? 'min-h-[44px]'
                 : 'min-h-[1.6875rem]'} {task
-                ? 'rounded-l-[0.375rem] pl-2 pr-1.5 text-text-primary hover:bg-accent/[0.09]'
+                ? 'rounded-l-md pl-2 pr-1.5 text-text-primary hover:bg-accent-soft'
                 : 'rounded-md px-2 text-text-secondary hover:text-text-primary data-[state=open]:text-text-primary'}"
             >
               <Icon
@@ -1012,7 +1012,7 @@
     transition: background-color 120ms ease;
   }
   .git-row:hover:enabled {
-    background: rgba(240, 236, 224, 0.06);
+    background: var(--zavod-bg-hover);
   }
   .git-row.branch-option[aria-pressed="true"] {
     background: var(--zavod-accent-soft);
@@ -1072,7 +1072,7 @@
     width: 12px;
     height: 12px;
     border-radius: 9999px;
-    background: #0f0f0e;
+    background: var(--zavod-bg-panel);
     transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .git-switch-track[data-checked="true"] .git-switch-thumb {

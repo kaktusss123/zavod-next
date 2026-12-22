@@ -265,7 +265,7 @@
             type="button"
             data-testid="project-clone-retry"
             onclick={() => onRetry?.(job)}
-            class="inline-flex items-center gap-1 rounded-md bg-bg-surface px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-active cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md bg-bg-surface px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-6'}"
           >

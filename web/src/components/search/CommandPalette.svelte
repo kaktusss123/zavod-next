@@ -173,13 +173,13 @@
     }
     switch (item.tone) {
       case "running":
-        return "#4fd69c";
+        return "var(--zavod-status-running)";
       case "result":
-        return "#73b7ff";
+        return "var(--zavod-accent)";
       case "attention":
-        return "#ffc658";
+        return "var(--zavod-status-waiting)";
       case "error":
-        return "#ff766e";
+        return "var(--zavod-status-danger)";
       case "calm":
         return null;
     }
