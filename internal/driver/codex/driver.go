@@ -26,6 +26,7 @@ var (
 type Driver struct {
 	cfg            Config
 	launchMu       sync.RWMutex
+	shareAppServer bool
 	servers        map[serverKey]*appServer
 	launchSpec     domain.HarnessLaunchSpec
 	closeTransport func(context.Context, *transport.JsonRpcStdioTransport) error
@@ -45,7 +46,7 @@ func New(cfg Config) *Driver {
 	cfg.ExtraEnv = maps.Clone(cfg.ExtraEnv)
 	cfg.BaseArgs = slices.Clone(cfg.BaseArgs)
 	cfg.ExtraArgs = slices.Clone(cfg.ExtraArgs)
-	d := &Driver{cfg: cfg}
+	d := &Driver{cfg: cfg, shareAppServer: cfg.ShareAppServer}
 	d.catalogCache = d.newCatalogCache()
 	return d
 }
@@ -69,6 +70,19 @@ func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.catalogCache.Invalidate()
 }
 
+// SetShareAppServer toggles shared Codex app-server reuse for future session launches.
+// When disabled, pooled servers are removed from the registry so new sessions start
+// isolated while already-running shared sessions drain safely.
+func (d *Driver) SetShareAppServer(enabled bool) {
+	d.launchMu.Lock()
+	prev := d.shareAppServer
+	d.shareAppServer = enabled
+	if prev && !enabled {
+		clear(d.servers)
+	}
+	d.launchMu.Unlock()
+}
+
 // SetCapabilitiesObserver registers a callback invoked whenever visible capabilities change.
 func (d *Driver) SetCapabilitiesObserver(fn func()) {
 	d.catalogCache.SetOnChange(fn)
@@ -84,6 +98,14 @@ func (d *Driver) currentLaunchSpec() domain.HarnessLaunchSpec {
 	spec := d.launchSpec.Clone()
 	d.launchMu.RUnlock()
 	return spec
+}
+
+func (d *Driver) currentLaunchState() (domain.HarnessLaunchSpec, bool) {
+	d.launchMu.RLock()
+	spec := d.launchSpec.Clone()
+	share := d.shareAppServer
+	d.launchMu.RUnlock()
+	return spec, share
 }
 
 func (d *Driver) baseTransportConfig() transport.Config {
@@ -185,12 +207,12 @@ func (d *Driver) Start(
 ) (domain.DriverSession, error) {
 	sess := newSession(d.cfg, spec, sink)
 
-	launch := d.currentLaunchSpec()
+	launch, shareAppServer := d.currentLaunchState()
 	trCfg := d.transportConfig(launch)
 	trCfg.Dir = spec.WorkspaceDir
 	trCfg.SessionID = spec.SessionID
 	trCfg.LaunchAttemptID = spec.LaunchAttemptID
-	if d.cfg.ShareAppServer && len(launch.Command) == 0 && len(launch.Env) == 0 {
+	if shareAppServer && len(launch.Command) == 0 && len(launch.Env) == 0 {
 		if key, ok := d.compatibleServer(spec, &trCfg); ok {
 			return d.startShared(ctx, key, trCfg, sess, onSpawned)
 		}

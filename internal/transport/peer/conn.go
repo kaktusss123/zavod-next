@@ -659,6 +659,7 @@ func (pc *peerConn) updateNodeInfo(fresh domain.NodeInfo) domain.NodeInfo {
 	}
 	pc.info.AutoRenameEnabled = fresh.AutoRenameEnabled
 	pc.info.NewSessionDefaults = fresh.NewSessionDefaults
+	pc.info.Workspace = fresh.Workspace.Clone()
 	pc.info.State = domain.NodeStateOnline
 	pc.info.LastSeenAt = &now
 	return pc.info

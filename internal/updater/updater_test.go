@@ -2560,3 +2560,88 @@ func TestUpdaterRejectsTokenHostMismatchHTTPSDowngradeAndEdgeRollback(t *testing
 		}
 	}
 }
+
+func TestSetAutoCheckEnabledDisablesScheduleInitialCheckAndAllowsManualCheck(t *testing.T) {
+	t.Parallel()
+
+	var checks atomic.Int32
+	httpClient, baseURL := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		checks.Add(1)
+		switch r.URL.Path {
+		case "/repos/org/repo/releases/tags/edge":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "edge",
+				Assets: []githubAsset{
+					{Name: "release-meta.json", BrowserDownloadURL: "https://example.test/meta"},
+					{Name: "zavod-linux-amd64"},
+					{Name: "SHA256SUMS"},
+				},
+			})
+		case "/meta":
+			_ = json.NewEncoder(w).Encode(releaseMeta{Tag: "edge", Version: "edge", Commit: commitOld})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	var mu sync.Mutex
+	now := time.Date(2026, 6, 10, 12, 10, 0, 0, time.UTC)
+	svc := New(Config{
+		Repo:              "org/repo",
+		APIBaseURL:        baseURL,
+		ExecPath:          makeFakeExec(t, "current"),
+		HTTPClient:        httpClient,
+		DownloadClient:    httpClient,
+		Current:           domain.UpdateBuildInfo{Version: "edge", Commit: commitOld, OS: "linux", Arch: "amd64"},
+		Clock:             func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+		PollInterval:      10 * time.Millisecond,
+		InitialCheckDelay: 15 * time.Millisecond,
+	})
+	defer func() { _ = svc.Close() }()
+
+	sub, err := svc.SubscribeUpdates(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	if sub.Initial().NextCheckAt == nil {
+		t.Fatal("expected initial NextCheckAt to be scheduled")
+	}
+
+	// Disable before Start: NextCheckAt becomes nil, broadcasts, and neither startup nor scheduled ticks run.
+	svc.SetAutoCheckEnabled(false)
+	select {
+	case ev := <-sub.Events():
+		if ev.NextCheckAt != nil {
+			t.Fatalf("broadcast NextCheckAt = %v, want nil when disabled", ev.NextCheckAt)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for SetAutoCheckEnabled(false) broadcast")
+	}
+
+	svc.Start(context.Background())
+	mu.Lock()
+	now = now.Add(2 * time.Hour)
+	mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+	if checks.Load() != 0 {
+		t.Fatalf("expected 0 automatic checks while disabled, got %d", checks.Load())
+	}
+
+	// Manual CheckForUpdates still works while auto-check is disabled.
+	if _, err := svc.CheckForUpdates(context.Background()); err != nil {
+		t.Fatalf("manual CheckForUpdates: %v", err)
+	}
+	if checks.Load() == 0 {
+		t.Fatal("manual CheckForUpdates did not perform request")
+	}
+	if st := mustStatus(t, svc); st.NextCheckAt != nil {
+		t.Fatalf("NextCheckAt after manual check while disabled = %v, want nil", st.NextCheckAt)
+	}
+
+	// Re-enabling restores NextCheckAt and broadcasts.
+	svc.SetAutoCheckEnabled(true)
+	if st := mustStatus(t, svc); st.NextCheckAt == nil {
+		t.Fatal("expected NextCheckAt to be restored after SetAutoCheckEnabled(true)")
+	}
+}

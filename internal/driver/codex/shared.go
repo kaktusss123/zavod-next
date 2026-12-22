@@ -79,6 +79,10 @@ func (d *Driver) startShared(ctx context.Context, key serverKey, cfg transport.C
 	defer cancel()
 	for {
 		d.launchMu.Lock()
+		if !d.shareAppServer {
+			d.launchMu.Unlock()
+			return d.startDedicated(ctx, cfg, s, spawned)
+		}
 		server := d.servers[key]
 		first := server == nil
 		if first {

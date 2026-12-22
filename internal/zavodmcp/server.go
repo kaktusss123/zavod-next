@@ -20,9 +20,10 @@ import (
 var guide string
 
 const (
-	instructions         = "Use zavod_visualize_guide for interactive diagrams, charts and design comparisons inside the conversation. Publish each view with zavod_visualize and place its returned marker verbatim in its own paragraph in your answer. Prefer this over client-specific visualization paths."
-	sessionInstructions  = "ZAVOD session tools are available: use zavod_list_nodes to inspect local/paired nodes and harnesses (pass harness or includeModels=true to inspect models); zavod_list_sessions and zavod_get_session to list sessions and read projected dialogue; zavod_create_session, zavod_send_message, and zavod_control_session to create, message, stop, restart, archive, or update sessions. For delegated work, call zavod_create_session with kind='subagent' (hidden from the main sidebar) and an initial prompt. " + subagentInstructions
-	subagentInstructions = "ZAVOD delivers the summary to your active turn when possible or queues it for a later turn. Continue other work if available. If only waiting remains, end your turn so queued results can start the next one. Do not poll zavod_get_session in a loop."
+	instructions                = "Use zavod_visualize_guide for interactive diagrams, charts and design comparisons inside the conversation. Publish each view with zavod_visualize and place its returned marker verbatim in its own paragraph in your answer. Prefer this over client-specific visualization paths."
+	sessionInstructions         = "ZAVOD session tools are available: use zavod_list_nodes to inspect local/paired nodes and harnesses (pass harness or includeModels=true to inspect models); zavod_list_sessions and zavod_get_session to list sessions and read projected dialogue; zavod_create_session, zavod_send_message, and zavod_control_session to create, message, stop, restart, archive, or update sessions. For delegated work, call zavod_create_session with kind='subagent' (hidden from the main sidebar) and an initial prompt. " + subagentInstructions
+	readOnlySessionInstructions = "ZAVOD session read tools are available (read-only mode): use zavod_list_nodes to inspect local/paired nodes and harnesses (pass harness or includeModels=true to inspect models), and zavod_list_sessions or zavod_get_session to list sessions and read projected dialogue."
+	subagentInstructions        = "ZAVOD delivers the summary to your active turn when possible or queues it for a later turn. Continue other work if available. If only waiting remains, end your turn so queued results can start the next one. Do not poll zavod_get_session in a loop."
 )
 
 type page struct {
@@ -45,16 +46,19 @@ func renderGuide(sessionDir string) string {
 }
 
 func NewServer(sessionDir string) *mcp.Server {
-	return newServer(sessionDir, false)
+	return newServer(sessionDir, domain.MCPSessionAccessDisabled)
 }
 
-func newServer(sessionDir string, withSessions bool) *mcp.Server {
+func newServer(sessionDir string, sessionAccess domain.MCPSessionAccessMode) *mcp.Server {
 	inst := instructions
-	if withSessions {
+	switch sessionAccess {
+	case domain.MCPSessionAccessFull:
 		// Some clients show only the beginning of the instructions before tool discovery.
 		inst = "For MR/PR comments and replies, use zavod_schedules then zavod_schedule_change action=propose_discussion with spec.reviewUrl (and optionally a short one-line spec.reason on what you will assess when review arrives). The user confirms in one click above the composer. Never schedule work proactively. " +
 			"For GitHub PRs use action=create for a timed missing-review check, action=notify_only for new review notices, action=run_agent for work. Never promise a task without a saved rule. " +
 			"For a direct timer or GitHub review task only, omit spec.reason when this message is one complete task. Zavod saves the message itself. Watches need no date. " + instructions + "\n" + sessionInstructions
+	case domain.MCPSessionAccessReadOnly:
+		inst = instructions + "\n" + readOnlySessionInstructions
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: inst})
 	mcp.AddTool(s, &mcp.Tool{

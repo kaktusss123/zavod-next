@@ -1243,6 +1243,7 @@ export interface components {
             /** @description Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node. */
             autoRenameEnabled?: boolean;
             newSessionDefaults?: components["schemas"]["NewSessionDefaults"];
+            workspace?: components["schemas"]["WorkspaceSettings"];
             capabilities: components["schemas"]["Capabilities"][];
         };
         ListNodesResponse: {
@@ -1368,6 +1369,9 @@ export interface components {
             harness?: string;
             modelId?: string;
             thinkingLevel?: string;
+            /** @enum {string} */
+            language?: "auto" | "ru" | "en";
+            styleHint?: string;
         };
         /** @description Background session events that notify the user. Omitted means waitingInput and error enabled, turnCompleted disabled. */
         NotificationEvents: {
@@ -1386,6 +1390,47 @@ export interface components {
             harness: string;
             modelId: string;
             thinkingLevel?: string;
+        };
+        /** @description Node-wide ZAVOD MCP session tool access and subagent wake delivery policy. */
+        MCPSettings: {
+            /** @enum {string} */
+            accessMode?: "full" | "read_only" | "disabled";
+            /** @enum {string} */
+            subagentWakeMode?: "steer" | "queue";
+        };
+        /** @description Per-node project discovery roots, default clone directory, and Git defaults for new sessions. */
+        WorkspaceSettings: {
+            projectRoots?: string[];
+            cloneTargetDir?: string;
+            /** @enum {string} */
+            defaultGitMode?: "checkout" | "worktree";
+            syncReposCheckout?: boolean;
+            syncReposWorktree?: boolean;
+        };
+        /** @description Runtime overrides for CLI lifecycle and storage maintenance. Omitted fields inherit CLI startup flags or built-in defaults. */
+        NodeRuntimeSettings: {
+            harnessIdleTimeoutMinutes?: number;
+            shareCodexAppServer?: boolean;
+            coldArchiveAgeDays?: number;
+        };
+        /** @description Automatic update checks and post-update session resume policy. */
+        NodeUpdateSettings: {
+            autoCheck?: boolean;
+            autoResumeOnUpdate?: boolean;
+        };
+        /** @description Read-only SQLite file size and vacuum metrics for the node. */
+        NodeStorageStats: {
+            /** Format: int64 */
+            dbBytes: number;
+            /** Format: int64 */
+            freelistBytes: number;
+            autoVacuum: number;
+        };
+        /** @description Startup CLI or built-in runtime defaults active when optional NodeRuntimeSettings fields are omitted. */
+        NodeEffectiveDefaults: {
+            harnessIdleTimeoutMinutes: number;
+            shareCodexAppServer: boolean;
+            coldArchiveAgeDays: number;
         };
         NodeSettings: {
             /** @enum {string} */
@@ -1413,6 +1458,10 @@ export interface components {
             autoRename?: components["schemas"]["AutoRenameSettings"];
             newSessionDefaults?: components["schemas"]["NewSessionDefaults"];
             triggerModel?: components["schemas"]["TriggerModel"];
+            mcp?: components["schemas"]["MCPSettings"];
+            workspace?: components["schemas"]["WorkspaceSettings"];
+            runtime?: components["schemas"]["NodeRuntimeSettings"];
+            updates?: components["schemas"]["NodeUpdateSettings"];
         };
         NodeSettingsResponse: {
             /** Format: int64 */
@@ -1420,6 +1469,8 @@ export interface components {
             settings: components["schemas"]["NodeSettings"];
             /** Format: date-time */
             updatedAt?: string;
+            storageStats?: components["schemas"]["NodeStorageStats"];
+            effectiveDefaults?: components["schemas"]["NodeEffectiveDefaults"];
         };
         UpdateNodeSettingsRequest: {
             /** Format: int64 */
@@ -3267,6 +3318,8 @@ export interface components {
             token?: string;
             /** @description Access level for MCP tools. Defaults to read_only; read_write is supported for Jira only. */
             accessMode?: components["schemas"]["AtlassianAccessMode"];
+            /** @description Optional preferred Jira project key for numeric issue lookup (must be allowed by scope). */
+            defaultProject?: string;
         };
         AtlassianConnection: {
             edition: components["schemas"]["AtlassianEdition"];
@@ -3280,6 +3333,8 @@ export interface components {
             product: components["schemas"]["AtlassianProduct"];
             account: string;
             accessMode?: components["schemas"]["AtlassianAccessMode"];
+            /** @description Preferred Jira project key for numeric issue lookup when configured. */
+            defaultProject?: string;
         };
         AtlassianStatus: {
             /** @description Products whose saved credentials could not be read on this node */

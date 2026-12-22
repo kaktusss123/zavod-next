@@ -70,6 +70,7 @@ func (h *Hub) listPeerCatalogs(ctx context.Context, refresh bool) ([]domain.Node
 				}
 				nodes[i].AutoRenameEnabled = updated.AutoRenameEnabled
 				nodes[i].NewSessionDefaults = updated.NewSessionDefaults
+				nodes[i].Workspace = updated.Workspace.Clone()
 				nodes[i].DisplayName = updated.DisplayName
 				nodes[i].Icon = updated.Icon
 				nodes[i].Color = updated.Color

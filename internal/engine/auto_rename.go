@@ -206,7 +206,10 @@ func (e *Engine) runInitialAutoRename(
 		return
 	}
 
-	sysPrompt, userPrompt := domain.BuildTitleGenerationPrompt(messages)
+	sysPrompt, userPrompt := domain.BuildTitleGenerationPromptWithOptions(messages, domain.TitleGenerationOptions{
+		Language:  cfg.Language,
+		StyleHint: cfg.StyleHint,
+	})
 	if userPrompt == "" {
 		return
 	}
@@ -356,7 +359,10 @@ func (e *Engine) RegenerateSessionTitle(ctx context.Context, sessionID string) (
 		return domain.Session{}, fmt.Errorf("%w: session has no messages to summarize", domain.ErrBadRequest)
 	}
 
-	sysPrompt, userPrompt := domain.BuildTitleGenerationPrompt(messages)
+	sysPrompt, userPrompt := domain.BuildTitleGenerationPromptWithOptions(messages, domain.TitleGenerationOptions{
+		Language:  cfg.Language,
+		StyleHint: cfg.StyleHint,
+	})
 	if userPrompt == "" {
 		return domain.Session{}, fmt.Errorf("%w: session has no messages to summarize", domain.ErrBadRequest)
 	}

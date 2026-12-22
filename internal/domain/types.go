@@ -286,6 +286,7 @@ type NodeInfo struct {
 	SupportsLiveTurnSettings     bool                `json:",omitempty"`
 	AutoRenameEnabled            bool                `json:",omitempty"`
 	NewSessionDefaults           *NewSessionDefaults `json:",omitempty"`
+	Workspace                    *WorkspaceSettings  `json:",omitempty"`
 	Capabilities                 []Capabilities
 }
 

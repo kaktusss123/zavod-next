@@ -164,7 +164,15 @@ func SessionServer(ctx context.Context, sessionDir, socket string) *mcp.Server {
 	if err != nil || json.Unmarshal(raw, &caps) != nil {
 		return NewServer(sessionDir)
 	}
-	server := newServer(sessionDir, caps.Sessions)
+	sessionMode := caps.SessionsAccess
+	if sessionMode == "" {
+		if caps.Sessions {
+			sessionMode = domain.MCPSessionAccessFull
+		} else {
+			sessionMode = domain.MCPSessionAccessDisabled
+		}
+	}
+	server := newServer(sessionDir, sessionMode)
 	products := caps.Products
 	if scope, ok := products["jira"]; ok {
 		jiraSearch := func(in jiraSearchInput) atlassian.Query {
@@ -341,8 +349,11 @@ func SessionServer(ctx context.Context, sessionDir, socket string) *mcp.Server {
 			return text(string(raw)), nil, nil
 		})
 	}
-	if caps.Sessions {
-		registerSessionTools(server, client)
+	switch sessionMode {
+	case domain.MCPSessionAccessFull:
+		registerSessionTools(server, client, true)
+	case domain.MCPSessionAccessReadOnly:
+		registerSessionTools(server, client, false)
 	}
 	return server
 }

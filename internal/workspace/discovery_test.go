@@ -283,3 +283,60 @@ func TestBuildProjectCatalogDeduplicatesSameFileRoots(t *testing.T) {
 		t.Fatalf("expected demo-app once in discovered, got %d in %+v", appCount, catalog.Discovered)
 	}
 }
+
+func TestBuildProjectCatalogConfiguredProjectRootsPrecedenceAndGuards(t *testing.T) {
+	t.Parallel()
+
+	base := mustCanon(t, t.TempDir())
+	home := filepath.Join(base, "home")
+	dataDir := filepath.Join(base, "data")
+	customRoot := filepath.Join(home, "custom-lab")
+	stdRepos := filepath.Join(home, "repos")
+	customRepo := filepath.Join(customRoot, "alpha-svc")
+	stdRepo := filepath.Join(stdRepos, "beta-svc")
+	secretDir := filepath.Join(dataDir, "secret-files")
+
+	mustMkdir(t, filepath.Join(customRepo, ".git"))
+	mustMkdir(t, filepath.Join(stdRepo, ".git"))
+	mustMkdir(t, secretDir)
+
+	ins := New(dataDir, WithHomeDir(home))
+	ins.SetProjectSettings([]string{
+		"~/custom-lab",
+		"~/nonexistent-dir",
+		secretDir,
+		"~/repos",
+		"~/custom-lab",
+	}, "")
+
+	catalog, err := ins.BuildProjectCatalog(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("BuildProjectCatalog: %v", err)
+	}
+
+	// Quick roots order: ~ first, then configured ~/custom-lab BEFORE standard ~/repos, no secretDir.
+	if len(catalog.Roots) < 3 {
+		t.Fatalf("expected at least 3 quick roots, got %+v", catalog.Roots)
+	}
+	if catalog.Roots[0].Label != "~" || catalog.Roots[1].Label != "~/custom-lab" || catalog.Roots[2].Label != "~/repos" {
+		t.Fatalf("unexpected quick root order: %+v", catalog.Roots)
+	}
+	for _, r := range catalog.Roots {
+		if r.Path == secretDir {
+			t.Fatalf("protected secret dir leaked into quick roots: %+v", catalog.Roots)
+		}
+	}
+
+	foundCustom, foundStd := false, false
+	for _, item := range catalog.Discovered {
+		if item.Path == customRepo {
+			foundCustom = true
+		}
+		if item.Path == stdRepo {
+			foundStd = true
+		}
+	}
+	if !foundCustom || !foundStd {
+		t.Fatalf("discovered = %+v, want both %s and %s", catalog.Discovered, customRepo, stdRepo)
+	}
+}

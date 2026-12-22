@@ -50,8 +50,36 @@ type SQLiteStorageStats struct {
 	AutoVacuum    int64
 }
 
+var _ domain.StorageStatsReader = (*Store)(nil)
+
 func (st SQLiteStorageStats) FreelistBytes() int64 {
 	return st.FreelistCount * st.PageSize
+}
+
+// NodeStorageStats implements domain.StorageStatsReader.
+func (s *Store) NodeStorageStats(ctx context.Context) (domain.NodeStorageStats, error) {
+	st, err := s.StorageStats(ctx)
+	if err != nil {
+		return domain.NodeStorageStats{}, err
+	}
+	return domain.NodeStorageStats{
+		DBBytes:       st.PageCount * st.PageSize,
+		FreelistBytes: st.FreelistBytes(),
+		AutoVacuum:    int(st.AutoVacuum),
+	}, nil
+}
+
+// SetColdArchiveAge updates the cold-archive compaction threshold at runtime.
+// Zero disables cold compaction; negative values fall back to DefaultColdArchiveAge.
+func (s *Store) SetColdArchiveAge(age time.Duration) {
+	if age < 0 {
+		age = DefaultColdArchiveAge
+	}
+	s.compactMu.Lock()
+	ageCopy := age
+	s.coldArchiveAgeOverride = &ageCopy
+	s.maintCfg.ColdArchiveAge = age
+	s.compactMu.Unlock()
 }
 
 func (s *Store) StorageStats(ctx context.Context) (SQLiteStorageStats, error) {
@@ -100,7 +128,9 @@ func (s *Store) StartBackgroundStorageMaintenance(ctx context.Context, cfg Stora
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if cfg.ColdArchiveAge < 0 {
+	if s.coldArchiveAgeOverride != nil {
+		cfg.ColdArchiveAge = *s.coldArchiveAgeOverride
+	} else if cfg.ColdArchiveAge < 0 {
 		cfg.ColdArchiveAge = DefaultColdArchiveAge
 	}
 	if cfg.IdleVacuumDelay <= 0 {
@@ -285,13 +315,16 @@ func (s *Store) IncrementalVacuumStep(ctx context.Context, pages int) (bool, err
 // timestamp is older than the configured ColdArchiveAge.
 func (s *Store) CompactColdArchiveSessions(ctx context.Context) (int, error) {
 	s.compactMu.Lock()
-	cfg := s.maintCfg
+	age := s.maintCfg.ColdArchiveAge
+	if s.coldArchiveAgeOverride != nil {
+		age = *s.coldArchiveAgeOverride
+	}
 	s.compactMu.Unlock()
 
-	if cfg.ColdArchiveAge <= 0 {
+	if age <= 0 {
 		return 0, nil
 	}
-	return s.CompactColdArchiveSessionsOlderThan(ctx, cfg.ColdArchiveAge)
+	return s.CompactColdArchiveSessionsOlderThan(ctx, age)
 }
 
 // CompactColdArchiveSessionsOlderThan repacks lossless (tier=0) tool-body

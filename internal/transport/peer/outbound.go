@@ -526,6 +526,7 @@ func (m *OutboundManager) ListOfflineNodeInfos() []domain.NodeInfo {
 				info.SupportsLiveTurnSettings = ri.SupportsLiveTurnSettings
 				info.AutoRenameEnabled = ri.AutoRenameEnabled
 				info.NewSessionDefaults = ri.NewSessionDefaults
+				info.Workspace = ri.Workspace.Clone()
 				if len(ri.Capabilities) > 0 {
 					info.Capabilities = append([]domain.Capabilities(nil), ri.Capabilities...)
 				}

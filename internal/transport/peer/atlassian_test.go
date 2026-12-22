@@ -69,4 +69,41 @@ func TestPrepareAtlassianPeerCommandBackwardsCompatibility(t *testing.T) {
 	if !strings.Contains(string(rawRW), `"accessMode":"read_write"`) {
 		t.Fatalf("explicit read_write must be preserved on peer wire: %s", rawRW)
 	}
+	if strings.Contains(string(rawRW), "defaultProject") {
+		t.Fatalf("empty defaultProject must be omitted on peer wire for older nodes: %s", rawRW)
+	}
+
+	wsDefaultCmd := domain.AtlassianCommand{
+		Product: "jira",
+		Login: &domain.AtlassianLogin{
+			Edition:        "datacenter",
+			BaseURL:        "https://jira.example.org",
+			Scope:          []string{"TEAM"},
+			DefaultProject: "   ",
+		},
+	}
+	rawWS, err := json.Marshal(prepareAtlassianPeerCommand(wsDefaultCmd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawWS), "defaultProject") {
+		t.Fatalf("whitespace defaultProject must be omitted on peer wire: %s", rawWS)
+	}
+
+	setDefaultCmd := domain.AtlassianCommand{
+		Product: "jira",
+		Login: &domain.AtlassianLogin{
+			Edition:        "datacenter",
+			BaseURL:        "https://jira.example.org",
+			Scope:          []string{"TEAM"},
+			DefaultProject: " TEAM ",
+		},
+	}
+	rawSet, err := json.Marshal(prepareAtlassianPeerCommand(setDefaultCmd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawSet), `"defaultProject":"TEAM"`) {
+		t.Fatalf("explicit defaultProject must be preserved on peer wire: %s", rawSet)
+	}
 }

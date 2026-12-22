@@ -104,7 +104,10 @@ func (e *Engine) DeliverSubagentWake(
 		return domain.SubagentWakeResult{}, domain.ErrUnsupportedCapability
 	}
 
-	target := e.subagentSteerTarget(ctx, req)
+	var target directInputTarget
+	if e.subagentWakeMode() != "queue" {
+		target = e.subagentSteerTarget(ctx, req)
+	}
 	e.commitPublishMu.Lock()
 	if e.isAdmissionClosed() {
 		e.commitPublishMu.Unlock()

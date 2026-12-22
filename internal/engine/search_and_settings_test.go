@@ -3,6 +3,7 @@ package engine
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -321,5 +322,57 @@ func TestOmitDefaultCreateOptionsTitleManual(t *testing.T) {
 	bodyTrue := cmdTrue["body"].(map[string]any)
 	if bodyTrue["titleManual"] != true {
 		t.Fatalf("expected titleManual=true to be preserved: %+v", bodyTrue)
+	}
+}
+
+func TestIdleTimeoutForDynamicNodeSettings(t *testing.T) {
+	e := &Engine{
+		cfg: Config{
+			HarnessIdleTimeout:  15 * time.Minute,
+			SubagentIdleTimeout: 2 * time.Minute,
+		},
+		nodeSettings: domain.DefaultNodeSettings(),
+	}
+
+	if got := e.idleTimeoutFor(domain.SessionKindUser); got != 15*time.Minute {
+		t.Fatalf("default user timeout = %v, want 15m", got)
+	}
+	if got := e.idleTimeoutFor(domain.SessionKindSubagent); got != 2*time.Minute {
+		t.Fatalf("default subagent timeout = %v, want 2m", got)
+	}
+
+	// Runtime override = 0 disables user timeout while preserving subagent timeout.
+	zero := 0
+	e.applyCachedNodeSettings(domain.NodeSettingsState{
+		Version:  1,
+		Settings: domain.NodeSettings{Runtime: &domain.NodeRuntimeSettings{HarnessIdleTimeoutMinutes: &zero}},
+	})
+	if got := e.idleTimeoutFor(domain.SessionKindUser); got != 0 {
+		t.Fatalf("disabled user timeout = %v, want 0", got)
+	}
+	if got := e.idleTimeoutFor(domain.SessionKindSubagent); got != 2*time.Minute {
+		t.Fatalf("subagent timeout when user disabled = %v, want 2m", got)
+	}
+
+	// Runtime override = 1m applies to user and clamps subagent timeout (2m -> 1m).
+	one := 1
+	e.applyCachedNodeSettings(domain.NodeSettingsState{
+		Version:  2,
+		Settings: domain.NodeSettings{Runtime: &domain.NodeRuntimeSettings{HarnessIdleTimeoutMinutes: &one}},
+	})
+	if got := e.idleTimeoutFor(domain.SessionKindUser); got != time.Minute {
+		t.Fatalf("1m user timeout = %v, want 1m", got)
+	}
+	if got := e.idleTimeoutFor(domain.SessionKindSubagent); got != time.Minute {
+		t.Fatalf("1m clamped subagent timeout = %v, want 1m", got)
+	}
+
+	// Clearing runtime override restores CLI fallback.
+	e.applyCachedNodeSettings(domain.NodeSettingsState{
+		Version:  3,
+		Settings: domain.DefaultNodeSettings(),
+	})
+	if got := e.idleTimeoutFor(domain.SessionKindUser); got != 15*time.Minute {
+		t.Fatalf("fallback user timeout = %v, want 15m", got)
 	}
 }

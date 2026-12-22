@@ -26,6 +26,7 @@ const (
 	defaultEventReplayLimit    = 1000
 	DefaultHarnessIdleTimeout  = 15 * time.Minute
 	DefaultSubagentIdleTimeout = 2 * time.Minute
+	DefaultColdArchiveAge      = 30 * 24 * time.Hour
 	defaultStopGraceTimeout    = 5 * time.Second
 	defaultKillGraceTimeout    = 500 * time.Millisecond
 	sigkillConfirmTimeout      = 2 * time.Second
@@ -64,28 +65,32 @@ type FailpointFunc func(ctx context.Context, point FailpointPoint, sessionID str
 
 // Config configures a SessionEngine instance.
 type Config struct {
-	DataDir                 string
-	NodeName                string
-	NodeRole                domain.NodeRole
-	BuildCommit             string
-	Store                   domain.Store
-	Workspace               domain.WorkspaceInspector
-	Forge                   domain.ForgeClient
-	Atlassian               domain.AtlassianSettings
-	Updater                 domain.NodeUpdateService
-	Drivers                 map[string]domain.HarnessDriver
-	ProcessKiller           ProcessKiller
-	Failpoint               FailpointFunc
-	ShellSubscriberBuffer   int
-	SessionSubscriberBuffer int
-	EventReplayLimit        int
-	StopGraceTimeout        time.Duration
-	HarnessIdleTimeout      time.Duration
-	SubagentIdleTimeout     time.Duration
-	QuotaCacheTTL           time.Duration
-	QuotaErrorCooldown      time.Duration
-	QuotaProbeTimeout       time.Duration
-	Logger                  *slog.Logger
+	DataDir                    string
+	NodeName                   string
+	NodeRole                   domain.NodeRole
+	BuildCommit                string
+	Store                      domain.Store
+	Workspace                  domain.WorkspaceInspector
+	Forge                      domain.ForgeClient
+	Atlassian                  domain.AtlassianSettings
+	Updater                    domain.NodeUpdateService
+	Drivers                    map[string]domain.HarnessDriver
+	ProcessKiller              ProcessKiller
+	Failpoint                  FailpointFunc
+	ShellSubscriberBuffer      int
+	SessionSubscriberBuffer    int
+	EventReplayLimit           int
+	StopGraceTimeout           time.Duration
+	HarnessIdleTimeout         time.Duration
+	SubagentIdleTimeout        time.Duration
+	DefaultShareCodexAppServer bool
+	DefaultColdArchiveAge      time.Duration
+	DefaultColdArchiveAgeSet   bool
+	OnNodeSettingsApplied      func(domain.NodeSettings)
+	QuotaCacheTTL              time.Duration
+	QuotaErrorCooldown         time.Duration
+	QuotaProbeTimeout          time.Duration
+	Logger                     *slog.Logger
 }
 
 func (c Config) withDefaults() Config {
@@ -117,6 +122,12 @@ func (c Config) withDefaults() Config {
 		if c.HarnessIdleTimeout > 0 && c.HarnessIdleTimeout < c.SubagentIdleTimeout {
 			c.SubagentIdleTimeout = c.HarnessIdleTimeout
 		}
+	}
+	if !c.DefaultColdArchiveAgeSet && c.DefaultColdArchiveAge == 0 {
+		c.DefaultColdArchiveAge = DefaultColdArchiveAge
+	}
+	if c.DefaultColdArchiveAge < 0 {
+		c.DefaultColdArchiveAge = DefaultColdArchiveAge
 	}
 	if c.QuotaCacheTTL <= 0 {
 		c.QuotaCacheTTL = defaultQuotaCacheTTL

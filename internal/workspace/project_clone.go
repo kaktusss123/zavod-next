@@ -322,6 +322,10 @@ func deriveCloneFolderNameFromPath(rawPath string) (string, error) {
 func (i *Inspector) resolveCloneTargetDir(rawTarget string) (string, error) {
 	homeDir := i.resolveHomeDir()
 	trimmed := strings.TrimSpace(rawTarget)
+	if trimmed == "" {
+		_, configuredCloneDir := i.projectSettings()
+		trimmed = strings.TrimSpace(configuredCloneDir)
+	}
 
 	if trimmed == "" {
 		if homeDir == "" {

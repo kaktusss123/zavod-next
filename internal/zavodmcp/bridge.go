@@ -56,9 +56,10 @@ type Bridge struct {
 	service    *atlassian.Service
 	getSession func(context.Context, string) (domain.Session, error)
 
-	routerMu  sync.RWMutex
-	router    SessionRouter
-	subagents SubagentCoordinator
+	routerMu          sync.RWMutex
+	router            SessionRouter
+	subagents         SubagentCoordinator
+	sessionAccessMode func() domain.MCPSessionAccessMode
 }
 
 type request struct {
@@ -72,15 +73,17 @@ type mutateRequest struct {
 }
 
 type bridgeCapabilities struct {
-	Products      map[string][]string `json:"products"`
-	ProductAccess map[string]string   `json:"productAccess,omitempty"`
-	Sessions      bool                `json:"sessions"`
+	Products       map[string][]string         `json:"products"`
+	ProductAccess  map[string]string           `json:"productAccess,omitempty"`
+	Sessions       bool                        `json:"sessions"`
+	SessionsAccess domain.MCPSessionAccessMode `json:"sessionsAccess,omitempty"`
 }
 
 type sessionAction string
 
 const (
 	actionSchedules      sessionAction = "schedules"
+	actionScheduleChange sessionAction = "schedule_change"
 	actionListNodes      sessionAction = "list_nodes"
 	actionListSessions   sessionAction = "list_sessions"
 	actionGetSession     sessionAction = "get_session"
@@ -166,6 +169,39 @@ func (b *Bridge) getSubagentCoordinator() SubagentCoordinator {
 	return c
 }
 
+// SetSessionAccessModeFunc registers a live callback returning the node's
+// current MCP session tools access mode (full, read_only, or disabled).
+func (b *Bridge) SetSessionAccessModeFunc(fn func() domain.MCPSessionAccessMode) {
+	if b == nil {
+		return
+	}
+	b.routerMu.Lock()
+	b.sessionAccessMode = fn
+	b.routerMu.Unlock()
+}
+
+func (b *Bridge) getSessionAccessMode() domain.MCPSessionAccessMode {
+	if b == nil {
+		return domain.MCPSessionAccessDisabled
+	}
+	b.routerMu.RLock()
+	hasRouter := b.router != nil
+	fn := b.sessionAccessMode
+	b.routerMu.RUnlock()
+	if !hasRouter {
+		return domain.MCPSessionAccessDisabled
+	}
+	if fn == nil {
+		return domain.MCPSessionAccessFull
+	}
+	switch mode := fn(); mode {
+	case domain.MCPSessionAccessFull, domain.MCPSessionAccessReadOnly, domain.MCPSessionAccessDisabled:
+		return mode
+	default:
+		return domain.MCPSessionAccessFull
+	}
+}
+
 func (b *Bridge) Close() {
 	if b == nil {
 		return
@@ -190,7 +226,7 @@ func validateSessionAccess(caller domain.Session, action sessionAction, target s
 		return fmt.Errorf("%w: caller session unavailable", domain.ErrForbidden)
 	}
 	switch action {
-	case actionSchedules:
+	case actionSchedules, actionScheduleChange:
 		if caller.Kind != domain.SessionKindUser {
 			return domain.ErrForbidden
 		}
@@ -303,10 +339,12 @@ func (b *Bridge) serveAtlassianRoute(w http.ResponseWriter, r *http.Request) {
 		writeBridgeJSON(w, products)
 	case "/capabilities":
 		products, access := b.productsMap()
+		sessionMode := b.getSessionAccessMode()
 		writeBridgeJSON(w, bridgeCapabilities{
-			Products:      products,
-			ProductAccess: access,
-			Sessions:      b.getRouter() != nil,
+			Products:       products,
+			ProductAccess:  access,
+			Sessions:       sessionMode != domain.MCPSessionAccessDisabled,
+			SessionsAccess: sessionMode,
 		})
 	case "/query":
 		if b.service == nil {

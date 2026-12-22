@@ -130,23 +130,24 @@ type Service struct {
 	// Lock hierarchy: broadcastMu -> mu, broadcastMu -> subMu.
 	broadcastMu sync.Mutex
 
-	mu               sync.Mutex
-	channel          domain.UpdateChannel
-	state            domain.UpdateState
-	noStableReleases bool
-	available        *domain.UpdateRelease
-	progress         *domain.UpdateProgress
-	lastCheckedAt    *time.Time
-	nextCheckAt      *time.Time
-	lastError        string
-	etag             string
-	cachedRelease    *fetchedRelease
-	checkDone        chan struct{}
-	onRestartReady   func(ctx context.Context, plan *RestartPlan) error
-	started          bool
-	closed           bool
-	baseCtx          context.Context
-	baseCancel       context.CancelFunc
+	mu                sync.Mutex
+	channel           domain.UpdateChannel
+	state             domain.UpdateState
+	autoCheckDisabled bool
+	noStableReleases  bool
+	available         *domain.UpdateRelease
+	progress          *domain.UpdateProgress
+	lastCheckedAt     *time.Time
+	nextCheckAt       *time.Time
+	lastError         string
+	etag              string
+	cachedRelease     *fetchedRelease
+	checkDone         chan struct{}
+	onRestartReady    func(ctx context.Context, plan *RestartPlan) error
+	started           bool
+	closed            bool
+	baseCtx           context.Context
+	baseCancel        context.CancelFunc
 
 	subMu      sync.Mutex
 	subsClosed bool
@@ -337,6 +338,33 @@ func (s *Service) SetActivityFunc(fn func(context.Context) (domain.UpdateActivit
 	s.mu.Unlock()
 }
 
+// SetAutoCheckEnabled enables or disables scheduled UTC :00/:30 update checks
+// and the startup initial check. Manual CheckForUpdates remains functional.
+func (s *Service) SetAutoCheckEnabled(enabled bool) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	wantDisabled := !enabled
+	if s.autoCheckDisabled == wantDisabled {
+		s.mu.Unlock()
+		return
+	}
+	s.autoCheckDisabled = wantDisabled
+	if s.buildChannel != domain.UpdateChannelDev {
+		if wantDisabled {
+			s.nextCheckAt = nil
+		} else {
+			next := NextScheduledCheck(s.clock().UTC())
+			s.nextCheckAt = &next
+		}
+	}
+	s.mu.Unlock()
+
+	s.broadcastCurrent(context.Background())
+}
+
 // Start launches the wall-clock :00/:30 scheduler and optional initial check.
 // It is idempotent and stops when ctx is cancelled or Close is called.
 func (s *Service) Start(ctx context.Context) {
@@ -359,7 +387,7 @@ func (s *Service) Start(ctx context.Context) {
 		s.mu.Unlock()
 		return
 	}
-	runInitialCheck := s.initialCheckDelay > 0
+	runInitialCheck := s.initialCheckDelay > 0 && !s.autoCheckDisabled
 	if runInitialCheck {
 		s.wg.Add(1)
 	}
@@ -375,6 +403,12 @@ func (s *Service) Start(ctx context.Context) {
 			case <-s.baseCtx.Done():
 				return
 			case <-timer.C:
+				s.mu.Lock()
+				disabled := s.autoCheckDisabled
+				s.mu.Unlock()
+				if disabled {
+					return
+				}
 				_, _ = s.CheckForUpdates(s.baseCtx)
 			}
 		}()
@@ -422,7 +456,7 @@ func (s *Service) runScheduleLoop() {
 			shouldCheck := false
 
 			s.mu.Lock()
-			if s.nextCheckAt != nil && !now.Before(*s.nextCheckAt) {
+			if !s.autoCheckDisabled && s.nextCheckAt != nil && !now.Before(*s.nextCheckAt) {
 				next := NextScheduledCheck(now)
 				s.nextCheckAt = &next
 				shouldCheck = !isApplyingState(s.state)

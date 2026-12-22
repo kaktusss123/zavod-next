@@ -109,10 +109,15 @@ func (s *Server) atlassian(ctx context.Context, nodeID string, cmd domain.Atlass
 		if mode == "" {
 			mode = api.AtlassianAccessMode(domain.AtlassianAccessReadOnly)
 		}
+		var defaultProject *string
+		if c.DefaultProject != "" {
+			v := c.DefaultProject
+			defaultProject = &v
+		}
 		out.Connections = append(out.Connections, api.AtlassianConnection{
 			Product: api.AtlassianProduct(c.Product), Edition: api.AtlassianEdition(c.Edition),
 			BaseUrl: c.BaseURL, CloudId: c.CloudID, Email: c.Email, Account: c.Account, Scope: c.Scope,
-			AccessMode: &mode,
+			AccessMode: &mode, DefaultProject: defaultProject,
 		})
 	}
 	return out, nil
@@ -147,6 +152,9 @@ func (s *Server) ConnectAtlassian(ctx context.Context, req api.ConnectAtlassianR
 	}
 	if b.AccessMode != nil {
 		login.AccessMode = string(*b.AccessMode)
+	}
+	if b.DefaultProject != nil {
+		login.DefaultProject = *b.DefaultProject
 	}
 	status, err := s.atlassian(ctx, req.NodeId, domain.AtlassianCommand{Product: string(req.Product), Login: &login})
 	return api.ConnectAtlassian200JSONResponse(status), err

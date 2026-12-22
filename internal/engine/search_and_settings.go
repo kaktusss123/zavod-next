@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -16,13 +17,63 @@ var (
 )
 
 func (e *Engine) applyCachedNodeSettings(state domain.NodeSettingsState) {
+	changed := false
 	e.nodeSettingsMu.Lock()
-	if !e.nodeSettingsLoaded || state.Version >= e.nodeSettingsVersion {
+	if !e.nodeSettingsLoaded || state.Version > e.nodeSettingsVersion {
 		e.nodeSettings = state.Settings
 		e.nodeSettingsVersion = state.Version
 		e.nodeSettingsLoaded = true
+		changed = true
 	}
 	e.nodeSettingsMu.Unlock()
+
+	if !changed || e.cfg.OnNodeSettingsApplied == nil {
+		return
+	}
+	e.nodeSettingsApplyMu.Lock()
+	defer e.nodeSettingsApplyMu.Unlock()
+	e.nodeSettingsMu.RLock()
+	latest := e.nodeSettings
+	e.nodeSettingsMu.RUnlock()
+	e.cfg.OnNodeSettingsApplied(latest)
+}
+
+// MCPSessionAccessMode returns the node's live ZAVOD MCP session tool access mode.
+func (e *Engine) MCPSessionAccessMode() domain.MCPSessionAccessMode {
+	e.nodeSettingsMu.RLock()
+	mode := e.nodeSettings.EffectiveMCPSessionAccessMode()
+	e.nodeSettingsMu.RUnlock()
+	return mode
+}
+
+func (e *Engine) subagentWakeMode() string {
+	e.nodeSettingsMu.RLock()
+	mode := e.nodeSettings.EffectiveSubagentWakeMode()
+	e.nodeSettingsMu.RUnlock()
+	return mode
+}
+
+func (e *Engine) decorateNodeSettingsState(ctx context.Context, state *domain.NodeSettingsState) {
+	idleMins := int(e.cfg.HarnessIdleTimeout / time.Minute)
+	if e.cfg.HarnessIdleTimeout > 0 && idleMins == 0 {
+		idleMins = 1
+	}
+	coldDays := int(e.cfg.DefaultColdArchiveAge / (24 * time.Hour))
+	if e.cfg.DefaultColdArchiveAge > 0 && coldDays == 0 {
+		coldDays = 1
+	}
+	state.EffectiveDefaults = &domain.NodeEffectiveDefaults{
+		HarnessIdleTimeoutMinutes: idleMins,
+		ShareCodexAppServer:       e.cfg.DefaultShareCodexAppServer,
+		ColdArchiveAgeDays:        coldDays,
+	}
+	if e.storageStatsReader != nil {
+		if stats, err := e.storageStatsReader.NodeStorageStats(ctx); err == nil {
+			state.StorageStats = &stats
+		} else {
+			e.cfg.Logger.Warn("read node storage stats", "err", err)
+		}
+	}
 }
 
 func (e *Engine) loadNodeSettingsOnStart(ctx context.Context) error {
@@ -65,6 +116,7 @@ func (e *Engine) GetNodeSettings(ctx context.Context) (domain.NodeSettingsState,
 		return domain.NodeSettingsState{}, err
 	}
 	e.applyCachedNodeSettings(state)
+	e.decorateNodeSettingsState(ctx, &state)
 	return state, nil
 }
 
@@ -82,6 +134,7 @@ func (e *Engine) UpdateNodeSettings(
 		return domain.NodeSettingsState{}, err
 	}
 	e.applyCachedNodeSettings(state)
+	e.decorateNodeSettingsState(ctx, &state)
 	return state, nil
 }
 

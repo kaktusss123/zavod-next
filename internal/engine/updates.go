@@ -163,6 +163,16 @@ func (e *Engine) inspectUpdateResumePlan(ctx context.Context, logSkips bool) (up
 	}, nil
 }
 
+func (e *Engine) autoResumeOnUpdateEnabled() bool {
+	e.nodeSettingsMu.RLock()
+	upd := e.nodeSettings.Updates
+	e.nodeSettingsMu.RUnlock()
+	if upd != nil && upd.AutoResumeOnUpdate != nil {
+		return *upd.AutoResumeOnUpdate
+	}
+	return true
+}
+
 // CountUpdateActivity counts non-deleted local sessions grouped by update-relevant status
 // and includes an honest auto-resume eligibility breakdown using the same checks as PrepareUpdateRestart.
 func (e *Engine) CountUpdateActivity(ctx context.Context) (domain.UpdateActivity, error) {
@@ -180,6 +190,17 @@ func (e *Engine) CountUpdateActivity(ctx context.Context) (domain.UpdateActivity
 	act, err := e.updateActivityStore.CountUpdateActivity(ctx)
 	if err != nil {
 		return domain.UpdateActivity{}, err
+	}
+
+	if !e.autoResumeOnUpdateEnabled() {
+		zero := 0
+		act.ResumableSessions = &zero
+		if act.RunningSessions > 0 {
+			act.NonResumableReasons = map[string]int{
+				"auto_resume_disabled": act.RunningSessions,
+			}
+		}
+		return act, nil
 	}
 
 	plan, err := e.inspectUpdateResumePlan(ctx, false)
@@ -268,6 +289,9 @@ func (e *Engine) PrepareUpdateRestart(ctx context.Context, targetCommit string) 
 	if err != nil {
 		unfreeze()
 		return err
+	}
+	if !e.autoResumeOnUpdateEnabled() {
+		plan.eligibleIDs = nil
 	}
 
 	if e.cfg.DataDir != "" {

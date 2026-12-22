@@ -275,6 +275,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 			info.SupportsLiveTurnSettings = prev.SupportsLiveTurnSettings
 			info.AutoRenameEnabled = prev.AutoRenameEnabled
 			info.NewSessionDefaults = prev.NewSessionDefaults
+			info.Workspace = prev.Workspace.Clone()
 			if len(prev.Capabilities) > 0 {
 				info.Capabilities = prev.Capabilities
 			}
@@ -382,6 +383,7 @@ func (h *Hub) ListPeerNodes(ctx context.Context) ([]domain.NodeInfo, error) {
 				}
 				info.AutoRenameEnabled = prev.AutoRenameEnabled
 				info.NewSessionDefaults = prev.NewSessionDefaults
+				info.Workspace = prev.Workspace.Clone()
 			}
 			if info.Role == "" {
 				info.Role = domain.NodeRoleHub

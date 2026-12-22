@@ -95,16 +95,42 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 	}
 	notifEnabled := st.Settings.NotificationsEnabled
 	notifSound := st.Settings.NotificationsSound
+	var autoRenameLang *api.AutoRenameSettingsLanguage
+	if st.Settings.AutoRename.Language != "" {
+		v := api.AutoRenameSettingsLanguage(st.Settings.AutoRename.Language)
+		autoRenameLang = &v
+	}
 	autoRename := &api.AutoRenameSettings{
 		Enabled:       st.Settings.AutoRename.Enabled,
 		Harness:       strPtr(st.Settings.AutoRename.Harness),
 		ModelId:       strPtr(st.Settings.AutoRename.ModelID),
 		ThinkingLevel: strPtr(st.Settings.AutoRename.ThinkingLevel),
+		Language:      autoRenameLang,
+		StyleHint:     strPtr(st.Settings.AutoRename.StyleHint),
+	}
+
+	var storageStats *api.NodeStorageStats
+	if st.StorageStats != nil {
+		storageStats = &api.NodeStorageStats{
+			DbBytes:       st.StorageStats.DBBytes,
+			FreelistBytes: st.StorageStats.FreelistBytes,
+			AutoVacuum:    st.StorageStats.AutoVacuum,
+		}
+	}
+	var effectiveDefaults *api.NodeEffectiveDefaults
+	if st.EffectiveDefaults != nil {
+		effectiveDefaults = &api.NodeEffectiveDefaults{
+			HarnessIdleTimeoutMinutes: st.EffectiveDefaults.HarnessIdleTimeoutMinutes,
+			ShareCodexAppServer:       st.EffectiveDefaults.ShareCodexAppServer,
+			ColdArchiveAgeDays:        st.EffectiveDefaults.ColdArchiveAgeDays,
+		}
 	}
 
 	return api.NodeSettingsResponse{
-		Version:   st.Version,
-		UpdatedAt: st.UpdatedAt,
+		Version:           st.Version,
+		UpdatedAt:         st.UpdatedAt,
+		StorageStats:      storageStats,
+		EffectiveDefaults: effectiveDefaults,
 		Settings: api.NodeSettings{
 			FeedColumnWidth:      feedWidth,
 			ReadingFont:          readingFont,
@@ -122,6 +148,10 @@ func NodeSettingsStateToAPI(st domain.NodeSettingsState) api.NodeSettingsRespons
 			AutoRename:           autoRename,
 			NewSessionDefaults:   newSessionDefaultsToAPI(st.Settings.NewSessionDefaults),
 			TriggerModel:         triggerModelToAPI(st.Settings.TriggerModel),
+			Mcp:                  mcpSettingsToAPI(st.Settings.MCP),
+			Workspace:            workspaceSettingsToAPI(st.Settings.Workspace),
+			Runtime:              nodeRuntimeSettingsToAPI(st.Settings.Runtime),
+			Updates:              nodeUpdateSettingsToAPI(st.Settings.Updates),
 		},
 	}
 }
@@ -212,8 +242,121 @@ func NodeSettingsFromAPI(in api.NodeSettings) domain.NodeSettings {
 		if in.AutoRename.ThinkingLevel != nil {
 			out.AutoRename.ThinkingLevel = *in.AutoRename.ThinkingLevel
 		}
+		if in.AutoRename.Language != nil {
+			out.AutoRename.Language = string(*in.AutoRename.Language)
+		}
+		if in.AutoRename.StyleHint != nil {
+			out.AutoRename.StyleHint = *in.AutoRename.StyleHint
+		}
+	}
+	if in.Mcp != nil {
+		mcp := &domain.MCPSettings{}
+		if in.Mcp.AccessMode != nil {
+			mcp.AccessMode = string(*in.Mcp.AccessMode)
+		}
+		if in.Mcp.SubagentWakeMode != nil {
+			mcp.SubagentWakeMode = string(*in.Mcp.SubagentWakeMode)
+		}
+		out.MCP = mcp
+	}
+	if in.Workspace != nil {
+		ws := &domain.WorkspaceSettings{
+			ProjectRoots:      append([]string(nil), in.Workspace.ProjectRoots...),
+			SyncReposCheckout: cloneBoolPtr(in.Workspace.SyncReposCheckout),
+			SyncReposWorktree: cloneBoolPtr(in.Workspace.SyncReposWorktree),
+		}
+		if in.Workspace.CloneTargetDir != nil {
+			ws.CloneTargetDir = *in.Workspace.CloneTargetDir
+		}
+		if in.Workspace.DefaultGitMode != nil {
+			ws.DefaultGitMode = string(*in.Workspace.DefaultGitMode)
+		}
+		out.Workspace = ws
+	}
+	if in.Runtime != nil {
+		out.Runtime = &domain.NodeRuntimeSettings{
+			HarnessIdleTimeoutMinutes: cloneIntPtr(in.Runtime.HarnessIdleTimeoutMinutes),
+			ShareCodexAppServer:       cloneBoolPtr(in.Runtime.ShareCodexAppServer),
+			ColdArchiveAgeDays:        cloneIntPtr(in.Runtime.ColdArchiveAgeDays),
+		}
+	}
+	if in.Updates != nil {
+		out.Updates = &domain.NodeUpdateSettings{
+			AutoCheck:          cloneBoolPtr(in.Updates.AutoCheck),
+			AutoResumeOnUpdate: cloneBoolPtr(in.Updates.AutoResumeOnUpdate),
+		}
 	}
 	return out
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func mcpSettingsToAPI(m *domain.MCPSettings) *api.MCPSettings {
+	if m == nil {
+		return nil
+	}
+	out := &api.MCPSettings{}
+	if m.AccessMode != "" {
+		v := api.MCPSettingsAccessMode(m.AccessMode)
+		out.AccessMode = &v
+	}
+	if m.SubagentWakeMode != "" {
+		v := api.MCPSettingsSubagentWakeMode(m.SubagentWakeMode)
+		out.SubagentWakeMode = &v
+	}
+	return out
+}
+
+func workspaceSettingsToAPI(w *domain.WorkspaceSettings) *api.WorkspaceSettings {
+	if w == nil {
+		return nil
+	}
+	out := &api.WorkspaceSettings{
+		ProjectRoots:      append([]string(nil), w.ProjectRoots...),
+		CloneTargetDir:    strPtr(w.CloneTargetDir),
+		SyncReposCheckout: cloneBoolPtr(w.SyncReposCheckout),
+		SyncReposWorktree: cloneBoolPtr(w.SyncReposWorktree),
+	}
+	if w.DefaultGitMode != "" {
+		v := api.WorkspaceSettingsDefaultGitMode(w.DefaultGitMode)
+		out.DefaultGitMode = &v
+	}
+	return out
+}
+
+func nodeRuntimeSettingsToAPI(r *domain.NodeRuntimeSettings) *api.NodeRuntimeSettings {
+	if r == nil {
+		return nil
+	}
+	return &api.NodeRuntimeSettings{
+		HarnessIdleTimeoutMinutes: cloneIntPtr(r.HarnessIdleTimeoutMinutes),
+		ShareCodexAppServer:       cloneBoolPtr(r.ShareCodexAppServer),
+		ColdArchiveAgeDays:        cloneIntPtr(r.ColdArchiveAgeDays),
+	}
+}
+
+func nodeUpdateSettingsToAPI(u *domain.NodeUpdateSettings) *api.NodeUpdateSettings {
+	if u == nil {
+		return nil
+	}
+	return &api.NodeUpdateSettings{
+		AutoCheck:          cloneBoolPtr(u.AutoCheck),
+		AutoResumeOnUpdate: cloneBoolPtr(u.AutoResumeOnUpdate),
+	}
 }
 
 func newSessionDefaultsToAPI(d *domain.NewSessionDefaults) *api.NewSessionDefaults {
