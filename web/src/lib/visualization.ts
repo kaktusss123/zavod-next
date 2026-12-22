@@ -86,7 +86,7 @@ body{margin:0;display:flow-root;color:var(--foreground);font-family:var(--readin
 code,pre,kbd,samp{font-family:var(--font-mono)}
 button,input,textarea,select{font:inherit}
 button{cursor:pointer}
-:is(button,a,input,textarea,select,summary,[tabindex],[role="button"],[role="tab"]):focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
+:where(button,a,input,textarea,select,summary,[tabindex],[role="button"],[role="tab"]):focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 </style>
 <script>
 (() => {

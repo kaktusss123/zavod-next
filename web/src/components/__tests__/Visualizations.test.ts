@@ -28,7 +28,7 @@ describe("visual replies", () => {
   const host = document.createElement("div");
   const read = vi.fn<VisualizationReader>(async (_, _s, path) => page(path));
   const onToggle = vi.fn();
-  let cleanup: () => void;
+  let cleanup: (() => void) | undefined;
 
   async function open(text: string, streaming = false, end?: "failed" | "interrupted" | "uncertain" | "completed") {
     const events = buildSixtyParagraphEvents("sess-1");
@@ -64,7 +64,8 @@ describe("visual replies", () => {
   }
 
   afterEach(() => {
-    cleanup();
+    cleanup?.();
+    cleanup = undefined;
     read.mockReset();
     onToggle.mockReset();
     document.documentElement.style.removeProperty("--zavod-reading-font-size");
@@ -450,5 +451,132 @@ describe("visual replies", () => {
     );
     expect(host.querySelector("iframe")?.contentWindow).toBe(frameWindow);
     expect(read).toHaveBeenCalledTimes(1);
+
+    // Restarting mounts a fresh iframe whose onload re-syncs the latest host typography over cached srcdoc.
+    host.querySelector<HTMLButtonElement>('button[aria-label="Запустить заново"]')!.click();
+    await settleFrames();
+    const restartedFrame = host.querySelector("iframe")!;
+    expect(restartedFrame).not.toBe(frame);
+    const restartedSpy = vi.spyOn(restartedFrame.contentWindow!, "postMessage");
+    restartedFrame.dispatchEvent(new Event("load"));
+    expect(restartedSpy).toHaveBeenCalledTimes(1);
+    expect(restartedSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        type: "zavod-viz-theme",
+        vars: expect.objectContaining({
+          "--reading-font-size": "21px",
+          "--reading-font": '"Avenir Next", sans-serif',
+        }),
+      }),
+      "*",
+    );
+
+    // When --zavod-reading-font-size is unset, a resize that changes root font-size pushes the updated fallback.
+    document.documentElement.style.removeProperty("--zavod-reading-font-size");
+    document.documentElement.style.setProperty("font-size", "16px");
+    await settleFrames();
+    restartedSpy.mockClear();
+    const originalGetComputedStyle = window.getComputedStyle;
+    const computedSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const result = originalGetComputedStyle(el, pseudo);
+      if (el !== document.documentElement) return result;
+      return new Proxy(result, {
+        get(target, prop, receiver) {
+          if (prop === "fontSize") return "18px";
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+    });
+    try {
+      window.dispatchEvent(new Event("resize"));
+      await settleFrames();
+      expect(restartedSpy).toHaveBeenCalledTimes(1);
+      expect(restartedSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "zavod-viz-theme",
+          vars: expect.objectContaining({ "--reading-font-size": "18px" }),
+        }),
+        "*",
+      );
+    } finally {
+      computedSpy.mockRestore();
+    }
+  });
+
+  it("executes the embedded iframe theme receiver safely and ignores untrusted sources", () => {
+    const docHtml = visualizationDocument("<p>hello</p>");
+    const scriptMatch = docHtml.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+
+    const listeners = new Map<string, Array<(event: unknown) => void>>();
+    const setProps = new Map<string, string>();
+    const parentPostMessage = vi.fn();
+    const fakeParent = { postMessage: parentPostMessage };
+    const fakeBody = {
+      getBoundingClientRect: () => ({ bottom: 142 }),
+    };
+    const fakeDocument = {
+      documentElement: {
+        style: {
+          setProperty: (name: string, value: string) => {
+            setProps.set(name, value);
+          },
+        },
+      },
+      body: fakeBody,
+      addEventListener: vi.fn(),
+      querySelectorAll: () => [],
+    };
+    const fakeWindow = {
+      scrollY: 0,
+      addEventListener: (type: string, cb: (event: unknown) => void) => {
+        const list = listeners.get(type) ?? [];
+        list.push(cb);
+        listeners.set(type, list);
+      },
+    };
+    const fakeGetComputedStyle = () => ({ marginBottom: "8px" });
+    const FakeResizeObserver = class {
+      observe() {}
+    };
+
+    const run = new Function(
+      "window",
+      "document",
+      "parent",
+      "getComputedStyle",
+      "ResizeObserver",
+      scriptMatch![1],
+    );
+    run(fakeWindow, fakeDocument, fakeParent, fakeGetComputedStyle, FakeResizeObserver);
+
+    const onMsg = listeners.get("message")?.[0];
+    expect(onMsg).toBeTypeOf("function");
+
+    // Reject messages from any source other than parent.
+    onMsg!({
+      source: {},
+      data: { type: "zavod-viz-theme", vars: { "--reading-font-size": "99px" } },
+    });
+    expect(setProps.size).toBe(0);
+    expect(parentPostMessage).not.toHaveBeenCalled();
+
+    // Apply only --* custom properties from parent and report updated height.
+    onMsg!({
+      source: fakeParent,
+      data: {
+        type: "zavod-viz-theme",
+        vars: {
+          "--reading-font-size": "20px",
+          "--reading-font": '"IBM Plex Mono", monospace',
+          color: "red",
+        },
+      },
+    });
+    expect(setProps.get("--reading-font-size")).toBe("20px");
+    expect(setProps.get("--reading-font")).toBe('"IBM Plex Mono", monospace');
+    expect(setProps.has("color")).toBe(false);
+    expect(parentPostMessage).toHaveBeenCalledWith({ type: "zavod-viz-height", height: 150 }, "*");
   });
 });
