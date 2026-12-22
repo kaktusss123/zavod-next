@@ -99,15 +99,21 @@ describe("JiraIssuePicker search UX", () => {
     expect(lookupJiraIssues).toHaveBeenCalledTimes(2);
     expect(lookupJiraIssues.mock.calls[1][1].query).toBe("ai");
 
-    // Server replies with mine + others.
+    // Server replies with mine + others (omitting `mine` on non-mine items, matching HTTP wire format).
     resolveRemote({
       issues: [
         mineOpen[1],
-        makeIssue({ key: "EV07D-2728", title: "TerraForm 2.1 AI adoption", status: "Backlog", statusCategory: "new", assignee: "M. Orlov", mine: false }),
+        makeIssue({ key: "EV07D-2728", title: "TerraForm 2.1 AI adoption", status: "Backlog", statusCategory: "new", assignee: "M. Orlov" }),
       ],
       truncated: false,
     });
     await flush();
+
+    // Trailing whitespace keeps settled server results without re-querying Jira.
+    input.value = "ai ";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    expect(lookupJiraIssues).toHaveBeenCalledTimes(2);
 
     const mineSection = target.querySelector('[data-section="mine"]')!;
     const othersSection = target.querySelector('[data-section="others"]')!;

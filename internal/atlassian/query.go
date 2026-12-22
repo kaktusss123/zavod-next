@@ -69,11 +69,8 @@ type Query struct {
 	Format             string `json:"format,omitempty"`
 	Section            string `json:"section,omitempty"`
 
-	// Only the composer pins the site and Cloud tenant chosen when the picker opened.
-	expectedSite    string
-	expectedCloudID string
-	maxChunk        int
-	previewOnly     bool
+	maxChunk    int
+	previewOnly bool
 }
 
 type IssueRef struct {
@@ -236,7 +233,7 @@ func (s *Service) Query(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return Result{}, errStorage
 	}
-	if c == nil || (q.expectedSite != "" && (q.expectedSite != c.BaseURL || q.expectedCloudID != c.CloudID)) {
+	if c == nil {
 		return Result{}, errRevoked
 	}
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -49,7 +50,13 @@ func TestJiraLookupPinsCloudID(t *testing.T) {
 
 func TestJiraLookup(t *testing.T) {
 	var calls atomic.Int32
+	var jqlMu sync.Mutex
 	var lastJQL string
+	getLastJQL := func() string {
+		jqlMu.Lock()
+		defer jqlMu.Unlock()
+		return lastJQL
+	}
 	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		switch r.URL.Path {
@@ -58,7 +65,9 @@ func TestJiraLookup(t *testing.T) {
 		case "/rest/api/2/search/jql":
 			var body struct{ JQL string }
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			jqlMu.Lock()
 			lastJQL = body.JQL
+			jqlMu.Unlock()
 			_, _ = fmt.Fprint(w, `{"issues":[`+fixtureIssue+`],"nextPageToken":"next"}`)
 		case "/rest/api/2/issue/APP-1":
 			_, _ = fmt.Fprint(w, fixtureIssue)
@@ -86,12 +95,12 @@ func TestJiraLookup(t *testing.T) {
 	if !mine.Truncated || mine.Issues[0].Description != nil || mine.Issues[0].Key != "APP-1" {
 		t.Fatalf("my open issues: %+v", mine)
 	}
-	if want := `project in ("APP") AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC`; lastJQL != want {
-		t.Fatalf("empty query JQL = %q, want %q", lastJQL, want)
+	if want := `project in ("APP") AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC`; getLastJQL() != want {
+		t.Fatalf("empty query JQL = %q, want %q", getLastJQL(), want)
 	}
 	_ = lookup("   ")
-	if want := `project in ("APP") AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC`; lastJQL != want {
-		t.Fatalf("whitespace query JQL = %q, want %q", lastJQL, want)
+	if want := `project in ("APP") AND assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC, key ASC`; getLastJQL() != want {
+		t.Fatalf("whitespace query JQL = %q, want %q", getLastJQL(), want)
 	}
 	search := lookup("Summary")
 	if !search.Truncated || search.Issues[0].Description != nil || search.Issues[0].Key != "APP-1" {
@@ -331,6 +340,31 @@ func TestJiraLookupByNumberAcrossMultipleProjects(t *testing.T) {
 	empty, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: "99999"})
 	if err != nil || len(empty.Issues) != 0 {
 		t.Fatalf("expected empty result for 99999, got %+v %v", empty, err)
+	}
+}
+
+func TestJiraLookupByNumberDeduplicatesMovedIssue(t *testing.T) {
+	moved := makeRawIssue("55", "NEW-11442", "Moved across projects", "Open", "indeterminate", "Alex", "")
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"alex","displayName":"Alex"}`)
+		case "/rest/api/2/issue/OLD-11442", "/rest/api/2/issue/NEW-11442":
+			// Jira resolves both the historical key and the current key to NEW-11442.
+			_, _ = fmt.Fprint(w, moved)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	login.Scope = []string{"OLD", "NEW"}
+	mustConnect(t, s, jira, login)
+
+	res, err := s.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: "11442"})
+	if err != nil {
+		t.Fatalf("moved issue lookup failed: %v", err)
+	}
+	if len(res.Issues) != 1 || res.Issues[0].Key != "NEW-11442" {
+		t.Fatalf("expected deduplicated single NEW-11442, got %+v", res.Issues)
 	}
 }
 

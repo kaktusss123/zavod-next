@@ -339,8 +339,16 @@ func (s *Service) lookupByNumber(ctx context.Context, c *connection, digits stri
 				open  bool
 				order int
 			}
+			// Deduplicate by canonical key: Jira returns HTTP 200 with the new key when
+			// an issue was moved between two candidate projects (e.g. OLD-11442 -> NEW-11442).
+			seenKeys := make(map[string]struct{}, len(hits))
 			ranked := make([]rankedHit, 0, len(hits))
 			for _, h := range hits {
+				canonical := strings.ToUpper(h.item.Key)
+				if _, dup := seenKeys[canonical]; dup {
+					continue
+				}
+				seenKeys[canonical] = struct{}{}
 				mine := c.isAssignedToSelf(h.item)
 				ranked = append(ranked, rankedHit{
 					issue: toLookupIssue(h.item, mine, false),

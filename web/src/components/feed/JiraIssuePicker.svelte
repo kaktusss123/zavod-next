@@ -51,6 +51,7 @@
   let serverQuery = $state<string | null>(null);
   let preview = $state<Issue | null>(null);
   let busy = $state(false);
+  let debouncing = $state(false);
   let error = $state("");
   let errorCanOpenSettings = $state(false);
   let requestedText = $state<string | undefined>(undefined);
@@ -136,8 +137,9 @@
       : hasFreshServerResult || localMatches.length > 0,
   );
   const showFullLoading = $derived(
-    busy && !preview && (!site || flatIssues.length === 0),
+    (busy || debouncing) && !preview && (!site || flatIssues.length === 0),
   );
+  const activeLookupText = $derived(debouncing ? trimmedQuery : (requestedText ?? ""));
   const showInlineSync = $derived(
     busy && Boolean(site) && !preview && flatIssues.length > 0,
   );
@@ -222,6 +224,8 @@
 
   function cancel() {
     clearTimeout(timer);
+    timer = undefined;
+    debouncing = false;
     request?.abort();
     busy = false;
   }
@@ -318,24 +322,43 @@
   });
 
   function change(value: string) {
-    cancel();
+    const prevTrimmed = query.trim();
+    const text = value.trim();
     query = value;
+    // Ignore trailing/leading whitespace edits when the normalized query did not change.
+    if (text === prevTrimmed && (hasFreshServerResult || busy || debouncing || text === "")) {
+      return;
+    }
+    cancel();
     serverResult = null;
     serverQuery = null;
     preview = null;
     error = "";
     errorCanOpenSettings = false;
     activeIndex = 0;
-    const text = query.trim();
     if (text.length >= 2) {
-      timer = setTimeout(() => void load(text), 280);
+      debouncing = true;
+      timer = setTimeout(() => {
+        debouncing = false;
+        void load(text);
+      }, 280);
     } else if (text.length === 0 && site && !myIssues) {
       void load("");
     }
   }
 
   function clearQuery() {
-    change("");
+    cancel();
+    query = "";
+    serverResult = null;
+    serverQuery = null;
+    preview = null;
+    error = "";
+    errorCanOpenSettings = false;
+    activeIndex = 0;
+    if (site && !myIssues) {
+      void load("");
+    }
     void tick().then(() => input?.focus());
   }
 
@@ -417,6 +440,55 @@
   }
 </script>
 
+{#snippet issueRow(issue: Issue, rowIdx: number, isSecondary: boolean)}
+  {@const tone = statusTone(issue.status, issue.statusCategory)}
+  {@const isCurrent = Boolean(currentTaskKey && currentTaskKey.toUpperCase() === issue.key.toUpperCase())}
+  {@const isActive = rowIdx === activeIndex}
+  <button
+    type="button"
+    class="jpRow"
+    class:jpRowSecondary={isSecondary}
+    class:jpRowSelected={isActive}
+    class:jpRowActive={isCurrent}
+    onmouseenter={() => (activeIndex = rowIdx)}
+    onfocus={() => (activeIndex = rowIdx)}
+    onclick={() => handleRowClick(issue)}
+  >
+    <span class="jpRowMain">
+      <span class="jpRowMeta">
+        <span class="jpLamp jpLamp-{tone}" aria-hidden="true"></span>
+        <strong class="jpKey">
+          {#each splitHighlight(issue.key, trimmedQuery) as part, pi (pi)}
+            {#if part.hit}<mark class="jpMatch jpMatchKey">{part.text}</mark>{:else}{part.text}{/if}
+          {/each}
+        </strong>
+        {#if issue.status}
+          <span class="jpStatus jpStatus-{tone}">{issue.status}</span>
+        {/if}
+        {#if !isSecondary && isCurrent}
+          <span class="jpCurrentTag">текущая</span>
+        {:else if isSecondary && issue.assignee}
+          <span class="jpAssignee">{issue.assignee}</span>
+        {/if}
+      </span>
+      <span class="jpRowTitle">
+        {#each splitHighlight(issue.title, trimmedQuery) as part, pi (pi)}
+          {#if part.hit}<mark class="jpMatch">{part.text}</mark>{:else}{part.text}{/if}
+        {/each}
+      </span>
+    </span>
+    <span class="jpRowAction" aria-hidden="true">
+      {#if isCurrent}
+        <Icon name="check" size={13} class="jpRowCheck" />
+      {:else if isActive}
+        <kbd class="jpKbd">↵</kbd>
+      {:else if !isTaskMode}
+        <Icon name="chevron-right" size={13} class="jpRowChev" />
+      {/if}
+    </span>
+  </button>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="jpRoot" onkeydowncapture={captureEscape} onkeydown={navigate}>
   <div class="jpHeader">
@@ -474,9 +546,9 @@
         <span>
           {#if !site}
             Проверяем подключение Jira…
-          {:else if requestedText && FULL_KEY_QUERY.test(requestedText.trim())}
-            Загружаем {requestedText.trim().toUpperCase()}…
-          {:else if !requestedText}
+          {:else if activeLookupText && FULL_KEY_QUERY.test(activeLookupText.trim())}
+            Загружаем {activeLookupText.trim().toUpperCase()}…
+          {:else if !activeLookupText}
             Загружаем ваши открытые задачи…
           {:else}
             Ищем задачи в Jira…
@@ -598,49 +670,7 @@
             </div>
             <div class="jpList">
               {#each sections.mine as issue, i (issue.key)}
-                {@const tone = statusTone(issue.status, issue.statusCategory)}
-                {@const isCurrent = Boolean(currentTaskKey && currentTaskKey.toUpperCase() === issue.key.toUpperCase())}
-                {@const isActive = i === activeIndex}
-                <button
-                  type="button"
-                  class="jpRow"
-                  class:jpRowSelected={isActive}
-                  class:jpRowActive={isCurrent}
-                  onmouseenter={() => (activeIndex = i)}
-                  onfocus={() => (activeIndex = i)}
-                  onclick={() => handleRowClick(issue)}
-                >
-                  <span class="jpRowMain">
-                    <span class="jpRowMeta">
-                      <span class="jpLamp jpLamp-{tone}" aria-hidden="true"></span>
-                      <strong class="jpKey">
-                        {#each splitHighlight(issue.key, trimmedQuery) as part, pi (pi)}
-                          {#if part.hit}<mark class="jpMatch jpMatchKey">{part.text}</mark>{:else}{part.text}{/if}
-                        {/each}
-                      </strong>
-                      {#if issue.status}
-                        <span class="jpStatus jpStatus-{tone}">{issue.status}</span>
-                      {/if}
-                      {#if isCurrent}
-                        <span class="jpCurrentTag">текущая</span>
-                      {/if}
-                    </span>
-                    <span class="jpRowTitle">
-                      {#each splitHighlight(issue.title, trimmedQuery) as part, pi (pi)}
-                        {#if part.hit}<mark class="jpMatch">{part.text}</mark>{:else}{part.text}{/if}
-                      {/each}
-                    </span>
-                  </span>
-                  <span class="jpRowAction" aria-hidden="true">
-                    {#if isCurrent}
-                      <Icon name="check" size={13} class="jpRowCheck" />
-                    {:else if isActive}
-                      <kbd class="jpKbd">↵</kbd>
-                    {:else if !isTaskMode}
-                      <Icon name="chevron-right" size={13} class="jpRowChev" />
-                    {/if}
-                  </span>
-                </button>
+                {@render issueRow(issue, i, false)}
               {/each}
             </div>
           </div>
@@ -654,50 +684,7 @@
             </div>
             <div class="jpList">
               {#each sections.others as issue, j (issue.key)}
-                {@const rowIdx = sections.mine.length + j}
-                {@const tone = statusTone(issue.status, issue.statusCategory)}
-                {@const isCurrent = Boolean(currentTaskKey && currentTaskKey.toUpperCase() === issue.key.toUpperCase())}
-                {@const isActive = rowIdx === activeIndex}
-                <button
-                  type="button"
-                  class="jpRow jpRowSecondary"
-                  class:jpRowSelected={isActive}
-                  class:jpRowActive={isCurrent}
-                  onmouseenter={() => (activeIndex = rowIdx)}
-                  onfocus={() => (activeIndex = rowIdx)}
-                  onclick={() => handleRowClick(issue)}
-                >
-                  <span class="jpRowMain">
-                    <span class="jpRowMeta">
-                      <span class="jpLamp jpLamp-{tone}" aria-hidden="true"></span>
-                      <strong class="jpKey">
-                        {#each splitHighlight(issue.key, trimmedQuery) as part, pi (pi)}
-                          {#if part.hit}<mark class="jpMatch jpMatchKey">{part.text}</mark>{:else}{part.text}{/if}
-                        {/each}
-                      </strong>
-                      {#if issue.status}
-                        <span class="jpStatus jpStatus-{tone}">{issue.status}</span>
-                      {/if}
-                      {#if issue.assignee}
-                        <span class="jpAssignee">{issue.assignee}</span>
-                      {/if}
-                    </span>
-                    <span class="jpRowTitle">
-                      {#each splitHighlight(issue.title, trimmedQuery) as part, pi (pi)}
-                        {#if part.hit}<mark class="jpMatch">{part.text}</mark>{:else}{part.text}{/if}
-                      {/each}
-                    </span>
-                  </span>
-                  <span class="jpRowAction" aria-hidden="true">
-                    {#if isCurrent}
-                      <Icon name="check" size={13} class="jpRowCheck" />
-                    {:else if isActive}
-                      <kbd class="jpKbd">↵</kbd>
-                    {:else if !isTaskMode}
-                      <Icon name="chevron-right" size={13} class="jpRowChev" />
-                    {/if}
-                  </span>
-                </button>
+                {@render issueRow(issue, sections.mine.length + j, true)}
               {/each}
             </div>
           </div>
