@@ -10,7 +10,7 @@ import (
 
 func TestJiraLookupResponseValidation(t *testing.T) {
 	const site = "https://example.org/jira"
-	hit := domain.JiraIssue{Key: "APP-1", Title: "Review", URL: site + "/browse/APP-1"}
+	hit := domain.JiraIssue{Key: "APP-1", Title: "Review", URL: site + "/browse/APP-1", Assignee: "Alex", Mine: true}
 	exact := domain.JiraIssue{Key: "APP-2", Title: "Details", URL: site + "/browse/APP-2", Description: new(string)}
 	for _, issues := range [][]domain.JiraIssue{{}, {hit}, {exact}} {
 		if !validJiraLookup(site, domain.JiraLookupResult{Issues: issues}) {

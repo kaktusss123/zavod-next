@@ -174,6 +174,10 @@ type Item struct {
 	AttachmentsTotal       int              `json:"attachmentsTotal,omitempty"`
 	AttachmentsTruncated   bool             `json:"attachmentsTruncated,omitempty"`
 	AttachmentsUnavailable bool             `json:"attachmentsUnavailable,omitempty"`
+
+	assigneeAccountID string
+	assigneeName      string
+	assigneeKey       string
 }
 
 type Result struct {
@@ -720,7 +724,12 @@ type jiraIssueFields struct {
 	Status      jiraStatus
 	Resolution  *struct{ Name string }
 	Priority    struct{ Name string }
-	Assignee    struct{ DisplayName string }
+	Assignee    struct {
+		AccountID   string
+		Name        string
+		Key         string
+		DisplayName string
+	}
 	Reporter    struct{ DisplayName string }
 	Labels      []string
 	Components  []struct{ Name string }
@@ -799,20 +808,23 @@ func (issue jiraIssue) parse(c *connection, fmap jiraFieldMap) (parsedJiraIssue,
 		return parsedJiraIssue{}, err
 	}
 	item := Item{
-		ID:             issue.ID,
-		Key:            issue.Key,
-		Title:          fields.Summary,
-		IssueType:      strings.TrimSpace(fields.IssueType.Name),
-		Status:         fields.Status.Name,
-		StatusCategory: strings.TrimSpace(fields.Status.StatusCategory.Key),
-		Priority:       strings.TrimSpace(fields.Priority.Name),
-		Assignee:       fields.Assignee.DisplayName,
-		Reporter:       strings.TrimSpace(fields.Reporter.DisplayName),
-		Created:        strings.TrimSpace(fields.Created),
-		Updated:        fields.Updated,
-		DueDate:        strings.TrimSpace(fields.DueDate),
-		Body:           fields.Description,
-		URL:            c.site() + "/browse/" + issue.Key,
+		ID:                issue.ID,
+		Key:               issue.Key,
+		Title:             fields.Summary,
+		IssueType:         strings.TrimSpace(fields.IssueType.Name),
+		Status:            fields.Status.Name,
+		StatusCategory:    strings.TrimSpace(fields.Status.StatusCategory.Key),
+		Priority:          strings.TrimSpace(fields.Priority.Name),
+		Assignee:          strings.TrimSpace(fields.Assignee.DisplayName),
+		assigneeAccountID: strings.TrimSpace(fields.Assignee.AccountID),
+		assigneeName:      strings.TrimSpace(fields.Assignee.Name),
+		assigneeKey:       strings.TrimSpace(fields.Assignee.Key),
+		Reporter:          strings.TrimSpace(fields.Reporter.DisplayName),
+		Created:           strings.TrimSpace(fields.Created),
+		Updated:           fields.Updated,
+		DueDate:           strings.TrimSpace(fields.DueDate),
+		Body:              fields.Description,
+		URL:               c.site() + "/browse/" + issue.Key,
 	}
 	if fields.Resolution != nil {
 		item.Resolution = strings.TrimSpace(fields.Resolution.Name)

@@ -3015,6 +3015,10 @@ export interface components {
             status: string;
             /** @description Jira status category key such as new, indeterminate, or done */
             statusCategory?: string;
+            /** @description Display name of the current assignee, when known */
+            assignee?: string;
+            /** @description True when the issue is assigned to the authenticated Jira user */
+            mine?: boolean;
             /** @description Present for a direct lookup even when the issue has no description */
             description?: string;
         };
