@@ -23,16 +23,17 @@
   import {
     extractSubagentDescriptor,
     extractToolDisplayPath,
+    extractUniqueSkillNames,
+    formatActionGroupSummary,
     formatRussianFileCount,
+    formatRussianSkillCount,
     groupExpandedActions,
     isSubagentLaunchTool,
-    resolveToolDisplayCategory,
     selectActiveSeriesEntry,
     type ActiveSeriesSelection,
   } from "../../lib/toolPresentation.js";
   import { syncWaveAnimation } from "../../lib/waveSync.js";
   import {
-    formatRussianStepCount,
     type XRayActionGroup,
     type XRayMessage,
     type XRayToolCall,
@@ -838,10 +839,6 @@
     readonly status: string;
   }
 
-  function segmentTools(seg: XRayActionGroup): readonly XRayToolCall[] {
-    return seg.actions.filter((a): a is XRayToolCall => a.kind === "tool_call");
-  }
-
   function buildStripTicks(seg: XRayActionGroup): {
     readonly ticks: readonly StripTick[];
     readonly moreCount: number;
@@ -878,23 +875,7 @@
   }
 
   function formatGroupActionSummary(seg: XRayActionGroup): string {
-    const tools = segmentTools(seg);
-    if (tools.length === 0) return seg.actionSummary;
-    const categories: string[] = [];
-    let hasBash = false;
-    let hasRead = false;
-    let hasSearch = false;
-    for (const t of tools) {
-      if (t.category === "bash" && hasBash && hasRead && hasSearch) {
-        continue;
-      }
-      const cat = resolveToolDisplayCategory(t);
-      if (cat === "bash") hasBash = true;
-      else if (cat === "read") hasRead = true;
-      else if (cat === "search") hasSearch = true;
-      if (!categories.includes(cat)) categories.push(cat);
-    }
-    return `${formatRussianStepCount(seg.actions.length)} · ${categories.join(", ")}`;
+    return formatActionGroupSummary(seg.actions, seg.actionSummary);
   }
 
   function isGroupExpanded(groupId: string): boolean {
@@ -1248,23 +1229,31 @@
 
         {#if expanded}
           <div use:trackGroupHeader class="group-actions mt-2 ml-2 space-y-0.5 border-l border-border-default pl-3">
-            {#each expandedEntries as entry (entry.kind === "read_batch" ? entry.id : entry.action.id)}
-              {#if entry.kind === "read_batch"}
+            {#each expandedEntries as entry (entry.kind === "action" ? entry.action.id : entry.id)}
+              {#if entry.kind === "read_batch" || entry.kind === "skill_batch"}
+                {@const isSkillBatch = entry.kind === "skill_batch"}
                 {@const batchOpen = Boolean(expandedReadBatches[entry.id])}
-                {@const previewNames = entry.tools
-                  .slice(0, 3)
-                  .map((t) => extractToolDisplayPath(t))}
-                {@const extraCount = entry.tools.length - previewNames.length}
-                <div class="min-w-0" data-testid="read-batch-row">
+                {@const skillNames = isSkillBatch ? extractUniqueSkillNames(entry.tools) : []}
+                {@const previewNames = isSkillBatch
+                  ? skillNames.slice(0, 3)
+                  : entry.tools.slice(0, 3).map((t) => extractToolDisplayPath(t))}
+                {@const extraCount = isSkillBatch
+                  ? skillNames.length - previewNames.length
+                  : entry.tools.length - previewNames.length}
+                <div class="min-w-0" data-testid={isSkillBatch ? "skill-batch-row" : "read-batch-row"}>
                   <div class="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-[0.8125rem] hover:bg-bg-hover">
                     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
                       <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-text-faint"></span>
                     </span>
                     <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-text-muted">
-                      READ
+                      {isSkillBatch ? "SKILL" : "READ"}
                     </span>
                     <span class="min-w-0 flex-1 truncate font-mono text-xs leading-[1.45]">
-                      <span class="text-text-primary">{formatRussianFileCount(entry.tools.length)}</span>
+                      <span class="text-text-primary">
+                        {isSkillBatch
+                          ? formatRussianSkillCount(skillNames.length)
+                          : formatRussianFileCount(entry.tools.length)}
+                      </span>
                       <span class="ml-1 text-text-muted">
                         · {previewNames.join(", ")}{extraCount > 0 ? ` +${extraCount}` : ""}
                       </span>
