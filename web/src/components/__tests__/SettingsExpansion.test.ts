@@ -20,7 +20,7 @@ import { ArchiveStore } from "../../stores/archive.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
 import { WSStore } from "../../stores/ws.svelte.js";
 import { formatNonResumableReason } from "../../lib/updates.js";
-import { searchSettingsCatalog } from "../../lib/settingsCatalog.js";
+import { findSettingsMatches } from "../../lib/settingsCatalog.js";
 import { resolveSettingsEntry } from "../settings/routes.js";
 import {
   mergeNodeSettingsSlices,
@@ -1199,7 +1199,7 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
         version: 2,
         settings: {
           triggerModel: { harness: "codex", modelId: "gpt-5.3-codex" },
-          mcp: { accessMode: "read_only" },
+          mcp: { accessMode: "read_only" as const },
         },
       })),
       updateNodeSettings: vi.fn(async (_id, body) => {
@@ -1251,7 +1251,7 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
         expect(resolved.highlightField).toBe("nodes.triggerModel");
       }
       expect(
-        searchSettingsCatalog("триггер").some((item) => item.id === "nodes.triggerModel"),
+        findSettingsMatches("триггер").some((item) => item.id === "nodes.triggerModel"),
       ).toBe(true);
     } finally {
       await unmount(comp);
