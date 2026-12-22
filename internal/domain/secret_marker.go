@@ -16,12 +16,14 @@ func MayContainSecretMarkerBytes(raw []byte) bool {
 		containsSecretMarkerUnicodeEscape(raw)
 }
 
-// containsSecretMarkerUnicodeEscape reports whether raw contains a \uXXXX
-// escape for any ASCII character present in "isSecret" or "is_secret"
-// (S=0053, _=005f, c=0063, e=0065, i=0069, r=0072, s=0073, t=0074).
-// This avoids false positives on Go json.Marshal HTML escapes (\u0026,
-// \u003c, \u003e) while remaining lossless for any valid JSON key obfuscation,
-// including double-escaped nested JSON string literals (\\u0069).
+// containsSecretMarkerUnicodeEscape reports whether raw contains a \u00XX
+// escape whose decoded byte lies in 0x30..0x7f excluding '<' (0x3c) and '>'
+// (0x3e). That range covers every ASCII character that can appear in
+// "isSecret"/"is_secret" as well as every character of a nested JSON \u00XX
+// escape sequence ('\', 'u', '0'-'9', 'A'-'F', 'a'-'f'), keeping the prefilter
+// lossless at arbitrary JSON string nesting depth while avoiding false
+// positives on Go json.Marshal escapes (\u0026, \u003c, \u003e, control chars,
+// and non-ASCII escapes).
 func containsSecretMarkerUnicodeEscape(raw []byte) bool {
 	for i := 0; i+6 <= len(raw); {
 		rel := bytes.Index(raw[i:], []byte(`\u`))
@@ -41,15 +43,25 @@ func containsSecretMarkerUnicodeEscape(raw []byte) bool {
 }
 
 func isSecretMarkerHexByte(hi, lo byte) bool {
-	switch hi {
-	case '5':
-		return lo == '3' || lo == 'f' || lo == 'F'
-	case '6':
-		return lo == '3' || lo == '5' || lo == '9'
-	case '7':
-		return lo == '2' || lo == '3' || lo == '4'
-	default:
+	h, okH := hexNibble(hi)
+	l, okL := hexNibble(lo)
+	if !okH || !okL {
 		return false
+	}
+	b := (h << 4) | l
+	return b >= 0x30 && b <= 0x7f && b != '<' && b != '>'
+}
+
+func hexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
 	}
 }
 

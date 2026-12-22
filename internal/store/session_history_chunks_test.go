@@ -274,6 +274,254 @@ func TestSessionHistoryChunksInvalidatedOnSecretMarkAndVersionMismatch(t *testin
 	if validFmt == 0 {
 		t.Fatal("stale chunks were not rebuilt with current format_version")
 	}
+
+	// Force stale secret_version (distinct from format_version) and verify safe fallback + rebuild.
+	if _, err := s.writer.ExecContext(ctx, `UPDATE session_history_chunks SET secret_version = 123456789 WHERE session_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	var secretFallbackEvents int
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		secretFallbackEvents += len(page.Events)
+		for _, ev := range page.Events {
+			if strings.Contains(string(ev.PayloadJSON), "SENSITIVE-CMD-005") {
+				t.Fatalf("redacted secret leaked on secret_version mismatch fallback: %s", string(ev.PayloadJSON))
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if secretFallbackEvents != 261 {
+		t.Fatalf("secret_version fallback got %d events, want 261", secretFallbackEvents)
+	}
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatalf("CompactSessionHistory secret_version rebuild: %v", err)
+	}
+	var mismatchedSec int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ? AND secret_version = 123456789`, id).Scan(&mismatchedSec); err != nil {
+		t.Fatal(err)
+	}
+	if mismatchedSec != 0 {
+		t.Fatalf("stale secret_version chunks remained: %d", mismatchedSec)
+	}
+}
+
+func TestSessionHistoryChunksHandleAllDroppedEmptyChunk(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// First compact a regular batch so chunk 1 covers the initial session event.
+	initial := make([]domain.NewStreamEvent, 0, historyChunkMinRawRows)
+	for i := range historyChunkMinRawRows {
+		initial = append(initial, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("init-%d", i), Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "ok", Output: "ok",
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, initial); err != nil {
+		t.Fatal(err)
+	}
+	// Now append >= historyChunkMinRawRows standalone empty completed thinking markers,
+	// all of which are dropped by historyEventCompactor, forcing a 0-event chunk.
+	dropped := make([]domain.NewStreamEvent, 0, historyChunkMinRawRows+10)
+	for range historyChunkMinRawRows + 10 {
+		dropped = append(dropped, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t2", Kind: domain.StreamEventKindThinking,
+			PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+				Kind: domain.StreamEventKindThinking, Delta: false, Text: "", Finished: true,
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, dropped); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also test a pure 0-event trailing chunk by forcing chunk 1 to look full.
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatalf("CompactSessionHistory with dropped thinking markers: %v", err)
+	}
+	if _, err := s.writer.ExecContext(ctx, `UPDATE session_history_chunks SET raw_row_count = ? WHERE session_id = ?`, historyPageMaxRawRows, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, dropped); err != nil {
+		t.Fatal(err)
+	}
+	written, err := s.CompactSessionHistory(ctx, id)
+	if err != nil || written != 1 {
+		t.Fatalf("CompactSessionHistory pure empty chunk = (%d, %v), want (1, nil)", written, err)
+	}
+
+	var emptyChunkCount int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ? AND event_count = 0 AND length(payload_flate) = 0`, id).Scan(&emptyChunkCount); err != nil {
+		t.Fatal(err)
+	}
+	if emptyChunkCount != 1 {
+		t.Fatalf("empty chunk count = %d, want 1", emptyChunkCount)
+	}
+
+	var replayed int
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		replayed += len(page.Events)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory over empty chunk: %v", err)
+	}
+	if replayed != historyChunkMinRawRows+1 {
+		t.Fatalf("replayed events = %d, want %d", replayed, historyChunkMinRawRows+1)
+	}
+}
+
+func TestSessionHistoryChunksCoalesceUnderfullTrailingChunkAcrossTurns(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	session, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Simulate 5 live turns of 300 raw rows each, compacting after every turn.
+	// Without coalescing, this would fragment into 5 tiny chunks; with coalescing,
+	// all 5 turns stay merged in a single dense chunk.
+	const turns = 5
+	const toolsPerTurn = 150 // 300 raw rows per turn (running + completed)
+	for turn := range turns {
+		turnID := fmt.Sprintf("turn-%d", turn)
+		batch := make([]domain.NewStreamEvent, 0, toolsPerTurn*2+1)
+		for i := range toolsPerTurn {
+			tcID := fmt.Sprintf("t%d-tc-%d", turn, i)
+			batch = append(batch,
+				domain.NewStreamEvent{
+					StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+					PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+						Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash",
+						Status: domain.ToolCallStatusRunning, Summary: "echo hi",
+					}),
+				},
+				domain.NewStreamEvent{
+					StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+					PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+						Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash",
+						Status: domain.ToolCallStatusCompleted, Summary: "echo hi", Output: "hi\n",
+					}),
+				},
+			)
+		}
+		batch = append(batch, domain.NewStreamEvent{
+			StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindTurn,
+			PayloadJSON: mustJSON(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted}),
+		})
+		if _, err := s.AppendEvents(ctx, id, batch); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+			t.Fatalf("CompactSessionHistory turn %d: %v", turn, err)
+		}
+	}
+
+	var chunkCount int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ?`, id).Scan(&chunkCount); err != nil {
+		t.Fatal(err)
+	}
+	if chunkCount != 1 {
+		t.Fatalf("chunk count after %d live turns = %d, want 1 coalesced chunk", turns, chunkCount)
+	}
+
+	var replayed int
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		replayed += len(page.Events)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory coalesced: %v", err)
+	}
+	wantEvents := 1 + turns*(toolsPerTurn+1) // 1 session event + 150 tools + 1 turn event per turn
+	if replayed != wantEvents {
+		t.Fatalf("replayed events = %d, want %d", replayed, wantEvents)
+	}
+}
+
+func TestSessionHistoryBaselineInlineVsSpoolThreshold(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	// Small baseline (<= historyInlineBaselineLimit) is packed onto page 0 (Session != nil).
+	smallSess, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		SessionID: smallSess.Session.ID, Text: "small queued item",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var smallHeaderStreams, smallHeaderQueue, smallExtraBaseline int
+	if err := s.ReadSessionHistory(ctx, smallSess.Session.ID, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			smallHeaderStreams = len(page.Streams)
+			smallHeaderQueue = len(page.Queue)
+		} else if len(page.Streams) > 0 || len(page.Queue) > 0 || len(page.Dialogs) > 0 || len(page.Projects) > 0 {
+			smallExtraBaseline++
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if smallHeaderStreams != 1 || smallHeaderQueue != 1 || smallExtraBaseline != 0 {
+		t.Fatalf("small baseline header(streams=%d queue=%d) extraPages=%d, want (1, 1, 0)",
+			smallHeaderStreams, smallHeaderQueue, smallExtraBaseline)
+	}
+
+	// Large baseline (> historyInlineBaselineLimit) falls back to spool pages after page 0.
+	largeSess, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.EnqueueMessage(ctx, domain.EnqueueCmd{
+		SessionID: largeSess.Session.ID, Text: strings.Repeat("q", historyInlineBaselineLimit+4096),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var largeHeaderStreams, largeHeaderQueue, largeSpoolStreams, largeSpoolQueue int
+	if err := s.ReadSessionHistory(ctx, largeSess.Session.ID, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			largeHeaderStreams = len(page.Streams)
+			largeHeaderQueue = len(page.Queue)
+		} else {
+			largeSpoolStreams += len(page.Streams)
+			largeSpoolQueue += len(page.Queue)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if largeHeaderStreams != 0 || largeHeaderQueue != 0 || largeSpoolStreams != 1 || largeSpoolQueue != 1 {
+		t.Fatalf("large baseline header(streams=%d queue=%d) spool(streams=%d queue=%d), want (0, 0, 1, 1)",
+			largeHeaderStreams, largeHeaderQueue, largeSpoolStreams, largeSpoolQueue)
+	}
 }
 
 func TestSessionHistoryChunksAbortOnCascadeDeleteBetweenChunks(t *testing.T) {

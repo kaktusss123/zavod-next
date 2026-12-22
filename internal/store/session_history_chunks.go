@@ -29,6 +29,12 @@ const (
 	// whose raw scan already completes in under a millisecond.
 	historyChunkMinRawRows = 256
 
+	// Trailing chunks below all three thresholds are coalesced when new events
+	// arrive so live multi-turn sessions stay as dense as one-shot backfills.
+	historyChunkCoalesceEvents  = historyPageRows / 2
+	historyChunkCoalesceRawRows = historyPageMaxRawRows / 2
+	historyChunkCoalesceBytes   = 128 << 10
+
 	historyChunkFlagNormalized byte = 1 << 0
 )
 
@@ -131,7 +137,8 @@ func decodeOpenThinkingJSON(raw string, dst map[string]bool) error {
 
 func encodeHistoryChunkEvents(events []domain.StreamEvent) ([]byte, error) {
 	if len(events) == 0 {
-		return nil, nil
+		// Return non-nil empty slice so SQLite binds a 0-byte BLOB instead of NULL.
+		return []byte{}, nil
 	}
 	estSize := 16
 	for _, ev := range events {
@@ -280,7 +287,7 @@ const (
 		WHERE session_id = ? AND chunk_seq > ? AND chunk_seq <= ?
 		ORDER BY chunk_seq ASC LIMIT 1`
 
-	historyChunkHeadersSQL = `SELECT chunk_seq, from_seq, format_version, secret_version, open_thinking_json
+	historyChunkHeadersSQL = `SELECT chunk_seq, from_seq, format_version, secret_version, event_count, raw_row_count, length(payload_flate), open_thinking_json
 		FROM session_history_chunks
 		WHERE session_id = ?
 		ORDER BY chunk_seq ASC`
@@ -452,28 +459,59 @@ func (s *Store) inspectHistoryCompactionState(
 	defer func() { _ = rows.Close() }()
 
 	expectedFrom := int64(0)
-	var lastOpenJSON string
+	var (
+		prevChunkSeq   int64
+		prevOpenJSON   string
+		lastOpenJSON   string
+		lastEventCount int
+		lastRawCount   int
+		lastBlobBytes  int
+		hasChunk       bool
+	)
 	for rows.Next() {
 		var (
-			chunkSeq int64
-			fromSeq  int64
-			fmtVer   int
-			secVer   int64
-			openJSON string
+			chunkSeq   int64
+			fromSeq    int64
+			fmtVer     int
+			secVer     int64
+			eventCount int
+			rawCount   int
+			blobBytes  int
+			openJSON   string
 		)
-		if scanErr := rows.Scan(&chunkSeq, &fromSeq, &fmtVer, &secVer, &openJSON); scanErr != nil {
+		if scanErr := rows.Scan(&chunkSeq, &fromSeq, &fmtVer, &secVer, &eventCount, &rawCount, &blobBytes, &openJSON); scanErr != nil {
 			return 0, 0, 0, false, nil, 0, scanErr
 		}
 		if fmtVer != historyChunkFormatVersion || secVer != secretVer || fromSeq != expectedFrom || chunkSeq > tip {
 			stale = true
 			break
 		}
+		prevChunkSeq = lastChunkSeq
+		prevOpenJSON = lastOpenJSON
 		expectedFrom = chunkSeq
 		lastChunkSeq = chunkSeq
 		lastOpenJSON = openJSON
+		lastEventCount = eventCount
+		lastRawCount = rawCount
+		lastBlobBytes = blobBytes
+		hasChunk = true
 	}
 	if err := rows.Err(); err != nil {
 		return 0, 0, 0, false, nil, 0, err
+	}
+	if !stale && lastChunkSeq < tip {
+		if err := tx.QueryRowContext(ctx, historyCountRawEventsSQL, sessionID, lastChunkSeq, tip).Scan(&rawTailCount); err != nil {
+			return 0, 0, 0, false, nil, 0, err
+		}
+		// Coalesce an underfull trailing chunk when enough new rows have arrived
+		// so live multi-turn growth never fragments into many tiny chunks.
+		if hasChunk && rawTailCount >= historyChunkMinRawRows &&
+			lastEventCount < historyChunkCoalesceEvents &&
+			lastRawCount < historyChunkCoalesceRawRows &&
+			lastBlobBytes < historyChunkCoalesceBytes {
+			lastChunkSeq = prevChunkSeq
+			lastOpenJSON = prevOpenJSON
+		}
 	}
 	if !stale && lastOpenJSON != "" {
 		if err := decodeOpenThinkingJSON(lastOpenJSON, openThinking); err != nil {
@@ -485,9 +523,7 @@ func (s *Store) inspectHistoryCompactionState(
 	if stale {
 		lastChunkSeq = 0
 		clear(openThinking)
-	}
-	if lastChunkSeq < tip {
-		if err := tx.QueryRowContext(ctx, historyCountRawEventsSQL, sessionID, lastChunkSeq, tip).Scan(&rawTailCount); err != nil {
+		if err := tx.QueryRowContext(ctx, historyCountRawEventsSQL, sessionID, 0, tip).Scan(&rawTailCount); err != nil {
 			return 0, 0, 0, false, nil, 0, err
 		}
 	}

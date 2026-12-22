@@ -58,6 +58,9 @@ func TestMayContainSecretMarkerBytesPrefilter(t *testing.T) {
 		{"escaped_s", `{"i\u0073Secret":true}`, true},
 		{"escaped_t", `{"isSecre\u0074":true}`, true},
 		{"nested_double_escaped", `{"rawArguments":"{\"\\u0069sSecret\":true}"}`, true},
+		{"nested_outer_escaped_backslash", `{"rawArguments":"{\"\u005cu0069sSecret\":true}"}`, true},
+		{"nested_outer_escaped_u", `{"rawArguments":"{\"\\\u00750069sSecret\":true}"}`, true},
+		{"nested_outer_escaped_hex_digit", `{"rawArguments":"{\"\\u\u0030069sSecret\":true}"}`, true},
 		{"html_escape_followed_by_marker_escape", `{"a":"\u0026","b":"\u0069sSecret"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

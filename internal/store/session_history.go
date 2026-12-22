@@ -186,82 +186,26 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 		return nil
 	}
 
-	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
+	if err := streamBaselineCollection(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
 		return scanHistoryStream(rows, secrets)
-	}, estimateStreamBytes, func(items []domain.Stream) error {
-		if inlineOK {
-			pageBytes := 0
-			for _, item := range items {
-				pageBytes += estimateStreamBytes(item)
-			}
-			if inlineBytes+pageBytes <= historyInlineBaselineLimit {
-				inlineStreams = append(inlineStreams, items...)
-				inlineBytes += pageBytes
-				return nil
-			}
-			if err := flushInlineToSpool(); err != nil {
-				return err
-			}
-		}
+	}, estimateStreamBytes, &inlineOK, &inlineBytes, &inlineStreams, flushInlineToSpool, func(items []domain.Stream) error {
 		return encoder.Encode(domain.SessionHistoryPage{Streams: items})
 	}); err != nil {
 		return header, 0, 0, false, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, estimateQueuedMessageBytes, func(items []domain.QueuedMessage) error {
-		if inlineOK {
-			pageBytes := 0
-			for _, item := range items {
-				pageBytes += estimateQueuedMessageBytes(item)
-			}
-			if inlineBytes+pageBytes <= historyInlineBaselineLimit {
-				inlineQueue = append(inlineQueue, items...)
-				inlineBytes += pageBytes
-				return nil
-			}
-			if err := flushInlineToSpool(); err != nil {
-				return err
-			}
-		}
+	if err := streamBaselineCollection(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, estimateQueuedMessageBytes, &inlineOK, &inlineBytes, &inlineQueue, flushInlineToSpool, func(items []domain.QueuedMessage) error {
 		return encoder.Encode(domain.SessionHistoryPage{Queue: items})
 	}); err != nil {
 		return header, 0, 0, false, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
+	if err := streamBaselineCollection(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
 		return scanHistoryDialog(rows, secrets)
-	}, estimateDialogBytes, func(items []domain.Dialog) error {
-		if inlineOK {
-			pageBytes := 0
-			for _, item := range items {
-				pageBytes += estimateDialogBytes(item)
-			}
-			if inlineBytes+pageBytes <= historyInlineBaselineLimit {
-				inlineDialogs = append(inlineDialogs, items...)
-				inlineBytes += pageBytes
-				return nil
-			}
-			if err := flushInlineToSpool(); err != nil {
-				return err
-			}
-		}
+	}, estimateDialogBytes, &inlineOK, &inlineBytes, &inlineDialogs, flushInlineToSpool, func(items []domain.Dialog) error {
 		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
 		return header, 0, 0, false, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, estimateProjectBytes, func(items []domain.ProjectRef) error {
-		if inlineOK {
-			pageBytes := 0
-			for _, item := range items {
-				pageBytes += estimateProjectBytes(item)
-			}
-			if inlineBytes+pageBytes <= historyInlineBaselineLimit {
-				inlineProjects = append(inlineProjects, items...)
-				inlineBytes += pageBytes
-				return nil
-			}
-			if err := flushInlineToSpool(); err != nil {
-				return err
-			}
-		}
+	if err := streamBaselineCollection(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, estimateProjectBytes, &inlineOK, &inlineBytes, &inlineProjects, flushInlineToSpool, func(items []domain.ProjectRef) error {
 		return encoder.Encode(domain.SessionHistoryPage{Projects: items})
 	}); err != nil {
 		return header, 0, 0, false, err
@@ -273,6 +217,38 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 		header.Projects = inlineProjects
 	}
 	return header, tip, secretVer, inlineOK, tx.Commit()
+}
+
+func streamBaselineCollection[T any](
+	ctx context.Context,
+	tx *sql.Tx,
+	query string,
+	args []any,
+	scan func(*sql.Rows) (T, error),
+	sizeOf func(T) int,
+	inlineOK *bool,
+	inlineBytes *int,
+	inlineDst *[]T,
+	flushInline func() error,
+	writeSpool func([]T) error,
+) error {
+	return streamHistoryRows(ctx, tx, query, args, scan, sizeOf, func(items []T) error {
+		if *inlineOK {
+			pageBytes := 0
+			for _, item := range items {
+				pageBytes += sizeOf(item)
+			}
+			if *inlineBytes+pageBytes <= historyInlineBaselineLimit {
+				*inlineDst = append(*inlineDst, items...)
+				*inlineBytes += pageBytes
+				return nil
+			}
+			if err := flushInline(); err != nil {
+				return err
+			}
+		}
+		return writeSpool(items)
+	})
 }
 
 // A continuous suffix keeps boundaries between adjacent streaming messages.
