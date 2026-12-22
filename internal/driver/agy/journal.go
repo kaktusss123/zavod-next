@@ -988,11 +988,18 @@ type childJournal struct {
 	nextID           int
 	hasModelActivity bool
 	tools            []childTool
+	bgTasks          map[string]childBgTask
 }
 
 type childTool struct {
-	snapshot toolSnapshot
-	step     *int
+	snapshot       toolSnapshot
+	step           *int
+	redactedOutput bool
+}
+
+type childBgTask struct {
+	snapshot       toolSnapshot
+	redactedOutput bool
 }
 
 type journalRecord struct {
@@ -1043,6 +1050,9 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 			c.message(ctx, "user", rawValue(row.Content))
 		}
 	case entryType == "SYSTEM_MESSAGE" && source == "SYSTEM":
+		if c.handleBackgroundTaskMessage(ctx, row.Content, secret) {
+			return nil
+		}
 		if !secret {
 			if delivered := journalDeliveredMessage(rawValue(row.Content)); delivered != "" {
 				c.rotateTurnOnUserBoundary(ctx)
@@ -1104,14 +1114,16 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 		switch strings.ToUpper(row.Status) {
 		case "CANCELLED", "CANCELED":
 			c.tools = nil
+			c.bgTasks = nil
 			c.endTurn(ctx, domain.TurnStatusInterrupted, "cancelled")
 		case "ERROR", "FAILED":
 			c.tools = nil
+			c.bgTasks = nil
 			c.endTurn(ctx, domain.TurnStatusFailed, "agy_child_failed")
 		case "RUNNING", "IN_PROGRESS", "PENDING":
 		default:
 			donePlanner := text != "" || strings.EqualFold(row.Status, "DONE") || strings.EqualFold(row.Status, "COMPLETED")
-			if donePlanner && len(row.ToolCalls) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
+			if donePlanner && len(row.ToolCalls) == 0 && len(c.bgTasks) == 0 && !slices.ContainsFunc(c.tools, func(t childTool) bool { return !t.snapshot.secret }) {
 				c.tools = nil
 				c.endTurn(ctx, domain.TurnStatusCompleted, "")
 			}
@@ -1125,12 +1137,15 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 // send_message is delivered to the child as a native system envelope with
 // a sender and a content body. Other system notices do not start a child turn.
 func journalDeliveredMessage(content string) string {
-	content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "<SYSTEM_MESSAGE>"))
-	header, body, ok := strings.Cut(content, " content=")
-	if !ok || !strings.HasPrefix(header, "[Message] ") || !strings.Contains(header, " sender=") || strings.ContainsRune(header, '\n') {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "<SYSTEM_MESSAGE>") {
 		return ""
 	}
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</SYSTEM_MESSAGE>"))
+	_, body, ok := parseSystemMessageEnvelope(trimmed)
+	if !ok {
+		return ""
+	}
+	return body
 }
 
 func (c *childJournal) resultTool(row journalRecord, exactOnly bool) int {
@@ -1179,42 +1194,250 @@ func (c *childJournal) resultTool(row journalRecord, exactOnly bool) int {
 	return -1
 }
 
-func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret bool) {
-	index := c.resultTool(row, secret)
-	if index == -1 {
+func parseJSONObjectFields(rawArgs string) map[string]json.RawMessage {
+	trimmed := strings.TrimSpace(rawArgs)
+	if !strings.HasPrefix(trimmed, "{") {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(trimmed), &fields) != nil {
+		return nil
+	}
+	return fields
+}
+
+func extractBackgroundTaskID(text string) string {
+	const marker = "Tool is running as a background task with task id:"
+	_, after, found := strings.Cut(text, marker)
+	if !found {
+		return ""
+	}
+	line, _, _ := strings.Cut(after, "\n")
+	id := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+	if id == "" || strings.ContainsAny(id, " \t") {
+		return ""
+	}
+	return id
+}
+
+func isDaemonToolCall(rawArgs string) bool {
+	fields := parseJSONObjectFields(rawArgs)
+	for _, key := range []string{"IsDaemon", "isDaemon", "is_daemon"} {
+		raw, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var b bool
+		if json.Unmarshal(raw, &b) == nil {
+			return b
+		}
+		if strings.EqualFold(unquoteNestedString(raw), "true") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractManageTaskKillID(toolName, rawArgs string) string {
+	if !strings.EqualFold(strings.TrimSpace(toolName), "manage_task") {
+		return ""
+	}
+	fields := parseJSONObjectFields(rawArgs)
+	var action string
+	for _, key := range []string{"Action", "action"} {
+		if v := unquoteNestedString(fields[key]); v != "" {
+			action = v
+			break
+		}
+	}
+	if !strings.EqualFold(action, "kill") {
+		return ""
+	}
+	for _, key := range []string{"TaskId", "taskId", "task_id"} {
+		if id := unquoteNestedString(fields[key]); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func parseSystemMessageEnvelope(content string) (sender, body string, ok bool) {
+	trimmed := strings.TrimSpace(content)
+	var rest string
+	const (
+		openTag = "<SYSTEM_MESSAGE>"
+		lfTag   = "\n<SYSTEM_MESSAGE>"
+	)
+	switch {
+	case strings.HasPrefix(trimmed, openTag):
+		rest = strings.TrimSpace(trimmed[len(openTag):])
+	case strings.Contains(trimmed, lfTag):
+		_, after, _ := strings.Cut(trimmed, lfTag)
+		rest = strings.TrimSpace(after)
+	default:
+		return "", "", false
+	}
+	header, body, ok := strings.Cut(rest, " content=")
+	if !ok || !strings.HasPrefix(header, "[Message] ") || strings.ContainsRune(header, '\n') {
+		return "", "", false
+	}
+	for _, field := range strings.Fields(header) {
+		if v, found := strings.CutPrefix(field, "sender="); found && v != "" {
+			sender = v
+			break
+		}
+	}
+	if sender == "" {
+		return "", "", false
+	}
+	body = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</SYSTEM_MESSAGE>"))
+	return sender, body, true
+}
+
+func classifyBackgroundTaskMessage(body string) (status string, stillRunning bool) {
+	firstLine, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	lower := strings.ToLower(strings.TrimSpace(firstLine))
+	if strings.Contains(lower, "still running") {
+		return "", true
+	}
+	switch {
+	case strings.Contains(lower, "cancelled"), strings.Contains(lower, "canceled"), strings.Contains(lower, "killed"):
+		return "cancelled", false
+	case strings.Contains(lower, "failed"), strings.Contains(lower, "error"):
+		return "failed", false
+	default:
+		return "completed", false
+	}
+}
+
+func (c *childJournal) emitToolUpdate(ctx context.Context, tool *toolSnapshot, status string, rawOutput, rawContent json.RawMessage, secret, redacted bool) {
+	if secret || redacted {
+		var secretRef *domain.SecretFileRef
+		if secret {
+			if data, ok := extractMarkedSecretOutput(rawOutput, rawContent); ok {
+				secretRef = c.session.captureMarkedToolSecret(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, safeSecretToolLabel(tool.payload.Name), data)
+			}
+		}
+		c.session.emitSecretToolCall(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, "", mapToolCallStatus(status, tool.payload.Status), secretRef)
 		return
 	}
-	tool := c.tools[index].snapshot
+	tool.applyObserved(toolUpdate{ID: tool.payload.ToolCallID, Status: status, RawOutput: rawOutput}, nil)
+	c.hasModelActivity = true
+	_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
+}
+
+func (c *childJournal) handleBackgroundTaskMessage(ctx context.Context, rawContent json.RawMessage, secret bool) bool {
+	if len(c.bgTasks) == 0 {
+		return false
+	}
+	sender, body, ok := parseSystemMessageEnvelope(rawValue(rawContent))
+	if !ok {
+		return false
+	}
+	if _, tracked := c.bgTasks[sender]; !tracked {
+		return false
+	}
+	status, stillRunning := classifyBackgroundTaskMessage(body)
+	if stillRunning {
+		return true
+	}
+	c.settleBackgroundTask(ctx, sender, status, body, rawContent, secret)
+	return true
+}
+
+func (c *childJournal) settleBackgroundTask(ctx context.Context, taskID, status, body string, rawContent json.RawMessage, secret bool) {
+	bg, ok := c.bgTasks[taskID]
+	if !ok {
+		return
+	}
+	delete(c.bgTasks, taskID)
+	c.beginTurn(ctx)
+	var rawOut json.RawMessage
+	switch {
+	case secret:
+		// Pass the JSON string payload as rawOutput so extractMarkedSecretOutput
+		// can capture it into SecretFileCaptureSink.
+		rawOut = rawContent
+	case !bg.redactedOutput && body != "":
+		rawOut, _ = json.Marshal(body)
+	}
+	c.emitToolUpdate(ctx, &bg.snapshot, status, rawOut, rawContent, secret, bg.redactedOutput)
+}
+
+func (c *childJournal) handleRunningToolResult(ctx context.Context, index int, row journalRecord, output json.RawMessage, secret bool) {
+	entry := c.tools[index]
+	tool := entry.snapshot
+	taskID := extractBackgroundTaskID(rawValue(output))
+	if taskID == "" {
+		// Interim progress update for a foreground tool: keep it pending in c.tools.
+		if tool.secret {
+			return
+		}
+		redacted := entry.redactedOutput || secret
+		c.emitToolUpdate(ctx, &tool, "in_progress", output, row.Content, secret, redacted)
+		c.tools[index].snapshot = tool
+		c.tools[index].redactedOutput = redacted
+		return
+	}
+
+	// Tool moved to a background task: pop from foreground c.tools so subsequent
+	// foreground tool results still match in FIFO order.
 	c.tools = slices.Delete(c.tools, index, index+1)
 	if tool.secret {
 		return
 	}
-	status := "completed"
-	switch strings.ToUpper(row.Status) {
-	case "CANCELLED", "CANCELED":
-		status = "cancelled"
-	case "ERROR", "FAILED":
-		status = "failed"
+	redacted := entry.redactedOutput || secret
+	daemon := isDaemonToolCall(tool.payload.RawArguments)
+	emitStatus := "in_progress"
+	if daemon {
+		emitStatus = "completed"
 	}
-	if secret {
-		var secretRef *domain.SecretFileRef
-		if data, ok := extractMarkedSecretOutput(row.Output, row.Content); ok {
-			secretRef = c.session.captureMarkedToolSecret(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, safeSecretToolLabel(tool.payload.Name), data)
+	c.emitToolUpdate(ctx, &tool, emitStatus, output, row.Content, secret, redacted)
+	if !daemon {
+		if c.bgTasks == nil {
+			c.bgTasks = make(map[string]childBgTask)
 		}
-		c.session.emitSecretToolCall(ctx, c.streamID, c.turnID, tool.payload.ToolCallID, "", mapToolCallStatus(status, tool.payload.Status), secretRef)
+		c.bgTasks[taskID] = childBgTask{snapshot: tool, redactedOutput: redacted}
+	}
+}
+
+func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret bool) {
+	index := c.resultTool(row, secret)
+	if index == -1 {
 		return
 	}
 	output := row.Output
 	if len(output) == 0 {
 		output = row.Content
 	}
-	tool.applyObserved(toolUpdate{ID: tool.payload.ToolCallID, Status: status, RawOutput: output}, nil)
-	c.hasModelActivity = true
-	_ = c.session.emit(ctx, c.streamID, c.turnID, domain.StreamEventKindToolCall, tool.payload)
+	rawStatus := strings.ToUpper(strings.TrimSpace(row.Status))
+	if rawStatus == "RUNNING" || rawStatus == "IN_PROGRESS" || rawStatus == "PENDING" {
+		c.handleRunningToolResult(ctx, index, row, output, secret)
+		return
+	}
+	entry := c.tools[index]
+	tool := entry.snapshot
+	c.tools = slices.Delete(c.tools, index, index+1)
+	if tool.secret {
+		return
+	}
+	status := "completed"
+	switch rawStatus {
+	case "CANCELLED", "CANCELED":
+		status = "cancelled"
+	case "ERROR", "FAILED":
+		status = "failed"
+	}
+	c.emitToolUpdate(ctx, &tool, status, output, row.Content, secret, entry.redactedOutput)
+	if status == "completed" {
+		if killID := extractManageTaskKillID(tool.payload.Name, tool.payload.RawArguments); killID != "" {
+			c.settleBackgroundTask(ctx, killID, "cancelled", "", nil, false)
+		}
+	}
 }
 
 func (c *childJournal) rotateTurnOnUserBoundary(ctx context.Context) {
-	if c.turnID != "" && c.hasModelActivity {
+	if c.turnID != "" && c.hasModelActivity && len(c.bgTasks) == 0 {
 		c.tools = nil
 		c.endTurn(ctx, domain.TurnStatusCompleted, "")
 	}
