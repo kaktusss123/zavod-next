@@ -64,6 +64,7 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 	if err != nil {
 		return domain.SessionSummary{}, fmt.Errorf("parse summary snoozed_until: %w", err)
 	}
+	var snoozeWokenAt *time.Time
 	snoozeIndefinite := r.SnoozeIndefinite != 0
 	switch {
 	case archivedAt != nil:
@@ -71,7 +72,8 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 		snoozeIndefinite = false
 	case snoozeIndefinite:
 		snoozedUntil = nil
-	case snoozedUntil != nil && !snoozedUntil.After(now.UTC()):
+	case r.SnoozeWoken != 0 || (snoozedUntil != nil && !snoozedUntil.After(now.UTC())):
+		snoozeWokenAt = snoozedUntil
 		snoozedUntil = nil
 	}
 
@@ -111,6 +113,7 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 		PendingDialogsCount:  int(r.PendingDialogsCount),
 		QueuedCount:          int(r.QueuedCount),
 		ArchivedAt:           archivedAt,
+		SnoozeWokenAt:        snoozeWokenAt,
 		SnoozedUntil:         snoozedUntil,
 		SnoozeIndefinite:     snoozeIndefinite,
 		Archive:              &policy,

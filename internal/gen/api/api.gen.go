@@ -1773,6 +1773,7 @@ func (e SessionSnapshotFrameType) Valid() bool {
 
 // Defines values for SessionSnoozeMode.
 const (
+	SessionSnoozeModeAck     SessionSnoozeMode = "ack"
 	SessionSnoozeModeForever SessionSnoozeMode = "forever"
 	SessionSnoozeModeNone    SessionSnoozeMode = "none"
 	SessionSnoozeModeTimed   SessionSnoozeMode = "timed"
@@ -1781,6 +1782,8 @@ const (
 // Valid indicates whether the value is a known member of the SessionSnoozeMode enum.
 func (e SessionSnoozeMode) Valid() bool {
 	switch e {
+	case SessionSnoozeModeAck:
+		return true
 	case SessionSnoozeModeForever:
 		return true
 	case SessionSnoozeModeNone:
@@ -3942,6 +3945,9 @@ type Session struct {
 	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
 	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
 
+	// SnoozeWokenAt Original deadline of an expired reminder awaiting acknowledgement.
+	SnoozeWokenAt *time.Time `json:"snoozeWokenAt,omitempty"`
+
 	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
 	SnoozedUntil  *time.Time    `json:"snoozedUntil,omitempty"`
 	Status        SessionStatus `json:"status"`
@@ -4153,7 +4159,7 @@ type SessionSnoozeMode string
 type SessionSnoozePatch struct {
 	Mode SessionSnoozeMode `json:"mode"`
 
-	// Until Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+	// Until Required for `timed` (future, within 10 years) and `ack` (must match the outstanding snoozeWokenAt). Must be omitted for `none` and `forever`.
 	Until *time.Time `json:"until,omitempty"`
 }
 
@@ -4213,6 +4219,9 @@ type SessionSummary struct {
 
 	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
 	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
+
+	// SnoozeWokenAt Original deadline of an expired reminder awaiting acknowledgement.
+	SnoozeWokenAt *time.Time `json:"snoozeWokenAt,omitempty"`
 
 	// SnoozedUntil UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
 	SnoozedUntil *time.Time    `json:"snoozedUntil,omitempty"`

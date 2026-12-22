@@ -99,7 +99,7 @@ SET archived_at = NULL, updated_at = ?
 WHERE id = ? AND deleted_at IS NULL AND archived_at IS NOT NULL;
 
 -- name: GetSessionSnooze :one
-SELECT snoozed_until, snooze_indefinite
+SELECT snoozed_until, snooze_indefinite, woken
 FROM session_snoozes
 WHERE session_id = ?;
 
@@ -109,11 +109,20 @@ VALUES (?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     snoozed_until = excluded.snoozed_until,
     snooze_indefinite = excluded.snooze_indefinite,
+    woken = 0,
     updated_at = excluded.updated_at;
 
 -- name: ClearSessionSnooze :execrows
 DELETE FROM session_snoozes
 WHERE session_id = ?;
+
+-- name: ClearActiveSessionSnooze :execrows
+DELETE FROM session_snoozes
+WHERE session_id = ? AND woken = 0
+  AND (snooze_indefinite = 1 OR snoozed_until > strftime('%Y-%m-%dT%H:%M:%fZ', sqlc.arg(now)));
+
+-- name: MarkSessionSnoozeWoken :exec
+UPDATE session_snoozes SET woken = 1, updated_at = ? WHERE session_id = ?;
 
 -- name: ListExpiredSnoozeSessionIDs :many
 SELECT sn.session_id
@@ -122,6 +131,7 @@ JOIN sessions s ON s.id = sn.session_id
 WHERE s.deleted_at IS NULL
   AND sn.snoozed_until IS NOT NULL
   AND sn.snooze_indefinite = 0
+  AND sn.woken = 0
   AND sn.snoozed_until <= ?
 ORDER BY sn.snoozed_until ASC, sn.session_id ASC;
 
@@ -132,6 +142,7 @@ JOIN sessions s ON s.id = sn.session_id
 WHERE s.deleted_at IS NULL
   AND sn.snoozed_until IS NOT NULL
   AND sn.snooze_indefinite = 0
+  AND sn.woken = 0
 ORDER BY sn.snoozed_until ASC
 LIMIT 1;
 

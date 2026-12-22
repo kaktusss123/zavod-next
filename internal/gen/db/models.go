@@ -259,6 +259,7 @@ type SessionSnooze struct {
 	SnoozedUntil     sql.NullString
 	SnoozeIndefinite int64
 	UpdatedAt        string
+	Woken            int64
 }
 
 type SessionTask struct {
@@ -280,6 +281,7 @@ type ShellSessionSummary struct {
 	QueuePaused         int64
 	ArchivedAt          sql.NullString
 	SnoozedUntil        sql.NullString
+	SnoozeWoken         int64
 	SnoozeIndefinite    int64
 	CreatedAt           string
 	UpdatedAt           string

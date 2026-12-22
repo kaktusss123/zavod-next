@@ -100,7 +100,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		}
 		now := s.now()
 		if shouldWakeSnooze {
-			if _, err := clearSessionSnoozeTx(ctx, q, row.SessionID, formatTime(now)); err != nil {
+			if _, err := clearActiveSessionSnoozeTx(ctx, q, row.SessionID, formatTime(now)); err != nil {
 				return err
 			}
 		}

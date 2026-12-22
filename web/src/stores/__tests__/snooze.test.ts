@@ -636,6 +636,71 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     store.destroy();
   });
 
+  it("restores a missed server reminder on cold start and acknowledges its exact deadline", async () => {
+    const persistSnooze = vi.fn(async () => ({ seq: 3, nodeEpoch: "ep" }));
+    const store = new SnoozeStore({ persistSnooze });
+    const until = "2026-12-22T06:00:00.000Z";
+    const now = Date.parse("2026-12-22T07:07:41Z");
+    const session = { id: "s", nodeId: "n", status: "idle", snoozeWokenAt: until };
+    try {
+      store.syncNodeSnapshot("n", "ep", 2, [session], now);
+      expect(store.get("n", "s", now)).toBeNull();
+      expect(store.getWokenAt("n", "s", now)).toBe(Date.parse(until));
+      store.clearWoken("n", "s");
+      expect(persistSnooze).toHaveBeenCalledWith("n", "s", { mode: "ack", until });
+      await Promise.resolve();
+      store.syncNodeSnapshot("n", "ep", 2, [session], now);
+      expect(store.getWokenAt("n", "s", now)).toBeNull();
+      store.syncNodeDelta("n", "ep", 3, [{ ...session, snoozeWokenAt: null }], [], now);
+      expect(store.getWokenAt("n", "s", now)).toBeNull();
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("reconciles a remote acknowledgement and rolls back a failed local acknowledgement", async () => {
+    const persistSnooze = vi.fn(async () => { throw new Error("offline"); });
+    const store = new SnoozeStore({ persistSnooze });
+    const until = new Date(Date.now() - 1000).toISOString();
+    const session = { id: "s", nodeId: "n", status: "idle" };
+    try {
+      store.syncNodeSnapshot("n", "ep", 1, [session]);
+      store.syncNodeDelta("n", "ep", 2, [{ ...session, snoozeWokenAt: until }], []);
+      expect(store.getWokenAt("n", "s")).toBe(Date.parse(until));
+      expect(window.localStorage.getItem("zavod:snooze-woken:v1")).not.toContain(String(Date.parse(until)));
+      store.clearWoken("n", "s");
+      await vi.waitFor(() => expect(store.errorNotice).toBeTruthy());
+      expect(store.getWokenAt("n", "s")).toBe(Date.parse(until));
+      store.syncNodeDelta("n", "ep", 3, [session], []);
+      expect(store.getWokenAt("n", "s")).toBeNull();
+      store.syncNodeDelta("n", "ep", 4, [{ ...session, snoozeWokenAt: until }], []);
+      store.syncNodeSnapshot("n", "new-ep", 1, [session]);
+      expect(store.getWokenAt("n", "s")).toBeNull();
+    } finally {
+      store.destroy();
+    }
+  });
+
+  it("acknowledges a timer dismissed just before its server delta arrives", async () => {
+    vi.useFakeTimers();
+    const persistSnooze = vi.fn(async () => ({ seq: 3, nodeEpoch: "ep" }));
+    const store = new SnoozeStore({ persistSnooze });
+    const until = new Date(Date.now() + 1000).toISOString();
+    const session = { id: "s", nodeId: "n", status: "idle" };
+    try {
+      store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
+      vi.advanceTimersByTime(1100);
+      store.clearWoken("n", "s");
+      expect(persistSnooze).not.toHaveBeenCalled();
+      store.syncNodeDelta("n", "ep", 2, [{ ...session, snoozeWokenAt: until }], []);
+      await Promise.resolve();
+      expect(persistSnooze).toHaveBeenCalledExactlyOnceWith("n", "s", { mode: "ack", until });
+      expect(store.getWokenAt("n", "s")).toBeNull();
+    } finally {
+      store.destroy();
+    }
+  });
+
   it("preserves woken highlight when server snapshot or delta clears an expired timed snooze before local timer", () => {
     const now = new Date(2026, 11, 10, 12, 0, 0).getTime();
     const untilMs = now + 60_000;

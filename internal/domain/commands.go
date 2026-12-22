@@ -56,6 +56,7 @@ type GuardedArchiveCmd struct {
 type SessionSnoozeMode string
 
 const (
+	SessionSnoozeModeAck     SessionSnoozeMode = "ack"
 	SessionSnoozeModeNone    SessionSnoozeMode = "none"
 	SessionSnoozeModeTimed   SessionSnoozeMode = "timed"
 	SessionSnoozeModeForever SessionSnoozeMode = "forever"
@@ -91,11 +92,11 @@ func (cmd PatchSessionCmd) Validate() error {
 		switch cmd.Snooze.Mode {
 		case SessionSnoozeModeNone, SessionSnoozeModeForever:
 			if cmd.Snooze.Until != nil {
-				return fmt.Errorf("%w: snooze.until is only valid for mode timed", ErrBadRequest)
+				return fmt.Errorf("%w: snooze.until is only valid for mode timed or ack", ErrBadRequest)
 			}
-		case SessionSnoozeModeTimed:
+		case SessionSnoozeModeTimed, SessionSnoozeModeAck:
 			if cmd.Snooze.Until == nil || cmd.Snooze.Until.IsZero() {
-				return fmt.Errorf("%w: snooze.until is required for mode timed", ErrBadRequest)
+				return fmt.Errorf("%w: snooze.until is required for mode timed or ack", ErrBadRequest)
 			}
 			if cmd.Snooze.Until.Year() > 9999 {
 				return fmt.Errorf("%w: snooze.until is out of range", ErrBadRequest)

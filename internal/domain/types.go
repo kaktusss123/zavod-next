@@ -311,6 +311,7 @@ type Session struct {
 	SandboxRestartRequired bool
 	TitleGenerating        bool `json:",omitempty"`
 	ArchivedAt             *time.Time
+	SnoozeWokenAt          *time.Time   `json:"SnoozeWokenAt,omitempty"`
 	SnoozedUntil           *time.Time   `json:"SnoozedUntil,omitempty"`
 	SnoozeIndefinite       bool         `json:"SnoozeIndefinite,omitempty"`
 	ArchiveRevision        *int64       `json:"ArchiveRevision,omitempty"`
@@ -333,6 +334,7 @@ type SessionSummary struct {
 	PendingDialogsCount  int
 	QueuedCount          int
 	ArchivedAt           *time.Time
+	SnoozeWokenAt        *time.Time            `json:"SnoozeWokenAt,omitempty"`
 	SnoozedUntil         *time.Time            `json:"SnoozedUntil,omitempty"`
 	SnoozeIndefinite     bool                  `json:"SnoozeIndefinite,omitempty"`
 	Archive              *ArchivePolicy        `json:",omitempty"`
