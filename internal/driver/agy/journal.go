@@ -992,8 +992,9 @@ type childJournal struct {
 }
 
 type childTool struct {
-	snapshot toolSnapshot
-	step     *int
+	snapshot       toolSnapshot
+	step           *int
+	redactedOutput bool
 }
 
 type childBgTask struct {
@@ -1136,12 +1137,15 @@ func (c *childJournal) apply(ctx context.Context, line []byte) error {
 // send_message is delivered to the child as a native system envelope with
 // a sender and a content body. Other system notices do not start a child turn.
 func journalDeliveredMessage(content string) string {
-	content = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(content), "<SYSTEM_MESSAGE>"))
-	header, body, ok := strings.Cut(content, " content=")
-	if !ok || !strings.HasPrefix(header, "[Message] ") || !strings.Contains(header, " sender=") || strings.ContainsRune(header, '\n') {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "<SYSTEM_MESSAGE>") {
 		return ""
 	}
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "</SYSTEM_MESSAGE>"))
+	_, body, ok := parseSystemMessageEnvelope(trimmed)
+	if !ok {
+		return ""
+	}
+	return body
 }
 
 func (c *childJournal) resultTool(row journalRecord, exactOnly bool) int {
@@ -1261,20 +1265,15 @@ func parseSystemMessageEnvelope(content string) (sender, body string, ok bool) {
 	trimmed := strings.TrimSpace(content)
 	var rest string
 	const (
-		lfPrefix   = "<SYSTEM_MESSAGE>\n"
-		crlfPrefix = "<SYSTEM_MESSAGE>\r\n"
-		lfTag      = "\n<SYSTEM_MESSAGE>\n"
-		crlfTag    = "\n<SYSTEM_MESSAGE>\r\n"
+		openTag = "<SYSTEM_MESSAGE>"
+		lfTag   = "\n<SYSTEM_MESSAGE>"
 	)
 	switch {
-	case strings.HasPrefix(trimmed, lfPrefix):
-		rest = trimmed[len(lfPrefix):]
-	case strings.HasPrefix(trimmed, crlfPrefix):
-		rest = trimmed[len(crlfPrefix):]
+	case strings.HasPrefix(trimmed, openTag):
+		rest = strings.TrimSpace(trimmed[len(openTag):])
 	case strings.Contains(trimmed, lfTag):
-		_, rest, _ = strings.Cut(trimmed, lfTag)
-	case strings.Contains(trimmed, crlfTag):
-		_, rest, _ = strings.Cut(trimmed, crlfTag)
+		_, after, _ := strings.Cut(trimmed, lfTag)
+		rest = strings.TrimSpace(after)
 	default:
 		return "", "", false
 	}
@@ -1352,52 +1351,53 @@ func (c *childJournal) settleBackgroundTask(ctx context.Context, taskID, status,
 		return
 	}
 	delete(c.bgTasks, taskID)
-	if bg.snapshot.secret {
-		return
-	}
 	c.beginTurn(ctx)
 	var rawOut json.RawMessage
-	if !secret && !bg.redactedOutput && body != "" {
+	switch {
+	case secret:
+		// Pass the JSON string payload as rawOutput so extractMarkedSecretOutput
+		// can capture it into SecretFileCaptureSink.
+		rawOut = rawContent
+	case !bg.redactedOutput && body != "":
 		rawOut, _ = json.Marshal(body)
 	}
 	c.emitToolUpdate(ctx, &bg.snapshot, status, rawOut, rawContent, secret, bg.redactedOutput)
 }
 
 func (c *childJournal) handleRunningToolResult(ctx context.Context, index int, row journalRecord, output json.RawMessage, secret bool) {
-	tool := c.tools[index].snapshot
+	entry := c.tools[index]
+	tool := entry.snapshot
 	taskID := extractBackgroundTaskID(rawValue(output))
 	if taskID == "" {
 		// Interim progress update for a foreground tool: keep it pending in c.tools.
 		if tool.secret {
 			return
 		}
-		c.emitToolUpdate(ctx, &tool, "in_progress", output, row.Content, secret, false)
+		redacted := entry.redactedOutput || secret
+		c.emitToolUpdate(ctx, &tool, "in_progress", output, row.Content, secret, redacted)
 		c.tools[index].snapshot = tool
+		c.tools[index].redactedOutput = redacted
 		return
 	}
 
 	// Tool moved to a background task: pop from foreground c.tools so subsequent
 	// foreground tool results still match in FIFO order.
 	c.tools = slices.Delete(c.tools, index, index+1)
-	daemon := isDaemonToolCall(tool.payload.RawArguments)
-	if !daemon {
-		if c.bgTasks == nil {
-			c.bgTasks = make(map[string]childBgTask)
-		}
-		c.bgTasks[taskID] = childBgTask{snapshot: tool, redactedOutput: !tool.secret && secret}
-	}
 	if tool.secret {
 		return
 	}
+	redacted := entry.redactedOutput || secret
+	daemon := isDaemonToolCall(tool.payload.RawArguments)
 	emitStatus := "in_progress"
 	if daemon {
 		emitStatus = "completed"
 	}
-	c.emitToolUpdate(ctx, &tool, emitStatus, output, row.Content, secret, false)
+	c.emitToolUpdate(ctx, &tool, emitStatus, output, row.Content, secret, redacted)
 	if !daemon {
-		bg := c.bgTasks[taskID]
-		bg.snapshot = tool
-		c.bgTasks[taskID] = bg
+		if c.bgTasks == nil {
+			c.bgTasks = make(map[string]childBgTask)
+		}
+		c.bgTasks[taskID] = childBgTask{snapshot: tool, redactedOutput: redacted}
 	}
 }
 
@@ -1415,7 +1415,8 @@ func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret
 		c.handleRunningToolResult(ctx, index, row, output, secret)
 		return
 	}
-	tool := c.tools[index].snapshot
+	entry := c.tools[index]
+	tool := entry.snapshot
 	c.tools = slices.Delete(c.tools, index, index+1)
 	if tool.secret {
 		return
@@ -1427,7 +1428,7 @@ func (c *childJournal) toolResult(ctx context.Context, row journalRecord, secret
 	case "ERROR", "FAILED":
 		status = "failed"
 	}
-	c.emitToolUpdate(ctx, &tool, status, output, row.Content, secret, false)
+	c.emitToolUpdate(ctx, &tool, status, output, row.Content, secret, entry.redactedOutput)
 	if status == "completed" {
 		if killID := extractManageTaskKillID(tool.payload.Name, tool.payload.RawArguments); killID != "" {
 			c.settleBackgroundTask(ctx, killID, "cancelled", "", nil, false)

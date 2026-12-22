@@ -2089,20 +2089,73 @@ func TestChildJournalBackgroundTaskKeepsTurnRunning(t *testing.T) {
 
 func TestChildJournalBackgroundTaskEdgeCases(t *testing.T) {
 	t.Run("daemon does not pin turn open", func(t *testing.T) {
+		for _, argsJSON := range []string{
+			`{"CommandLine":"\"npm run dev\"","IsDaemon":"true"}`,
+			`{"CommandLine":"npm run dev","IsDaemon":true}`,
+		} {
+			sink := recordingSink()
+			child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-daemon"}
+			lines := []string{
+				`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":` + argsJSON + `}]}`,
+				`{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: child-daemon/task-1\n"}`,
+				`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Dev server started."}`,
+			}
+			for _, line := range lines {
+				if err := child.apply(t.Context(), []byte(line)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if child.turnID != "" {
+				t.Fatalf("daemon tool (%s) pinned child turn open: turnID=%q", argsJSON, child.turnID)
+			}
+		}
+	})
+
+	t.Run("concurrent background tasks keep turn open until all settle and map failed status", func(t *testing.T) {
 		sink := recordingSink()
-		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-daemon"}
+		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-multi"}
 		lines := []string{
-			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"npm run dev\"","IsDaemon":"true"}}]}`,
-			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: child-daemon/task-1\n"}`,
-			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Dev server started."}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"id":"bg-1","name":"run_command","args":{"CommandLine":"go test ./a"}},{"id":"bg-2","name":"run_command","args":{"CommandLine":"go test ./b"}}]}`,
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","call_id":"bg-1","content":"Tool is running as a background task with task id: child-multi/task-1\n"}`,
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","call_id":"bg-2","content":"Tool is running as a background task with task id: child-multi/task-2\n"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for both."}`,
+			`{"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE>\n[Message] sender=child-multi/task-1 content=Task id \"child-multi/task-1\" finished with result:\nok\n</SYSTEM_MESSAGE>"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for task-2."}`,
 		}
 		for _, line := range lines {
 			if err := child.apply(t.Context(), []byte(line)); err != nil {
 				t.Fatal(err)
 			}
 		}
+		if child.turnID == "" {
+			t.Fatal("turn closed while second background task was still running")
+		}
+		if err := child.apply(t.Context(), []byte(`{"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"<SYSTEM_MESSAGE> [Message] sender=child-multi/task-2 content=Task id \"child-multi/task-2\" failed with error:\nboom\n</SYSTEM_MESSAGE>"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := child.apply(t.Context(), []byte(`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"All done."}`)); err != nil {
+			t.Fatal(err)
+		}
 		if child.turnID != "" {
-			t.Fatalf("daemon tool pinned child turn open: turnID=%q", child.turnID)
+			t.Fatalf("turn did not close after both background tasks settled: turnID=%q", child.turnID)
+		}
+		var sawBG1Done, sawBG2Failed bool
+		for _, ev := range drainNewEvents(sink.events) {
+			if ev.Kind == domain.StreamEventKindToolCall {
+				var p domain.ToolCallEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+					t.Fatal(err)
+				}
+				if p.ToolCallID == "bg-1" && p.Status == domain.ToolCallStatusCompleted {
+					sawBG1Done = true
+				}
+				if p.ToolCallID == "bg-2" && p.Status == domain.ToolCallStatusFailed && strings.Contains(p.Output, "boom") {
+					sawBG2Failed = true
+				}
+			}
+		}
+		if !sawBG1Done || !sawBG2Failed {
+			t.Fatalf("unexpected concurrent bg task results: bg1Done=%v bg2Failed=%v", sawBG1Done, sawBG2Failed)
 		}
 	})
 
@@ -2142,9 +2195,9 @@ func TestChildJournalBackgroundTaskEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("secret background task completion stays redacted and unblocks turn", func(t *testing.T) {
+	t.Run("secret background task completion stays redacted, captures secret output, and unblocks turn", func(t *testing.T) {
 		const sentinel = "BG_SECRET_TOKEN_99"
-		sink := recordingSink()
+		sink := &captureTestSink{}
 		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-bg-sec"}
 		lines := []string{
 			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"id":"bg-sec-1","name":"run_command","args":{"CommandLine":"\"printenv\""}}]}`,
@@ -2161,18 +2214,65 @@ func TestChildJournalBackgroundTaskEdgeCases(t *testing.T) {
 		if child.turnID != "" {
 			t.Fatalf("secret background task completion did not unblock turn: turnID=%q", child.turnID)
 		}
-		evs := drainNewEvents(sink.events)
 		var sawSecretMark bool
-		for _, ev := range evs {
+		for _, ev := range sink.events {
 			if strings.Contains(string(ev.PayloadJSON), sentinel) {
 				t.Fatalf("secret sentinel leaked: %s", ev.PayloadJSON)
 			}
 			if ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == "bg-sec-1" {
+				var p domain.ToolCallEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+					t.Fatal(err)
+				}
+				if p.SecretFile == nil || p.SecretFile.ID != "sec-captured-1" {
+					t.Fatalf("expected captured SecretFileRef on bg-sec-1, got %+v", p)
+				}
 				sawSecretMark = true
 			}
 		}
-		if !sawSecretMark {
-			t.Fatalf("expected redacted secret tool_call for bg-sec-1, got %+v", evs)
+		if !sawSecretMark || len(sink.captured) != 1 || !strings.Contains(sink.captured[0].data, sentinel) {
+			t.Fatalf("expected redacted secret capture for bg-sec-1: sawSecretMark=%v captured=%+v", sawSecretMark, sink.captured)
+		}
+	})
+
+	t.Run("secret foreground running update keeps later unmarked completion redacted", func(t *testing.T) {
+		const sentinel = "FG_RUNNING_SECRET_77"
+		sink := &captureTestSink{}
+		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-fg-sec"}
+		lines := []string{
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"id":"fg-sec-1","name":"run_command","args":{"CommandLine":"printenv"}}]}`,
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","call_id":"fg-sec-1","is_secret":true,"content":"` + sentinel + `"}`,
+			`{"source":"MODEL","type":"GENERIC","status":"DONE","call_id":"fg-sec-1","content":"unmarked tail"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Done."}`,
+		}
+		for _, line := range lines {
+			if err := child.apply(t.Context(), []byte(line)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if child.turnID != "" {
+			t.Fatalf("turn did not finish after fg-sec-1 completed: turnID=%q", child.turnID)
+		}
+		var completedRedacted bool
+		for _, ev := range sink.events {
+			if strings.Contains(string(ev.PayloadJSON), sentinel) {
+				t.Fatalf("secret sentinel leaked: %s", ev.PayloadJSON)
+			}
+			if ev.Kind == domain.StreamEventKindToolCall {
+				var p domain.ToolCallEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+					t.Fatal(err)
+				}
+				if p.ToolCallID == "fg-sec-1" && p.Status == domain.ToolCallStatusCompleted {
+					if ev.SecretToolCallID != "fg-sec-1" || p.Output != "" {
+						t.Fatalf("later unmarked completion leaked unredacted payload: ev=%+v payload=%+v", ev, p)
+					}
+					completedRedacted = true
+				}
+			}
+		}
+		if !completedRedacted {
+			t.Fatalf("expected redacted completed event for fg-sec-1, got %+v", sink.events)
 		}
 	})
 
