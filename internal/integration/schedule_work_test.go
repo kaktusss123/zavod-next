@@ -794,6 +794,85 @@ func TestManualSnoozeSurvivesRunAgentPauseCancelAndDisable(t *testing.T) {
 	if s := session(); !s.SnoozeIndefinite {
 		t.Fatalf("disabling schedules cleared manual forever snooze: %+v", s)
 	}
+
+	// Re-enable and register a review run_agent. While the agent is busy, a review arrives
+	// and stays in work.pending; manually snoozing until tomorrow and disabling schedules
+	// must keep the manual timed snooze intact (pauseWorkTx must not treat work.pending as auto-wait).
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "enable"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: id, CommandID: uuid.NewString(), Text: "Watch pending review", Mode: domain.InputModeSend,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cur, err = eng.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+		Action:      "run_agent",
+		ExpectedSeq: cur.Seq,
+		Spec:        &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Watch pending review"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var thirdID string
+	for _, r := range third.Rules {
+		if r.State == domain.ScheduleActive && r.Spec.ReviewURL == reviewURL {
+			thirdID = r.ID
+		}
+	}
+	if thirdID == "" {
+		t.Fatalf("missing active review rule: %+v", third.Rules)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	// Start a new manual turn so the agent is busy when the review arrives.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: id, CommandID: uuid.NewString(), Text: "Working manually", Mode: domain.InputModeSend,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	source.set(domain.SourceSnapshot{
+		Head:      "a",
+		Published: []string{"r-pending"},
+		Versions:  []domain.ScheduleVersion{{ID: "r-pending", State: "COMMENTED"}},
+	}, nil)
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: thirdID}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := eng.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hasPending bool
+	for _, r := range view.Rules {
+		if r.ID == thirdID && r.State == domain.ScheduleActive && r.Work != nil && r.Work.Pending != nil {
+			hasPending = true
+		}
+	}
+	if !hasPending {
+		t.Fatalf("expected deferred work.pending while session is busy: %+v", view.Rules)
+	}
+	untilPending := time.Now().UTC().Add(36 * time.Hour).Truncate(time.Millisecond)
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: id,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &untilPending},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := session(); s.SnoozedUntil == nil || !s.SnoozedUntil.Equal(untilPending) || s.SnoozeIndefinite {
+		t.Fatalf("disabling schedules with pending review cleared manual timed snooze: %+v", s)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Done"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestScheduleEventsPreserveWokenSnoozeReminder(t *testing.T) {

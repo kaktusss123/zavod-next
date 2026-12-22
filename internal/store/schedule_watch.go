@@ -47,7 +47,7 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
  SELECT 1 FROM session_schedules
  WHERE session_id=? AND state='active'
    AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL)
-   AND (COALESCE(json_extract(spec,'$.afterTurn'),'')<>'' OR json_extract(spec,'$.work.pending') IS NOT NULL)
+   AND COALESCE(json_extract(spec,'$.afterTurn'),'')<>''
 )`, id).Scan(&hadWait); err != nil {
 		return err
 	}
