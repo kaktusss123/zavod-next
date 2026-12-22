@@ -455,7 +455,7 @@ func TestForkSessionHTTPAndEngine(t *testing.T) {
 			Category:   domain.ToolCallCategoryRead,
 			Status:     domain.ToolCallStatusCompleted,
 			Summary:    "SUPER_SECRET_TOKEN_VALUE",
-			SecretFile: &domain.SecretFileRef{ID: "sec-1", Name: ".env", SizeBytes: 42},
+			SecretFile: &domain.SecretFileRef{ID: "sec-1", Name: ".env"},
 		})
 		finalMsgRaw, _ := json.Marshal(domain.MessageEventPayload{
 			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "a-after-secret", Text: "Done safely",
