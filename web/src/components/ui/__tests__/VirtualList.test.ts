@@ -37,6 +37,7 @@ class MockResizeObserver {
   static instances: MockResizeObserver[] = [];
   callback: ResizeObserverCallback;
   observed = new Set<Element>();
+  static pendingInitial = new Set<Element>();
 
   constructor(callback: ResizeObserverCallback) {
     this.callback = callback;
@@ -45,14 +46,31 @@ class MockResizeObserver {
 
   observe(target: Element): void {
     this.observed.add(target);
+    MockResizeObserver.pendingInitial.add(target);
   }
 
   unobserve(target: Element): void {
     this.observed.delete(target);
+    MockResizeObserver.pendingInitial.delete(target);
   }
 
   disconnect(): void {
+    for (const target of this.observed) {
+      MockResizeObserver.pendingInitial.delete(target);
+    }
     this.observed.clear();
+  }
+
+  static flushInitial(resolveHeight: (target: Element) => number | null): void {
+    const queued = Array.from(MockResizeObserver.pendingInitial);
+    MockResizeObserver.pendingInitial.clear();
+    for (const target of queued) {
+      if (!target.isConnected) continue;
+      const height = resolveHeight(target);
+      if (height !== null && height > 0) {
+        MockResizeObserver.trigger(target, height);
+      }
+    }
   }
 
   static trigger(target: Element, height: number): void {
@@ -101,6 +119,7 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
     virtualizerSpy.constructCount = 0;
     heightsByTurnId.clear();
     MockResizeObserver.instances = [];
+    MockResizeObserver.pendingInitial.clear();
 
     originalResizeObserver = globalThis.ResizeObserver;
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
@@ -974,6 +993,338 @@ describe("VirtualList height persistence across appends and dynamic resizes", ()
       expect(renderedIds.has("turn-0")).toBe(false);
     } finally {
       unmount(component);
+    }
+  });
+
+  it("lands on distant unmeasured tall rows in both directions without firing false user-scroll events", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 50 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (let idx = 0; idx < initialItems.length; idx += 1) {
+      heightsByTurnId.set(initialItems[idx]!.id, 1100 + (idx % 4) * 350);
+    }
+    const state = createVirtualListTestState(initialItems);
+    const onUserScroll = vi.fn();
+
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        frames.set(id, cb);
+        return id;
+      });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id: number) => {
+        frames.delete(id);
+      });
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 140,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        overscan: 4,
+        onUserScroll,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      const inner = el.firstElementChild as HTMLElement;
+      let simulatedTop = el.scrollTop;
+      const pendingNativeScrolls: Array<() => void> = [];
+
+      Object.defineProperty(el, "scrollHeight", {
+        configurable: true,
+        get: () => Number.parseFloat(inner.style.height) || 0,
+      });
+      Object.defineProperty(el, "scrollTop", {
+        configurable: true,
+        get: () => simulatedTop,
+        set: (value: number) => {
+          const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+          const next = Math.max(0, Math.min(value, maxTop));
+          if (next !== simulatedTop) {
+            simulatedTop = next;
+            pendingNativeScrolls.push(() => el.dispatchEvent(new Event("scroll")));
+          }
+        },
+      });
+      el.scrollTo = ((arg: ScrollToOptions | number, y?: number) => {
+        const top = typeof arg === "number" ? (y ?? 0) : (arg.top ?? 0);
+        el.scrollTop = top;
+      }) as typeof el.scrollTo;
+
+      const origRect = HTMLElement.prototype.getBoundingClientRect;
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this === el) {
+          return new DOMRect(0, 0, 800, 1000);
+        }
+        const rowWrapper = this.closest<HTMLElement>("[data-index]");
+        const turnEl = this.hasAttribute("data-turn-id")
+          ? this
+          : this.querySelector<HTMLElement>("[data-turn-id]");
+        const turnId = turnEl?.dataset.turnId;
+        const height = turnId ? (heightsByTurnId.get(turnId) ?? 140) : 0;
+        const rowTop = rowWrapper ? Number.parseFloat(rowWrapper.style.top) || 0 : 0;
+        return new DOMRect(0, rowTop - el.scrollTop, 800, height);
+      };
+
+      const flushRowObservations = (): void => {
+        MockResizeObserver.flushInitial((target) => {
+          if (!(target instanceof HTMLElement) || target.dataset.index === undefined) {
+            return null;
+          }
+          const turnId = target.querySelector<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+          return turnId ? (heightsByTurnId.get(turnId) ?? 140) : null;
+        });
+      };
+
+      const driveFrames = (startTs: number, maxSteps = 80): number => {
+        let ts = startTs;
+        for (let step = 0; step < maxSteps && frames.size > 0; step += 1) {
+          // Match browser timing: newly observed rows report their measured
+          // size via ResizeObserver and pending async scroll events fire
+          // before the next animation frame.
+          flushRowObservations();
+          flushSync();
+          while (pendingNativeScrolls.length > 0) {
+            pendingNativeScrolls.shift()!();
+          }
+          const next = frames.entries().next();
+          if (next.done) break;
+          const [id, cb] = next.value;
+          frames.delete(id);
+          cb(ts);
+          flushSync();
+          ts += 24;
+        }
+        flushRowObservations();
+        flushSync();
+        while (pendingNativeScrolls.length > 0) {
+          pendingNativeScrolls.shift()!();
+        }
+        flushSync();
+        return ts;
+      };
+
+      try {
+        flushRowObservations();
+        flushSync();
+        frames.clear();
+        onUserScroll.mockClear();
+        const scrollToSpy = vi.spyOn(el, "scrollTo");
+        const initialHeight = el.scrollHeight;
+
+        // Upward jump from bottom (turn-50) to distant unmeasured turn-11 (index 10).
+        let scrollToCallsAtDoneUp = -1;
+        const onDoneUp = vi.fn(() => {
+          scrollToCallsAtDoneUp = scrollToSpy.mock.calls.length;
+        });
+        component.smoothScrollToIndex(10, {
+          align: "start",
+          targetSelector: '[data-turn-id="turn-11"]',
+          onDone: onDoneUp,
+        });
+        const afterUpTs = driveFrames(1000);
+
+        // Unmeasured intermediate and target rows must have actually measured
+        // and grown total height well beyond initial 140px estimates, without
+        // TanStack Virtual's scroll adjustment fighting during the jump or
+        // firing false onUserScroll events (even on post-jump adjustments).
+        expect(el.scrollHeight).toBeGreaterThan(initialHeight + 10_000);
+        expect(scrollToCallsAtDoneUp).toBe(0);
+        expect(onDoneUp).toHaveBeenCalledTimes(1);
+        expect(onUserScroll).not.toHaveBeenCalled();
+        const turn11 = el.querySelector<HTMLElement>('[data-turn-id="turn-11"]');
+        expect(turn11).not.toBeNull();
+        expect(Math.abs(turn11!.getBoundingClientRect().top - 12)).toBeLessThanOrEqual(2);
+
+        // Downward jump back to turn-41 (index 40) also aligns accurately without
+        // triggering virtualizer scrollTo or false user-scroll events.
+        scrollToSpy.mockClear();
+        let scrollToCallsAtDoneDown = -1;
+        const onDoneDown = vi.fn(() => {
+          scrollToCallsAtDoneDown = scrollToSpy.mock.calls.length;
+        });
+        component.smoothScrollToIndex(40, {
+          align: "start",
+          targetSelector: '[data-turn-id="turn-41"]',
+          onDone: onDoneDown,
+        });
+        driveFrames(afterUpTs + 100);
+
+        expect(scrollToCallsAtDoneDown).toBe(0);
+        expect(onDoneDown).toHaveBeenCalledTimes(1);
+        expect(onUserScroll).not.toHaveBeenCalled();
+        const turn41 = el.querySelector<HTMLElement>('[data-turn-id="turn-41"]');
+        expect(turn41).not.toBeNull();
+        expect(Math.abs(turn41!.getBoundingClientRect().top - 12)).toBeLessThanOrEqual(2);
+      } finally {
+        HTMLElement.prototype.getBoundingClientRect = origRect;
+      }
+    } finally {
+      unmount(component);
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+    }
+  });
+
+  it("settles distant unmounted targets under prefers-reduced-motion and cancels settle on user input", async () => {
+    const { createVirtualListTestState } = await import("./virtualListState.svelte.js");
+    const initialItems = Array.from({ length: 40 }, (_, idx) => ({
+      id: `turn-${idx + 1}`,
+      label: `Turn ${idx + 1}`,
+    }));
+    for (const item of initialItems) {
+      heightsByTurnId.set(item.id, 900);
+    }
+    const state = createVirtualListTestState(initialItems);
+    const rowSnippet = createRawSnippet<[TestTurn, number]>((getItem) => ({
+      render: () => `<div data-turn-id="${getItem().id}">${getItem().label}</div>`,
+    }));
+
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        const id = nextRafId++;
+        frames.set(id, cb);
+        return id;
+      });
+    const cafSpy = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation((id: number) => {
+        frames.delete(id);
+      });
+
+    const component = mount(VirtualList<TestTurn>, {
+      target: host,
+      props: {
+        get items() {
+          return state.items;
+        },
+        estimateSize: () => 140,
+        getItemKey: (item) => item.id,
+        followBottom: true,
+        overscan: 3,
+        row: rowSnippet,
+      },
+    });
+
+    try {
+      flushSync();
+      const el = host.querySelector<HTMLElement>(".overflow-y-auto")!;
+      const inner = el.firstElementChild as HTMLElement;
+      Object.defineProperty(el, "scrollHeight", {
+        configurable: true,
+        get: () => Number.parseFloat(inner.style.height) || 0,
+      });
+      const origRect = HTMLElement.prototype.getBoundingClientRect;
+      HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+        if (this === el) return new DOMRect(0, 0, 800, 1000);
+        const rowWrapper = this.closest<HTMLElement>("[data-index]");
+        const turnEl = this.hasAttribute("data-turn-id")
+          ? this
+          : this.querySelector<HTMLElement>("[data-turn-id]");
+        const turnId = turnEl?.dataset.turnId;
+        const height = turnId ? (heightsByTurnId.get(turnId) ?? 140) : 0;
+        const rowTop = rowWrapper ? Number.parseFloat(rowWrapper.style.top) || 0 : 0;
+        return new DOMRect(0, rowTop - el.scrollTop, 800, height);
+      };
+
+      const flushRowObservations = (): void => {
+        MockResizeObserver.flushInitial((target) => {
+          if (!(target instanceof HTMLElement) || target.dataset.index === undefined) {
+            return null;
+          }
+          const turnId = target.querySelector<HTMLElement>("[data-turn-id]")?.dataset.turnId;
+          return turnId ? (heightsByTurnId.get(turnId) ?? 140) : null;
+        });
+      };
+
+      try {
+        flushRowObservations();
+        flushSync();
+        frames.clear();
+        const initialHeight = el.scrollHeight;
+        const onDone = vi.fn();
+        component.smoothScrollToIndex(5, {
+          align: "start",
+          targetSelector: '[data-turn-id="turn-6"]',
+          onDone,
+        });
+        // Target turn-6 was not mounted yet -> enters bounded settle loop.
+        expect(onDone).not.toHaveBeenCalled();
+        expect(frames.size).toBe(1);
+
+        let ts = 100;
+        for (let step = 0; step < 20 && frames.size > 0; step += 1) {
+          flushSync();
+          flushRowObservations();
+          flushSync();
+          const next = frames.entries().next();
+          if (next.done) break;
+          const [id, cb] = next.value;
+          frames.delete(id);
+          cb(ts);
+          ts += 16;
+        }
+        flushRowObservations();
+        flushSync();
+        expect(el.scrollHeight).toBeGreaterThan(initialHeight + 4_000);
+        expect(onDone).toHaveBeenCalledTimes(1);
+        const turn6 = el.querySelector<HTMLElement>('[data-turn-id="turn-6"]');
+        expect(turn6).not.toBeNull();
+        expect(Math.abs(turn6!.getBoundingClientRect().top - 12)).toBeLessThanOrEqual(2);
+
+        // User wheel input during settle cancels immediately without firing onDone.
+        const onCancelledDone = vi.fn();
+        component.smoothScrollToIndex(32, {
+          align: "start",
+          targetSelector: '[data-turn-id="turn-33"]',
+          onDone: onCancelledDone,
+        });
+        expect(frames.size).toBe(1);
+        document.dispatchEvent(new WheelEvent("wheel", { deltaY: -20 }));
+        expect(frames.size).toBe(0);
+        expect(onCancelledDone).not.toHaveBeenCalled();
+      } finally {
+        HTMLElement.prototype.getBoundingClientRect = origRect;
+      }
+    } finally {
+      unmount(component);
+      rafSpy.mockRestore();
+      cafSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
     }
   });
 });

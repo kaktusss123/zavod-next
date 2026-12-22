@@ -88,6 +88,7 @@
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let modelSearchEl = $state<HTMLInputElement | null>(null);
   let menuContentEl = $state<HTMLElement | null>(null);
+  let viewport = $state<{ height: number; bottom: number } | null>(null);
   let modelListEl = $state<HTMLDivElement | null>(null);
   let providerListEl = $state<HTMLDivElement | null>(null);
   let skipCloseFocusRestore = false;
@@ -310,6 +311,35 @@
           onRequestApplyRestart,
       ),
   );
+
+  // A virtual keyboard can shrink the visible area without resizing the layout viewport.
+  $effect(() => {
+    if (!isPhone || !open) return;
+    const view = window.visualViewport;
+    if (!view) return;
+    const syncViewport = () => {
+      viewport = {
+        height: view.height,
+        bottom: window.innerHeight - view.height - view.offsetTop,
+      };
+    };
+    syncViewport();
+    view.addEventListener("resize", syncViewport);
+    view.addEventListener("scroll", syncViewport);
+    return () => {
+      view.removeEventListener("resize", syncViewport);
+      view.removeEventListener("scroll", syncViewport);
+    };
+  });
+
+  function handleCloseAutoFocus(event: Event) {
+    event.preventDefault();
+    if (skipCloseFocusRestore) {
+      skipCloseFocusRestore = false;
+      return;
+    }
+    restoreFocusWithoutTooltip(triggerEl);
+  }
 
   const AUTO_REFRESH_COOLDOWN_MS = 20_000;
   let lastAutoRefreshMs = 0;
@@ -691,52 +721,89 @@
         {/snippet}
       </Popover.Trigger>
 
-      <Popover.Portal>
-        <Popover.Content
-          side={popoverSide}
-          align="end"
-          alignOffset={-4}
-          sideOffset={8}
-          collisionPadding={8}
-          avoidCollisions={true}
-          sticky="always"
-          updatePositionStrategy="always"
-          onOpenAutoFocus={(e) => {
-            e.preventDefault();
-            if (modelSearchEl) {
-              modelSearchEl.focus();
-            } else {
-              menuContentEl?.focus();
-            }
-          }}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            if (skipCloseFocusRestore) {
-              skipCloseFocusRestore = false;
-              return;
-            }
-            restoreFocusWithoutTooltip(triggerEl);
-          }}
-          style="z-index: var({popoverZIndexVar});"
-        >
-          {#snippet child({ wrapperProps, props })}
-            <div
-              {...wrapperProps}
-              style={mergeFloatingStyle(
-                wrapperProps.style,
-                `var(${popoverZIndexVar})`,
-              )}
+      {#if open}
+        <Popover.Portal>
+          {@const menuClass = `flex ${popoverWidthClass} flex-col rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none`}
+          {#if isPhone}
+            <Popover.Close
+              tabindex={-1}
+              aria-label="Закрыть"
+              style="z-index: var({popoverZIndexVar});"
+              class="pointer-events-auto fixed inset-0 bg-[var(--zavod-bg-scrim)]"
+            />
+            <Popover.ContentStatic
+              preventScroll
+              onOpenAutoFocus={(event) => {
+                event.preventDefault();
+                menuContentEl?.focus({ preventScroll: true });
+              }}
+              onCloseAutoFocus={handleCloseAutoFocus}
             >
-              <div
-                {...props}
-                bind:this={menuContentEl}
-                data-testid={menuTestId}
-                style={mergeFloatingStyle(
-                  props.style,
-                  `var(${popoverZIndexVar})`,
-                )}
-                class="flex {popoverWidthClass} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
-              >
+              {#snippet child({ props })}
+                <div
+                  {...props}
+                  bind:this={menuContentEl}
+                  data-testid={menuTestId}
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Модель и рассуждение"
+                  style:z-index={`var(${popoverZIndexVar})`}
+                  style:bottom={`${(viewport?.bottom ?? 0) + 8}px`}
+                  style:max-height={viewport ? `${viewport.height - 16}px` : "calc(100dvh - 16px)"}
+                  class="{menuClass} fixed inset-x-0 mx-auto h-[90dvh] overflow-y-auto overscroll-contain"
+                >
+                  {@render pickerBody()}
+                </div>
+              {/snippet}
+            </Popover.ContentStatic>
+          {:else}
+            <Popover.Content
+              side={popoverSide}
+              align="end"
+              alignOffset={-4}
+              sideOffset={8}
+              collisionPadding={8}
+              avoidCollisions={true}
+              sticky="always"
+              updatePositionStrategy="always"
+              onOpenAutoFocus={(e) => {
+                e.preventDefault();
+                if (modelSearchEl) {
+                  modelSearchEl.focus();
+                } else {
+                  menuContentEl?.focus();
+                }
+              }}
+              onCloseAutoFocus={handleCloseAutoFocus}
+              style="z-index: var({popoverZIndexVar});"
+            >
+              {#snippet child({ wrapperProps, props })}
+                <div
+                  {...wrapperProps}
+                  style={mergeFloatingStyle(
+                    wrapperProps.style,
+                    `var(${popoverZIndexVar})`,
+                  )}
+                >
+                  <div
+                    {...props}
+                    bind:this={menuContentEl}
+                    data-testid={menuTestId}
+                    style={mergeFloatingStyle(
+                      props.style,
+                      `var(${popoverZIndexVar})`,
+                    )}
+                    class="{menuClass} max-h-[min(26.25rem,var(--bits-popover-content-available-height,calc(100dvh-24px)),70vh)] overflow-hidden"
+                  >
+                    {@render pickerBody()}
+                  </div>
+                </div>
+              {/snippet}
+            </Popover.Content>
+          {/if}
+        </Popover.Portal>
+
+        {#snippet pickerBody()}
           {#if hasConflict}
             <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
               <div
@@ -802,18 +869,18 @@
           {/if}
 
           <div
-            class="model-picker-grid grid min-h-0 flex-1"
+            class="model-picker-grid grid flex-1 {isPhone ? 'min-h-48' : 'min-h-0'}"
             data-has-rail={showExecutorRail ? "true" : "false"}
             data-has-providers={showProviderColumn ? "true" : "false"}
             data-has-depth={showRightColumn ? "true" : "false"}
             data-phone={isPhone ? "true" : "false"}
           >
-            {#if showExecutorRail}
+            {#if showExecutorRail || isPhone}
               <aside
-                aria-label="Среда"
+                aria-label={showExecutorRail ? "Среда" : "Модель"}
                 class="model-picker-rail flex flex-col gap-1 border-r border-[#303030] p-[0.4375rem]"
               >
-                {#each capabilitiesList as cap (cap.harness)}
+                {#each showExecutorRail ? capabilitiesList : [] as cap (cap.harness)}
                   {@const active = cap.harness === harness}
                   {@const warning = harnessNotice(cap)}
                   <Tooltip text={cap.harness} detail={warning} placement={isPhone ? "top" : "left"}>
@@ -836,7 +903,17 @@
                       <span class="sr-only">{cap.harness}</span>
                     </button>
                   </Tooltip>
+                {:else}
+                  <span class="self-center px-2 text-sm font-medium">Модель</span>
                 {/each}
+                {#if isPhone}
+                  <Popover.Close
+                    aria-label="Закрыть выбор модели"
+                    class="ml-auto inline-flex size-[44px] items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
+                  >
+                    <Icon name="x" size={18} />
+                  </Popover.Close>
+                {/if}
               </aside>
             {/if}
 
@@ -860,7 +937,7 @@
 
             <section
               aria-label="Модель"
-              class="flex min-h-0 flex-col overflow-hidden p-[0.4375rem]"
+              class="flex min-h-0 flex-col p-[0.4375rem] {isPhone ? 'overflow-y-auto' : 'overflow-hidden'}"
             >
               {#if notice}
                 <div role="status" class="shrink-0 px-2.5 py-2 text-xs leading-snug text-[#efb17e]">{notice}</div>
@@ -954,7 +1031,7 @@
                       bind:this={modelSearchEl}
                       type="search"
                       data-testid="composer-model-search"
-                      placeholder={hasMultiProviders ? "Поиск модели или провайдера" : "Поиск моделей"}
+                      placeholder={hasMultiProviders && !isPhone ? "Поиск модели или провайдера" : "Поиск моделей"}
                       aria-label={hasMultiProviders ? "Поиск модели или провайдера" : "Поиск моделей"}
                       bind:value={modelSearch}
                       class="h-[1.9375rem] min-w-0 flex-1 rounded-[0.4375rem] border-0 bg-[#1d1d1d] px-2 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
@@ -1031,7 +1108,7 @@
                   {/if}
                   <div
                     bind:this={modelListEl}
-                    class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                    class="flex-1 overflow-y-auto {isPhone ? 'min-h-24' : 'min-h-0 overscroll-contain'}"
                   >
                     {#if filteredModels.length === 0}
                       {#if effectiveSelectedProvider && searchMatchedModels.length > 0}
@@ -1265,11 +1342,8 @@
               />
             </div>
           {/if}
-              </div>
-            </div>
-          {/snippet}
-        </Popover.Content>
-      </Popover.Portal>
+        {/snippet}
+      {/if}
     </Popover.Root>
   </Tooltip>
 {/if}

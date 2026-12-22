@@ -278,7 +278,11 @@ func (m *OutboundManager) ConnectCommand(ctx context.Context, req ConnectRequest
 	if err != nil {
 		return OutboundPeerStatus{}, err
 	}
-	if joinResp.HubNodeID != "" && joinResp.HubNodeID == localInfo.NodeID {
+	hubNodeID := strings.TrimSpace(joinResp.HubNodeID)
+	if strings.EqualFold(hubNodeID, "local") {
+		return OutboundPeerStatus{}, fmt.Errorf("%w: remote hub advertised reserved nodeId %q", domain.ErrBadRequest, hubNodeID)
+	}
+	if hubNodeID != "" && hubNodeID == localInfo.NodeID {
 		return OutboundPeerStatus{}, fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest)
 	}
 
@@ -286,7 +290,7 @@ func (m *OutboundManager) ConnectCommand(ctx context.Context, req ConnectRequest
 		PairedAt:   time.Now().UnixNano(),
 		ID:         commandID,
 		PeerID:     strings.TrimSpace(joinResp.PeerID),
-		HubNodeID:  strings.TrimSpace(joinResp.HubNodeID),
+		HubNodeID:  hubNodeID,
 		HubURL:     normalizeHubURL(req.HubURL),
 		Pin:        string(req.Pin),
 		Name:       strings.TrimSpace(joinResp.HubName),
@@ -599,18 +603,20 @@ func (m *OutboundManager) newClient(cfg OutboundPeerConfig, onRemoteInfo func(do
 		return nil, err
 	}
 	return NewClient(ClientConfig{
-		HubURL:           cfg.HubURL,
-		Credential:       cfg.Credential,
-		Engine:           m.engine,
-		Hub:              m.hub,
-		PeerName:         cfg.Name,
-		OnRemoteNodeInfo: onRemoteInfo,
-		HTTPClient:       client,
-		BaseBackoff:      m.baseBackoff,
-		MaxBackoff:       m.maxBackoff,
-		DialTimeout:      m.dialTimeout,
-		WriteTimeout:     m.writeTimeout,
-		Logger:           m.logger,
+		HubURL:            cfg.HubURL,
+		Credential:        cfg.Credential,
+		ExpectedHubNodeID: cfg.HubNodeID,
+		OutboundID:        cfg.ID,
+		Engine:            m.engine,
+		Hub:               m.hub,
+		PeerName:          cfg.Name,
+		OnRemoteNodeInfo:  onRemoteInfo,
+		HTTPClient:        client,
+		BaseBackoff:       m.baseBackoff,
+		MaxBackoff:        m.maxBackoff,
+		DialTimeout:       m.dialTimeout,
+		WriteTimeout:      m.writeTimeout,
+		Logger:            m.logger,
 	})
 }
 

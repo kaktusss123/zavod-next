@@ -748,6 +748,40 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     }
   });
 
+  it("shows a missed reminder on the first sidebar render and acknowledges it on selection", async () => {
+    const stores = createTestStores();
+    const persistSnooze = vi.fn(async () => ({ seq: 2, nodeEpoch: "ep" }));
+    const snooze = new SnoozeStore({ persistSnooze });
+    const until = new Date(Date.now() - 3_600_000).toISOString();
+    const item = makeSummary({ snoozeWokenAt: until });
+    stores.shell.sessionsByNode = { "node-local": [item] };
+    snooze.syncNodeSnapshot("node-local", "ep", 1, [item]);
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws,
+        shell: stores.shell,
+        session: stores.session,
+        archive: stores.archive,
+        snooze,
+        onOpenCreate: vi.fn(),
+        onSelectSession: vi.fn(),
+      },
+    });
+    try {
+      await flushAll();
+      const card = host.querySelector<HTMLElement>('[data-testid="session-card-node-local-sess-1"]')!;
+      expect(card.dataset.snoozeWoken).toBe("true");
+      card.querySelector<HTMLButtonElement>('[data-session-select-btn="true"]')!.click();
+      await flushAll();
+      expect(card.dataset.snoozeWoken).toBeUndefined();
+      expect(persistSnooze).toHaveBeenCalledExactlyOnceWith("node-local", "sess-1", { mode: "ack", until });
+    } finally {
+      unmount(mounted);
+      snooze.destroy();
+    }
+  });
+
   it("keeps card actions visible with amber alarm icon and tooltip text when a timed snooze expires, and clears on card selection", async () => {
     vi.useFakeTimers();
     const start = new Date(2026, 11, 10, 16, 30, 0, 0).getTime();

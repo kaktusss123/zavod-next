@@ -542,7 +542,7 @@ func TestResumeQueueDuringStoppedHandshake(t *testing.T) {
 	defer func() { _ = srv.Close() }()
 	const sessionsURL = "/api/nodes/local/sessions"
 	request := func(url, key, body string) *http.Request {
-		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7420"+url, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")

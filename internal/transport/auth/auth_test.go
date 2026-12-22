@@ -77,15 +77,31 @@ func TestMiddlewareLoopbackCookieBearerAndTrustedLAN(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"mode": p.Mode, "sessionId": p.SessionID})
 	}))
 
-	// 1. Loopback IPv4 & IPv6 bypasses auth without token.
-	for _, addr := range []string{"127.0.0.1:41234", "[::1]:41234"} {
-		req := httptest.NewRequest(http.MethodGet, "/api/nodes", nil)
-		req.RemoteAddr = addr
+	// 1. Loopback IPv4 & IPv6 with loopback Host bypasses auth without token.
+	for _, tc := range []struct {
+		addr string
+		host string
+	}{
+		{addr: "127.0.0.1:41234", host: "127.0.0.1:7420"},
+		{addr: "127.0.0.1:41234", host: "localhost:7420"},
+		{addr: "[::1]:41234", host: "[::1]:7420"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+tc.host+"/api/nodes", nil)
+		req.RemoteAddr = tc.addr
 		rec := httptest.NewRecorder()
 		protected.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("loopback %s: got %d, want 200", addr, rec.Code)
+			t.Fatalf("loopback %s host %s: got %d, want 200", tc.addr, tc.host, rec.Code)
 		}
+	}
+
+	// 1b. DNS rebinding: loopback RemoteAddr with foreign Host must NOT bypass auth.
+	rebindReq := httptest.NewRequest(http.MethodGet, "http://rebind.evil.example:7420/api/nodes", nil)
+	rebindReq.RemoteAddr = "127.0.0.1:41234"
+	rebindRec := httptest.NewRecorder()
+	protected.ServeHTTP(rebindRec, rebindReq)
+	if rebindRec.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback DNS rebinding host: got %d, want 401", rebindRec.Code)
 	}
 
 	// 2. Non-loopback without credentials is rejected even with spoofed X-Forwarded-For.

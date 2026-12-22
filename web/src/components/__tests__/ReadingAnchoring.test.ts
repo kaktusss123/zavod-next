@@ -1,4 +1,4 @@
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import { formatSessionHash } from "../../lib/sessionRoute.js";
@@ -73,6 +73,210 @@ describe("Reading stability on same-address metadata updates and live viewport r
       expect(feed.querySelector('[data-turn-id="turn-1"]')).not.toBeNull();
       expect(scrollTo).not.toHaveBeenCalled();
       expect(feed.scrollTop).toBe(0);
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("lands on the clicked minimap turn across unmeasured tall turns without reconcileLiveAnchor yanking scroll back", async () => {
+    const tallBody = Array.from(
+      { length: 22 },
+      (_, idx) => `Paragraph ${idx + 1} with realistic tall turn height.`,
+    ).join("\n\n");
+    const events = Array.from({ length: 45 }, (_, idx) => {
+      const n = idx + 1;
+      const baseSeq = idx * 3 + 1;
+      return [
+        {
+          seq: baseSeq,
+          sessionId: "s-mm",
+          streamId: "stream-root",
+          turnId: `turn-${n}`,
+          createdAt: "2026-12-06T00:00:00Z",
+          payload: {
+            kind: "message" as const,
+            role: "user" as const,
+            text: `Prompt ${n}`,
+            delta: false,
+          },
+        },
+        {
+          seq: baseSeq + 1,
+          sessionId: "s-mm",
+          streamId: "stream-root",
+          turnId: `turn-${n}`,
+          createdAt: "2026-12-06T00:00:01Z",
+          payload: {
+            kind: "message" as const,
+            role: "assistant" as const,
+            text: `Answer ${n}\n\n${tallBody}`,
+            delta: false,
+          },
+        },
+        {
+          seq: baseSeq + 2,
+          sessionId: "s-mm",
+          streamId: "stream-root",
+          turnId: `turn-${n}`,
+          createdAt: "2026-12-06T00:00:02Z",
+          payload: {
+            kind: "turn" as const,
+            status: "completed" as const,
+          },
+        },
+      ];
+    }).flat();
+
+    const resize = new Map<Element, (height: number) => void>();
+    const pendingInitialObservations = new Set<Element>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        resize.set(target, (blockSize) => {
+          const entry = { target, borderBoxSize: [{ blockSize }] };
+          this.callback([entry as unknown as ResizeObserverEntry], this);
+        });
+        pendingInitialObservations.add(target);
+      }
+      unobserve(target: Element) {
+        resize.delete(target);
+        pendingInitialObservations.delete(target);
+      }
+      disconnect() {}
+    });
+
+    const flushInitialRowMeasures = (): void => {
+      const queued = Array.from(pendingInitialObservations);
+      pendingInitialObservations.clear();
+      for (const target of queued) {
+        if (
+          !(target instanceof HTMLElement) ||
+          !target.isConnected ||
+          target.dataset.index === undefined
+        ) {
+          continue;
+        }
+        const height = Math.round(target.getBoundingClientRect().height);
+        if (height > 0) {
+          resize.get(target)?.(height);
+        }
+      }
+    };
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      frames.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id: number) => {
+      frames.delete(id);
+    });
+
+    const component = mount(StreamFeed, {
+      target: host,
+      props: {
+        streamId: "stream-root",
+        events,
+        streams: [],
+      },
+    });
+
+    try {
+      const feed = getVirtualFeed();
+      const pendingScrolls: Array<() => void> = [];
+      let top = feed.scrollTop;
+      Object.defineProperty(feed, "scrollTop", {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          const maxTop = Math.max(0, feed.scrollHeight - feed.clientHeight);
+          const next = Math.max(0, Math.min(value, maxTop));
+          if (next !== top) {
+            top = next;
+            pendingScrolls.push(() => feed.dispatchEvent(new Event("scroll")));
+          }
+        },
+      });
+      feed.scrollTo = ((arg: ScrollToOptions | number, y?: number) => {
+        const reqTop = typeof arg === "number" ? (y ?? 0) : (arg.top ?? 0);
+        feed.scrollTop = reqTop;
+      }) as typeof feed.scrollTo;
+
+      // Give the feed wrapper enough width for the persistent minimap to render.
+      const wrapper = host.querySelector<HTMLElement>('[data-testid="stream-feed"]')!;
+      const col = feed.querySelector<HTMLElement>(".zavod-column-shell");
+      vi.spyOn(wrapper, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 50, 1200, 700),
+      );
+      if (col) {
+        vi.spyOn(col, "getBoundingClientRect").mockImplementation(
+          () => new DOMRect(120, 50, 960, 700),
+        );
+      }
+      resize.get(wrapper)?.(700);
+      flushSync();
+
+      const marks = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[data-testid="minimap-mark"]'),
+      );
+      const targetMark = marks.find((m) => m.dataset.entryId === "turn-10");
+      expect(targetMark).toBeDefined();
+
+      frames.clear();
+      pendingScrolls.length = 0;
+      flushInitialRowMeasures();
+      flushSync();
+      const initialHeight = feed.scrollHeight;
+      targetMark!.click();
+      flushSync();
+
+      let ts = 1000;
+      for (let step = 0; step < 80 && frames.size > 0; step += 1) {
+        flushInitialRowMeasures();
+        flushSync();
+        while (pendingScrolls.length > 0) {
+          pendingScrolls.shift()!();
+        }
+        const next = frames.entries().next();
+        if (next.done) break;
+        const [id, cb] = next.value;
+        frames.delete(id);
+        cb(ts);
+        flushSync();
+        ts += 24;
+      }
+      flushInitialRowMeasures();
+      flushSync();
+      while (pendingScrolls.length > 0) {
+        pendingScrolls.shift()!();
+      }
+      await tick();
+      flushSync();
+
+      // Confirm intermediate unmeasured rows actually reported real heights
+      // (>1200px vs 140px estimate) via ResizeObserver during the jump, and
+      // finalizeJump updated in-view minimap highlights.
+      expect(feed.scrollHeight).toBeGreaterThan(initialHeight + 10_000);
+      expect(targetMark!.dataset.inView).toBe("true");
+
+      const turn10 = feed.querySelector<HTMLElement>('[data-turn-id="turn-10"]');
+      expect(turn10).not.toBeNull();
+      const turn10Offset =
+        turn10!.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      expect(Math.abs(turn10Offset - 12)).toBeLessThanOrEqual(4);
+
+      // Post-jump reading anchoring (#139) still holds: resizing an earlier turn
+      // strictly above the viewport keeps turn-10 steady in place.
+      const earlierRow = feed.querySelector<HTMLElement>('[data-index="7"]');
+      expect(earlierRow).not.toBeNull();
+      const prevHeight = earlierRow!.getBoundingClientRect().height;
+      resize.get(earlierRow!)?.(prevHeight + 240);
+      flushSync();
+      const afterResizeOffset =
+        turn10!.getBoundingClientRect().top - feed.getBoundingClientRect().top;
+      expect(Math.abs(afterResizeOffset - turn10Offset)).toBeLessThanOrEqual(2);
     } finally {
       await unmount(component);
     }

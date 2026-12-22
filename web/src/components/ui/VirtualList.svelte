@@ -63,13 +63,17 @@
     return items.findIndex((item, idx) => getItemKey(item, idx) === vItem.key);
   }
 
+  const MAX_SMOOTH_SETTLE_FRAMES = 16;
+  const SMOOTH_SETTLE_TOLERANCE_PX = 1.5;
+
   let virtualizer = $state.raw<Virtualizer<HTMLDivElement, HTMLElement> | null>(null);
   let prevTotalSize = 0;
   let prevItemsLength = 0;
-  let jumpingToBottom = false;
   let restoring = false;
   let programmaticScroll = false;
   const bottomTolerance = 64;
+  let smoothScrolling = false;
+  let smoothScrollVirtualizer: Virtualizer<HTMLDivElement, HTMLElement> | null = null;
   let lastScrollTop = 0;
   let lastClientWidth = 0;
   let lastClientHeight = 0;
@@ -96,7 +100,11 @@
       removeSmoothCancelListeners();
       removeSmoothCancelListeners = null;
     }
-    jumpingToBottom = false;
+    smoothScrolling = false;
+    if (smoothScrollVirtualizer) {
+      smoothScrollVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined;
+      smoothScrollVirtualizer = null;
+    }
   }
 
   function applyProgrammaticScrollTop(top: number): void {
@@ -122,11 +130,21 @@
 
   function runSmoothScroll(
     getDestination: () => number,
-    options?: { readonly isJumpToBottom?: boolean; readonly onDone?: () => void },
+    options?: {
+      readonly isTargetReady?: () => boolean;
+      readonly onDone?: () => void;
+    },
   ): void {
     const el = scrollElement;
     if (!el) return;
     cancelSmoothScroll();
+    const inst = virtualizer;
+    inst?.cancelScroll();
+    const isTargetReady = options?.isTargetReady;
+    const isSettledNow = (): boolean =>
+      (isTargetReady ? isTargetReady() : true) &&
+      Math.abs(el.scrollTop - Math.max(0, getDestination())) <= SMOOTH_SETTLE_TOLERANCE_PX;
+
     const start = el.scrollTop;
     const initialTarget = Math.max(0, getDestination());
     const distance = Math.abs(initialTarget - start);
@@ -134,12 +152,23 @@
 
     if (duration === 0 || typeof requestAnimationFrame !== "function") {
       applyProgrammaticScrollTop(initialTarget);
-      options?.onDone?.();
-      return;
+      if (
+        typeof requestAnimationFrame !== "function" ||
+        !isTargetReady ||
+        isSettledNow()
+      ) {
+        options?.onDone?.();
+        return;
+      }
     }
 
-    if (options?.isJumpToBottom) {
-      jumpingToBottom = true;
+    // Keep internal virtualizer size-change scroll adjustments off during
+    // animated jumps so unmeasured intermediate rows neither jerk scrollTop
+    // backward nor trigger false user-scroll anchor captures.
+    smoothScrolling = true;
+    if (inst) {
+      inst.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+      smoothScrollVirtualizer = inst;
     }
 
     const cancelOnInput = (): void => {
@@ -162,25 +191,62 @@
       }
     };
 
+    const finish = (): void => {
+      cancelSmoothScroll();
+      options?.onDone?.();
+    };
+
     let began: number | null = null;
+    let settling = duration === 0;
+    let settleFrames = 0;
+    let stableFrames = 0;
     const step = (now: number): void => {
       if (!scrollElement || scrollElement !== el || !el.isConnected) {
         cancelSmoothScroll();
         return;
       }
-      if (began === null) {
-        began = now;
-      }
-      const t = Math.min(1, Math.max(0, (now - began) / duration));
-      const eased = t * t * (3 - 2 * t);
-      const target = Math.max(0, getDestination());
-      applyProgrammaticScrollTop(start + (target - start) * eased);
-      if (t < 1) {
+      if (!settling) {
+        if (began === null) {
+          began = now;
+        }
+        const t = Math.min(1, Math.max(0, (now - began) / duration));
+        const eased = t * t * (3 - 2 * t);
+        const target = Math.max(0, getDestination());
+        applyProgrammaticScrollTop(start + (target - start) * eased);
+        if (t < 1) {
+          smoothRafId = requestAnimationFrame(step);
+          return;
+        }
+        if (!isTargetReady || isSettledNow()) {
+          finish();
+          return;
+        }
+        settling = true;
         smoothRafId = requestAnimationFrame(step);
-      } else {
-        cancelSmoothScroll();
-        options?.onDone?.();
+        return;
       }
+
+      const target = Math.max(0, getDestination());
+      if (
+        isTargetReady &&
+        isTargetReady() &&
+        Math.abs(el.scrollTop - target) <= SMOOTH_SETTLE_TOLERANCE_PX
+      ) {
+        stableFrames += 1;
+        if (stableFrames >= 2) {
+          finish();
+          return;
+        }
+      } else {
+        stableFrames = 0;
+        applyProgrammaticScrollTop(target);
+      }
+      settleFrames += 1;
+      if (settleFrames >= MAX_SMOOTH_SETTLE_FRAMES) {
+        finish();
+        return;
+      }
+      smoothRafId = requestAnimationFrame(step);
     };
     smoothRafId = requestAnimationFrame(step);
   }
@@ -207,7 +273,6 @@
       Math.max(0, Math.max(el.scrollHeight, totalSize) - el.clientHeight);
     if (smooth) {
       runSmoothScroll(getTargetTop, {
-        isJumpToBottom: true,
         onDone: () => updatePinned(true),
       });
     } else {
@@ -227,7 +292,7 @@
     const el = scrollElement;
     if (!el || !followBottom) return;
     const currentTop = el.scrollTop;
-    if (restoring || programmaticScroll) {
+    if (restoring || programmaticScroll || smoothScrolling) {
       lastScrollTop = currentTop;
       return;
     }
@@ -255,18 +320,6 @@
     }
     const contentHeight = Math.max(el.scrollHeight, totalSize);
     const distanceFromBottom = contentHeight - currentTop - el.clientHeight;
-    if (jumpingToBottom) {
-      if (distanceFromBottom <= bottomTolerance) {
-        jumpingToBottom = false;
-        updatePinned(true);
-      } else if (currentTop < lastScrollTop - 1) {
-        jumpingToBottom = false;
-        updatePinned(false);
-      }
-      lastScrollTop = currentTop;
-      onUserScroll?.();
-      return;
-    }
     if (pinnedToBottom) {
       // A temporary clamp can arrive after both content and viewport grow.
       // Keep the previous bottom as the anchor so small upward steps add up.
@@ -415,7 +468,15 @@
         updatePinned(false);
       }
     }
+    const isTargetReady =
+      index >= 0 && index < items.length
+        ? (): boolean =>
+            selector
+              ? el.querySelector(selector) !== null
+              : el.querySelector(`[data-index="${index}"]`) !== null
+        : undefined;
     runSmoothScroll(getTargetTop, {
+      isTargetReady,
       onDone: () => {
         syncPinnedForTop(el.scrollTop);
         options?.onDone?.();
@@ -500,7 +561,7 @@
       if (nextHeight !== prevHeight) {
         // A shorter draft can expose the very end without another scroll.
         // Retire the reading anchor only when the end is actually visible.
-        if (followBottom && !pinnedToBottom && !restoring && !jumpingToBottom &&
+        if (followBottom && !pinnedToBottom && !restoring && !smoothScrolling &&
             prevHeight > 0 && nextHeight > prevHeight && el.scrollHeight - nextHeight - el.scrollTop <= 1) {
           lastScrollTop = el.scrollTop;
           updatePinned(true);
@@ -565,7 +626,18 @@
         },
         initialOffset,
         overscan: initialOverscan,
-        scrollToFn: elementScroll,
+        scrollToFn: (offset, options, instance) => {
+          const prevProgrammatic = programmaticScroll;
+          programmaticScroll = true;
+          try {
+            elementScroll(offset, options, instance);
+            lastClientWidth = el.clientWidth;
+            lastClientHeight = el.clientHeight;
+            lastScrollTop = el.scrollTop;
+          } finally {
+            programmaticScroll = prevProgrammatic;
+          }
+        },
         observeElementRect,
         observeElementOffset,
         measureElement: measureItemElement,

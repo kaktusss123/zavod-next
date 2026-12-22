@@ -571,7 +571,7 @@ func (s *Store) beginQueuedDeliveryTx(
 	if err != nil {
 		return nil, err
 	}
-	if _, err := clearSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
+	if _, err := clearActiveSessionSnoozeTx(ctx, q, sessionID, nowStr); err != nil {
 		return nil, err
 	}
 
@@ -784,7 +784,7 @@ func (s *Store) CoalesceSubagentWake(
 			if err != nil {
 				return err
 			}
-			if _, err := clearSessionSnoozeTx(ctx, q, cmd.ParentSessionID, nowStr); err != nil {
+			if _, err := clearActiveSessionSnoozeTx(ctx, q, cmd.ParentSessionID, nowStr); err != nil {
 				return err
 			}
 		}

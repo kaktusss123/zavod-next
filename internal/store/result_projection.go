@@ -59,7 +59,7 @@ func (s *Store) applyResultProjectionTx(ctx context.Context, q *db.Queries, ev d
 	if ev.Kind == domain.StreamEventKindTurn &&
 		state.ResultStatus == string(domain.SessionResultStatusFailed) &&
 		state.ResultTurnID == ev.TurnID {
-		if _, err := clearSessionSnoozeTx(ctx, q, ev.SessionID, formatTime(ev.CreatedAt)); err != nil {
+		if _, err := clearActiveSessionSnoozeTx(ctx, q, ev.SessionID, formatTime(ev.CreatedAt)); err != nil {
 			return err
 		}
 	}

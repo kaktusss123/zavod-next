@@ -10,6 +10,25 @@ import (
 	"database/sql"
 )
 
+const clearActiveSessionSnooze = `-- name: ClearActiveSessionSnooze :execrows
+DELETE FROM session_snoozes
+WHERE session_id = ? AND woken = 0
+  AND (snooze_indefinite = 1 OR snoozed_until > strftime('%Y-%m-%dT%H:%M:%fZ', ?2))
+`
+
+type ClearActiveSessionSnoozeParams struct {
+	SessionID string
+	Now       interface{}
+}
+
+func (q *Queries) ClearActiveSessionSnooze(ctx context.Context, arg ClearActiveSessionSnoozeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearActiveSessionSnooze, arg.SessionID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const clearSessionArchivedAt = `-- name: ClearSessionArchivedAt :execrows
 UPDATE sessions
 SET archived_at = NULL, updated_at = ?
@@ -104,6 +123,7 @@ JOIN sessions s ON s.id = sn.session_id
 WHERE s.deleted_at IS NULL
   AND sn.snoozed_until IS NOT NULL
   AND sn.snooze_indefinite = 0
+  AND sn.woken = 0
 ORDER BY sn.snoozed_until ASC
 LIMIT 1
 `
@@ -323,7 +343,7 @@ func (q *Queries) GetSessionResultProjection(ctx context.Context, sessionID stri
 }
 
 const getSessionSnooze = `-- name: GetSessionSnooze :one
-SELECT snoozed_until, snooze_indefinite
+SELECT snoozed_until, snooze_indefinite, woken
 FROM session_snoozes
 WHERE session_id = ?
 `
@@ -331,17 +351,18 @@ WHERE session_id = ?
 type GetSessionSnoozeRow struct {
 	SnoozedUntil     sql.NullString
 	SnoozeIndefinite int64
+	Woken            int64
 }
 
 func (q *Queries) GetSessionSnooze(ctx context.Context, sessionID string) (GetSessionSnoozeRow, error) {
 	row := q.db.QueryRowContext(ctx, getSessionSnooze, sessionID)
 	var i GetSessionSnoozeRow
-	err := row.Scan(&i.SnoozedUntil, &i.SnoozeIndefinite)
+	err := row.Scan(&i.SnoozedUntil, &i.SnoozeIndefinite, &i.Woken)
 	return i, err
 }
 
 const getShellSession = `-- name: GetShellSession :one
-SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_woken, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE id = ?
 `
 
@@ -358,6 +379,7 @@ func (q *Queries) GetShellSession(ctx context.Context, id string) (ShellSessionS
 		&i.QueuePaused,
 		&i.ArchivedAt,
 		&i.SnoozedUntil,
+		&i.SnoozeWoken,
 		&i.SnoozeIndefinite,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -500,7 +522,7 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 }
 
 const listAllShellSessions = `-- name: ListAllShellSessions :many
-SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_woken, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 ORDER BY updated_at DESC, id ASC
 `
 
@@ -523,6 +545,7 @@ func (q *Queries) ListAllShellSessions(ctx context.Context) ([]ShellSessionSumma
 			&i.QueuePaused,
 			&i.ArchivedAt,
 			&i.SnoozedUntil,
+			&i.SnoozeWoken,
 			&i.SnoozeIndefinite,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -562,6 +585,7 @@ JOIN sessions s ON s.id = sn.session_id
 WHERE s.deleted_at IS NULL
   AND sn.snoozed_until IS NOT NULL
   AND sn.snooze_indefinite = 0
+  AND sn.woken = 0
   AND sn.snoozed_until <= ?
 ORDER BY sn.snoozed_until ASC, sn.session_id ASC
 `
@@ -732,7 +756,7 @@ func (q *Queries) ListSessionsNeedingResultProjectionSync(ctx context.Context) (
 }
 
 const listShellSessions = `-- name: ListShellSessions :many
-SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_woken, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE kind <> 'subagent'
 ORDER BY updated_at DESC, id ASC
 `
@@ -756,6 +780,7 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 			&i.QueuePaused,
 			&i.ArchivedAt,
 			&i.SnoozedUntil,
+			&i.SnoozeWoken,
 			&i.SnoozeIndefinite,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -789,7 +814,7 @@ func (q *Queries) ListShellSessions(ctx context.Context) ([]ShellSessionSummary,
 }
 
 const listShellUpserts = `-- name: ListShellUpserts :many
-SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
+SELECT id, title, harness, status, kind, parent_session_id, queue_paused, archived_at, snoozed_until, snooze_woken, snooze_indefinite, created_at, updated_at, status_changed_at, has_uncertain, pending_dialogs_count, queued_count, archive_revision, has_live_dialog, has_dispatching, has_queued_message, has_non_runnable_queue, project_count, first_project_name, result_turn_id, result_status, result_text, running_subagents FROM shell_session_summaries
 WHERE id IN (?1, ?2)
 ORDER BY id = ?1 DESC
 `
@@ -818,6 +843,7 @@ func (q *Queries) ListShellUpserts(ctx context.Context, arg ListShellUpsertsPara
 			&i.QueuePaused,
 			&i.ArchivedAt,
 			&i.SnoozedUntil,
+			&i.SnoozeWoken,
 			&i.SnoozeIndefinite,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -878,6 +904,20 @@ func (q *Queries) MarkActiveSessionsInterrupted(ctx context.Context, updatedAt s
 		return nil, err
 	}
 	return items, nil
+}
+
+const markSessionSnoozeWoken = `-- name: MarkSessionSnoozeWoken :exec
+UPDATE session_snoozes SET woken = 1, updated_at = ? WHERE session_id = ?
+`
+
+type MarkSessionSnoozeWokenParams struct {
+	UpdatedAt string
+	SessionID string
+}
+
+func (q *Queries) MarkSessionSnoozeWoken(ctx context.Context, arg MarkSessionSnoozeWokenParams) error {
+	_, err := q.db.ExecContext(ctx, markSessionSnoozeWoken, arg.UpdatedAt, arg.SessionID)
+	return err
 }
 
 const preserveDeletedCreateCommands = `-- name: PreserveDeletedCreateCommands :exec
@@ -1196,6 +1236,7 @@ VALUES (?, ?, ?, ?)
 ON CONFLICT(session_id) DO UPDATE SET
     snoozed_until = excluded.snoozed_until,
     snooze_indefinite = excluded.snooze_indefinite,
+    woken = 0,
     updated_at = excluded.updated_at
 `
 

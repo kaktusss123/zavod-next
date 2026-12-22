@@ -100,7 +100,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 		}
 		now := s.now()
 		if shouldWakeSnooze {
-			if _, err := clearSessionSnoozeTx(ctx, q, row.SessionID, formatTime(now)); err != nil {
+			if _, err := clearActiveSessionSnoozeTx(ctx, q, row.SessionID, formatTime(now)); err != nil {
 				return err
 			}
 		}
@@ -294,7 +294,33 @@ func (s *Store) AppendEvents(
 	if err != nil {
 		return nil, err
 	}
+	if len(out) >= historyChunkMinRawRows {
+		s.scheduleHistoryCompaction(sessionID)
+	} else {
+		for _, ev := range out {
+			if isTerminalTurnEvent(ev) {
+				s.scheduleHistoryCompaction(sessionID)
+				break
+			}
+		}
+	}
 	return out, nil
+}
+
+func isTerminalTurnEvent(ev domain.StreamEvent) bool {
+	if ev.Kind != domain.StreamEventKindTurn {
+		return false
+	}
+	var p domain.TurnEventPayload
+	if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+		return false
+	}
+	if p.DeliveryAttemptID != "" || p.DeliveryEvidence != "" || p.DeliveryState != "" {
+		return false
+	}
+	return p.Status == domain.TurnStatusCompleted ||
+		p.Status == domain.TurnStatusFailed ||
+		p.Status == domain.TurnStatusInterrupted
 }
 
 func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (domain.SessionSnapshot, error) {

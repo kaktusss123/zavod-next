@@ -67,7 +67,7 @@ func TestEngineSnoozeWakeLoopPublishesShellDelta(t *testing.T) {
 				}
 				if u.SnoozedUntil != nil {
 					sawSnoozed = true
-				} else if sawSnoozed {
+				} else if sawSnoozed && u.SnoozeWokenAt != nil && u.SnoozeWokenAt.UnixMilli() == until.UnixMilli() {
 					sawWoken = true
 				}
 			}

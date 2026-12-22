@@ -36,6 +36,7 @@ type peerConn struct {
 	historyPages bool
 	fileStreams  bool
 	outbound     bool
+	outboundID   string
 	writeMu      sync.Mutex
 
 	responder   *localResponder

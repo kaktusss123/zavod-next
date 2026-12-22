@@ -590,29 +590,50 @@ func (c *historyEventCompactor) build() ([]domain.StreamEvent, error) {
 		ev := entry.event
 		if entry.dirty {
 			var (
-				raw []byte
-				err error
+				raw        []byte
+				err        error
+				normalized bool
 			)
 			switch {
 			case entry.toolPayload != nil:
+				entry.toolPayload.Kind = domain.StreamEventKindToolCall
 				raw, err = json.Marshal(entry.toolPayload)
+				normalized = len(entry.toolPayload.ChildOutcomes) == 0 && entry.toolPayload.SecretFile == nil
 			case entry.msgPayload != nil:
+				entry.msgPayload.Kind = domain.StreamEventKindMessage
 				if entry.textBuf != nil {
 					entry.msgPayload.Text = entry.textBuf.String()
 				}
 				raw, err = json.Marshal(entry.msgPayload)
+				normalized = canFastPassMessagePayload(entry.msgPayload)
 			case entry.thinkPayload != nil:
+				entry.thinkPayload.Kind = domain.StreamEventKindThinking
 				if entry.textBuf != nil {
 					entry.thinkPayload.Text = entry.textBuf.String()
 				}
 				raw, err = json.Marshal(entry.thinkPayload)
+				normalized = true
 			}
 			if err != nil {
 				return nil, err
 			}
 			ev.PayloadJSON = raw
+			ev.NormalizedPayload = normalized
 		}
 		out = append(out, ev)
 	}
 	return out, nil
+}
+
+func canFastPassMessagePayload(p *domain.MessageEventPayload) bool {
+	if p == nil || len(p.Attachments) > 0 || len(p.SecretFiles) > 0 || p.SavedSettings != nil {
+		return false
+	}
+	if p.Phase != "" && p.Phase != domain.MessagePhaseCommentary && p.Phase != domain.MessagePhaseFinalAnswer {
+		return false
+	}
+	if p.Origin != "" && p.Origin != domain.MessageOriginUpdateResume && p.Origin != domain.MessageOriginSubagentWake {
+		return false
+	}
+	return true
 }

@@ -280,6 +280,12 @@ func (s *Service) joinPeerForHub(ctx context.Context, inviteToken, peerID, name,
 	}
 	trimmedPeerID := strings.TrimSpace(peerID)
 	trimmedHubID := strings.TrimSpace(hubNodeID)
+	if strings.EqualFold(trimmedPeerID, "local") {
+		if err := s.store.VerifyPeerInvite(ctx, HashToken(inviteToken)); err != nil {
+			return domain.Peer{}, "", err
+		}
+		return domain.Peer{}, "", fmt.Errorf("%w: peer nodeId %q is reserved", domain.ErrBadRequest, trimmedPeerID)
+	}
 	if trimmedHubID != "" && trimmedPeerID == trimmedHubID {
 		if err := s.store.VerifyPeerInvite(ctx, HashToken(inviteToken)); err != nil {
 			return domain.Peer{}, "", err

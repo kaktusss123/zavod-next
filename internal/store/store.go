@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -90,6 +91,14 @@ type Store struct {
 	hasCRQs           atomic.Bool
 	clock             func() time.Time
 	intakeKeyPath     string
+
+	compactMu      sync.Mutex
+	compactQueue   []string
+	compactPending map[string]struct{}
+	compactWake    chan struct{}
+	compactCancel  context.CancelFunc
+	compactDone    chan struct{}
+	compactClosed  bool
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -182,6 +191,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 
 // Close closes all SQLite connection pools.
 func (s *Store) Close() error {
+	s.stopBackgroundHistoryCompaction()
 	var errs []error
 	if s.historyReaders != nil {
 		if err := s.historyReaders.Close(); err != nil {
@@ -350,6 +360,9 @@ func (s *Store) appendEventWithSecretMetaTx(
 			SecretToolCallID: secretToolCallID,
 		}); err != nil {
 			return domain.StreamEvent{}, mapSQLiteErr(err, "insert secret stream event")
+		}
+		if err := q.DeleteSessionHistoryChunks(ctx, sessionID); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "invalidate history chunks on secret mark")
 		}
 	}
 

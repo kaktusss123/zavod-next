@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	historyPageTarget     = 2 << 20
-	historyPageRows       = 1024
-	historyScanBatchRows  = 1024
-	historyPageMaxRawRows = 16384
+	historyPageTarget          = 2 << 20
+	historyPageRows            = 4096
+	historyScanBatchRows       = 1024
+	historyPageMaxRawRows      = 32768
+	historyInlineBaselineLimit = 256 << 10
 )
 
 var _ domain.SessionHistoryReader = (*Store)(nil)
@@ -27,7 +28,7 @@ var _ domain.SessionHistoryReader = (*Store)(nil)
 func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(domain.SessionHistoryPage) error) (err error) {
 	spool := historyBaselineSpool{budget: &s.historySpoolBytes}
 	defer func() { err = errors.Join(err, spool.Close()) }()
-	header, tip, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
+	header, tip, secretVer, inlineBaseline, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
 	if err != nil {
 		return err
 	}
@@ -37,8 +38,10 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 	if err := send(header); err != nil {
 		return err
 	}
-	if err := sendHistoryBaseline(ctx, &spool, send); err != nil {
-		return err
+	if !inlineBaseline {
+		if err := sendHistoryBaseline(ctx, &spool, send); err != nil {
+			return err
+		}
 	}
 	if err := spool.Close(); err != nil {
 		return err
@@ -49,7 +52,33 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 	// of concurrent commits or acknowledgement delays.
 	openThinking := make(map[string]bool)
 	dropEmptyThinking := header.BaseSeq == 0
-	for next := header.BaseSeq; next < tip; {
+	useChunks := header.BaseSeq == 0 && opts.DeferToolBodies
+	next := header.BaseSeq
+	rawTailScanned := 0
+
+	if useChunks {
+		for next < tip {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			events, nextSeq, ok, err := s.readPersistedHistoryChunk(ctx, sessionID, next, tip, secretVer, openThinking)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				break
+			}
+			next = nextSeq
+			if len(events) == 0 {
+				continue
+			}
+			if err := send(domain.SessionHistoryPage{Events: events}); err != nil {
+				return err
+			}
+		}
+	}
+
+	for next < tip {
 		events, nextSeq, rawScanned, err := s.readHistoryEventPage(ctx, sessionID, next, tip, opts, dropEmptyThinking, openThinking)
 		if err != nil {
 			return err
@@ -59,6 +88,7 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 			// the incomplete snapshot as done.
 			return fmt.Errorf("session %q deleted during history read: %w", sessionID, domain.ErrNotFound)
 		}
+		rawTailScanned += rawScanned
 		next = nextSeq
 		if len(events) == 0 {
 			continue
@@ -67,30 +97,37 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 			return err
 		}
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if useChunks && rawTailScanned >= historyChunkMinRawRows {
+		s.scheduleHistoryCompaction(sessionID)
+	}
+	return nil
 }
 
-func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, spool io.Writer) (domain.SessionHistoryPage, int64, error) {
+func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, spool io.Writer) (domain.SessionHistoryPage, int64, int64, bool, error) {
 	var header domain.SessionHistoryPage
 	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	q := db.New(tx)
 	meta, err := q.GetNodeMeta(ctx)
 	if err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
 	session, err := getSessionAtTx(ctx, tx, q, sessionID, s.now())
 	if err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
 	secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
 	if err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
+	secretVer := secrets.fingerprint()
 	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq || secrets.requiresBaseline(afterSeq) {
 		afterSeq = 0
 	}
@@ -99,41 +136,119 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	}
 	var tip int64
 	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
 	if tip > afterSeq {
 		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, afterSeq, tip)
 		if err != nil {
-			return header, 0, err
+			return header, 0, 0, false, err
 		}
 	}
 
 	encoder := gob.NewEncoder(spool)
-	if err := streamHistoryRows(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
+	inlineBytes := 0
+	inlineOK := true
+	var (
+		inlineStreams  []domain.Stream
+		inlineQueue    []domain.QueuedMessage
+		inlineDialogs  []domain.Dialog
+		inlineProjects []domain.ProjectRef
+	)
+	flushInlineToSpool := func() error {
+		if !inlineOK {
+			return nil
+		}
+		inlineOK = false
+		if len(inlineStreams) > 0 {
+			if err := encoder.Encode(domain.SessionHistoryPage{Streams: inlineStreams}); err != nil {
+				return err
+			}
+			inlineStreams = nil
+		}
+		if len(inlineQueue) > 0 {
+			if err := encoder.Encode(domain.SessionHistoryPage{Queue: inlineQueue}); err != nil {
+				return err
+			}
+			inlineQueue = nil
+		}
+		if len(inlineDialogs) > 0 {
+			if err := encoder.Encode(domain.SessionHistoryPage{Dialogs: inlineDialogs}); err != nil {
+				return err
+			}
+			inlineDialogs = nil
+		}
+		if len(inlineProjects) > 0 {
+			if err := encoder.Encode(domain.SessionHistoryPage{Projects: inlineProjects}); err != nil {
+				return err
+			}
+			inlineProjects = nil
+		}
+		return nil
+	}
+
+	if err := streamBaselineCollection(ctx, tx, historyStreamsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Stream, error) {
 		return scanHistoryStream(rows, secrets)
-	}, estimateStreamBytes, func(items []domain.Stream) error {
+	}, estimateStreamBytes, &inlineOK, &inlineBytes, &inlineStreams, flushInlineToSpool, func(items []domain.Stream) error {
 		return encoder.Encode(domain.SessionHistoryPage{Streams: items})
 	}); err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, estimateQueuedMessageBytes, func(items []domain.QueuedMessage) error {
+	if err := streamBaselineCollection(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, estimateQueuedMessageBytes, &inlineOK, &inlineBytes, &inlineQueue, flushInlineToSpool, func(items []domain.QueuedMessage) error {
 		return encoder.Encode(domain.SessionHistoryPage{Queue: items})
 	}); err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
+	if err := streamBaselineCollection(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
 		return scanHistoryDialog(rows, secrets)
-	}, estimateDialogBytes, func(items []domain.Dialog) error {
+	}, estimateDialogBytes, &inlineOK, &inlineBytes, &inlineDialogs, flushInlineToSpool, func(items []domain.Dialog) error {
 		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
-	if err := streamHistoryRows(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, estimateProjectBytes, func(items []domain.ProjectRef) error {
+	if err := streamBaselineCollection(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, estimateProjectBytes, &inlineOK, &inlineBytes, &inlineProjects, flushInlineToSpool, func(items []domain.ProjectRef) error {
 		return encoder.Encode(domain.SessionHistoryPage{Projects: items})
 	}); err != nil {
-		return header, 0, err
+		return header, 0, 0, false, err
 	}
-	return header, tip, tx.Commit()
+	if inlineOK {
+		header.Streams = inlineStreams
+		header.Queue = inlineQueue
+		header.Dialogs = inlineDialogs
+		header.Projects = inlineProjects
+	}
+	return header, tip, secretVer, inlineOK, tx.Commit()
+}
+
+func streamBaselineCollection[T any](
+	ctx context.Context,
+	tx *sql.Tx,
+	query string,
+	args []any,
+	scan func(*sql.Rows) (T, error),
+	sizeOf func(T) int,
+	inlineOK *bool,
+	inlineBytes *int,
+	inlineDst *[]T,
+	flushInline func() error,
+	writeSpool func([]T) error,
+) error {
+	return streamHistoryRows(ctx, tx, query, args, scan, sizeOf, func(items []T) error {
+		if *inlineOK {
+			pageBytes := 0
+			for _, item := range items {
+				pageBytes += sizeOf(item)
+			}
+			if *inlineBytes+pageBytes <= historyInlineBaselineLimit {
+				*inlineDst = append(*inlineDst, items...)
+				*inlineBytes += pageBytes
+				return nil
+			}
+			if err := flushInline(); err != nil {
+				return err
+			}
+		}
+		return writeSpool(items)
+	})
 }
 
 // A continuous suffix keeps boundaries between adjacent streaming messages.

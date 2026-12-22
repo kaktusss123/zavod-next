@@ -183,7 +183,96 @@ func (i *Inspector) runGit(ctx context.Context, vp *verifiedProject, maxOutBytes
 	return i.runGitWithTimeout(ctx, vp, i.gitTimeout, maxOutBytes, args...)
 }
 
+var errUnsafeGitConfig = errors.New("unsafe repository git config")
+
+func isUnsafeGitConfigKey(key string) bool {
+	key = strings.ToLower(key)
+	return key == "core.worktree" ||
+		key == "extensions.worktreeconfig" ||
+		key == "core.alternaterefscommand" ||
+		strings.HasPrefix(key, "include.") ||
+		strings.HasPrefix(key, "includeif.") ||
+		strings.HasPrefix(key, "filter.") ||
+		strings.HasSuffix(key, ".mergeoptions") ||
+		strings.HasSuffix(key, ".driver")
+}
+
+func (i *Inspector) ensureSafeGitConfig(ctx context.Context, vp *verifiedProject) (string, error) {
+	if vp == nil || vp.kind == domain.ProjectKindDir {
+		return "", nil
+	}
+	vp.configMu.Lock()
+	defer vp.configMu.Unlock()
+	if vp.configDone {
+		return vp.configOutput, vp.configErr
+	}
+
+	var configPath string
+	switch vp.kind {
+	case domain.ProjectKindRepo:
+		if info, err := vp.root.Lstat(".git/config"); err != nil || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: repository .git/config must be a regular file", domain.ErrForbidden)
+		}
+		if _, err := vp.root.Lstat(".git/commondir"); !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: regular repository must not contain .git/commondir", domain.ErrForbidden)
+		}
+		configPath = filepath.Join(vp.canonicalPath, ".git", "config")
+	case domain.ProjectKindWorktree:
+		commonDir := commonGitDirPath(vp)
+		if commonDir == "" {
+			return "", fmt.Errorf("%w: linked worktree missing common git directory", domain.ErrForbidden)
+		}
+		commonRoot, err := os.OpenRoot(commonDir)
+		if err != nil {
+			return "", fmt.Errorf("%w: open worktree common git dir: %w", domain.ErrForbidden, err)
+		}
+		info, statErr := commonRoot.Lstat("config")
+		_ = commonRoot.Close()
+		if statErr != nil || !info.Mode().IsRegular() {
+			return "", fmt.Errorf("%w: repository git config must be a regular file", domain.ErrForbidden)
+		}
+		configPath = filepath.Join(commonDir, "config")
+	default:
+		return "", domain.ErrForbidden
+	}
+
+	res, err := i.runGitRaw(ctx, vp, i.gitTimeout, 256<<10, "config", "--no-includes", "--file", configPath, "--null", "--list")
+	if err != nil {
+		if ctx.Err() == nil {
+			vp.configDone = true
+			vp.configErr = err
+		}
+		return "", err
+	}
+	if res.truncated {
+		err = fmt.Errorf("%w: %w: repository git config exceeds size limit", domain.ErrForbidden, errUnsafeGitConfig)
+		vp.configDone = true
+		vp.configErr = err
+		return "", err
+	}
+	raw := string(res.stdout)
+	for line := range strings.SplitSeq(raw, "\x00") {
+		key, _, _ := strings.Cut(line, "\n")
+		if isUnsafeGitConfigKey(key) {
+			err = fmt.Errorf("%w: %w: disallowed option %q", domain.ErrForbidden, errUnsafeGitConfig, key)
+			vp.configDone = true
+			vp.configErr = err
+			return "", err
+		}
+	}
+	vp.configDone = true
+	vp.configOutput = raw
+	return raw, nil
+}
+
 func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, timeout time.Duration, maxOutBytes int, args ...string) (gitRunResult, error) {
+	if _, err := i.ensureSafeGitConfig(ctx, vp); err != nil {
+		return gitRunResult{}, err
+	}
+	return i.runGitRaw(ctx, vp, timeout, maxOutBytes, args...)
+}
+
+func (i *Inspector) runGitRaw(ctx context.Context, vp *verifiedProject, timeout time.Duration, maxOutBytes int, args ...string) (gitRunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return gitRunResult{}, err
 	}
@@ -197,10 +286,7 @@ func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, 
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd, err := i.prepareGitCommand(cmdCtx, vp, args)
-	if err != nil {
-		return gitRunResult{}, err
-	}
+	cmd := i.buildGitCommand(cmdCtx, vp, args)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -254,7 +340,14 @@ func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, 
 }
 
 func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, args []string) (*exec.Cmd, error) {
-	fullArgs := make([]string, 0, len(args)+18)
+	if _, err := i.ensureSafeGitConfig(ctx, vp); err != nil {
+		return nil, err
+	}
+	return i.buildGitCommand(ctx, vp, args), nil
+}
+
+func (i *Inspector) buildGitCommand(ctx context.Context, vp *verifiedProject, args []string) *exec.Cmd {
+	fullArgs := make([]string, 0, len(args)+24)
 	fullArgs = append(fullArgs,
 		"-C", vp.canonicalPath,
 		"-c", "core.fsmonitor=false",
@@ -265,18 +358,15 @@ func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, 
 		"-c", "protocol.ext.allow=never",
 		"-c", "core.quotepath=false",
 		"-c", "submodule.recurse=false",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "log.showSignature=false",
+		"-c", "gpg.program=/bin/false",
 	)
-	if vp.sessionGit {
-		fullArgs = append(fullArgs, "-c", "core.hooksPath=/dev/null")
-	}
 	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, i.gitBin, fullArgs...)
-	cmd.Env = sanitizedGitEnv()
-	if vp.sessionGit {
-		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
-		configureSubprocessGroup(cmd)
-	}
-	return cmd, nil
+	cmd.Env = append(sanitizedGitEnv(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	configureSubprocessGroup(cmd)
+	return cmd
 }
 
 func (i *Inspector) protectedExcludeRel(repoRoot string) string {

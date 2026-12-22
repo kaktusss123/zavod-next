@@ -334,6 +334,7 @@ func serve(
 	defer func() {
 		_ = st.Close()
 	}()
+	st.StartBackgroundHistoryCompaction(ctx)
 
 	wsInspector := workspace.New(opts.dataDir)
 	forgeClient, err := forge.NewClient(opts.dataDir, forge.WithLogger(logger))

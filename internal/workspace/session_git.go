@@ -166,26 +166,17 @@ func (i *Inspector) launchConfig(ctx context.Context, vp *verifiedProject) (stri
 	if vp.kind != domain.ProjectKindRepo {
 		return "", domain.ErrForbidden
 	}
-	if info, err := vp.root.Lstat(".git/config"); err != nil || !info.Mode().IsRegular() {
-		return "", domain.ErrForbidden
-	}
-	if _, err := vp.root.Lstat(".git/commondir"); !errors.Is(err, os.ErrNotExist) {
-		return "", domain.ErrForbidden
-	}
-	res, err := i.runGit(ctx, vp, 256<<10, "config", "--no-includes", "--file", ".git/config", "--null", "--list")
-	if err != nil || res.truncated {
-		return "", preparationFailure(vp, err, "update_failed", "")
-	}
-	for line := range strings.SplitSeq(string(res.stdout), "\x00") {
-		key, _, _ := strings.Cut(line, "\n")
-		key = strings.ToLower(key)
-		if key == "core.worktree" || key == "extensions.worktreeconfig" || key == "core.alternaterefscommand" ||
-			strings.HasPrefix(key, "include.") || strings.HasPrefix(key, "includeif.") || strings.HasPrefix(key, "filter.") ||
-			strings.HasSuffix(key, ".mergeoptions") || strings.HasSuffix(key, ".driver") {
+	raw, err := i.ensureSafeGitConfig(ctx, vp)
+	if err != nil {
+		if errors.Is(err, errUnsafeGitConfig) {
 			return "", preparationError(vp, "update_failed", "")
 		}
+		if errors.Is(err, domain.ErrForbidden) {
+			return "", err
+		}
+		return "", preparationFailure(vp, err, "update_failed", "")
 	}
-	return string(res.stdout), nil
+	return raw, nil
 }
 
 func remoteURL(config, remote string) string {

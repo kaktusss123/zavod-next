@@ -114,7 +114,7 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7420"+tc.target, nil)
 			req.RemoteAddr = "127.0.0.1:12345"
 			rec := httptest.NewRecorder()
 			srv.ServeHTTP(rec, req)
@@ -135,15 +135,15 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 
 	t.Run("SPA denies framing while inline file preview allows same-origin framing and download keeps DENY", func(t *testing.T) {
 		spaRec := httptest.NewRecorder()
-		spaReq := httptest.NewRequest(http.MethodGet, "/", nil)
+		spaReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7420/", nil)
 		spaReq.RemoteAddr = "127.0.0.1:12345"
 		srv.ServeHTTP(spaRec, spaReq)
-		if spaRec.Code != http.StatusOK || spaRec.Header().Get("X-Frame-Options") != "DENY" || spaRec.Header().Get("Content-Security-Policy") != "frame-ancestors 'none'" {
+		if spaRec.Code != http.StatusOK || spaRec.Header().Get("X-Frame-Options") != "DENY" || !strings.Contains(spaRec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 			t.Fatalf("SPA headers = status:%d xfo:%q csp:%q", spaRec.Code, spaRec.Header().Get("X-Frame-Options"), spaRec.Header().Get("Content-Security-Policy"))
 		}
 
 		prevRec := httptest.NewRecorder()
-		prevReq := httptest.NewRequest(http.MethodGet, base+"/file/content?path="+url.QueryEscape("repo/report.html")+"&mode=preview", nil)
+		prevReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7420"+base+"/file/content?path="+url.QueryEscape("repo/report.html")+"&mode=preview", nil)
 		prevReq.RemoteAddr = "127.0.0.1:12345"
 		srv.ServeHTTP(prevRec, prevReq)
 		if prevRec.Code != http.StatusOK {
@@ -157,7 +157,7 @@ func TestWorkspaceEndpointsSetCacheControlNoStore(t *testing.T) {
 		}
 
 		dlRec := httptest.NewRecorder()
-		dlReq := httptest.NewRequest(http.MethodGet, base+"/file/content?path="+url.QueryEscape("repo/report.html")+"&mode=download", nil)
+		dlReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7420"+base+"/file/content?path="+url.QueryEscape("repo/report.html")+"&mode=download", nil)
 		dlReq.RemoteAddr = "127.0.0.1:12345"
 		srv.ServeHTTP(dlRec, dlReq)
 		if dlRec.Code != http.StatusOK {

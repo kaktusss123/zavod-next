@@ -227,6 +227,18 @@ type SessionHarnessThread struct {
 	UpdatedAt       string
 }
 
+type SessionHistoryChunk struct {
+	SessionID        string
+	ChunkSeq         int64
+	FromSeq          int64
+	FormatVersion    int64
+	SecretVersion    int64
+	EventCount       int64
+	RawRowCount      int64
+	OpenThinkingJson string
+	PayloadFlate     []byte
+}
+
 type SessionPlaybook struct {
 	SessionID   string
 	ID          string
@@ -302,6 +314,7 @@ type SessionSnooze struct {
 	SnoozedUntil     sql.NullString
 	SnoozeIndefinite int64
 	UpdatedAt        string
+	Woken            int64
 }
 
 type SessionTask struct {
@@ -323,6 +336,7 @@ type ShellSessionSummary struct {
 	QueuePaused         int64
 	ArchivedAt          sql.NullString
 	SnoozedUntil        sql.NullString
+	SnoozeWoken         int64
 	SnoozeIndefinite    int64
 	CreatedAt           string
 	UpdatedAt           string

@@ -12,6 +12,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/engine"
+	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/transport"
+	"github.com/kaktusss123/zavod-next/internal/workspace"
 	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 )
 
@@ -25,6 +29,14 @@ func (r *fakeRemoteRouter) ResolveNodeID(ctx context.Context, nodeID string) (st
 		return r.remoteNode.NodeID, false, nil
 	}
 	return r.SessionRouter.ResolveNodeID(ctx, nodeID)
+}
+
+func (r *fakeRemoteRouter) ListNodes(ctx context.Context, refresh bool) (string, []domain.NodeInfo, error) {
+	localID, nodes, err := r.SessionRouter.ListNodes(ctx, refresh)
+	if err != nil {
+		return "", nil, err
+	}
+	return localID, append(nodes, r.remoteNode), nil
 }
 
 func (r *fakeRemoteRouter) ListKnownNodes(ctx context.Context) (string, []domain.NodeInfo, error) {
@@ -490,5 +502,301 @@ func TestSubagentMCPDeliveryNotSentMarksFailedAndSkipsRewatch(t *testing.T) {
 	}
 	if streamAfter.Status != domain.StreamStatusCompleted {
 		t.Fatalf("stream status after not_sent follow-up = %q, want completed", streamAfter.Status)
+	}
+}
+
+func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	node := newMCPTestNode(t, "local-sec-mcp", "Local Sec MCP", domain.NodeRoleLocal)
+	if err := node.server.StartSubagents(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	callerRes, err := node.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "Restricted Caller",
+		Harness:        "codex",
+		PermissionMode: "workspace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := callerRes.Session
+
+	bridge, err := zavodmcp.Listen(nil, node.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.SetRouter(node.server.NodeRouter)
+	bridge.SetSubagentCoordinator(node.server.Subagents)
+	t.Cleanup(bridge.Close)
+
+	client := connectMCPClientForSession(t, ctx, caller.WorkspaceDir, bridge.Path)
+
+	// 1. Patching permissionMode via zavod_control_session is strictly forbidden.
+	for _, mode := range []string{domain.PermissionModeZavodAutoApprove, "never", "full"} {
+		errMsg := callMCPError(t, ctx, client, "zavod_control_session", map[string]any{
+			"sessionId":      caller.ID,
+			"action":         "patch",
+			"permissionMode": mode,
+		})
+		if !strings.Contains(strings.ToLower(errMsg), "not permitted") && !strings.Contains(strings.ToLower(errMsg), "forbidden") {
+			t.Fatalf("patch permissionMode=%q error = %q, want forbidden", mode, errMsg)
+		}
+	}
+
+	// 2. Creating a session with escalated or unadvertised permissionMode is rejected.
+	for _, mode := range []string{"never", domain.PermissionModeZavodAutoApprove, "full-access", "AUTO", "workspace-write", "full"} {
+		errMsg := callMCPError(t, ctx, client, "zavod_create_session", map[string]any{
+			"harness":        "codex",
+			"permissionMode": mode,
+		})
+		low := strings.ToLower(errMsg)
+		if !strings.Contains(low, "forbidden") && !strings.Contains(low, "permission") && !strings.Contains(low, "unsupported") {
+			t.Fatalf("create permissionMode=%q error = %q, want forbidden/unsupported", mode, errMsg)
+		}
+	}
+
+	// 3. Realistic Codex capabilities with empty DefaultPermissionMode + unprompted pi:
+	//    read-only caller cannot escalate via aliases/case/empty default or by switching to pi,
+	//    and omitting permissionMode clamps safely to read-only.
+	dataDir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"), store.WithNodeID("local-codex-sec"), store.WithNodeEpoch("ep-sec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	codexDrv := &mcpFakeDriver{
+		name: "codex",
+		caps: &domain.Capabilities{
+			Harness:               "codex",
+			Availability:          domain.HarnessReady,
+			DefaultPermissionMode: "",
+			PermissionModes:       []string{"read-only", "on-request", "auto", "never"},
+			PermissionModeKinds: map[string]domain.PermissionModeKind{
+				"read-only":  domain.PermissionModeKindReadOnly,
+				"on-request": domain.PermissionModeKindWorkspaceOnRequest,
+				"auto":       domain.PermissionModeKindAutomatic,
+				"never":      domain.PermissionModeKindUnrestricted,
+			},
+		},
+	}
+	piDrv := &mcpFakeDriver{
+		name: "pi",
+		caps: &domain.Capabilities{
+			Harness:      "pi",
+			Availability: domain.HarnessReady,
+		},
+	}
+	eng, err := engine.New(engine.Config{
+		DataDir:   dataDir,
+		NodeName:  "Codex Sec",
+		NodeRole:  domain.NodeRoleLocal,
+		Store:     st,
+		Workspace: workspace.New(dataDir),
+		Drivers:   map[string]domain.HarnessDriver{"codex": codexDrv, "pi": piDrv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	srv, err := transport.NewServer(transport.Config{Engine: eng, AuthStore: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	roCallerRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "Read-Only Caller",
+		Harness:        "codex",
+		PermissionMode: "read-only",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBridge, err := zavodmcp.Listen(nil, st.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBridge.SetRouter(srv.NodeRouter)
+	roBridge.SetSubagentCoordinator(srv.Subagents)
+	t.Cleanup(roBridge.Close)
+	roClient := connectMCPClientForSession(t, ctx, roCallerRes.Session.WorkspaceDir, roBridge.Path)
+
+	for _, mode := range []string{"full-access", "AUTO", "workspace-write", "on-request", "auto", "never"} {
+		errMsg := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+			"harness":        "codex",
+			"permissionMode": mode,
+		})
+		low := strings.ToLower(errMsg)
+		if !strings.Contains(low, "forbidden") && !strings.Contains(low, "unsupported") && !strings.Contains(low, "permission") {
+			t.Fatalf("read-only create mode=%q error = %q, want forbidden/unsupported", mode, errMsg)
+		}
+	}
+	if piErr := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}); !strings.Contains(strings.ToLower(piErr), "forbidden") && !strings.Contains(strings.ToLower(piErr), "permission") {
+		t.Fatalf("read-only -> pi error = %q, want forbidden", piErr)
+	}
+	for _, fakeMode := range []string{"read-only", "plan"} {
+		if piErr := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+			"harness":        "pi",
+			"permissionMode": fakeMode,
+		}); !strings.Contains(strings.ToLower(piErr), "unsupported") && !strings.Contains(strings.ToLower(piErr), "forbidden") {
+			t.Fatalf("read-only -> pi mode=%q error = %q, want unsupported/forbidden", fakeMode, piErr)
+		}
+	}
+	var clampedResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, roClient, "zavod_create_session", map[string]any{
+		"harness": "codex",
+	}, &clampedResp)
+	clampedSess, err := st.GetSession(ctx, clampedResp.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clampedSess.PermissionMode != "read-only" {
+		t.Fatalf("omitted permissionMode for read-only caller resolved to %q, want read-only", clampedSess.PermissionMode)
+	}
+
+	// 3b. Default out-of-the-box local Codex caller (empty PermissionMode + empty DefaultPermissionMode):
+	//     same-node same-harness omitted permissionMode succeeds, while explicit non-read-only modes and pi are blocked.
+	defaultCallerRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:   "Default Codex Caller",
+		Harness: "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultClient := connectMCPClientForSession(t, ctx, defaultCallerRes.Session.WorkspaceDir, roBridge.Path)
+	var sameDefaultResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+		"harness": "codex",
+	}, &sameDefaultResp)
+	if sameDefaultResp.Session.ID == "" {
+		t.Fatal("expected local empty-default Codex caller to create local Codex session with omitted permissionMode")
+	}
+	for _, mode := range []string{"on-request", "auto", "never"} {
+		if errMsg := callMCPError(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+			"harness":        "codex",
+			"permissionMode": mode,
+		}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+			t.Fatalf("empty-default caller -> codex %q error = %q, want forbidden", mode, errMsg)
+		}
+	}
+	if errMsg := callMCPError(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+		t.Fatalf("empty-default caller -> pi error = %q, want forbidden", errMsg)
+	}
+	roBridge.SetRouter(&fakeRemoteRouter{
+		SessionRouter: srv.NodeRouter,
+		remoteNode: domain.NodeInfo{
+			NodeID:                   "unprobed-remote",
+			State:                    domain.NodeStateOnline,
+			SupportsSubagentSessions: true,
+			Capabilities: []domain.Capabilities{{
+				Harness:      "codex",
+				Availability: domain.HarnessUnverified,
+			}},
+		},
+	})
+	if errMsg := callMCPError(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+		"nodeId":  "unprobed-remote",
+		"harness": "codex",
+	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+		t.Fatalf("empty-default caller -> unprobed remote codex error = %q, want forbidden", errMsg)
+	}
+	if errMsg := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+		"nodeId":         "unprobed-remote",
+		"harness":        "codex",
+		"permissionMode": "plan",
+	}); !strings.Contains(strings.ToLower(errMsg), "unsupported") && !strings.Contains(strings.ToLower(errMsg), "forbidden") {
+		t.Fatalf("read-only caller -> unprobed remote codex plan error = %q, want unsupported/forbidden", errMsg)
+	}
+	roBridge.SetRouter(srv.NodeRouter)
+
+	// 3c. Explicit on-request caller is blocked from escaping into unprompted pi; never and pi callers may spawn pi.
+	onReqRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "On-Request Caller",
+		Harness:        "codex",
+		PermissionMode: "on-request",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onReqClient := connectMCPClientForSession(t, ctx, onReqRes.Session.WorkspaceDir, roBridge.Path)
+	if errMsg := callMCPError(t, ctx, onReqClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+		t.Fatalf("on-request caller -> pi error = %q, want forbidden", errMsg)
+	}
+	if errMsg := callMCPError(t, ctx, onReqClient, "zavod_create_session", map[string]any{
+		"harness": "missing-harness",
+	}); !strings.Contains(strings.ToLower(errMsg), "not available") {
+		t.Fatalf("missing harness error = %q, want not available", errMsg)
+	}
+
+	neverRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "Unrestricted Caller",
+		Harness:        "codex",
+		PermissionMode: "never",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	neverClient := connectMCPClientForSession(t, ctx, neverRes.Session.WorkspaceDir, roBridge.Path)
+	var piFromNever struct {
+		Session struct {
+			ID           string `json:"id"`
+			WorkspaceDir string `json:"workspaceDir"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, neverClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}, &piFromNever)
+	piClient := connectMCPClientForSession(t, ctx, piFromNever.Session.WorkspaceDir, roBridge.Path)
+	var piFromPi struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, piClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}, &piFromPi)
+	if piFromPi.Session.ID == "" {
+		t.Fatal("expected pi -> pi creation to succeed")
+	}
+
+	// 4. A subagent session cannot escape lineage/depth via kind="standard".
+	var subResp struct {
+		Session struct {
+			ID           string `json:"id"`
+			WorkspaceDir string `json:"workspaceDir"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, client, "zavod_create_session", map[string]any{
+		"kind":    "subagent",
+		"harness": "codex",
+	}, &subResp)
+
+	subClient := connectMCPClientForSession(t, ctx, subResp.Session.WorkspaceDir, bridge.Path)
+	stdErr := callMCPError(t, ctx, subClient, "zavod_create_session", map[string]any{
+		"kind":    "standard",
+		"harness": "codex",
+	})
+	if !strings.Contains(strings.ToLower(stdErr), "subagent") && !strings.Contains(strings.ToLower(stdErr), "forbidden") {
+		t.Fatalf("subagent creating standard session error = %q, want forbidden", stdErr)
 	}
 }

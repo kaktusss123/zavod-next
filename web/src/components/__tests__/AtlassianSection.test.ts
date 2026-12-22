@@ -100,12 +100,12 @@ describe("Atlassian connections", () => {
 
   it("surfaces HTTP 301 redirect target, keeps token in field, and retries with the redirected URL in one click", async () => {
     const connect = vi.fn()
-      .mockRejectedValueOnce(new ApiError(400, "bad_request", "bad request: server redirected (HTTP 301) to https://jira.cloud.ru"))
+      .mockRejectedValueOnce(new ApiError(400, "bad_request", "bad request: server redirected (HTTP 301) to https://jira.example.org"))
       .mockResolvedValueOnce({
         connections: [{
           product: "jira",
           edition: "datacenter",
-          baseUrl: "https://jira.cloud.ru",
+          baseUrl: "https://jira.example.org",
           scope: ["*"],
           account: "Reader",
           email: "",
@@ -128,7 +128,7 @@ describe("Atlassian connections", () => {
     expect(document.querySelector("form")).not.toBeNull();
     field('input[type="radio"][value="datacenter"]').click();
     await settle();
-    fill('input[type="url"]', "https://jira.sbercloud.tech");
+    fill('input[type="url"]', "https://old-jira.example.org");
     fill('input[type="password"]', "pat-secret-1");
     click("Проверить и сохранить");
     await settle();
@@ -136,7 +136,7 @@ describe("Atlassian connections", () => {
     // Token stays intact and the 301 diagnostic offers a one-click apply + retry button.
     expect(field('input[type="password"]').value).toBe("pat-secret-1");
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("HTTP 301");
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("https://jira.cloud.ru");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("https://jira.example.org");
 
     const applyBtn = document.querySelector<HTMLButtonElement>('[data-testid="atlassian-apply-redirect"]')!;
     expect(applyBtn).not.toBeNull();
@@ -145,7 +145,7 @@ describe("Atlassian connections", () => {
 
     expect(connect).toHaveBeenNthCalledWith(2, "work", "jira", {
       edition: "datacenter",
-      baseUrl: "https://jira.cloud.ru",
+      baseUrl: "https://jira.example.org",
       scope: ["*"],
       accessMode: "read_only",
       token: "pat-secret-1",
