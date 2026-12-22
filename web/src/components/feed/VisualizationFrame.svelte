@@ -3,10 +3,12 @@
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { Visualization } from "../../lib/markdown.js";
   import {
+    feedDisplayPrefsContext,
     visualizationDocument,
     visualizationReader,
     visualizationThemeVars,
     visualizationToggle,
+    type FeedDisplayPrefsReader,
     type VisualizationReader,
     type VisualizationToggle,
   } from "../../lib/visualization.js";
@@ -23,14 +25,21 @@
   let { nodeId, sessionId, page }: Props = $props();
   const read = getContext<VisualizationReader>(visualizationReader);
   const onToggleHeight = getContext<VisualizationToggle | undefined>(visualizationToggle);
+  const feedDisplayPrefs = getContext<FeedDisplayPrefsReader | undefined>(
+    feedDisplayPrefsContext,
+  );
   const viewportId = $props.id();
   const path = $derived(page.path);
-  const deferred = $derived(page.deferred);
+  const vizMode = $derived(feedDisplayPrefs?.getVisualizationMode() ?? "auto");
+  const deferred = $derived(
+    vizMode === "collapsed" ? true : vizMode === "expanded" ? false : page.deferred,
+  );
   let attempt = $state(0);
   let restart = $state(0);
   let height = $state(240);
   let windowHeight = $state(0);
-  let unfolded = $state(false);
+  let manualUnfolded = $state<boolean | null>(null);
+  const unfolded = $derived(manualUnfolded ?? (vizMode === "expanded"));
   let viewport = $state<HTMLDivElement>();
   const foldThreshold = 2048;
   const controlHeight = 56;
@@ -100,8 +109,9 @@
   }
 
   function toggleHeight(focusBottom?: number) {
-    unfolded = !unfolded;
-    if (viewport) onToggleHeight?.(viewport, unfolded, focusBottom);
+    const next = !unfolded;
+    manualUnfolded = next;
+    if (viewport) onToggleHeight?.(viewport, next, focusBottom);
   }
 
   // Changing a dialog's mode keeps its iframe mounted, including edited fields.

@@ -490,7 +490,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
       const preview = document.querySelector<HTMLElement>(
         '[data-testid="settings-reset-preview"]',
       )!;
-      expect(preview.textContent).toContain("Раскрытие групп действий");
+      expect(preview.textContent).toContain("Шаги агента в ленте");
       expect(preview.textContent).not.toContain("Шрифт ответов");
 
       document
@@ -512,7 +512,7 @@ describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action th
         '[data-testid="settings-reset-preview"]',
       )!;
       expect(fontPreview.textContent).toContain("Шрифт ответов");
-      expect(fontPreview.textContent).not.toContain("Раскрытие групп действий");
+      expect(fontPreview.textContent).not.toContain("Шаги агента в ленте");
 
       document
         .querySelector<HTMLButtonElement>('[data-testid="settings-reset-confirm-btn"]')!

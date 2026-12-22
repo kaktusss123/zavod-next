@@ -1,6 +1,6 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import GeneralSection from "../../components/settings/GeneralSection.svelte";
+import NotificationsSection from "../../components/settings/NotificationsSection.svelte";
 import {
   dispatchBrowserNotification,
   installNotificationAudioUnlock,
@@ -296,15 +296,14 @@ describe("backgroundNotifications", () => {
   });
 });
 
-describe("GeneralSection notification preview button", () => {
+describe("NotificationsSection notification preview button", () => {
   function mountSection(prefs: PreferencesStore) {
     const host = document.createElement("div");
     document.body.appendChild(host);
-    const comp = mount(GeneralSection, {
+    const comp = mount(NotificationsSection, {
       target: host,
       props: {
         preferences: prefs,
-        localNodeName: "mac",
         pendingReset: null,
         onRequestReset: vi.fn(),
         onConfirmReset: vi.fn(),

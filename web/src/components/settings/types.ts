@@ -15,11 +15,13 @@ export type { SettingsPageId };
 
 export type SettingsRoute =
   | { readonly page: "agents"; readonly nodeId: string | null }
+  | { readonly page: "workspace"; readonly nodeId: string | null }
   | { readonly page: "integrations"; readonly nodeId: string | null }
   | { readonly page: "nodes"; readonly detailNodeId: string | null }
   | { readonly page: "devices"; readonly nodeId: string | null }
   | { readonly page: "display" }
-  | { readonly page: "delivery" };
+  | { readonly page: "delivery" }
+  | { readonly page: "notifications" };
 
 export type ResolvedSettingsTarget =
   | {
@@ -61,7 +63,7 @@ export type UndoToastState =
 
 export interface PendingResetPreview {
   readonly sectionId: ResettableSettingsSectionId;
-  readonly target: "delivery" | "reading" | "feed" | "session";
+  readonly target: "delivery" | "notifications" | "reading" | "feed" | "sidebar" | "session";
   readonly title: string;
   readonly changes: readonly LocalFieldChange[];
 }

@@ -28,7 +28,15 @@ export function activeSessionStatusRank(item: SessionSummary): number {
   return ACTIVE_TONE_RANK[classifySessionTone(item)];
 }
 
-export function isInboxSessionTone(tone: SessionTone): boolean {
+export type InboxAdvanceScope = "all" | "attention_only";
+
+export function isInboxSessionTone(
+  tone: SessionTone,
+  scope: InboxAdvanceScope = "all",
+): boolean {
+  if (scope === "attention_only") {
+    return tone === "error" || tone === "attention";
+  }
   return tone === "error" || tone === "attention" || tone === "result";
 }
 
@@ -273,6 +281,7 @@ export function pickNextInboxSession(
   currentKey: string | null,
   isFreshNode: (nodeId: string) => boolean,
   excludeKeys?: ReadonlySet<string>,
+  scope: InboxAdvanceScope = "all",
 ): SessionSummary | null {
   const isCandidate = (item: SessionSummary): boolean => {
     if (isPendingLaunchSessionId(item.id)) return false;
@@ -280,7 +289,7 @@ export function pickNextInboxSession(
     if (excludeKeys?.has(key)) return false;
     if (currentKey !== null && key === currentKey) return false;
     if (!isFreshNode(item.nodeId)) return false;
-    return isInboxSessionTone(classifySessionTone(item));
+    return isInboxSessionTone(classifySessionTone(item), scope);
   };
 
   if (currentKey !== null) {
@@ -289,7 +298,7 @@ export function pickNextInboxSession(
     );
     if (currentIdx >= 0) {
       const currentItem = orderedVisibleActiveSessions[currentIdx]!;
-      if (isInboxSessionTone(classifySessionTone(currentItem))) {
+      if (isInboxSessionTone(classifySessionTone(currentItem), scope)) {
         for (let i = currentIdx + 1; i < orderedVisibleActiveSessions.length; i++) {
           const candidate = orderedVisibleActiveSessions[i]!;
           if (isCandidate(candidate)) return candidate;

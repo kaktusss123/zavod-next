@@ -1,16 +1,28 @@
-import type { Schemas, SessionSummary } from "../gen/client.js";
+import type { SessionSummary } from "../gen/client.js";
 import { sessionAddressKey } from "./sessionList.js";
 
-export type NotificationEventKind = "waiting_input" | "error" | "turn_completed";
+export type NotificationEventKind =
+  | "waiting_input"
+  | "error"
+  | "turn_completed"
+  | "snooze_woken";
 
-/** Per-kind enablement persisted in `NodeSettings.notificationEvents`. */
-export type NotificationEvents = Schemas["NotificationEvents"];
+export type NotificationScope = "background" | "background_or_inactive";
 
-/** Applied when node settings omit `notificationEvents` (matches the server default). */
+/** Per-kind enablement persisted in browser-local preferences. */
+export interface NotificationEvents {
+  readonly waitingInput: boolean;
+  readonly error: boolean;
+  readonly turnCompleted: boolean;
+  readonly snoozeWoken: boolean;
+}
+
+/** Applied when browser notification events are unset or reset. */
 export const DEFAULT_NOTIFICATION_EVENTS: Readonly<NotificationEvents> = {
   waitingInput: true,
   error: true,
   turnCompleted: false,
+  snoozeWoken: true,
 };
 
 export interface BackgroundAlertEvent {
@@ -25,6 +37,7 @@ interface SessionAlertBaseline {
   readonly status: SessionSummary["status"];
   readonly pendingDialogsCount: number;
   readonly resultTurnId: string | null;
+  readonly wokenAt: number | null;
 }
 
 export function getBrowserNotificationPermission(): NotificationPermission | "unsupported" {
@@ -242,13 +255,13 @@ export async function playSubtleNotificationChime(
 }
 
 /**
- * Tracks session status baselines and emits background alerts strictly on
- * transitions into amber (`waiting_input` / new pending dialog), red (`error`)
- * or a newly confirmed completed root turn (`result.turnId` change with
- * `result.status === "completed"`), skipping archived/snoozed sessions, kinds
- * disabled in `events`, and never firing on initial load. At most one alert
- * per session is emitted per evaluation, in priority order error, waiting,
- * turn completed.
+ * Tracks session status baselines and emits alerts strictly on transitions into
+ * amber (`waiting_input` / new pending dialog), red (`error`), newly woken
+ * snooze reminder (`wokenEntries` timestamp change), or a newly confirmed
+ * completed root turn (`result.turnId` change with `result.status === "completed"`),
+ * skipping archived/snoozed sessions, kinds disabled in `events`, and never
+ * firing on initial load. At most one alert per session is emitted per
+ * evaluation, in priority order error, waiting, snooze woken, turn completed.
  */
 export class BackgroundNotificationTracker {
   private readonly baselines = new Map<string, SessionAlertBaseline>();
@@ -258,13 +271,25 @@ export class BackgroundNotificationTracker {
     options: {
       readonly enabled: boolean;
       readonly isBackground: boolean;
+      readonly scope?: NotificationScope;
+      readonly activeSessionKey?: string | null;
       readonly isSnoozed: (nodeId: string, sessionId: string) => boolean;
-      readonly events?: Readonly<NotificationEvents>;
+      readonly events?: Readonly<Partial<NotificationEvents>>;
+      readonly wokenEntries?: Readonly<Record<string, number>>;
     },
   ): readonly BackgroundAlertEvent[] {
     const seen = new Set<string>();
     const alerts: BackgroundAlertEvent[] = [];
-    const events = options.events ?? DEFAULT_NOTIFICATION_EVENTS;
+    const events: NotificationEvents = {
+      waitingInput:
+        options.events?.waitingInput ?? DEFAULT_NOTIFICATION_EVENTS.waitingInput,
+      error: options.events?.error ?? DEFAULT_NOTIFICATION_EVENTS.error,
+      turnCompleted:
+        options.events?.turnCompleted ?? DEFAULT_NOTIFICATION_EVENTS.turnCompleted,
+      snoozeWoken:
+        options.events?.snoozeWoken ?? DEFAULT_NOTIFICATION_EVENTS.snoozeWoken,
+    };
+    const scope: NotificationScope = options.scope ?? "background";
 
     for (const s of sessions) {
       const key = sessionAddressKey(s.nodeId, s.id);
@@ -272,13 +297,23 @@ export class BackgroundNotificationTracker {
       const pendingDialogs = s.pendingDialogsCount ?? 0;
       const prev = this.baselines.get(key);
       const resultTurnId = s.result?.turnId ?? null;
+      const rawWoken = options.wokenEntries?.[key];
+      const wokenAt = typeof rawWoken === "number" && Number.isFinite(rawWoken) ? rawWoken : null;
       this.baselines.set(key, {
         status: s.status,
         pendingDialogsCount: pendingDialogs,
         resultTurnId,
+        wokenAt,
       });
 
-      if (!prev || !options.enabled || !options.isBackground) {
+      if (!prev || !options.enabled) {
+        continue;
+      }
+      const scopeEligible =
+        scope === "background_or_inactive"
+          ? options.isBackground || key !== options.activeSessionKey
+          : options.isBackground;
+      if (!scopeEligible) {
         continue;
       }
       if (s.archivedAt || options.isSnoozed(s.nodeId, s.id)) {
@@ -293,6 +328,7 @@ export class BackgroundNotificationTracker {
       const enteredWaiting =
         isWaiting &&
         (!wasWaiting || pendingDialogs > prev.pendingDialogsCount);
+      const enteredSnoozeWoken = wokenAt !== null && wokenAt !== prev.wokenAt;
       const turnCompleted =
         s.result?.status === "completed" &&
         resultTurnId !== null &&
@@ -316,6 +352,14 @@ export class BackgroundNotificationTracker {
             pendingDialogs > 0
               ? "Агент ждёт разрешения или ответа"
               : "Агент ждёт вашего ввода",
+        });
+      } else if (enteredSnoozeWoken && events.snoozeWoken) {
+        alerts.push({
+          nodeId: s.nodeId,
+          sessionId: s.id,
+          title,
+          kind: "snooze_woken",
+          body: "Сработало напоминание по отложенной задаче",
         });
       } else if (turnCompleted && events.turnCompleted) {
         alerts.push({

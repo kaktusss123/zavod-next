@@ -480,7 +480,7 @@ describe("Settings redesign v2 contracts", () => {
     }
   });
 
-  it("toggles notification events with undo + section reset, shows honest local-node subtitle, and supports per-row reset on Display", async () => {
+  it("toggles notification events with undo + section reset, shows strict browser-local subtitle, and supports per-row reset on Display", async () => {
     const prefs = new PreferencesStore({ storage: createMemoryStorage() });
     const node = makeRichNode({ displayName: "Workstation" });
 
@@ -489,7 +489,7 @@ describe("Settings redesign v2 contracts", () => {
       props: {
         open: true,
         preferences: prefs,
-        initialSectionId: "delivery",
+        initialSectionId: "notifications",
         localNodeId: node.nodeId,
         activeNode: node,
         nodes: [node],
@@ -500,9 +500,9 @@ describe("Settings redesign v2 contracts", () => {
     try {
       await flushMicrotasks();
 
-      // Honest Interface subtitle names the local node.
+      // Browser-scoped subtitle explicitly declares browser-local persistence.
       expect(document.body.textContent).toContain(
-        "Общие для всех браузеров, открытых через Workstation.",
+        "Сохраняются только в этом браузере и не влияют на другие устройства.",
       );
 
       // Toggle "Ход завершён" -> updates store and opens undo toast.
@@ -524,11 +524,11 @@ describe("Settings redesign v2 contracts", () => {
       await flushMicrotasks();
       expect(prefs.notificationEvents.turnCompleted).toBe(false);
 
-      // Toggle again and confirm delivery section reset includes notificationEvents.
+      // Toggle again and confirm notifications section reset includes notificationEvents.
       turnCompletedBtn.click();
       await flushMicrotasks();
       document
-        .querySelector<HTMLButtonElement>('[data-testid="settings-reset-section-btn"]')!
+        .querySelector<HTMLButtonElement>('[data-testid="settings-reset-notifications-btn"]')!
         .click();
       await flushMicrotasks();
       const preview = document.querySelector('[data-testid="settings-reset-preview"]')!;
@@ -541,6 +541,7 @@ describe("Settings redesign v2 contracts", () => {
         waitingInput: true,
         error: true,
         turnCompleted: false,
+        snoozeWoken: true,
       });
 
       // Switch to Лента и чтение -> change readingFontSize -> per-row reset restores default.
@@ -549,7 +550,7 @@ describe("Settings redesign v2 contracts", () => {
         .click();
       await flushMicrotasks();
       expect(document.body.textContent).toContain(
-        "Общие для всех браузеров, открытых через Workstation.",
+        "Сохраняются только в этом браузере и не влияют на другие устройства.",
       );
       document
         .querySelector<HTMLButtonElement>('[data-testid="pref-reading-font-size-inc"]')!

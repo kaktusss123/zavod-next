@@ -1,7 +1,7 @@
 <script lang="ts">
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
   import Sparkles from "lucide-svelte/icons/sparkles";
-  import { onDestroy, untrack } from "svelte";
+  import { getContext, onDestroy, untrack } from "svelte";
   import type {
     AttachmentRef,
     Capabilities,
@@ -32,6 +32,10 @@
   } from "../../lib/deliveryPresentation.js";
   import { getLocalDayStartMs } from "../../lib/localDay.svelte.js";
   import { answerBlocks } from "../../lib/markdown.js";
+  import {
+    feedDisplayPrefsContext,
+    type FeedDisplayPrefsReader,
+  } from "../../lib/visualization.js";
   import {
     computeConfirmedElapsedMs,
     formatElapsedClock,
@@ -386,6 +390,13 @@
   let expandedReadBatches = $state<Record<string, boolean>>({});
   let nowMs = $state(Date.now());
   const seriesTracker = new ActiveSeriesLabelTracker();
+  const feedDisplayPrefs = getContext<FeedDisplayPrefsReader | undefined>(
+    feedDisplayPrefsContext,
+  );
+  const messageTimeFormat = $derived(
+    feedDisplayPrefs?.getMessageTimeFormat() ?? "relative",
+  );
+
   const clipboard = new ClipboardCopyController();
   let displayedSeriesTool = $state<ActiveSeriesToolRef | null>(null);
 
@@ -1572,7 +1583,7 @@
       <CompactionDivider compaction={segment} />
     {:else}
       {@const msg = segment.message}
-      {@const formattedTime = formatMessageTime(msg.createdAt, getLocalDayStartMs())}
+      {@const formattedTime = formatMessageTime(msg.createdAt, getLocalDayStartMs(), messageTimeFormat)}
       {@const copyState = clipboard.getStatus(msg.id)}
       <div
         data-segment-id={segment.id}

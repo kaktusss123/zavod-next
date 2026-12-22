@@ -8,6 +8,7 @@
   } from "../../lib/firstSendState.js";
   import { launchProblem } from "../../lib/harnessAvailability.js";
   import {
+    MAX_AUTO_RENAME_STYLE_HINT_CHARS,
     normalizeAutoRenameSettings,
     type PreferencesStore,
   } from "../../stores/preferences.svelte.js";
@@ -16,6 +17,7 @@
   import Badge from "../ui/Badge.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import Switch from "../ui/Switch.svelte";
 
   interface Props {
@@ -135,6 +137,43 @@
   const currentHarness = $derived(currentConfig?.harness ?? null);
   const currentModelId = $derived(currentConfig?.modelId ?? null);
   const currentThinkingLevel = $derived(currentConfig?.thinkingLevel ?? null);
+  const currentLanguage = $derived<"auto" | "ru" | "en">(
+    currentConfig?.language === "ru" || currentConfig?.language === "en"
+      ? currentConfig.language
+      : "auto",
+  );
+  const currentStyleHint = $derived(currentConfig?.styleHint ?? "");
+
+  let styleHintDraft = $state("");
+  let lastSyncedStyleHint = "";
+  let lastStyleHintNodeId = "";
+
+  $effect(() => {
+    const id = nodeId;
+    const synced = currentStyleHint;
+    untrack(() => {
+      if (id !== lastStyleHintNodeId || synced !== lastSyncedStyleHint) {
+        lastStyleHintNodeId = id;
+        lastSyncedStyleHint = synced;
+        styleHintDraft = synced;
+      }
+    });
+  });
+
+  const styleHintDirty = $derived(styleHintDraft.trim() !== currentStyleHint);
+
+  const languageOptions: readonly SegmentedOption<"auto" | "ru" | "en">[] = [
+    { value: "auto", label: "Как в диалоге", testId: "auto-rename-lang-auto" },
+    { value: "ru", label: "Русский", testId: "auto-rename-lang-ru" },
+    { value: "en", label: "Английский", testId: "auto-rename-lang-en" },
+  ];
+
+  function buildExtraStyleFields(): Partial<Schemas["AutoRenameSettings"]> {
+    return {
+      ...(currentLanguage !== "auto" ? { language: currentLanguage } : {}),
+      ...(currentStyleHint ? { styleHint: currentStyleHint } : {}),
+    };
+  }
 
   const activeCapability = $derived(
     currentHarness
@@ -421,6 +460,7 @@
         ...(currentThinkingLevel
           ? { thinkingLevel: currentThinkingLevel }
           : {}),
+        ...buildExtraStyleFields(),
       });
       return;
     }
@@ -456,6 +496,7 @@
       ...(nextHarness ? { harness: nextHarness } : {}),
       ...(nextModelId ? { modelId: nextModelId } : {}),
       ...(nextThinkingLevel ? { thinkingLevel: nextThinkingLevel } : {}),
+      ...buildExtraStyleFields(),
     });
   }
 
@@ -469,6 +510,7 @@
       harness: nextHarness,
       ...(model ? { modelId: model.id } : {}),
       ...(thinking ? { thinkingLevel: thinking } : {}),
+      ...buildExtraStyleFields(),
     });
   }
 
@@ -494,6 +536,7 @@
         ...(currentHarness ? { harness: currentHarness } : {}),
         ...(value ? { modelId: value } : {}),
         ...(nextThinking ? { thinkingLevel: nextThinking } : {}),
+        ...buildExtraStyleFields(),
       });
     }
     return persistAutoRename({
@@ -501,7 +544,36 @@
       ...(currentHarness ? { harness: currentHarness } : {}),
       ...(currentModelId ? { modelId: currentModelId } : {}),
       ...(value ? { thinkingLevel: value } : {}),
+      ...buildExtraStyleFields(),
     });
+  }
+
+  async function handleLanguageChange(nextLang: "auto" | "ru" | "en"): Promise<void> {
+    if (!canEdit || saving || nextLang === currentLanguage) return;
+    await persistAutoRename({
+      enabled: currentEnabled,
+      ...(currentHarness ? { harness: currentHarness } : {}),
+      ...(currentModelId ? { modelId: currentModelId } : {}),
+      ...(currentThinkingLevel ? { thinkingLevel: currentThinkingLevel } : {}),
+      ...(nextLang !== "auto" ? { language: nextLang } : {}),
+      ...(currentStyleHint ? { styleHint: currentStyleHint } : {}),
+    });
+  }
+
+  async function handleSaveStyleHint(nextRaw: string): Promise<void> {
+    if (!canEdit || saving) return;
+    const trimmed = nextRaw.trim();
+    const ok = await persistAutoRename({
+      enabled: currentEnabled,
+      ...(currentHarness ? { harness: currentHarness } : {}),
+      ...(currentModelId ? { modelId: currentModelId } : {}),
+      ...(currentThinkingLevel ? { thinkingLevel: currentThinkingLevel } : {}),
+      ...(currentLanguage !== "auto" ? { language: currentLanguage } : {}),
+      ...(trimmed ? { styleHint: trimmed } : {}),
+    });
+    if (ok) {
+      styleHintDraft = currentStyleHint;
+    }
   }
 
   async function handleRefreshModels(
@@ -654,6 +726,82 @@
                 </Button>
               {/if}
             </div>
+          {/if}
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <div class="min-w-0 flex-1">
+          <div class="text-[0.8125rem] font-medium text-text-primary">Язык заголовков</div>
+          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
+            Язык, на котором модель формулирует названия сессий.
+          </p>
+        </div>
+        <div class="shrink-0">
+          <SegmentedControl
+            options={languageOptions}
+            value={currentLanguage}
+            ariaLabel="Язык заголовков"
+            testId="auto-rename-language"
+            disabled={!canEdit || saving}
+            {isPhone}
+            onChange={(next) => void handleLanguageChange(next)}
+          />
+        </div>
+      </div>
+
+      <div class="space-y-2 px-4 py-3.5">
+        <div>
+          <label
+            for="auto-rename-style-hint"
+            class="text-[0.8125rem] font-medium text-text-primary"
+          >
+            Подсказка стиля
+          </label>
+          <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
+            Необязательная короткая инструкция (до {MAX_AUTO_RENAME_STYLE_HINT_CHARS} символов), например: «Начинай с имени сервиса».
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            id="auto-rename-style-hint"
+            type="text"
+            maxlength={MAX_AUTO_RENAME_STYLE_HINT_CHARS}
+            data-testid="auto-rename-style-hint-input"
+            bind:value={styleHintDraft}
+            disabled={!canEdit || saving}
+            placeholder="Например: Без кавычек, коротко в повелительном наклонении"
+            onkeydown={(e) => {
+              if (e.key === "Enter" && styleHintDirty) {
+                e.preventDefault();
+                void handleSaveStyleHint(styleHintDraft);
+              }
+            }}
+            class="min-w-[12rem] flex-1 rounded-md border border-border-default bg-bg-field px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-faint focus:border-accent focus:outline-none disabled:opacity-50 {isPhone
+              ? 'min-h-[44px] text-base'
+              : 'h-8'}"
+          />
+          {#if styleHintDirty}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!canEdit || saving}
+              data-testid="auto-rename-style-hint-save-btn"
+              onclick={() => void handleSaveStyleHint(styleHintDraft)}
+            >
+              Сохранить
+            </Button>
+          {/if}
+          {#if currentStyleHint && !styleHintDirty}
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={!canEdit || saving}
+              data-testid="auto-rename-style-hint-clear-btn"
+              onclick={() => void handleSaveStyleHint("")}
+            >
+              Очистить
+            </Button>
           {/if}
         </div>
       </div>

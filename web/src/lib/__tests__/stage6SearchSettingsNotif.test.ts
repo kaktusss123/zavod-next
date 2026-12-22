@@ -354,19 +354,19 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     const ok = await prefs.loadNodeSettings("node-local", api);
     expect(ok).toBe(true);
     expect(prefs.serverSyncVersion).toBe(2);
-    expect(prefs.feedColumnWidth).toBe("wide");
-    expect(prefs.notificationsEnabled).toBe(true);
+    // Browser-local preferences must NOT be clobbered by server NodeSettings snapshot.
+    expect(prefs.feedColumnWidth).toBe("normal");
+    expect(prefs.notificationsEnabled).toBe(false);
+    // Node-scoped settings hydrate cleanly.
     expect(prefs.permissionRules.codex?.allow).toEqual(["git status*"]);
     expect(prefs.permissionRules.codex?.deny).toEqual(["rm -rf*"]);
-    expect(
-      document.documentElement.style.getPropertyValue("--zavod-column-max"),
-    ).toBe("58rem");
 
-    // Mutate feed column width and add a rule -> triggers serialized PUTs.
+    // Browser-local feedColumnWidth updates document CSS locally without touching server.
     prefs.setFeedColumnWidth("full");
     expect(
       document.documentElement.style.getPropertyValue("--zavod-column-max"),
     ).toBe("100%");
+    // Adding a permission rule triggers serialized CAS PUT while preserving legacy server fields.
     expect(prefs.addPermissionRule("codex", "allow", "npm test*")).toBe(true);
     // Duplicate rule returns false.
     expect(prefs.addPermissionRule("codex", "allow", "npm test*")).toBe(false);
@@ -375,7 +375,7 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
       expect(prefs.serverSyncBusy).toBe(false);
       expect(prefs.serverSyncVersion).toBeGreaterThanOrEqual(3);
     });
-    expect(serverSettings.feedColumnWidth).toBe("full");
+    expect(serverSettings.feedColumnWidth).toBe("wide");
     expect(serverSettings.permissionRules?.codex?.allow).toEqual([
       "git status*",
       "npm test*",
@@ -417,11 +417,17 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     expect(await prefs.loadNodeSettings("node-local", api)).toBe(true);
     expect(prefs.nodeIcon).toBe("rocket");
     expect(prefs.nodeColor).toBe("violet");
-    expect(prefs.notificationEvents).toEqual({ waitingInput: false, error: true, turnCompleted: true });
+    // Browser-local notificationEvents stay browser-local (not overwritten by server snapshot).
+    expect(prefs.notificationEvents).toEqual({
+      waitingInput: true,
+      error: true,
+      turnCompleted: false,
+      snoozeWoken: true,
+    });
     expect(prefs.newSessionDefaults).toEqual({ harness: "codex", modelId: "gpt-5.4", thinkingLevel: "high" });
 
-    // An unrelated edit must keep the new fields in the full-replacement payload.
-    prefs.setFeedColumnWidth("wide");
+    // An unrelated node-scoped edit keeps both node fields and legacy server fields intact.
+    prefs.setHarnessDefaultMode("codex", "read-only");
     await vi.waitFor(() => expect(serverVersion).toBe(2));
     expect(serverSettings).toMatchObject({
       nodeIcon: "rocket",
@@ -439,13 +445,17 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     expect(await prefs.setNewSessionDefaults(null)).toEqual({ ok: true });
     expect(serverSettings.newSessionDefaults).toBeUndefined();
 
-    // Back to defaults: the field is omitted, which the server reads as defaults.
-    prefs.setNotificationEvents({ waitingInput: true, turnCompleted: false });
-    await vi.waitFor(() => expect(serverSettings.notificationEvents).toBeUndefined());
-    expect(prefs.notificationEvents).toEqual({ waitingInput: true, error: true, turnCompleted: false });
+    // Updating browser-local notificationEvents persists to localStorage without touching server.
+    prefs.setNotificationEvents({ waitingInput: false, turnCompleted: true, snoozeWoken: false });
+    expect(prefs.notificationEvents).toEqual({
+      waitingInput: false,
+      error: true,
+      turnCompleted: true,
+      snoozeWoken: false,
+    });
   });
 
-  it("preserves user edits made while initial loadNodeSettings GET is in flight and persists them", async () => {
+  it("preserves user node-scoped edits made while initial loadNodeSettings GET is in flight and persists them", async () => {
     const storage = createMemoryStorage();
     const prefs = new PreferencesStore({ storage });
 
@@ -469,9 +479,9 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     };
 
     const loadPromise = prefs.loadNodeSettings("node-local", api);
-    // User edits width while initial GET is still pending.
-    prefs.setFeedColumnWidth("wide");
-    expect(prefs.feedColumnWidth).toBe("wide");
+    // User edits codex default mode while initial GET is still pending.
+    prefs.setHarnessDefaultMode("codex", "read-only");
+    expect(prefs.harnessDefaultModes.codex).toBe("read-only");
 
     resolveGet({
       version: 3,
@@ -483,20 +493,25 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
         feedColumnWidth: "normal",
         notificationsEnabled: false,
         notificationsSound: false,
-        harnessDefaultModes: {},
+        harnessDefaultModes: { agy: "auto" },
         permissionRules: {},
       },
     });
     await loadPromise;
 
-    // Non-edited fields hydrate from server, while user's edited field wins and saves to v4.
-    expect(prefs.readingFont).toBe("mono");
-    expect(prefs.feedColumnWidth).toBe("wide");
+    // Non-edited node fields hydrate from server, while user's edited mode wins and saves to v4.
+    expect(prefs.harnessDefaultModes.agy).toBe("auto");
+    expect(prefs.harnessDefaultModes.codex).toBe("read-only");
+    // Browser-local fields remain untouched by server snapshot.
+    expect(prefs.readingFont).toBe("system");
     await vi.waitFor(() => {
       expect(savedBodies.length).toBe(1);
     });
     expect(savedBodies[0]!.expectedVersion).toBe(3);
-    expect(savedBodies[0]!.settings.feedColumnWidth).toBe("wide");
+    expect(savedBodies[0]!.settings.harnessDefaultModes).toEqual({
+      agy: "auto",
+      codex: "read-only",
+    });
     expect(prefs.serverSyncVersion).toBe(4);
   });
 
@@ -667,14 +682,14 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     expect(prefs.serverSyncBusy).toBe(false);
 
     // Edit in epoch 2 MUST trigger PUT #2 immediately without being blocked by slow epoch-1 PUT.
-    prefs.setFeedColumnWidth("wide");
+    prefs.setHarnessDefaultMode("codex", "read-only");
     await vi.waitFor(() => {
       expect(putCount).toBe(2);
       expect(prefs.serverSyncVersion).toBe(11);
       expect(prefs.serverSyncBusy).toBe(false);
     });
     expect(savedBodies[1]!.expectedVersion).toBe(10);
-    expect(savedBodies[1]!.settings.feedColumnWidth).toBe("wide");
+    expect(savedBodies[1]!.settings.harnessDefaultModes?.codex).toBe("read-only");
 
     // Late epoch-1 PUT settles now -> must NOT corrupt version or busy state.
     resolvePut1({
@@ -1045,16 +1060,16 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
     await p2.loadNodeSettings("node-a", api);
     expect(p2.permissionRules.codex?.allow).toEqual(["node-a-rule*"]);
 
-    // Failed GET on node-fail must clear serverSyncLoaded so font change does NOT PUT to node-fail.
+    // Failed GET on node-fail must clear serverSyncLoaded so node edit does NOT PUT to node-fail.
     expect(await p2.loadNodeSettings("node-fail", api)).toBe(false);
-    p2.setReadingFont("mono");
+    p2.setHarnessDefaultMode("codex", "read-only");
     await Promise.resolve();
     expect(putCalls).toHaveLength(0);
 
     // Loading fresh v0 node-b must clear node-a rules before PUT.
     expect(await p2.loadNodeSettings("node-b", api)).toBe(true);
     expect(p2.permissionRules).toEqual({});
-    p2.setReadingFont("sans");
+    p2.setHarnessDefaultMode("codex", "workspace-write");
     await vi.waitFor(() => {
       expect(putCalls).toHaveLength(1);
     });

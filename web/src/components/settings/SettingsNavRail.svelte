@@ -38,6 +38,7 @@
 
   const trimmedQuery = $derived(searchQuery.trim());
   const nodesNavLabel = $derived(nodeCount === 1 ? "Узел" : "Узлы");
+  const nodeGroupLabel = $derived(nodeCount === 1 ? "Узел" : "Узлы");
   const agentsWarningTitle = $derived(
     elevatedHarnessCount > 0
       ? `Сред без подтверждений: ${elevatedHarnessCount}`
@@ -155,7 +156,37 @@
     {:else}
       <div class="space-y-0.5">
         <div class="px-2.5 pb-1 text-[0.6875rem] font-medium tracking-[0.04em] text-text-faint uppercase">
-          Завод
+          Этот браузер
+        </div>
+        <SettingsNavItem
+          icon="type"
+          label="Лента и чтение"
+          active={route.page === "display"}
+          {isPhone}
+          testId="settings-section-tab-display"
+          onclick={() => onSelectPage("display")}
+        />
+        <SettingsNavItem
+          icon="corner-down-left"
+          label="Ввод и вложения"
+          active={route.page === "delivery"}
+          {isPhone}
+          testId="settings-section-tab-delivery"
+          onclick={() => onSelectPage("delivery")}
+        />
+        <SettingsNavItem
+          icon="bell"
+          label="Уведомления и таймеры"
+          active={route.page === "notifications"}
+          {isPhone}
+          testId="settings-section-tab-notifications"
+          onclick={() => onSelectPage("notifications")}
+        />
+      </div>
+
+      <div class="space-y-0.5">
+        <div class="px-2.5 pb-1 text-[0.6875rem] font-medium tracking-[0.04em] text-text-faint uppercase">
+          {nodeGroupLabel}
         </div>
         <SettingsNavItem
           icon="bot"
@@ -165,6 +196,14 @@
           testId="settings-section-tab-agents"
           warningDotTitle={agentsWarningTitle}
           onclick={() => onSelectPage("agents")}
+        />
+        <SettingsNavItem
+          icon="folder"
+          label="Проекты и Git"
+          active={route.page === "workspace"}
+          {isPhone}
+          testId="settings-section-tab-workspace"
+          onclick={() => onSelectPage("workspace")}
         />
         <SettingsNavItem
           icon="plug"
@@ -190,28 +229,6 @@
           {isPhone}
           testId="settings-section-tab-devices"
           onclick={() => onSelectPage("devices")}
-        />
-      </div>
-
-      <div class="space-y-0.5">
-        <div class="px-2.5 pb-1 text-[0.6875rem] font-medium tracking-[0.04em] text-text-faint uppercase">
-          Интерфейс
-        </div>
-        <SettingsNavItem
-          icon="type"
-          label="Лента и чтение"
-          active={route.page === "display"}
-          {isPhone}
-          testId="settings-section-tab-display"
-          onclick={() => onSelectPage("display")}
-        />
-        <SettingsNavItem
-          icon="bell"
-          label="Ввод и уведомления"
-          active={route.page === "delivery"}
-          {isPhone}
-          testId="settings-section-tab-delivery"
-          onclick={() => onSelectPage("delivery")}
         />
       </div>
     {/if}

@@ -1,6 +1,7 @@
 import type { Session } from "../gen/client.js";
 import type { ComposerStore, InputMode } from "../stores/composer.svelte.js";
 import type { FirstSendStore } from "../stores/firstSend.svelte.js";
+import type { SubmitShortcutPreference } from "../stores/preferences.svelte.js";
 import type { SessionStore } from "../stores/session.svelte.js";
 import {
   isMacPlatform,
@@ -123,21 +124,42 @@ export class ComposerActionRunner {
     event: KeyboardEvent,
     isPhone: boolean,
     ctx: ComposerActionContext,
+    submitShortcut: SubmitShortcutPreference = "enter",
   ): boolean {
-    if (event.key !== "Enter" || event.shiftKey || event.altKey) return false;
+    if (event.key !== "Enter" || event.altKey) return false;
 
     const touchPhone = isTouchPhoneInput(isPhone);
+    const mac = isMacPlatform();
+    const hasPrimaryMod =
+      !touchPhone &&
+      ((mac && event.metaKey && !event.ctrlKey) ||
+        (!mac && event.ctrlKey && !event.metaKey));
+
+    if (submitShortcut === "mod_enter" && !touchPhone) {
+      if (!hasPrimaryMod) return false;
+      if (event.repeat) {
+        event.preventDefault();
+        return true;
+      }
+      event.preventDefault();
+      if (event.shiftKey) {
+        if (ctx.mode === "draft" || ctx.actions.primary.kind !== "stop") {
+          this.triggerFromKeyboard(ctx.actions.primary, ctx, true);
+        }
+      } else {
+        this.triggerFromKeyboard(ctx.actions.primary, ctx, false);
+      }
+      return true;
+    }
+
+    if (event.shiftKey) return false;
+
     if (event.repeat) {
       if (!touchPhone || event.ctrlKey || event.metaKey) event.preventDefault();
       return true;
     }
 
-    const mac = isMacPlatform();
-    const isAdvanceShortcut =
-      !touchPhone &&
-      ((mac && event.metaKey && !event.ctrlKey) ||
-        (!mac && event.ctrlKey && !event.metaKey));
-    if (isAdvanceShortcut) {
+    if (hasPrimaryMod) {
       event.preventDefault();
       if (ctx.mode === "draft") {
         this.triggerFromKeyboard(ctx.actions.primary, ctx, true);

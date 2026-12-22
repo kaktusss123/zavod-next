@@ -83,6 +83,10 @@
     pendingLaunchCommandId?: string | null;
     pendingLaunchCanRetry?: boolean;
     snooze?: SnoozeStore;
+    showCardPreview?: boolean;
+    showCardStatusAge?: boolean;
+    snoozeMorningHour?: number;
+    snoozeEveningHour?: number;
     statusGroupGap?: boolean;
     onSelect: (
       nodeId: string,
@@ -116,6 +120,10 @@
     pendingLaunchCommandId = null,
     pendingLaunchCanRetry = false,
     snooze,
+    showCardPreview = true,
+    showCardStatusAge = true,
+    snoozeMorningHour,
+    snoozeEveningHour,
     statusGroupGap = false,
     onSelect,
     onArchive,
@@ -169,10 +177,15 @@
     }
   });
   const snoozePresets = $derived(
-    buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs),
+    buildSnoozePresets(snoozeMenuOpen ? snoozeMenuNowMs : nowMs, {
+      morningHour: snoozeMorningHour,
+      eveningHour: snoozeEveningHour,
+    }),
   );
   const parsedCustomSnooze = $derived(
-    parseCustomSnoozeDuration(customSnoozeDraft, snoozeMenuNowMs),
+    parseCustomSnoozeDuration(customSnoozeDraft, snoozeMenuNowMs, {
+      morningHour: snoozeMorningHour,
+    }),
   );
   const customSnoozePreview = $derived(
     parsedCustomSnooze !== null
@@ -335,7 +348,7 @@
         : undefined,
   );
   const statusAge = $derived(
-    statusAgeKind !== null
+    showCardStatusAge && statusAgeKind !== null
       ? formatCompactAge(statusAgeTimestamp, nowMs)
       : null,
   );
@@ -389,7 +402,7 @@
   const showPreview = $derived(
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
   );
-  const previewVisible = $derived(showPreview && !snoozeEntry);
+  const previewVisible = $derived(showCardPreview && showPreview && !snoozeEntry);
   const hasLinks = $derived(Boolean(item.task || crqSummary));
   const crqBadgeLabel = $derived.by(() => {
     if (!crqSummary) return null;
@@ -1138,7 +1151,11 @@
                   onsubmit={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now());
+                    const until = parseCustomSnoozeDuration(
+                      customSnoozeDraft,
+                      Date.now(),
+                      { morningHour: snoozeMorningHour },
+                    );
                     if (until !== null) {
                       snooze.snoozeTimed(item.nodeId, item.id, until);
                       customSnoozeOpen = false;

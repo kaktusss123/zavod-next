@@ -685,6 +685,10 @@
     {archive}
     {snooze}
     {pendingLaunches}
+    showCardPreview={preferences?.showCardPreview ?? true}
+    showCardStatusAge={preferences?.showCardStatusAge ?? true}
+    snoozeMorningHour={preferences?.snoozeMorningHour}
+    snoozeEveningHour={preferences?.snoozeEveningHour}
     isTitleGenerating={(nodeId, sessionId) => session.isTitleGenerating(nodeId, sessionId)}
     {showStatusGaps}
     gapClass="flex flex-col gap-[0.375rem]"
@@ -1186,7 +1190,7 @@
       </div>
 
       <div class="flex min-w-0 items-center gap-1.5" data-testid="sidebar-footer-right">
-        {#if quotas}
+        {#if quotas && (preferences?.showQuotaRings ?? true)}
           <QuotaRings
             {quotas}
             nodes={displayNodeList}

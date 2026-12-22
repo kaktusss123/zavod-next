@@ -13,7 +13,9 @@
   import DevicesSection from "./DevicesSection.svelte";
   import GeneralSection from "./GeneralSection.svelte";
   import NodeIntegrationsSection from "./NodeIntegrationsSection.svelte";
+  import NodeScopeBar from "./NodeScopeBar.svelte";
   import NodesSection from "./NodesSection.svelte";
+  import NotificationsSection from "./NotificationsSection.svelte";
   import { RemoteNodeSettingsController } from "./remoteNodeSettings.svelte.js";
   import {
     countElevatedHarnesses,
@@ -31,6 +33,7 @@
   import { SettingsUndoController } from "./settingsUndo.svelte.js";
   import SettingsUndoToast from "./SettingsUndoToast.svelte";
   import { nodeIsLocal, type SettingsModalProps, type SettingsRoute } from "./types.js";
+  import WorkspaceSection from "./WorkspaceSection.svelte";
 
   let {
     open = $bindable(false),
@@ -80,12 +83,6 @@
       preferences.getNodeDisplayName(n),
     ),
   );
-  const localNode = $derived(
-    orderedNodes.find((n) => nodeIsLocal(n, effectiveLocalNodeId)) ?? null,
-  );
-  const localNodeName = $derived(
-    localNode ? preferences.getNodeDisplayName(localNode) : "",
-  );
   const activeSessionNodeId = $derived(activeNode?.nodeId ?? null);
 
   const remoteSettings = new RemoteNodeSettingsController({
@@ -118,6 +115,22 @@
     currentNode ? preferences.getNodeDisplayName(currentNode) : "",
   );
   const currentRemoteEntry = $derived(remoteSettings.entry(currentNode?.nodeId));
+
+  const showPinnedScopeBar = $derived(
+    route.page === "agents" ||
+      route.page === "workspace" ||
+      route.page === "integrations" ||
+      route.page === "devices",
+  );
+  const pinnedSelectedNodeId = $derived(
+    route.page === "agents" ||
+      route.page === "workspace" ||
+      route.page === "integrations" ||
+      route.page === "devices"
+      ? route.nodeId
+      : null,
+  );
+  const canPropagate = $derived(Boolean(onLoadNodeSettings && onSaveNodeSettings));
 
   const updatesAvailableCount = $derived(
     updates
@@ -169,6 +182,7 @@
     route = next;
     if (
       (next.page === "agents" ||
+        next.page === "workspace" ||
         next.page === "integrations" ||
         next.page === "devices") &&
       next.nodeId
@@ -271,6 +285,7 @@
     const currentRoute = route;
     const needsRouteNode =
       (currentRoute.page === "agents" ||
+        currentRoute.page === "workspace" ||
         currentRoute.page === "integrations" ||
         currentRoute.page === "devices") &&
       currentRoute.nodeId === null;
@@ -286,6 +301,7 @@
       if (scopeNodeId === null) scopeNodeId = defaultId;
       if (
         (route.page === "agents" ||
+          route.page === "workspace" ||
           route.page === "integrations" ||
           route.page === "devices") &&
         route.nodeId === null
@@ -302,7 +318,13 @@
 
   $effect(() => {
     if (!open || !currentNode || currentNodeIsLocal) return;
-    if (route.page !== "agents" && route.page !== "nodes") return;
+    if (
+      route.page !== "agents" &&
+      route.page !== "workspace" &&
+      route.page !== "nodes"
+    ) {
+      return;
+    }
     const id = currentNode.nodeId;
     const online = currentNode.state === "online";
     const supported = currentNode.supportsNodeSettings === true;
@@ -363,6 +385,19 @@
             {onReturnToSearch}
           />
 
+          {#if showPinnedScopeBar}
+            <NodeScopeBar
+              nodes={orderedNodes}
+              selectedNodeId={pinnedSelectedNodeId}
+              {activeSessionNodeId}
+              localNodeId={effectiveLocalNodeId}
+              {preferences}
+              {isPhone}
+              forceShowWhenMissing={!currentNode}
+              onSelectNode={handleSelectScopeNode}
+            />
+          {/if}
+
           <SettingsAlerts
             storageError={preferences.storageError}
             serverSyncConflict={preferences.serverSyncConflict}
@@ -396,7 +431,17 @@
               {#if route.page === "delivery"}
                 <GeneralSection
                   {preferences}
-                  {localNodeName}
+                  {isPhone}
+                  {highlightedField}
+                  pendingReset={undo.pendingReset}
+                  onRequestReset={(p) => undo.requestReset(p)}
+                  onConfirmReset={() => undo.confirmReset()}
+                  onCancelReset={() => undo.cancelReset()}
+                  onNotifySingleChange={(t, d, s) => undo.notifySingleChange(t, d, s)}
+                />
+              {:else if route.page === "notifications"}
+                <NotificationsSection
+                  {preferences}
                   {isPhone}
                   {highlightedField}
                   pendingReset={undo.pendingReset}
@@ -408,7 +453,6 @@
               {:else if route.page === "display"}
                 <AppearanceSection
                   {preferences}
-                  {localNodeName}
                   {isPhone}
                   {highlightedField}
                   pendingReset={undo.pendingReset}
@@ -421,10 +465,8 @@
                 <AgentsSection
                   node={currentNode}
                   nodes={orderedNodes}
-                  selectedNodeId={route.nodeId}
                   isLocal={currentNodeIsLocal}
                   localNodeId={effectiveLocalNodeId}
-                  {activeSessionNodeId}
                   nodeDisplayName={currentNodeName}
                   {preferences}
                   {session}
@@ -438,7 +480,6 @@
                   remoteSettings={currentRemoteEntry.state}
                   remoteLoading={currentRemoteEntry.loading}
                   remoteError={currentRemoteEntry.error}
-                  onSelectScopeNode={handleSelectScopeNode}
                   onRetryRemoteLoad={() => {
                     if (!currentNode) return;
                     void remoteSettings
@@ -457,6 +498,13 @@
                     remoteSettings.saveNewSessionDefaults(currentNode, next)}
                   onSaveTriggerModel={(next) =>
                     remoteSettings.saveTriggerModel(currentNode, next)}
+                  onSaveMCP={(next) => remoteSettings.saveMCP(currentNode, next)}
+                  onSaveRuntime={(next) =>
+                    remoteSettings.saveRuntime(currentNode, next)}
+                  onPropagateSlices={canPropagate
+                    ? (src, targets, slices) =>
+                        remoteSettings.propagateSlices(src, targets, slices)
+                    : undefined}
                   pendingReset={undo.pendingReset}
                   onRequestReset={(p) => undo.requestReset(p)}
                   onConfirmReset={() => undo.confirmReset()}
@@ -472,21 +520,40 @@
                       nodeDisplayName: currentNodeName,
                     })}
                 />
-              {:else if route.page === "integrations"}
-                <NodeIntegrationsSection
+              {:else if route.page === "workspace"}
+                <WorkspaceSection
                   node={currentNode}
                   nodes={orderedNodes}
-                  selectedNodeId={route.nodeId}
                   isLocal={currentNodeIsLocal}
                   localNodeId={effectiveLocalNodeId}
-                  {activeSessionNodeId}
                   nodeDisplayName={currentNodeName}
                   {preferences}
                   {isPhone}
                   {highlightedField}
+                  remoteSettings={currentRemoteEntry.state}
+                  remoteLoading={currentRemoteEntry.loading}
+                  remoteError={currentRemoteEntry.error}
+                  onRetryRemoteLoad={() => {
+                    if (!currentNode) return;
+                    void remoteSettings
+                      .load(currentNode.nodeId, true)
+                      .then(() => onRefreshNodes?.());
+                  }}
+                  onSaveWorkspace={(next) =>
+                    remoteSettings.saveWorkspace(currentNode, next)}
+                  onPropagateSlices={canPropagate
+                    ? (src, targets, slices) =>
+                        remoteSettings.propagateSlices(src, targets, slices)
+                    : undefined}
+                />
+              {:else if route.page === "integrations"}
+                <NodeIntegrationsSection
+                  node={currentNode}
+                  isLocal={currentNodeIsLocal}
+                  nodeDisplayName={currentNodeName}
+                  {highlightedField}
                   {jiraLoginNodeId}
                   {atlassian}
-                  onSelectScopeNode={handleSelectScopeNode}
                   {onAtlassianChanged}
                   {onLoadForgeStatus}
                   {onSaveForgeConfig}
@@ -496,15 +563,8 @@
               {:else if route.page === "devices"}
                 <DevicesSection
                   node={currentNode}
-                  nodes={orderedNodes}
-                  selectedNodeId={route.nodeId}
-                  localNodeId={effectiveLocalNodeId}
-                  {activeSessionNodeId}
                   nodeDisplayName={currentNodeName}
-                  {preferences}
-                  {isPhone}
                   {highlightedField}
-                  onSelectScopeNode={handleSelectScopeNode}
                 />
               {:else if route.page === "nodes"}
                 <NodesSection
@@ -516,14 +576,25 @@
                   {api}
                   {isPhone}
                   {highlightedField}
+                  getRemoteSettings={(id) => remoteSettings.entry(id).state}
                   getCanSaveToNode={(n) => remoteSettings.canSaveNode(n)}
                   getIdentitySyncNotice={(n) => remoteSettings.identitySyncNotice(n)}
                   onOpenDetail={(nodeId) =>
                     applyRoute({ page: "nodes", detailNodeId: nodeId })}
+                  onOpenNodePage={(nodeId, page) =>
+                    applyRoute({ page, nodeId })}
                   onBackToList={() => applyRoute({ page: "nodes", detailNodeId: null })}
                   onReloadNodeSettings={(n) => remoteSettings.reloadNode(n)}
                   onSaveNodeIdentity={(node, next) =>
                     remoteSettings.saveNodeIdentity(node, next)}
+                  onSaveRuntime={(node, next) =>
+                    remoteSettings.saveRuntime(node, next)}
+                  onSaveUpdates={(node, next) =>
+                    remoteSettings.saveUpdates(node, next)}
+                  onPropagateSlices={canPropagate
+                    ? (src, targets, slices) =>
+                        remoteSettings.propagateSlices(src, targets, slices)
+                    : undefined}
                   onOpenUpdates={onOpenUpdates ? handleOpenUpdatesCenter : undefined}
                   onPeersChanged={() => onRefreshNodes?.()}
                 />

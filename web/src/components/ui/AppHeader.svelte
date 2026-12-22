@@ -57,6 +57,8 @@
     onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     onArchiveSession?: (item: SessionSummary) => void;
     onRestoreSession?: (item: SessionSummary) => void;
+    snoozeMorningHour?: number;
+    snoozeEveningHour?: number;
     leftToggleEl?: HTMLButtonElement | null;
     rightToggleEl?: HTMLButtonElement | null;
   }
@@ -92,6 +94,8 @@
     onOpenJiraSettings,
     onArchiveSession,
     onRestoreSession,
+    snoozeMorningHour,
+    snoozeEveningHour,
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
   }: Props = $props();
@@ -417,6 +421,8 @@
             {restartDisabledReason}
             {onArchiveSession}
             {onRestoreSession}
+            {snoozeMorningHour}
+            {snoozeEveningHour}
           />
         {/key}
       {:else if isSessionRoute}

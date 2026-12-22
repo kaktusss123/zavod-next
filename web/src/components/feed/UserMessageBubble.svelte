@@ -1,6 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { getContext, onDestroy } from "svelte";
   import type { AttachmentRef } from "../../gen/client.js";
+  import {
+    feedDisplayPrefsContext,
+    type FeedDisplayPrefsReader,
+  } from "../../lib/visualization.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     formatMessageTime,
@@ -59,8 +63,15 @@
   const view = $derived(
     resolveUserMessageDeliveryView(message, turnStatus, { turnHasAgentActivity }),
   );
+  const feedDisplayPrefs = getContext<FeedDisplayPrefsReader | undefined>(
+    feedDisplayPrefsContext,
+  );
   const formattedTime = $derived(
-    formatMessageTime(message.createdAt, getLocalDayStartMs()),
+    formatMessageTime(
+      message.createdAt,
+      getLocalDayStartMs(),
+      feedDisplayPrefs?.getMessageTimeFormat() ?? "relative",
+    ),
   );
   const effectiveTurnSettings = $derived(
     isPrimaryTurnMessage ? turnRuntimeSettings : undefined,

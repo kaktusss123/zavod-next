@@ -2,12 +2,20 @@ import { mount, unmount } from "svelte";
 import FilePenLine from "lucide-svelte/icons/file-pen-line";
 import FileSpreadsheet from "lucide-svelte/icons/file-spreadsheet";
 import { ICON_REGISTRY } from "./icons.js";
+import type { MessageTimeFormat } from "./deliveryPresentation.js";
 import type { ZavodApi } from "./api.js";
+
+export type VisualizationMode = "auto" | "collapsed" | "expanded";
 
 export const visualizationReader = Symbol("visualizationReader");
 export type VisualizationReader = ZavodApi["readSessionFile"];
 export const visualizationToggle = Symbol("visualizationToggle");
 export type VisualizationToggle = (viewport: HTMLElement, opening: boolean, focusBottom?: number) => void;
+export const feedDisplayPrefsContext = Symbol("feedDisplayPrefs");
+export interface FeedDisplayPrefsReader {
+  readonly getVisualizationMode: () => VisualizationMode;
+  readonly getMessageTimeFormat: () => MessageTimeFormat;
+}
 
 const theme = {
   background: "--zavod-bg-canvas",
