@@ -66,6 +66,12 @@ func (s *driverSink) OnStreamUpsert(ctx context.Context, stream domain.Stream) e
 }
 
 func (s *driverSink) trackSubagentStream(stream domain.Stream) {
+	if stream.TargetSessionID != "" {
+		// External subagent streams are owned by SubagentCoordinator via
+		// Engine.UpsertExternalStream, not by this driver process; tracking them
+		// in rt.runningSubagents would leak entries after completion.
+		return
+	}
 	s.rt.mu.Lock()
 	defer s.rt.mu.Unlock()
 	if stream.Status == "" || stream.Status == domain.StreamStatusRunning {

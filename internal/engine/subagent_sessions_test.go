@@ -837,4 +837,31 @@ func TestDriverSinkLinksZavodCreateSessionToolCallToExternalStream(t *testing.T)
 	if p := found["tc-unknown"]; p.ChildStreamID != "" {
 		t.Fatalf("tc-unknown unexpectedly linked: %+v", p)
 	}
+
+	// Linking external subagent streams must not leak entries into rt.runningSubagents:
+	// once the external children finish and the parent turn completes, the engine must
+	// become idle for storage maintenance and allow archiving the parent session.
+	doneAt := time.Now().UTC()
+	for _, id := range []string{"ext:child-raw", "ext:child-mcp"} {
+		stRow, gErr := st.GetSessionStream(ctx, parent.ID, id)
+		if gErr != nil {
+			t.Fatalf("GetSessionStream(%s): %v", id, gErr)
+		}
+		stRow.Status = domain.StreamStatusCompleted
+		stRow.FinishedAt = &doneAt
+		if err := eng.UpsertExternalStream(ctx, stRow); err != nil {
+			t.Fatalf("complete external stream %s: %v", id, err)
+		}
+	}
+	emitTurnCompleted(t, sink, parent.ID)
+	waitCondition(t, 2*time.Second, "engine idle after external subagents linked and completed", func() bool {
+		return eng.IsIdleForStorageMaintenance(ctx)
+	})
+	archived := true
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: parent.ID,
+		Archived:  &archived,
+	}); err != nil {
+		t.Fatalf("PatchSession archive parent after linked external subagents: %v", err)
+	}
 }
