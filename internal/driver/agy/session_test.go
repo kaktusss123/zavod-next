@@ -1959,3 +1959,246 @@ func TestAgyDefaultInlineImageLimits(t *testing.T) {
 		t.Fatalf("MaxWriteFrameBytes = %d, want inherited 4096", smallDrv.cfg.MaxWriteFrameBytes)
 	}
 }
+
+func drainNewEvents(ch chan domain.NewStreamEvent) []domain.NewStreamEvent {
+	var out []domain.NewStreamEvent
+	for {
+		select {
+		case ev := <-ch:
+			out = append(out, ev)
+		default:
+			return out
+		}
+	}
+}
+
+func TestChildJournalBackgroundTaskKeepsTurnRunning(t *testing.T) {
+	sink := recordingSink()
+	child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-bg"}
+
+	apply := func(line string) []domain.NewStreamEvent {
+		t.Helper()
+		if err := child.apply(t.Context(), []byte(line)); err != nil {
+			t.Fatalf("apply(%s): %v", line, err)
+		}
+		return drainNewEvents(sink.events)
+	}
+
+	// 1. Subagent starts a long run_command that transitions to a background task.
+	apply(`{"step_index":181,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"go test -race ./internal/engine\"","WaitMsBeforeAsync":"10000"}}]}`)
+	bgEvs := apply(`{"step_index":182,"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Created At: 2026-12-23T02:10:06+03:00\nTool is running as a background task with task id: child-bg/task-182\nTask Description: go test -race ./internal/engine\n"}`)
+	for _, ev := range bgEvs {
+		if ev.Kind == domain.StreamEventKindToolCall {
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.Status != domain.ToolCallStatusRunning {
+				t.Fatalf("backgrounded tool status = %q, want running", p.Status)
+			}
+		}
+	}
+
+	// 2. Subagent yields its turn with a waiting message -> must NOT end turn.
+	waitEvs := apply(`{"step_index":183,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting for Go tests to finish."}`)
+	for _, ev := range waitEvs {
+		if ev.Kind == domain.StreamEventKindTurn {
+			t.Fatalf("unexpected turn event while background task is running: %s", ev.PayloadJSON)
+		}
+	}
+	if child.turnID == "" {
+		t.Fatal("child turn was prematurely closed while waiting for background task")
+	}
+	initialTurnID := child.turnID
+
+	// 3. A foreground tool call while the background task is running must match its own result cleanly.
+	apply(`{"step_index":184,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"\"README.md\""}}]}`)
+	readEvs := apply(`{"step_index":185,"source":"MODEL","type":"GENERIC","status":"DONE","content":"hello from readme"}`)
+	var sawReadCompleted bool
+	for _, ev := range readEvs {
+		if ev.Kind == domain.StreamEventKindToolCall {
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolCallID == "tool-2" && p.Status == domain.ToolCallStatusCompleted && p.Output == "hello from readme" {
+				sawReadCompleted = true
+			}
+		}
+	}
+	if !sawReadCompleted {
+		t.Fatalf("foreground read_file did not match its own result while bg task was running: %+v", readEvs)
+	}
+
+	// 4. Intermediate still-running notification must keep the task and turn open.
+	stillEvs := apply(`{"step_index":186,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-22T23:10:20Z sender=child-bg/task-182 priority=MESSAGE_PRIORITY_HIGH content=Task id \"child-bg/task-182\" is still running after 15s.\n</SYSTEM_MESSAGE>"}`)
+	for _, ev := range stillEvs {
+		if ev.Kind == domain.StreamEventKindToolCall || ev.Kind == domain.StreamEventKindTurn || ev.Kind == domain.StreamEventKindMessage {
+			t.Fatalf("unexpected event for still-running notification: %s %s", ev.Kind, ev.PayloadJSON)
+		}
+	}
+	afterStillWait := apply(`{"step_index":187,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Still waiting."}`)
+	for _, ev := range afterStillWait {
+		if ev.Kind == domain.StreamEventKindTurn {
+			t.Fatalf("turn closed after still-running notification: %s", ev.PayloadJSON)
+		}
+	}
+
+	// 5. Completion SYSTEM_MESSAGE settles the background tool with its final output (and no fake user message).
+	doneTaskEvs := apply(`{"step_index":188,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-22T23:10:42Z sender=child-bg/task-182 priority=MESSAGE_PRIORITY_HIGH content=Task id \"child-bg/task-182\" finished with result:\nDuration: 24s\nCommand exited with code 0.\n\nCommand output:\nok  \tgithub.com/kaktusss123/zavod-next/internal/engine\t5.287s\n</SYSTEM_MESSAGE>"}`)
+	var sawBgCompleted bool
+	for _, ev := range doneTaskEvs {
+		if ev.Kind == domain.StreamEventKindMessage {
+			t.Fatalf("background task notification leaked as chat message: %s", ev.PayloadJSON)
+		}
+		if ev.Kind == domain.StreamEventKindToolCall {
+			var p domain.ToolCallEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolCallID == "tool-1" && p.Status == domain.ToolCallStatusCompleted && strings.Contains(p.Output, "internal/engine") {
+				sawBgCompleted = true
+			}
+		}
+	}
+	if !sawBgCompleted {
+		t.Fatalf("expected tool-1 to settle as completed with final output, got: %+v", doneTaskEvs)
+	}
+
+	// 6. Final PLANNER_RESPONSE after background task completion ends the single turn cleanly.
+	finalEvs := apply(`{"step_index":189,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"All tests passed."}`)
+	var sawTurnCompleted bool
+	for _, ev := range finalEvs {
+		if ev.Kind == domain.StreamEventKindTurn {
+			var p domain.TurnEventPayload
+			if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+				t.Fatal(err)
+			}
+			if ev.TurnID != initialTurnID {
+				t.Fatalf("completed turn ID = %q, want single continuous turn %q", ev.TurnID, initialTurnID)
+			}
+			if p.Status == domain.TurnStatusCompleted {
+				sawTurnCompleted = true
+			}
+		}
+	}
+	if !sawTurnCompleted || child.turnID != "" {
+		t.Fatalf("expected final turn completion, sawTurnCompleted=%v turnID=%q", sawTurnCompleted, child.turnID)
+	}
+}
+
+func TestChildJournalBackgroundTaskEdgeCases(t *testing.T) {
+	t.Run("daemon does not pin turn open", func(t *testing.T) {
+		sink := recordingSink()
+		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-daemon"}
+		lines := []string{
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"npm run dev\"","IsDaemon":"true"}}]}`,
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: child-daemon/task-1\n"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Dev server started."}`,
+		}
+		for _, line := range lines {
+			if err := child.apply(t.Context(), []byte(line)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if child.turnID != "" {
+			t.Fatalf("daemon tool pinned child turn open: turnID=%q", child.turnID)
+		}
+	})
+
+	t.Run("manage_task kill settles background task and unblocks completion", func(t *testing.T) {
+		sink := recordingSink()
+		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-kill"}
+		lines := []string{
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"sleep 60\""}}]}`,
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: child-kill/task-10\n"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"manage_task","args":{"Action":"\"kill\"","TaskId":"\"child-kill/task-10\""}}]}`,
+			`{"source":"MODEL","type":"GENERIC","status":"DONE","content":"Killed task child-kill/task-10"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Stopped the command."}`,
+		}
+		for _, line := range lines {
+			if err := child.apply(t.Context(), []byte(line)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if child.turnID != "" {
+			t.Fatalf("killed background task kept turn open: turnID=%q", child.turnID)
+		}
+		evs := drainNewEvents(sink.events)
+		var sawKilled bool
+		for _, ev := range evs {
+			if ev.Kind == domain.StreamEventKindToolCall {
+				var p domain.ToolCallEventPayload
+				if err := json.Unmarshal(ev.PayloadJSON, &p); err != nil {
+					t.Fatal(err)
+				}
+				if p.ToolCallID == "tool-1" && p.Status == domain.ToolCallStatusFailed {
+					sawKilled = true
+				}
+			}
+		}
+		if !sawKilled {
+			t.Fatalf("expected killed background tool-1 to settle as failed/cancelled, got %+v", evs)
+		}
+	})
+
+	t.Run("secret background task completion stays redacted and unblocks turn", func(t *testing.T) {
+		const sentinel = "BG_SECRET_TOKEN_99"
+		sink := recordingSink()
+		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-bg-sec"}
+		lines := []string{
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"id":"bg-sec-1","name":"run_command","args":{"CommandLine":"\"printenv\""}}]}`,
+			`{"source":"MODEL","type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: child-sec/task-20\n"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Waiting."}`,
+			`{"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","is_secret":true,"content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-22T23:10:42Z sender=child-sec/task-20 content=Task id \"child-sec/task-20\" finished with result:\n` + sentinel + `\n</SYSTEM_MESSAGE>"}`,
+			`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Done."}`,
+		}
+		for _, line := range lines {
+			if err := child.apply(t.Context(), []byte(line)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if child.turnID != "" {
+			t.Fatalf("secret background task completion did not unblock turn: turnID=%q", child.turnID)
+		}
+		evs := drainNewEvents(sink.events)
+		var sawSecretMark bool
+		for _, ev := range evs {
+			if strings.Contains(string(ev.PayloadJSON), sentinel) {
+				t.Fatalf("secret sentinel leaked: %s", ev.PayloadJSON)
+			}
+			if ev.Kind == domain.StreamEventKindToolCall && ev.SecretToolCallID == "bg-sec-1" {
+				sawSecretMark = true
+			}
+		}
+		if !sawSecretMark {
+			t.Fatalf("expected redacted secret tool_call for bg-sec-1, got %+v", evs)
+		}
+	})
+
+	t.Run("running foreground update without task id keeps tool pending", func(t *testing.T) {
+		sink := recordingSink()
+		child := childJournal{session: &Session{sink: sink}, streamID: "agy-child-fg-run"}
+		if err := child.apply(t.Context(), []byte(`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"id":"fg-1","name":"run_command","args":{"CommandLine":"\"make test\""}}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := child.apply(t.Context(), []byte(`{"source":"MODEL","type":"GENERIC","status":"RUNNING","call_id":"fg-1","content":"running step 1..."}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := child.apply(t.Context(), []byte(`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Still running."}`)); err != nil {
+			t.Fatal(err)
+		}
+		if child.turnID == "" {
+			t.Fatal("foreground RUNNING update prematurely ended turn")
+		}
+		if err := child.apply(t.Context(), []byte(`{"source":"MODEL","type":"GENERIC","status":"DONE","call_id":"fg-1","content":"all green"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if err := child.apply(t.Context(), []byte(`{"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Finished."}`)); err != nil {
+			t.Fatal(err)
+		}
+		if child.turnID != "" {
+			t.Fatalf("turn did not finish after foreground tool completed: turnID=%q", child.turnID)
+		}
+	})
+}
