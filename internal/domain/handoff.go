@@ -109,6 +109,109 @@ func permissionModeStrictnessRank(kind PermissionModeKind) (int, bool) {
 	}
 }
 
+func lookupPermissionModeKind(mode string, caps Capabilities) (PermissionModeKind, bool) {
+	trimmed := strings.TrimSpace(mode)
+	if trimmed == "" {
+		return "", false
+	}
+	if kind, ok := caps.PermissionModeKinds[trimmed]; ok {
+		return kind, true
+	}
+	for k, kind := range caps.PermissionModeKinds {
+		if strings.EqualFold(k, trimmed) {
+			return kind, true
+		}
+	}
+	switch strings.ToLower(trimmed) {
+	case "read-only", "readonly", "plan":
+		return PermissionModeKindReadOnly, true
+	case "default":
+		return PermissionModeKindManual, true
+	case "untrusted":
+		return PermissionModeKindWorkspaceUntrusted, true
+	case "accept-edits":
+		return PermissionModeKindAcceptEdits, true
+	case "on-request", "workspace-write":
+		return PermissionModeKindWorkspaceOnRequest, true
+	case "auto":
+		return PermissionModeKindAutomatic, true
+	case PermissionModeZavodAutoApprove:
+		return PermissionModeKindZavodAutoApprove, true
+	case "never", "full-access", "danger-full-access", "bypass", "yolo":
+		return PermissionModeKindUnrestricted, true
+	default:
+		return "", false
+	}
+}
+
+func isReadyModeLessCaps(caps Capabilities) bool {
+	return len(caps.PermissionModes) == 0 && (caps.Availability == "" || caps.Availability == HarnessReady)
+}
+
+// PermissionModeExceeds reports whether targetMode on targetCaps represents a
+// more permissive (or unprovably safe) execution policy than sourceMode on sourceCaps.
+func PermissionModeExceeds(
+	targetMode string,
+	targetCaps Capabilities,
+	sourceMode string,
+	sourceCaps Capabilities,
+) bool {
+	effectiveTarget := strings.TrimSpace(targetMode)
+	if effectiveTarget == "" {
+		effectiveTarget = strings.TrimSpace(targetCaps.DefaultPermissionMode)
+	}
+	effectiveSource := strings.TrimSpace(sourceMode)
+	if effectiveSource == "" {
+		effectiveSource = strings.TrimSpace(sourceCaps.DefaultPermissionMode)
+	}
+	sameHarness := targetCaps.Harness != "" && strings.EqualFold(targetCaps.Harness, sourceCaps.Harness)
+	sourceKind, hasSource := lookupPermissionModeKind(effectiveSource, sourceCaps)
+
+	// Mode-less or unprobed target: cannot prove any explicit permissionMode is enforced,
+	// and omitted mode is treated as unrestricted unless both sides are ready mode-less
+	// same-harness (e.g., pi -> pi) or the caller is already proven unrestricted.
+	if len(targetCaps.PermissionModes) == 0 {
+		if effectiveTarget != "" || targetCaps.Harness == "" {
+			return true
+		}
+		if sameHarness && effectiveSource == "" && isReadyModeLessCaps(sourceCaps) && isReadyModeLessCaps(targetCaps) {
+			return false
+		}
+		return !hasSource || sourceKind != PermissionModeKindUnrestricted
+	}
+
+	// Target declares supported modes: require an explicit or default mode from its allowlist.
+	if effectiveTarget == "" || !slices.Contains(targetCaps.PermissionModes, effectiveTarget) {
+		return true
+	}
+
+	// Identical literal mode on the same harness never escalates (also covers test/custom modes).
+	if sameHarness && effectiveTarget == effectiveSource {
+		return false
+	}
+
+	targetKind, hasTarget := lookupPermissionModeKind(effectiveTarget, targetCaps)
+	if hasSource && hasTarget {
+		if targetKind == PermissionModeKindZavodAutoApprove && sourceKind != PermissionModeKindZavodAutoApprove {
+			return true
+		}
+		sourceRank, sOK := permissionModeStrictnessRank(sourceKind)
+		targetRank, tOK := permissionModeStrictnessRank(targetKind)
+		if sOK && tOK {
+			return targetRank > sourceRank
+		}
+	}
+	// Downgrading to a rank-0 read-only/plan mode advertised by target never escalates privileges.
+	if hasTarget {
+		if targetRank, ok := permissionModeStrictnessRank(targetKind); ok && targetRank == 0 {
+			return false
+		}
+	}
+
+	// Fail closed whenever the target policy cannot be proven <= source policy.
+	return true
+}
+
 // ResolveHandoffPermissionMode selects a permission mode supported by targetCaps
 // without silently escalating privileges relative to sourceMode on sourceCaps.
 // If requestedMode is explicitly supported by targetCaps, it is honored verbatim.
@@ -134,9 +237,9 @@ func ResolveHandoffPermissionMode(
 		return requested
 	}
 
-	sourceKind, hasSourceKind := sourceCaps.PermissionModeKinds[strings.TrimSpace(sourceMode)]
+	sourceKind, hasSourceKind := lookupPermissionModeKind(sourceMode, sourceCaps)
 	if !hasSourceKind && requested != "" {
-		sourceKind, hasSourceKind = sourceCaps.PermissionModeKinds[requested]
+		sourceKind, hasSourceKind = lookupPermissionModeKind(requested, sourceCaps)
 	}
 	if hasSourceKind {
 		if sourceRank, ok := permissionModeStrictnessRank(sourceKind); ok {

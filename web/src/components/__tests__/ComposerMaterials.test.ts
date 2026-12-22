@@ -477,7 +477,7 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     dcRadio.click();
     await flushAll();
     const urlInput = form.querySelector<HTMLInputElement>('input[type="url"]')!;
-    urlInput.value = "https://jira.cloud.ru";
+    urlInput.value = "https://jira.example.org";
     urlInput.dispatchEvent(new Event("input", { bubbles: true }));
     const tokenInput = form.querySelector<HTMLInputElement>('input[type="password"]')!;
     tokenInput.value = "pat-123";

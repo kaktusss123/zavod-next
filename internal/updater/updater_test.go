@@ -2480,3 +2480,83 @@ func waitUntil(t *testing.T, timeout time.Duration, pred func() bool) {
 	}
 	t.Fatalf("condition not met within %v", timeout)
 }
+
+func TestUpdaterRejectsTokenHostMismatchHTTPSDowngradeAndEdgeRollback(t *testing.T) {
+	t.Parallel()
+
+	gh := &githubClient{apiBaseURL: "https://api.github.com", repo: "org/repo"}
+
+	// 1. Authenticated asset URL pointing to a foreign host must fail closed (never leak token).
+	if _, err := gh.openAssetRequest(context.Background(), githubAsset{
+		Name: "zavod-linux-amd64",
+		URL:  "https://evil.example/api/assets/1",
+	}, "ghp_secret"); err == nil {
+		t.Fatal("expected foreign-host asset.URL with token to fail")
+	}
+
+	// 2. HTTP downgrade on asset URL when API base is HTTPS must fail.
+	if _, err := gh.openAssetRequest(context.Background(), githubAsset{
+		Name:               "zavod-linux-amd64",
+		BrowserDownloadURL: "http://github.com/org/repo/releases/download/edge/zavod-linux-amd64",
+	}, ""); err == nil {
+		t.Fatal("expected HTTP asset URL downgrade to fail")
+	}
+
+	// 3. Default HTTP client CheckRedirect blocks direct and multi-hop HTTPS -> HTTP downgrades.
+	client := newDefaultHTTPClient(5 * time.Second)
+	fromHTTP, _ := http.NewRequest(http.MethodGet, "http://api.github.com/repos/org/repo", nil)
+	fromHTTPS, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/org/repo", nil)
+	fromHTTPS.Header.Set("Authorization", "Bearer secret")
+	toHTTP, _ := http.NewRequest(http.MethodGet, "http://api.github.com/repos/org/repo", nil)
+	if err := client.CheckRedirect(toHTTP, []*http.Request{fromHTTPS}); err == nil {
+		t.Fatal("expected CheckRedirect to reject HTTPS -> HTTP downgrade")
+	}
+	if err := client.CheckRedirect(toHTTP, []*http.Request{fromHTTP, fromHTTPS}); err == nil {
+		t.Fatal("expected CheckRedirect to reject HTTP -> HTTPS -> HTTP downgrade")
+	}
+
+	// 4. Edge channel marks a release built earlier than current binary (or lacking timestamps) as a downgrade.
+	svc := New(Config{
+		Repo:     "org/repo",
+		ExecPath: makeFakeExec(t, "current"),
+		Current: domain.UpdateBuildInfo{
+			Version: "edge",
+			Commit:  commitNew,
+			BuiltAt: "2026-06-10T12:00:00Z",
+			OS:      "linux",
+			Arch:    "amd64",
+		},
+		InitialCheckDelay: -1,
+	})
+	defer func() { _ = svc.Close() }()
+
+	for _, tc := range []struct {
+		name    string
+		builtAt string
+	}{
+		{"older edge release", "2026-06-01T12:00:00Z"},
+		{"edge release missing timestamp", ""},
+	} {
+		rel, err := svc.evaluateAvailability(domain.UpdateChannelEdge, &fetchedRelease{
+			release: githubRelease{
+				TagName: "edge",
+				Assets: []githubAsset{
+					{Name: "zavod-linux-amd64"},
+					{Name: "SHA256SUMS"},
+				},
+			},
+			info: domain.UpdateRelease{
+				Tag:     "edge",
+				Version: "edge",
+				Commit:  commitOld,
+				BuiltAt: tc.builtAt,
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: evaluateAvailability: %v", tc.name, err)
+		}
+		if rel == nil || !rel.IsDowngrade {
+			t.Fatalf("%s: expected IsDowngrade=true, got %+v", tc.name, rel)
+		}
+	}
+}

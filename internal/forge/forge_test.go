@@ -1261,3 +1261,72 @@ func TestProbeStatusForceIsolatedFromConcurrentBackgroundSuppression(t *testing.
 		t.Fatalf("expected 3 auth status calls (initial + bg + isolated force), got %d", got)
 	}
 }
+
+func TestProbeStatusDoesNotProbeUnconfiguredRepoHostsAndScrubsEnv(t *testing.T) {
+	t.Setenv("ZAVOD_TEST_INTERNAL", "secret-zavod")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
+	t.Setenv("MY_APP_API_KEY", "secret-api")
+	t.Setenv("LD_PRELOAD", "/tmp/evil.so")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.sshCommand=evil'")
+
+	var probedHosts []string
+	var seenEnv []string
+	runner := &fakeRunner{
+		bins: map[string]string{
+			"gh":   "/opt/homebrew/bin/gh",
+			"glab": "/opt/homebrew/bin/glab",
+		},
+		handler: func(req ExecRequest) ExecResult {
+			if len(req.Args) >= 4 && req.Args[0] == "auth" && req.Args[1] == "status" && req.Args[2] == "--hostname" {
+				probedHosts = append(probedHosts, req.Args[3])
+				seenEnv = append([]string(nil), req.Env...)
+				return ExecResult{Stdout: []byte(req.Args[3] + "\n  ✓ Logged in to " + req.Args[3] + " as dev\n")}
+			}
+			return ExecResult{Stdout: []byte("version 1.0.0\n")}
+		},
+	}
+
+	home := t.TempDir() // Empty config: neither gh nor glab has git.attacker.example configured.
+	client, err := NewClient(t.TempDir(), WithRunner(runner), WithHomeDir(func() (string, error) { return home, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	status, err := client.ProbeStatus(context.Background(), map[domain.ForgeProvider][]string{
+		domain.ForgeProviderGitLab: {"git.attacker.example"},
+	}, true)
+	if err != nil {
+		t.Fatalf("ProbeStatus: %v", err)
+	}
+
+	// Attacker repo host must NEVER be network-probed or auto-trusted.
+	for _, h := range probedHosts {
+		if h == "git.attacker.example" {
+			t.Fatalf("unconfigured repo host %q was network-probed via auth status", h)
+		}
+	}
+	if client.IsTrustedHost(domain.ForgeProviderGitLab, "git.attacker.example") {
+		t.Fatal("unconfigured repo host git.attacker.example became trusted")
+	}
+	var found bool
+	for _, h := range status.Providers[1].Hosts {
+		if h.Host == "git.attacker.example" {
+			found = true
+			if h.Status != domain.ForgeHostStatusUnauthenticated || !h.DetectedFromRepos || h.TokenURL == "" {
+				t.Fatalf("unexpected unconfigured repo host status: %+v", h)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected git.attacker.example visible as unauthenticated in UI status: %+v", status.Providers[1].Hosts)
+	}
+
+	// Sensitive daemon env vars must be scrubbed from child CLI env.
+	for _, entry := range seenEnv {
+		for _, forbidden := range []string{"ZAVOD_TEST_INTERNAL=", "AWS_SECRET_ACCESS_KEY=", "MY_APP_API_KEY=", "LD_PRELOAD=", "GIT_CONFIG_PARAMETERS="} {
+			if strings.HasPrefix(entry, forbidden) {
+				t.Fatalf("forge child env leaked %q", forbidden)
+			}
+		}
+	}
+}

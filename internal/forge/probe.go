@@ -134,12 +134,12 @@ func (c *Client) ProbeStatus(
 			c.cachedStatus = &status
 			c.statusExpireAt = c.now().Add(statusCacheTTLFor(status, hasSuppressedTransient))
 			for _, h := range status.Providers[0].Hosts {
-				if h.Status == domain.ForgeHostStatusAuthenticated || configuredGH[h.Host] {
+				if configuredGH[h.Host] || (h.Host == "github.com" && h.Status == domain.ForgeHostStatusAuthenticated) {
 					c.knownGitHub[h.Host] = struct{}{}
 				}
 			}
 			for _, h := range status.Providers[1].Hosts {
-				if h.Status == domain.ForgeHostStatusAuthenticated || configuredGL[h.Host] {
+				if configuredGL[h.Host] || (h.Host == "gitlab.com" && h.Status == domain.ForgeHostStatusAuthenticated) {
 					c.knownGitLab[h.Host] = struct{}{}
 				}
 			}
@@ -219,6 +219,14 @@ func (c *Client) LoginWithToken(
 	}
 
 	c.invalidateForAuthChange(prov, host)
+	c.statusMu.Lock()
+	switch prov {
+	case domain.ForgeProviderGitHub:
+		c.knownGitHub[host] = struct{}{}
+	case domain.ForgeProviderGitLab:
+		c.knownGitLab[host] = struct{}{}
+	}
+	c.statusMu.Unlock()
 	mergedExtra := mergeExtraHost(extraHosts, prov, host)
 	return c.ProbeStatus(ctx, mergedExtra, true)
 }
@@ -322,9 +330,24 @@ func (c *Client) probeProvider(
 		out.Version = extractVersionLine(string(verRes.Stdout))
 	}
 
+	configuredSet := hostSetFromSlice(configHosts)
+
 	hostStatuses := make([]domain.ForgeHostStatus, len(hosts))
 	var hostWG sync.WaitGroup
 	for idx, host := range hosts {
+		// Never run network auth probes against repo-discovered hosts that are
+		// neither configured in CLI files nor already trusted (avoids sending
+		// ambient env tokens to untrusted remote domains and auto-trusting them).
+		if !configuredSet[host] && !c.IsTrustedHost(provider, host) {
+			hostStatuses[idx] = domain.ForgeHostStatus{
+				Host:              host,
+				Status:            domain.ForgeHostStatusUnauthenticated,
+				DetectedFromRepos: repoHostSet[host],
+				Message:           fmt.Sprintf("Хост %s найден в репозитории, но не настроен в %s", host, bin),
+				TokenURL:          domain.ForgeTokenCreationURL(provider, host),
+			}
+			continue
+		}
 		hostWG.Add(1)
 		go func(i int, h string) {
 			defer hostWG.Done()

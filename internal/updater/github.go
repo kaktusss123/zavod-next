@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -125,9 +126,16 @@ func newDefaultHTTPClient(timeout time.Duration) *http.Client {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
 			}
-			// Never forward GitHub API tokens to redirect targets on other hosts (e.g. S3 presigned URLs).
-			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-				req.Header.Del("Authorization")
+			if len(via) > 0 {
+				for _, prev := range via {
+					if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+						return errors.New("refusing redirect downgrade from HTTPS")
+					}
+				}
+				// Never forward GitHub API tokens across host or scheme boundaries (e.g. S3 presigned URLs).
+				if !strings.EqualFold(req.URL.Host, via[0].URL.Host) || !strings.EqualFold(req.URL.Scheme, via[0].URL.Scheme) {
+					req.Header.Del("Authorization")
+				}
 			}
 			return nil
 		},
@@ -417,6 +425,21 @@ func (g *githubClient) openAssetRequest(ctx context.Context, asset githubAsset, 
 	}
 	if targetURL == "" {
 		return nil, fmt.Errorf("release asset %q has no download URL", asset.Name)
+	}
+
+	baseURL, err := url.Parse(strings.TrimSpace(g.apiBaseURL))
+	if err != nil || baseURL.Scheme == "" || baseURL.Host == "" {
+		return nil, fmt.Errorf("invalid update API base URL")
+	}
+	parsedTarget, err := url.Parse(targetURL)
+	if err != nil || parsedTarget.Scheme == "" || parsedTarget.Host == "" {
+		return nil, fmt.Errorf("release asset %q has invalid download URL", asset.Name)
+	}
+	if strings.EqualFold(baseURL.Scheme, "https") && !strings.EqualFold(parsedTarget.Scheme, "https") {
+		return nil, fmt.Errorf("release asset %q must use HTTPS", asset.Name)
+	}
+	if useAPI && (!strings.EqualFold(parsedTarget.Scheme, baseURL.Scheme) || !strings.EqualFold(parsedTarget.Host, baseURL.Host)) {
+		return nil, fmt.Errorf("release asset %q API URL host mismatch", asset.Name)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)

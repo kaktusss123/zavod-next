@@ -613,15 +613,15 @@ func TestConnectRedirectDiagnosticsAndSanitization(t *testing.T) {
 		{
 			name:      "rebranded domain strips verify route",
 			status:    http.StatusMovedPermanently,
-			location:  "https://jira.cloud.ru/rest/api/2/myself",
-			wantSub:   "server redirected (HTTP 301) to https://jira.cloud.ru",
+			location:  "https://jira.example.org/rest/api/2/myself",
+			wantSub:   "server redirected (HTTP 301) to https://jira.example.org",
 			forbidSub: "/rest/api/2/myself",
 		},
 		{
 			name:      "context path redirect keeps prefix and drops query",
 			status:    http.StatusPermanentRedirect,
-			location:  "https://jira.cloud.ru/jira/rest/api/2/myself?secret=1#frag",
-			wantSub:   "server redirected (HTTP 308) to https://jira.cloud.ru/jira",
+			location:  "https://jira.example.org/jira/rest/api/2/myself?secret=1#frag",
+			wantSub:   "server redirected (HTTP 308) to https://jira.example.org/jira",
 			forbidSub: "secret=1",
 		},
 		{

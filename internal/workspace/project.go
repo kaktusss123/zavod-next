@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -27,6 +28,11 @@ type verifiedProject struct {
 	gitDirFile    *os.File
 	dotGitInfo    os.FileInfo
 	commonDirFile *os.File
+
+	configMu     sync.Mutex
+	configDone   bool
+	configOutput string
+	configErr    error
 }
 
 func (v *verifiedProject) close() {

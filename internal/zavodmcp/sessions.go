@@ -98,7 +98,7 @@ type controlSessionInput struct {
 	ModelID        *string `json:"modelId,omitempty" jsonschema:"New model ID (only valid with action='patch'; exact id from zavod_list_nodes, applied on the next turn)."`
 	ThinkingLevel  *string `json:"thinkingLevel,omitempty" jsonschema:"New thinking level (only valid with action='patch')."`
 	ServiceTier    *string `json:"serviceTier,omitempty" jsonschema:"New service tier (only valid with action='patch')."`
-	PermissionMode *string `json:"permissionMode,omitempty" jsonschema:"New permission mode (only valid with action='patch')."`
+	PermissionMode *string `json:"permissionMode,omitempty" jsonschema:"Rejected with forbidden: permissionMode cannot be changed via MCP."`
 }
 
 type mcpModelSummary struct {
@@ -303,7 +303,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
 	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node. Use kind='subagent' (with an initial prompt) for delegated work hidden from the main sidebar. "+subagentInstructions, sessionBridgeCreatePath, mutating)
 	addSessionTool[sendMessageInput](server, client, "zavod_send_message", "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node. Follow-up messages sent to your own subagent automatically re-arm completion wake delivery.", sessionBridgeSendPath, mutating)
-	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier, permissionMode). Archiving/unarchiving is not allowed for subagent sessions.", sessionBridgeCtrlPath, mutating)
+	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier). Changing permissionMode, deleting sessions, and answering dialogs are not permitted via MCP. Archiving/unarchiving is not allowed for subagent sessions.", sessionBridgeCtrlPath, mutating)
 }
 
 type sessionDeps struct {
@@ -795,36 +795,28 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 		return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported session kind %q", domain.ErrBadRequest, args.Kind)
 	}
 
+	if deps.caller.SubagentDepth >= maxSubagentDepth {
+		return mcpCreateSessionResponse{}, fmt.Errorf("%w: maximum subagent nesting depth (%d) exceeded", domain.ErrBadRequest, maxSubagentDepth)
+	}
+	if !isSubagent && (deps.caller.Kind == domain.SessionKindSubagent || deps.caller.SubagentDepth > 0) {
+		return mcpCreateSessionResponse{}, fmt.Errorf("%w: subagent sessions may only create kind='subagent' sessions", domain.ErrForbidden)
+	}
+
 	targetNodeID, isLocal, err := router.ResolveNodeID(ctx, args.NodeID)
 	if err != nil {
 		return mcpCreateSessionResponse{}, err
 	}
 
-	title := strings.TrimSpace(args.Title)
-	projectPaths := slices.Clone(args.ProjectPaths)
-	cmd := domain.CreateSessionCmd{
-		CommandID:      uuid.NewString(),
-		Title:          title,
-		TitleManual:    title != "",
-		Harness:        harness,
-		ModelID:        strings.TrimSpace(args.ModelID),
-		ThinkingLevel:  strings.TrimSpace(args.ThinkingLevel),
-		ServiceTier:    strings.TrimSpace(args.ServiceTier),
-		PermissionMode: strings.TrimSpace(args.PermissionMode),
-		ProjectPaths:   projectPaths,
-		WorktreeBranch: strings.TrimSpace(args.WorktreeBranch),
+	localID, nodes, listErr := router.ListNodes(ctx, false)
+	if listErr != nil {
+		return mcpCreateSessionResponse{}, listErr
 	}
 
+	title := strings.TrimSpace(args.Title)
+	projectPaths := slices.Clone(args.ProjectPaths)
 	if isSubagent {
 		if deps.subagents == nil {
 			return mcpCreateSessionResponse{}, fmt.Errorf("%w: subagent sessions are not available", domain.ErrUnsupportedCapability)
-		}
-		if deps.caller.SubagentDepth >= maxSubagentDepth {
-			return mcpCreateSessionResponse{}, fmt.Errorf("%w: maximum subagent nesting depth (%d) exceeded", domain.ErrBadRequest, maxSubagentDepth)
-		}
-		localID, nodes, listErr := router.ListKnownNodes(ctx)
-		if listErr != nil {
-			return mcpCreateSessionResponse{}, listErr
 		}
 		if !isLocal {
 			supported := false
@@ -842,7 +834,53 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 			if args.InheritProjects != nil && *args.InheritProjects && len(projectPaths) == 0 {
 				return mcpCreateSessionResponse{}, fmt.Errorf("%w: inheritProjects cannot be true for a remote node without explicit projectPaths", domain.ErrBadRequest)
 			}
-		} else if len(projectPaths) == 0 && (args.InheritProjects == nil || *args.InheritProjects) {
+		}
+	}
+
+	callerCaps, _ := findHarnessCapabilities(nodes, localID, deps.caller.Harness)
+	targetCaps, targetFound := findHarnessCapabilities(nodes, targetNodeID, harness)
+	if !targetFound {
+		return mcpCreateSessionResponse{}, fmt.Errorf("%w: harness %q is not available on target node %q", domain.ErrBadRequest, harness, targetNodeID)
+	}
+	requestedMode := strings.TrimSpace(args.PermissionMode)
+	sameLocalDefault := isLocal &&
+		strings.EqualFold(harness, deps.caller.Harness) &&
+		requestedMode == "" &&
+		strings.TrimSpace(deps.caller.PermissionMode) == ""
+	if !sameLocalDefault {
+		if requestedMode == "" && len(targetCaps.PermissionModes) > 0 {
+			if strings.TrimSpace(targetCaps.DefaultPermissionMode) == "" ||
+				domain.PermissionModeExceeds("", targetCaps, deps.caller.PermissionMode, callerCaps) {
+				callerEffectiveMode := strings.TrimSpace(deps.caller.PermissionMode)
+				if callerEffectiveMode == "" {
+					callerEffectiveMode = strings.TrimSpace(callerCaps.DefaultPermissionMode)
+				}
+				requestedMode = domain.ResolveHandoffPermissionMode("", callerEffectiveMode, callerCaps, targetCaps)
+			}
+		}
+		if requestedMode != "" && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
+			return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported permissionMode %q for harness %q", domain.ErrBadRequest, requestedMode, harness)
+		}
+		if domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {
+			return mcpCreateSessionResponse{}, fmt.Errorf("%w: permissionMode %q exceeds caller session permission level", domain.ErrForbidden, requestedMode)
+		}
+	}
+
+	cmd := domain.CreateSessionCmd{
+		CommandID:      uuid.NewString(),
+		Title:          title,
+		TitleManual:    title != "",
+		Harness:        harness,
+		ModelID:        strings.TrimSpace(args.ModelID),
+		ThinkingLevel:  strings.TrimSpace(args.ThinkingLevel),
+		ServiceTier:    strings.TrimSpace(args.ServiceTier),
+		PermissionMode: requestedMode,
+		ProjectPaths:   projectPaths,
+		WorktreeBranch: strings.TrimSpace(args.WorktreeBranch),
+	}
+
+	if isSubagent {
+		if isLocal && len(projectPaths) == 0 && (args.InheritProjects == nil || *args.InheritProjects) {
 			detail, detailErr := router.GetSessionDetail(ctx, localID, deps.caller.ID)
 			if detailErr != nil {
 				return mcpCreateSessionResponse{}, detailErr
@@ -995,6 +1033,9 @@ func handleControlSession(ctx context.Context, deps sessionDeps, args controlSes
 	if action == "patch" && !hasPatchFields {
 		return mcpControlSessionResponse{}, fmt.Errorf("%w: at least one metadata field is required when action is 'patch'", domain.ErrBadRequest)
 	}
+	if action == "patch" && args.PermissionMode != nil {
+		return mcpControlSessionResponse{}, fmt.Errorf("%w: changing permissionMode is not permitted via MCP", domain.ErrForbidden)
+	}
 
 	targetNodeID, _, err := router.ResolveNodeID(ctx, args.NodeID)
 	if err != nil {
@@ -1044,12 +1085,11 @@ func handleControlSession(ctx context.Context, deps sessionDeps, args controlSes
 
 	case "patch":
 		sess, err := router.PatchSession(ctx, targetNodeID, domain.PatchSessionCmd{
-			SessionID:      sessionID,
-			Title:          args.Title,
-			ModelID:        args.ModelID,
-			ThinkingLevel:  args.ThinkingLevel,
-			ServiceTier:    args.ServiceTier,
-			PermissionMode: args.PermissionMode,
+			SessionID:     sessionID,
+			Title:         args.Title,
+			ModelID:       args.ModelID,
+			ThinkingLevel: args.ThinkingLevel,
+			ServiceTier:   args.ServiceTier,
 		})
 		if err != nil {
 			return mcpControlSessionResponse{}, err
@@ -1100,6 +1140,20 @@ func buildSafeArchivePatch(
 		SessionID: sessionID,
 		Archived:  &hide,
 	}, nil
+}
+
+func findHarnessCapabilities(nodes []domain.NodeInfo, nodeID, harness string) (domain.Capabilities, bool) {
+	for _, n := range nodes {
+		if n.NodeID != nodeID {
+			continue
+		}
+		for _, c := range n.Capabilities {
+			if strings.EqualFold(c.Harness, harness) {
+				return c, true
+			}
+		}
+	}
+	return domain.Capabilities{Harness: harness}, false
 }
 
 func toMCPSessionMeta(s domain.Session) mcpSessionMeta {

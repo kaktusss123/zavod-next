@@ -86,6 +86,33 @@ func bindPeerCredential(credential, key string) string {
 	return credential + "\x00" + key
 }
 
+// IsLoopbackHost reports whether rawHost (with optional port) names a loopback
+// address (127.0.0.0/8, ::1, or localhost). Used to block DNS rebinding on the
+// unauthenticated loopback HTTP listener.
+func IsLoopbackHost(rawHost string) bool {
+	host := strings.TrimSpace(rawHost)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
+	if strings.ContainsAny(host, "% \t\r\n") {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return addr.Unmap().IsLoopback()
+}
+
 // Middleware enforces loopback trust, optional trusted-LAN mode, or sliding HttpOnly cookie / Bearer token auth.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,7 +128,8 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 
 func (s *Service) authenticateRequest(w http.ResponseWriter, r *http.Request) (Principal, bool) {
 	// HTTPS always requires an operator session, including from a local proxy.
-	if r.TLS == nil && IsLoopbackRequest(r) {
+	// Unencrypted loopback trust also requires a loopback Host header to defeat DNS rebinding.
+	if r.TLS == nil && IsLoopbackRequest(r) && IsLoopbackHost(r.Host) {
 		return Principal{Mode: "loopback"}, true
 	}
 	if r.TLS == nil && s.trustedLAN {
