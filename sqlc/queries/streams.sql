@@ -112,6 +112,10 @@ INSERT INTO stream_events (
     ?, ?, ?, ?, ?, ?, ?, ?
 );
 
+-- name: DeleteSessionHistoryChunks :exec
+DELETE FROM session_history_chunks
+WHERE session_id = ?;
+
 -- name: ListSecretMarksBySession :many
 SELECT se.stream_id AS stream_id,
        se.turn_id AS turn_id,

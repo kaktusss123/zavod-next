@@ -12,19 +12,26 @@ import (
 // StreamEventToAPI converts a domain.StreamEvent into a strict OpenAPI api.StreamEvent,
 // normalizing nested domain structs (e.g. from SQLite payload_json) into camelCase API schemas.
 func StreamEventToAPI(ev domain.StreamEvent) (api.StreamEvent, error) {
-	kind := ev.Kind
-	if kind == "" && len(ev.PayloadJSON) > 0 {
-		var peek struct {
-			Kind domain.StreamEventKind `json:"kind"`
+	var (
+		payload api.StreamEventPayload
+		err     error
+	)
+	if ev.NormalizedPayload && len(ev.PayloadJSON) > 0 {
+		err = payload.UnmarshalJSON(ev.PayloadJSON)
+	} else {
+		kind := ev.Kind
+		if kind == "" && len(ev.PayloadJSON) > 0 {
+			var peek struct {
+				Kind domain.StreamEventKind `json:"kind"`
+			}
+			if err := json.Unmarshal(ev.PayloadJSON, &peek); err == nil {
+				kind = peek.Kind
+			}
 		}
-		if err := json.Unmarshal(ev.PayloadJSON, &peek); err == nil {
-			kind = peek.Kind
-		}
+		payload, err = convertStreamEventPayload(kind, ev.PayloadJSON)
 	}
-
-	payload, err := convertStreamEventPayload(kind, ev.PayloadJSON)
 	if err != nil {
-		return api.StreamEvent{}, fmt.Errorf("convert stream event seq=%d kind=%s: %w", ev.Seq, kind, err)
+		return api.StreamEvent{}, fmt.Errorf("convert stream event seq=%d kind=%s: %w", ev.Seq, ev.Kind, err)
 	}
 
 	return api.StreamEvent{

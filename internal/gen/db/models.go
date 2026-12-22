@@ -221,6 +221,18 @@ type SessionHarnessThread struct {
 	UpdatedAt       string
 }
 
+type SessionHistoryChunk struct {
+	SessionID        string
+	ChunkSeq         int64
+	FromSeq          int64
+	FormatVersion    int64
+	SecretVersion    int64
+	EventCount       int64
+	RawRowCount      int64
+	OpenThinkingJson string
+	PayloadFlate     []byte
+}
+
 type SessionProject struct {
 	SessionID       string
 	Name            string

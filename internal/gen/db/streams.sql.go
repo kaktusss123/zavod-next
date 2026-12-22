@@ -10,6 +10,16 @@ import (
 	"database/sql"
 )
 
+const deleteSessionHistoryChunks = `-- name: DeleteSessionHistoryChunks :exec
+DELETE FROM session_history_chunks
+WHERE session_id = ?
+`
+
+func (q *Queries) DeleteSessionHistoryChunks(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, deleteSessionHistoryChunks, sessionID)
+	return err
+}
+
 const getLatestRootTurnToInterrupt = `-- name: GetLatestRootTurnToInterrupt :one
 WITH last_turn AS (
     SELECT turn_id
