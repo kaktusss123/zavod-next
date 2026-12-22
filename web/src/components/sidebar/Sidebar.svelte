@@ -154,7 +154,6 @@
 
   const wsConnected = $derived(ws.status === "connected");
   let signalsOnly = $state(false);
-  let backgroundOnly = $state(false);
   const signals = $derived(
     computeSidebarSignals(
       shell.nodeList,
@@ -232,7 +231,7 @@
   );
   const lists = $derived(groupByWait(filteredActiveSessions, snooze));
   const showBottomDrawers = $derived(
-    !signalsOnly && !backgroundOnly && !isGlobalFiltering &&
+    !signalsOnly && !isGlobalFiltering &&
     (archivedSessions.length > 0 || lists.groups.length > 0),
   );
   const waitCount = $derived(lists.groups.reduce((sum, group) => sum + group.items.length, 0));
@@ -453,7 +452,6 @@
 
   function trackSidebarFocusDeps(): void {
     void signalsOnly;
-    void backgroundOnly;
     void signals.schedules;
     void activeSessions;
     void archivedSessions;
@@ -749,7 +747,7 @@
           bind:this={searchButtonEl}
           type="button"
           onclick={() => {
-            if (!onOpenCommandPalette) { signalsOnly = false; backgroundOnly = false; }
+            if (!onOpenCommandPalette) { signalsOnly = false; }
             if (onOpenCommandPalette) {
               onOpenCommandPalette(searchButtonEl);
             } else {
@@ -784,30 +782,20 @@
     </div>
   </div>
 
-  {#if signals.background || signals.schedules || backgroundOnly || signalsOnly}
+  {#if signals.schedules || signalsOnly}
     <div class="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-subtle px-2 py-1">
-      {#if signals.background || backgroundOnly}
-        <button type="button" aria-pressed={backgroundOnly} data-testid="sidebar-background-filter"
-          onclick={() => { signalsOnly = false; backgroundOnly = !backgroundOnly; }}
-          class="shrink-0 cursor-pointer rounded-md px-1.5 text-xs font-medium text-accent hover:bg-white/5 {backgroundOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}">
-          Фон · {signals.background?.length ?? 0}
-          {#if signals.backgroundWaiting}<span class="text-status-waiting"> · Нужен ответ</span>{/if}
-        </button>
-      {/if}
-      {#if signals.schedules || signalsOnly}
-        <button
-          type="button"
-          data-testid="sidebar-schedule-filter"
-          aria-pressed={signalsOnly}
-          aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${signals.schedules?.length}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
-          onclick={() => { backgroundOnly = false; signalsOnly = !signalsOnly; }}
-          class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-white/5 {signalsOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}"
-        >
-          <Icon name={signalsOnly ? "x" : signals.scheduleFailure ? "triangle-alert" : "bell"} size={14} />
-          <span>Сигналы</span>
-          <span class="tabular-nums">{signals.schedules?.length ?? 0}</span>
-        </button>
-      {/if}
+      <button
+        type="button"
+        data-testid="sidebar-schedule-filter"
+        aria-pressed={signalsOnly}
+        aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${signals.schedules?.length}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
+        onclick={() => { signalsOnly = !signalsOnly; }}
+        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-white/5 {signalsOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}"
+      >
+        <Icon name={signalsOnly ? "x" : signals.scheduleFailure ? "triangle-alert" : "bell"} size={14} />
+        <span>Сигналы</span>
+        <span class="tabular-nums">{signals.schedules?.length ?? 0}</span>
+      </button>
     </div>
   {/if}
 
@@ -830,7 +818,7 @@
         </section>
       {/each}
     </div>
-  {:else if signalsOnly || backgroundOnly}
+  {:else if signalsOnly}
     <div data-testid="sidebar-schedule-results" class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
       {#if signals.offlineNodeCount || signals.awaitingSyncNodeCount || signals.wsDisconnected}
         <p role="status" class="px-1 pb-2 text-xs text-status-warning">
@@ -842,13 +830,7 @@
       {:else}
         <p class="px-1 pb-2 text-xs text-text-secondary">Все машины · включая отложенные</p>
       {/if}
-      {#if backgroundOnly}
-        <div class="mb-2 flex items-center justify-between px-1 text-xs">
-          <span>Фоновые разговоры</span>
-          <button class="cursor-pointer rounded-md px-2 py-2 text-accent hover:bg-white/5" onclick={() => backgroundOnly = false}>К ручным</button>
-        </div>
-        {@render cardList(signals.background ?? [])}
-      {:else if signals.schedules}
+      {#if signals.schedules}
         {@render cardList(signals.schedules)}
       {:else}
         <p role="status" class="px-2 py-4 text-xs text-text-secondary">На доступных машинах нет сигналов.</p>

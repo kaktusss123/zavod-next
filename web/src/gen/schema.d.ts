@@ -1534,9 +1534,9 @@ export interface components {
             automatic: number;
             /** @description The session is snoozed by a registration turn. */
             waiting: boolean;
-            /** @description timer, review_check, review, git or inbox. */
+            /** @description timer, review_check or review. */
             kind: string;
-            /** @description PR number or Git project name. */
+            /** @description PR or MR number. */
             target?: string;
             /**
              * Format: date-time
@@ -1549,7 +1549,6 @@ export interface components {
         };
         /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
-            background?: components["schemas"]["Background"];
             /**
              * Format: int64
              * @description Present only when the owner supports scoped schedules. Zero until first change.
@@ -1998,11 +1997,7 @@ export interface components {
         };
         ScheduleChange: {
             /** @enum {string} */
-            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "approve_inbox" | "save_playbook" | "rerun_inbox" | "accept_discussion";
-            playbook?: components["schemas"]["Playbook"];
-            plan?: string;
-            /** @description Cumulative inbox budget. Each approval allows up to ten more turns above the spent count. */
-            limit?: number;
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "accept_discussion";
             /** Format: int64 */
             resultSeq?: number;
             versionId?: string;
@@ -2023,10 +2018,6 @@ export interface components {
             /** @enum {string} */
             discussion?: "offer" | "work";
             condition?: string;
-            /** @description A Git notification or local inbox project. Git HEAD cannot start an agent. */
-            bindingId?: string;
-            playbookId?: string;
-            playbookVersion?: number;
         };
         SessionSchedules: {
             nodeId: string;
@@ -2036,11 +2027,6 @@ export interface components {
             seq: number;
             enabled: boolean;
             archived: boolean;
-            background?: components["schemas"]["Background"];
-            gitTargets?: {
-                bindingId: string;
-                name: string;
-            }[];
             reviewTargets: string[];
             discussionTargets?: string[];
             /** @description Open GitHub PRs discovered by branch. Require explicit linking before use as review targets. */
@@ -2051,27 +2037,6 @@ export interface components {
                  * @enum {string}
                  */
                 continuation?: "here" | "waiting";
-                approvalPlan?: string;
-                grantChanged?: boolean;
-                instruction?: components["schemas"]["Playbook"];
-                lastCheck?: {
-                    /** Format: date-time */
-                    checkedAt: string;
-                    /** @enum {string} */
-                    status: "ok" | "unavailable";
-                    reason?: string;
-                    newCount: number;
-                    duplicates: number;
-                    updated: number;
-                    unprocessed: number;
-                };
-                grant?: {
-                    limit: number;
-                    remaining: number;
-                    reserved?: number;
-                    created?: number;
-                    revoked: boolean;
-                };
                 /**
                  * Format: int64
                  * @description Sequence of the last change to this rule
@@ -2088,56 +2053,13 @@ export interface components {
                 watch?: {
                     initialHead: string;
                     head: string;
-                    projectName?: string;
                     unavailable: boolean;
                 };
             }[];
             results: components["schemas"]["ScheduleResult"][];
             problem?: components["schemas"]["ScheduleResult"];
-            playbooks: components["schemas"]["Playbook"][];
-            inboxTargets?: {
-                bindingId: string;
-                name: string;
-            }[];
-        };
-        Background: {
-            ownerSessionId: string;
-            ruleId: string;
-            /** Format: int64 */
-            resultSeq: number;
-            turnId: string;
-            objectId: string;
-            objectVersion: string;
-            playbookVersion: number;
-        };
-        Playbook: {
-            id?: string;
-            version?: number;
-            name: string;
-            text: string;
-        };
-        PlaybookFollowUp: {
-            /** @enum {string} */
-            mode: "retry" | "update";
-            version?: string;
-            playbookVersion?: number;
-            plan?: string;
-            reason?: string;
         };
         ScheduleResult: {
-            playbook?: components["schemas"]["Playbook"];
-            targetSessionId?: string;
-            bindingId?: string;
-            /** @enum {string} */
-            trigger?: "inbox" | "inbox_retry" | "inbox_update" | "continuation";
-            /** Format: int64 */
-            previousResultSeq?: number;
-            updatedVersion?: string;
-            followUp?: components["schemas"]["PlaybookFollowUp"];
-            object?: {
-                id: string;
-                version: string;
-            };
             ruleId: string;
             reason: string;
             reviewUrl?: string;
@@ -2154,12 +2076,11 @@ export interface components {
                 turnId?: string;
             };
             /** @enum {string} */
-            outcome: "reminder" | "missing" | "reviewed" | "unavailable" | "changed" | "unchanged" | "playbook";
+            outcome: "reminder" | "missing" | "reviewed" | "unavailable" | "changed" | "unchanged";
             /** Format: int64 */
             seq?: number;
             /** Format: date-time */
             startedAt?: string;
-            projectName?: string;
             hidden?: boolean;
             versions?: {
                 id: string;

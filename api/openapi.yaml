@@ -3351,8 +3351,8 @@ components:
         count: { type: integer, description: Number of active rules. }
         automatic: { type: integer, description: How many may invoke an agent. }
         waiting: { type: boolean, description: The session is snoozed by a registration turn. }
-        kind: { type: string, description: 'timer, review_check, review, git or inbox.' }
-        target: { type: string, description: PR number or Git project name. }
+        kind: { type: string, description: 'timer, review_check or review.' }
+        target: { type: string, description: PR or MR number. }
         nextAt: { type: string, format: date-time, description: User timer or optional one-time watch reminder. }
         dailyAt: { type: string, description: Daily wall time in the specified zone. }
         zone: { type: string }
@@ -3372,7 +3372,6 @@ components:
         - createdAt
         - updatedAt
       properties:
-        background: { $ref: '#/components/schemas/Background' }
         scheduleSeq:
           type: integer
           format: int64
@@ -4233,13 +4232,7 @@ components:
       additionalProperties: false
       required: [action, expectedSeq]
       properties:
-        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, approve_inbox, save_playbook, rerun_inbox, accept_discussion] }
-        playbook: { $ref: '#/components/schemas/Playbook' }
-        plan: { type: string }
-        limit:
-          type: integer
-          minimum: 1
-          description: Cumulative inbox budget. Each approval allows up to ten more turns above the spent count.
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, accept_discussion] }
         resultSeq: { type: integer, format: int64, minimum: 1 }
         versionId: { type: string }
         expectedSeq: { type: integer, format: int64, minimum: 0 }
@@ -4261,13 +4254,10 @@ components:
         reviewUrl: { type: string, description: Exact linked review or discussion URL }
         discussion: { type: string, enum: [offer, work] }
         condition: { type: string, maxLength: 1000 }
-        bindingId: { type: string, description: A Git notification or local inbox project. Git HEAD cannot start an agent. }
-        playbookId: { type: string }
-        playbookVersion: { type: integer }
 
     SessionSchedules:
       type: object
-      required: [nodeId, nodeEpoch, sessionId, seq, enabled, archived, reviewTargets, rules, results, playbooks]
+      required: [nodeId, nodeEpoch, sessionId, seq, enabled, archived, reviewTargets, rules, results]
       properties:
         nodeId: { type: string }
         nodeEpoch: { type: string }
@@ -4275,15 +4265,6 @@ components:
         seq: { type: integer, format: int64 }
         enabled: { type: boolean }
         archived: { type: boolean }
-        background: { $ref: '#/components/schemas/Background' }
-        gitTargets:
-          type: array
-          items:
-            type: object
-            required: [bindingId, name]
-            properties:
-              bindingId: { type: string }
-              name: { type: string }
         reviewTargets:
           type: array
           items: { type: string }
@@ -4301,29 +4282,6 @@ components:
             required: [id, sessionId, revision, spec, state]
             properties:
               continuation: { type: string, enum: [here, waiting], description: Resume this session on the next event or wait for the current turn to finish. }
-              approvalPlan: { type: string }
-              grantChanged: { type: boolean }
-              instruction: { $ref: '#/components/schemas/Playbook' }
-              lastCheck:
-                type: object
-                required: [checkedAt, status, newCount, duplicates, updated, unprocessed]
-                properties:
-                  checkedAt: { type: string, format: date-time }
-                  status: { type: string, enum: [ok, unavailable] }
-                  reason: { type: string }
-                  newCount: { type: integer }
-                  duplicates: { type: integer }
-                  updated: { type: integer }
-                  unprocessed: { type: integer }
-              grant:
-                type: object
-                required: [limit, remaining, revoked]
-                properties:
-                  limit: { type: integer }
-                  remaining: { type: integer }
-                  reserved: { type: integer }
-                  created: { type: integer }
-                  revoked: { type: boolean }
               revision: { type: integer, format: int64, description: Sequence of the last change to this rule }
               id: { type: string }
               sessionId: { type: string }
@@ -4338,72 +4296,16 @@ components:
                 properties:
                   initialHead: { type: string }
                   head: { type: string }
-                  projectName: { type: string }
                   unavailable: { type: boolean }
         results:
           type: array
           items: { $ref: '#/components/schemas/ScheduleResult' }
         problem: { $ref: '#/components/schemas/ScheduleResult' }
-        playbooks:
-          type: array
-          items: { $ref: '#/components/schemas/Playbook' }
-        inboxTargets:
-          type: array
-          items:
-            type: object
-            required: [bindingId, name]
-            properties:
-              bindingId: { type: string }
-              name: { type: string }
-
-    Background:
-      type: object
-      required: [ownerSessionId, ruleId, resultSeq, turnId, objectId, objectVersion, playbookVersion]
-      properties:
-        ownerSessionId: { type: string }
-        ruleId: { type: string }
-        resultSeq: { type: integer, format: int64 }
-        turnId: { type: string }
-        objectId: { type: string }
-        objectVersion: { type: string }
-        playbookVersion: { type: integer }
-
-    Playbook:
-      type: object
-      required: [name, text]
-      properties:
-        id: { type: string }
-        version: { type: integer }
-        name: { type: string }
-        text: { type: string }
-
-    PlaybookFollowUp:
-      type: object
-      required: [mode]
-      properties:
-        mode: { type: string, enum: [retry, update] }
-        version: { type: string }
-        playbookVersion: { type: integer }
-        plan: { type: string }
-        reason: { type: string }
 
     ScheduleResult:
       type: object
       required: [ruleId, reason, dueAt, checkedAt, outcome]
       properties:
-        playbook: { $ref: '#/components/schemas/Playbook' }
-        targetSessionId: { type: string }
-        bindingId: { type: string }
-        trigger: { type: string, enum: [inbox, inbox_retry, inbox_update, continuation] }
-        previousResultSeq: { type: integer, format: int64 }
-        updatedVersion: { type: string }
-        followUp: { $ref: '#/components/schemas/PlaybookFollowUp' }
-        object:
-          type: object
-          required: [id, version]
-          properties:
-            id: { type: string }
-            version: { type: string }
         ruleId: { type: string }
         reason: { type: string }
         reviewUrl: { type: string }
@@ -4419,10 +4321,9 @@ components:
             deliveryState: { type: string }
             attemptId: { type: string }
             turnId: { type: string }
-        outcome: { type: string, enum: [reminder, missing, reviewed, unavailable, changed, unchanged, playbook] }
+        outcome: { type: string, enum: [reminder, missing, reviewed, unavailable, changed, unchanged] }
         seq: { type: integer, format: int64 }
         startedAt: { type: string, format: date-time }
-        projectName: { type: string }
         hidden: { type: boolean }
         versions:
           type: array

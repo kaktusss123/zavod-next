@@ -22,30 +22,7 @@ func projectExecution(ctx context.Context, tx *sql.Tx, q *db.Queries, id string,
 	a, err := q.GetDeliveryAttempt(ctx, run.AttemptID)
 	if errors.Is(err, sql.ErrNoRows) {
 		run.TurnID = ""
-		var state string
-		var writePossible int64
-		err = tx.QueryRowContext(ctx, `SELECT delivery_state, write_possible
- FROM command_intake
- WHERE session_id=? AND attempt_id=? AND attempt_id<>'' AND operation='submit_input' AND target_deleted=1`, id, run.AttemptID).Scan(&state, &writePossible)
-		if errors.Is(err, sql.ErrNoRows) {
-			run.Status, run.Reason = "interrupted", "before_intake"
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		run.Status, run.Reason = "deleted", string(domain.DeliveryStateUncertain)
-		switch domain.DeliveryState(state) {
-		case domain.DeliveryStateNotSent:
-			run.Reason = string(domain.DeliveryStateNotSent)
-		case domain.DeliveryStateDispatching:
-			if writePossible == 0 {
-				run.Reason = string(domain.DeliveryStateNotSent)
-			}
-		case domain.DeliveryStateDelivered:
-			run.Reason = string(domain.DeliveryStateDelivered)
-		}
-		run.DeliveryState = run.Reason
+		run.Status, run.Reason = "interrupted", "before_intake"
 		return nil
 	}
 	if err != nil {

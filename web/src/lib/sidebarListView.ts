@@ -68,7 +68,7 @@ export function buildSidebarSessionLists(
     for (const item of sessionsByNode[node.nodeId] ?? []) {
       if (isArchivedGroupItem(item)) {
         rawArchived.push(item);
-      } else if (!item.background) {
+      } else {
         activeSessions.push(item);
       }
     }
@@ -105,7 +105,7 @@ export function groupByWait(items: readonly SessionSummary[], snooze?: SnoozeSto
     if (!entry) active.push(item);
     else if (entry.kind === "timed") timed.push({ item, at: entry.untilMs });
     else if (!rule?.waiting) forever.push(item);
-    else if (rule.kind === "review" || rule.kind === "git") events.push(item);
+    else if (rule.kind === "review") events.push(item);
     else timed.push({ item, at: rule.nextAt ? Date.parse(rule.nextAt) : Infinity });
   }
   timed.sort((a, b) => a.at - b.at);

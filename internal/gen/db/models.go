@@ -121,12 +121,6 @@ type PeerInvite struct {
 	ConsumedAt sql.NullString
 }
 
-type PlaybookAttempt struct {
-	AttemptID string
-	RuleID    string
-	Charge    sql.NullInt64
-}
-
 type QueuedMessage struct {
 	ID              string
 	SessionID       string
@@ -239,14 +233,6 @@ type SessionHistoryChunk struct {
 	PayloadFlate     []byte
 }
 
-type SessionPlaybook struct {
-	SessionID   string
-	ID          string
-	Version     int64
-	Name        string
-	Instruction string
-}
-
 type SessionProject struct {
 	SessionID       string
 	Name            string
@@ -277,19 +263,17 @@ type SessionSchedule struct {
 	Spec      string
 	State     string
 	Watch     string
-	Playback  string
 	DueAt     int64
 	Alert     string
 	Seq       int64
 }
 
 type SessionScheduleAccess struct {
-	SessionID  string
-	NodeID     string
-	NodeEpoch  string
-	Enabled    int64
-	Background string
-	Seq        int64
+	SessionID string
+	NodeID    string
+	NodeEpoch string
+	Enabled   int64
+	Seq       int64
 }
 
 type SessionScheduleResult struct {

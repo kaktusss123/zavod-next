@@ -277,23 +277,18 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 		t.Fatal(err)
 	}
 	fields := schema.Properties
-	if len(fields) != 5 {
+	if len(fields) != 4 {
 		t.Errorf("unexpected schedule input: %s", raw)
 	}
-	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec", "playbook"} {
+	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec"} {
 		if _, ok := fields[key]; !ok {
 			t.Errorf("missing schedule argument %s", key)
-		}
-	}
-	for _, key := range []string{"name", "text", "id", "version"} {
-		if _, ok := fields["playbook"].Properties[key]; !ok {
-			t.Errorf("missing playbook.%s", key)
 		}
 	}
 	if required := fields["spec"].Required; len(required) != 0 {
 		t.Errorf("a linked review watch may use the current message with just a URL, required fields: %v", required)
 	}
-	specKeys := []string{"condition", "reason", "playbookId", "playbookVersion", "reviewUrl", "bindingId", "daily", "at", "zone"}
+	specKeys := []string{"condition", "reason", "reviewUrl", "daily", "at", "zone"}
 	if len(fields["spec"].Properties) != len(specKeys) {
 		t.Errorf("unexpected schedule spec: %s", raw)
 	}
@@ -305,7 +300,7 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
 		t.Error("missing seconds in schedule time format")
 	}
-	for _, term := range []string{"action=propose_discussion", "discussionTargets", "save_playbook", "action=notify_only", "action=create", "action=run_agent", "spec.daily=true", "Git HEAD can only notify", "action=create with spec.reviewUrl", "action=notify_only with spec.reviewUrl"} {
+	for _, term := range []string{"action=propose_discussion", "discussionTargets", "action=notify_only", "action=create", "action=run_agent", "action=create with spec.reviewUrl", "action=notify_only with spec.reviewUrl"} {
 		if !strings.Contains(tool.Description, term) {
 			t.Errorf("missing schedule guidance: %s", term)
 		}
@@ -555,19 +550,16 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	}
 	seq := grantSchedules(hubNode, callerSess.ID)
 	spec := domain.ScheduleSpec{Reason: privateReason, Zone: "UTC", At: "2099-02-01T12:00:22"}
-	// Dropping misplaced playbook fields would create an ordinary reminder.
+	// Unknown fields or removed actions must be rejected instead of falling back to an ordinary reminder.
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
 	})
 	callErr("zavod_schedule_change", map[string]any{
 		"action": "rerun_inbox", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
 	})
-	bookSpec := domain.ScheduleSpec{Reason: privateReason, Daily: true, At: "10:00", Zone: "UTC", PlaybookID: "book", PlaybookVersion: 1}
-	callErr("zavod_schedule_change", map[string]any{"action": "notify_only", "expectedSeq": seq, "spec": bookSpec})
-	msg := callErr("zavod_schedule_change", map[string]any{"action": "create", "expectedSeq": seq, "spec": bookSpec})
-	if !strings.Contains(msg, "run_agent") || !strings.Contains(msg, "bindingId") {
-		t.Fatalf("missing distinction between scheduled work and an inbox draft: %q", msg)
-	}
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "save_playbook", "expectedSeq": seq, "playbook": map[string]any{"name": "book", "text": "body"},
+	})
 	receipt := callOK("zavod_schedule_change", map[string]any{"action": "notify_only", "expectedSeq": seq, "spec": spec})
 	var reminders domain.SessionSchedules
 	if err := json.Unmarshal([]byte(receipt), &reminders); err != nil || len(reminders.Rules) != 1 ||

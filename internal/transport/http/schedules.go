@@ -56,8 +56,5 @@ func (s *Server) GetSessionSchedules(ctx context.Context, req api.GetSessionSche
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
-	if out.Playbooks == nil {
-		out.Playbooks = []api.Playbook{}
-	}
 	return out, nil
 }

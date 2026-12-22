@@ -420,7 +420,7 @@ func (s *Store) FinishDelivery(
 ) ([]domain.StreamEvent, error) {
 	var events []domain.StreamEvent
 
-	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
 		events = nil
 		attemptRow, err := q.GetDeliveryAttempt(ctx, attemptID)
 		if err != nil {
@@ -450,13 +450,6 @@ func (s *Store) FinishDelivery(
 			}
 			events = append(events, queueEv)
 		}
-		if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain {
-			ownerEvents, err := s.pauseExhaustedTx(ctx, q, attemptID, 0)
-			if err != nil {
-				return err
-			}
-			events = append(events, ownerEvents...)
-		}
 
 		return mapSQLiteErr(q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{
 			UpdatedAt: nowStr,
@@ -477,13 +470,6 @@ func (s *Store) appendDeliveryEventTx(
 	errCode string,
 	now time.Time,
 ) (domain.StreamEvent, error) {
-	// The pending attempt belongs to a single approval. Consume it once, in
-	// the same transaction as either normal delivery or crash recovery.
-	if state == domain.DeliveryStateDelivered || state == domain.DeliveryStateUncertain || state == domain.DeliveryStateNotSent {
-		if err := q.FinishPlaybookAttempt(ctx, db.FinishPlaybookAttemptParams{AttemptID: attempt.AttemptID, Charge: sql.NullInt64{Valid: true, Int64: boolToInt64(state != domain.DeliveryStateNotSent)}}); err != nil {
-			return domain.StreamEvent{}, err
-		}
-	}
 	streamID := rootStreamID(attempt.SessionID)
 	turnID := ""
 	msg, err := q.GetMessageEventTurnByAttempt(ctx, db.GetMessageEventTurnByAttemptParams{
@@ -509,10 +495,6 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 	var total int64
 
 	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
-		// Repair reservations left behind by earlier versions on deletion.
-		if err := s.settleDeletedTx(ctx, q, "", 0); err != nil {
-			return fmt.Errorf("repair deleted playbook attempts: %w", err)
-		}
 		now := s.now()
 		nowStr := formatTime(now)
 		nowNull := sql.NullString{String: nowStr, Valid: true}
@@ -550,9 +532,6 @@ func (s *Store) MarkInflightUncertain(ctx context.Context) (int64, error) {
 			if err := s.appendRecoveryEventsTx(ctx, q, attempt, now); err != nil {
 				return err
 			}
-		}
-		if _, err := s.pauseExhaustedTx(ctx, q, "", 0); err != nil {
-			return err
 		}
 		for _, row := range expired {
 			if err := s.appendDialogRecoveryEvent(ctx, q, row, now); err != nil {

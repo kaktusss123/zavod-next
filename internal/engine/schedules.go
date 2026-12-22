@@ -28,11 +28,7 @@ func (e *Engine) SessionSchedules(ctx context.Context, id string) (domain.Sessio
 	if e.schedules == nil {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
-	state, err := e.schedules.SessionSchedules(ctx, id)
-	if err == nil {
-		e.offerInbox(ctx, &state)
-	}
-	return state, err
+	return e.schedules.SessionSchedules(ctx, id)
 }
 
 func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
@@ -42,11 +38,7 @@ func (e *Engine) SchedulePage(ctx context.Context, id string, before int64) (dom
 	if before <= 0 {
 		return domain.SessionSchedules{}, domain.ErrBadRequest
 	}
-	state, err := e.schedules.SchedulePage(ctx, id, before)
-	if err == nil {
-		e.offerInbox(ctx, &state)
-	}
-	return state, err
+	return e.schedules.SchedulePage(ctx, id, before)
 }
 
 // OwnSchedules is only for the local bridge. It receives the caller identity
@@ -88,9 +80,7 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 	if c.Spec != nil && (c.Spec.Discussion != "" || c.Spec.Condition != "") {
 		return domain.ErrBadRequest
 	}
-	playbook := c.Action == "save_playbook" || c.Action == "approve_inbox" || c.Action == "rerun_inbox" ||
-		c.Action == "create" && c.Spec != nil && c.Spec.PlaybookID != ""
-	if playbook || c.RuleID != "" {
+	if c.RuleID != "" {
 		state, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
 			return err
@@ -107,12 +97,6 @@ func (e *Engine) changeSchedule(ctx context.Context, id string, c domain.Schedul
 				return domain.ErrForbidden
 			}
 		}
-		if playbook || selected.IsInbox() {
-			return e.changePlaybook(ctx, state, selected, c, intake)
-		}
-	}
-	if c.Playbook != nil || c.Limit != 0 || c.Plan != "" || c.Spec != nil && (c.Spec.PlaybookID == "") != (c.Spec.PlaybookVersion == 0) {
-		return domain.ErrBadRequest
 	}
 	if intake == nil && domain.IsAgent(ctx) && (c.Action == "run_agent" || c.Action == "create" || c.Action == "watch") {
 		c.OriginTurn = e.activeScheduleTurn(id)
@@ -155,27 +139,10 @@ func (e *Engine) applyScheduleLocked(ctx context.Context, id string, intake *dom
 		return err
 	}
 	if len(events) != 0 {
-		e.publishEventsBySession(events...)
+		e.publishSessionAndShell(events...)
 		e.wakeSchedules()
 	}
 	return nil
-}
-
-// publishSessionAndShell broadcasts a contiguous batch of events for one
-// session and emits one ShellDelta at its final seq (including a background
-// session's live owner summary when present). Preserve the transaction's
-// sequence order when one commit updates multiple sessions.
-func (e *Engine) publishEventsBySession(events ...domain.StreamEvent) int64 {
-	var lastSeq int64
-	for len(events) > 0 {
-		n := 1
-		for n < len(events) && events[n].SessionID == events[0].SessionID {
-			n++
-		}
-		lastSeq = e.publishSessionAndShell(events[:n]...)
-		events = events[n:]
-	}
-	return lastSeq
 }
 
 func checkScheduleCapacity(rules []domain.Schedule) error {
@@ -201,9 +168,6 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		if operator || c.OriginTurn == "" || c.Spec == nil {
 			return domain.ScheduleUpdate{}, domain.ErrForbidden
 		}
-		if c.Spec.BindingID != "" {
-			return domain.ScheduleUpdate{}, fmt.Errorf("%w: Git HEAD supports notifications only. Use notify_only", domain.ErrBadRequest)
-		}
 		c.Action = "create"
 		if c.Spec.ReviewURL != "" {
 			c.Action = "watch"
@@ -228,9 +192,6 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 		}
 		update.Mark = &c
 		return update, nil
-	}
-	if create && !runAgent && c.Spec.PlaybookID != "" {
-		return update, domain.ErrBadRequest
 	}
 	if grant {
 		if c.Action == "enable" && state.Archived {
@@ -259,7 +220,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	}
 	switch c.Action {
 	case "watch":
-		if c.Spec.Daily || (c.Spec.BindingID == "") == (c.Spec.ReviewURL == "") {
+		if c.Spec.Daily || c.Spec.ReviewURL == "" {
 			return update, domain.ErrBadRequest
 		}
 		rule.Spec = *c.Spec
@@ -272,7 +233,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			return update, domain.ErrConflict
 		}
 	case "edit", "create":
-		if c.Spec.BindingID != rule.Spec.BindingID || c.Action == "edit" && c.Spec.PlaybookID != rule.Spec.PlaybookID || rule.Work != nil && rule.Work.Pending != nil {
+		if rule.Work != nil && rule.Work.Pending != nil {
 			return update, domain.ErrBadRequest
 		}
 		if rule.Watch != nil {
@@ -281,8 +242,7 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 			}
 			rule.PollAt = time.Time{}
 		}
-		if rule.Work != nil && (rule.Spec.ReviewURL != c.Spec.ReviewURL ||
-			rule.Spec.PlaybookVersion != c.Spec.PlaybookVersion) {
+		if rule.Work != nil && rule.Spec.ReviewURL != c.Spec.ReviewURL {
 			return update, domain.ErrConflict
 		}
 		// Plain reminders keep their alert on the rule. A continuation
@@ -338,18 +298,12 @@ func scheduleChange(state domain.SessionSchedules, c domain.ScheduleChange, oper
 	if (c.Spec != nil || c.Action == "resume") && rule.Spec.ReviewURL != "" && !hasReviewTarget(state, rule.Spec) {
 		return update, fmt.Errorf("%w: select a manually linked GitHub pull request", domain.ErrForbidden)
 	}
-	if (c.Spec != nil || c.Action == "resume") && rule.Spec.BindingID != "" && gitTarget(state, rule.Spec.BindingID) == nil {
-		return update, domain.ErrForbidden
-	}
 	if rule.Watch != nil && rule.Spec.ReviewURL != "" && (create || c.Action == "resume") {
 		if err := checkDiscussionOverlap(state, rule.ID, rule.Spec); err != nil {
 			return update, err
 		}
 	}
 	if runAgent || rule.Work != nil && rule.State == domain.ScheduleActive && (c.Action == "edit" || c.Action == "resume") {
-		if runAgent && rule.Spec.PlaybookID != "" && currentBook(state, rule.Spec.PlaybookID, rule.Spec.PlaybookVersion) == nil {
-			return update, fmt.Errorf("%w: choose the current instruction version", domain.ErrConflict)
-		}
 		for _, r := range state.Rules {
 			if r.Work != nil && r.ID != rule.ID && r.State == domain.ScheduleActive && workTrigger(r) == workTrigger(rule) {
 				return update, fmt.Errorf("%w: this task is already active (%s); no retry needed", domain.ErrConflict, r.ID)
@@ -381,7 +335,7 @@ type scheduleLane struct {
 
 func newScheduleLanes() map[string]*scheduleLane {
 	lanes := map[string]*scheduleLane{}
-	for _, name := range []string{"timer", "git", "github"} {
+	for _, name := range []string{"timer", "github"} {
 		lanes[name] = &scheduleLane{make(chan struct{}, 1), make(chan struct{}, 1)}
 	}
 	return lanes
@@ -490,9 +444,6 @@ func (e *Engine) checkSchedule(ctx context.Context, rule domain.Schedule, seq in
 	}
 	if rule.Watch != nil {
 		return e.checkWatch(ctx, state, rule, intake, manual)
-	}
-	if rule.IsInbox() {
-		return e.runPlaybook(ctx, state, rule, intake)
 	}
 	if rule.Work != nil {
 		return e.checkWorkTimer(ctx, state, rule)

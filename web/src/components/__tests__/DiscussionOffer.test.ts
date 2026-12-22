@@ -12,7 +12,7 @@ async function render(gitlab = true, permissionMode?: string) {
   const url = gitlab ? "https://git.example.test/team/sub/project/-/merge_requests/125" : "https://github.com/org/repo/pull/125";
   const view: Schemas["SessionSchedules"] = {
     nodeId: "node-local", sessionId: "sess-1", nodeEpoch: "epoch-1", seq: 7, enabled: true,
-    archived: false, playbooks: [], discussionTargets: [url], reviewTargets: [], results: [],
+    archived: false, discussionTargets: [url], reviewTargets: [], results: [],
     rules: [{
       id: "offer", sessionId: "sess-1", revision: 7, state: "paused",
       spec: { reviewUrl: url, discussion: "offer", at: "", zone: "", daily: false,
@@ -87,7 +87,7 @@ it("opens schedules from a snoozed card bell without unsnoozing the session", as
   window.history.replaceState(null, "", "/");
   const getSessionSchedules = vi.fn(async (): Promise<Schemas["SessionSchedules"]> => ({
     nodeId: "node-local", sessionId: "sess-1", nodeEpoch: "epoch-1", seq: 3, enabled: true,
-    archived: false, playbooks: [], discussionTargets: [], reviewTargets: [], results: [],
+    archived: false, discussionTargets: [], reviewTargets: [], results: [],
     rules: [{
       id: "r1", sessionId: "sess-1", revision: 3, state: "active",
       spec: { at: "2027-01-01T10:00", zone: "UTC", daily: false, reason: "Напомни" },

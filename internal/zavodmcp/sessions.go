@@ -40,32 +40,21 @@ type sessionEnvelope[T any] struct {
 }
 
 type scheduleChangeInput struct {
-	Action      string             `json:"action" jsonschema:"propose_discussion to offer one-click PR/MR watch with proactive review assessment. create for a timed missing-review check or an inbox draft. notify_only for timers and ongoing watches. run_agent for future work in this session. Also check, edit, pause, resume, cancel or save_playbook."`
+	Action      string             `json:"action" jsonschema:"propose_discussion to offer one-click PR/MR watch with proactive review assessment. create for a timed missing-review check. notify_only for timers and ongoing review watches. run_agent for future work in this session. Also check, edit, pause, resume or cancel."`
 	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
-	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for propose_discussion, run_agent, notify_only, create and save_playbook."`
+	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for propose_discussion, run_agent, notify_only and create."`
 	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for propose_discussion, run_agent, notify_only, create and edit only."`
-	Playbook    *playbookInput     `json:"playbook,omitempty" jsonschema:"For save_playbook only. To revise, include the current id and version."`
 }
 
-type playbookInput struct {
-	ID      string `json:"id,omitempty"`
-	Version int    `json:"version,omitempty"`
-	Name    string `json:"name"`
-	Text    string `json:"text" jsonschema:"Complete reusable instruction, up to 4000 characters."`
-}
-
-// MCP permits an omitted deadline. Keep the stored spec and its grant
-// fingerprints stable, including false and empty timing fields.
+// MCP permits an omitted deadline. Keep the stored spec stable, including false
+// and empty timing fields.
 type scheduleSpecInput struct {
-	Condition       string `json:"condition,omitempty" jsonschema:"Optional for propose_discussion. Overrides the default noise filter (human review comments/questions; ignores bots and CI), up to 1000 characters."`
-	Reason          string `json:"reason,omitempty" jsonschema:"Optional for propose_discussion (short one-line summary in the user's language of what you will assess and propose on new review comments, without editing files before confirmation). For direct tasks omit if this message is one complete task. For confirmations, edits, inbox drafts or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
-	At              string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
-	Zone            string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
-	Daily           bool   `json:"daily,omitempty"`
-	ReviewURL       string `json:"reviewUrl,omitempty" jsonschema:"For propose_discussion use discussionTargets. Otherwise exact URL from reviewTargets. create + at + zone checks once for a missing review. notify_only watches for new reviews, optionally with a one-time deadline. Never use daily for PRs."`
-	BindingID       string `json:"bindingId,omitempty" jsonschema:"Git HEAD from gitTargets or an inbox from inboxTargets."`
-	PlaybookID      string `json:"playbookId,omitempty"`
-	PlaybookVersion int    `json:"playbookVersion,omitempty"`
+	Condition string `json:"condition,omitempty" jsonschema:"Optional for propose_discussion. Overrides the default noise filter (human review comments/questions; ignores bots and CI), up to 1000 characters."`
+	Reason    string `json:"reason,omitempty" jsonschema:"Optional for propose_discussion (short one-line summary in the user's language of what you will assess and propose on new review comments, without editing files before confirmation). For direct tasks omit if this message is one complete task. For confirmations, edits or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
+	At        string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
+	Zone      string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
+	Daily     bool   `json:"daily,omitempty"`
+	ReviewURL string `json:"reviewUrl,omitempty" jsonschema:"For propose_discussion use discussionTargets. Otherwise exact URL from reviewTargets. create + at + zone checks once for a missing review. notify_only watches for new reviews, optionally with a one-time deadline. Never use daily for PRs."`
 }
 
 type listNodesInput struct {
@@ -330,7 +319,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 	}
 
 	addSessionTool[struct{}](server, client, "zavod_schedules",
-		"Read this session's tasks, results, playbooks, seq and targets. For GitHub review-only rules use confirmed PRs from reviewTargets. For reviewCandidates, ask the user to confirm the matching PR in «Поручения» and re-read. Never guess between multiple matches. "+
+		"Read this session's tasks, results, seq and targets. For GitHub review-only rules use confirmed PRs from reviewTargets. For reviewCandidates, ask the user to confirm the matching PR in «Поручения» and re-read. Never guess between multiple matches. "+
 			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. Use discussionTargets for manually linked PR/MR discussions, including comments and replies. "+
 			"Use zavod_schedule_change even at seq=0. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
@@ -342,11 +331,9 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"Use action=run_agent for timed work or a GitHub review with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
 			"For review-only tasks use the exact GitHub URL from reviewTargets. 'Remind me at T if the PR lacks review': action=create with spec.reviewUrl, spec.at and spec.zone. Check ONCE at T. Any qualifying review on the current commit, even a pre-existing one, suppresses the notice. "+
 			"'Notify me of new reviews': action=notify_only with spec.reviewUrl. Watch until cancelled, ignoring existing reviews. Omit time unless also asked to remind if nothing new arrives by T: add spec.at and spec.zone to that same watch. This fallback fires at most once. "+
-			"Use notify_only without a source for a simple reminder. Local Git HEAD can only notify. Use action=notify_only and spec.bindingId from gitTargets, never run_agent. "+
+			"Use notify_only without a source for a simple reminder. "+
 			"Direct tasks snooze this chat after your reply. Of the direct actions only run_agent resumes you. Quote the saved spec.reason verbatim and confirm which mode was saved. "+
 			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
-			"On user request, save or revise a complete instruction with save_playbook. Listings omit bodies. For a partial edit, ask for the original text if missing from this chat. To run it here on a timer or GitHub review, add spec.playbookId and spec.playbookVersion to run_agent. Existing tasks keep their chosen version. "+
-			"For a paused inbox draft, use action=create with the playbook ID, version, spec.daily=true and spec.bindingId from inboxTargets for zavod-inbox.json. Only the operator can approve new conversations for incoming items. "+
 			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
@@ -416,17 +403,14 @@ func ownSchedules(ctx context.Context, d sessionDeps, c *domain.ScheduleChange) 
 	if !ok {
 		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
 	}
-	if c != nil && c.Action == "create" && c.Spec != nil && c.Spec.PlaybookID != "" && c.Spec.BindingID == "" {
-		return domain.SessionSchedules{}, fmt.Errorf("%w: create requires spec.bindingId for an inbox. To run a saved instruction in this chat, use action=run_agent", domain.ErrBadRequest)
-	}
 	// A source on notify_only means a subscription, even with a deadline.
 	// A timed presence check arrives as create and stays a timer.
 	if c != nil && c.Action == "notify_only" {
-		if c.Spec == nil || c.Spec.PlaybookID != "" {
+		if c.Spec == nil {
 			return domain.SessionSchedules{}, domain.ErrBadRequest
 		}
 		c.Action = "create"
-		if c.Spec.ReviewURL != "" || c.Spec.BindingID != "" {
+		if c.Spec.ReviewURL != "" {
 			c.Action = "watch"
 		}
 	}

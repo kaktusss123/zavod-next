@@ -705,50 +705,64 @@ func (e *Engine) publishSessionAndShell(events ...domain.StreamEvent) int64 {
 }
 
 func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
-	if sessionID != "" {
-		e.publishShellChange(seq, sessionID, "")
+	if sessionID == "" {
+		return
 	}
-}
-
-func (e *Engine) publishShellRemoval(sessionID string, seq int64, ownerID string) {
-	if sessionID != "" {
-		e.publishShellChange(seq, ownerID, sessionID)
-	}
-}
-
-func (e *Engine) publishShellChange(seq int64, upsertID, removedID string) {
-	// The post-commit check includes activating subscribers under EventBroker.mu.
-	// A later subscription registers before ListShellSnapshot and sees the write there.
+	// Checked under EventBroker.mu strictly after commit, so active and activating
+	// subscriptions are included. Any subscription registered later calls
+	// prepareShellSub before starting its ListShellSnapshot transaction and therefore
+	// observes this committed write directly.
 	if !e.broker.HasShellSubscribers() {
 		return
 	}
 	ctx, cancel := newShellPublishContext()
 	defer cancel()
+
 	meta, err := e.nodeMeta(ctx)
 	if err != nil {
-		e.cfg.Logger.Warn("load node metadata for shell publish; forcing shell resync", "err", err)
+		e.cfg.Logger.Warn("load node metadata for shell publish; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
 		e.broker.InvalidateShell()
 		return
 	}
-	delta := domain.ShellDelta{NodeID: meta.NodeID, NodeEpoch: meta.NodeEpoch, Seq: seq}
-	if removedID != "" {
-		delta.RemovedIDs = []string{removedID}
+	summary, err := e.store.GetShellSession(ctx, meta.NodeID, sessionID)
+	if err != nil {
+		e.cfg.Logger.Warn("load shell summary after commit; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
+		e.broker.InvalidateShell()
+		return
 	}
-	if upsertID != "" && upsertID != removedID {
-		cards, err := e.store.ListShellUpserts(ctx, meta.NodeID, upsertID)
-		if err != nil && (removedID == "" || !errors.Is(err, domain.ErrNotFound)) {
-			e.cfg.Logger.Warn("load shell update after commit; forcing shell resync", "sessionId", upsertID, "seq", seq, "err", err)
-			e.broker.InvalidateShell()
-			return
-		}
-		for _, card := range cards {
-			if card.Kind != domain.SessionKindSubagent {
-				card.TitleGenerating = e.isTitleGenerating(card.ID)
-				delta.Upserts = append(delta.Upserts, card)
-			}
-		}
+	if summary.Kind == domain.SessionKindSubagent {
+		return
 	}
-	if len(delta.Upserts) > 0 || removedID != "" {
-		e.broker.PublishShell(delta)
+	summary.TitleGenerating = e.isTitleGenerating(sessionID)
+	e.broker.PublishShell(domain.ShellDelta{
+		NodeID:    meta.NodeID,
+		NodeEpoch: meta.NodeEpoch,
+		Seq:       seq,
+		Upserts:   []domain.SessionSummary{summary},
+	})
+}
+
+func (e *Engine) publishShellRemoval(sessionID string, seq int64) {
+	if sessionID == "" {
+		return
 	}
+	// Same post-commit EventBroker.mu guarantee as publishShellUpsert.
+	if !e.broker.HasShellSubscribers() {
+		return
+	}
+	ctx, cancel := newShellPublishContext()
+	defer cancel()
+
+	meta, err := e.nodeMeta(ctx)
+	if err != nil {
+		e.cfg.Logger.Warn("load node metadata for shell removal; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
+		e.broker.InvalidateShell()
+		return
+	}
+	e.broker.PublishShell(domain.ShellDelta{
+		NodeID:     meta.NodeID,
+		NodeEpoch:  meta.NodeEpoch,
+		Seq:        seq,
+		RemovedIDs: []string{sessionID},
+	})
 }

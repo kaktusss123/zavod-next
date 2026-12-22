@@ -46,16 +46,14 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM session_schedules
  WHERE session_id=? AND state='active'
-   AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL OR playback<>'')
+   AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL)
    AND (COALESCE(json_extract(spec,'$.afterTurn'),'')<>'' OR json_extract(spec,'$.work.pending') IS NOT NULL)
 )`, id).Scan(&hadWait); err != nil {
 		return err
 	}
 	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?,
- spec=json_remove(spec,'$.afterTurn'),
- due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
- playback=CASE WHEN playback<>'' THEN json_set(playback,'$.Grant.revoked',json('true')) ELSE playback END
- WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL OR playback<>'')`, seq, id)
+ spec=json_remove(spec,'$.afterTurn')
+ WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL)`, seq, id)
 	if err != nil {
 		return err
 	}
@@ -151,25 +149,25 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 
 // Address the result directly, including after cancellation and beyond the
 // window of recent rules. An acknowledgement cannot dismiss a newer signal.
-func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) (string, error) {
+func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) error {
 	raw, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq})
 	if err != nil {
-		return "", mapSQLiteErr(err, "read observation")
+		return mapSQLiteErr(err, "read observation")
 	}
 	var result domain.ScheduleResult
 	if err = json.Unmarshal([]byte(raw), &result); err != nil {
-		return "", err
+		return err
 	}
 	if c.Action == "dismiss" {
 		if result.Execution != nil {
 			// Dismissal covers the whole result. Check the live outcome without
 			// writing a transient delivery state back into the observation.
 			run := *result.Execution
-			if err := projectExecution(ctx, tx, q, resultSession(id, result), &run); err != nil {
-				return "", err
+			if err := projectExecution(ctx, tx, q, id, &run); err != nil {
+				return err
 			}
 			if pendingExecution(run.Status) {
-				return "", domain.ErrConflict
+				return domain.ErrConflict
 			}
 		}
 		result.Hidden = true
@@ -182,22 +180,19 @@ func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 			}
 		}
 		if !found {
-			return "", domain.ErrNotFound
+			return domain.ErrNotFound
 		}
 	}
 	b, err := json.Marshal(result)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err = q.SaveWatchMark(ctx, db.SaveWatchMarkParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq, Result: string(b), Hide: boolToInt64(result.Hidden)}); err != nil {
-		return "", err
-	}
-	if result.TargetSessionID != "" && result.TargetSessionID != id && result.Object != nil {
-		return result.TargetSessionID, nil
+		return err
 	}
 	alert, err := watchAlert(ctx, q, c.RuleID)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return "", q.SetWatchAlert(ctx, db.SetWatchAlertParams{SessionID: id, ID: c.RuleID, Alert: alert, Seq: seq})
+	return q.SetWatchAlert(ctx, db.SetWatchAlertParams{SessionID: id, ID: c.RuleID, Alert: alert, Seq: seq})
 }

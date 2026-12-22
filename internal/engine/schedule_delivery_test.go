@@ -2,144 +2,23 @@ package engine
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-type shellOwnerStubStore struct {
+type shellStubStore struct {
 	domain.Store
-	meta      domain.NodeMeta
-	cards     map[string][]domain.SessionSummary
-	errs      map[string]error
-	deadlines []time.Time
+	cards map[string]domain.SessionSummary
 }
 
-func (s *shellOwnerStubStore) NodeMeta(context.Context) (domain.NodeMeta, error) {
-	return s.meta, nil
-}
-
-func (s *shellOwnerStubStore) GetShellSession(_ context.Context, _, sessionID string) (domain.SessionSummary, error) {
-	return s.cards[sessionID][0], nil
-}
-
-func (s *shellOwnerStubStore) ListShellUpserts(ctx context.Context, _, sessionID string) ([]domain.SessionSummary, error) {
-	deadline, _ := ctx.Deadline()
-	s.deadlines = append(s.deadlines, deadline)
-	if err := s.errs[sessionID]; err != nil {
-		return nil, err
-	}
-	rows, ok := s.cards[sessionID]
+func (s *shellStubStore) GetShellSession(_ context.Context, _, sessionID string) (domain.SessionSummary, error) {
+	row, ok := s.cards[sessionID]
 	if !ok {
-		return nil, domain.ErrNotFound
+		return domain.SessionSummary{}, domain.ErrNotFound
 	}
-	return rows, nil
-}
-
-func TestPublishShellIncludesBackgroundOwnerTitleAndErrors(t *testing.T) {
-	child := domain.SessionSummary{ID: "child", Kind: domain.SessionKindUser, Background: &domain.Background{OwnerSessionID: "owner"}}
-	owner := domain.SessionSummary{ID: "owner", Kind: domain.SessionKindUser, ScheduleAlert: "work_completed"}
-	st := &shellOwnerStubStore{
-		meta: domain.NodeMeta{NodeID: "node-1", NodeEpoch: "ep-1"},
-		cards: map[string][]domain.SessionSummary{
-			"child": {child, owner},
-			"owner": {owner},
-		},
-		errs: map[string]error{},
-	}
-	broker := NewEventBroker(8, 8)
-	e := &Engine{
-		cfg:      Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))},
-		store:    st,
-		broker:   broker,
-		sessions: map[string]*sessionRuntime{},
-	}
-	// Mark both child and owner as generating titles to prove each card gets its own flag.
-	e.sessions["child"] = &sessionRuntime{sessionID: "child", autoRenameInFlight: true}
-	e.sessions["owner"] = &sessionRuntime{sessionID: "owner", manualRenameInFlight: true}
-
-	sub := broker.prepareShellSub()
-	broker.activateShellSub(sub, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 0})
-	defer sub.Close()
-	nextDelta := func() domain.ShellDelta {
-		t.Helper()
-		select {
-		case d, ok := <-sub.Events():
-			if !ok {
-				t.Fatal("unexpected shell invalidation")
-			}
-			return d
-		default:
-			t.Fatal("no delta published")
-			return domain.ShellDelta{}
-		}
-	}
-
-	// Ordinary sessions still cost a single read. Both cards of an inbox run
-	// must share one deadline while the publisher holds commitPublishMu.
-	e.publishShellUpsert("owner", 1)
-	if delta := nextDelta(); len(delta.Upserts) != 1 || len(st.deadlines) != 1 {
-		t.Fatalf("ordinary session: %+v, reads=%d", delta, len(st.deadlines))
-	}
-	st.deadlines = nil
-
-	// 1. Upsert child includes both child and owner in a single delta with independent TitleGenerating flags.
-	e.publishShellUpsert("child", 2)
-	delta := nextDelta()
-	if len(st.deadlines) != 1 || st.deadlines[0].IsZero() {
-		t.Fatalf("expected a single bounded read for child and owner: %v", st.deadlines)
-	}
-	if delta.Seq != 2 || len(delta.Upserts) != 2 ||
-		delta.Upserts[0].ID != "child" || !delta.Upserts[0].TitleGenerating ||
-		delta.Upserts[1].ID != "owner" || !delta.Upserts[1].TitleGenerating {
-		t.Fatalf("unexpected combined upsert delta: %+v", delta)
-	}
-
-	// 2. Deleted owner (ErrNotFound) omits owner without invalidating the subscription.
-	delete(st.cards, "owner")
-	st.cards["child"] = []domain.SessionSummary{child}
-	e.publishShellUpsert("child", 3)
-	delta = nextDelta()
-	if delta.Seq != 3 || len(delta.Upserts) != 1 || delta.Upserts[0].ID != "child" || sub.NeedsResync() {
-		t.Fatalf("deleted owner upsert delta: %+v (resync=%v)", delta, sub.NeedsResync())
-	}
-
-	// 3. Removal with deleted owner omits owner without invalidating the subscription.
-	e.publishShellRemoval("child", 4, "owner")
-	delta = nextDelta()
-	if delta.Seq != 4 || len(delta.Upserts) != 0 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" || sub.NeedsResync() {
-		t.Fatalf("deleted owner removal delta: %+v (resync=%v)", delta, sub.NeedsResync())
-	}
-
-	// 4. Removal with live owner puts both RemovedIDs and owner Upsert in one delta with owner's TitleGenerating.
-	owner.ScheduleAlert = "inbox_blocked"
-	st.cards["owner"] = []domain.SessionSummary{owner}
-	e.publishShellRemoval("child", 5, "owner")
-	delta = nextDelta()
-	if delta.Seq != 5 || len(delta.RemovedIDs) != 1 || delta.RemovedIDs[0] != "child" ||
-		len(delta.Upserts) != 1 || delta.Upserts[0].ID != "owner" || !delta.Upserts[0].TitleGenerating {
-		t.Fatalf("live owner removal delta: %+v", delta)
-	}
-
-	// 5. A failed read of the pair forces a resync.
-	st.errs["child"] = context.DeadlineExceeded
-	e.publishShellUpsert("child", 6)
-	if _, ok := <-sub.Events(); ok || !sub.NeedsResync() {
-		t.Fatalf("expected resync on owner read error during upsert (ok=%v resync=%v)", ok, sub.NeedsResync())
-	}
-
-	// 6. A failed owner read on removal also forces a resync.
-	st.errs["owner"] = context.DeadlineExceeded
-	sub2 := broker.prepareShellSub()
-	broker.activateShellSub(sub2, domain.ShellSnapshot{NodeID: "node-1", NodeEpoch: "ep-1", Seq: 6})
-	defer sub2.Close()
-	e.publishShellRemoval("child", 7, "owner")
-	if _, ok := <-sub2.Events(); ok || !sub2.NeedsResync() {
-		t.Fatalf("expected resync on owner read error during removal (ok=%v resync=%v)", ok, sub2.NeedsResync())
-	}
+	return row, nil
 }
 
 type pendingActivityStub struct {
@@ -154,8 +33,8 @@ func (p pendingActivityStub) SessionHasPendingOrUncertainDelivery(context.Contex
 
 func TestScheduleBlockIgnoresEmptyQueueProbe(t *testing.T) {
 	sess := domain.Session{ID: "work", Kind: domain.SessionKindUser, Status: domain.SessionStatusIdle}
-	store := &shellOwnerStubStore{
-		cards: map[string][]domain.SessionSummary{sess.ID: {{ID: sess.ID, Status: sess.Status}}},
+	store := &shellStubStore{
+		cards: map[string]domain.SessionSummary{sess.ID: {ID: sess.ID, Status: sess.Status}},
 	}
 	e := &Engine{
 		store:               store,
@@ -168,11 +47,14 @@ func TestScheduleBlockIgnoresEmptyQueueProbe(t *testing.T) {
 	if got := e.scheduleBlock(t.Context(), sess); got != "" {
 		t.Fatalf("empty queue probe blocked delivery: %q", got)
 	}
-	store.cards[sess.ID][0].QueuedCount = 1
+	card := store.cards[sess.ID]
+	card.QueuedCount = 1
+	store.cards[sess.ID] = card
 	if got := e.scheduleBlock(t.Context(), sess); got != "queue" {
 		t.Fatalf("pending message: got %q, want queue", got)
 	}
-	store.cards[sess.ID][0].QueuedCount = 0
+	card.QueuedCount = 0
+	store.cards[sess.ID] = card
 	rt.turnActive = true
 	if got := e.scheduleBlock(t.Context(), sess); got != "busy" {
 		t.Fatalf("claimed message: got %q, want busy", got)
@@ -184,8 +66,8 @@ func TestScheduleBlockColdPersistedStatusesAndPriority(t *testing.T) {
 	now := time.Now().UTC()
 
 	run := func(sess domain.Session, summary domain.SessionSummary, pending bool) string {
-		st := &shellOwnerStubStore{
-			cards: map[string][]domain.SessionSummary{sess.ID: {summary}},
+		st := &shellStubStore{
+			cards: map[string]domain.SessionSummary{sess.ID: summary},
 		}
 		e := &Engine{
 			store:               st,

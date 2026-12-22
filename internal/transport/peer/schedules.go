@@ -9,8 +9,8 @@ import (
 
 // Peers must agree on the meaning of a rule before either side can offer
 // or accept schedule commands. Other chat operations remain available.
-// Version 9 distinguishes two concurrent inbox tasks from two per check.
-const scheduleVersion = 9
+// Version 10 removes local Git HEAD watches, file inbox, and session playbooks.
+const scheduleVersion = 10
 
 type scheduleRequest struct {
 	SessionID string `json:"sessionId"`
@@ -47,7 +47,6 @@ func (s *localResponder) scheduleSummaries(items []domain.SessionSummary) []doma
 		out[i].ScheduleSeq = nil
 		out[i].Schedule = nil
 		out[i].ScheduleAlert = ""
-		out[i].Background = nil
 	}
 	return out
 }

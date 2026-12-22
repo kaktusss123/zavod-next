@@ -2,16 +2,45 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func fingerprint(value any) string {
+	data, _ := json.Marshal(value)
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
 
 func ownerScope(s domain.Session) string {
 	return fingerprint([]any{s.ID, s.Harness, s.ModelID, s.ThinkingLevel, s.ServiceTier, s.PermissionMode, s.NativeSessionID})
 }
 
-// Called under commitPublishMu for both the owner and an existing target.
+func shellBlockReason(summary domain.SessionSummary) string {
+	switch {
+	case summary.ArchivedAt != nil:
+		return "session_changed"
+	case summary.QueuePaused:
+		return "paused"
+	case summary.HasUncertain:
+		return "uncertain"
+	case summary.PendingDialogsCount > 0:
+		return "dialog"
+	case summary.QueuedCount > 0:
+		return "queue"
+	case summary.RunningSubagentCount != nil && *summary.RunningSubagentCount > 0:
+		return "busy"
+	case summary.Status == domain.SessionStatusRunning || summary.Status == domain.SessionStatusStopping || summary.Status == domain.SessionStatusWaitingInput:
+		return "busy"
+	default:
+		return ""
+	}
+}
+
+// Called under commitPublishMu for the owning session.
 func (e *Engine) scheduleBlock(ctx context.Context, s domain.Session) string {
 	if s.ArchivedAt != nil || s.Kind != domain.SessionKindUser || s.PendingHandoffPath != "" || s.DeletedAt != nil {
 		return "session_changed"
@@ -27,9 +56,6 @@ func (e *Engine) scheduleBlock(ctx context.Context, s domain.Session) string {
 		return "unavailable"
 	}
 	if reason := shellBlockReason(summary); reason != "" {
-		if reason == "target_archived" {
-			return "session_changed"
-		}
 		return reason
 	}
 	if _, busy := e.liveArchiveBlockReasonLocked(s.ID); busy {
@@ -60,9 +86,9 @@ func scheduleInput(state domain.SessionSchedules, target string, run *domain.Sch
 	}
 }
 
-func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd, proj *domain.ProjectRef) {
+func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, result domain.ScheduleResult, cmd domain.SubmitInputCmd) {
 	run := result.Execution
-	s, err := e.store.GetSession(context.WithoutCancel(ctx), result.TargetSessionID)
+	s, err := e.store.GetSession(context.WithoutCancel(ctx), r.SessionID)
 	if err != nil {
 		e.startIntakeWorkLocked(func(context.Context) { e.finishUnsentIntake(run.AttemptID, "launch_unavailable") })
 		return
@@ -76,24 +102,7 @@ func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, 
 	rt.turnActive, rt.turnID, rt.recordedTurnID = true, run.TurnID, run.TurnID
 	gen := rt.stopGen
 	rt.mu.Unlock()
-	var ownerGen uint64
-	if r.SessionID != "" && r.SessionID != s.ID {
-		ownerRT := e.getOrCreateRuntime(r.SessionID)
-		ownerRT.mu.Lock()
-		ownerGen = ownerRT.stopGen
-		ownerRT.mu.Unlock()
-	}
-	work := directSendWork{cmd: cmd, session: s, rt: rt, stopGen: gen, ownerStopGen: ownerGen, turnID: run.TurnID, attemptID: run.AttemptID, scheduleRule: &r}
-	if result.Object != nil {
-		ref := *result.Object
-		work.inboxRef = &ref
-		if p, ok := r.Playback.Positions[ref.ID]; ok {
-			work.inboxHash = p.Original
-		}
-		if proj != nil {
-			work.inboxProject = *proj
-		}
-	}
+	work := directSendWork{cmd: cmd, session: s, rt: rt, stopGen: gen, turnID: run.TurnID, attemptID: run.AttemptID, scheduleRule: &r}
 	e.startIntakeWorkLocked(func(ctx context.Context) {
 		res, _ := e.runDirectSend(ctx, work)
 		// An unsent turn has no completion event to wake a later manual entry.
@@ -104,11 +113,10 @@ func (e *Engine) startObservationLocked(ctx context.Context, r domain.Schedule, 
 }
 
 var errScheduleRevoked = errors.New("scheduled work revoked")
-var errObservationChanged = errors.New("observation changed or unavailable")
 
 func (e *Engine) checkScheduleWrite(ctx context.Context, w directSendWork) error {
 	r := w.scheduleRule
-	if r.Work != nil && w.rt.reservedRuleID != r.ID {
+	if r.Work == nil || w.rt.reservedRuleID != r.ID {
 		return errScheduleRevoked
 	}
 	state, err := e.schedules.ScheduleState(ctx, r.SessionID)
@@ -116,34 +124,8 @@ func (e *Engine) checkScheduleWrite(ctx context.Context, w directSendWork) error
 		return errScheduleRevoked
 	}
 	owner, err := e.store.GetSession(ctx, r.SessionID)
-	if r.Work != nil {
-		if err != nil {
-			return err
-		}
-		return e.checkContinuationWrite(ctx, owner, state, *r)
+	if err != nil {
+		return err
 	}
-	if err != nil || inboxScope(owner) != r.Playback.Scope || e.scheduleBlock(ctx, owner) != "" {
-		return errScheduleRevoked
-	}
-	rt := e.getOrCreateRuntime(r.SessionID)
-	rt.mu.Lock()
-	stopped := rt.stopGen != w.ownerStopGen
-	rt.mu.Unlock()
-	if stopped {
-		return errScheduleRevoked
-	}
-	summary, err := e.store.GetShellSession(ctx, state.NodeID, w.session.ID)
-	if err != nil || summary.ArchivedAt != nil || summary.QueuePaused || summary.PendingDialogsCount != 0 || summary.HasUncertain {
-		return domain.ErrForbidden
-	}
-	bg := summary.Background
-	if bg == nil || bg.OwnerSessionID != r.SessionID || bg.RuleID != r.ID || bg.TurnID != w.turnID {
-		return errScheduleRevoked
-	}
-
-	current, err := e.store.GetSession(ctx, w.session.ID)
-	if err != nil || w.inboxRef == nil || w.inboxRef.ID != bg.ObjectID || !sameInboxProfile(owner, current) {
-		return errScheduleRevoked
-	}
-	return checkPlayWrite(state, w)
+	return e.checkContinuationWrite(ctx, owner, state, *r)
 }

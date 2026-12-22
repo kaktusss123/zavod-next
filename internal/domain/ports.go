@@ -17,8 +17,6 @@ type Store interface {
 	LookupCreateReceipt(ctx context.Context, commandID string) (string, error)
 	GetSession(ctx context.Context, sessionID string) (Session, error)
 	GetShellSession(ctx context.Context, nodeID, sessionID string) (SessionSummary, error)
-	// ListShellUpserts includes the target first, then its owner if still present.
-	ListShellUpserts(ctx context.Context, nodeID, sessionID string) ([]SessionSummary, error)
 	ListShellSnapshot(ctx context.Context) (ShellSnapshot, error) // 1 read-tx: items + maxSeq + nodeEpoch
 	PatchSession(ctx context.Context, cmd PatchSessionCmd) (Session, StreamEvent, error)
 	UpdateSessionRuntime(ctx context.Context, sessionID string, status SessionStatus, nativeSessionID *string) (Session, StreamEvent, error)

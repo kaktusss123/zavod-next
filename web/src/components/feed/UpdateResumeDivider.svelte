@@ -3,7 +3,7 @@
     resolveUserMessageDeliveryView,
     type DeliveryNoticeTone,
   } from "../../lib/deliveryPresentation.js";
-  import { scheduleTriggers, scheduleTurnLabel } from "../../lib/schedulePresentation.js";
+  import { scheduleTurnLabel } from "../../lib/schedulePresentation.js";
   import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -23,11 +23,6 @@
 
   function scheduleSummary(text: string) {
     if (text.startsWith("Session task: ")) return text.split("\n")[0]?.slice("Session task: ".length);
-    if (text.startsWith("Playbook ")) {
-      return text.split("\n")[0]?.slice(9).replace(/ \(([a-z_]+)\)$/, (match, trigger: string) =>
-        trigger in scheduleTriggers ? ` · ${scheduleTriggers[trigger]}` : match,
-      );
-    }
     return "Поручение";
   }
 
@@ -88,7 +83,7 @@
   {#if message.origin === "schedule"}
     <details class="max-w-full text-xs text-text-secondary">
       <summary class="cursor-pointer [overflow-wrap:anywhere]">{scheduleSummary(message.text)}</summary>
-      <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text.startsWith("Playbook ") ? message.text.slice(message.text.indexOf("\n") + 1) : message.text}</pre>
+      <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</pre>
     </details>
   {/if}
   {#if showDeliveryIssue && view.headline}

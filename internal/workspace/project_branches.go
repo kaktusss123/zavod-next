@@ -2,34 +2,11 @@ package workspace
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
-
-// ProjectHead reads just the local commit, without a fetch or a status scan.
-func (i *Inspector) ProjectHead(ctx context.Context, p domain.ProjectRef) (string, error) {
-	vp, err := verifyProjectDir(p)
-	if err != nil {
-		return "", err
-	}
-	defer vp.close()
-	if vp.kind != p.Kind || vp.kind == domain.ProjectKindDir {
-		return "", domain.ErrForbidden
-	}
-	vp.sessionGit = true
-	out, err := i.runGit(ctx, vp, 128, "rev-parse", "--verify", "HEAD^{commit}")
-	if err != nil {
-		return "", err
-	}
-	sha := strings.TrimSpace(string(out.stdout))
-	if _, err := hex.DecodeString(sha); err != nil || out.truncated || len(sha) != 40 && len(sha) != 64 {
-		return "", domain.ErrNotFound
-	}
-	return sha, nil
-}
 
 const (
 	localPrefix        = "refs/heads/"

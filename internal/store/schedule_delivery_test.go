@@ -3,14 +3,38 @@ package store
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func scheduleInputReq(state domain.SessionSchedules, target string) *domain.BeginDirectInputReq {
+	key := "input-" + target
+	return &domain.BeginDirectInputReq{
+		SessionID: target, AttemptID: "attempt-" + target, TurnID: "turn-" + target,
+		Mode: domain.InputModeSend, CommandID: key, BodyHash: "hash", Text: "Test",
+		Origin: domain.MessageOriginSchedule,
+		Intake: &domain.IntakeIdentity{
+			Address:     domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: key},
+			Operation:   domain.IntakeInput,
+			Fingerprint: "hash",
+		},
+	}
+}
+
+func writeScheduleUpdate(t *testing.T, s *Store, id string, change domain.ScheduleUpdate) int64 {
+	t.Helper()
+	events, err := s.UpdateSchedule(t.Context(), id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) { return change, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return events[0].Seq
+}
+
 func reviewTurn(req *domain.BeginDirectInputReq) domain.ScheduleUpdate {
 	rule := &domain.Schedule{ID: "watch", State: domain.ScheduleActive, Spec: domain.ScheduleSpec{ReviewURL: "https://github.com/acme/app/pull/1"},
 		Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "B"}, Work: &domain.ScheduleWork{}}
-	res := &domain.ScheduleResult{RuleID: rule.ID, TargetSessionID: req.SessionID, Trigger: "continuation", Outcome: domain.ScheduleChanged, Head: "B",
+	res := &domain.ScheduleResult{RuleID: rule.ID, Outcome: domain.ScheduleChanged, Head: "B",
 		Execution: &domain.ScheduleExecution{Status: "preparing", AttemptID: req.AttemptID, TurnID: req.TurnID}}
 	return domain.ScheduleUpdate{Enabled: true, Rule: rule, Result: res, Input: req}
 }
@@ -23,7 +47,7 @@ func TestScheduleObservationSharesInputTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := c.Session.ID
-	writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+	writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
 	before, err := s.SessionSchedules(ctx, id)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +94,7 @@ func TestScheduleObservationSharesInputTransaction(t *testing.T) {
 		t.Fatalf("missing or unordered events: %+v", events)
 	}
 	view, err := s.SessionSchedules(ctx, id)
-	if err != nil || len(view.Results) != 1 || view.Results[0].TargetSessionID != id || view.Results[0].Execution == nil || view.Results[0].Execution.Status != string(domain.DeliveryStateDispatching) {
+	if err != nil || len(view.Results) != 1 || view.Results[0].Execution == nil || view.Results[0].Execution.Status != string(domain.DeliveryStateDispatching) {
 		t.Fatalf("first visible outcome: %+v, %v", view, err)
 	}
 	if _, _, err = s.GetIntakeReceipt(ctx, check.Address); err != nil {
@@ -92,9 +116,9 @@ func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := c.Session.ID
-			writeInboxUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+			writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
 			events, err := s.UpdateSchedule(ctx, id, nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
-				req := inboxInput(v, id)
+				req := scheduleInputReq(v, id)
 				req.AttemptID = "attempt"
 				req.TurnID = "turn"
 				return reviewTurn(req), nil
@@ -145,5 +169,50 @@ func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 			}
 			check(domain.ScheduleChanged)
 		})
+	}
+}
+
+func TestRestoreEpochPausesWorkAndWakesWatches(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Title: "Owner", Harness: "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	const url = "https://github.com/acme/app/pull/42"
+	future := time.Now().UTC().Add(time.Hour)
+	workRule := &domain.Schedule{
+		ID: "work", State: domain.ScheduleActive, NextAt: &future,
+		Spec: domain.ScheduleSpec{Daily: true, At: "09:00", Zone: "UTC", Reason: "Daily work"},
+		Work: &domain.ScheduleWork{Scope: "scope-1"},
+	}
+	watchRule := &domain.Schedule{
+		ID: "watch", State: domain.ScheduleActive, NextAt: &future, PollAt: future,
+		Spec:  domain.ScheduleSpec{ReviewURL: url, At: future.Format("2006-01-02T15:04"), Zone: "UTC", Reason: "Watch"},
+		Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "A"},
+	}
+	writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: workRule})
+	writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Rule: watchRule})
+
+	if _, err := s.writer.ExecContext(ctx, "UPDATE node_meta SET node_epoch=?", "restored-epoch-2"); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := s.SessionSchedules(ctx, id)
+	if err != nil || reopened.Enabled {
+		t.Fatalf("reopened after new epoch must be disabled: %+v, err=%v", reopened, err)
+	}
+	writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+	view, err := s.SessionSchedules(ctx, id)
+	if err != nil || !view.Enabled {
+		t.Fatalf("after enable: enabled=%v, err=%v", view.Enabled, err)
+	}
+	work, ok := view.Rule("work")
+	if !ok || work.State != domain.SchedulePaused {
+		t.Fatalf("expected paused work rule after epoch change, got %+v (ok=%v)", work, ok)
+	}
+	watch, ok := view.Rule("watch")
+	if !ok || watch.State != domain.ScheduleActive || !watch.PollAt.Equal(time.Unix(0, 0).UTC()) {
+		t.Fatalf("expected active woken watch after enable, got %+v (ok=%v)", watch, ok)
 	}
 }

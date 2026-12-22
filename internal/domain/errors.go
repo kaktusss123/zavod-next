@@ -88,7 +88,6 @@ const (
 	ConflictReasonWorktreeBranchBusy ConflictReason = "worktree_branch_busy"
 
 	ConflictReasonScheduleLimit ConflictReason = "schedule_limit"
-	ConflictReasonPlaybookLimit ConflictReason = "playbook_limit"
 )
 
 // ConflictError wraps ErrConflict with an optional structured ConflictReason.
@@ -126,8 +125,8 @@ func ParseConflictReason(raw string) (ConflictReason, bool) {
 		return ConflictReasonRestartRequired, true
 	case ConflictReasonWorktreeBranchBusy:
 		return ConflictReasonWorktreeBranchBusy, true
-	case ConflictReasonScheduleLimit, ConflictReasonPlaybookLimit:
-		return ConflictReason(raw), true
+	case ConflictReasonScheduleLimit:
+		return ConflictReasonScheduleLimit, true
 	default:
 		return "", false
 	}

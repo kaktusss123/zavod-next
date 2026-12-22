@@ -264,9 +264,9 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     const watch = { kind: "review", target: "125", count: 2, automatic: 1, waiting: true, nextAt };
     const check = { ...watch, kind: "review_check", count: 1, automatic: 0 };
     const timer = { ...check, kind: "timer", dailyAt: "09:00:00", nextAt: new Date(Date.now() + 60_000).toISOString() };
-    const git = { ...check, kind: "git", target: "main", nextAt: undefined };
+    const discussion = { ...check, kind: "review", target: "!42", nextAt: undefined };
     const local = "node-local";
-    for (const id of ["timer", "check", "review", "git", "manual"]) {
+    for (const id of ["timer", "check", "review", "discussion", "manual"]) {
       stores.snooze.snoozeForever(local, id, { silent: true });
     }
     stores.shell.sessionsByNode = {
@@ -274,7 +274,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         makeSummary({ id: "timer", schedule: timer }),
         makeSummary({ id: "check", schedule: check }),
         makeSummary({ id: "review", schedule: watch }),
-        makeSummary({ id: "git", schedule: git }),
+        makeSummary({ id: "discussion", schedule: discussion }),
         makeSummary({ id: "manual", schedule: { ...watch, waiting: false } }),
         makeSummary({ id: "active", schedule: { ...timer, waiting: false, automatic: 1 } }),
       ],
@@ -298,8 +298,8 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       expect(group("forever")?.textContent).toMatch(/Без срока\s*1/);
       toggle("events");
       await flushAll();
-      expect(label("git")).toContain("Ждёт изменения HEAD · main");
-      expect(label("git")).not.toContain("напомнить");
+      expect(label("discussion")).toContain("Ждёт ответа в MR !42");
+      expect(label("discussion")).not.toContain("напомнить");
       expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*ещё 1 поручение · Поручений с автозапуском агента — 1/);
       const wait = group("events")!.querySelector('[data-testid="session-card-node-local-review"] [data-testid="card-snooze-until"]');
       expect(wait?.textContent).toContain("ещё 1 поручение");

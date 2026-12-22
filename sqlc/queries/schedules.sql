@@ -1,50 +1,9 @@
 -- name: ScheduleAccess :one
 SELECT * FROM session_schedule_access WHERE session_id = ?;
 
--- name: FinishPlaybookAttempt :exec
-UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL;
-
--- name: SettleDeletedPlaybookAttempts :many
--- Deletion keeps the intake, but cascades the target's delivery attempts.
--- A missing receipt cannot prove that no write occurred.
-UPDATE playbook_attempts
-SET charge=CASE WHEN EXISTS (
- SELECT 1 FROM command_intake c
- WHERE c.attempt_id=playbook_attempts.attempt_id AND c.attempt_id<>''
- AND c.operation='submit_input' AND c.target_deleted=1
- AND (c.delivery_state='not_sent' OR (c.delivery_state='dispatching' AND c.write_possible=0))
-) THEN 0 ELSE 1 END
-WHERE charge IS NULL AND attempt_id IN (
- SELECT c.attempt_id FROM command_intake c
- WHERE c.session_id=sqlc.arg(session_id) AND c.target_deleted=1 AND c.attempt_id<>''
- UNION ALL
- -- Only startup recovery inspects reservations for all sessions.
- SELECT p.attempt_id FROM playbook_attempts p WHERE sqlc.arg(session_id)='' AND p.charge IS NULL
-) AND NOT EXISTS (
- SELECT 1 FROM delivery_attempts d WHERE d.attempt_id=playbook_attempts.attempt_id
-) RETURNING attempt_id,charge;
-
--- name: ExhaustedPlaybooks :many
--- An empty attempt ID selects all rules only at startup. On normal delivery
--- the primary key restricts the work to at most one rule.
-SELECT s.id, s.session_id FROM session_schedules s
-WHERE s.id IN (
- SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=sqlc.arg(attempt_id)
- UNION ALL
- SELECT r.id FROM session_schedules r WHERE sqlc.arg(attempt_id)=''
-)
-AND s.state='active' AND s.playback<>''
-AND json_extract(s.playback,'$.Grant.revoked')=0
-AND (SELECT COUNT(*) FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge=1)
-    >= json_extract(s.playback,'$.Grant.limit')
-AND NOT EXISTS (SELECT 1 FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge IS NULL);
-
--- name: PauseExhaustedPlaybook :exec
-UPDATE session_schedules SET state='paused', due_at=0, alert='inbox_limit', seq=? WHERE id=?;
-
 -- name: SignalScheduleChange :exec
 UPDATE session_schedule_access SET seq=sqlc.arg(seq)
-WHERE (session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
+WHERE session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
  -- In the original chat, invalidate stale dismissals on the outcome only.
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM stream_events e JOIN session_schedule_results r ON r.session_id=e.session_id
@@ -53,23 +12,6 @@ WHERE (session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
    AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
    AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=e.turn_id
-)) OR session_schedule_access.session_id=(
- SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
- WHERE a.session_id=sqlc.arg(session_id) AND background<>''
-);
-
--- name: PreserveInboxWarning :exec
--- Only a still-visible inbox warning needs to move to the owner when the
--- background card disappears. The receipt survives deletion of the target.
-UPDATE session_schedule_results SET signal='changed'
-WHERE signal='background' AND seq=(
- SELECT json_extract(a.background,'$.resultSeq') FROM session_schedule_access a
- WHERE a.session_id=sqlc.arg(session_id) AND a.background<>''
-) AND EXISTS (
- SELECT 1 FROM command_intake c
- WHERE c.session_id=sqlc.arg(session_id) AND c.target_deleted=1 AND c.operation='submit_input'
- AND c.attempt_id<>'' AND c.attempt_id=CAST(json_extract(result,'$.execution.attemptId') AS TEXT)
- AND (c.delivery_state='uncertain' OR (c.delivery_state='dispatching' AND c.write_possible=1))
 );
 
 
@@ -89,8 +31,8 @@ JOIN sessions s ON s.id=r.session_id
 WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
   AND s.kind='user' AND r.state='active'
   AND (r.id, a.seq) NOT IN (SELECT key, value FROM deferred, json_each(deferred.revisions))
-  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL THEN 'github'
-           WHEN r.watch <> '' THEN 'git' ELSE 'timer' END = sqlc.arg(lane)
+  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL OR r.watch <> '' THEN 'github'
+           ELSE 'timer' END = sqlc.arg(lane)
 ORDER BY r.due_at, r.id LIMIT 1;
 
 -- name: ListSchedules :many
@@ -151,8 +93,8 @@ WHERE session_id=sqlc.arg(session_id) AND state='active'
  AND json_extract(spec,'$.afterTurn') <> CAST(sqlc.arg(keep_turn) AS TEXT);
 
 -- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq, a.background,
- -- The same indexed read serves one card, a pair or the whole sidebar.
+SELECT a.session_id, a.seq,
+ -- The same indexed read serves one card or the whole sidebar.
  -- A watch's due_at is a poll time. Only its deadline belongs on a card.
  CAST((SELECT json_group_array(json_object(
    'id',r.id, 'spec',json_remove(r.spec,'$.reason','$.work.pending'),
@@ -171,7 +113,7 @@ SELECT a.session_id, a.seq, a.background,
       EXISTS (
         -- Seek one turn. Scanning a target's past failures once per unread result is quadratic.
         SELECT 1 FROM stream_events e INDEXED BY schedule_turn
-        WHERE e.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
+        WHERE e.session_id=r.session_id
          AND e.turn_id=CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)
          AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
            THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
@@ -181,15 +123,6 @@ SELECT a.session_id, a.seq, a.background,
       )
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
-        AND NOT EXISTS (
-          SELECT 1 FROM command_intake c
-          WHERE c.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
-           AND c.attempt_id<>''
-           AND c.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
-           AND c.operation='submit_input' AND c.target_deleted=1
-           AND (c.delivery_state IN ('delivered','not_sent')
-                OR (c.delivery_state='dispatching' AND c.write_possible=0))
-        )
       )
     )
    ORDER BY +r.seq DESC LIMIT 1),(
@@ -197,20 +130,14 @@ SELECT a.session_id, a.seq, a.background,
    FROM session_schedule_results
    -- Scope ordinary results to the displayed rule and use the partial watch index.
    WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'
-   ORDER BY seq DESC LIMIT 1),
-   CASE WHEN a.background<>'' THEN (
-    SELECT json_set(result,'$.seq',seq) FROM session_schedule_results
-    WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background') END,'') AS TEXT) AS run,
- CAST(COALESCE(shown.alert,
-   CASE WHEN a.background<>'' AND EXISTS(
-     SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
-   ) THEN 'changed' END, '') AS TEXT) AS alert
+   ORDER BY seq DESC LIMIT 1),'') AS TEXT) AS run,
+ CAST(COALESCE(shown.alert, '') AS TEXT) AS alert
 FROM session_schedule_access a
 LEFT JOIN session_schedules shown ON shown.id=(
  SELECT r.id FROM session_schedules r
  WHERE r.session_id=a.session_id AND r.alert<>''
  ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1)
-WHERE a.session_id IN (sqlc.arg(target), sqlc.arg(owner)) OR sqlc.arg(target) = '';
+WHERE a.session_id = sqlc.arg(target) OR sqlc.arg(target) = '';
 
 -- name: ScheduleTurnMessages :many
 SELECT payload_json FROM stream_events

@@ -63,15 +63,8 @@ func scheduleToolHistory(ctx context.Context, q *db.Queries, sessionID string, i
 	})
 }
 
-func resultSession(owner string, result domain.ScheduleResult) string {
-	if result.TargetSessionID != "" {
-		return result.TargetSessionID
-	}
-	return owner
-}
-
-func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.ListScheduleSignalsParams) (map[string]db.ListScheduleSignalsRow, error) {
-	rows, err := q.ListScheduleSignals(ctx, targets)
+func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
+	rows, err := q.ListScheduleSignals(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -86,28 +79,21 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.
 			if run == nil {
 				return nil, domain.ErrConflict
 			}
-			if err := projectExecution(ctx, tx, q, resultSession(r.SessionID, res), run); err != nil {
+			if err := projectExecution(ctx, tx, q, r.SessionID, run); err != nil {
 				return nil, err
 			}
 			switch {
 			case run.Status == "failed":
 				r.Alert = "work_failed"
-			case run.Status == "uncertain" || run.Status == "interrupted" || run.Status == "deleted" && run.Reason == "uncertain":
+			case run.Status == "uncertain" || run.Status == "interrupted":
 				r.Alert = "work_uncertain"
-			case r.Alert == "inbox_limit":
-				if pendingExecution(run.Status) {
-					r.Alert = "work_running"
-				}
 			case r.Alert != domain.ScheduleChanged:
 				// Keep unrelated notifications ahead of ordinary completions.
-			case run.Status == "completed" || run.Status == "blocked" || run.Status == "deleted":
+			case run.Status == "completed" || run.Status == "blocked":
 				r.Alert = "work_" + run.Status
 			default:
 				r.Alert = "work_running"
 			}
-		}
-		if r.Background != "" && !json.Valid([]byte(r.Background)) {
-			return nil, domain.ErrForbidden
 		}
 		signals[r.SessionID] = r
 	}
@@ -116,9 +102,6 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, targets db.
 
 func applyScheduleSignal(summary *domain.SessionSummary, signal db.ListScheduleSignalsRow) {
 	if summary.Kind != domain.SessionKindSubagent {
-		if signal.Background != "" {
-			_ = json.Unmarshal([]byte(signal.Background), &summary.Background)
-		}
 		summary.ScheduleSeq = &signal.Seq
 		summary.ScheduleAlert = signal.Alert
 		if summary.ArchivedAt == nil {
@@ -171,7 +154,7 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 	s := &domain.ScheduleSummary{Count: len(rules)}
 	first := rules[0]
 	for _, r := range rules {
-		if r.Spec.Work != nil || r.Spec.PlaybookID != "" {
+		if r.Spec.Work != nil {
 			s.Automatic++
 		}
 		if r.before(first, snoozed) {
@@ -199,11 +182,6 @@ func summarizeSchedules(raw string, snoozed bool) *domain.ScheduleSummary {
 				}
 			}
 		}
-	case first.Watch != nil:
-		s.Kind, s.Target = "git", first.Watch.ProjectName
-	case spec.BindingID != "":
-		// A manual inbox run can keep a temporary due time between batches.
-		s.Kind, s.NextAt = "inbox", nil
 	default:
 		s.Kind = "timer"
 	}
@@ -252,14 +230,37 @@ func (s *Store) ScheduleResult(ctx context.Context, sessionID, ruleID string, se
 		if err := json.Unmarshal([]byte(raw), &res); err != nil {
 			return err
 		}
-		target := resultSession(sessionID, res)
-		if err := projectExecution(ctx, tx, q, target, res.Execution); err != nil {
+		if err := projectExecution(ctx, tx, q, sessionID, res.Execution); err != nil {
 			return err
 		}
 		res.Seq = seq
 		return nil
 	})
 	return res, err
+}
+
+// The shell chooses a problem by priority, which may be outside the first
+// history page. Resolve that exact turn on the same read snapshot.
+func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.SessionSchedules) error {
+	signals, err := scheduleSignals(ctx, tx, q, state.SessionID)
+	if err != nil {
+		return err
+	}
+	signal := signals[state.SessionID]
+	if signal.Run == "" {
+		return nil
+	}
+	switch signal.Alert {
+	case "work_failed", "work_uncertain":
+	default:
+		return nil
+	}
+	var res domain.ScheduleResult
+	if err = json.Unmarshal([]byte(signal.Run), &res); err != nil {
+		return err
+	}
+	state.Problem = &res
+	return projectExecution(ctx, tx, q, state.SessionID, res.Execution)
 }
 
 func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
@@ -281,32 +282,17 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 				return err
 			}
 			if domain.IsAgent(ctx) {
-				if res.Playbook != nil {
-					if res.Trigger != "continuation" || res.TargetSessionID != id {
-						continue
-					}
-					res.Playbook.Text = ""
-				}
 				// The working agent can see the observation, but not the
-				// private conversation or delivery identifiers.
-				res.Execution, res.TargetSessionID = nil, ""
+				// private delivery identifiers.
+				res.Execution = nil
 			}
-			target := resultSession(id, res)
-			if err := projectExecution(ctx, tx, q, target, res.Execution); err != nil {
+			if err := projectExecution(ctx, tx, q, id, res.Execution); err != nil {
 				return err
-			}
-			if res.Object != nil {
-				r, _ := state.Rule(res.RuleID)
-				p, ok := r.Playback.Positions[res.Object.ID]
-				if ok && p.LastResultSeq == raw.Seq && p.Fingerprint != p.Original && !p.Missing {
-					res.UpdatedVersion = p.Version
-				}
 			}
 			res.Seq = raw.Seq
 			state.Results = append(state.Results, res)
 		}
 		if domain.IsAgent(ctx) {
-			redactPlaybooks(&state)
 			return nil
 		}
 		if before == 0 && (len(state.Rules) > 0 || len(state.Results) > 0) {
@@ -337,11 +323,6 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 		return state, err
 	}
 	state.Unconfigured = errors.Is(err, sql.ErrNoRows)
-	if access.Background != "" {
-		if err = json.Unmarshal([]byte(access.Background), &state.Background); err != nil {
-			return state, err
-		}
-	}
 	state.Seq = access.Seq
 	state.Enabled = access.Enabled != 0 && access.NodeID == meta.NodeID && access.NodeEpoch == meta.NodeEpoch
 	links, err := listSessionChangeRequestsQuery(ctx, tx, id)
@@ -390,19 +371,13 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	if err != nil {
 		return state, err
 	}
+	state.Projects = make([]domain.ProjectRef, 0, len(projects))
 	for _, row := range projects {
-		if row.BindingID == "" {
-			continue
-		}
 		p, err := projectFromRow(row)
 		if err != nil {
 			return state, err
 		}
-		state.InboxTargets = append(state.InboxTargets, domain.GitTarget{BindingID: p.BindingID, Name: p.Name, Project: p})
-		if p.Kind != domain.ProjectKindRepo && p.Kind != domain.ProjectKindWorktree {
-			continue
-		}
-		state.GitTargets = append(state.GitTargets, domain.GitTarget{BindingID: p.BindingID, Name: p.Name, Project: p})
+		state.Projects = append(state.Projects, p)
 	}
 	rules, err := q.ListSchedules(ctx, id)
 	if err != nil {
@@ -414,15 +389,9 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 		if err != nil {
 			return state, err
 		}
-		if item.Spec.PlaybookID != "" {
-			if err = loadPlayback(ctx, tx, &item, r.Playback); err != nil {
-				return state, err
-			}
-		}
 		state.Rules = append(state.Rules, item)
 	}
-	err = loadPlaybooks(ctx, tx, &state)
-	return state, err
+	return state, nil
 }
 
 func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, watch string) (domain.Schedule, error) {
@@ -444,7 +413,7 @@ func scheduleFromRow(id, sid, spec, state, alert string, due, revision int64, wa
 	err := json.Unmarshal([]byte(spec), &saved)
 	r.Spec, r.AfterTurn, r.Work, r.FilterScope = saved.ScheduleSpec, saved.AfterTurn, saved.Work, saved.FilterScope
 	if r.Work != nil {
-		if r.Spec.BindingID != "" || (r.Watch != nil) != (r.Spec.ReviewURL != "") {
+		if (r.Watch != nil) != (r.Spec.ReviewURL != "") {
 			return r, domain.ErrConflict
 		}
 		r.Continuation = "here"
@@ -482,16 +451,7 @@ func (s *Store) NextSchedule(ctx context.Context, lane string, sleeping map[stri
 	return &r, row.AccessSeq, nil
 }
 
-// Disabling schedules or restoring the database revokes the inbox budget.
-func revokeGrants(ctx context.Context, tx *sql.Tx, owner string, seq int64) error {
-	_, err := tx.ExecContext(ctx, `UPDATE session_schedules SET seq=?,
- state=CASE WHEN state='active' THEN 'paused' ELSE state END, due_at=0,
- playback=json_set(playback,'$.Grant.revoked',json('true'))
- WHERE session_id=? AND playback<>'' AND json_type(playback,'$.Grant')='object'`, seq, owner)
-	return err
-}
-
-// The transition sees the current owner, grant and linked objects under
+// The transition sees the current owner and linked objects under
 // the same writer transaction that records the event and command receipt.
 func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.IntakeIdentity,
 	transition func(domain.SessionSchedules) (domain.ScheduleUpdate, error)) ([]domain.StreamEvent, error) {
@@ -531,28 +491,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}); err != nil {
 			return err
 		}
-		if change.Book != nil {
-			b := change.Book
-			_, err = tx.ExecContext(ctx, "INSERT INTO session_playbooks VALUES(?,?,?,?,?)", id, b.ID, b.Version, b.Name, b.Text)
-			return err
-		}
 		if change.Mark != nil {
 			ruleID = change.Mark.RuleID
-			target, err := markWatchResult(ctx, tx, q, id, change.Mark, event.Seq)
-			if err != nil || target == "" {
-				return err
-			}
-			if _, err = q.GetSessionByID(ctx, target); errors.Is(err, sql.ErrNoRows) {
-				return nil
-			} else if err != nil {
-				return err
-			}
-			updated, err := s.invalidateSchedulesTx(ctx, q, target)
-			if err != nil {
-				return err
-			}
-			batch = []domain.StreamEvent{event, updated}
-			return nil
+			return markWatchResult(ctx, tx, q, id, change.Mark, event.Seq)
 		}
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {
@@ -580,11 +521,6 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			if _, err = clearActiveSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
 				return err
 			}
-		}
-		if change.Rule != nil && change.Rule.IsInbox() {
-			ruleID = change.Rule.ID
-			batch, err = s.saveScheduleRuns(ctx, tx, q, state, event, change)
-			return err
 		}
 		if change.Rule != nil {
 			ruleID = change.Rule.ID
@@ -619,9 +555,6 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			return nil
 		}
 		if err := s.pauseWorkTx(ctx, tx, q, id, event.Seq); err != nil {
-			return err
-		}
-		if err := revokeGrants(ctx, tx, id, event.Seq); err != nil {
 			return err
 		}
 		if change.Enabled {

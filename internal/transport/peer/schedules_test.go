@@ -67,7 +67,7 @@ func TestSchedulePeerRequiresMatchingCapabilities(t *testing.T) {
 	if _, err := hub.SessionSchedules(ctx, "old-node", "s", 0); !errors.Is(err, domain.ErrUnsupportedCapability) {
 		t.Fatalf("old owner: %v", err)
 	}
-	for _, action := range []string{"create", "watch", "approve_inbox", "save_playbook"} {
+	for _, action := range []string{"create", "watch", "accept_discussion"} {
 		_, err := hub.AcceptCommand(ctx, domain.IntakeSubmission{Address: domain.IntakeAddress{NodeID: "old-node", NodeEpoch: "ep-1", CommandID: "command"},
 			Request: []byte(`{"operation":"change_schedule","sessionId":"s","body":{"action":"` + action + `"}}`)})
 		if !errors.Is(err, domain.ErrUnsupportedCapability) {

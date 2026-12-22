@@ -15,24 +15,137 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/forge"
 	"github.com/kaktusss123/zavod-next/internal/store"
-	"github.com/kaktusss123/zavod-next/internal/workspace"
 )
 
-type headProbe struct {
-	*workspace.Inspector
+func newGuardedScheduleDriver() *scriptedDriver {
+	drv := newScriptedDriver("pi")
+	// Exercise both the source recheck and the final consent check at write time.
+	drv.onSend = func(s *scriptedSession, _ context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if err := guard.WithWriteAttempt(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.sentInputs = append(s.sentInputs, input)
+		}); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	return drv
+}
+
+type gatedFreshSendDriver struct {
+	*scriptedDriver
+	mu          sync.Mutex
+	holdNext    bool
+	uncertain   bool
+	beforeWrite chan struct{}
+	release     chan struct{}
+}
+
+func newGatedFreshSendDriver() *gatedFreshSendDriver {
+	d := &gatedFreshSendDriver{scriptedDriver: newScriptedDriver("pi")}
+	d.onSend = func(s *scriptedSession, ctx context.Context, input domain.TurnInput, guard domain.DeliveryGuard) domain.DeliveryOutcome {
+		d.mu.Lock()
+		hold := d.holdNext
+		if hold {
+			d.holdNext = false
+		}
+		unc := d.uncertain
+		if unc {
+			d.uncertain = false
+		}
+		bw, rel := d.beforeWrite, d.release
+		d.mu.Unlock()
+		if hold {
+			select {
+			case <-bw:
+			default:
+				close(bw)
+			}
+			select {
+			case <-rel:
+			case <-ctx.Done():
+				return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: ctx.Err()}
+			}
+		}
+		if err := guard.BeforeWrite(); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if err := guard.WithWriteAttempt(func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.sentInputs = append(s.sentInputs, input)
+		}); err != nil {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, Err: err}
+		}
+		if unc {
+			return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain}
+		}
+		return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
+	}
+	return d
+}
+
+func (d *gatedFreshSendDriver) armHold() (beforeWrite, release chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.holdNext = true
+	d.beforeWrite = make(chan struct{})
+	d.release = make(chan struct{})
+	return d.beforeWrite, d.release
+}
+
+func (d *gatedFreshSendDriver) armUncertain() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.uncertain = true
+}
+
+func acceptScheduleChangeErr(ctx context.Context, eng *engine.Engine, sessionID string, c domain.ScheduleChange) error {
+	state, err := eng.SessionSchedules(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if c.ExpectedSeq == 0 {
+		c.ExpectedSeq = state.Seq
+	}
+	body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": sessionID, "body": c})
+	if err != nil {
+		return err
+	}
+	_, err = eng.AcceptCommand(ctx, domain.IntakeSubmission{
+		Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()},
+		Request: body,
+	})
+	return err
+}
+
+type reviewWatchProbe struct {
+	*forge.Client
 	reads atomic.Int32
 }
 
-func (p *headProbe) ProjectHead(context.Context, domain.ProjectRef) (string, error) {
+func (p *reviewWatchProbe) ReviewSnapshot(_ context.Context, target string) (domain.SourceSnapshot, error) {
+	if target == "https://github.com/acme/app/pull/1" {
+		p.reads.Add(1)
+		return domain.SourceSnapshot{Head: "A", Published: []string{"old-1"}}, nil
+	}
+	if target == "https://github.com/acme/app/pull/2" {
+		p.reads.Add(1)
+		return domain.SourceSnapshot{Head: "B", Published: []string{"old-2"}}, nil
+	}
 	switch p.reads.Add(1) {
 	case 1:
-		return "A", nil
+		return domain.SourceSnapshot{Head: "A", Published: []string{"old"}}, nil
 	case 2, 3:
-		return "B", nil
+		return domain.SourceSnapshot{Head: "B", Published: []string{"old", "r1"}, Versions: []domain.ScheduleVersion{{ID: "r1", State: "COMMENTED"}}}, nil
 	case 4:
-		return "", domain.ErrNotFound
+		return domain.SourceSnapshot{}, domain.ErrNotFound
 	default:
-		return "C", nil
+		return domain.SourceSnapshot{Head: "C", Published: []string{"old", "r1", "r2"}, Versions: []domain.ScheduleVersion{{ID: "r1"}, {ID: "r2", State: "APPROVED"}}}, nil
 	}
 }
 
@@ -49,25 +162,38 @@ func TestUnchangedWatchesShareALaneWithoutWritingPollTimes(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := created.Session.ID
-	project, _, err := st.AttachProject(ctx, id, domain.ProjectRef{Name: "app", Kind: domain.ProjectKindRepo, CanonicalPath: t.TempDir()}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Both are due on startup. The probe returns A for the first read and B for the second.
-	for _, head := range []string{"A", "B"} {
+	for _, tc := range []struct {
+		id   string
+		num  int
+		head string
+		seen string
+	}{
+		{"A", 1, "A", "old-1"},
+		{"B", 2, "B", "old-2"},
+	} {
+		url := "https://github.com/acme/app/pull/" + string(rune('0'+tc.num))
+		if _, _, err := st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
+			Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: tc.num, URL: url,
+		}, true); err != nil {
+			t.Fatal(err)
+		}
 		_, err = st.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 			return domain.ScheduleUpdate{Enabled: true, Rule: &domain.Schedule{
-				ID: head, SessionID: id, State: domain.ScheduleActive,
-				Spec:  domain.ScheduleSpec{Reason: head, BindingID: project.BindingID},
-				Watch: &domain.ScheduleWatch{InitialHead: head, Head: head},
+				ID: tc.id, SessionID: id, State: domain.ScheduleActive,
+				Spec:  domain.ScheduleSpec{Reason: tc.id, ReviewURL: url},
+				Watch: &domain.ScheduleWatch{InitialHead: tc.head, Head: tc.head, Seen: []string{tc.seen}},
 			}}, nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	p := &headProbe{Inspector: workspace.New(dir)}
-	eng, err := engine.New(engine.Config{Store: st, Workspace: p})
+	client, err := forge.NewClient(t.TempDir(), forge.WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &reviewWatchProbe{Client: client}
+	eng, err := engine.New(engine.Config{Store: st, Forge: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +227,12 @@ func TestScheduleWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	p := &headProbe{Inspector: workspace.New(dir)}
-	eng, err := engine.New(engine.Config{Store: st, Workspace: p})
+	client, err := forge.NewClient(t.TempDir(), forge.WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &reviewWatchProbe{Client: client}
+	eng, err := engine.New(engine.Config{Store: st, Forge: p})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +245,9 @@ func TestScheduleWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := created.Session.ID
-	project, _, err := st.AttachProject(ctx, id, domain.ProjectRef{Name: "project", Kind: domain.ProjectKindRepo, CanonicalPath: t.TempDir()}, false)
-	if err != nil {
+	if _, _, err := st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: reviewURL,
+	}, true); err != nil {
 		t.Fatal(err)
 	}
 	read := func() domain.SessionSchedules {
@@ -146,11 +277,11 @@ func TestScheduleWatch(t *testing.T) {
 		}
 	}
 	owner(domain.ScheduleChange{Action: "enable"})
-	spec := domain.ScheduleSpec{Reason: "version", BindingID: "other", Zone: "UTC", At: time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04")}
+	spec := domain.ScheduleSpec{Reason: "version", ReviewURL: "https://github.com/acme/app/pull/999", Zone: "UTC", At: time.Now().UTC().Add(time.Hour).Format("2006-01-02T15:04")}
 	if _, err = eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "watch", Spec: &spec, ExpectedSeq: read().Seq}); !errors.Is(err, domain.ErrForbidden) || p.reads.Load() != 0 {
-		t.Fatalf("foreign project: %v", err)
+		t.Fatalf("foreign review: %v", err)
 	}
-	spec.BindingID = project.BindingID
+	spec.ReviewURL = reviewURL
 	owner(domain.ScheduleChange{Action: "watch", Spec: &spec})
 	end := time.Now().Add(3 * time.Second)
 	for len(read().Results) == 0 && time.Now().Before(end) {
@@ -161,8 +292,8 @@ func TestScheduleWatch(t *testing.T) {
 	if r.Watch.InitialHead != "A" || r.Watch.Head != "B" || r.NextAt != nil || r.Alert != "changed" || len(first.Results) != 1 {
 		t.Fatal(first)
 	}
-	if r.Work != nil || r.Continuation != "" || first.Results[0].Execution != nil || first.Results[0].TargetSessionID != "" {
-		t.Fatalf("Git notification scheduled a turn: %+v", first)
+	if r.Work != nil || r.Continuation != "" || first.Results[0].Execution != nil {
+		t.Fatalf("notification scheduled a turn: %+v", first)
 	}
 	check := domain.ScheduleChange{Action: "check", RuleID: r.ID}
 	owner(check)
@@ -178,7 +309,7 @@ func TestScheduleWatch(t *testing.T) {
 	if len(now.Results) != 3 || now.Rules[0].Alert != "changed" || now.Results[0].Head != "C" || !now.Results[1].Hidden {
 		t.Fatal(now)
 	}
-	mark := domain.ScheduleChange{Action: "ack", RuleID: r.ID, ResultSeq: first.Results[0].Seq, VersionID: "B", ExpectedSeq: now.Seq}
+	mark := domain.ScheduleChange{Action: "ack", RuleID: r.ID, ResultSeq: first.Results[0].Seq, VersionID: "r1", ExpectedSeq: now.Seq}
 	if _, err = eng.OwnSchedules(ctx, id, &mark); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("MCP agent confirmed for operator: %v", err)
 	}
@@ -196,7 +327,6 @@ func TestScheduleWatch(t *testing.T) {
 }
 
 type mutableWatchSources struct {
-	*workspace.Inspector
 	*forge.Client
 	beforeReview func()
 	mu           sync.Mutex
@@ -210,13 +340,6 @@ func (m *mutableWatchSources) set(snap domain.SourceSnapshot, err error) {
 	m.snap = snap
 	m.err = err
 	m.mu.Unlock()
-}
-
-func (m *mutableWatchSources) ProjectHead(context.Context, domain.ProjectRef) (string, error) {
-	m.reads.Add(1)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.snap.Head, m.err
 }
 
 func (m *mutableWatchSources) CheckReview(ctx context.Context, target string) (string, bool, error) {
@@ -309,7 +432,7 @@ func TestScheduleWatchDismissRequiresOutcome(t *testing.T) {
 				resume()
 			} else {
 				payload, _ := json.Marshal(domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusFailed, ErrorCode: "turn_failed"})
-				if err := drv.latestSession(result.TargetSessionID).sink.OnEvent(ctx, domain.NewStreamEvent{
+				if err := drv.latestSession(id).sink.OnEvent(ctx, domain.NewStreamEvent{
 					StreamID: "root", TurnID: result.Execution.TurnID, Kind: domain.StreamEventKindTurn, PayloadJSON: payload,
 				}); err != nil {
 					t.Fatal(err)

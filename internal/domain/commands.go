@@ -154,7 +154,6 @@ type DeleteResult struct {
 	Deleted            bool
 	Seq                int64
 	SecretStorageNames []string `json:"-"`
-	OwnerSessionID     string   `json:"-"`
 }
 
 type BeginDirectInputReq struct {

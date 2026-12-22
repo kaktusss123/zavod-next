@@ -7,7 +7,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 )
 
 const addScheduleResult = `-- name: AddScheduleResult :exec
@@ -61,64 +60,6 @@ func (q *Queries) DeferWatchPoll(ctx context.Context, arg DeferWatchPollParams) 
 		arg.SessionID,
 		arg.ID,
 	)
-	return err
-}
-
-const exhaustedPlaybooks = `-- name: ExhaustedPlaybooks :many
-SELECT s.id, s.session_id FROM session_schedules s
-WHERE s.id IN (
- SELECT p.rule_id FROM playbook_attempts p WHERE p.attempt_id=?1
- UNION ALL
- SELECT r.id FROM session_schedules r WHERE ?1=''
-)
-AND s.state='active' AND s.playback<>''
-AND json_extract(s.playback,'$.Grant.revoked')=0
-AND (SELECT COUNT(*) FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge=1)
-    >= json_extract(s.playback,'$.Grant.limit')
-AND NOT EXISTS (SELECT 1 FROM playbook_attempts p WHERE p.rule_id=s.id AND p.charge IS NULL)
-`
-
-type ExhaustedPlaybooksRow struct {
-	ID        string
-	SessionID string
-}
-
-// An empty attempt ID selects all rules only at startup. On normal delivery
-// the primary key restricts the work to at most one rule.
-func (q *Queries) ExhaustedPlaybooks(ctx context.Context, attemptID string) ([]ExhaustedPlaybooksRow, error) {
-	rows, err := q.db.QueryContext(ctx, exhaustedPlaybooks, attemptID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ExhaustedPlaybooksRow{}
-	for rows.Next() {
-		var i ExhaustedPlaybooksRow
-		if err := rows.Scan(&i.ID, &i.SessionID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const finishPlaybookAttempt = `-- name: FinishPlaybookAttempt :exec
-UPDATE playbook_attempts SET charge=? WHERE attempt_id=? AND charge IS NULL
-`
-
-type FinishPlaybookAttemptParams struct {
-	Charge    sql.NullInt64
-	AttemptID string
-}
-
-func (q *Queries) FinishPlaybookAttempt(ctx context.Context, arg FinishPlaybookAttemptParams) error {
-	_, err := q.db.ExecContext(ctx, finishPlaybookAttempt, arg.Charge, arg.AttemptID)
 	return err
 }
 
@@ -196,8 +137,8 @@ func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResul
 }
 
 const listScheduleSignals = `-- name: ListScheduleSignals :many
-SELECT a.session_id, a.seq, a.background,
- -- The same indexed read serves one card, a pair or the whole sidebar.
+SELECT a.session_id, a.seq,
+ -- The same indexed read serves one card or the whole sidebar.
  -- A watch's due_at is a poll time. Only its deadline belongs on a card.
  CAST((SELECT json_group_array(json_object(
    'id',r.id, 'spec',json_remove(r.spec,'$.reason','$.work.pending'),
@@ -216,7 +157,7 @@ SELECT a.session_id, a.seq, a.background,
       EXISTS (
         -- Seek one turn. Scanning a target's past failures once per unread result is quadratic.
         SELECT 1 FROM stream_events e INDEXED BY schedule_turn
-        WHERE e.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
+        WHERE e.session_id=r.session_id
          AND e.turn_id=CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)
          AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
            THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
@@ -226,15 +167,6 @@ SELECT a.session_id, a.seq, a.background,
       )
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
-        AND NOT EXISTS (
-          SELECT 1 FROM command_intake c
-          WHERE c.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
-           AND c.attempt_id<>''
-           AND c.session_id=COALESCE(json_extract(r.result,'$.targetSessionId'),r.session_id)
-           AND c.operation='submit_input' AND c.target_deleted=1
-           AND (c.delivery_state IN ('delivered','not_sent')
-                OR (c.delivery_state='dispatching' AND c.write_possible=0))
-        )
       )
     )
    ORDER BY +r.seq DESC LIMIT 1),(
@@ -242,38 +174,26 @@ SELECT a.session_id, a.seq, a.background,
    FROM session_schedule_results
    -- Scope ordinary results to the displayed rule and use the partial watch index.
    WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'
-   ORDER BY seq DESC LIMIT 1),
-   CASE WHEN a.background<>'' THEN (
-    SELECT json_set(result,'$.seq',seq) FROM session_schedule_results
-    WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background') END,'') AS TEXT) AS run,
- CAST(COALESCE(shown.alert,
-   CASE WHEN a.background<>'' AND EXISTS(
-     SELECT 1 FROM session_schedule_results WHERE seq=json_extract(a.background,'$.resultSeq') AND signal='background'
-   ) THEN 'changed' END, '') AS TEXT) AS alert
+   ORDER BY seq DESC LIMIT 1),'') AS TEXT) AS run,
+ CAST(COALESCE(shown.alert, '') AS TEXT) AS alert
 FROM session_schedule_access a
 LEFT JOIN session_schedules shown ON shown.id=(
  SELECT r.id FROM session_schedules r
  WHERE r.session_id=a.session_id AND r.alert<>''
  ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1)
-WHERE a.session_id IN (?1, ?2) OR ?1 = ''
+WHERE a.session_id = ?1 OR ?1 = ''
 `
-
-type ListScheduleSignalsParams struct {
-	Target string
-	Owner  string
-}
 
 type ListScheduleSignalsRow struct {
 	SessionID   string
 	Seq         int64
-	Background  string
 	ActiveRules string
 	Run         string
 	Alert       string
 }
 
-func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSignalsParams) ([]ListScheduleSignalsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listScheduleSignals, arg.Target, arg.Owner)
+func (q *Queries) ListScheduleSignals(ctx context.Context, target string) ([]ListScheduleSignalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listScheduleSignals, target)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +204,6 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSigna
 		if err := rows.Scan(
 			&i.SessionID,
 			&i.Seq,
-			&i.Background,
 			&i.ActiveRules,
 			&i.Run,
 			&i.Alert,
@@ -303,7 +222,7 @@ func (q *Queries) ListScheduleSignals(ctx context.Context, arg ListScheduleSigna
 }
 
 const listSchedules = `-- name: ListSchedules :many
-SELECT main.id, main.session_id, main.spec, main.state, main.watch, main.playback, main.due_at, main.alert, main.seq FROM session_schedules main
+SELECT main.id, main.session_id, main.spec, main.state, main.watch, main.due_at, main.alert, main.seq FROM session_schedules main
 WHERE main.session_id=?1
   AND (state IN ('active','paused') OR alert<>'' OR main.id IN (
     SELECT recent.id FROM session_schedules recent WHERE recent.session_id=?1
@@ -327,7 +246,6 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 			&i.Spec,
 			&i.State,
 			&i.Watch,
-			&i.Playback,
 			&i.DueAt,
 			&i.Alert,
 			&i.Seq,
@@ -347,7 +265,7 @@ func (q *Queries) ListSchedules(ctx context.Context, sessionID string) ([]Sessio
 
 const nextSchedule = `-- name: NextSchedule :one
 WITH deferred AS (SELECT CAST(?2 AS TEXT) AS revisions)
-SELECT r.id, r.session_id, r.spec, r.state, r.watch, r.playback, r.due_at, r.alert, r.seq, a.seq AS access_seq
+SELECT r.id, r.session_id, r.spec, r.state, r.watch, r.due_at, r.alert, r.seq, a.seq AS access_seq
 FROM session_schedules r
 JOIN session_schedule_access a ON a.session_id=r.session_id
 JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
@@ -355,8 +273,8 @@ JOIN sessions s ON s.id=r.session_id
 WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
   AND s.kind='user' AND r.state='active'
   AND (r.id, a.seq) NOT IN (SELECT key, value FROM deferred, json_each(deferred.revisions))
-  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL THEN 'github'
-           WHEN r.watch <> '' THEN 'git' ELSE 'timer' END = ?1
+  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL OR r.watch <> '' THEN 'github'
+           ELSE 'timer' END = ?1
 ORDER BY r.due_at, r.id LIMIT 1
 `
 
@@ -371,7 +289,6 @@ type NextScheduleRow struct {
 	Spec      string
 	State     string
 	Watch     string
-	Playback  string
 	DueAt     int64
 	Alert     string
 	Seq       int64
@@ -387,47 +304,12 @@ func (q *Queries) NextSchedule(ctx context.Context, arg NextScheduleParams) (Nex
 		&i.Spec,
 		&i.State,
 		&i.Watch,
-		&i.Playback,
 		&i.DueAt,
 		&i.Alert,
 		&i.Seq,
 		&i.AccessSeq,
 	)
 	return i, err
-}
-
-const pauseExhaustedPlaybook = `-- name: PauseExhaustedPlaybook :exec
-UPDATE session_schedules SET state='paused', due_at=0, alert='inbox_limit', seq=? WHERE id=?
-`
-
-type PauseExhaustedPlaybookParams struct {
-	Seq int64
-	ID  string
-}
-
-func (q *Queries) PauseExhaustedPlaybook(ctx context.Context, arg PauseExhaustedPlaybookParams) error {
-	_, err := q.db.ExecContext(ctx, pauseExhaustedPlaybook, arg.Seq, arg.ID)
-	return err
-}
-
-const preserveInboxWarning = `-- name: PreserveInboxWarning :exec
-UPDATE session_schedule_results SET signal='changed'
-WHERE signal='background' AND seq=(
- SELECT json_extract(a.background,'$.resultSeq') FROM session_schedule_access a
- WHERE a.session_id=?1 AND a.background<>''
-) AND EXISTS (
- SELECT 1 FROM command_intake c
- WHERE c.session_id=?1 AND c.target_deleted=1 AND c.operation='submit_input'
- AND c.attempt_id<>'' AND c.attempt_id=CAST(json_extract(result,'$.execution.attemptId') AS TEXT)
- AND (c.delivery_state='uncertain' OR (c.delivery_state='dispatching' AND c.write_possible=1))
-)
-`
-
-// Only a still-visible inbox warning needs to move to the owner when the
-// background card disappears. The receipt survives deletion of the target.
-func (q *Queries) PreserveInboxWarning(ctx context.Context, sessionID string) error {
-	_, err := q.db.ExecContext(ctx, preserveInboxWarning, sessionID)
-	return err
 }
 
 const recordScheduleChange = `-- name: RecordScheduleChange :exec
@@ -481,7 +363,7 @@ func (q *Queries) SaveWatchMark(ctx context.Context, arg SaveWatchMarkParams) er
 }
 
 const scheduleAccess = `-- name: ScheduleAccess :one
-SELECT session_id, node_id, node_epoch, enabled, background, seq FROM session_schedule_access WHERE session_id = ?
+SELECT session_id, node_id, node_epoch, enabled, seq FROM session_schedule_access WHERE session_id = ?
 `
 
 func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (SessionScheduleAccess, error) {
@@ -492,7 +374,6 @@ func (q *Queries) ScheduleAccess(ctx context.Context, sessionID string) (Session
 		&i.NodeID,
 		&i.NodeEpoch,
 		&i.Enabled,
-		&i.Background,
 		&i.Seq,
 	)
 	return i, err
@@ -603,58 +484,9 @@ func (q *Queries) SetWatchAlert(ctx context.Context, arg SetWatchAlertParams) er
 	return err
 }
 
-const settleDeletedPlaybookAttempts = `-- name: SettleDeletedPlaybookAttempts :many
-UPDATE playbook_attempts
-SET charge=CASE WHEN EXISTS (
- SELECT 1 FROM command_intake c
- WHERE c.attempt_id=playbook_attempts.attempt_id AND c.attempt_id<>''
- AND c.operation='submit_input' AND c.target_deleted=1
- AND (c.delivery_state='not_sent' OR (c.delivery_state='dispatching' AND c.write_possible=0))
-) THEN 0 ELSE 1 END
-WHERE charge IS NULL AND attempt_id IN (
- SELECT c.attempt_id FROM command_intake c
- WHERE c.session_id=?1 AND c.target_deleted=1 AND c.attempt_id<>''
- UNION ALL
- -- Only startup recovery inspects reservations for all sessions.
- SELECT p.attempt_id FROM playbook_attempts p WHERE ?1='' AND p.charge IS NULL
-) AND NOT EXISTS (
- SELECT 1 FROM delivery_attempts d WHERE d.attempt_id=playbook_attempts.attempt_id
-) RETURNING attempt_id,charge
-`
-
-type SettleDeletedPlaybookAttemptsRow struct {
-	AttemptID string
-	Charge    sql.NullInt64
-}
-
-// Deletion keeps the intake, but cascades the target's delivery attempts.
-// A missing receipt cannot prove that no write occurred.
-func (q *Queries) SettleDeletedPlaybookAttempts(ctx context.Context, sessionID string) ([]SettleDeletedPlaybookAttemptsRow, error) {
-	rows, err := q.db.QueryContext(ctx, settleDeletedPlaybookAttempts, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SettleDeletedPlaybookAttemptsRow{}
-	for rows.Next() {
-		var i SettleDeletedPlaybookAttemptsRow
-		if err := rows.Scan(&i.AttemptID, &i.Charge); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const signalScheduleChange = `-- name: SignalScheduleChange :exec
 UPDATE session_schedule_access SET seq=?1
-WHERE (session_schedule_access.session_id=?2 AND EXISTS (
+WHERE session_schedule_access.session_id=?2 AND EXISTS (
  -- In the original chat, invalidate stale dismissals on the outcome only.
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM stream_events e JOIN session_schedule_results r ON r.session_id=e.session_id
@@ -663,9 +495,6 @@ WHERE (session_schedule_access.session_id=?2 AND EXISTS (
    AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
    AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=e.turn_id
-)) OR session_schedule_access.session_id=(
- SELECT json_extract(background,'$.ownerSessionId') FROM session_schedule_access a
- WHERE a.session_id=?2 AND background<>''
 )
 `
 

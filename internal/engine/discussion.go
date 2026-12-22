@@ -53,12 +53,11 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 	if offer != (intake == nil) || offer != domain.IsAgent(ctx) {
 		return domain.ErrForbidden
 	}
-	if c.Spec == nil || c.Plan != "" || c.Limit != 0 || c.Playbook != nil || c.ResultSeq != 0 || c.VersionID != "" || offer != (c.RuleID == "") {
+	if c.Spec == nil || c.ResultSeq != 0 || c.VersionID != "" || offer != (c.RuleID == "") {
 		return domain.ErrBadRequest
 	}
 	spec := *c.Spec
-	if spec.At != "" || spec.Zone != "" || spec.Daily || spec.BindingID != "" || spec.PlaybookID != "" || spec.PlaybookVersion != 0 ||
-		strings.ContainsRune(spec.Reason+spec.Condition, 0) {
+	if spec.At != "" || spec.Zone != "" || spec.Daily || strings.ContainsRune(spec.Reason+spec.Condition, 0) {
 		return domain.ErrBadRequest
 	}
 	if offer {
@@ -84,7 +83,7 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 			return domain.ErrConflict
 		}
 		enabled := state.Enabled || offer && state.Unconfigured
-		if !enabled || state.Archived || state.Background != nil || !hasReviewTarget(state, spec) {
+		if !enabled || state.Archived || !hasReviewTarget(state, spec) {
 			return domain.ErrForbidden
 		}
 		if err := checkDiscussionOverlap(state, c.RuleID, spec); err != nil {
@@ -115,7 +114,7 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 	if err != nil {
 		return err
 	}
-	return e.watchLane(spec).run(ctx, func() error {
+	return e.watchLane().run(ctx, func() error {
 		before, err := e.schedules.ScheduleState(ctx, id)
 		if err != nil {
 			return err

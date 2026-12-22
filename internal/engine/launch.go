@@ -135,14 +135,6 @@ func (e *Engine) launchDriverSession(ctx context.Context, rt *sessionRuntime, se
 		return nil, 0, domain.ErrNotFound
 	}
 
-	// Inbox sessions are created in the same transaction as their first
-	// message. Their directory is materialized on the first launch.
-	if freshSess.Background {
-		dir, err := e.workspace.EnsureSessionDir(freshSess.ID)
-		if err != nil || dir != freshSess.WorkspaceDir {
-			return nil, 0, domain.ErrForbidden
-		}
-	}
 	var allowMissingNativeSession bool
 	if freshSess.NativeSessionID != "" {
 		allowMissingNativeSession, err = e.store.CanReplaceMissingNativeSession(ctx, sess.ID, preWriteAttemptID)

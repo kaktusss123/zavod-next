@@ -540,7 +540,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 	if res.Deleted {
 		e.broker.CloseSessionSubscribers(sessionID)
 		if res.Kind != domain.SessionKindSubagent {
-			e.publishShellRemoval(sessionID, res.Seq, res.OwnerSessionID)
+			e.publishShellRemoval(sessionID, res.Seq)
 		}
 	}
 	if ds != nil {

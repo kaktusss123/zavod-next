@@ -9,28 +9,12 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-type projectHeadReader interface {
-	ProjectHead(context.Context, domain.ProjectRef) (string, error)
-}
 type reviewSnapshotReader interface {
 	ReviewSnapshot(context.Context, string) (domain.SourceSnapshot, error)
 }
 
-func gitTarget(state domain.SessionSchedules, id string) *domain.ProjectRef {
-	for _, target := range state.GitTargets {
-		if target.BindingID == id {
-			return &target.Project
-		}
-	}
-	return nil
-}
-
 func sameTarget(before, after domain.SessionSchedules, spec domain.ScheduleSpec) bool {
-	if spec.BindingID == "" {
-		return hasReviewTarget(before, spec) && hasReviewTarget(after, spec)
-	}
-	a, b := gitTarget(before, spec.BindingID), gitTarget(after, spec.BindingID)
-	return a != nil && b != nil && a.CanonicalPath == b.CanonicalPath && a.Kind == b.Kind
+	return hasReviewTarget(before, spec) && hasReviewTarget(after, spec)
 }
 
 func (e *Engine) readSource(ctx context.Context, state domain.SessionSchedules, spec domain.ScheduleSpec) (domain.SourceSnapshot, error) {
@@ -40,22 +24,13 @@ func (e *Engine) readSource(ctx context.Context, state domain.SessionSchedules, 
 		}
 		return domain.SourceSnapshot{}, domain.ErrForbidden
 	}
-	if spec.BindingID != "" {
-		p := gitTarget(state, spec.BindingID)
-		if reader, ok := e.workspace.(projectHeadReader); ok && p != nil {
-			head, err := reader.ProjectHead(ctx, *p)
-			return domain.SourceSnapshot{Head: head}, err
-		}
-	} else if reader, ok := e.forge.(reviewSnapshotReader); ok && slices.Contains(state.ReviewTargets, spec.ReviewURL) {
+	if reader, ok := e.forge.(reviewSnapshotReader); ok && slices.Contains(state.ReviewTargets, spec.ReviewURL) {
 		return reader.ReviewSnapshot(ctx, spec.ReviewURL)
 	}
 	return domain.SourceSnapshot{}, domain.ErrForbidden
 }
 
-func (e *Engine) watchLane(spec domain.ScheduleSpec) *scheduleLane {
-	if spec.BindingID != "" {
-		return e.scheduleLanes["git"]
-	}
+func (e *Engine) watchLane() *scheduleLane {
 	return e.scheduleLanes["github"]
 }
 
@@ -68,7 +43,7 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 	if err != nil {
 		return err
 	}
-	return e.watchLane(candidate.Rule.Spec).run(ctx, func() error {
+	return e.watchLane().run(ctx, func() error {
 		if c.Action == "check" {
 			_, err := e.checkSchedule(ctx, *candidate.Rule, c.ExpectedSeq, intake, true)
 			return err
@@ -97,9 +72,6 @@ func (e *Engine) watchCommand(ctx context.Context, id string, c domain.ScheduleC
 			}
 			w := change.Rule.Watch
 			w.InitialHead, w.Head, w.Seen = snap.Head, snap.Head, snap.Published
-			if p := gitTarget(current, c.Spec.BindingID); p != nil {
-				w.ProjectName = p.Name
-			}
 			return change, nil
 		})
 	})
@@ -168,13 +140,9 @@ func observe(rule domain.Schedule, snap domain.SourceSnapshot, available bool, s
 	w := rule.Watch
 	wasUnavailable := w.Unavailable
 	w.Unavailable = !available
-	interval := time.Minute
-	if rule.Spec.BindingID != "" {
-		interval = 10 * time.Second
-	}
-	rule.PollAt = finished.Add(interval)
+	rule.PollAt = finished.Add(time.Minute)
 	update := domain.ScheduleUpdate{Enabled: true, Rule: &rule}
-	result := domain.ScheduleResult{RuleID: rule.ID, Reason: rule.Spec.Reason, ReviewURL: rule.Spec.ReviewURL, ProjectName: w.ProjectName, StartedAt: &started, CheckedAt: finished, DueAt: started}
+	result := domain.ScheduleResult{RuleID: rule.ID, Reason: rule.Spec.Reason, ReviewURL: rule.Spec.ReviewURL, StartedAt: &started, CheckedAt: finished, DueAt: started}
 	if rule.NextAt != nil {
 		result.DueAt = *rule.NextAt
 	}
@@ -184,9 +152,6 @@ func observe(rule domain.Schedule, snap domain.SourceSnapshot, available bool, s
 		}
 	} else {
 		result.Head = snap.Head
-		if rule.Spec.BindingID != "" && snap.Head != w.Head {
-			result.Versions = []domain.ScheduleVersion{{ID: snap.Head}}
-		}
 		for _, v := range snap.Versions {
 			if !slices.Contains(w.Seen, v.ID) {
 				result.Versions = append(result.Versions, v)

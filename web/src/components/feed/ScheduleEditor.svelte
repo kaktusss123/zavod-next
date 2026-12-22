@@ -36,11 +36,10 @@
 
   const current = $derived(view.rules.find(rule => rule.id === draft.base?.id));
   const conflict = $derived(!busy && draft.base && draft.base.revision !== current?.revision);
-  const target = $derived(draft.spec.bindingId || draft.spec.reviewUrl);
+  const target = $derived(draft.spec.reviewUrl);
   const unlinked = $derived(draft.spec.reviewUrl && !view.reviewTargets.includes(draft.spec.reviewUrl));
-  const noProject = $derived(draft.spec.bindingId && !view.gitTargets?.some(p => p.bindingId === draft.spec.bindingId));
   const tooLong = $derived([...draft.spec.reason].length > 4000);
-  const disabled = $derived(busy || !!conflict || !!unlinked || !!noProject || (draft.watch && !target) || tooLong || !draft.spec.reason.trim());
+  const disabled = $derived(busy || !!conflict || !!unlinked || (draft.watch && !target) || tooLong || !draft.spec.reason.trim());
 
   function save(event: SubmitEvent) {
     event.preventDefault();
@@ -62,39 +61,25 @@
         <select required disabled={!!draft.base} value={target ?? ""} onchange={(event) => {
           const value = event.currentTarget.value;
           draft.spec.reviewUrl = view.reviewTargets.includes(value) ? value : undefined;
-          draft.spec.bindingId = draft.spec.reviewUrl ? undefined : value;
         }}>
-          <option disabled value="">Выберите проект или PR</option>
-          {#if noProject}
-            <option disabled selected value={draft.spec.bindingId}>Отсоединён · {draft.base?.watch?.projectName ?? "Проект Git"}</option>
-          {:else if unlinked}
+          <option disabled value="">Выберите PR</option>
+          {#if unlinked}
             <option disabled selected value={draft.spec.reviewUrl}>Отвязан · {draft.spec.reviewUrl?.slice(19)}</option>
           {/if}
-          {#each view.gitTargets ?? [] as project (project.bindingId)}
-            <option value={project.bindingId}>Git HEAD · {project.name}</option>
-          {/each}
           {#each view.reviewTargets as url (url)}
             <option value={url}>Новое ревью · {url.slice(19)}</option>
           {/each}
         </select>
       </label>
-      {#if draft.base && (noProject || unlinked)}
+      {#if draft.base && unlinked}
         <p>Объект сохранённого наблюдения нельзя заменить.</p>
-      {:else if !view.gitTargets?.length && !view.reviewTargets.length}
-        <p>Присоедините проект Git или вручную привяжите GitHub PR к этому разговору.</p>
+      {:else if !view.reviewTargets.length}
+        <p>Вручную привяжите GitHub PR к этому разговору.</p>
       {:else}
         <p>Следим до отмены. Если указать срок и к нему ничего не изменится, напомним об этом один раз.</p>
         {#if draft.spec.reviewUrl}
         <p>Проверяем GitHub раз в минуту. Учитываем новые опубликованные ревью другого автора на текущем коммите, до 100 ревью в PR. Комментарии в общей ленте не считаются ревью.</p>
-        {:else if draft.spec.bindingId}
-          <p>Изменение HEAD только вернёт разговор в список. Сверяем текущий HEAD раз в 10 секунд. Промежуточные изменения могут пройти между проверками.</p>
-          {#if insert}
-            <p>В истории нажмите «Добавить версию в черновик» и попросите рабочего агента проверить коммит.</p>
-          {/if}
         {/if}
-      {/if}
-      {#if !draft.base && (view.inboxTargets?.length ?? 0) > (view.gitTargets?.length ?? 0)}
-        <p>Если Git появился в папке позже, отсоедините проект и присоедините его снова.</p>
       {/if}
     {:else if !draft.base?.continuation}
       <label>Что проверить
@@ -148,9 +133,9 @@
       </datalist>
     {/if}
     {#if draft.spec.daily}<p>После перерыва машина проверит один раз. При переводе часов пропустит отсутствующее время и возьмёт первое из двух совпадений.</p>{/if}
-    {#if noProject || unlinked}
+    {#if unlinked}
       <div role="alert" class="text-status-danger">
-        {noProject ? "Проект отсоединён." : "Связь с PR удалена."}
+        Связь с PR удалена.
         {draft.watch && draft.base ? "Для другого объекта создайте новое наблюдение." : "Выберите другое условие."}
       </div>
     {/if}
@@ -161,7 +146,7 @@
           {@const spent = current.watch && draft.base?.nextAt && !current.nextAt}
           {@const dropOldDeadline = spent && draft.spec.at === draft.base?.spec.at && draft.spec.zone === draft.base?.spec.zone}
           {#if spent}<div>Контрольный срок уже снят. Наблюдение продолжается.</div>{/if}
-          <div>Теперь на машине · {current.spec.reason} · {scheduleStates[current.state]} · {current.nextAt ? current.spec.at + " " + current.spec.zone + " · " : ""}{current.spec.reviewUrl || current.watch?.projectName || "Напоминание"}</div>
+          <div>Теперь на машине · {current.spec.reason} · {scheduleStates[current.state]} · {current.nextAt ? current.spec.at + " " + current.spec.zone + " · " : ""}{current.spec.reviewUrl || "Напоминание"}</div>
           {#if current.continuation === "waiting"}
             <div>Дождитесь запуска поручения, чтобы продолжить правку.</div>
           {:else if !current.watch || current.nextAt || current.continuation}

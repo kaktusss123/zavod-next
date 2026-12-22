@@ -34,8 +34,6 @@
     snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
-    hasScheduleSession?: (nodeId: string, sessionId: string) => boolean;
-    onScheduleLink?: (nodeId: string, sessionId: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
     scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule" | "setSessionChangeRequestLink">;
     onQuote?: (node: string, session: string, text: string) => boolean;
@@ -71,8 +69,6 @@
     summary,
     scheduleApi,
     onQuote,
-    hasScheduleSession,
-    onScheduleLink,
     onOpenTurn,
     signals,
     wsConnected,
@@ -212,7 +208,6 @@
 
   const leftToggleDetail = $derived.by(() => {
     const parts: string[] = [];
-    if (signals.background) parts.push(`Фон · ${signals.background.length}`);
     if (signals.schedules) parts.push(`Поручения · ${signals.schedules.length}`);
     if (signals.scheduleFailure) parts.push("Есть сбой проверки");
     if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
@@ -287,7 +282,7 @@
     layout.gutter + layout.scrollbarWidth + autoMargin + layout.floatingShiftPx,
   );
   const largeLeftToggle = $derived(
-    layout.isPhone || hasOfflineSignal || !!signals.background || !!signals.schedules,
+    layout.isPhone || hasOfflineSignal || !!signals.schedules,
   );
   let minLeftClearance = $derived(
     showLeftToggle ? (largeLeftToggle ? 50 : 46) : 0,
@@ -327,7 +322,6 @@
           aria-label={"Открыть список сессий"
             + (signals.schedules ? `, сессий с сигналами — ${signals.schedules.length}` : "")
             + (signals.scheduleFailure ? ", есть сбой проверки" : "")
-            + (signals.background ? `, фоновых — ${signals.background.length}` : "")
             + (hasOfflineSignal ? ", нет связи" : "")}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
@@ -374,16 +368,11 @@
               <Icon name="wifi-off" size={10} />
             </span>
           {/if}
-          {#if signals.background || signals.schedules}
+          {#if signals.schedules}
             <span class="pointer-events-none inline-flex items-center gap-1 text-[11px] leading-3 font-semibold tabular-nums">
-              {#if signals.schedules}
-                <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
-                  <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
-                </span>
-              {/if}
-              {#if signals.background}
-                <span data-testid="sidebar-background-count" class="text-accent">Ф{signals.background.length > 9 ? "9+" : signals.background.length}</span>
-              {/if}
+              <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
+                <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
+              </span>
             </span>
           {/if}
         </button>
@@ -524,8 +513,6 @@
                 api={scheduleApi}
                 {onQuote}
                 {onOpenTurn}
-                {hasScheduleSession}
-                {onScheduleLink}
                 {summary}
                 profile={session}
                 permissionModeKinds={node.capabilities?.find(c => c.harness === summary.harness)?.permissionModeKinds}
@@ -634,8 +621,6 @@
             {target.label} · {target.project}
           {:else if spec.reviewUrl}
             {rule.watch ? "Новое ревью" : "Проверка ревью"} · {spec.reviewUrl.slice(19).replace("/pull/", "#")}
-          {:else if rule.watch}
-            Git HEAD · {rule.watch.projectName}
           {:else}
             {spec.daily ? "Ежедневно" : "По времени"}
           {/if}

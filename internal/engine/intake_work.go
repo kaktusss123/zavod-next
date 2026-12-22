@@ -39,7 +39,7 @@ func (e *Engine) finishUnsentIntake(attemptID, reason string) domain.DeliverySta
 	defer e.commitPublishMu.Unlock()
 	events, err := e.store.FinishDelivery(ctx, attemptID, domain.DeliveryStateNotSent, reason)
 	if err == nil {
-		e.publishEventsBySession(events...)
+		e.publishSessionAndShell(events...)
 		return domain.DeliveryStateNotSent
 	}
 	if !errors.Is(err, domain.ErrNotFound) {

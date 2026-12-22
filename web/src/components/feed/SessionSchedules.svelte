@@ -1,6 +1,6 @@
 <script module lang="ts">
   // Consumed once by the destination header on the same node.
-  let destination = $state<{node: string; session: string; turn?: string; result?: number}>();
+  let destination = $state<{node: string; session: string}>();
   export function openSessionSchedules(node: string, session: string) {
     destination = {node, session};
   }
@@ -8,23 +8,18 @@
 
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import Playbooks from "./Playbooks.svelte";
   import ScheduleEditor, { scheduleDraft, type ScheduleDraft } from "./ScheduleEditor.svelte";
   import { tick, untrack } from "svelte";
   import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
   import {
     executionText,
-    backgroundLabel,
     formatTime,
-    gitObservation,
     isOpenSchedule,
     scheduleStates,
     isScheduleFailure,
     pendingExecution,
-    reasons,
     scheduleLabel,
-    scheduleTriggers,
   } from "../../lib/schedulePresentation.js";
   import { getPermissionModeMeta, type PermissionModeKindsMap } from "../../lib/permissionModes.js";
   import Icon from "../ui/Icon.svelte";
@@ -33,7 +28,7 @@
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, profile, permissionModeKinds, epoch, owner, online, compact, hasScheduleSession, onScheduleLink, onOpenTurn, onQuote }: {
+  let { api, summary, profile, permissionModeKinds, epoch, owner, online, compact, onOpenTurn, onQuote }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule" | "setSessionChangeRequestLink">;
     summary: SessionSummary;
     permissionModeKinds?: PermissionModeKindsMap;
@@ -42,55 +37,20 @@
     owner: string;
     online: boolean;
     compact: boolean;
-    hasScheduleSession?: (node: string, session: string) => boolean;
-    onScheduleLink?: (node: string, session: string) => void;
     onOpenTurn?: (turnId: string) => boolean;
     onQuote?: (node: string, session: string, text: string) => boolean;
   } = $props();
 
-  function missing(session?: string) {
-    return !!session && session !== summary.id && hasScheduleSession?.(summary.nodeId, session) === false;
-  }
   function openTurn(id?: string) {
-    if (editingPlaybook) return;
     if (id && onOpenTurn?.(id)) open = false;
     else error = "Ход пока не загружен. Сверьте историю сессии.";
   }
-  function follow(session: string, turn?: string, result?: number) {
-    if (editingPlaybook) return;
-    if (session === summary.id) return openTurn(turn);
-    if (!onScheduleLink || !online || missing(session)) return;
-    open = false;
-    destination = {node:summary.nodeId,session,turn,result};
-    onScheduleLink(summary.nodeId,session);
-  }
 
-  let jump = $state<string>();
-  let focusResult = $state<number>();
   $effect(() => {
     const link = destination;
     if (link?.node !== summary.nodeId || link.session !== summary.id) return;
     destination = undefined;
-    if (link.result) {
-      focusResult = link.result;
-      before = link.result + 1;
-      open = true;
-    } else if (link.turn) jump = link.turn;
-    else open = true;
-  });
-  $effect(() => {
-    if (jump && onOpenTurn?.(jump)) jump = undefined;
-  });
-  $effect(() => {
-    if (open && view && focusResult) {
-      const seq = focusResult;
-      focusResult = undefined;
-      void tick().then(() => {
-        const el = document.getElementById("schedule-result-"+seq);
-        if (el) el.focus();
-        else error = "Исходный результат недоступен.";
-      });
-    }
+    open = true;
   });
 
   let open = $state(false);
@@ -101,24 +61,17 @@
   let before = $state<number>();
   let checked = $state("");
   let draft = $state<ScheduleDraft>();
-  let playbookDraft = $state<Schemas["Playbook"]>();
-  let playbookSchedule = $state<{ spec: Schemas["ScheduleSpec"]; base?: Rule }>();
-  let followUp = $state<{ seq: number; mode: "retry" | "update"; plan: string; version: string }>();
   let readVersion = 0;
   let historyTitle = $state<HTMLHeadingElement>();
   let errorNotice = $state<HTMLDivElement>();
-  const editingPlaybook = $derived(!!playbookDraft || !!playbookSchedule);
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
-  const appendDraft = $derived(onQuote && !view?.archived && !busy ? insertQuote : undefined);
-  const insert = $derived(editingPlaybook ? undefined : appendDraft);
+  const insert = $derived(onQuote && !view?.archived && !busy ? insertQuote : undefined);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
   const canSchedule = $derived(view?.enabled && !view.archived);
-  const sessionRules = $derived(view?.rules.filter(r => r.spec.discussion !== "offer" && (!r.instruction || r.continuation)) ?? []);
+  const sessionRules = $derived(view?.rules.filter(r => r.spec.discussion !== "offer") ?? []);
   const openRules = $derived(sessionRules.filter(isOpenSchedule));
   const alerts = $derived(sessionRules.filter(rule => !isOpenSchedule(rule) && rule.alert));
   const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert && rule.spec.discussion !== "offer") ?? []);
-  const workingProfile = $derived([summary.harness, profile?.modelId, profile?.thinkingLevel, profile?.serviceTier,
-    "права · " + (profile?.permissionMode ? getPermissionModeMeta(profile.permissionMode, permissionModeKinds).label : "по умолчанию")].filter(Boolean).join(" · "));
 
   async function insertQuote(text: string) {
     if (onQuote?.(summary.nodeId, summary.id, text)) {
@@ -221,12 +174,9 @@
     if (!readKey || !open) {
       readVersion++;
       if (!readKey) view = undefined;
-      followUp = undefined;
       error = "";
       if (!open) {
         draft = undefined;
-        playbookDraft = undefined;
-        playbookSchedule = undefined;
         before = undefined;
         checked = "";
       }
@@ -278,20 +228,13 @@
     const action = body.action;
     try {
       await api.changeSchedule(summary.nodeId, summary.id, body);
-      if (!body.resultSeq || action === "rerun_inbox") before = undefined;
-      if (action === "rerun_inbox") followUp = undefined;
+      if (!body.resultSeq) before = undefined;
       if (action === "check" && body.ruleId) checked = body.ruleId;
       if (action === "create" || action === "edit" || action === "watch") draft = undefined;
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.isUncertain) {
         error = "Исход команды неизвестен. Проверьте состояние перед повтором.";
-      } else if (action === "rerun_inbox" && err instanceof ApiError && [400, 403, 404, 409, 422].includes(err.status)) {
-        if (err.message.includes("inbox snapshot changed")) error = "Содержимое файла изменилось — нажмите «Проверить сейчас», чтобы обновить снимок перед запуском.";
-        else if (err.message.includes("inbox source unavailable")) error = "Файл входящих недоступен или повреждён. Проверьте права и формат.";
-        else error = "Разбор не запущен. Содержимое, правило или фоновый разговор изменились — сверьте состояние.";
-      } else if (action === "approve_inbox" && err instanceof ApiError && [400, 403, 409, 422].includes(err.status)) {
-        error = "Разрешение не выдано. Дождитесь завершения работы и проверьте условия запуска.";
       } else if (err instanceof ApiError && err.status === 400) {
         if (action === "accept_discussion" && err.message.includes("discussion unavailable")) error = "Обсуждение закрыто или недоступно. Проверьте доступ.";
         else if (action === "accept_discussion") error = "Не удалось включить отбор. Проверьте модель триггеров или чата и доступ к обсуждению.";
@@ -305,7 +248,6 @@
         error = "Нет разрешения. Проверьте настройки и привязку объекта.";
       } else if (err instanceof ApiError && err.isConflict) {
         if (err.details?.reason === "schedule_limit") error = "В списке уже 32 поручения. Отмените ненужное или скройте сигнал у завершённого поручения.";
-        else if (err.details?.reason === "playbook_limit") error = "В этом разговоре уже 32 инструкции. Измените существующую или создайте инструкцию в другом разговоре.";
         else error = "Данные изменились. Сверьте список и повторите действие.";
       } else {
         error = "Исход команды неизвестен. Проверьте состояние перед повтором.";
@@ -323,14 +265,9 @@
 </script>
 
 {#snippet executionActions(result: Result)}
-  {@const target = result.targetSessionId ?? summary.id}
   {@const turn = result.execution?.turnId}
-  {#if turn && !missing(target)}
-    {#if onOpenTurn}
-      <button disabled={editingPlaybook} onclick={() => follow(target, turn)}>
-        {target === summary.id ? "Открыть ход" : "Открыть разговор заявки"}
-      </button>
-    {/if}
+  {#if turn && onOpenTurn}
+    <button onclick={() => openTurn(turn)}>Открыть ход</button>
   {/if}
 {/snippet}
 
@@ -341,7 +278,7 @@
     class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {isScheduleFailure(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
   >
     <Icon name="bell" size={16} />
-    {#if summary.background}Фон{:else if !compact}Поручения{/if}
+    {#if !compact}Поручения{/if}
     {#if alert}<span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current"></span>{/if}
   </Dialog.Trigger>
   <Dialog.Portal>
@@ -390,31 +327,15 @@
                 {@const problem = view.problem}
                 <section class="space-y-2 rounded-lg border border-status-danger/60 p-3">
                   <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
-                  {#if problem.object}<p>Заявка {problem.object.id} · версия {problem.object.version}</p>{/if}
-                  {#if problem.execution}{executionText(problem.execution, problem.trigger)} · {formatTime(problem.checkedAt)}{/if}
+                  {#if problem.execution}{executionText(problem.execution)} · {formatTime(problem.checkedAt)}{/if}
                   <div class="flex flex-wrap gap-1">
-                    {#if problem.execution?.turnId && !missing(problem.targetSessionId)}<button disabled={editingPlaybook} onclick={() => follow(problem.targetSessionId ?? summary.id,problem.execution?.turnId)}>К проблемному ходу</button>{/if}
+                    {#if problem.execution?.turnId}<button onclick={() => openTurn(problem.execution?.turnId)}>К проблемному ходу</button>{/if}
                     <button disabled={busy} onclick={() => change("dismiss",undefined,problem)}>Скрыть этот сигнал</button>
                   </div>
                 </section>
               {/if}
-              {#if view.background}
-                {@const bg = view.background}
-                <div class="space-y-2">
-                  <strong>{backgroundLabel(bg)}</strong>
-                  <p>Здесь можно продолжить работу с инструментами. Обновления этой заявки поступают в этот же разговор после подтверждения.</p>
-                  <div class="flex flex-wrap gap-1">
-                    <button disabled={editingPlaybook} onclick={() => openTurn(bg.turnId)}>Исходный ход</button>
-                    {#if missing(bg.ownerSessionId)}
-                      <span>Разговор с правилом недоступен</span>
-                    {:else}
-                      <button class="primary" disabled={editingPlaybook} onclick={() => follow(bg.ownerSessionId,undefined,bg.resultSeq)}>К правилу и результату</button>
-                    {/if}
-                  </div>
-                </div>
-              {/if}
               <p>Попросите агента продолжить работу после ревью GitHub или в нужное время. Он вернётся в этот разговор с прежними инструментами и правами.</p>
-              <p>«Просто напомни» и наблюдение за Git HEAD возвращают разговор в список без вызова модели.</p>
+              <p>«Просто напомни» возвращает разговор в список без вызова модели.</p>
               {#if !view.archived && view.reviewCandidates?.length && api.setSessionChangeRequestLink}
                 <div class="space-y-1">
                   <p>Завод нашёл PR по ветке. Подтвердите нужный для этого разговора, затем попросите агента следить за ревью.</p>
@@ -430,7 +351,7 @@
                 <p>Для комментариев и ответов в GitHub или GitLab попросите агента предложить наблюдение за обсуждением. Выберите, о чём сообщать, над полем сообщения.</p>
               {/if}
               {#if !view.enabled && view.seq > 0}
-                <p>Включите поручения, чтобы агент мог сохранять инструкции, назначать работу и создавать напоминания в этом разговоре.</p>
+                <p>Включите поручения, чтобы агент мог назначать работу и создавать напоминания в этом разговоре.</p>
               {/if}
               <div class="flex flex-wrap gap-2">
                 {#if view.seq === 0 && !view.archived}
@@ -445,16 +366,6 @@
                   <button onclick={() => before ? historyPage() : historyTitle?.focus()}>К истории</button>
                 {/if}
               </div>
-              <Playbooks
-                {view}
-                {owner}
-                {workingProfile}
-                insert={appendDraft}
-                {busy}
-                send={submit}
-                bind:draft={playbookDraft}
-                bind:schedule={playbookSchedule}
-              />
               {#if !view.enabled && openRules.length}<p>Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.</p>{/if}
               {#each [...openRules, ...alerts] as rule (rule.id)}
                 {@const last = (rule.watch || rule.continuation) && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
@@ -469,9 +380,6 @@
                   {#if rule.spec.condition}<p class="whitespace-pre-wrap">Условие отбора · {rule.spec.condition}</p>{/if}
                   {#if rule.continuation}
                     <p>Исполнитель · {summary.harness} · в этом разговоре с его обычными правами</p>
-                    {#if rule.instruction}
-                      <details><summary class="cursor-pointer">{rule.instruction.name} · v{rule.instruction.version}</summary><div class="whitespace-pre-wrap">{rule.instruction.text}</div></details>
-                    {/if}
                     {#if isOpenSchedule(rule) && (summary.status === "interrupted" || summary.status === "error")}
                       <p role="status">Чтобы продолжить после остановки или ошибки, завершите ручной ход в этом разговоре.</p>
                     {:else if isOpenSchedule(rule) && summary.queuePaused}
@@ -484,7 +392,7 @@
                   {/if}
                   {#if last?.execution}
                     <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.execution.status) ? "text-status-danger" : "text-accent"}>
-                      {executionText(last.execution, last.trigger)}{last.head ? " · " + last.head.slice(0, 8) : ""}
+                      {executionText(last.execution)}{last.head ? " · " + last.head.slice(0, 8) : ""}
                     </div>
                     {@render executionActions(last)}
                   {/if}
@@ -492,7 +400,7 @@
                     {#if rule.spec.discussion}
                       <p>Комментарии и ревью до слияния или закрытия{rule.spec.condition ? " · отбор моделью чата" : ""}</p>
                     {:else}
-                      <p>{rule.watch.projectName ? "Git HEAD · " + rule.watch.projectName : "Новые ревью"} · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
+                      <p>Новые ревью · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
                     {/if}
                     {#if rule.watch.unavailable}
                       <div class="text-status-danger">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
@@ -528,72 +436,23 @@
                 <h3 class="font-medium" bind:this={historyTitle} tabindex="-1">История · время на этом устройстве</h3>
                 {#if before}<button onclick={() => historyPage()}>К последним</button>{/if}
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
-                  {@const git = gitObservation(result)}
                   <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
-                    {#if result.playbook && result.trigger !== "continuation"}
-                      <h4 class="font-medium">{result.object?.id ?? result.reason} · {scheduleTriggers[result.trigger ?? ""] ?? "Новые задачи"} · v{result.playbook.version}</h4>
-                      <details><summary class="cursor-pointer">{result.playbook.name} · текст v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
-                      {#if result.object}<p>{result.projectName} / zavod-inbox.json · версия {result.object.version}{#if result.previousResultSeq} · после #{result.previousResultSeq}{/if}</p>{/if}
-                      {#if result.updatedVersion}<div class="text-accent">Обнаружена новая версия · {result.updatedVersion}. Автоматического перезапуска нет.</div>{/if}
-                      <p>{formatTime(result.checkedAt)} · {result.reason}</p>
-                      {#if result.ruleId && view.rules.some(r=>r.id===result.ruleId && (r.state!=="cancelled" || r.alert))}
-                        <button onclick={() => document.getElementById("schedule-rule-"+result.ruleId)?.scrollIntoView()}>К правилу</button>
-                      {/if}
-                    {:else}
                     <h4 class={result.outcome === "unavailable" ? "text-status-danger" : "font-medium"}>
                       {result.reason} ·
-                      {#if result.outcome === "changed"}{result.reviewUrl ? (view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью") : "Изменился HEAD"}
+                      {#if result.outcome === "changed"}{view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью"}
                       {:else if result.outcome === "unavailable" && !result.startedAt}Не удалось проверить ревью
                       {:else}{scheduleLabel(result.outcome)}{/if}
                     </h4>
                     <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
-                    {#if result.playbook}
-                      <details><summary class="cursor-pointer">{result.playbook.name} · v{result.playbook.version}</summary><div class="whitespace-pre-wrap">{result.playbook.text}</div></details>
-                    {/if}
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
-                    {#if result.projectName}<p>Git HEAD · {result.projectName}</p>{/if}
-                    {/if}
-                    {#if result.execution?.status === "deleted"}
-                      <p class:text-status-danger={result.execution.reason === "uncertain"}>{executionText(result.execution)}</p>
-                    {:else if missing(result.targetSessionId)}
-                      <p>Фоновый разговор недоступен</p>
-                    {:else if result.execution}
+                    {#if result.execution}
                       <div class={["failed","uncertain","interrupted","blocked"].includes(result.execution.status) ? "text-status-danger" : "text-accent"}>
-                        {executionText(result.execution, result.trigger)}
+                        {executionText(result.execution)}
                       </div>
                       {@render executionActions(result)}
                       {#if !result.execution.turnId || !onOpenTurn}
-                        <button disabled={editingPlaybook} onclick={() => { if (!editingPlaybook) open = false; }}>Продолжить вручную</button>
+                        <button onclick={() => { open = false; }}>Продолжить вручную</button>
                       {/if}
-                      {#if result.followUp && result.seq}
-                        {@const fu = result.followUp}
-                        {#if followUp && followUp.seq === result.seq}
-                          {@const stale = !fu.plan || fu.plan !== followUp.plan || fu.version !== followUp.version || fu.mode !== followUp.mode}
-                          <div class="space-y-1.5 rounded-md border border-border-default p-2">
-                            <strong>{fu.mode === "retry" ? "Повторить разбор в прежнем разговоре" : "Разобрать обновление в прежнем разговоре"}</strong>
-                            <p>{result.object?.id} · версия {fu.version ?? followUp.version} (после #{result.seq}) · инструкция v{fu.playbookVersion ?? result.playbook?.version}</p>
-                            <p>{owner} · {workingProfile}</p>
-                            <p>Один ход из лимита в прежнем разговоре заявки с его инструментами и проектами. Ход может быть платным.</p>
-                            {#if stale}
-                              <p role="alert">Условия или снимок изменились. Откройте действие заново.</p>
-                            {:else}
-                              <button class="primary" disabled={busy} onclick={() => submit({ action: "rerun_inbox", expectedSeq: view!.seq, ruleId: result.ruleId, resultSeq: result.seq, versionId: fu.version, plan: fu.plan })}>
-                                {fu.mode === "retry" ? "Подтвердить повтор" : "Подтвердить разбор обновления"} · v{fu.version}
-                              </button>
-                            {/if}
-                            <button disabled={busy} onclick={() => followUp = undefined}>Отмена</button>
-                          </div>
-                        {:else if fu.plan && fu.version}
-                          <button class="primary" disabled={busy} onclick={() => { error = ""; followUp = { seq: result.seq!, mode: fu.mode, plan: fu.plan!, version: fu.version! }; }}>
-                            {fu.mode === "retry" ? "Повторить разбор" : "Разобрать обновление"}
-                          </button>
-                        {:else if fu.reason}
-                          <p>{fu.mode === "retry" ? "Повтор недоступен" : "Разбор обновления недоступен"} · {reasons[fu.reason] ?? fu.reason}</p>
-                        {/if}
-                      {/if}
-                    {/if}
-                    {#if git && result.outcome === "changed" && insert}
-                      <button onclick={() => insert?.("Версия из наблюдения\n" + git.header + "\n")}>Добавить версию в черновик</button>
                     {/if}
                     {#each result.versions ?? [] as version (version.id)}
                       <div class="flex flex-wrap items-center gap-1">
@@ -607,9 +466,7 @@
                       </div>
                     {/each}
                     {#if !result.hidden && !pendingExecution(result) && (result.startedAt || result.execution)}
-                      <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>
-                        {result.object ? "Скрыть сигнал разбора" : "Скрыть сигнал"}
-                      </button>
+                      <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
                     {/if}
                   </section>
                 {/each}

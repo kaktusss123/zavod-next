@@ -2,7 +2,7 @@
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
   import { openSessionSchedules } from "../feed/SessionSchedules.svelte";
-  import { backgroundLabel, isScheduleFailure, scheduleLabel, scheduleWaitText, scheduleCardText } from "../../lib/schedulePresentation.js";
+  import { isScheduleFailure, scheduleLabel, scheduleWaitText, scheduleCardText } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
@@ -863,10 +863,6 @@
                   .join(". ")}
               </span>
             </div>
-
-            {#if item.background}
-              <div class="mt-1 truncate text-xs text-text-secondary">{backgroundLabel(item.background)}</div>
-            {/if}
 
             <!-- Line 3: 1 line of confirmed result/error when links footer is present, up to 2 lines otherwise -->
             {#if previewVisible}

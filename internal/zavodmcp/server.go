@@ -54,7 +54,7 @@ func newServer(sessionDir string, withSessions bool) *mcp.Server {
 		// Some clients show only the beginning of the instructions before tool discovery.
 		inst = "For MR/PR comments and replies, use zavod_schedules then zavod_schedule_change action=propose_discussion with spec.reviewUrl (and optionally a short one-line spec.reason on what you will assess when review arrives). The user confirms in one click above the composer. Never schedule work proactively. " +
 			"For GitHub PRs use action=create for a timed missing-review check, action=notify_only for new review notices, action=run_agent for work. Never promise a task without a saved rule. " +
-			"For a direct timer or GitHub review task only, omit spec.reason when this message is one complete task. Zavod saves the message itself. Watches need no date. Local Git HEAD can only notify. " + instructions + "\n" + sessionInstructions
+			"For a direct timer or GitHub review task only, omit spec.reason when this message is one complete task. Zavod saves the message itself. Watches need no date. " + instructions + "\n" + sessionInstructions
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "zavod", Version: "1"}, &mcp.ServerOptions{Instructions: inst})
 	mcp.AddTool(s, &mcp.Tool{

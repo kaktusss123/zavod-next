@@ -3,7 +3,6 @@ package integration_test
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -62,33 +61,43 @@ func reviewChat(t *testing.T, drv *scriptedDriver, model domain.HarnessDriver) (
 	return st, eng, drv, source, id
 }
 
-func TestAgentCannotResumeOnLocalGit(t *testing.T) {
+func TestScheduleWorkBlocksWhenDirectoryProjectChanges(t *testing.T) {
 	ctx := t.Context()
-	st, eng, _, _, id := newReviewChat(t)
-	project, _, err := st.AttachProject(ctx, id, domain.ProjectRef{Name: "app", Kind: domain.ProjectKindRepo, CanonicalPath: t.TempDir()}, false)
-	if err != nil {
+	st, eng, drv, source, id := newReviewChat(t)
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: id, CommandID: uuid.NewString(), Text: "Check review", Mode: domain.InputModeSend,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Watch this branch", Mode: domain.InputModeSend}); err != nil {
+	chat := drv.latestSession(id)
+	reg, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+		Action: "run_agent",
+		Spec:   &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Check review"},
+	})
+	if err != nil || len(reg.Rules) != 1 {
+		t.Fatalf("register run_agent: %+v, %v", reg, err)
+	}
+	if err := chat.completeLatestTurn(ctx, "Scheduled"); err != nil {
 		t.Fatal(err)
 	}
-	before, err := eng.OwnSchedules(ctx, id, nil)
-	if err != nil || len(before.GitTargets) != 1 {
-		t.Fatalf("Git target: %v, %v", before.GitTargets, err)
+	// Attaching a non-git directory changes workScope and must block continuation with session_changed.
+	if _, _, err := st.AttachProject(ctx, id, domain.ProjectRef{
+		Name: "notes", Kind: domain.ProjectKindDir, CanonicalPath: t.TempDir(),
+	}, false); err != nil {
+		t.Fatal(err)
 	}
-	for _, spec := range []domain.ScheduleSpec{
-		{BindingID: project.BindingID},
-		{BindingID: project.BindingID, ReviewURL: reviewURL},
-		{BindingID: project.BindingID, Daily: true, Zone: "UTC", At: "12:00"},
-	} {
-		change := domain.ScheduleChange{Action: "run_agent", ExpectedSeq: before.Seq, Spec: &spec}
-		if _, err := eng.OwnSchedules(ctx, id, &change); !errors.Is(err, domain.ErrBadRequest) {
-			t.Fatalf("unexpected result for %+v: %v", spec, err)
-		}
+	source.set(domain.SourceSnapshot{
+		Head: "a", Published: []string{"r1"},
+		Versions: []domain.ScheduleVersion{{ID: "r1", State: "COMMENTED"}},
+	}, nil)
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: reg.Rules[0].ID}); err != nil {
+		t.Fatal(err)
 	}
-	after, err := eng.SessionSchedules(ctx, id)
-	if err != nil || after.Seq != before.Seq || len(after.Rules) != 0 || !after.Unconfigured {
-		t.Fatalf("rejected request changed the session: %+v, %v", after, err)
+	view, err := eng.SessionSchedules(ctx, id)
+	if err != nil || len(view.Results) != 1 || view.Results[0].Execution == nil ||
+		view.Results[0].Execution.Status != "blocked" || view.Results[0].Execution.Reason != "session_changed" ||
+		view.Rules[0].State != domain.SchedulePaused || len(chat.inputs()) != 1 {
+		t.Fatalf("expected session_changed block after dir attach: %+v, %v", view, err)
 	}
 }
 
@@ -510,7 +519,7 @@ func TestScheduleWorkInOriginalSession(t *testing.T) {
 	change("cancel")
 	finish()
 	page, err := eng.SessionSchedules(ctx, id)
-	if err != nil || len(page.Results) != 1 || page.Results[0].Hidden || page.Results[0].TargetSessionID != id || page.Results[0].Execution == nil || page.Results[0].Execution.Status != "completed" || len(chat.inputs()) != 4 {
+	if err != nil || len(page.Results) != 1 || page.Results[0].Hidden || page.Results[0].Execution == nil || page.Results[0].Execution.Status != "completed" || len(chat.inputs()) != 4 {
 		t.Fatalf("unexpected delivery after cancel: %+v, %v", page, err)
 	}
 	for _, r := range page.Rules {
@@ -614,7 +623,7 @@ func runTimerWithQueue(t *testing.T, daily bool, actions ...string) {
 		t.Fatal("later queue entry overtook timer")
 	}
 	page, err := eng.SessionSchedules(ctx, id)
-	if err != nil || len(page.Results) != 1 || page.Results[0].Trigger != "continuation" || page.Rules[0].State != domain.ScheduleCompleted {
+	if err != nil || len(page.Results) != 1 || page.Results[0].Execution == nil || page.Rules[0].State != domain.ScheduleCompleted {
 		t.Fatalf("timer receipt: %+v, %v", page, err)
 	}
 	dismiss := domain.ScheduleChange{Action: "dismiss", RuleID: timer.Rules[0].ID, ResultSeq: page.Results[0].Seq}
@@ -630,275 +639,6 @@ func runTimerWithQueue(t *testing.T, daily bool, actions ...string) {
 	waitUntil(t, 3*time.Second, "manual queue after timer", func() bool { return len(chat.inputs()) == 3 })
 	if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeIndefinite || s.SnoozedUntil != nil || chat.inputs()[2].Text != "Next manual task" {
 		t.Fatalf("unexpected re-snooze or duplicate delivery: %+v, %v", s, err)
-	}
-}
-
-func TestWorkingInboxWithoutPi(t *testing.T) {
-	for _, action := range []string{"update", "stop", "queue", "revoke", "launch failure", "change model"} {
-		t.Run(action, func(t *testing.T) { runWorkingInbox(t, action) })
-	}
-}
-
-func runWorkingInbox(t *testing.T, action string) {
-	ctx := t.Context()
-	drv := newGuardedScheduleDriver()
-	drv.name = "codex"
-	var reserved <-chan struct{}
-	var release chan<- struct{}
-	var fail engine.FailpointFunc
-	if action == "launch failure" {
-		started, proceed := make(chan struct{}), make(chan struct{})
-		reserved, release = started, proceed
-		fail = func(ctx context.Context, point engine.FailpointPoint, _ string) error {
-			if point == engine.FailpointAfterRecordLease && drv.startCount.Load() == 2 {
-				close(started)
-				select {
-				case <-proceed:
-					return errors.New("item failed to start")
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
-			return nil
-		}
-	} else if action != "update" && action != "stop" {
-		reserved, release = holdScheduledWrite(drv, "Playbook ")
-	}
-	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, fail)
-	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
-	dir := t.TempDir()
-	write := func(body string) {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, "zavod-inbox.json"), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
-		Title: "Inbox", Harness: "codex", ModelID: "local", PermissionMode: "on-request", ProjectPaths: []string{dir},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := created.Session.ID
-	if _, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Private history", Mode: domain.InputModeSend}); err != nil {
-		t.Fatal(err)
-	}
-	if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
-		t.Fatal(err)
-	}
-	change := func(c domain.ScheduleChange) domain.SessionSchedules {
-		t.Helper()
-		if err := acceptScheduleChangeErr(ctx, eng, id, c); err != nil {
-			t.Fatal(c.Action, err)
-		}
-		s, err := eng.SessionSchedules(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	s := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Check", Text: "Explain the task."}})
-	spec := domain.ScheduleSpec{Daily: true, At: time.Now().UTC().Add(12 * time.Hour).Format("15:04"), Zone: "UTC", Reason: "New tasks",
-		PlaybookID: s.Playbooks[0].ID, PlaybookVersion: 1, BindingID: s.InboxTargets[0].BindingID}
-	r := change(domain.ScheduleChange{Action: "create", Spec: &spec}).Rules[0]
-	if r.State != domain.SchedulePaused || r.ApprovalPlan == "" || drv.startCount.Load() != 1 {
-		t.Fatalf("expected an explicit offer without Pi: %+v", r)
-	}
-	approve := domain.ScheduleChange{Action: "approve_inbox", RuleID: r.ID, Plan: r.ApprovalPlan, Limit: 4}
-	stale := approve
-	stale.Action = "approve_analysis"
-	if err := acceptScheduleChangeErr(ctx, eng, id, stale); err == nil {
-		t.Fatal("unexpected approval action created a budget")
-	}
-	change(approve)
-	check := domain.ScheduleChange{Action: "check", RuleID: r.ID}
-	const a = `{"id":"A","version":"1","title":"Price","body":"alpha"}`
-	const b = `{"id":"B","version":"1","title":"Date","body":"beta"}`
-	if action == "stop" {
-		if err := eng.StopSession(ctx, id); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "Continue manually"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := drv.latestSession(id).completeLatestTurn(ctx, "Ready"); err != nil {
-			t.Fatal(err)
-		}
-		after, err := eng.SessionSchedules(ctx, id)
-		if err != nil || after.Rules[0].State != domain.SchedulePaused || !after.Rules[0].Grant.Revoked || after.Rules[0].ApprovalPlan == "" {
-			t.Fatalf("manual work resumed an inbox after Stop: %+v, %v", after.Rules, err)
-		}
-		return
-	}
-	if reserved != nil {
-		write("[" + a + "]")
-		target := change(check).Results[0].TargetSessionID
-		select {
-		case <-reserved:
-		case <-time.After(5 * time.Second):
-			t.Fatal("item not admitted")
-		}
-		chat := drv.latestSession(target)
-		if action == "change model" {
-			model := "other"
-			_, err = eng.PatchSession(ctx, domain.PatchSessionCmd{SessionID: target, ModelID: &model})
-		} else {
-			_, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: target, CommandID: uuid.NewString(), Mode: domain.InputModeQueue, Text: "Manual task"})
-			if err == nil && action == "revoke" {
-				err = acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: r.ID})
-			}
-		}
-		close(release)
-		if err != nil {
-			t.Fatal(err)
-		}
-		waitUntil(t, 3*time.Second, "item delivery decision", func() bool {
-			view, err := eng.SessionSchedules(ctx, id)
-			if err != nil || view.Rules[0].Grant.Reserved != 0 {
-				return false
-			}
-			if (view.Results[0].Execution.DeliveryState == "not_sent") != (action != "queue") {
-				t.Fatalf("unexpected delivery: %+v", view.Results[0].Execution)
-			}
-			return true
-		})
-		if action == "change model" {
-			if len(chat.inputs()) != 0 {
-				t.Fatal("item delivered with unapproved settings")
-			}
-			return
-		}
-		if action == "queue" {
-			if err := chat.completeLatestTurn(ctx, "Checked"); err != nil {
-				t.Fatal(err)
-			}
-		}
-		waitUntil(t, 3*time.Second, "manual task", func() bool {
-			s := drv.latestSession(target)
-			if s == nil {
-				return false
-			}
-			inputs := s.inputs()
-			return len(inputs) > 0 && inputs[len(inputs)-1].Text == "Manual task"
-		})
-		if action == "launch failure" && len(drv.latestSession(target).inputs()) != 1 {
-			t.Fatal("the failed item must not be retried with the queued message")
-		}
-		return
-	}
-	write("[" + a + "," + b + "," + a + "]")
-	two := change(check)
-	if len(two.Results) != 2 {
-		t.Fatal(two.Results)
-	}
-	var old *scriptedSession
-	for _, result := range two.Results {
-		target := result.TargetSessionID
-		waitUntil(t, 5*time.Second, "working inbox", func() bool {
-			s := drv.latestSession(target)
-			return s != nil && len(s.inputs()) == 1
-		})
-		chat := drv.latestSession(target)
-		session, err := st.GetSession(ctx, target)
-		if err != nil || target == id || session.Harness != "codex" || session.PermissionMode != "on-request" ||
-			len(chat.projects) != 0 || session.ModelID != "local" || session.WorkspaceDir == created.Session.WorkspaceDir {
-			t.Fatalf("wrong receiving session: %+v, %v", session, err)
-		}
-		if _, err := os.Stat(session.WorkspaceDir); err != nil {
-			t.Fatal(err)
-		}
-		if err := chat.completeLatestTurn(ctx, "Checked"); err != nil {
-			t.Fatal(err)
-		}
-		if result.Object.ID == "A" {
-			old = chat
-			if err := acceptScheduleChangeErr(ctx, eng, target, domain.ScheduleChange{Action: "save_playbook", Playbook: &domain.Playbook{Name: "Review", Text: "Double check the price."}}); err != nil {
-				t.Errorf("save an instruction in the item conversation: %v", err)
-			}
-		}
-	}
-	change(check)
-	write("[]")
-	change(check)
-	write("[" + strings.Replace(a, `"1"`, `"2"`, 1) + "," + b + "]")
-	updated := change(check)
-	if len(updated.Results) != 2 || drv.sendCount.Load() != 3 || drv.startCount.Load() != 3 {
-		t.Fatal("duplicate or unsolicited delivery")
-	}
-	for _, result := range updated.Results {
-		if result.Object.ID == "A" {
-			if result.FollowUp == nil || result.FollowUp.Plan == "" {
-				t.Fatalf("missing offer: %+v", result.FollowUp)
-			}
-			retry := domain.ScheduleChange{Action: "rerun_inbox", RuleID: r.ID, ResultSeq: result.Seq, VersionID: "2", Plan: result.FollowUp.Plan}
-			change(retry)
-		}
-	}
-	waitUntil(t, 5*time.Second, "same inbox conversation", func() bool { return old != nil && len(old.inputs()) == 2 })
-	if drv.startCount.Load() != 3 || !strings.Contains(old.inputs()[1].Text, `"version":"2"`) {
-		t.Fatal("update did not reach the original chat")
-	}
-}
-
-func TestWorkingPlaybookKeepsTheChosenRevision(t *testing.T) {
-	ctx := t.Context()
-	drv := newGuardedScheduleDriver()
-	st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, nil)
-	defer func() { _ = eng.Shutdown(context.Background()); _ = st.Close() }()
-	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Daily work", Harness: "pi"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := created.Session.ID
-	first := strings.Repeat("Check item. ", 50) + "Report the total."
-	book := domain.Playbook{Name: "Inventory", Text: first}
-	save := domain.ScheduleChange{Action: "save_playbook", Playbook: &book}
-	if _, err = eng.OwnSchedules(ctx, id, &save); !errors.Is(err, domain.ErrForbidden) {
-		t.Fatalf("outside a turn: %v", err)
-	}
-	if _, err = eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Save my instructions", Mode: domain.InputModeSend}); err != nil {
-		t.Fatal(err)
-	}
-	chat := drv.latestSession(id)
-	var seq int64
-	change := func(c domain.ScheduleChange) domain.SessionSchedules {
-		t.Helper()
-		c.ExpectedSeq = seq
-		s, err := eng.OwnSchedules(ctx, id, &c)
-		if err != nil {
-			t.Fatal(c.Action, err)
-		}
-		seq = s.Seq
-		return s
-	}
-	one := change(save).Playbooks[0]
-	timer := domain.ScheduleSpec{At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC",
-		Reason: "Count stock", PlaybookID: one.ID, PlaybookVersion: one.Version}
-	task := change(domain.ScheduleChange{Action: "run_agent", Spec: &timer}).Rules[0]
-	one.Text = "Use a different instruction."
-	if two := change(domain.ScheduleChange{Action: "save_playbook", Playbook: &one}).Playbooks[0]; two.Version != 2 {
-		t.Fatal(two)
-	}
-	if err = chat.completeLatestTurn(ctx, "Saved"); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil(t, 7*time.Second, "pinned timer", func() bool { return len(chat.inputs()) == 2 })
-	body := chat.inputs()[1].Text
-	if !strings.Contains(body, first) || strings.Contains(body, one.Text) {
-		t.Fatalf("unexpected scheduled instruction: %s", body)
-	}
-	if err = chat.completeLatestTurn(ctx, "Done"); err != nil {
-		t.Fatal(err)
-	}
-	state, err := eng.SessionSchedules(ctx, id)
-	if err != nil || len(state.Results) != 1 || state.Results[0].RuleID != task.ID || state.Results[0].TargetSessionID != id ||
-		state.Results[0].Playbook == nil || state.Results[0].Playbook.Version != 1 || state.Results[0].Playbook.Text != first {
-		t.Fatalf("missing original revision: %+v, %v", state, err)
-	}
-	agent, err := eng.OwnSchedules(ctx, id, nil)
-	if err != nil || len(agent.Results) != 1 || agent.Results[0].Playbook == nil || agent.Results[0].Playbook.Version != 1 ||
-		agent.Results[0].Playbook.Text != "" || agent.Playbooks[0].Text != "" {
-		t.Fatalf("expected a receipt without template bodies: %+v, %v", agent, err)
 	}
 }
 

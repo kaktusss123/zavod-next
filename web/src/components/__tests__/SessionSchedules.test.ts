@@ -14,7 +14,6 @@ async function open(
   online = true,
   seq: number | null = 7,
   epoch = "v1",
-  hasScheduleSession?: (node: string, id: string) => boolean,
   extra?: {
     onQuote?: (node: string, session: string, text: string) => boolean;
     onOpenTurn?: (turnId: string) => boolean;
@@ -22,7 +21,7 @@ async function open(
 ) {
   const view: Schemas["SessionSchedules"] = {
     nodeId: "work", sessionId: summary.id, nodeEpoch: epoch, seq: 7, enabled: false,
-    archived: false, playbooks: [], rules: [], results: [], reviewTargets: [],
+    archived: false, rules: [], results: [], reviewTargets: [],
   };
   const source = writable({ ...summary, scheduleSeq: seq ?? undefined });
   const current = fromStore(source);
@@ -41,7 +40,6 @@ async function open(
     }),
     changeSchedule: vi.fn(async (_nodeId: string, _sessionId: string, _body: Schemas["ScheduleChange"]) => { view.enabled = true; }),
   };
-  const onScheduleLink = vi.fn();
   const component = mount(SessionSchedules, {
     target: document.body,
     props: {
@@ -52,8 +50,6 @@ async function open(
       owner: "Work",
       get online() { return currentOnline.current; },
       compact: true,
-      hasScheduleSession,
-      onScheduleLink,
       onQuote: extra?.onQuote,
       onOpenTurn: extra?.onOpenTurn,
     },
@@ -81,7 +77,7 @@ async function open(
     await flushAll();
   };
   const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
-  return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, button, onScheduleLink };
+  return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, button };
 }
 
 it("offers branch PRs before setup and confirms only the chosen one without starting a watch", async () => {
@@ -298,26 +294,25 @@ it("saves a notification without a deadline or a time zone", async () => {
 
 it("shows a pending continuation in this session and links directly to its turn", async () => {
   const onOpenTurn = vi.fn(() => true);
-  const { component, dialog, view, refresh, setSummary, button } = await open(true, 7, "v1", undefined, { onOpenTurn, onQuote: vi.fn() });
+  const { component, dialog, view, refresh, setSummary, button } = await open(true, 7, "v1", { onOpenTurn, onQuote: vi.fn() });
   try {
     view.enabled = true;
     view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "waiting",
       spec: { reviewUrl: "https://github.com/acme/app/pull/42", reason: "Run tests", zone: "", at: "", daily: false },
-      watch: { initialHead: "A", head: "B", projectName: "app", unavailable: false } }];
+      watch: { initialHead: "A", head: "B", unavailable: false } }];
     await refresh("codex");
     expect(dialog.textContent).toContain("Исполнитель · codex");
     expect(dialog.textContent).toContain("Событие получено");
     expect(button("Отменить")).toBeDefined();
     view.rules[0].continuation = "here";
     view.results = [{ seq: 9, ruleId: "w", reason: "Run tests", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
-      trigger: "continuation", reviewUrl: "https://github.com/acme/app/pull/42", head: "B", targetSessionId: summary.id,
+      reviewUrl: "https://github.com/acme/app/pull/42", head: "B",
       execution: { status: "failed", turnId: "t", reason: "history_missing" } }];
     // An earlier completed turn may have reported that the agent could not do the work.
     view.results.push({ ...view.results[0], seq: 8, head: "A", execution: { status: "completed", turnId: "earlier" } });
     await setSummary({ scheduleAlert: "work_failed" });
     expect(dialog.textContent).toContain("Ошибка поручения");
     expect(dialog.textContent).toContain("Агент завершил ход");
-    expect(button("Добавить версию в черновик")).toBeUndefined();
     button("Открыть ход").click();
     expect(onOpenTurn).toHaveBeenCalledWith("t");
   } finally {
@@ -327,7 +322,7 @@ it("shows a pending continuation in this session and links directly to its turn"
 
 it.each(["keep", "load", "spent", "renew", "cancelled"])("recovers a working watch draft after a conflict (%s)", async (mode) => {
   const onQuote = vi.fn(() => true);
-  const { component, dialog, view, refresh, button, api } = await open(true, 7, "v1", undefined, { onQuote });
+  const { component, dialog, view, refresh, button, api } = await open(true, 7, "v1", { onQuote });
   try {
     view.enabled = true;
     const reviewUrl = "https://github.com/acme/app/pull/42";
@@ -444,7 +439,7 @@ it("does not re-arm a spent deadline when editing a continuation", async () => {
     view.reviewTargets = ["https://github.com/acme/app/pull/42"];
     view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
       spec: { reviewUrl: "https://github.com/acme/app/pull/42", reason: "Run tests", zone: "UTC", at: "2099-07-15T12:00", daily: false },
-      watch: { initialHead: "A", head: "B", projectName: "app", unavailable: false } }];
+      watch: { initialHead: "A", head: "B", unavailable: false } }];
     await refresh();
     button("Изменить").click();
     await flushAll();
@@ -461,7 +456,7 @@ it("explains a stopped conversation and a missing history on a timer card", asyn
     view.rules = [{ id: "timer", sessionId: summary.id, revision: 7, state: "paused", continuation: "here",
       spec: { reason: "Run tests", zone: "UTC", at: "10:00", daily: true }, alert: "changed" }];
     view.results = [{ seq: 9, ruleId: "timer", reason: "Run tests", outcome: "reminder", checkedAt: "2027-01-01", dueAt: "2027-01-01",
-      trigger: "continuation", targetSessionId: summary.id, execution: { status: "blocked", reason: "history_missing" } }];
+      execution: { status: "blocked", reason: "history_missing" } }];
     await refresh();
     await setSummary({ status: "interrupted" });
     const card = dialog.querySelector("#schedule-rule-timer")!;
@@ -473,32 +468,28 @@ it("explains a stopped conversation and a missing history on a timer card", asyn
   }
 });
 
-it.each(["git", "review"])("explains a lost %s target while editing a watch", async (kind) => {
+it("explains a lost review target while editing a watch", async () => {
   const { component, dialog, api, view, refresh, button } = await open();
   try {
     view.enabled = true;
     const reviewUrl = "https://github.com/example/project/pull/11";
-    const git = kind === "git";
-    view.gitTargets = [{ bindingId: "repo", name: "app" }];
     view.reviewTargets = [reviewUrl];
     const nextAt = "2099-01-01T11:00:00Z";
     const spec = {
-      reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false,
-      ...(git ? { bindingId: "repo" } : { reviewUrl }),
+      reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false, reviewUrl,
     };
-    const watch = { initialHead: "A", head: "A", projectName: git ? "app" : undefined, unavailable: false };
+    const watch = { initialHead: "A", head: "A", unavailable: false };
     view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", spec, watch, nextAt }];
     await refresh();
     button("Изменить").click();
     await flushAll();
     const target = dialog.querySelector("select")!;
-    expect(target.value).toBe(git ? "repo" : reviewUrl);
+    expect(target.value).toBe(reviewUrl);
     expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe(spec.at);
-    view.gitTargets = [];
     view.reviewTargets = [];
     await refresh();
     expect(target.disabled).toBe(true);
-    expect(target.selectedOptions[0]?.textContent).toContain(git ? "app" : "project/pull/11");
+    expect(target.selectedOptions[0]?.textContent).toContain("project/pull/11");
     expect(target.selectedOptions[0]?.disabled).toBe(true);
     expect(button("Сохранить").disabled).toBe(true);
     expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("новое наблюдение");
@@ -513,11 +504,12 @@ it("addresses a hidden version after cancellation independently of a newer signa
   const { component, dialog, api, view, refresh, button } = await open();
   try {
     view.enabled = true;
-    const spec = { reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false, bindingId: "project" };
-    const watch = { initialHead: "A", head: "C", projectName: "app", unavailable: false };
+    const reviewUrl = "https://github.com/example/project/pull/11";
+    const spec = { reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false, reviewUrl };
+    const watch = { initialHead: "A", head: "C", unavailable: false };
     view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "cancelled", spec, watch, alert: "changed" }];
     const stamp = "2026-01-01T10:00:00Z";
-    const result = { ruleId: "w", reason: "release", dueAt: stamp, startedAt: stamp, checkedAt: stamp, outcome: "changed" } as const;
+    const result = { ruleId: "w", reason: "release", reviewUrl, dueAt: stamp, startedAt: stamp, checkedAt: stamp, outcome: "changed" } as const;
     view.results = [
       { ...result, seq: 6, versions: [{ id: "C" }] },
       { ...result, seq: 5, versions: [{ id: "B" }], hidden: true },
@@ -551,95 +543,6 @@ it("rejects a stale owner even when the session ID matches", async () => {
   }
 });
 
-it("keeps the local instruction through successive conflicts and requires a separate save", async () => {
-  const { api, component, view, refresh, button, dialog } = await open();
-  try {
-    const book = { id: "p", name: "Daily", text: "Summarize", version: 1 };
-    view.playbooks = [book];
-    await refresh();
-    button("Изменить текст").click();
-    await flushAll();
-    const input = dialog.querySelector("textarea")!;
-    input.value = "My changes";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    for (const version of [2, 3]) {
-      view.playbooks = [{ ...book, version, text: `Other changes ${version}` }];
-      await refresh();
-      expect(button("Сохранить инструкцию")).toBeUndefined();
-      expect(button("Как новую")).toBeDefined();
-      expect(dialog.textContent).toContain(`Other changes ${version}`);
-      button(`Править поверх v${version}`).click();
-      await flushAll();
-      expect(input.value).toBe("My changes");
-      expect(api.changeSchedule).not.toHaveBeenCalled();
-    }
-    button("Сохранить инструкцию").click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
-      expectedSeq: 10, action: "save_playbook", playbook: { ...book, version: 3, text: "My changes" },
-    });
-  } finally { await unmount(component); }
-});
-
-it("waits for the previous target result before accepting a new budget", async () => {
-  const { component, view, refresh, button } = await open();
-  try {
-    view.enabled = true;
-    const book = {id:"b",version:1,name:"daily",text:"daily"};
-    view.playbooks = [book];
-    view.rules = [{id:"r",state:"paused",revision:1,sessionId:summary.id,
-      instruction:book,approvalPlan:"next",grant:{limit:1,remaining:0,revoked:false},
-      spec:{bindingId:"proj",reason:"daily",at:"14:00",zone:"UTC",daily:true,playbookId:"b",playbookVersion:1}}];
-    view.results = [{ruleId:"r",reason:"daily",checkedAt:"2027-01-01",dueAt:"2027-01-01",outcome:"changed",
-      playbook:book,targetSessionId:"target",execution:{status:"delivered"}}];
-    await refresh();
-    expect(button("Разрешить рабочие ходы · лимит 2").disabled).toBe(true);
-    view.results[0]!.execution!.status = "completed";
-    await refresh();
-    expect(button("Разрешить рабочие ходы · лимит 2").disabled).toBe(false);
-  } finally { await unmount(component); }
-});
-
-it("explains the charge for a removed target without inviting continuation in the owner", async () => {
-  const { component, view, refresh, button, dialog } = await open();
-  try {
-    for (const [reason, text] of [["not_sent", "ход не списан"], ["delivered", "команда передана"], ["uncertain", "передача не подтверждена"]] as const) {
-      view.results = [{ruleId:"r", targetSessionId:"target", reason:"Task", seq:3, dueAt:"2027-01-01", checkedAt:"2027-01-01", outcome:"changed", execution:{status:"deleted",reason}}];
-      await refresh();
-      expect(dialog.textContent).toContain("Разговор удалён");
-      expect(dialog.textContent).toContain(text);
-      expect(button("Продолжить вручную")).toBeUndefined();
-      expect(button("Открыть ход")).toBeUndefined();
-      expect(button("Открыть разговор заявки")).toBeUndefined();
-    }
-  } finally { await unmount(component); }
-});
-
-it("identifies the deleted inbox item and separates its warning from pending updates", async () => {
-  const { api, dialog, component, view, refresh, button } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p", name: "Review", version: 1, text: "Check" };
-    view.rules = [{
-      id: "r1", sessionId: summary.id, revision: 1, state: "active", alert: "changed",
-      spec: { reason: "Inbox", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
-      instruction: book,
-      lastCheck: { checkedAt: "2027-01-02", status: "ok", newCount: 0, duplicates: 1, updated: 0, unprocessed: 0 },
-    }];
-    view.problem = {
-      ruleId: "r1", reason: "Inbox", seq: 4, dueAt: "2027-01-01", checkedAt: "2027-01-01", outcome: "changed",
-      object: { id: "A", version: "2" }, execution: { status: "deleted", reason: "uncertain" },
-    };
-    await refresh();
-    expect(dialog.textContent).toContain("Заявка A · версия 2");
-    expect(dialog.textContent).toContain("В истории есть обновления заявок");
-    expect(button("К проблемному ходу")).toBeUndefined();
-    button("Скрыть этот сигнал").click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {action:"dismiss", ruleId:"r1", resultSeq:4, expectedSeq:view.seq});
-  } finally { await unmount(component); }
-});
-
 it("keeps the previous problem reachable past the latest success", async () => {
   const { api, component, view, refresh, button } = await open();
   try {
@@ -653,363 +556,12 @@ it("keeps the previous problem reachable past the latest success", async () => {
   } finally { await unmount(component); }
 });
 
-it("prepares a pinned daily instruction in the working chat without creating a second conversation", async () => {
-  const onQuote = vi.fn((_node: string, _session: string, _text: string) => true);
-  const { api, component, view, refresh, button, dialog } = await open(true, 7, "v1", undefined, { onQuote });
-  try {
-    view.enabled = true;
-    view.playbooks = [{ id:"p3",name:"Inventory",version:3,text:"Count available supplies." }];
-    await refresh("codex");
-    button("Ежедневно").click();
-    await flushAll();
-    const time = dialog.querySelector<HTMLInputElement>("input[type=time]")!;
-    const zone = dialog.querySelector<HTMLInputElement>("form input:not([type]):not([maxlength])")!;
-    time.value = "13:14:15";
-    zone.value = "Asia/Kathmandu";
-    for (const field of [time, zone]) field.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-    expect(button("Сохранить на паузе")).toBeUndefined();
-    button("Подготовить в чате").click();
-    await flushAll();
-    expect(api.changeSchedule).not.toHaveBeenCalled();
-    expect(onQuote).toHaveBeenCalledTimes(1);
-    expect(onQuote).toHaveBeenCalledWith("work", summary.id, expect.stringContaining("Ежедневно"));
-    for (const part of ["13:14:15", "Asia/Kathmandu", "Inventory", "p3", "v3"]) {
-      expect(onQuote.mock.calls[0][2]).toContain(part);
-    }
-  } finally { await unmount(component); }
-});
-
-it("requests a paused working inbox and shows the harness and permissions before approval", async () => {
+it("locks schedule form fields while a submission is in flight and restores editing on conflict or limit", async () => {
   const { api, component, view, refresh, button, dialog } = await open();
   try {
     view.enabled = true;
-    const book = { id:"p",name:"Inventory",version:1,text:"Check each task" };
-    view.playbooks = [book];
-    view.inboxTargets = [{ bindingId:"project",name:"Tasks" }];
-    await refresh("codex");
-    button("Ежедневно").click();
-    await flushAll();
-    const select = dialog.querySelector("select")!;
-    select.value = "project";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await flushAll();
-    button("Сохранить на паузе").click();
-    await flushAll();
-    const change = api.changeSchedule.mock.calls[0][2];
-    expect(change).toMatchObject({action:"create",spec:{bindingId:"project"}});
-    view.rules = [{id:"r1",sessionId:summary.id,revision:1,state:"paused",spec:{...change.spec!},instruction:book,approvalPlan:"plan-1"}];
-    await refresh("codex");
-    const card = dialog.querySelector("#schedule-rule-r1")!;
-    expect(card.textContent).toContain("codex · local/model · off · права · default");
-    expect(card.textContent).not.toContain("без инструментов");
-    expect(api.changeSchedule).toHaveBeenCalledTimes(1);
-    button("Разрешить рабочие ходы · лимит 1").click();
-    await flushAll();
-    expect(api.changeSchedule.mock.calls[1][2]).toMatchObject({action:"approve_inbox",ruleId:"r1",plan:"plan-1"});
-  } finally { await unmount(component); }
-});
-
-it("does not silently change a detached inbox into a timed instruction", async () => {
-  const { api, component, view, refresh, button, dialog } = await open(true, 7, "v1", undefined, { onQuote: vi.fn() });
-  try {
-    view.enabled = true;
-    view.playbooks = [{ id:"p",name:"Summarize",version:1,text:"Summarize each task" }];
-    view.inboxTargets = [{bindingId:"project",name:"Tasks"}];
-    await refresh();
-    button("Ежедневно").click();
-    await flushAll();
-    let select=dialog.querySelector<HTMLSelectElement>("select")!;
-    select.value="project";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await flushAll();
-    view.inboxTargets=[];
-    await refresh();
-    select=dialog.querySelector<HTMLSelectElement>("select")!;
-    expect(select.selectedOptions[0]?.disabled).toBe(true);
-    expect(select.value).toBe("project");
-    expect(button("Сохранить на паузе").disabled).toBe(true);
-    expect(dialog.textContent).toContain("Проект отсоединён");
-    expect(api.changeSchedule).not.toHaveBeenCalled();
-    select.value="";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-    await flushAll();
-    expect(button("Сохранить на паузе")).toBeUndefined();
-    expect(button("Подготовить в чате").disabled).toBe(false);
-    expect(api.changeSchedule).not.toHaveBeenCalled();
-  } finally { await unmount(component); }
-});
-
-it("treats lost approve_inbox receipts as uncertain instead of denying an active grant", async () => {
-  const { api, component, view, refresh, button, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p", name: "Inbox", version: 1, text: "Check tasks" };
-    view.playbooks = [book];
-    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
-    view.rules = [{
-      id: "r1", sessionId: summary.id, revision: 1, state: "paused",
-      spec: { reason: "Daily", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
-      instruction: book, approvalPlan: "plan-1",
-    }];
     await refresh();
 
-    // Lost receipt (502 peer_outcome_uncertain), but server applied the approval and list read succeeds.
-    api.changeSchedule.mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost receipt"));
-    api.getSessionSchedules.mockImplementationOnce(async () => {
-      view.seq++;
-      view.rules[0]!.state = "active";
-      view.rules[0]!.grant = { limit: 1, remaining: 1, revoked: false };
-      view.rules[0]!.approvalPlan = undefined;
-      return structuredClone(view);
-    });
-    button("Разрешить рабочие ходы · лимит 1").click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenCalledTimes(1);
-    expect(dialog.textContent).toContain("Исход команды неизвестен");
-    expect(dialog.textContent).not.toContain("Разрешение не выдано");
-    expect(dialog.textContent).toContain("Включено");
-    expect(button("Пауза")).toBeDefined();
-
-    // Lost receipt AND failed list reload -> ask operator to refresh without claiming refusal.
-    view.rules[0]!.state = "paused";
-    view.rules[0]!.grant = undefined;
-    view.rules[0]!.approvalPlan = "plan-2";
-    await refresh();
-    api.changeSchedule.mockRejectedValueOnce(new ApiError(502, "peer_outcome_uncertain", "Lost receipt"));
-    api.getSessionSchedules.mockRejectedValueOnce(new Error("offline"));
-    button("Разрешить рабочие ходы · лимит 1").click();
-    await flushAll();
-    expect(dialog.textContent).toContain("Не удалось получить состояние");
-    expect(dialog.textContent).not.toContain("Разрешение не выдано");
-    expect(button("Обновить список")).toBeDefined();
-
-    // Explicit 409 conflict refusal -> show clear denial.
-    await refresh();
-    api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "Stale conditions"));
-    button("Разрешить рабочие ходы · лимит 1").click();
-    await flushAll();
-    expect(dialog.textContent).toContain("Разрешение не выдано");
-  } finally { await unmount(component); }
-});
-
-it("preserves playbook instruction and schedule drafts across reconnect, and clears on close", async () => {
-  const { component, view, refresh, setOnline, button, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p", name: "Original", version: 1, text: "First version" };
-    view.playbooks = [book];
-    await refresh();
-
-    // 1. Instruction draft survives disconnect/reconnect and detects concurrent remote edit.
-    button("Изменить текст").click();
-    await flushAll();
-    const nameInput = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
-    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
-    nameInput.value = "Работа";
-    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
-    textArea.value = "Не потерять меня";
-    textArea.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-
-    await setOnline(false);
-    expect(dialog.textContent).toContain("Нет связи");
-    view.playbooks = [{ ...book, version: 2, name: "Remote v2", text: "Changed on server" }];
-    view.seq++;
-    await setOnline(true);
-
-    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='100']")?.value).toBe("Работа");
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Не потерять меня");
-    expect(dialog.textContent).toContain("Сравнить с v2");
-    button("Закрыть форму").click();
-    await flushAll();
-
-    // 2. Playbook schedule form survives disconnect/reconnect.
-    button("Ежедневно").click();
-    await flushAll();
-    const ruleName = dialog.querySelector<HTMLInputElement>("input[maxlength='300']")!;
-    ruleName.value = "Утренний обзор";
-    ruleName.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-    await setOnline(false);
-    await setOnline(true);
-    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.value).toBe("Утренний обзор");
-    button("Назад").click();
-    await flushAll();
-
-    // 3. Closing dialog clears preserved drafts.
-    button("Новая инструкция").click();
-    await flushAll();
-    const freshName = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
-    freshName.value = "Временный черновик";
-    freshName.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-    dialog.querySelector<HTMLButtonElement>('button[aria-label="Закрыть"]')!.click();
-    await flushAll();
-    document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
-    await flushAll();
-    expect(document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!.querySelector("textarea")).toBeNull();
-  } finally { await unmount(component); }
-});
-
-it("keeps open playbook editor intact when checking, pausing, or dismissing a rule and lets the user save v2", async () => {
-  const { api, component, view, refresh, button, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p", name: "Review", version: 1, text: "Old v1" };
-    view.playbooks = [book];
-    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
-    view.rules = [{
-      id: "r1", sessionId: summary.id, revision: 1, state: "active", alert: "unavailable",
-      spec: { reason: "Inbox rule", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
-      instruction: book,
-      lastCheck: { checkedAt: "2027-01-01T00:00:00Z", status: "unavailable", newCount: 0, duplicates: 0, updated: 0, unprocessed: 0 },
-    }];
-    await refresh();
-
-    button("Изменить текст").click();
-    await flushAll();
-    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
-    textArea.value = "Подготовленный новый текст";
-    textArea.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-
-    api.changeSchedule.mockImplementation(async (_n, _s, body) => {
-      view.seq++;
-      if (body.action === "pause") {
-        view.rules[0]!.state = "paused";
-        view.rules[0]!.revision++;
-      } else if (body.action === "dismiss") {
-        view.rules[0]!.alert = undefined;
-      } else if (body.action === "save_playbook" && body.playbook) {
-        view.playbooks = [{ ...body.playbook, id: "p", version: 2 }];
-      }
-    });
-
-    button("Проверить сейчас").click();
-    await flushAll();
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Подготовленный новый текст");
-
-    button("Скрыть сигнал").click();
-    await flushAll();
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Подготовленный новый текст");
-
-    button("Пауза").click();
-    await flushAll();
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Подготовленный новый текст");
-
-    button("Сохранить инструкцию").click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
-      expectedSeq: view.seq - 1,
-      action: "save_playbook",
-      playbook: { id: "p", version: 1, name: "Review", text: "Подготовленный новый текст" },
-    });
-    expect(dialog.querySelector("textarea")).toBeNull();
-  } finally { await unmount(component); }
-});
-
-it("locks form fields while a submission is in flight and restores editing on conflict or rule action", async () => {
-  const { api, component, view, refresh, button, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p", name: "Review", version: 1, text: "Old v1" };
-    view.playbooks = [book];
-    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
-    view.rules = [{
-      id: "r1", sessionId: summary.id, revision: 1, state: "active", alert: "unavailable",
-      spec: { reason: "Inbox rule", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p", playbookVersion: 1 },
-      instruction: book,
-    }];
-    await refresh();
-
-    // 1. Playbook instruction draft: disabled while save_playbook is pending, editable again after 409 conflict.
-    button("Изменить текст").click();
-    await flushAll();
-    const nameInput = dialog.querySelector<HTMLInputElement>("input[maxlength='100']")!;
-    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
-    textArea.value = "Локальная правка v2";
-    textArea.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-
-    let rejectSave!: (err: unknown) => void;
-    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((_res, rej) => { rejectSave = rej; }));
-    button("Сохранить инструкцию").click();
-    await flushAll();
-
-    const bookFieldset = dialog.querySelector<HTMLFieldSetElement>("form fieldset");
-    expect(bookFieldset?.disabled).toBe(true);
-    expect(nameInput.matches(":disabled")).toBe(true);
-    expect(textArea.matches(":disabled")).toBe(true);
-    expect(button("Закрыть форму").matches(":disabled")).toBe(true);
-
-    view.playbooks = [{ ...book, version: 2, text: "Удалённая v2" }];
-    view.seq++;
-    rejectSave(new ApiError(409, "conflict", "Stale version"));
-    await flushAll();
-
-    expect(bookFieldset?.disabled).toBe(false);
-    expect(nameInput.matches(":disabled")).toBe(false);
-    expect(textArea.matches(":disabled")).toBe(false);
-    expect(textArea.value).toBe("Локальная правка v2");
-    expect(button("Править поверх v2").matches(":disabled")).toBe(false);
-    expect(button("Как новую").matches(":disabled")).toBe(false);
-
-    // Clicking rule actions while instruction editor is open disables the editor during flight and keeps it editable after.
-    button("Править поверх v2").click();
-    await flushAll();
-    let resolveCheck!: () => void;
-    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((res) => { resolveCheck = res; }));
-    button("Проверить сейчас").click();
-    await flushAll();
-    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(true);
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.matches(":disabled")).toBe(true);
-    view.seq++;
-    resolveCheck();
-    await flushAll();
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.matches(":disabled")).toBe(false);
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Локальная правка v2");
-
-    api.changeSchedule.mockImplementation(async (_n, _s, body) => {
-      view.seq++;
-      if (body.action === "pause") {
-        view.rules[0]!.state = "paused";
-        view.rules[0]!.revision++;
-      } else if (body.action === "dismiss") {
-        view.rules[0]!.alert = undefined;
-      } else if (body.action === "save_playbook" && body.playbook) {
-        view.playbooks = [{ ...body.playbook, id: "p", version: 3 }];
-      }
-    });
-    button("Скрыть сигнал").click();
-    await flushAll();
-    button("Пауза").click();
-    await flushAll();
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Локальная правка v2");
-    button("Сохранить инструкцию").click();
-    await flushAll();
-    expect(dialog.querySelector("textarea")).toBeNull();
-
-    // 2. Playbook schedule form: inputs and select are disabled while create is pending.
-    button("Ежедневно").click();
-    await flushAll();
-    const inbox = dialog.querySelector<HTMLSelectElement>("form select")!;
-    inbox.value = "proj";
-    inbox.dispatchEvent(new Event("change", { bubbles: true }));
-    await flushAll();
-    let resolvePlaySchedule!: () => void;
-    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((res) => { resolvePlaySchedule = res; }));
-    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await flushAll();
-    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(true);
-    expect(dialog.querySelector<HTMLInputElement>("input[maxlength='300']")?.matches(":disabled")).toBe(true);
-    expect(dialog.querySelector<HTMLSelectElement>("select")?.matches(":disabled")).toBe(true);
-    view.seq++;
-    resolvePlaySchedule();
-    await flushAll();
-    expect(dialog.querySelector("form")).toBeNull();
-
-    // 3. Ordinary schedule form: fields are disabled while pending and restored with text on 409.
     button("Новое поручение").click();
     await flushAll();
     const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
@@ -1045,223 +597,7 @@ it("locks form fields while a submission is in flight and restores editing on co
   } finally { await unmount(component); }
 });
 
-it("inserts the current instruction for manual work and keeps the earlier version on a watch", async () => {
-  const onQuote = vi.fn(() => true);
-  const { component, view, refresh, dialog, button, api } = await open(true, 7, "v1", undefined, { onQuote });
-  try {
-    view.enabled = true;
-    const book = { id: "b", name: "Review", version: 2, text: "New instruction" };
-    view.playbooks = [book];
-    view.rules = [{ id: "event", sessionId: summary.id, revision: 9, state: "active", continuation: "here",
-      spec: { reviewUrl: "https://github.com/acme/app/pull/42", reason: "Check the code", zone: "", at: "", daily: false, playbookId: "b", playbookVersion: 1 },
-      instruction: { ...book, version: 1, text: "Initial instruction" },
-      watch: { initialHead: "A", head: "A", projectName: "app", unavailable: false },
-    }];
-    await refresh("codex");
-    const cards = dialog.querySelectorAll("#schedule-rule-event");
-    expect(cards).toHaveLength(1);
-    expect(cards[0].textContent).toContain("Initial instruction");
-    expect(cards[0].textContent).toContain("Исполнитель · codex");
-    expect(cards[0].textContent).not.toContain("zavod-inbox.json");
-    button("Вставить в чат").click();
-    expect(onQuote).toHaveBeenCalledWith("work", summary.id, "Выполни инструкцию «Review» · v2\nNew instruction\n\n");
-    expect(api.changeSchedule).not.toHaveBeenCalled();
-  } finally { await unmount(component); }
-});
-
-it("renews the existing inbox after ten items, with at most ten more deliveries", async () => {
-  const { api, component, view, refresh, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "b", name: "Daily", version: 1, text: "Explain" };
-    view.playbooks = [book];
-    view.inboxTargets = [{ bindingId: "repo", name: "Inbox" }];
-    view.rules = [{ id: "stream", sessionId: summary.id, revision: 10, state: "paused", alert: "inbox_limit",
-      spec: { reason: "Daily", zone: "UTC", at: "09:00", daily: true, playbookId: "b", playbookVersion: 1, bindingId: "repo" },
-      instruction: book, approvalPlan: "renew", grant: { limit: 10, remaining: 0, created: 10, revoked: false },
-    }];
-    await refresh();
-    const card = dialog.querySelector("#schedule-rule-stream")!;
-    expect(card.textContent).not.toContain("Создать новое правило");
-    const input = card.querySelector<HTMLInputElement>('input[type="number"]')!;
-    expect([input.min, input.max, input.value]).toEqual(["11", "20", "11"]);
-    const approve = [...card.querySelectorAll("button")].find(b => b.textContent?.includes("Разрешить рабочие ходы"))!;
-    approve.click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
-      action: "approve_inbox", ruleId: "stream", limit: 11, expectedSeq: view.seq, plan: "renew",
-    });
-  } finally { await unmount(component); }
-});
-
-it("supports explicit retry after proven not_sent, explicit updates, stale guard, and drift guidance", async () => {
-  const { api, component, view, refresh, setOnline, button, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p", name: "Inbox", version: 1, text: "Check task" };
-    view.playbooks = [book];
-    const stamp = "2027-01-01T00:00:00Z";
-    view.results = [
-      {
-        seq: 12, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-retry",
-        projectName: "Tasks", object: { id: "A1", version: "1" }, playbook: book,
-        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
-        execution: { status: "blocked", deliveryState: "not_sent", reason: "source_changed", attemptId: "a1", turnId: "t1" },
-        followUp: { mode: "retry", version: "2", playbookVersion: 1, plan: "retry-plan-1" },
-      },
-      {
-        seq: 11, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-upd",
-        projectName: "Tasks", object: { id: "B1", version: "1" }, updatedVersion: "2", playbook: book,
-        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
-        execution: { status: "completed", deliveryState: "delivered", attemptId: "a2", turnId: "t2" },
-        followUp: { mode: "update", version: "2", playbookVersion: 1, plan: "upd-plan-1" },
-      },
-      {
-        seq: 10, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-unc",
-        projectName: "Tasks", object: { id: "C1", version: "1" }, playbook: book,
-        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
-        execution: { status: "uncertain", deliveryState: "uncertain", attemptId: "a3", turnId: "t3" },
-      },
-    ];
-    await refresh();
-
-    const retryCard = dialog.querySelector("#schedule-result-12")!;
-    expect(retryCard.textContent).toContain("Передача не состоялась · ход не списан");
-    const uncCard = dialog.querySelector("#schedule-result-10")!;
-    expect(uncCard.textContent).toContain("Проверьте доставку поручения");
-    expect(uncCard.textContent).not.toContain("Повторить разбор");
-
-    // 1. Proven not_sent explicit retry confirmation submits rerun_inbox.
-    button("Повторить разбор").click();
-    await flushAll();
-    expect(retryCard.textContent).toContain("Повторить разбор в прежнем разговоре");
-    expect(retryCard.textContent).toContain("версия 2 (после #12)");
-    button("Подтвердить повтор · v2").click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
-      action: "rerun_inbox", expectedSeq: view.seq, ruleId: "r1", resultSeq: 12, versionId: "2", plan: "retry-plan-1",
-    });
-
-    // 2. Updating the item preserves completed status of v1, detects stale plan, and resets on reconnect.
-    const updCard = dialog.querySelector("#schedule-result-11")!;
-    expect(updCard.textContent).toContain("Агент завершил ход");
-    expect(updCard.textContent).toContain("Обнаружена новая версия · 2");
-    expect(updCard.textContent).toContain("Скрыть сигнал разбора");
-    button("Разобрать обновление").click();
-    await flushAll();
-    expect(button("Подтвердить разбор обновления · v2")).toBeDefined();
-    view.results[1]!.followUp = { mode: "update", version: "3", playbookVersion: 1, plan: "upd-plan-2" };
-    await refresh();
-    expect(updCard.textContent).toContain("Условия или снимок изменились");
-    expect(button("Подтвердить разбор обновления · v2")).toBeUndefined();
-    await setOnline(false);
-    await setOnline(true);
-    expect(button("Разобрать обновление")).toBeDefined();
-
-    // 3. Drift conflict guides operator to run "Проверить сейчас".
-    button("Разобрать обновление").click();
-    await flushAll();
-    api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "inbox snapshot changed; run check first"));
-    button("Подтвердить разбор обновления · v3").click();
-    await flushAll();
-    expect(dialog.textContent).toContain("нажмите «Проверить сейчас»");
-  } finally { await unmount(component); }
-});
-
-it("disables draft-discarding playbook buttons while editing and re-enables them after closing", async () => {
-  const { component, view, refresh, button, dialog } = await open();
-  try {
-    view.enabled = true;
-    const book = { id: "p1", name: "Daily", version: 2, text: "Check items" };
-    view.playbooks = [book];
-    view.inboxTargets = [{ bindingId: "proj", name: "Tasks" }];
-    view.rules = [
-      {
-        id: "r-act", sessionId: summary.id, revision: 2, state: "active", alert: "changed",
-        spec: { reason: "Active rule", zone: "UTC", at: "09:00", daily: true, bindingId: "proj", playbookId: "p1", playbookVersion: 2 },
-        instruction: book, grant: { limit: 2, remaining: 2, created: 0, revoked: false },
-      },
-    ];
-    await refresh();
-
-    // 1. Open instruction draft form: destructive transitions disabled, non-destructive actions & regular schedule stay enabled.
-    button("Изменить текст").click();
-    await flushAll();
-    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
-    textArea.value = "Мой черновик инструкции";
-    textArea.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushAll();
-
-    expect(button("Новая инструкция").disabled).toBe(true);
-    expect(button("Изменить правило · v2").disabled).toBe(true);
-    expect(button("Пауза").disabled).toBe(false);
-    expect(button("Проверить сейчас").disabled).toBe(false);
-    expect(button("Отменить").disabled).toBe(false);
-    expect(button("Скрыть сигнал об обновлениях").disabled).toBe(false);
-    expect(button("Новое поручение").disabled).toBe(false);
-
-    // Regular schedule open -> back keeps instruction draft intact.
-    button("Новое поручение").click();
-    await flushAll();
-    button("К списку").click();
-    await flushAll();
-    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Мой черновик инструкции");
-
-    // Closing editor re-enables playbook transitions.
-    button("Закрыть форму").click();
-    await flushAll();
-    expect(button("Новая инструкция").disabled).toBe(false);
-    expect(button("Изменить правило · v2").disabled).toBe(false);
-
-    // 2. Open schedule form: transitions disabled until exiting with Назад.
-    button("Ежедневно").click();
-    await flushAll();
-    expect(button("Новая инструкция").disabled).toBe(true);
-    expect(button("Изменить правило · v2").disabled).toBe(true);
-    button("Назад").click();
-    await flushAll();
-    expect(button("Новая инструкция").disabled).toBe(false);
-    expect(button("Изменить правило · v2").disabled).toBe(false);
-  } finally { await unmount(component); }
-});
-
-it("dismisses the affected inbox result and explains when its source item has been removed", async () => {
-  const { api, component, view, refresh, button, dialog } = await open();
-  try {
-    const book = { id: "p1", name: "Manual", version: 1, text: "Check" };
-    const stamp = "2027-01-01T10:00:00Z";
-    view.playbooks = [book];
-    view.problem = {
-      seq: 31, ruleId: "r2", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-fail",
-      playbook: book, dueAt: stamp, checkedAt: stamp, outcome: "playbook",
-      execution: { status: "failed", reason: "pi_turn_failed", turnId: "t-fail" },
-    };
-    view.results = [
-      view.problem,
-      {
-        seq: 20, ruleId: "r1", reason: "Inbox", trigger: "inbox", targetSessionId: "bg-rem",
-        projectName: "Tasks", object: { id: "A1", version: "1" }, playbook: book,
-        dueAt: stamp, checkedAt: stamp, outcome: "playbook",
-        execution: { status: "completed", deliveryState: "delivered", attemptId: "a1", turnId: "t1" },
-        followUp: { mode: "update", version: "2", playbookVersion: 1, reason: "item_removed" },
-      },
-    ];
-    await refresh();
-
-    expect(button("К проблемному ходу")).toBeDefined();
-    button("Скрыть этот сигнал").click();
-    await flushAll();
-    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
-      action: "dismiss", expectedSeq: view.seq, ruleId: "r2", resultSeq: 31,
-    });
-
-    const remCard = dialog.querySelector("#schedule-result-20")!;
-    expect(remCard.textContent).toContain("Разбор обновления недоступен · записи нет в zavod-inbox.json");
-    expect([...remCard.querySelectorAll("button")].find(b => b.textContent?.trim() === "Разобрать обновление")).toBeUndefined();
-  } finally { await unmount(component); }
-});
-
-it("refreshes follow-up offers only when owner work starts or clears", async () => {
+it("refreshes open dialog only when owner work starts or clears", async () => {
   const { component, api, setSummary } = await open();
   try {
     for (const field of ["queuedCount", "pendingDialogsCount", "runningSubagentCount"] as const) {
@@ -1278,7 +614,7 @@ it("refreshes follow-up offers only when owner work starts or clears", async () 
 it("refreshes open dialog on first turn and profile change without timers, unrelated fetches, or draft loss", async () => {
   const { api, component, view, setSummary, setProfile, button, dialog } = await open();
   try {
-    view.playbooks = [{ id: "p1", name: "Check", version: 1, text: "Inspect" }];
+    view.enabled = true;
     await setProfile({ nativeSessionId: undefined, modelId: "lab/fixture" });
 
     // Unrelated summary updates must not re-fetch schedules.
@@ -1288,8 +624,8 @@ it("refreshes open dialog on first turn and profile change without timers, unrel
 
     await setProfile({ nativeSessionId: "/tmp/s1.jsonl" });
     expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise + 1);
-    // Open instruction draft survives a live profile/readiness refresh.
-    button("Изменить текст").click();
+    // Open schedule draft survives a live profile/readiness refresh.
+    button("Новое поручение").click();
     await flushAll();
     const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
     textArea.value = "Несброшенный черновик";
@@ -1299,70 +635,11 @@ it("refreshes open dialog on first turn and profile change without timers, unrel
   } finally { await unmount(component); }
 });
 
-it("shows a late git init re-attach hint on watch creation only when attached non-Git folders exist", async () => {
-  const { component, view, refresh, button, dialog } = await open();
-  try {
-    const hint = "Если Git появился в папке позже, отсоедините проект и присоедините его снова.";
-    const dir = { bindingId: "dir-1", name: "folder" };
-    const repo = { bindingId: "repo-1", name: "app" };
-    view.enabled = true;
-    await refresh();
-    button("Следить за изменениями").click();
-    await flushAll();
-    expect(dialog.textContent).not.toContain(hint);
-
-    for (const [inbox, git, want] of [
-      [[dir], [], true],
-      [[dir, repo], [repo], true],
-      [[repo], [repo], false],
-    ] as const) {
-      view.inboxTargets = [...inbox];
-      view.gitTargets = [...git];
-      await refresh();
-      expect(dialog.textContent?.includes(hint)).toBe(want);
-    }
-
-    // Editing an existing watch hides the creation hint even with a non-Git folder attached.
-    button("К списку").click();
-    await flushAll();
-    view.inboxTargets = [dir, repo];
-    view.rules = [{
-      id: "w1", sessionId: summary.id, revision: 1, state: "active", nextAt: "2099-01-01T10:00:00Z",
-      spec: { bindingId: "repo-1", reason: "Watch", zone: "UTC", at: "2099-01-01T10:00", daily: false },
-      watch: { initialHead: "A", head: "A", projectName: "app", unavailable: false },
-    }];
-    await refresh();
-    button("Изменить").click();
-    await flushAll();
-    expect(dialog.textContent).not.toContain(hint);
-  } finally { await unmount(component); }
-});
-
-it("inserts the selected Git version into the working draft without sending a command", async () => {
-  const onQuote = vi.fn(() => true);
-  const { api, component, view, refresh, dialog } = await open(true, 7, "v1", undefined, { onQuote });
-  const head = "1".repeat(40);
-  try {
-    view.results = [11, 10].map((seq) => ({
-      ruleId: "watch", reason: "Release", outcome: "changed", seq, projectName: "One\nRepo",
-      head: seq === 10 ? head : "9".repeat(40), dueAt: "2027-01-01", checkedAt: "2027-01-01",
-    }));
-    await refresh();
-    const card = dialog.querySelector("#schedule-result-10")!;
-    const insert = [...card.querySelectorAll("button")].find(b => b.textContent?.trim() === "Добавить версию в черновик");
-    expect(onQuote).not.toHaveBeenCalled();
-    insert!.click();
-    await flushAll();
-    expect(onQuote).toHaveBeenCalledWith("work", summary.id, `Версия из наблюдения\n> Git HEAD · One Repo · ${head} · #10\n\n`);
-    expect(api.changeSchedule).not.toHaveBeenCalled();
-  } finally { await unmount(component); }
-});
-
 it("keeps a working delivery visible until the user can acknowledge the outcome", async () => {
   const { api, component, view, refresh, dialog } = await open();
   try {
     view.results = [{ ruleId: "r", reason: "Run checks", seq: 10, outcome: "reminder",
-      trigger: "continuation", checkedAt: "2027-01-01", dueAt: "2027-01-01", execution: { status: "delivered" } }];
+      checkedAt: "2027-01-01", dueAt: "2027-01-01", execution: { status: "delivered" } }];
     await refresh();
     const card = () => dialog.querySelector("#schedule-result-10")!;
     expect(card().textContent).not.toContain("Скрыть сигнал");

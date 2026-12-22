@@ -35,9 +35,6 @@ func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
 func (*stubStore) GetShellSession(context.Context, string, string) (domain.SessionSummary, error) {
 	return domain.SessionSummary{}, nil
 }
-func (*stubStore) ListShellUpserts(context.Context, string, string) ([]domain.SessionSummary, error) {
-	return nil, nil
-}
 func (*stubStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
 	return domain.ShellSnapshot{}, nil
 }
@@ -576,7 +573,6 @@ func TestConflictReasonParsingAndError(t *testing.T) {
 		{"restart_required", domain.ConflictReasonRestartRequired},
 		{"worktree_branch_busy", domain.ConflictReasonWorktreeBranchBusy},
 		{"schedule_limit", domain.ConflictReasonScheduleLimit},
-		{"playbook_limit", domain.ConflictReasonPlaybookLimit},
 	}
 	for _, tc := range valid {
 		got, ok := domain.ParseConflictReason(tc.raw)

@@ -21,7 +21,22 @@ func (e *Engine) activeScheduleTurn(id string) string {
 }
 
 func workScope(s domain.Session, state domain.SessionSchedules) string {
-	return fingerprint([]any{ownerScope(s), s.WorkspaceDir, state.InboxTargets})
+	type projectScope struct {
+		BindingID     string             `json:"bindingId"`
+		Name          string             `json:"name"`
+		CanonicalPath string             `json:"canonicalPath"`
+		Kind          domain.ProjectKind `json:"kind"`
+	}
+	projects := make([]projectScope, 0, len(state.Projects))
+	for _, p := range state.Projects {
+		projects = append(projects, projectScope{
+			BindingID:     p.BindingID,
+			Name:          p.Name,
+			CanonicalPath: p.CanonicalPath,
+			Kind:          p.Kind,
+		})
+	}
+	return fingerprint([]any{ownerScope(s), s.WorkspaceDir, projects})
 }
 
 func workTrigger(r domain.Schedule) domain.ScheduleSpec {
@@ -100,7 +115,7 @@ func (e *Engine) checkWorkTimer(ctx context.Context, state domain.SessionSchedul
 }
 
 func workMatches(s domain.Session, state domain.SessionSchedules, r domain.Schedule) bool {
-	return r.Spec.BindingID == "" && state.Enabled && !state.Archived && s.NativeSessionID != "" && s.PendingHandoffPath == "" &&
+	return state.Enabled && !state.Archived && s.NativeSessionID != "" && s.PendingHandoffPath == "" &&
 		workScope(s, state) == r.Work.Scope && (r.Watch == nil || hasReviewTarget(state, r.Spec))
 }
 
@@ -116,8 +131,6 @@ func (e *Engine) continueSchedule(ctx context.Context, state domain.SessionSched
 	}
 	u := domain.ScheduleUpdate{Enabled: true, Rule: r, Result: res}
 	var cmd domain.SubmitInputCmd
-	res.Trigger = "continuation"
-	res.Playbook = r.Instruction
 	r.AfterTurn = ""
 	switch {
 	case !workMatches(s, state, *r):
@@ -138,7 +151,6 @@ func (e *Engine) continueSchedule(ctx context.Context, state domain.SessionSched
 	default:
 		r.Work.Pending = nil
 		res.Execution = &domain.ScheduleExecution{Status: "preparing", AttemptID: newID(), TurnID: newID()}
-		res.TargetSessionID = s.ID
 		cmd, u.Input = scheduleInput(state, s.ID, res.Execution, workMessage(*res, r.Spec))
 	}
 	err = e.applyScheduleLocked(ctx, s.ID, intake, func(current domain.SessionSchedules) (domain.ScheduleUpdate, error) {
@@ -148,16 +160,13 @@ func (e *Engine) continueSchedule(ctx context.Context, state domain.SessionSched
 		return u, nil
 	})
 	if err == nil && u.Input != nil {
-		e.startObservationLocked(ctx, *r, *res, cmd, nil)
+		e.startObservationLocked(ctx, *r, *res, cmd)
 	}
 	return time.Time{}, err
 }
 
 func workMessage(res domain.ScheduleResult, spec domain.ScheduleSpec) string {
 	text := "Session task: " + res.Reason + "\nThis is the scheduled delivery of your user's instruction. Continue in this conversation. The server manages the schedule."
-	if b := res.Playbook; b != nil {
-		text += fmt.Sprintf("\nPlaybook %s v%d:\n%s", b.Name, b.Version, b.Text)
-	}
 	if res.ReviewURL != "" {
 		if spec.Condition != "" {
 			text += "\nOnly act on the listed replies matching this condition: " + spec.Condition

@@ -4,7 +4,6 @@ CREATE TABLE session_schedule_access (
     node_id TEXT NOT NULL,
     node_epoch TEXT NOT NULL,
     enabled INTEGER NOT NULL,
-    background TEXT NOT NULL DEFAULT '',
     seq INTEGER NOT NULL
 );
 
@@ -14,7 +13,6 @@ CREATE TABLE session_schedules (
     spec TEXT NOT NULL,
     state TEXT NOT NULL,
     watch TEXT NOT NULL DEFAULT '',
-    playback TEXT NOT NULL DEFAULT '',
     due_at INTEGER NOT NULL,
     alert TEXT NOT NULL DEFAULT '',
     seq INTEGER NOT NULL
@@ -45,24 +43,7 @@ CREATE INDEX schedule_turn ON stream_events(session_id,turn_id,seq) WHERE kind='
 CREATE INDEX schedule_unread ON session_schedule_results(session_id, CAST(json_extract(result,'$.execution.turnId') AS TEXT))
 WHERE signal='changed' AND json_extract(result,'$.execution.turnId') IS NOT NULL;
 
-CREATE TABLE session_playbooks (
-    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    instruction TEXT NOT NULL,
-    PRIMARY KEY(session_id,id,version)
-);
-CREATE TABLE playbook_attempts (
-    attempt_id TEXT PRIMARY KEY,
-    rule_id TEXT NOT NULL REFERENCES session_schedules(id) ON DELETE CASCADE,
-    charge INTEGER
-);
-CREATE INDEX playbook_budget ON playbook_attempts(rule_id, charge);
-
 -- +goose Down
-DROP TABLE playbook_attempts;
-DROP TABLE session_playbooks;
 DROP INDEX schedule_turn;
 DROP INDEX schedule_tool_history;
 DROP TABLE session_schedule_results;

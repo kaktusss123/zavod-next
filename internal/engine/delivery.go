@@ -424,14 +424,10 @@ func launchFailureCode(err error, fallback string) string {
 
 type directSendWork struct {
 	scheduleRule *domain.Schedule
-	inboxRef     *domain.InboxRef
-	inboxHash    string
-	inboxProject domain.ProjectRef
 	cmd          domain.SubmitInputCmd
 	session      domain.Session
 	rt           *sessionRuntime
 	stopGen      uint64
-	ownerStopGen uint64
 	turnID       string
 	paused       bool
 	attemptID    string
@@ -511,15 +507,6 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return nil
 	})
 
-	if work.inboxRef != nil {
-		validate := guard.BeforeWrite
-		guard.BeforeWrite = func() error {
-			if err := validate(); err != nil {
-				return err
-			}
-			return e.verifyInboxSource(ctx, work)
-		}
-	}
 	if work.scheduleRule != nil {
 		marked := false
 		attempt := guard.WithWriteAttempt
@@ -559,12 +546,6 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	if errors.Is(outcome.Err, errScheduleRevoked) {
 		outcome.ErrorCode = "revoked"
 	}
-	if errors.Is(outcome.Err, errInboxUnavailable) {
-		outcome.ErrorCode = "source_unavailable"
-	}
-	if errors.Is(outcome.Err, errObservationChanged) {
-		outcome.ErrorCode = "source_changed"
-	}
 	state := normalizeDeliveryState(outcome.State)
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
@@ -585,7 +566,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	e.publishEventsBySession(finEvents...)
+	e.publishSessionAndShell(finEvents...)
 	var seq int64
 	for _, ev := range finEvents {
 		if ev.SessionID == cmd.SessionID {

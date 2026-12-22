@@ -289,7 +289,6 @@ type NodeInfo struct {
 }
 
 type Session struct {
-	Background             bool `json:"-"`
 	ID                     string
 	Title                  string
 	TitleManual            bool        `json:"-"`
@@ -323,7 +322,6 @@ type Session struct {
 }
 
 type SessionSummary struct {
-	Background           *Background      `json:",omitempty"`
 	Schedule             *ScheduleSummary `json:",omitempty"`
 	ScheduleSeq          *int64           `json:",omitempty"`
 	ScheduleAlert        string           `json:",omitempty"`
