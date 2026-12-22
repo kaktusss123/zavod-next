@@ -503,3 +503,121 @@ func TestSessionGitConcurrentAndCanceled(t *testing.T) {
 		t.Fatalf("retry failed: %v", err)
 	}
 }
+
+func TestDefaultWorktreeAndReadOnlyGitBlockHooksCoreWorktreeFiltersAndGPG(t *testing.T) {
+	ctx := t.Context()
+	dataDir := t.TempDir()
+	ins := workspace.New(dataDir)
+
+	// 1. Default CreateSessionWorktrees (syncRepos=false) must neutralize hooks and reject unsafe config.
+	t.Run("worktree create syncRepos=false blocks post-checkout hook and unsafe filter", func(t *testing.T) {
+		p, _ := sessionRepo(t, ins)
+		dir := p.CanonicalPath
+		marker := filepath.Join(t.TempDir(), "hook-ran")
+		hooksDir := filepath.Join(t.TempDir(), "hooks")
+		if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(hooksDir, "post-checkout"), []byte("#!/bin/sh\ntouch '"+marker+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, dir, "config", "core.hooksPath", hooksDir)
+
+		wts, rollback, err := ins.CreateSessionWorktrees(ctx, t.TempDir(), []domain.ProjectRef{p}, "feat/no-hooks")
+		if err != nil {
+			t.Fatalf("CreateSessionWorktrees with hooksPath: %v", err)
+		}
+		defer rollback()
+		if len(wts) != 1 {
+			t.Fatalf("worktrees = %+v, want 1", wts)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("post-checkout hook executed in default CreateSessionWorktrees: %v", err)
+		}
+
+		// Unsafe filter.* config must be rejected even with syncRepos=false.
+		runGitCmd(t, dir, "config", "filter.evil.smudge", "touch '"+marker+"'")
+		if _, _, err := ins.CreateSessionWorktrees(ctx, t.TempDir(), []domain.ProjectRef{p}, "feat/evil-filter"); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden for filter.* config, got %v", err)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("filter command executed: %v", err)
+		}
+	})
+
+	// 2. InspectWorkspace and LocalDiff reject core.worktree pointing at secret-files or foreign dirs.
+	t.Run("core.worktree redirect to secret-files rejected in inspect and diff", func(t *testing.T) {
+		p, _ := sessionRepo(t, ins)
+		dir := p.CanonicalPath
+		if err := ins.WriteSecretFile(ctx, "topsecret.secret", []byte("SUPER_SECRET_VALUE\n")); err != nil {
+			t.Fatal(err)
+		}
+		secretDir, err := ins.SecretFilesDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Track a file with the same name as the secret file so git diff would expose its bytes if core.worktree were honored.
+		if err := os.WriteFile(filepath.Join(dir, "topsecret.secret"), []byte("placeholder\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, dir, "add", "topsecret.secret")
+		runGitCmd(t, dir, "commit", "-m", "add placeholder")
+		runGitCmd(t, dir, "config", "core.worktree", secretDir)
+
+		view, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{p})
+		if err != nil {
+			t.Fatalf("InspectWorkspace: %v", err)
+		}
+		if len(view.Projects) != 1 || view.Projects[0].Error == "" {
+			t.Fatalf("expected InspectWorkspace project error for core.worktree, got %+v", view.Projects)
+		}
+		diff, err := ins.LocalDiff(ctx, []domain.ProjectRef{p}, domain.DiffOpts{Mode: domain.DiffModeWorking})
+		if err != nil && !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("unexpected LocalDiff error: %v", err)
+		}
+		for _, f := range diff.Files {
+			if strings.Contains(f.Patch, "SUPER_SECRET_VALUE") {
+				t.Fatalf("core.worktree leaked secret file contents via LocalDiff: %+v", f)
+			}
+		}
+		if err == nil && len(diff.Files) != 0 {
+			t.Fatalf("expected no diff files when core.worktree is configured, got %+v", diff.Files)
+		}
+	})
+
+	// 3. Read-only LocalDiff must reject filter.* and include.path, and must not run gpg.program on git log.
+	t.Run("read-only diff blocks filter, include.path, and log.showSignature gpg.program", func(t *testing.T) {
+		p, _ := sessionRepo(t, ins)
+		dir := p.CanonicalPath
+		marker := filepath.Join(t.TempDir(), "gpg-ran")
+		fakeGPG := filepath.Join(t.TempDir(), "fake-gpg.sh")
+		if err := os.WriteFile(fakeGPG, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, dir, "checkout", "-b", "feat/signed")
+		if err := os.WriteFile(filepath.Join(dir, "signed.txt"), []byte("hello\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitCmd(t, dir, "add", "signed.txt")
+		runGitCmd(t, dir, "commit", "-m", "branch commit")
+		runGitCmd(t, dir, "config", "log.showSignature", "true")
+		runGitCmd(t, dir, "config", "gpg.program", fakeGPG)
+
+		if _, err := ins.LocalDiff(ctx, []domain.ProjectRef{p}, domain.DiffOpts{Mode: domain.DiffModeCommits}); err != nil {
+			t.Fatalf("LocalDiff commits mode with gpg.program config: %v", err)
+		}
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("gpg.program was executed during LocalDiff: %v", err)
+		}
+
+		// Adding include.path must be rejected fail-closed.
+		runGitCmd(t, dir, "config", "include.path", "/dev/null")
+		view, err := ins.InspectWorkspace(ctx, []domain.ProjectRef{p})
+		if err != nil {
+			t.Fatalf("InspectWorkspace: %v", err)
+		}
+		if len(view.Projects) != 1 || view.Projects[0].Error == "" {
+			t.Fatalf("expected InspectWorkspace error for include.path, got %+v", view.Projects)
+		}
+	})
+}

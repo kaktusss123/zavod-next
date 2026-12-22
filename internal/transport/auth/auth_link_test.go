@@ -227,7 +227,11 @@ func TestHandleStatusBearerCookieLoopbackAndRevokedMatrix(t *testing.T) {
 
 	queryStatus := func(h *auth.Handlers, remoteAddr, bearer string, cookieVal string) map[string]any {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/auth/status", nil)
+		target := "http://zavod.example.test/api/auth/status"
+		if strings.HasPrefix(remoteAddr, "127.0.0.1:") || strings.HasPrefix(remoteAddr, "[::1]:") {
+			target = "http://127.0.0.1:7420/api/auth/status"
+		}
+		req := httptest.NewRequest(http.MethodGet, target, nil)
 		req.RemoteAddr = remoteAddr
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)

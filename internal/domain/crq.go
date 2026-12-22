@@ -276,6 +276,9 @@ func ValidateAndNormalizeForgeConfig(cfg NodeForgeConfig) (NodeForgeConfig, erro
 			if key == "" || !isValidEnvKey(key) {
 				return NodeForgeConfig{}, fmt.Errorf("%w: invalid environment variable name %q", ErrBadRequest, k)
 			}
+			if isDisallowedForgeEnvOverride(key) {
+				return NodeForgeConfig{}, fmt.Errorf("%w: disallowed environment variable override %q", ErrBadRequest, key)
+			}
 			if strings.ContainsAny(v, "\x00\r\n") {
 				return NodeForgeConfig{}, fmt.Errorf("%w: invalid environment variable value for %q", ErrBadRequest, key)
 			}
@@ -287,6 +290,20 @@ func ValidateAndNormalizeForgeConfig(cfg NodeForgeConfig) (NodeForgeConfig, erro
 		}
 	}
 	return out, nil
+}
+
+func isDisallowedForgeEnvOverride(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "GIT_CONFIG_") {
+		return true
+	}
+	switch upper {
+	case "PATH", "BASH_ENV", "ENV", "IFS", "CDPATH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
+		"EDITOR", "VISUAL", "PAGER", "GH_EDITOR", "GLAB_EDITOR", "BROWSER":
+		return true
+	default:
+		return false
+	}
 }
 
 func isValidEnvKey(key string) bool {

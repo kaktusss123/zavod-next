@@ -10,6 +10,8 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
 
+const spaCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
 // NewSPAHandler serves static assets from staticFS and falls back to index.html for client-side routes.
 // Requests under /api or /api/ are never served by the SPA fallback and return a JSON 404.
 func NewSPAHandler(staticFS fs.FS) http.Handler {
@@ -19,8 +21,10 @@ func NewSPAHandler(staticFS fs.FS) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", spaCSP)
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			convert.WriteError(w, domain.ErrNotFound)
 			return

@@ -25,35 +25,39 @@ const (
 
 // ClientConfig configures the outbound peer tunnel client running on a remote node.
 type ClientConfig struct {
-	HubURL           string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
-	Credential       string
-	Engine           domain.EngineService
-	Hub              *Hub   // Optional local Hub to register the remote peer bidirectionally
-	PeerName         string // Optional fallback display name for the remote peer
-	OnRemoteNodeInfo func(info domain.NodeInfo)
-	HTTPClient       *http.Client
-	BaseBackoff      time.Duration
-	MaxBackoff       time.Duration
-	DialTimeout      time.Duration
-	WriteTimeout     time.Duration
-	Logger           *slog.Logger
+	HubURL            string // e.g. "https://home-vm:8443" or "ws://127.0.0.1:8080/api/peer/connect"
+	Credential        string
+	ExpectedHubNodeID string // Optional pinned Hub NodeID learned at join time
+	OutboundID        string // Optional stable identifier of the OutboundManager entry
+	Engine            domain.EngineService
+	Hub               *Hub   // Optional local Hub to register the remote peer bidirectionally
+	PeerName          string // Optional fallback display name for the remote peer
+	OnRemoteNodeInfo  func(info domain.NodeInfo)
+	HTTPClient        *http.Client
+	BaseBackoff       time.Duration
+	MaxBackoff        time.Duration
+	DialTimeout       time.Duration
+	WriteTimeout      time.Duration
+	Logger            *slog.Logger
 }
 
 // Client maintains an outbound WebSocket tunnel to the Hub with exponential backoff
 // and serves incoming RPC commands and shell/session subscriptions against the local EngineService.
 type Client struct {
-	wsURL            string
-	credential       string
-	engine           domain.EngineService
-	hub              *Hub
-	peerName         string
-	onRemoteNodeInfo func(info domain.NodeInfo)
-	httpClient       *http.Client
-	baseBackoff      time.Duration
-	maxBackoff       time.Duration
-	dialTimeout      time.Duration
-	writeTimeout     time.Duration
-	logger           *slog.Logger
+	wsURL             string
+	credential        string
+	expectedHubNodeID string
+	outboundID        string
+	engine            domain.EngineService
+	hub               *Hub
+	peerName          string
+	onRemoteNodeInfo  func(info domain.NodeInfo)
+	httpClient        *http.Client
+	baseBackoff       time.Duration
+	maxBackoff        time.Duration
+	dialTimeout       time.Duration
+	writeTimeout      time.Duration
+	logger            *slog.Logger
 
 	mu               sync.Mutex
 	activeConn       *websocket.Conn
@@ -95,20 +99,22 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		logger = slog.Default()
 	}
 	return &Client{
-		wsURL:            wsURL,
-		credential:       strings.TrimSpace(cfg.Credential),
-		engine:           cfg.Engine,
-		hub:              cfg.Hub,
-		peerName:         strings.TrimSpace(cfg.PeerName),
-		onRemoteNodeInfo: cfg.OnRemoteNodeInfo,
-		httpClient:       WithoutRedirects(cfg.HTTPClient),
-		baseBackoff:      baseBackoff,
-		maxBackoff:       maxBackoff,
-		dialTimeout:      dialTimeout,
-		writeTimeout:     writeTimeout,
-		logger:           logger,
-		connectCh:        make(chan struct{}),
-		firstAttemptCh:   make(chan struct{}),
+		wsURL:             wsURL,
+		credential:        strings.TrimSpace(cfg.Credential),
+		expectedHubNodeID: strings.TrimSpace(cfg.ExpectedHubNodeID),
+		outboundID:        strings.TrimSpace(cfg.OutboundID),
+		engine:            cfg.Engine,
+		hub:               cfg.Hub,
+		peerName:          strings.TrimSpace(cfg.PeerName),
+		onRemoteNodeInfo:  cfg.OnRemoteNodeInfo,
+		httpClient:        WithoutRedirects(cfg.HTTPClient),
+		baseBackoff:       baseBackoff,
+		maxBackoff:        maxBackoff,
+		dialTimeout:       dialTimeout,
+		writeTimeout:      writeTimeout,
+		logger:            logger,
+		connectCh:         make(chan struct{}),
+		firstAttemptCh:    make(chan struct{}),
 	}, nil
 }
 
@@ -338,6 +344,15 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	negotiatedFileStreams := ackInfo.FileStreams && ackInfo.BinaryFrames
 
 	if ackInfo.NodeInfo != nil {
+		remoteID := strings.TrimSpace(ackInfo.NodeInfo.NodeID)
+		if strings.EqualFold(remoteID, "local") {
+			_ = conn.Close(websocket.StatusPolicyViolation, "reserved remote node id")
+			return fmt.Errorf("%w: remote hub advertised reserved nodeId %q", domain.ErrBadRequest, remoteID)
+		}
+		if c.expectedHubNodeID != "" && remoteID != c.expectedHubNodeID {
+			_ = conn.Close(websocket.StatusPolicyViolation, "remote node id mismatch")
+			return fmt.Errorf("%w: remote hub advertised nodeId %q, expected %q", domain.ErrForbidden, remoteID, c.expectedHubNodeID)
+		}
 		cp := *ackInfo.NodeInfo
 		c.mu.Lock()
 		c.remoteInfo = &cp
@@ -360,7 +375,7 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 		if remoteInfo.Name == "" && c.peerName != "" {
 			remoteInfo.Name = c.peerName
 		}
-		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, binaryFrames, negotiatedHistoryPages, negotiatedFileStreams, c.engine, func() {
+		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, c.outboundID, binaryFrames, negotiatedHistoryPages, negotiatedFileStreams, c.engine, func() {
 			c.setConnected(conn, true)
 		})
 	}

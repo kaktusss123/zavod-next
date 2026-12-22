@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/auth"
+	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 	httpapi "github.com/kaktusss123/zavod-next/internal/transport/http"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
 	"github.com/kaktusss123/zavod-next/internal/transport/ws"
@@ -160,6 +163,7 @@ func NewServer(cfg Config) (*Server, error) {
 
 	r := chi.NewRouter()
 	r.Use(noStoreAPI)
+	r.Use(guardHTTPOriginAndHost(cfg.TrustedLAN))
 
 	// Unauthenticated / credential-specific transport endpoints:
 	peerOnly := chi.NewRouter()
@@ -212,13 +216,84 @@ func NewServer(cfg Config) (*Server, error) {
 
 func noStoreAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+		if isAPIPath(r.URL.Path) {
 			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("X-Frame-Options", "DENY")
 			w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isAPIPath(path string) bool {
+	return path == "/api" || strings.HasPrefix(path, "/api/")
+}
+
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func requestOrigin(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+// guardHTTPOriginAndHost blocks DNS rebinding on the unencrypted loopback listener
+// and enforces same-origin browser metadata on all mutating /api/* requests.
+func guardHTTPOriginAndHost(trustedLAN bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS == nil && !trustedLAN && auth.IsLoopbackRequest(r) && !auth.IsLoopbackHost(r.Host) {
+				convert.WriteError(w, domain.ErrForbidden)
+				return
+			}
+			if isAPIPath(r.URL.Path) && isMutatingMethod(r.Method) {
+				sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+				if sfs != "" && sfs != "same-origin" && sfs != "none" {
+					convert.WriteError(w, domain.ErrForbidden)
+					return
+				}
+				expectedOrigin := requestOrigin(r)
+				if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+					if !strings.EqualFold(origin, expectedOrigin) {
+						convert.WriteError(w, domain.ErrForbidden)
+						return
+					}
+				} else if sfs == "" {
+					if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+						u, err := url.Parse(ref)
+						if err != nil || u.Scheme == "" || u.Host == "" || !strings.EqualFold(u.Scheme+"://"+u.Host, expectedOrigin) {
+							convert.WriteError(w, domain.ErrForbidden)
+							return
+						}
+					}
+				}
+				if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+					mediaType, _, err := mime.ParseMediaType(ct)
+					if err != nil {
+						convert.WriteError(w, domain.ErrForbidden)
+						return
+					}
+					switch strings.ToLower(mediaType) {
+					case "text/plain", "application/x-www-form-urlencoded":
+						convert.WriteError(w, domain.ErrForbidden)
+						return
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // SetOutboundManager wires an OutboundManager into the server's peer management HTTP endpoints

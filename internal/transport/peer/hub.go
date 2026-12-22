@@ -3,8 +3,10 @@ package peer
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -572,6 +574,10 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 			}
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(peerRecord.PeerID), "local") {
+		_ = conn.Close(websocket.StatusPolicyViolation, "reserved peer node id")
+		return
+	}
 	if hubNodeID != "" && peerRecord.PeerID == hubNodeID {
 		_ = conn.Close(websocket.StatusPolicyViolation, "cannot connect a node to itself")
 		return
@@ -626,6 +632,13 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 		return
 	}
 	prev := h.peers[peerRecord.PeerID]
+	if prev != nil && prev.outbound {
+		h.mu.Unlock()
+		h.revokeMu.Unlock()
+		pc.writeMu.Unlock()
+		_ = conn.Close(websocket.StatusPolicyViolation, "peer node id conflict")
+		return
+	}
 	if prev != nil && prev.handshaking {
 		h.mu.Unlock()
 		h.revokeMu.Unlock()
@@ -693,6 +706,7 @@ func (h *Hub) serveOutboundConn(
 	ctx context.Context,
 	conn *websocket.Conn,
 	remoteInfo domain.NodeInfo,
+	outboundID string,
 	binaryFrames bool,
 	historyPages bool,
 	fileStreams bool,
@@ -718,6 +732,7 @@ func (h *Hub) serveOutboundConn(
 
 	pc := newPeerConnWithContext(ctx, h, remoteInfo.NodeID, "", conn, remoteInfo)
 	pc.outbound = true
+	pc.outboundID = strings.TrimSpace(outboundID)
 	pc.binaryFrames = binaryFrames
 	pc.historyPages = historyPages && binaryFrames
 	pc.fileStreams = fileStreams && binaryFrames
@@ -733,6 +748,14 @@ func (h *Hub) serveOutboundConn(
 		return domain.ErrNodeOffline
 	}
 	prev := h.peers[remoteInfo.NodeID]
+	if prev != nil && (!prev.outbound || (pc.outboundID != "" && prev.outboundID != "" && prev.outboundID != pc.outboundID)) {
+		h.mu.Unlock()
+		h.eventMu.Unlock()
+		pc.stop()
+		pc.cancel()
+		_ = conn.Close(websocket.StatusPolicyViolation, "peer node id conflict")
+		return fmt.Errorf("%w: peer nodeId %q already belongs to another connection", domain.ErrConflict, remoteInfo.NodeID)
+	}
 	var retired []*peerConn
 	if prev != nil {
 		if prev.previous != nil && prev.previous.stop() {

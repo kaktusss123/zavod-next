@@ -158,7 +158,12 @@ func (h *peerHandlers) HandleConnectPeer(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req peer.ConnectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			convert.WriteError(w, domain.ErrPayloadTooLarge)
+			return
+		}
 		convert.WriteError(w, fmt.Errorf("%w: invalid JSON body", domain.ErrBadRequest))
 		return
 	}

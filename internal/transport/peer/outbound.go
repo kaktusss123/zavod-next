@@ -599,18 +599,20 @@ func (m *OutboundManager) newClient(cfg OutboundPeerConfig, onRemoteInfo func(do
 		return nil, err
 	}
 	return NewClient(ClientConfig{
-		HubURL:           cfg.HubURL,
-		Credential:       cfg.Credential,
-		Engine:           m.engine,
-		Hub:              m.hub,
-		PeerName:         cfg.Name,
-		OnRemoteNodeInfo: onRemoteInfo,
-		HTTPClient:       client,
-		BaseBackoff:      m.baseBackoff,
-		MaxBackoff:       m.maxBackoff,
-		DialTimeout:      m.dialTimeout,
-		WriteTimeout:     m.writeTimeout,
-		Logger:           m.logger,
+		HubURL:            cfg.HubURL,
+		Credential:        cfg.Credential,
+		ExpectedHubNodeID: cfg.HubNodeID,
+		OutboundID:        cfg.ID,
+		Engine:            m.engine,
+		Hub:               m.hub,
+		PeerName:          cfg.Name,
+		OnRemoteNodeInfo:  onRemoteInfo,
+		HTTPClient:        client,
+		BaseBackoff:       m.baseBackoff,
+		MaxBackoff:        m.maxBackoff,
+		DialTimeout:       m.dialTimeout,
+		WriteTimeout:      m.writeTimeout,
+		Logger:            m.logger,
 	})
 }
 

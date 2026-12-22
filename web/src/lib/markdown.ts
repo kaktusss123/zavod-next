@@ -439,11 +439,11 @@ function agentFilePath(href: string): string | undefined {
   return /^(?:sandbox:|file:\/\/)(\/(?!\/).*)$/i.exec(href)?.[1];
 }
 
-// A local image inside a link contributes its label, never a nested anchor.
+// Images inside links contribute their text label, never a nested anchor or auto-fetched <img>.
 function linkLabelToken(token: Token): Token {
   if (token.type === "image") {
     const path = agentFilePath(token.href);
-    return path ? { type: "text", raw: token.raw, text: token.text || path } : token;
+    return { type: "text", raw: token.raw, text: token.text || path || token.href };
   }
   if ("tokens" in token && token.tokens) {
     return { ...token, tokens: token.tokens.map(linkLabelToken) };
@@ -464,13 +464,26 @@ const markdownParser = new Marked({
     },
     image(this, image: Tokens.Image) {
       const path = agentFilePath(image.href);
-      if (!path) return false;
-      const text = image.text || path;
-      return this.link({
-        ...image,
-        type: "link",
-        tokens: [{ type: "text", raw: text, text }],
-      });
+      if (path) {
+        const text = image.text || path;
+        return this.link({
+          ...image,
+          type: "link",
+          tokens: [{ type: "text", raw: text, text }],
+        });
+      }
+      // Never auto-fetch remote or arbitrary Markdown images on render (prevents zero-click
+      // data exfiltration via prompt-injected image URLs). Render safe http(s) URLs as links.
+      const classified = classifyMarkdownHref(image.href);
+      if (classified.kind === "external") {
+        const text = image.text || image.href;
+        return this.link({
+          ...image,
+          type: "link",
+          tokens: [{ type: "text", raw: text, text }],
+        });
+      }
+      return escapeHtml(image.text || "");
     },
     link(this, { href: destination, title, tokens }: Tokens.Link): string {
       const href = agentFilePath(destination) ?? destination;
@@ -533,7 +546,20 @@ function getPurifier(): DOMPurifyInstance | null {
 const SANITIZE_CONFIG: DOMPurifyConfig = {
   USE_PROFILES: { html: true },
   ADD_ATTR: ["data-zavod-file-href", "data-zavod-code-copy"],
-  FORBID_TAGS: ["style", "iframe", "object", "embed", "form", "script"],
+  FORBID_TAGS: [
+    "style",
+    "iframe",
+    "object",
+    "embed",
+    "form",
+    "script",
+    "img",
+    "picture",
+    "source",
+    "audio",
+    "video",
+    "track",
+  ],
   FORBID_ATTR: ["style"],
 };
 

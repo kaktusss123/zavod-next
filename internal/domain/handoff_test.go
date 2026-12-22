@@ -161,3 +161,60 @@ func TestResolveHandoffPermissionModeNonEscalating(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionModeExceeds(t *testing.T) {
+	t.Parallel()
+
+	agyCaps := Capabilities{
+		Harness:               "agy",
+		PermissionModes:       []string{"plan", "default", "accept-edits", "auto", PermissionModeZavodAutoApprove},
+		DefaultPermissionMode: "default",
+		PermissionModeKinds: map[string]PermissionModeKind{
+			"plan":                         PermissionModeKindPlan,
+			"default":                      PermissionModeKindManual,
+			"accept-edits":                 PermissionModeKindAcceptEdits,
+			"auto":                         PermissionModeKindAutomatic,
+			PermissionModeZavodAutoApprove: PermissionModeKindZavodAutoApprove,
+		},
+	}
+	codexCaps := Capabilities{
+		Harness:               "codex",
+		PermissionModes:       []string{"read-only", "on-request", "auto", "never"},
+		DefaultPermissionMode: "on-request",
+		PermissionModeKinds: map[string]PermissionModeKind{
+			"read-only":  PermissionModeKindReadOnly,
+			"on-request": PermissionModeKindWorkspaceOnRequest,
+			"auto":       PermissionModeKindAutomatic,
+			"never":      PermissionModeKindUnrestricted,
+		},
+	}
+	piCaps := Capabilities{Harness: "pi"}
+
+	cases := []struct {
+		name    string
+		target  string
+		dstCaps Capabilities
+		source  string
+		srcCaps Capabilities
+		want    bool
+	}{
+		{"same mode allowed", "on-request", codexCaps, "on-request", codexCaps, false},
+		{"more restrictive mode allowed", "read-only", codexCaps, "on-request", codexCaps, false},
+		{"read-only to on-request blocked", "on-request", codexCaps, "read-only", codexCaps, true},
+		{"read-only omitting target uses default and is blocked", "", codexCaps, "read-only", codexCaps, true},
+		{"on-request to never blocked", "never", codexCaps, "on-request", codexCaps, true},
+		{"auto to zavod-auto-approve blocked", PermissionModeZavodAutoApprove, agyCaps, "auto", agyCaps, true},
+		{"zavod-auto-approve to zavod-auto-approve allowed", PermissionModeZavodAutoApprove, agyCaps, PermissionModeZavodAutoApprove, agyCaps, false},
+		{"read-only to unprompted pi blocked", "", piCaps, "read-only", codexCaps, true},
+		{"on-request to pi remains allowed", "", piCaps, "on-request", codexCaps, false},
+		{"literal never blocked even when kinds missing", "never", Capabilities{Harness: "codex"}, "workspace", Capabilities{Harness: "codex"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := PermissionModeExceeds(tc.target, tc.dstCaps, tc.source, tc.srcCaps); got != tc.want {
+				t.Fatalf("PermissionModeExceeds(%q, %q) = %v, want %v", tc.target, tc.source, got, tc.want)
+			}
+		})
+	}
+}

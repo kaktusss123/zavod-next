@@ -47,7 +47,7 @@ func TestHealthReportsLocalActivity(t *testing.T) {
 			if _, _, err := node.store.UpdateSessionRuntime(t.Context(), session.Session.ID, tc.status, nil); err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7420/api/health", nil)
 			req.RemoteAddr = "127.0.0.1:46251"
 			resp := httptest.NewRecorder()
 			server.ServeHTTP(resp, req)

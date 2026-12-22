@@ -216,8 +216,8 @@ type PeerJoinResponse struct {
 // HandlePeerJoin atomically consumes a one-time peer invite and returns a revocable peer credential.
 func (h *Handlers) HandlePeerJoin(w http.ResponseWriter, r *http.Request) {
 	var req PeerJoinRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		convert.WriteError(w, fmt.Errorf("%w: invalid JSON body", domain.ErrBadRequest))
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		convert.WriteError(w, err)
 		return
 	}
 
@@ -262,8 +262,8 @@ type CreatePeerInviteResponse struct {
 // HandleCreatePeerInvite creates a one-time peer invite (operator-authenticated).
 func (h *Handlers) HandleCreatePeerInvite(w http.ResponseWriter, r *http.Request) {
 	var req CreatePeerInviteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		convert.WriteError(w, fmt.Errorf("%w: invalid JSON body", domain.ErrBadRequest))
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		convert.WriteError(w, err)
 		return
 	}
 	var ttl time.Duration

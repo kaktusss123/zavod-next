@@ -109,6 +109,57 @@ func permissionModeStrictnessRank(kind PermissionModeKind) (int, bool) {
 	}
 }
 
+func isUnrestrictedPermissionModeLiteral(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "never", PermissionModeZavodAutoApprove, "danger-full-access", "bypass", "yolo":
+		return true
+	default:
+		return false
+	}
+}
+
+// PermissionModeExceeds reports whether targetMode on targetCaps represents a
+// more permissive execution policy than sourceMode on sourceCaps.
+func PermissionModeExceeds(
+	targetMode string,
+	targetCaps Capabilities,
+	sourceMode string,
+	sourceCaps Capabilities,
+) bool {
+	effectiveTarget := strings.TrimSpace(targetMode)
+	if effectiveTarget == "" {
+		effectiveTarget = strings.TrimSpace(targetCaps.DefaultPermissionMode)
+	}
+	effectiveSource := strings.TrimSpace(sourceMode)
+	if effectiveSource == "" {
+		effectiveSource = strings.TrimSpace(sourceCaps.DefaultPermissionMode)
+	}
+
+	sourceKind, hasSource := sourceCaps.PermissionModeKinds[effectiveSource]
+	targetKind, hasTarget := targetCaps.PermissionModeKinds[effectiveTarget]
+	if hasSource && hasTarget {
+		if targetKind == PermissionModeKindZavodAutoApprove && sourceKind != PermissionModeKindZavodAutoApprove {
+			return true
+		}
+		sourceRank, sOK := permissionModeStrictnessRank(sourceKind)
+		targetRank, tOK := permissionModeStrictnessRank(targetKind)
+		if sOK && tOK {
+			return targetRank > sourceRank
+		}
+	}
+	// A read-only / plan caller must not escape into an unprompted harness with no permission modes.
+	if hasSource && !hasTarget && len(targetCaps.PermissionModes) == 0 &&
+		targetCaps.Harness != "" && !strings.EqualFold(targetCaps.Harness, sourceCaps.Harness) {
+		if sourceRank, ok := permissionModeStrictnessRank(sourceKind); ok && sourceRank == 0 {
+			return true
+		}
+	}
+	if effectiveTarget != "" && isUnrestrictedPermissionModeLiteral(effectiveTarget) && !strings.EqualFold(effectiveSource, effectiveTarget) {
+		return true
+	}
+	return false
+}
+
 // ResolveHandoffPermissionMode selects a permission mode supported by targetCaps
 // without silently escalating privileges relative to sourceMode on sourceCaps.
 // If requestedMode is explicitly supported by targetCaps, it is honored verbatim.

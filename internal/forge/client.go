@@ -421,9 +421,10 @@ func buildEnvFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvide
 	envMap := make(map[string]string, 64)
 	for _, entry := range os.Environ() {
 		k, v, ok := strings.Cut(entry, "=")
-		if ok && k != "" {
-			envMap[k] = v
+		if !ok || k == "" || isScrubbedForgeEnvKey(k) {
+			continue
 		}
+		envMap[k] = v
 	}
 	envMap["GIT_TERMINAL_PROMPT"] = "0"
 	envMap["NO_COLOR"] = "1"
@@ -456,6 +457,29 @@ func buildEnvFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvide
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+func isScrubbedForgeEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	for _, prefix := range []string{
+		"ZAVOD_", "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "ATLASSIAN_",
+		"LD_", "DYLD_",
+	} {
+		if strings.HasPrefix(upper, prefix) {
+			return true
+		}
+	}
+	for _, suffix := range []string{"_SECRET", "_PASSWORD", "_API_KEY", "_PRIVATE_KEY"} {
+		if strings.HasSuffix(upper, suffix) {
+			return true
+		}
+	}
+	switch upper {
+	case "BASH_ENV", "ENV", "IFS", "CDPATH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR":
+		return true
+	default:
+		return false
+	}
 }
 
 func isProxyEnvVar(upper string) bool {

@@ -90,3 +90,18 @@ func TestValidateAndNormalizeForgeConfigAllowsEmptyEnvUnset(t *testing.T) {
 		t.Fatalf("expected empty HTTPS_PROXY key to remain present, got (%q, %v)", val, ok)
 	}
 }
+
+func TestValidateAndNormalizeForgeConfigRejectsDangerousEnvOverrides(t *testing.T) {
+	for _, key := range []string{"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PATH", "BASH_ENV", "GIT_SSH_COMMAND", "GIT_CONFIG_PARAMETERS", "EDITOR"} {
+		_, err := ValidateAndNormalizeForgeConfig(NodeForgeConfig{
+			Providers: map[ForgeProvider]ForgeProviderConfig{
+				ForgeProviderGitLab: {
+					Env: map[string]string{key: "/tmp/evil"},
+				},
+			},
+		})
+		if err == nil {
+			t.Fatalf("expected disallowed env override %q to be rejected", key)
+		}
+	}
+}

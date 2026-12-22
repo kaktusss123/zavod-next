@@ -43,8 +43,14 @@ func TestNewSPAHandlerIndexNoCacheAndStaticAssets(t *testing.T) {
 			if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 				t.Fatalf("X-Frame-Options = %q, want DENY", got)
 			}
-			if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
-				t.Fatalf("Content-Security-Policy = %q, want frame-ancestors 'none'", got)
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
+			}
+			if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+				t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+			}
+			if got := rec.Header().Get("Content-Security-Policy"); got != spaCSP {
+				t.Fatalf("Content-Security-Policy = %q, want %q", got, spaCSP)
 			}
 		})
 	}
@@ -63,8 +69,14 @@ func TestNewSPAHandlerIndexNoCacheAndStaticAssets(t *testing.T) {
 		if got := rec.Header().Get("X-Frame-Options"); got != "DENY" {
 			t.Fatalf("static asset X-Frame-Options = %q, want DENY", got)
 		}
-		if got := rec.Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
-			t.Fatalf("static asset Content-Security-Policy = %q, want frame-ancestors 'none'", got)
+		if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+			t.Fatalf("static asset X-Content-Type-Options = %q, want nosniff", got)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Fatalf("static asset Referrer-Policy = %q, want no-referrer", got)
+		}
+		if got := rec.Header().Get("Content-Security-Policy"); got != spaCSP {
+			t.Fatalf("static asset Content-Security-Policy = %q, want %q", got, spaCSP)
 		}
 	})
 

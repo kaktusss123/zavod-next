@@ -492,3 +492,77 @@ func TestSubagentMCPDeliveryNotSentMarksFailedAndSkipsRewatch(t *testing.T) {
 		t.Fatalf("stream status after not_sent follow-up = %q, want completed", streamAfter.Status)
 	}
 }
+
+func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	node := newMCPTestNode(t, "local-sec-mcp", "Local Sec MCP", domain.NodeRoleLocal)
+	if err := node.server.StartSubagents(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	callerRes, err := node.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "Restricted Caller",
+		Harness:        "codex",
+		PermissionMode: "workspace",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := callerRes.Session
+
+	bridge, err := zavodmcp.Listen(nil, node.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge.SetRouter(node.server.NodeRouter)
+	bridge.SetSubagentCoordinator(node.server.Subagents)
+	t.Cleanup(bridge.Close)
+
+	client := connectMCPClientForSession(t, ctx, caller.WorkspaceDir, bridge.Path)
+
+	// 1. Patching permissionMode via zavod_control_session is strictly forbidden.
+	for _, mode := range []string{domain.PermissionModeZavodAutoApprove, "never", "full"} {
+		errMsg := callMCPError(t, ctx, client, "zavod_control_session", map[string]any{
+			"sessionId":      caller.ID,
+			"action":         "patch",
+			"permissionMode": mode,
+		})
+		if !strings.Contains(strings.ToLower(errMsg), "not permitted") && !strings.Contains(strings.ToLower(errMsg), "forbidden") {
+			t.Fatalf("patch permissionMode=%q error = %q, want forbidden", mode, errMsg)
+		}
+	}
+
+	// 2. Creating a session with escalated unrestricted permissionMode is forbidden.
+	for _, mode := range []string{"never", domain.PermissionModeZavodAutoApprove} {
+		errMsg := callMCPError(t, ctx, client, "zavod_create_session", map[string]any{
+			"harness":        "codex",
+			"permissionMode": mode,
+		})
+		if !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+			t.Fatalf("create permissionMode=%q error = %q, want forbidden", mode, errMsg)
+		}
+	}
+
+	// 3. A subagent session cannot escape lineage/depth via kind="standard".
+	var subResp struct {
+		Session struct {
+			ID           string `json:"id"`
+			WorkspaceDir string `json:"workspaceDir"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, client, "zavod_create_session", map[string]any{
+		"kind":    "subagent",
+		"harness": "codex",
+	}, &subResp)
+
+	subClient := connectMCPClientForSession(t, ctx, subResp.Session.WorkspaceDir, bridge.Path)
+	stdErr := callMCPError(t, ctx, subClient, "zavod_create_session", map[string]any{
+		"kind":    "standard",
+		"harness": "codex",
+	})
+	if !strings.Contains(strings.ToLower(stdErr), "subagent") && !strings.Contains(strings.ToLower(stdErr), "forbidden") {
+		t.Fatalf("subagent creating standard session error = %q, want forbidden", stdErr)
+	}
+}
