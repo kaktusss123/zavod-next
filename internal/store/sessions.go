@@ -198,7 +198,7 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 		if err != nil {
 			return err
 		}
-		signals, err := scheduleSignals(ctx, tx, q, sessionID)
+		signals, err := scheduleSignals(ctx, q, sessionID)
 		if err != nil {
 			return err
 		}
@@ -236,7 +236,7 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return err
 		}
 
-		signals, err := scheduleSignals(ctx, tx, q, "")
+		signals, err := scheduleSignals(ctx, q, "")
 		if err != nil {
 			return err
 		}

@@ -929,7 +929,7 @@
             openSessionSchedules(item.nodeId, item.id);
             onSelect(item.nodeId, item.id, { preserveSnooze: true });
           }}
-          class="flex items-center justify-center rounded-[0.375rem] transition-colors hover:bg-white/[0.12] hover:text-white enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+          class="flex items-center justify-center rounded-sm transition-colors hover:bg-bg-active hover:text-text-primary enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
         >
           {#if item.schedule?.dailyAt}
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">

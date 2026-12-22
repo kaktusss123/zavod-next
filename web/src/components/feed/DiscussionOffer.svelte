@@ -185,7 +185,7 @@
     border-bottom: 1px solid var(--zavod-border-subtle);
     border-radius: max(0px, calc(var(--composer-top-radius) - 1px))
       max(0px, calc(var(--composer-top-radius) - 1px)) 0 0;
-    background: #131312;
+    background: var(--zavod-bg-panel);
     color: var(--zavod-text-secondary);
     overflow-wrap: anywhere;
   }
@@ -236,7 +236,7 @@
 
   .offer-target {
     font-weight: 560;
-    color: #deddd7;
+    color: var(--zavod-text-primary);
     white-space: nowrap;
   }
 
@@ -246,7 +246,7 @@
   }
 
   .offer-summary {
-    color: #a4a49d;
+    color: var(--zavod-text-muted);
   }
 
   .offer-perm-badge {
@@ -255,13 +255,13 @@
     gap: 0.2rem;
     flex: none;
     border-radius: 9999px;
-    border: 1px solid rgba(227, 163, 59, 0.32);
-    background: rgba(227, 163, 59, 0.1);
+    border: 1px solid var(--zavod-status-warning-border);
+    background: var(--zavod-status-warning-soft);
     padding: 0.0625rem 0.375rem;
     font-size: 0.6875rem;
     font-weight: 500;
     line-height: 0.95rem;
-    color: #e8c783;
+    color: var(--zavod-status-warning-text);
     white-space: nowrap;
   }
 
@@ -293,38 +293,38 @@
   }
 
   .offer-btn-dismiss {
-    border: 1px solid rgba(240, 236, 224, 0.08);
+    border: 1px solid var(--zavod-border-subtle);
     background: transparent;
-    color: #a4a49d;
+    color: var(--zavod-text-secondary);
   }
 
   .offer-btn-dismiss:hover:enabled {
-    background: rgba(240, 236, 224, 0.05);
-    border-color: rgba(240, 236, 224, 0.14);
+    background: var(--zavod-bg-hover);
+    border-color: var(--zavod-border-default);
     color: var(--zavod-text-primary);
   }
 
   .offer-btn-accept {
-    border: 1px solid rgba(240, 236, 224, 0.16);
-    background: rgba(240, 236, 224, 0.07);
-    color: #e8e7e1;
+    border: 1px solid var(--zavod-border-strong);
+    background: var(--zavod-bg-active);
+    color: var(--zavod-text-primary);
   }
 
   .offer-btn-accept:hover:enabled {
-    background: rgba(240, 236, 224, 0.13);
-    border-color: rgba(240, 236, 224, 0.24);
-    color: #ffffff;
+    background: var(--zavod-bg-elevated-hover);
+    border-color: var(--zavod-card-active-border);
+    color: var(--zavod-text-primary);
   }
 
   .offer-btn-accept.is-elevated {
-    border-color: rgba(227, 163, 59, 0.38);
-    background: rgba(227, 163, 59, 0.12);
-    color: #f0cf8c;
+    border-color: var(--zavod-status-warning-border);
+    background: var(--zavod-status-warning-soft);
+    color: var(--zavod-status-warning-text);
   }
 
   .offer-btn-accept.is-elevated:hover:enabled {
-    background: rgba(227, 163, 59, 0.2);
-    border-color: rgba(227, 163, 59, 0.5);
+    background: color-mix(in srgb, var(--zavod-status-warning) 20%, transparent);
+    border-color: var(--zavod-status-warning);
   }
 
   .offer-btn:disabled {
@@ -343,7 +343,7 @@
     border: 0;
     border-radius: 9999px;
     background: transparent;
-    color: #7b7b75;
+    color: var(--zavod-text-muted);
     cursor: pointer;
     transition:
       background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -352,8 +352,8 @@
 
   .offer-info-btn:hover,
   .offer-info-btn.is-open {
-    background: rgba(240, 236, 224, 0.08);
-    color: #deddd7;
+    background: var(--zavod-bg-active);
+    color: var(--zavod-text-primary);
   }
 
   .offer-details {
@@ -362,7 +362,7 @@
     padding-top: 0.4375rem;
     font-size: 0.75rem;
     line-height: 1.4;
-    color: #9e9e97;
+    color: var(--zavod-text-muted);
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
@@ -373,11 +373,11 @@
   }
 
   .offer-details-cond {
-    color: #b8b8b1;
+    color: var(--zavod-text-secondary);
   }
 
   .offer-details-label {
-    color: #82827c;
+    color: var(--zavod-text-faint);
     margin-right: 0.25rem;
   }
 
@@ -386,17 +386,17 @@
     display: flex;
     align-items: flex-start;
     gap: 0.375rem;
-    border: 1px solid rgba(239, 107, 96, 0.32);
-    border-radius: 0.5625rem;
+    border: 1px solid var(--zavod-status-danger-border);
+    border-radius: var(--zavod-radius-md);
     background: var(--zavod-status-danger-soft);
     padding: 0.375rem 0.5625rem;
     font-size: 0.75rem;
     line-height: 1.35;
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .offer :global(button:focus-visible) {
-    outline: 2px solid #eabd78;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 
@@ -455,7 +455,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .offer-btn {
+    .offer-btn,
+    .offer-info-btn {
       transition: none;
     }
   }

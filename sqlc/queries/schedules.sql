@@ -1,17 +1,24 @@
 -- name: ScheduleAccess :one
 SELECT * FROM session_schedule_access WHERE session_id = ?;
 
+-- name: RecordScheduleTurnOutcome :exec
+UPDATE session_schedule_results
+SET turn_status = sqlc.arg(turn_status), turn_error = sqlc.arg(turn_error)
+WHERE session_id = sqlc.arg(session_id)
+  AND signal = 'changed'
+  AND json_extract(result, '$.execution.turnId') IS NOT NULL
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = sqlc.arg(turn_id);
+
 -- name: SignalScheduleChange :exec
 UPDATE session_schedule_access SET seq=sqlc.arg(seq)
 WHERE session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
  -- In the original chat, invalidate stale dismissals on the outcome only.
  -- A start receipt can race the agent's first schedule edit.
- SELECT 1 FROM stream_events e JOIN session_schedule_results r ON r.session_id=e.session_id
- WHERE e.seq=sqlc.arg(seq) AND e.session_id=sqlc.arg(session_id) AND e.kind='turn'
-   AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.status')<>'started' END
+ SELECT 1 FROM session_schedule_results r
+ WHERE r.session_id=sqlc.arg(session_id)
    AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
-   AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=e.turn_id
+   AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=sqlc.arg(turn_id)
 );
 
 
@@ -55,11 +62,11 @@ WHERE session_schedules.session_id=excluded.session_id;
 INSERT INTO session_schedule_results(seq,session_id,result,watch_id,signal) VALUES (?, ?, ?, ?, ?);
 
 -- name: ListScheduleResults :many
-SELECT seq, result FROM session_schedule_results WHERE session_id=sqlc.arg(session_id)
+SELECT seq, result, turn_status, turn_error FROM session_schedule_results WHERE session_id=sqlc.arg(session_id)
  AND (CAST(sqlc.arg(before_seq) AS INTEGER)=0 OR seq<sqlc.arg(before_seq)) ORDER BY seq DESC LIMIT 100;
 
 -- name: ScheduleWatchResult :one
-SELECT result FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?;
+SELECT result, turn_status, turn_error FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?;
 
 -- name: SaveWatchMark :exec
 UPDATE session_schedule_results SET result=sqlc.arg(result), signal=CASE WHEN CAST(sqlc.arg(hide) AS INTEGER) THEN '' ELSE signal END
@@ -105,28 +112,21 @@ SELECT a.session_id, a.seq,
     AND EXISTS (SELECT 1 FROM node_meta n WHERE n.node_id=a.node_id AND n.node_epoch=a.node_epoch)
  ) AS TEXT) AS active_rules,
  CAST(COALESCE((
-   SELECT json_set(r.result,'$.seq',r.seq) FROM session_schedule_results r
+   SELECT json_object('seq',r.seq,'result',r.result,'turnStatus',r.turn_status,'turnError',r.turn_error)
+   FROM session_schedule_results r
    LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
    WHERE r.session_id=a.session_id AND r.signal='changed'
     AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
     AND (
-      EXISTS (
-        -- Seek one turn. Scanning a target's past failures once per unread result is quadratic.
-        SELECT 1 FROM stream_events e INDEXED BY schedule_turn
-        WHERE e.session_id=r.session_id
-         AND e.turn_id=CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)
-         AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
-           THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
-            AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
-            AND json_extract(e.payload_json,'$.deliveryEvidence') IS NULL
-           ELSE 0 END
-      )
+      r.turn_status IN ('failed','interrupted','uncertain')
+      OR d.state='uncertain'
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
       )
     )
    ORDER BY +r.seq DESC LIMIT 1),(
-   SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
+   SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN ''
+     ELSE json_object('seq',seq,'result',result,'turnStatus',turn_status,'turnError',turn_error) END
    FROM session_schedule_results
    -- Scope ordinary results to the displayed rule and use the partial watch index.
    WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'

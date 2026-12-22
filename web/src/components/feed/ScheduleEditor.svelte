@@ -100,7 +100,7 @@
     <label>{draft.base?.continuation ? "Поручение агенту в этом разговоре" : "Причина"}
       <textarea required rows={draft.base?.continuation ? 5 : 2} readonly={!!draft.base?.watch && !draft.base.continuation}
         placeholder="Например, проверить ответ команды" bind:value={draft.spec.reason}></textarea>
-      {#if tooLong}<span role="alert" class="text-status-danger">Поручение не сохранено. Сократите текст до 4000 символов.</span>{/if}
+      {#if tooLong}<span role="alert" class="text-status-danger-text">Поручение не сохранено. Сократите текст до 4000 символов.</span>{/if}
     </label>
     <div class="flex flex-wrap gap-2">
       {#if !draft.watch}
@@ -134,14 +134,14 @@
     {/if}
     {#if draft.spec.daily}<p>После перерыва машина проверит один раз. При переводе часов пропустит отсутствующее время и возьмёт первое из двух совпадений.</p>{/if}
     {#if unlinked}
-      <div role="alert" class="text-status-danger">
+      <div role="alert" class="rounded-md border border-status-danger-border bg-status-danger-soft px-3 py-2 text-xs text-status-danger-text">
         Связь с PR удалена.
         {draft.watch && draft.base ? "Для другого объекта создайте новое наблюдение." : "Выберите другое условие."}
       </div>
     {/if}
     {#if conflict}
-      <div role="alert" class="space-y-2 rounded-lg border border-status-danger/50 p-3">
-        <div class="text-status-danger">Поручение изменилось. Ваши правки сохранены в форме.</div>
+      <div role="alert" class="space-y-2 rounded-lg border border-status-danger-border bg-status-danger-soft p-3">
+        <div class="text-status-danger-text">Поручение изменилось. Ваши правки сохранены в форме.</div>
         {#if current && isOpenSchedule(current)}
           {@const spent = current.watch && draft.base?.nextAt && !current.nextAt}
           {@const dropOldDeadline = spent && draft.spec.at === draft.base?.spec.at && draft.spec.zone === draft.base?.spec.zone}

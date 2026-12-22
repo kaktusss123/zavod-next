@@ -21,11 +21,13 @@ CREATE INDEX schedules_by_session ON session_schedules(session_id, seq DESC);
 CREATE INDEX schedules_due ON session_schedules(due_at, id) WHERE state = 'active';
 
 CREATE TABLE session_schedule_results (
-    seq INTEGER PRIMARY KEY REFERENCES stream_events(seq) ON DELETE CASCADE,
+    seq INTEGER PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     watch_id TEXT NOT NULL DEFAULT '',
     signal TEXT NOT NULL DEFAULT '',
-    result TEXT NOT NULL
+    result TEXT NOT NULL,
+    turn_status TEXT NOT NULL DEFAULT '',
+    turn_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX schedule_history ON session_schedule_results(session_id, seq DESC);
 
@@ -37,14 +39,11 @@ WHERE kind = 'tool_call' AND CASE WHEN json_valid(payload_json)
 
 CREATE INDEX schedule_watch_signals ON session_schedule_results(watch_id, seq DESC) WHERE signal <> '';
 
-CREATE INDEX schedule_turn ON stream_events(session_id,turn_id,seq) WHERE kind='turn';
-
--- Find unread runs directly, then use schedule_turn for their latest event.
+-- Find unread runs directly by session and turn ID.
 CREATE INDEX schedule_unread ON session_schedule_results(session_id, CAST(json_extract(result,'$.execution.turnId') AS TEXT))
 WHERE signal='changed' AND json_extract(result,'$.execution.turnId') IS NOT NULL;
 
 -- +goose Down
-DROP INDEX schedule_turn;
 DROP INDEX schedule_tool_history;
 DROP TABLE session_schedule_results;
 DROP TABLE session_schedules;

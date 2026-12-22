@@ -628,7 +628,7 @@
         </p>
         <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.condition ?? spec.reason}</p>
       </div>
-      <button class="min-h-11 shrink-0 px-1 text-accent" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
+      <button type="button" class="min-h-11 shrink-0 cursor-pointer rounded-sm px-1.5 text-accent-text transition-colors hover:bg-bg-hover" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
     </div>
   </div>
 {/if}

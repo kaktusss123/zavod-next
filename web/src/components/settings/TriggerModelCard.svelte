@@ -243,7 +243,7 @@
     {#snippet control()}
       <div class="flex flex-wrap items-center gap-1.5">
         {#if node.capabilities.length > 0 || Boolean(currentHarness)}
-          <div class="inline-flex max-w-full items-center rounded-[0.4375rem] border border-border-default bg-bg-field p-[1px] transition-colors hover:border-border-strong">
+          <div class="inline-flex max-w-full items-center rounded-md border border-border-default bg-bg-field p-[1px] transition-colors hover:border-border-strong">
             <ComposerModelMenu
               bind:open={modelMenuOpen}
               mode="draft"

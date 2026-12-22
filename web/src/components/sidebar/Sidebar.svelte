@@ -673,7 +673,7 @@
           data-testid="snoozed-{group.key}-toggle"
           aria-expanded={expanded}
           onclick={() => toggleDrawer(group.key)}
-          class="flex w-full items-center justify-between gap-2 rounded-[0.3125rem] text-left text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          class="flex w-full items-center justify-between gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
             ? 'min-h-[44px] px-2'
             : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
         >
@@ -681,7 +681,7 @@
             <Icon name={expanded ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
             <span class="truncate">{group.label}</span>
           </span>
-          <span class="shrink-0 text-[0.75rem] tabular-nums text-text-muted">{group.items.length}</span>
+          <span class="shrink-0 text-xs tabular-nums text-text-muted">{group.items.length}</span>
         </button>
       </div>
       {#if expanded}
@@ -790,7 +790,7 @@
         aria-pressed={signalsOnly}
         aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${signals.schedules?.length}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
         onclick={() => { signalsOnly = !signalsOnly; }}
-        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-white/5 {signalsOnly ? 'bg-white/10' : ''} {isPhone ? 'h-11' : 'h-8'}"
+        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-bg-hover {signalsOnly ? 'bg-bg-active' : ''} {isPhone ? 'h-11' : 'h-8'}"
       >
         <Icon name={signalsOnly ? "x" : signals.scheduleFailure ? "triangle-alert" : "bell"} size={14} />
         <span>Сигналы</span>
@@ -805,7 +805,7 @@
     class="zavod-sidebar-body relative flex min-h-0 flex-1 flex-col overflow-hidden"
   >
   {#if phoneWait}
-    <button bind:this={waitBack} type="button" class="flex h-[var(--zavod-header-height)] shrink-0 items-center gap-2 border-b border-border-subtle px-4 text-sm text-[#e4e6e2] transition-colors hover:bg-bg-hover cursor-pointer"
+    <button bind:this={waitBack} type="button" class="flex h-[var(--zavod-header-height)] shrink-0 items-center gap-2 border-b border-border-subtle px-4 text-sm text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
       data-testid="phone-waits-back" aria-label="Назад к активным чатам"
       onclick={() => { phoneWaitOpen = false; void tick().then(() => waitButton?.focus()); }}>
       <Icon name="arrow-left" size={16} /> Отложенные <span class="text-xs tabular-nums text-text-muted">{waitCount}</span>

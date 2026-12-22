@@ -14,8 +14,40 @@ func pendingExecution(status string) bool {
 	return status == "preparing" || status == "dispatching" || status == "delivered"
 }
 
+// recordScheduleTurnEventTx persists terminal root turn outcomes directly onto
+// session_schedule_results and bumps schedule access seq while the turn event
+// is written, so signal queries and execution projection never depend on
+// uncompacted stream_events rows after history chunk sealing.
+func recordScheduleTurnEventTx(ctx context.Context, q *db.Queries, ev domain.StreamEvent) error {
+	if ev.StreamID != rootStreamID(ev.SessionID) || ev.TurnID == "" {
+		return nil
+	}
+	var tp domain.TurnEventPayload
+	if err := json.Unmarshal(ev.PayloadJSON, &tp); err != nil || tp.Status == "" || tp.Status == domain.TurnStatusStarted {
+		return nil
+	}
+	if tp.DeliveryAttemptID == "" && tp.DeliveryState == "" && tp.DeliveryEvidence == "" {
+		switch tp.Status {
+		case domain.TurnStatusCompleted, domain.TurnStatusFailed, domain.TurnStatusInterrupted, domain.TurnStatusUncertain:
+			if err := q.RecordScheduleTurnOutcome(ctx, db.RecordScheduleTurnOutcomeParams{
+				SessionID:  ev.SessionID,
+				TurnID:     ev.TurnID,
+				TurnStatus: string(tp.Status),
+				TurnError:  tp.ErrorCode,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	return q.SignalScheduleChange(ctx, db.SignalScheduleChangeParams{
+		SessionID: ev.SessionID,
+		TurnID:    ev.TurnID,
+		Seq:       ev.Seq,
+	})
+}
+
 // Delivery and completion are independent. Never infer success from an ACK.
-func projectExecution(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, run *domain.ScheduleExecution) error {
+func projectExecution(ctx context.Context, q *db.Queries, id string, run *domain.ScheduleExecution, turnStatus, turnError string) error {
 	if run == nil || run.AttemptID == "" {
 		return nil
 	}
@@ -37,24 +69,9 @@ func projectExecution(ctx context.Context, tx *sql.Tx, q *db.Queries, id string,
 	case domain.DeliveryStateNotSent:
 		run.Status, run.Reason = "blocked", a.ErrorCode
 	case domain.DeliveryStateDelivered:
-		var payload string
-		err = tx.QueryRowContext(ctx, `SELECT payload_json FROM stream_events WHERE session_id=? AND turn_id=? AND kind='turn'
- AND json_extract(payload_json,'$.deliveryAttemptId') IS NULL
- AND json_extract(payload_json,'$.deliveryState') IS NULL
- AND json_extract(payload_json,'$.deliveryEvidence') IS NULL
- AND json_extract(payload_json,'$.status') IN ('completed','failed','interrupted','uncertain')
- ORDER BY seq DESC LIMIT 1`, id, run.TurnID).Scan(&payload)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
+		if turnStatus != "" {
+			run.Status, run.Reason = turnStatus, turnError
 		}
-		if err != nil {
-			return err
-		}
-		var turn domain.TurnEventPayload
-		if err = json.Unmarshal([]byte(payload), &turn); err != nil {
-			return err
-		}
-		run.Status, run.Reason = string(turn.Status), turn.ErrorCode
 	}
 	return nil
 }

@@ -63,7 +63,27 @@ func scheduleToolHistory(ctx context.Context, q *db.Queries, sessionID string, i
 	})
 }
 
-func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
+type scheduleSignalRun struct {
+	Seq        int64  `json:"seq"`
+	Result     string `json:"result"`
+	TurnStatus string `json:"turnStatus"`
+	TurnError  string `json:"turnError"`
+}
+
+func decodeScheduleSignalRun(raw string) (domain.ScheduleResult, string, string, error) {
+	var envelope scheduleSignalRun
+	if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+		return domain.ScheduleResult{}, "", "", err
+	}
+	var res domain.ScheduleResult
+	if err := json.Unmarshal([]byte(envelope.Result), &res); err != nil {
+		return domain.ScheduleResult{}, "", "", err
+	}
+	res.Seq = envelope.Seq
+	return res, envelope.TurnStatus, envelope.TurnError, nil
+}
+
+func scheduleSignals(ctx context.Context, q *db.Queries, target string) (map[string]db.ListScheduleSignalsRow, error) {
 	rows, err := q.ListScheduleSignals(ctx, target)
 	if err != nil {
 		return nil, err
@@ -71,15 +91,15 @@ func scheduleSignals(ctx context.Context, tx *sql.Tx, q *db.Queries, target stri
 	signals := make(map[string]db.ListScheduleSignalsRow, len(rows))
 	for _, r := range rows {
 		if r.Alert != domain.ScheduleUnavailable && r.Run != "" {
-			var res domain.ScheduleResult
-			if err := json.Unmarshal([]byte(r.Run), &res); err != nil {
+			res, turnStatus, turnError, err := decodeScheduleSignalRun(r.Run)
+			if err != nil {
 				return nil, err
 			}
 			run := res.Execution
 			if run == nil {
 				return nil, domain.ErrConflict
 			}
-			if err := projectExecution(ctx, tx, q, r.SessionID, run); err != nil {
+			if err := projectExecution(ctx, q, r.SessionID, run, turnStatus, turnError); err != nil {
 				return nil, err
 			}
 			switch {
@@ -222,15 +242,15 @@ func (s *Store) ScheduleState(ctx context.Context, id string) (domain.SessionSch
 
 func (s *Store) ScheduleResult(ctx context.Context, sessionID, ruleID string, seq int64) (domain.ScheduleResult, error) {
 	var res domain.ScheduleResult
-	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
-		raw, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: sessionID, WatchID: ruleID, Seq: seq})
+	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+		row, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: sessionID, WatchID: ruleID, Seq: seq})
 		if err != nil {
 			return mapSQLiteErr(err, "read schedule result")
 		}
-		if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		if err := json.Unmarshal([]byte(row.Result), &res); err != nil {
 			return err
 		}
-		if err := projectExecution(ctx, tx, q, sessionID, res.Execution); err != nil {
+		if err := projectExecution(ctx, q, sessionID, res.Execution, row.TurnStatus, row.TurnError); err != nil {
 			return err
 		}
 		res.Seq = seq
@@ -241,8 +261,8 @@ func (s *Store) ScheduleResult(ctx context.Context, sessionID, ruleID string, se
 
 // The shell chooses a problem by priority, which may be outside the first
 // history page. Resolve that exact turn on the same read snapshot.
-func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.SessionSchedules) error {
-	signals, err := scheduleSignals(ctx, tx, q, state.SessionID)
+func loadProblem(ctx context.Context, q *db.Queries, state *domain.SessionSchedules) error {
+	signals, err := scheduleSignals(ctx, q, state.SessionID)
 	if err != nil {
 		return err
 	}
@@ -255,12 +275,12 @@ func loadProblem(ctx context.Context, tx *sql.Tx, q *db.Queries, state *domain.S
 	default:
 		return nil
 	}
-	var res domain.ScheduleResult
-	if err = json.Unmarshal([]byte(signal.Run), &res); err != nil {
+	res, turnStatus, turnError, err := decodeScheduleSignalRun(signal.Run)
+	if err != nil {
 		return err
 	}
 	state.Problem = &res
-	return projectExecution(ctx, tx, q, state.SessionID, res.Execution)
+	return projectExecution(ctx, q, state.SessionID, res.Execution, turnStatus, turnError)
 }
 
 func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (domain.SessionSchedules, error) {
@@ -286,7 +306,7 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 				// private delivery identifiers.
 				res.Execution = nil
 			}
-			if err := projectExecution(ctx, tx, q, id, res.Execution); err != nil {
+			if err := projectExecution(ctx, q, id, res.Execution, raw.TurnStatus, raw.TurnError); err != nil {
 				return err
 			}
 			res.Seq = raw.Seq
@@ -296,7 +316,7 @@ func (s *Store) SchedulePage(ctx context.Context, id string, before int64) (doma
 			return nil
 		}
 		if before == 0 && (len(state.Rules) > 0 || len(state.Results) > 0) {
-			return loadProblem(ctx, tx, q, &state)
+			return loadProblem(ctx, q, &state)
 		}
 		return nil
 	})
@@ -493,7 +513,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 		}
 		if change.Mark != nil {
 			ruleID = change.Mark.RuleID
-			return markWatchResult(ctx, tx, q, id, change.Mark, event.Seq)
+			return markWatchResult(ctx, q, id, change.Mark, event.Seq)
 		}
 		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
 		if r := change.Rule; r != nil {

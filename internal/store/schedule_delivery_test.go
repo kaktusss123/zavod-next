@@ -1,7 +1,9 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -214,5 +216,231 @@ func TestRestoreEpochPausesWorkAndWakesWatches(t *testing.T) {
 	watch, ok := view.Rule("watch")
 	if !ok || watch.State != domain.ScheduleActive || !watch.PollAt.Equal(time.Unix(0, 0).UTC()) {
 		t.Fatalf("expected active woken watch after enable, got %+v (ok=%v)", watch, ok)
+	}
+}
+
+func TestScheduleResultsAndFailedRunsSurviveHistoryCompaction(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi", Title: "Compacted schedules"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+
+	// 1. Plain watch notification (no execution).
+	plainSeq := writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{
+		Enabled: true,
+		Rule: &domain.Schedule{
+			ID: "watch-plain", State: domain.ScheduleActive,
+			Spec:  domain.ScheduleSpec{ReviewURL: "https://github.com/acme/app/pull/10", Reason: "Watch plain"},
+			Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "B"},
+		},
+		Result: &domain.ScheduleResult{RuleID: "watch-plain", Outcome: domain.ScheduleChanged, Reason: "Plain update", Head: "B"},
+	})
+
+	// 2. Completed run_agent execution.
+	startRun := func(ruleID, attemptID, turnID, reason string) int64 {
+		t.Helper()
+		events, err := s.UpdateSchedule(ctx, id, nil, func(v domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+			req := scheduleInputReq(v, id)
+			req.CommandID = "cmd-" + attemptID
+			req.Intake.Address.CommandID = req.CommandID
+			req.AttemptID = attemptID
+			req.TurnID = turnID
+			rule := &domain.Schedule{
+				ID: ruleID, State: domain.ScheduleActive,
+				Spec:  domain.ScheduleSpec{ReviewURL: "https://github.com/acme/app/pull/11", Reason: reason},
+				Watch: &domain.ScheduleWatch{InitialHead: "A", Head: "B"},
+				Work:  &domain.ScheduleWork{},
+			}
+			res := &domain.ScheduleResult{
+				RuleID: ruleID, Outcome: domain.ScheduleChanged, Reason: reason, Head: "B",
+				Execution: &domain.ScheduleExecution{Status: "preparing", AttemptID: attemptID, TurnID: turnID},
+			}
+			return domain.ScheduleUpdate{Enabled: true, Rule: rule, Result: res, Input: req}, nil
+		})
+		if err != nil {
+			t.Fatalf("startRun(%s): %v", ruleID, err)
+		}
+		return events[0].Seq
+	}
+
+	okSeq := startRun("watch-ok", "attempt-ok", "turn-ok", "Completed run")
+	if _, err := s.FinishDelivery(ctx, "attempt-ok", domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		Kind: domain.StreamEventKindTurn, TurnID: "turn-ok",
+		PayloadJSON: []byte(`{"kind":"turn","status":"completed"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Unread failed run_agent execution.
+	failSeq := startRun("watch-fail", "attempt-fail", "turn-fail", "Failed run")
+	if _, err := s.FinishDelivery(ctx, "attempt-fail", domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		Kind: domain.StreamEventKindTurn, TurnID: "turn-fail",
+		PayloadJSON: []byte(`{"kind":"turn","status":"failed","errorCode":"turn_failed"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Unread interrupted run_agent execution (e.g. crash recovery).
+	intSeq := startRun("watch-int", "attempt-int", "turn-int", "Interrupted run")
+	if _, err := s.FinishDelivery(ctx, "attempt-int", domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		Kind: domain.StreamEventKindTurn, TurnID: "turn-int",
+		PayloadJSON: []byte(`{"kind":"turn","status":"interrupted","errorCode":"process_restarted"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Unread uncertain delivery execution.
+	uncSeq := startRun("watch-unc", "attempt-unc", "turn-unc", "Uncertain run")
+	if _, err := s.FinishDelivery(ctx, "attempt-unc", domain.DeliveryStateUncertain, "transport_lost"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Push enough raw payload bytes (> 64 KiB) so CompactSessionHistory seals
+	// and prunes raw stream_events on this active (unarchived) session.
+	padding, err := json.Marshal(domain.MessageEventPayload{
+		Kind: domain.StreamEventKindMessage, Role: "assistant",
+		Text: strings.Repeat("x", 80<<10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		Kind: domain.StreamEventKindMessage, TurnID: "turn-ok", PayloadJSON: padding,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	chunks, err := s.CompactSessionHistory(ctx, id)
+	if err != nil {
+		t.Fatalf("CompactSessionHistory: %v", err)
+	}
+	if chunks == 0 {
+		t.Fatalf("expected history compaction to write chunks, got %d", chunks)
+	}
+
+	var rawEventsCount, compactedThrough, scheduleResultsCount int64
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ?`, id).Scan(&rawEventsCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.readers.QueryRowContext(ctx, `SELECT compacted_through_seq FROM sessions WHERE id = ?`, id).Scan(&compactedThrough); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_schedule_results WHERE session_id = ?`, id).Scan(&scheduleResultsCount); err != nil {
+		t.Fatal(err)
+	}
+	if rawEventsCount != 0 || compactedThrough == 0 {
+		t.Fatalf("compaction did not prune stream_events: rawEventsCount=%d compactedThrough=%d", rawEventsCount, compactedThrough)
+	}
+	if scheduleResultsCount != 5 {
+		t.Fatalf("session_schedule_results count after compaction = %d, want 5 (plain=%d ok=%d fail=%d int=%d unc=%d)",
+			scheduleResultsCount, plainSeq, okSeq, failSeq, intSeq, uncSeq)
+	}
+
+	// Verify shell summary, shell snapshot, schedule page, and single result reads
+	// all surface exact projected execution statuses after stream_events are gone.
+	checkAlert := func(want string) {
+		t.Helper()
+		summary, err := s.GetShellSession(ctx, "", id)
+		if err != nil {
+			t.Fatalf("GetShellSession: %v", err)
+		}
+		if summary.ScheduleAlert != want {
+			t.Fatalf("GetShellSession ScheduleAlert = %q, want %q", summary.ScheduleAlert, want)
+		}
+		snap, err := s.ListShellSnapshot(ctx)
+		if err != nil {
+			t.Fatalf("ListShellSnapshot: %v", err)
+		}
+		var found bool
+		for _, item := range snap.Items {
+			if item.ID == id {
+				found = true
+				if item.ScheduleAlert != want {
+					t.Fatalf("ListShellSnapshot ScheduleAlert = %q, want %q", item.ScheduleAlert, want)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("session %q missing from shell snapshot", id)
+		}
+	}
+
+	// Latest unread problem is watch-unc (uncertain delivery).
+	checkAlert("work_uncertain")
+	page, err := s.SchedulePage(ctx, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Results) != 5 {
+		t.Fatalf("SchedulePage results = %d, want 5", len(page.Results))
+	}
+	if page.Problem == nil || page.Problem.Seq != uncSeq || page.Problem.Execution == nil || page.Problem.Execution.Status != "uncertain" {
+		t.Fatalf("SchedulePage Problem = %+v, want uncertain seq=%d", page.Problem, uncSeq)
+	}
+
+	resOK, err := s.ScheduleResult(ctx, id, "watch-ok", okSeq)
+	if err != nil || resOK.Execution == nil || resOK.Execution.Status != "completed" {
+		t.Fatalf("ScheduleResult(watch-ok) = %+v, err=%v, want status=completed", resOK, err)
+	}
+	resFail, err := s.ScheduleResult(ctx, id, "watch-fail", failSeq)
+	if err != nil || resFail.Execution == nil || resFail.Execution.Status != "failed" || resFail.Execution.Reason != "turn_failed" {
+		t.Fatalf("ScheduleResult(watch-fail) = %+v, err=%v, want status=failed reason=turn_failed", resFail, err)
+	}
+	resInt, err := s.ScheduleResult(ctx, id, "watch-int", intSeq)
+	if err != nil || resInt.Execution == nil || resInt.Execution.Status != "interrupted" || resInt.Execution.Reason != "process_restarted" {
+		t.Fatalf("ScheduleResult(watch-int) = %+v, err=%v, want status=interrupted reason=process_restarted", resInt, err)
+	}
+
+	dismiss := func(ruleID string, seq int64) {
+		t.Helper()
+		writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{
+			Enabled: true,
+			Mark:    &domain.ScheduleChange{Action: "dismiss", RuleID: ruleID, ResultSeq: seq},
+		})
+	}
+
+	// Dismissing uncertain reveals interrupted, dismissing interrupted reveals failed,
+	// dismissing failed reveals completed, dismissing completed reveals plain watch signal.
+	dismiss("watch-unc", uncSeq)
+	checkAlert("work_uncertain")
+	page, err = s.SchedulePage(ctx, id, 0)
+	if err != nil || page.Problem == nil || page.Problem.Seq != intSeq || page.Problem.Execution.Status != "interrupted" {
+		t.Fatalf("after dismissing uncertain: Problem=%+v err=%v, want interrupted seq=%d", page.Problem, err, intSeq)
+	}
+
+	dismiss("watch-int", intSeq)
+	checkAlert("work_failed")
+	page, err = s.SchedulePage(ctx, id, 0)
+	if err != nil || page.Problem == nil || page.Problem.Seq != failSeq || page.Problem.Execution.Status != "failed" || page.Problem.Execution.Reason != "turn_failed" {
+		t.Fatalf("after dismissing interrupted: Problem=%+v err=%v, want failed seq=%d", page.Problem, err, failSeq)
+	}
+
+	dismiss("watch-fail", failSeq)
+	checkAlert("work_completed")
+	dismiss("watch-ok", okSeq)
+	checkAlert(domain.ScheduleChanged)
+
+	// Deleting the session must still cascade and remove session_schedule_results.
+	if _, err := s.DeleteSession(ctx, id); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_schedule_results WHERE session_id = ?`, id).Scan(&scheduleResultsCount); err != nil {
+		t.Fatal(err)
+	}
+	if scheduleResultsCount != 0 {
+		t.Fatalf("session_schedule_results after DeleteSession = %d, want 0", scheduleResultsCount)
 	}
 }

@@ -99,7 +99,7 @@ func (q *Queries) InvalidateScheduleChecks(ctx context.Context, arg InvalidateSc
 }
 
 const listScheduleResults = `-- name: ListScheduleResults :many
-SELECT seq, result FROM session_schedule_results WHERE session_id=?1
+SELECT seq, result, turn_status, turn_error FROM session_schedule_results WHERE session_id=?1
  AND (CAST(?2 AS INTEGER)=0 OR seq<?2) ORDER BY seq DESC LIMIT 100
 `
 
@@ -109,8 +109,10 @@ type ListScheduleResultsParams struct {
 }
 
 type ListScheduleResultsRow struct {
-	Seq    int64
-	Result string
+	Seq        int64
+	Result     string
+	TurnStatus string
+	TurnError  string
 }
 
 func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResultsParams) ([]ListScheduleResultsRow, error) {
@@ -122,7 +124,12 @@ func (q *Queries) ListScheduleResults(ctx context.Context, arg ListScheduleResul
 	items := []ListScheduleResultsRow{}
 	for rows.Next() {
 		var i ListScheduleResultsRow
-		if err := rows.Scan(&i.Seq, &i.Result); err != nil {
+		if err := rows.Scan(
+			&i.Seq,
+			&i.Result,
+			&i.TurnStatus,
+			&i.TurnError,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -149,28 +156,21 @@ SELECT a.session_id, a.seq,
     AND EXISTS (SELECT 1 FROM node_meta n WHERE n.node_id=a.node_id AND n.node_epoch=a.node_epoch)
  ) AS TEXT) AS active_rules,
  CAST(COALESCE((
-   SELECT json_set(r.result,'$.seq',r.seq) FROM session_schedule_results r
+   SELECT json_object('seq',r.seq,'result',r.result,'turnStatus',r.turn_status,'turnError',r.turn_error)
+   FROM session_schedule_results r
    LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
    WHERE r.session_id=a.session_id AND r.signal='changed'
     AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
     AND (
-      EXISTS (
-        -- Seek one turn. Scanning a target's past failures once per unread result is quadratic.
-        SELECT 1 FROM stream_events e INDEXED BY schedule_turn
-        WHERE e.session_id=r.session_id
-         AND e.turn_id=CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)
-         AND e.kind='turn' AND CASE WHEN json_valid(e.payload_json)
-           THEN json_extract(e.payload_json,'$.status') IN ('failed','interrupted','uncertain')
-            AND COALESCE(json_extract(e.payload_json,'$.deliveryState'),'') IN ('','uncertain')
-            AND json_extract(e.payload_json,'$.deliveryEvidence') IS NULL
-           ELSE 0 END
-      )
+      r.turn_status IN ('failed','interrupted','uncertain')
+      OR d.state='uncertain'
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
       )
     )
    ORDER BY +r.seq DESC LIMIT 1),(
-   SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN '' ELSE json_set(result,'$.seq',seq) END
+   SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN ''
+     ELSE json_object('seq',seq,'result',result,'turnStatus',turn_status,'turnError',turn_error) END
    FROM session_schedule_results
    -- Scope ordinary results to the displayed rule and use the partial watch index.
    WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'
@@ -338,6 +338,32 @@ func (q *Queries) RecordScheduleChange(ctx context.Context, arg RecordScheduleCh
 	return err
 }
 
+const recordScheduleTurnOutcome = `-- name: RecordScheduleTurnOutcome :exec
+UPDATE session_schedule_results
+SET turn_status = ?1, turn_error = ?2
+WHERE session_id = ?3
+  AND signal = 'changed'
+  AND json_extract(result, '$.execution.turnId') IS NOT NULL
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = ?4
+`
+
+type RecordScheduleTurnOutcomeParams struct {
+	TurnStatus string
+	TurnError  string
+	SessionID  string
+	TurnID     string
+}
+
+func (q *Queries) RecordScheduleTurnOutcome(ctx context.Context, arg RecordScheduleTurnOutcomeParams) error {
+	_, err := q.db.ExecContext(ctx, recordScheduleTurnOutcome,
+		arg.TurnStatus,
+		arg.TurnError,
+		arg.SessionID,
+		arg.TurnID,
+	)
+	return err
+}
+
 const saveWatchMark = `-- name: SaveWatchMark :exec
 UPDATE session_schedule_results SET result=?1, signal=CASE WHEN CAST(?2 AS INTEGER) THEN '' ELSE signal END
 WHERE seq=?3 AND session_id=?4 AND watch_id=?5
@@ -447,7 +473,7 @@ func (q *Queries) ScheduleTurnMessages(ctx context.Context, arg ScheduleTurnMess
 }
 
 const scheduleWatchResult = `-- name: ScheduleWatchResult :one
-SELECT result FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?
+SELECT result, turn_status, turn_error FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?
 `
 
 type ScheduleWatchResultParams struct {
@@ -456,11 +482,17 @@ type ScheduleWatchResultParams struct {
 	Seq       int64
 }
 
-func (q *Queries) ScheduleWatchResult(ctx context.Context, arg ScheduleWatchResultParams) (string, error) {
+type ScheduleWatchResultRow struct {
+	Result     string
+	TurnStatus string
+	TurnError  string
+}
+
+func (q *Queries) ScheduleWatchResult(ctx context.Context, arg ScheduleWatchResultParams) (ScheduleWatchResultRow, error) {
 	row := q.db.QueryRowContext(ctx, scheduleWatchResult, arg.SessionID, arg.WatchID, arg.Seq)
-	var result string
-	err := row.Scan(&result)
-	return result, err
+	var i ScheduleWatchResultRow
+	err := row.Scan(&i.Result, &i.TurnStatus, &i.TurnError)
+	return i, err
 }
 
 const setWatchAlert = `-- name: SetWatchAlert :exec
@@ -489,22 +521,22 @@ UPDATE session_schedule_access SET seq=?1
 WHERE session_schedule_access.session_id=?2 AND EXISTS (
  -- In the original chat, invalidate stale dismissals on the outcome only.
  -- A start receipt can race the agent's first schedule edit.
- SELECT 1 FROM stream_events e JOIN session_schedule_results r ON r.session_id=e.session_id
- WHERE e.seq=?1 AND e.session_id=?2 AND e.kind='turn'
-   AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json,'$.status')<>'started' END
+ SELECT 1 FROM session_schedule_results r
+ WHERE r.session_id=?2
    AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
-   AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=e.turn_id
+   AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=?3
 )
 `
 
 type SignalScheduleChangeParams struct {
 	Seq       int64
 	SessionID string
+	TurnID    string
 }
 
 func (q *Queries) SignalScheduleChange(ctx context.Context, arg SignalScheduleChangeParams) error {
-	_, err := q.db.ExecContext(ctx, signalScheduleChange, arg.Seq, arg.SessionID)
+	_, err := q.db.ExecContext(ctx, signalScheduleChange, arg.Seq, arg.SessionID, arg.TurnID)
 	return err
 }
 

@@ -275,14 +275,14 @@
   <Dialog.Trigger
     aria-label={alert ? `Поручения. ${scheduleLabel(alert)}` : "Поручения"}
     data-testid="session-schedules"
-    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs hover:bg-white/5 {compact ? 'h-11 w-11' : 'h-7 px-2'} {isScheduleFailure(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
+    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs transition-colors hover:bg-bg-hover hover:text-text-primary {compact ? 'h-11 w-11' : 'h-7 px-2'} {isScheduleFailure(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
   >
     <Icon name="bell" size={16} />
     {#if !compact}Поручения{/if}
     {#if alert}<span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current"></span>{/if}
   </Dialog.Trigger>
   <Dialog.Portal>
-    <Dialog.Overlay class="fixed inset-0 bg-black/60 backdrop-blur-[1px]" style="z-index: var(--zavod-z-modal)" />
+    <Dialog.Overlay class="fixed inset-0 bg-bg-scrim backdrop-blur-[1px]" style="z-index: var(--zavod-z-modal)" />
     <Dialog.Content
       data-testid="schedule-dialog"
       onOpenAutoFocus={(event) => {
@@ -298,7 +298,7 @@
         if (quoted) event.preventDefault();
         quoted = false;
       }}
-      class="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-24px)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-[13px] text-text-primary shadow-2xl"
+      class="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-24px)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-[13px] text-text-primary shadow-modal"
       style="z-index: var(--zavod-z-modal)"
     >
       <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
@@ -306,7 +306,7 @@
           <Dialog.Title class="text-base font-semibold">Поручения</Dialog.Title>
           <Dialog.Description class="truncate text-xs text-text-secondary">{owner} · {summary.title || summary.id}</Dialog.Description>
         </div>
-        <Dialog.Close class="grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-md hover:bg-white/5" aria-label="Закрыть"><Icon name="x" size={16} /></Dialog.Close>
+        <Dialog.Close class="grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary" aria-label="Закрыть"><Icon name="x" size={16} /></Dialog.Close>
       </div>
       <div class="schedule-body min-h-0 space-y-4 overflow-y-auto p-4 [overflow-wrap:anywhere]">
         {#if !online}
@@ -315,7 +315,7 @@
           <p>На этой машине поручения недоступны. Обновите Завод.</p>
         {:else}
           {#if error}
-            <div bind:this={errorNotice} role="alert" class="text-status-danger">{error}</div>
+            <div bind:this={errorNotice} role="alert" class="rounded-md border border-status-danger-border bg-status-danger-soft px-3 py-2 text-xs text-status-danger-text">{error}</div>
             {#if !view}<button onclick={() => { error = ""; void load(); }}>Обновить список</button>{/if}
           {/if}
           {#if view}
@@ -325,8 +325,8 @@
             {:else}
               {#if view.problem}
                 {@const problem = view.problem}
-                <section class="space-y-2 rounded-lg border border-status-danger/60 p-3">
-                  <h3 class="font-medium text-status-danger">Требует внимания · {problem.reason}</h3>
+                <section class="space-y-2 rounded-lg border border-status-danger-border bg-status-danger-soft p-3">
+                  <h3 class="font-medium text-status-danger-text">Требует внимания · {problem.reason}</h3>
                   {#if problem.execution}{executionText(problem.execution)} · {formatTime(problem.checkedAt)}{/if}
                   <div class="flex flex-wrap gap-1">
                     {#if problem.execution?.turnId}<button onclick={() => openTurn(problem.execution?.turnId)}>К проблемному ходу</button>{/if}
@@ -391,7 +391,7 @@
                     <p>Только уведомление · агент не запустится</p>
                   {/if}
                   {#if last?.execution}
-                    <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.execution.status) ? "text-status-danger" : "text-accent"}>
+                    <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.execution.status) ? "text-status-danger-text" : "text-accent-text"}>
                       {executionText(last.execution)}{last.head ? " · " + last.head.slice(0, 8) : ""}
                     </div>
                     {@render executionActions(last)}
@@ -403,7 +403,7 @@
                       <p>Новые ревью · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
                     {/if}
                     {#if rule.watch.unavailable}
-                      <div class="text-status-danger">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
+                      <div class="text-status-danger-text">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
                     {/if}
                     {#if isOpenSchedule(rule)}
                       {#if !rule.spec.discussion}<p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : rule.spec.at ? "Контрольный срок снят. Наблюдение до отмены." : "Без срока · до отмены"}</p>{/if}
@@ -417,7 +417,7 @@
                     <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}</p>
                   {/if}
                   {#if rule.alert && !(rule.watch && rule.alert === "unavailable") && !((rule.continuation || last?.execution) && rule.alert === "changed")}
-                    <div class={isScheduleFailure(rule.alert) ? "text-status-danger" : "text-accent"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}</div>
+                    <div class={isScheduleFailure(rule.alert) ? "text-status-danger-text" : "text-accent-text"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}</div>
                   {/if}
                   <div class="flex flex-wrap gap-1.5 pt-1">
                     {#if rule.alert && !rule.watch && !rule.continuation}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
@@ -436,8 +436,8 @@
                 <h3 class="font-medium" bind:this={historyTitle} tabindex="-1">История · время на этом устройстве</h3>
                 {#if before}<button onclick={() => historyPage()}>К последним</button>{/if}
                 {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
-                  <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus:outline-accent">
-                    <h4 class={result.outcome === "unavailable" ? "text-status-danger" : "font-medium"}>
+                  <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus-visible:outline-2 focus-visible:outline-focus-ring">
+                    <h4 class={result.outcome === "unavailable" ? "text-status-danger-text" : "font-medium"}>
                       {result.reason} ·
                       {#if result.outcome === "changed"}{view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью"}
                       {:else if result.outcome === "unavailable" && !result.startedAt}Не удалось проверить ревью
@@ -446,7 +446,7 @@
                     <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
                     {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
                     {#if result.execution}
-                      <div class={["failed","uncertain","interrupted","blocked"].includes(result.execution.status) ? "text-status-danger" : "text-accent"}>
+                      <div class={["failed","uncertain","interrupted","blocked"].includes(result.execution.status) ? "text-status-danger-text" : "text-accent-text"}>
                         {executionText(result.execution)}
                       </div>
                       {@render executionActions(result)}
@@ -493,23 +493,58 @@
 </Dialog.Root>
 
 <style>
-  .schedule-body :global(textarea) { min-width: 0; width: 100%; border: 1px solid var(--color-border-default); border-radius: 7px; padding: 8px; }
-  .schedule-body :global(p) { color: var(--color-text-secondary); font-size: 0.8rem; line-height: 1.45; }
+  .schedule-body :global(textarea) {
+    min-width: 0;
+    width: 100%;
+    border: 1px solid var(--zavod-border-default);
+    border-radius: var(--zavod-radius-md);
+    background-color: var(--zavod-bg-field);
+    color: var(--zavod-text-primary);
+    padding: 8px;
+  }
+  .schedule-body :global(p) { color: var(--zavod-text-secondary); font-size: 0.8rem; line-height: 1.45; }
   .schedule-body :global(label) { display: grid; gap: 5px; }
   .schedule-body :global(button), .schedule-body :global(input), .schedule-body :global(select) {
     min-height: 34px;
-    border: 1px solid var(--color-border-default);
-    border-radius: 7px;
-    background-color: var(--color-bg-panel);
+    border: 1px solid var(--zavod-border-default);
+    border-radius: var(--zavod-radius-md);
+    background-color: var(--zavod-bg-panel);
+    color: var(--zavod-text-primary);
     padding: 6px 10px;
     font-size: 0.8125rem;
   }
-  .schedule-body :global(input), .schedule-body :global(select) { min-width: 0; width: 100%; color-scheme: dark; }
-  .schedule-body :global(button) { cursor: pointer; }
-  .schedule-body :global(button):disabled { cursor: default; opacity: .5; }
-  .schedule-body :global(button):hover:not(:disabled) { background-color: var(--color-bg-hover); }
-  .schedule-body :global(.primary) { color: var(--color-accent); border-color: currentColor; }
+  .schedule-body :global(input), .schedule-body :global(select) {
+    min-width: 0;
+    width: 100%;
+    background-color: var(--zavod-bg-field);
+    color-scheme: dark;
+  }
+  .schedule-body :global(input:focus-visible),
+  .schedule-body :global(textarea:focus-visible),
+  .schedule-body :global(select:focus-visible) {
+    border-color: var(--zavod-accent);
+    outline: 2px solid var(--zavod-focus-ring);
+    outline-offset: 1px;
+  }
+  .schedule-body :global(button) {
+    cursor: pointer;
+    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .schedule-body :global(button):disabled { cursor: default; opacity: 0.45; }
+  .schedule-body :global(button):hover:not(:disabled) { background-color: var(--zavod-bg-hover); }
+  .schedule-body :global(.primary) {
+    border-color: var(--zavod-accent-border);
+    background-color: var(--zavod-accent-soft);
+    color: var(--zavod-accent-text);
+  }
+  .schedule-body :global(.primary):hover:not(:disabled) {
+    border-color: var(--zavod-accent);
+    background-color: color-mix(in srgb, var(--zavod-accent) 18%, transparent);
+  }
   @media (pointer: coarse) {
     .schedule-body :global(button), .schedule-body :global(input), .schedule-body :global(select) { min-height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .schedule-body :global(button) { transition: none; }
   }
 </style>

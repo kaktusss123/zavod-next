@@ -149,13 +149,13 @@ func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *d
 
 // Address the result directly, including after cancellation and beyond the
 // window of recent rules. An acknowledgement cannot dismiss a newer signal.
-func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) error {
-	raw, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq})
+func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.ScheduleChange, seq int64) error {
+	row, err := q.ScheduleWatchResult(ctx, db.ScheduleWatchResultParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq})
 	if err != nil {
 		return mapSQLiteErr(err, "read observation")
 	}
 	var result domain.ScheduleResult
-	if err = json.Unmarshal([]byte(raw), &result); err != nil {
+	if err = json.Unmarshal([]byte(row.Result), &result); err != nil {
 		return err
 	}
 	if c.Action == "dismiss" {
@@ -163,7 +163,7 @@ func markWatchResult(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, 
 			// Dismissal covers the whole result. Check the live outcome without
 			// writing a transient delivery state back into the observation.
 			run := *result.Execution
-			if err := projectExecution(ctx, tx, q, id, &run); err != nil {
+			if err := projectExecution(ctx, q, id, &run, row.TurnStatus, row.TurnError); err != nil {
 				return err
 			}
 			if pendingExecution(run.Status) {

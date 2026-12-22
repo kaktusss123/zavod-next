@@ -278,11 +278,13 @@ type SessionScheduleAccess struct {
 }
 
 type SessionScheduleResult struct {
-	Seq       int64
-	SessionID string
-	WatchID   string
-	Signal    string
-	Result    string
+	Seq        int64
+	SessionID  string
+	WatchID    string
+	Signal     string
+	Result     string
+	TurnStatus string
+	TurnError  string
 }
 
 type SessionSearchFt struct {
