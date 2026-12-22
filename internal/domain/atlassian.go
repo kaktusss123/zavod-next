@@ -13,24 +13,26 @@ const (
 // AtlassianConnection is safe to return to the settings UI. A credential
 // belongs only to the connect request and the owning node.
 type AtlassianConnection struct {
-	Product    string   `json:"product"`
-	Edition    string   `json:"edition"`
-	BaseURL    string   `json:"baseUrl"`
-	Email      string   `json:"email"`
-	CloudID    string   `json:"cloudId"`
-	Scope      []string `json:"scope"`
-	Account    string   `json:"account"`
-	AccessMode string   `json:"accessMode,omitempty"`
+	Product        string   `json:"product"`
+	Edition        string   `json:"edition"`
+	BaseURL        string   `json:"baseUrl"`
+	Email          string   `json:"email"`
+	CloudID        string   `json:"cloudId"`
+	Scope          []string `json:"scope"`
+	Account        string   `json:"account"`
+	AccessMode     string   `json:"accessMode,omitempty"`
+	DefaultProject string   `json:"defaultProject,omitempty"`
 }
 
 type AtlassianLogin struct {
-	Edition    string   `json:"edition"`
-	BaseURL    string   `json:"baseUrl"`
-	Email      string   `json:"email"`
-	CloudID    string   `json:"cloudId"`
-	Scope      []string `json:"scope"`
-	Token      string   `json:"token,omitempty"`
-	AccessMode string   `json:"accessMode,omitempty"`
+	Edition        string   `json:"edition"`
+	BaseURL        string   `json:"baseUrl"`
+	Email          string   `json:"email"`
+	CloudID        string   `json:"cloudId"`
+	Scope          []string `json:"scope"`
+	Token          string   `json:"token,omitempty"`
+	AccessMode     string   `json:"accessMode,omitempty"`
+	DefaultProject string   `json:"defaultProject,omitempty"`
 }
 
 type AtlassianStatus struct {

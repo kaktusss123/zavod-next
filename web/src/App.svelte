@@ -1870,6 +1870,7 @@
       excludeKey,
       isFreshSummaryNode,
       new Set([excludeKey]),
+      app.preferences.inboxAdvanceScope,
     );
     if (next) {
       handleSelectSession(next.nodeId, next.id);
@@ -1890,7 +1891,8 @@
     void app.archive.requestArchive(item);
     if (
       isActive &&
-      app.archive.getPendingAction(item.nodeId, item.id) === "hide"
+      app.archive.getPendingAction(item.nodeId, item.id) === "hide" &&
+      app.preferences.archiveAutoAdvance
     ) {
       advanceInbox(item.nodeId, item.id, anchorList, true);
     }
@@ -2243,9 +2245,15 @@
   // most one chime per batch.
   $effect(() => {
     const byNode = app.shell.sessionsByNode;
+    const wokenEntries = app.snooze.wokenEntries;
     const notificationsEnabled = app.preferences.notificationsEnabled;
     const soundEnabled = app.preferences.notificationsSound;
+    const notificationScope = app.preferences.notificationScope;
     const notificationEvents = app.preferences.notificationEvents;
+    const activeKey =
+      app.session.activeNodeId && app.session.activeSessionId
+        ? sessionAddressKey(app.session.activeNodeId, app.session.activeSessionId)
+        : null;
     const allSessions: SessionSummary[] = [];
     for (const sessions of Object.values(byNode)) {
       for (const s of sessions) {
@@ -2255,10 +2263,13 @@
     untrack(() => {
       const events = backgroundNotificationTracker.evaluate(allSessions, {
         isBackground: isPageInBackground(),
+        scope: notificationScope,
+        activeSessionKey: activeKey,
         enabled: notificationsEnabled || soundEnabled,
         isSnoozed: (nodeId, sessionId) =>
           app.snooze.get(nodeId, sessionId) !== null,
         events: notificationEvents,
+        wokenEntries,
       });
       if (events.length === 0) return;
       const soundIndex = soundEnabled
@@ -2698,6 +2709,8 @@
       }}
       onArchiveSession={handleArchiveSession}
       onRestoreSession={handleRestoreSession}
+      snoozeMorningHour={app.preferences.snoozeMorningHour}
+      snoozeEveningHour={app.preferences.snoozeEveningHour}
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
@@ -2859,6 +2872,8 @@
                 layoutShiftPx={layout.floatingShiftPx}
                 isPhone={layout.isPhone}
                 defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
+                visualizationMode={app.preferences.visualizationMode}
+                messageTimeFormat={app.preferences.messageTimeFormat}
                 searchQuery={localSearchOpen ? localSearchQuery : ""}
                 activeSearchMatch={localSearchOpen ? reconciledLocalMatch.match : null}
                 searchJumpSeq={localSearchJumpSeq}
@@ -2895,6 +2910,8 @@
             reserveScrollbarGutter={layout.scrollbarWidth > 0}
             isPhone={layout.isPhone}
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
+            visualizationMode={app.preferences.visualizationMode}
+            messageTimeFormat={app.preferences.messageTimeFormat}
             onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
             toolDetailsLoader={app.session.toolDetailsLoader}
           />
@@ -3536,6 +3553,7 @@
       if (!pending || outcome.status !== "completed") return;
       if (pending.mode === "guarded_hide") {
         if (
+          app.preferences.archiveAutoAdvance &&
           app.session.activeNodeId === pending.nodeId &&
           app.session.activeSessionId === pending.sessionId
         ) {

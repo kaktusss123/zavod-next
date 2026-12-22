@@ -32,6 +32,10 @@
     archive: ArchiveStore;
     snooze?: SnoozeStore;
     pendingLaunches?: readonly SidebarPendingLaunch[];
+    showCardPreview?: boolean;
+    showCardStatusAge?: boolean;
+    snoozeMorningHour?: number;
+    snoozeEveningHour?: number;
     isTitleGenerating?: (nodeId: string, sessionId: string) => boolean;
     gapClass?: string;
     showStatusGaps?: boolean;
@@ -58,6 +62,10 @@
     archive,
     snooze,
     pendingLaunches = [],
+    showCardPreview = true,
+    showCardStatusAge = true,
+    snoozeMorningHour,
+    snoozeEveningHour,
     isTitleGenerating,
     gapClass = "flex flex-col gap-[0.375rem]",
     showStatusGaps = false,
@@ -161,6 +169,10 @@
       pendingLaunchCommandId={bgError?.createCommandId ?? null}
       pendingLaunchCanRetry={bgError?.canRetry ?? false}
       {snooze}
+      {showCardPreview}
+      {showCardStatusAge}
+      {snoozeMorningHour}
+      {snoozeEveningHour}
       statusGroupGap={hasGroupGap}
       {onSelect}
       {onArchive}

@@ -8,6 +8,7 @@
     type ComposerActionsState,
   } from "../../lib/composerActions.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import type { SubmitShortcutPreference } from "../../stores/preferences.svelte.js";
   import Icon from "../ui/Icon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
 
@@ -18,6 +19,7 @@
     editVersion?: number;
     menuOpen?: boolean;
     isPhone?: boolean;
+    submitShortcut?: SubmitShortcutPreference;
     onExecute: (kind: ComposerActionKind) => void;
   }
 
@@ -49,6 +51,7 @@
     editVersion = 0,
     menuOpen = $bindable(false),
     isPhone = false,
+    submitShortcut = "enter",
     onExecute,
   }: Props = $props();
 
@@ -420,9 +423,25 @@
     void pointerMediaVersion;
     return !isTouchPhoneInput(isPhone);
   });
-  const primaryShortcut = $derived(enterSubmits ? "Enter" : "Ctrl+Enter");
   const macPlatform = $derived(isMacPlatform());
-  const advanceShortcut = $derived(macPlatform ? "⌘↵" : "Ctrl+↵");
+  const primaryShortcut = $derived(
+    !enterSubmits
+      ? "Ctrl+Enter"
+      : submitShortcut === "mod_enter"
+        ? macPlatform
+          ? "⌘↵"
+          : "Ctrl+↵"
+        : "Enter",
+  );
+  const advanceShortcut = $derived(
+    submitShortcut === "mod_enter"
+      ? macPlatform
+        ? "⇧⌘↵"
+        : "Ctrl+Shift+↵"
+      : macPlatform
+        ? "⌘↵"
+        : "Ctrl+↵",
+  );
   const stopShortcut = $derived(macPlatform ? "⌘." : "Ctrl+.");
   const canAdvertiseAdvance = $derived(
     enterSubmits &&

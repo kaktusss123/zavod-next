@@ -1,33 +1,17 @@
 <script lang="ts">
   import type { NodeInfo } from "../../gen/client.js";
-  import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import Devices from "../sidebar/Devices.svelte";
-  import NodeScopeBar from "./NodeScopeBar.svelte";
 
   interface Props {
     node: NodeInfo | null;
-    nodes: readonly NodeInfo[];
-    selectedNodeId: string | null;
-    localNodeId?: string | null;
-    activeSessionNodeId?: string | null;
     nodeDisplayName: string;
-    preferences: PreferencesStore;
-    isPhone?: boolean;
     highlightedField?: string | null;
-    onSelectScopeNode: (nodeId: string) => void;
   }
 
   let {
     node,
-    nodes,
-    selectedNodeId,
-    localNodeId = null,
-    activeSessionNodeId = null,
     nodeDisplayName,
-    preferences,
-    isPhone = false,
     highlightedField = null,
-    onSelectScopeNode,
   }: Props = $props();
 
   const isOnline = $derived(node?.state === "online");
@@ -41,21 +25,11 @@
     </h2>
     <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
       {#if node}
-        Браузеры с доступом и вход с телефона по QR на узле {nodeDisplayName}. Для QR узлу нужен HTTPS-адрес.
+        Настройки узла {nodeDisplayName}. Браузеры с доступом и вход с телефона по QR (для QR узлу нужен HTTPS-адрес).
       {:else}
         Браузеры с доступом и вход с телефона по QR. Для QR узлу нужен HTTPS-адрес.
       {/if}
     </p>
-    <NodeScopeBar
-      {nodes}
-      {selectedNodeId}
-      {activeSessionNodeId}
-      {localNodeId}
-      {preferences}
-      {isPhone}
-      forceShowWhenMissing={!node}
-      onSelectNode={onSelectScopeNode}
-    />
   </div>
 
   {#if !node}

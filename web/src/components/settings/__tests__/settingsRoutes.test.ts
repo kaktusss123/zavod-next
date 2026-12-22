@@ -331,4 +331,76 @@ describe("settings routes & search catalog", () => {
     const singleHits = expandSettingsSearchMatches("прокси", [mac], (n) => n.name);
     expect(singleHits.every((h) => h.nodeId === null)).toBe(true);
   });
+
+  it("routes workspace, notifications, legacy notification fields, and new runtime/MCP/project catalog fields", () => {
+    expect(
+      resolveSettingsEntry({
+        sectionId: "delivery",
+        fieldId: "notificationsEnabled",
+        nodes: [mac, dev],
+        activeNodeId: "mac",
+        localNodeId: "mac",
+      }),
+    ).toEqual({
+      kind: "route",
+      route: { page: "notifications" },
+      scopeNodeId: "mac",
+      highlightField: "notificationsEnabled",
+    });
+
+    expect(
+      resolveSettingsEntry({
+        sectionId: "workspace",
+        nodes: [mac, dev],
+        activeNodeId: "agent-dev",
+        localNodeId: "mac",
+      }),
+    ).toEqual({
+      kind: "route",
+      route: { page: "workspace", nodeId: "agent-dev" },
+      scopeNodeId: "agent-dev",
+      highlightField: null,
+    });
+
+    expect(
+      resolveSettingsEntry({
+        fieldId: "nodes.projectRoots",
+        nodes: [mac, dev],
+        activeNodeId: "agent-dev",
+        localNodeId: "mac",
+      }),
+    ).toEqual({
+      kind: "route",
+      route: { page: "workspace", nodeId: "agent-dev" },
+      scopeNodeId: "agent-dev",
+      highlightField: "nodes.projectRoots",
+    });
+
+    expect(
+      resolveSettingsEntry({
+        fieldId: "nodes.runtime",
+        nodes: [mac, dev],
+        activeNodeId: "agent-dev",
+        localNodeId: "mac",
+      }),
+    ).toEqual({
+      kind: "route",
+      route: { page: "nodes", detailNodeId: "agent-dev" },
+      scopeNodeId: "agent-dev",
+      highlightField: "nodes.runtime",
+    });
+
+    expect(findSettingsMatches("snooze").some((f) => f.id === "snoozeMorningHour")).toBe(true);
+    expect(findSettingsMatches("zavod mcp").some((f) => f.id === "nodes.mcp")).toBe(true);
+    expect(findSettingsMatches("worktree").some((f) => f.id === "nodes.gitDefaults")).toBe(true);
+    expect(findSettingsMatches("sqlite").some((f) => f.id === "nodes.runtime")).toBe(true);
+    expect(findSettingsMatches("codex app-server").some((f) => f.id === "nodes.shareCodexAppServer")).toBe(true);
+    expect(switchScopeNode({ page: "workspace", nodeId: "mac" }, "agent-dev")).toEqual({
+      page: "workspace",
+      nodeId: "agent-dev",
+    });
+    expect(switchSettingsPage("notifications", "mac", [mac, dev])).toEqual({
+      page: "notifications",
+    });
+  });
 });

@@ -1547,3 +1547,148 @@ func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
 		t.Fatalf("negative tail err = %q, want tail validation error", negTailErr)
 	}
 }
+
+func TestSessionMCPAccessModesAndLiveDowngradeEnforcement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	hubNode := newMCPTestNode(t, "local-hub", "Local Hub", domain.NodeRoleLocal)
+	caller, err := hubNode.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "mcp-mode-caller",
+		Harness:   "codex",
+		Title:     "Caller",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var modeMu sync.RWMutex
+	currentMode := domain.MCPSessionAccessFull
+	setMode := func(m domain.MCPSessionAccessMode) {
+		modeMu.Lock()
+		currentMode = m
+		modeMu.Unlock()
+	}
+
+	bridge, err := zavodmcp.Listen(nil, hubNode.store.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bridge.Close)
+	bridge.SetRouter(hubNode.server.NodeRouter)
+	bridge.SetSubagentCoordinator(hubNode.server.Subagents)
+	bridge.SetSessionAccessModeFunc(func() domain.MCPSessionAccessMode {
+		modeMu.RLock()
+		defer modeMu.RUnlock()
+		return currentMode
+	})
+
+	connectClient := func(t *testing.T) (*mcp.ClientSession, []string) {
+		t.Helper()
+		srv := zavodmcp.SessionServer(ctx, caller.Session.WorkspaceDir, bridge.Path)
+		cT, sT := mcp.NewInMemoryTransports()
+		if _, err := srv.Connect(ctx, sT, nil); err != nil {
+			t.Fatal(err)
+		}
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
+		cs, err := client.Connect(ctx, cT, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cs.Close() })
+		list, err := cs.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(list.Tools))
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+		}
+		return cs, names
+	}
+
+	hasTool := func(names []string, want string) bool {
+		for _, n := range names {
+			if n == want {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Full mode registers all 8 session tools (including schedules).
+	fullCS, fullTools := connectClient(t)
+	for _, want := range []string{
+		"zavod_schedules", "zavod_schedule_change",
+		"zavod_list_nodes", "zavod_list_sessions", "zavod_get_session",
+		"zavod_create_session", "zavod_send_message", "zavod_control_session",
+	} {
+		if !hasTool(fullTools, want) {
+			t.Fatalf("full mode missing tool %q in %v", want, fullTools)
+		}
+	}
+
+	// 2. Live downgrade to read_only: new SessionServer registers only read tools;
+	// ALREADY-CONNECTED fullCS can still call reads (including zavod_schedules)
+	// but is blocked from mutating tools (including zavod_schedule_change).
+	setMode(domain.MCPSessionAccessReadOnly)
+	_, roTools := connectClient(t)
+	for _, want := range []string{"zavod_schedules", "zavod_list_nodes", "zavod_list_sessions", "zavod_get_session"} {
+		if !hasTool(roTools, want) {
+			t.Fatalf("read_only mode missing read tool %q in %v", want, roTools)
+		}
+	}
+	for _, forbidden := range []string{"zavod_schedule_change", "zavod_create_session", "zavod_send_message", "zavod_control_session"} {
+		if hasTool(roTools, forbidden) {
+			t.Fatalf("read_only mode exposed write tool %q in %v", forbidden, roTools)
+		}
+	}
+
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{Name: "zavod_list_nodes", Arguments: map[string]any{}}); err != nil || res.IsError {
+		t.Fatalf("read tool under read_only failed: res=%+v err=%v", res, err)
+	}
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "zavod_schedule_change",
+		Arguments: map[string]any{"action": "notify_only", "expectedSeq": 0},
+	}); err == nil && !res.IsError {
+		t.Fatalf("zavod_schedule_change succeeded under live read_only downgrade: %+v", res)
+	}
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "zavod_create_session",
+		Arguments: map[string]any{"harness": "codex", "title": "Should Fail"},
+	}); err == nil && !res.IsError {
+		t.Fatalf("write tool succeeded under live read_only downgrade: %+v", res)
+	}
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "zavod_send_message",
+		Arguments: map[string]any{"sessionId": caller.Session.ID, "text": "blocked"},
+	}); err == nil && !res.IsError {
+		t.Fatalf("send_message succeeded under live read_only downgrade: %+v", res)
+	}
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "zavod_control_session",
+		Arguments: map[string]any{"sessionId": caller.Session.ID, "action": "stop"},
+	}); err == nil && !res.IsError {
+		t.Fatalf("control_session succeeded under live read_only downgrade: %+v", res)
+	}
+
+	// 3. Live downgrade to disabled: new SessionServer exposes zero session tools,
+	// and ALREADY-CONNECTED fullCS fails closed even on read tools.
+	setMode(domain.MCPSessionAccessDisabled)
+	_, disabledTools := connectClient(t)
+	for _, forbidden := range []string{
+		"zavod_schedules", "zavod_schedule_change",
+		"zavod_list_nodes", "zavod_list_sessions", "zavod_get_session",
+		"zavod_create_session", "zavod_send_message", "zavod_control_session",
+	} {
+		if hasTool(disabledTools, forbidden) {
+			t.Fatalf("disabled mode exposed session tool %q in %v", forbidden, disabledTools)
+		}
+	}
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{Name: "zavod_list_nodes", Arguments: map[string]any{}}); err == nil && !res.IsError {
+		t.Fatalf("read tool succeeded under live disabled downgrade: %+v", res)
+	}
+	if res, err := fullCS.CallTool(ctx, &mcp.CallToolParams{Name: "zavod_schedules", Arguments: map[string]any{}}); err == nil && !res.IsError {
+		t.Fatalf("zavod_schedules succeeded under live disabled downgrade: %+v", res)
+	}
+}

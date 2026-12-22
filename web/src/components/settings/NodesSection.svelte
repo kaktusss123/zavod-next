@@ -22,8 +22,13 @@
   import NodeDetailView from "./NodeDetailView.svelte";
   import OrphanPeersCard from "./OrphanPeersCard.svelte";
   import PeerConnectPanel from "./PeerConnectPanel.svelte";
+  import type {
+    NodeSettingsSliceId,
+    PropagationNodeOutcome,
+  } from "./remoteNodeSettings.svelte.js";
   import { nodeTileStyle } from "./routes.js";
   import { nodeIsLocal } from "./types.js";
+  import type { Schemas } from "../../gen/client.js";
 
   interface Props {
     nodes: readonly NodeInfo[];
@@ -34,9 +39,14 @@
     api?: ZavodApi;
     isPhone?: boolean;
     highlightedField?: string | null;
+    getRemoteSettings?: (nodeId: string) => Schemas["NodeSettingsResponse"] | null;
     getCanSaveToNode: (node: NodeInfo) => boolean;
     getIdentitySyncNotice: (node: NodeInfo) => string | null;
     onOpenDetail: (nodeId: string) => void;
+    onOpenNodePage?: (
+      nodeId: string,
+      page: "agents" | "workspace" | "integrations",
+    ) => void;
     onBackToList: () => void;
     onReloadNodeSettings: (node: NodeInfo) => Promise<void> | void;
     onSaveNodeIdentity: (
@@ -47,6 +57,19 @@
         readonly color?: NodeColorId | "";
       },
     ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onSaveRuntime?: (
+      node: NodeInfo,
+      next: Schemas["NodeRuntimeSettings"] | null,
+    ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onSaveUpdates?: (
+      node: NodeInfo,
+      next: Schemas["NodeUpdateSettings"] | null,
+    ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onPropagateSlices?: (
+      sourceNode: NodeInfo,
+      targetNodeIds: readonly string[],
+      slices: readonly NodeSettingsSliceId[],
+    ) => Promise<readonly PropagationNodeOutcome[]>;
     onOpenUpdates?: () => void;
     onPeersChanged?: () => Promise<void> | void;
   }
@@ -60,12 +83,17 @@
     api,
     isPhone = false,
     highlightedField = null,
+    getRemoteSettings,
     getCanSaveToNode,
     getIdentitySyncNotice,
     onOpenDetail,
+    onOpenNodePage,
     onBackToList,
     onReloadNodeSettings,
     onSaveNodeIdentity,
+    onSaveRuntime,
+    onSaveUpdates,
+    onPropagateSlices,
     onOpenUpdates,
     onPeersChanged,
   }: Props = $props();
@@ -200,13 +228,22 @@
         {peersData}
         outboundPeer={outboundFor(detailNode)}
         inboundPeer={inboundFor(detailNode)}
+        remoteSettings={getRemoteSettings?.(detailNode.nodeId) ?? null}
         {isPhone}
         {highlightedField}
         canSaveToNode={getCanSaveToNode(detailNode)}
         identitySyncNotice={getIdentitySyncNotice(detailNode)}
         onBackToList={isSingleNode ? undefined : onBackToList}
+        {onOpenNodePage}
         onReloadNodeSettings={() => onReloadNodeSettings(detailNode)}
         onSaveNodeIdentity={(next) => onSaveNodeIdentity(detailNode, next)}
+        onSaveRuntime={onSaveRuntime
+          ? (next) => onSaveRuntime(detailNode, next)
+          : undefined}
+        onSaveUpdates={onSaveUpdates
+          ? (next) => onSaveUpdates(detailNode, next)
+          : undefined}
+        {onPropagateSlices}
         {onOpenUpdates}
         onPeersChanged={handlePeersChanged}
       />

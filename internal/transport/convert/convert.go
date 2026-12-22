@@ -163,6 +163,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsLiveTurnSettings:     boolPtr(n.SupportsLiveTurnSettings),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
 		NewSessionDefaults:           newSessionDefaultsToAPI(n.NewSessionDefaults),
+		Workspace:                    workspaceSettingsToAPI(n.Workspace),
 		Capabilities:                 caps,
 	}
 }

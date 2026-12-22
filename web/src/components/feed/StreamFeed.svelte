@@ -34,7 +34,14 @@
     setToolDetailsLoader,
     type ToolDetailsLoader,
   } from "../../lib/toolDetailsContext.js";
-  import { visualizationToggle, type VisualizationToggle } from "../../lib/visualization.js";
+  import type { MessageTimeFormat } from "../../lib/deliveryPresentation.js";
+  import {
+    feedDisplayPrefsContext,
+    visualizationToggle,
+    type FeedDisplayPrefsReader,
+    type VisualizationMode,
+    type VisualizationToggle,
+  } from "../../lib/visualization.js";
   import {
     clearSearchHighlights,
     highlightLiteralMatchesInElement,
@@ -126,6 +133,8 @@
     layoutShiftPx?: number;
     isPhone?: boolean;
     defaultActionGroupExpanded?: boolean;
+    visualizationMode?: VisualizationMode;
+    messageTimeFormat?: MessageTimeFormat;
     searchQuery?: string;
     activeSearchMatch?: SessionSearchMatch | null;
     searchJumpSeq?: number;
@@ -170,6 +179,8 @@
     layoutShiftPx = 0,
     isPhone = false,
     defaultActionGroupExpanded = false,
+    visualizationMode = "auto",
+    messageTimeFormat = "relative",
     searchQuery = "",
     activeSearchMatch = null,
     searchJumpSeq = 0,
@@ -551,9 +562,13 @@
 
   let openingPreview = $state<HTMLElement | null>(null);
 
-  // Inline subagent replies share the outer feed's scroll container.
+  // Inline subagent replies share the outer feed's scroll container and display prefs.
   if (!untrack(() => nested)) {
     setContext<VisualizationToggle>(visualizationToggle, handleVisualizationToggle);
+    setContext<FeedDisplayPrefsReader>(feedDisplayPrefsContext, {
+      getVisualizationMode: () => visualizationMode,
+      getMessageTimeFormat: () => messageTimeFormat,
+    });
   }
   const initialToolDetailsLoader = untrack(() => toolDetailsLoader);
   if (initialToolDetailsLoader) {

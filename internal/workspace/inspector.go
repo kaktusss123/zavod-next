@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -122,25 +123,28 @@ func WithCloneRetention(ttl time.Duration) Option {
 // Inspector implements domain.WorkspaceInspector with os.OpenRoot containment
 // and strictly read-only git inspection.
 type Inspector struct {
-	dataDir           string
-	secretFilesDir    string
-	homeDir           string
-	maxUploadBytes    int64
-	maxFileReadBytes  int64
-	maxDiffBytes      int
-	maxFilePatchBytes int
-	gitTimeout        time.Duration
-	gitBin            string
-	clock             func() time.Time
-	cloneStallTimeout time.Duration
-	cloneHardTimeout  time.Duration
-	cloneRetentionTTL time.Duration
-	cloneMu           sync.Mutex
-	inFlightClones    map[string]struct{}
-	cloneJobs         *cloneJobManager
-	preparingProjects sync.Map
-	branchHistCache   *branchHistoryCache
-	rangeDiffCache    *rangeDiffCache
+	dataDir                string
+	secretFilesDir         string
+	homeDir                string
+	maxUploadBytes         int64
+	maxFileReadBytes       int64
+	maxDiffBytes           int
+	maxFilePatchBytes      int
+	gitTimeout             time.Duration
+	gitBin                 string
+	clock                  func() time.Time
+	cloneStallTimeout      time.Duration
+	cloneHardTimeout       time.Duration
+	cloneRetentionTTL      time.Duration
+	cloneMu                sync.Mutex
+	inFlightClones         map[string]struct{}
+	cloneJobs              *cloneJobManager
+	settingsMu             sync.RWMutex
+	configuredProjectRoots []string
+	configuredCloneDir     string
+	preparingProjects      sync.Map
+	branchHistCache        *branchHistoryCache
+	rangeDiffCache         *rangeDiffCache
 }
 
 // New creates a WorkspaceInspector rooted at dataDir.
@@ -167,6 +171,29 @@ func New(dataDir string, opts ...Option) *Inspector {
 	}
 	ins.cloneJobs = newCloneJobManager(ins)
 	return ins
+}
+
+// SetProjectSettings updates configured project discovery roots and default
+// clone target directory at runtime.
+func (i *Inspector) SetProjectSettings(roots []string, cloneTargetDir string) {
+	if i == nil {
+		return
+	}
+	i.settingsMu.Lock()
+	i.configuredProjectRoots = slices.Clone(roots)
+	i.configuredCloneDir = strings.TrimSpace(cloneTargetDir)
+	i.settingsMu.Unlock()
+}
+
+func (i *Inspector) projectSettings() ([]string, string) {
+	if i == nil {
+		return nil, ""
+	}
+	i.settingsMu.RLock()
+	roots := slices.Clone(i.configuredProjectRoots)
+	cloneDir := i.configuredCloneDir
+	i.settingsMu.RUnlock()
+	return roots, cloneDir
 }
 
 // Close cancels active background clone jobs and closes clone job subscriptions.

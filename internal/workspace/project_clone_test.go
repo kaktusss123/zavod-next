@@ -365,3 +365,44 @@ func TestCloneProject_EarlyGitFailureReportsErrorPromptly(t *testing.T) {
 		t.Fatalf("timed out waiting for early git failure")
 	}
 }
+
+func TestResolveCloneTargetDirConfiguredDefaultAndOverride(t *testing.T) {
+	t.Parallel()
+
+	base := mustCanon(t, t.TempDir())
+	home := filepath.Join(base, "home")
+	dataDir := filepath.Join(base, "data")
+	defaultRepos := filepath.Join(home, "repos")
+	customClones := filepath.Join(home, "my-clones")
+	explicitDir := filepath.Join(home, "explicit-dir")
+	secretDir := filepath.Join(dataDir, "secret-files")
+
+	mustMkdir(t, defaultRepos)
+	mustMkdir(t, customClones)
+	mustMkdir(t, explicitDir)
+	mustMkdir(t, secretDir)
+
+	ins := New(dataDir, WithHomeDir(home))
+	ins.SetProjectSettings(nil, "~/my-clones")
+
+	got, err := ins.resolveCloneTargetDir("")
+	if err != nil {
+		t.Fatalf("resolveCloneTargetDir(default): %v", err)
+	}
+	if got != customClones {
+		t.Fatalf("resolveCloneTargetDir(default) = %q, want %q", got, customClones)
+	}
+
+	override, err := ins.resolveCloneTargetDir("~/explicit-dir")
+	if err != nil {
+		t.Fatalf("resolveCloneTargetDir(explicit): %v", err)
+	}
+	if override != explicitDir {
+		t.Fatalf("resolveCloneTargetDir(explicit) = %q, want %q", override, explicitDir)
+	}
+
+	ins.SetProjectSettings(nil, secretDir)
+	if _, err := ins.resolveCloneTargetDir(""); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("secret configured cloneTargetDir err = %v, want ErrForbidden", err)
+	}
+}

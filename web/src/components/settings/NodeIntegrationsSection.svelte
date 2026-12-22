@@ -1,10 +1,8 @@
 <script lang="ts">
   import type { NodeInfo, Schemas } from "../../gen/client.js";
   import type { AtlassianApi } from "../../lib/api.js";
-  import type { PreferencesStore } from "../../stores/preferences.svelte.js";
   import AtlassianSection from "../sidebar/AtlassianSection.svelte";
   import ForgeIntegrationsSection from "../sidebar/ForgeIntegrationsSection.svelte";
-  import NodeScopeBar from "./NodeScopeBar.svelte";
 
   type AtlassianProduct = Schemas["AtlassianProduct"];
   type NodeForgeStatusResponse = Schemas["NodeForgeStatusResponse"];
@@ -14,18 +12,11 @@
 
   interface Props {
     node: NodeInfo | null;
-    nodes: readonly NodeInfo[];
-    selectedNodeId: string | null;
     isLocal: boolean;
-    localNodeId?: string | null;
-    activeSessionNodeId?: string | null;
     nodeDisplayName: string;
-    preferences: PreferencesStore;
-    isPhone?: boolean;
     highlightedField?: string | null;
     jiraLoginNodeId?: string | null;
     atlassian?: AtlassianApi;
-    onSelectScopeNode: (nodeId: string) => void;
     onAtlassianChanged?: (
       nodeId: string,
       product: AtlassianProduct,
@@ -51,18 +42,11 @@
 
   let {
     node,
-    nodes,
-    selectedNodeId,
     isLocal,
-    localNodeId = null,
-    activeSessionNodeId = null,
     nodeDisplayName,
-    preferences,
-    isPhone = false,
     highlightedField = null,
     jiraLoginNodeId = null,
     atlassian,
-    onSelectScopeNode,
     onAtlassianChanged,
     onLoadForgeStatus,
     onSaveForgeConfig,
@@ -80,21 +64,11 @@
     </h2>
     <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
       {#if node}
-        Трекеры через zavod mcp и CLI gh / glab на {nodeDisplayName}. Токены хранятся на узле зашифрованными.
+        Настройки узла {nodeDisplayName}. Действуют во всех браузерах, подключённых к этому узлу. Токены хранятся на узле зашифрованными.
       {:else}
         Трекеры через zavod mcp и CLI gh / glab.
       {/if}
     </p>
-    <NodeScopeBar
-      {nodes}
-      {selectedNodeId}
-      {activeSessionNodeId}
-      {localNodeId}
-      {preferences}
-      {isPhone}
-      forceShowWhenMissing={!node}
-      onSelectNode={onSelectScopeNode}
-    />
   </div>
 
   {#if !node}

@@ -110,6 +110,20 @@ func (i *Inspector) BuildProjectCatalog(ctx context.Context, recent []domain.Rec
 		candidateRoots = append(candidateRoots, resolved)
 	}
 
+	// 0. User-configured project roots take precedence in discovery and quick roots.
+	configuredRoots, _ := i.projectSettings()
+	for _, rawRoot := range configuredRoots {
+		trimmed := strings.TrimSpace(rawRoot)
+		if trimmed == "" {
+			continue
+		}
+		normalized, err := normalizeBrowsePath(trimmed, homeDir)
+		if err != nil {
+			continue
+		}
+		addCandidateRoot(normalized)
+	}
+
 	// 1. Recent entries (already ordered by recency from Store).
 	for _, rec := range recent {
 		if err := ctx.Err(); err != nil {

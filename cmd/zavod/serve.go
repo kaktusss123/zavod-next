@@ -382,6 +382,12 @@ func serve(
 	atlassianService := atlassian.New(opts.dataDir, nil)
 	var atlassianSettings domain.AtlassianSettings = atlassianService
 
+	coldAge := opts.coldArchiveAge
+	if !opts.coldArchiveAgeSet && coldAge == 0 {
+		coldAge = store.DefaultColdArchiveAge
+	}
+	codexDrv, _ := drivers[codex.HarnessName].(*codex.Driver)
+
 	eng, err := engine.New(engine.Config{
 		Atlassian:     atlassianSettings,
 		DataDir:       opts.dataDir,
@@ -395,7 +401,39 @@ func serve(
 		ProcessKiller: &engine.UnixProcessKiller{IdentityFunc: drivertransport.InspectProcessIdentity},
 		Logger:        logger,
 
-		HarnessIdleTimeout: opts.idleTimeout,
+		HarnessIdleTimeout:         opts.idleTimeout,
+		DefaultShareCodexAppServer: opts.shareCodex,
+		DefaultColdArchiveAge:      coldAge,
+		DefaultColdArchiveAgeSet:   true,
+		OnNodeSettingsApplied: func(s domain.NodeSettings) {
+			shareCodex := opts.shareCodex
+			if s.Runtime != nil && s.Runtime.ShareCodexAppServer != nil {
+				shareCodex = *s.Runtime.ShareCodexAppServer
+			}
+			if codexDrv != nil {
+				codexDrv.SetShareAppServer(shareCodex)
+			}
+
+			effectiveColdAge := coldAge
+			if s.Runtime != nil && s.Runtime.ColdArchiveAgeDays != nil {
+				effectiveColdAge = time.Duration(*s.Runtime.ColdArchiveAgeDays) * 24 * time.Hour
+			}
+			st.SetColdArchiveAge(effectiveColdAge)
+
+			var projectRoots []string
+			var cloneTargetDir string
+			if s.Workspace != nil {
+				projectRoots = s.Workspace.ProjectRoots
+				cloneTargetDir = s.Workspace.CloneTargetDir
+			}
+			wsInspector.SetProjectSettings(projectRoots, cloneTargetDir)
+
+			autoCheck := true
+			if s.Updates != nil && s.Updates.AutoCheck != nil {
+				autoCheck = *s.Updates.AutoCheck
+			}
+			upd.SetAutoCheckEnabled(autoCheck)
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("create engine: %w", err)
@@ -423,6 +461,7 @@ func serve(
 	} else {
 		bridge.SetRouter(srv.NodeRouter)
 		bridge.SetSubagentCoordinator(srv.Subagents)
+		bridge.SetSessionAccessModeFunc(eng.MCPSessionAccessMode)
 		defer bridge.Close()
 		socket = bridge.Path
 	}
@@ -524,10 +563,6 @@ func serve(
 
 	upd.Start(runCtx)
 
-	coldAge := opts.coldArchiveAge
-	if !opts.coldArchiveAgeSet && coldAge == 0 {
-		coldAge = store.DefaultColdArchiveAge
-	}
 	st.StartBackgroundStorageMaintenance(runCtx, store.StorageMaintenanceConfig{
 		ColdArchiveAge:  coldAge,
 		IdleVacuumDelay: store.DefaultIdleVacuumDelay,

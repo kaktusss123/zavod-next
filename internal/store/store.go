@@ -95,15 +95,16 @@ type Store struct {
 	clock                 func() time.Time
 	intakeKeyPath         string
 
-	compactMu      sync.Mutex
-	compactQueue   []string
-	compactPending map[string]struct{}
-	compactWake    chan struct{}
-	compactCancel  context.CancelFunc
-	compactDone    chan struct{}
-	compactClosed  bool
-	maintCfg       StorageMaintenanceConfig
-	maintStartedAt time.Time
+	compactMu              sync.Mutex
+	compactQueue           []string
+	compactPending         map[string]struct{}
+	compactWake            chan struct{}
+	compactCancel          context.CancelFunc
+	compactDone            chan struct{}
+	compactClosed          bool
+	maintCfg               StorageMaintenanceConfig
+	coldArchiveAgeOverride *time.Duration
+	maintStartedAt         time.Time
 
 	// sealCommitMu serializes ReadSessionHistory reader registration with
 	// sealing/cold-archive transaction commits so compaction never mutates

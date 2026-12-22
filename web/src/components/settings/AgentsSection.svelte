@@ -8,24 +8,31 @@
   import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
+  import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import AgentsHarnessesCard from "./AgentsHarnessesCard.svelte";
   import NewSessionDefaultsCard from "./NewSessionDefaultsCard.svelte";
-  import NodeScopeBar from "./NodeScopeBar.svelte";
+  import PropagateSettingsPopover from "./PropagateSettingsPopover.svelte";
+  import type {
+    NodeSettingsSliceId,
+    PropagationNodeOutcome,
+  } from "./remoteNodeSettings.svelte.js";
   import SettingsResetPreview from "./SettingsResetPreview.svelte";
+  import SettingsRow from "./SettingsRow.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
   import TriggerModelCard from "./TriggerModelCard.svelte";
   import type { ExternalLaunchSync, PendingResetPreview } from "./types.js";
 
   type HarnessLaunchSpec = Schemas["HarnessLaunchSpec"];
   type NodeHarnessLaunchResponse = Schemas["NodeHarnessLaunchConfigResponse"];
   type UpdateHarnessLaunchRequest = Schemas["UpdateHarnessLaunchConfigRequest"];
+  type MCPAccessMode = "full" | "read_only" | "disabled";
+  type SubagentWakeMode = "steer" | "queue";
 
   interface Props {
     node: NodeInfo | null;
     nodes: readonly NodeInfo[];
-    selectedNodeId: string | null;
     isLocal: boolean;
     localNodeId?: string | null;
-    activeSessionNodeId?: string | null;
     nodeDisplayName: string;
     preferences: PreferencesStore;
     session?: Session | null;
@@ -37,7 +44,6 @@
     remoteSettings: Schemas["NodeSettingsResponse"] | null;
     remoteLoading: boolean;
     remoteError: string | null;
-    onSelectScopeNode: (nodeId: string) => void;
     onRetryRemoteLoad: () => void;
     onRemoteSettingsUpdated?: (
       nodeId: string,
@@ -57,6 +63,17 @@
     onSaveTriggerModel: (
       next: Schemas["TriggerModel"] | null,
     ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onSaveMCP: (
+      next: Schemas["MCPSettings"] | null,
+    ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onSaveRuntime: (
+      next: Schemas["NodeRuntimeSettings"] | null,
+    ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+    onPropagateSlices?: (
+      sourceNode: NodeInfo,
+      targetNodeIds: readonly string[],
+      slices: readonly NodeSettingsSliceId[],
+    ) => Promise<readonly PropagationNodeOutcome[]>;
     pendingReset: PendingResetPreview | null;
     onRequestReset: (preview: PendingResetPreview) => void;
     onConfirmReset: () => void;
@@ -79,10 +96,8 @@
   let {
     node,
     nodes,
-    selectedNodeId,
     isLocal,
     localNodeId = null,
-    activeSessionNodeId = null,
     nodeDisplayName,
     preferences,
     session = null,
@@ -94,7 +109,6 @@
     remoteSettings,
     remoteLoading,
     remoteError,
-    onSelectScopeNode,
     onRetryRemoteLoad,
     onRemoteSettingsUpdated,
     onLoadNodeSettings,
@@ -102,6 +116,9 @@
     onSaveRemoteSettings,
     onSaveNewSessionDefaults,
     onSaveTriggerModel,
+    onSaveMCP,
+    onSaveRuntime,
+    onPropagateSlices,
     pendingReset,
     onRequestReset,
     onConfirmReset,
@@ -114,30 +131,111 @@
     onLaunchSaved,
   }: Props = $props();
 
+  let savingMCP = $state(false);
+  let mcpError = $state<string | null>(null);
+
   const isOnline = $derived(node?.state === "online");
   const supportsSettings = $derived(node?.supportsNodeSettings === true);
   const remoteReady = $derived(isLocal || remoteSettings !== null);
+  const localReady = $derived(
+    !isLocal ||
+      !supportsSettings ||
+      !isOnline ||
+      (preferences.serverSyncLoaded && preferences.serverSyncNodeId === node?.nodeId) ||
+      Boolean(preferences.serverSyncError),
+  );
+  const mcpReadOnly = $derived(
+    !isOnline ||
+      !supportsSettings ||
+      savingMCP ||
+      (!isLocal && (remoteLoading || !remoteReady)) ||
+      (isLocal && (preferences.serverSyncConflict || !localReady)),
+  );
+  const canPropagate = $derived(
+    Boolean(node && isOnline && supportsSettings && onPropagateSlices) &&
+      (isLocal
+        ? preferences.serverSyncLoaded &&
+          preferences.serverSyncNodeId === node?.nodeId &&
+          !preferences.serverSyncConflict
+        : remoteSettings !== null && !remoteLoading),
+  );
   const sessionModified = $derived(
     node && isLocal ? preferences.getModifiedFieldsForSection("session") : [],
   );
   const showingSessionReset = $derived(pendingReset?.target === "session");
+
+  const effectiveMCP = $derived<Schemas["MCPSettings"] | undefined>(
+    isLocal ? preferences.mcp : remoteSettings?.settings.mcp,
+  );
+  const currentMCPAccess = $derived<MCPAccessMode>(
+    effectiveMCP?.accessMode ?? "full",
+  );
+  const currentWakeMode = $derived<SubagentWakeMode>(
+    effectiveMCP?.subagentWakeMode ?? "steer",
+  );
+
+  const mcpAccessOptions: readonly SegmentedOption<MCPAccessMode>[] = [
+    { value: "full", label: "Полный доступ", testId: "settings-mcp-access-full" },
+    { value: "read_only", label: "Только чтение", testId: "settings-mcp-access-read-only" },
+    { value: "disabled", label: "Выключено", testId: "settings-mcp-access-disabled" },
+  ];
+
+  const wakeModeOptions: readonly SegmentedOption<SubagentWakeMode>[] = [
+    { value: "steer", label: "Вклинить сразу", testId: "settings-mcp-wake-steer" },
+    { value: "queue", label: "Поставить в очередь", testId: "settings-mcp-wake-queue" },
+  ];
+
+  async function persistMCP(patch: Partial<Schemas["MCPSettings"]>): Promise<void> {
+    if (mcpReadOnly) return;
+    savingMCP = true;
+    mcpError = null;
+    try {
+      const next: Schemas["MCPSettings"] = {
+        accessMode: patch.accessMode ?? currentMCPAccess,
+        subagentWakeMode: patch.subagentWakeMode ?? currentWakeMode,
+      };
+      const res = await onSaveMCP(next);
+      if (!res.ok) {
+        mcpError = res.error ?? "Не удалось сохранить настройки Zavod MCP.";
+      }
+    } finally {
+      savingMCP = false;
+    }
+  }
 </script>
 
 <div class="space-y-6" data-testid="settings-section-agents">
-  <div>
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="min-w-0 flex-1">
-        <h2 class="text-base font-semibold tracking-[-0.015em] text-text-primary [text-wrap:balance]">
-          Агенты
-        </h2>
-        <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
-          {#if node}
-            Новые сессии на {nodeDisplayName} стартуют с этими настройками. Открытые сессии их не меняют.
-          {:else}
-            Новые сессии стартуют с этими настройками. Открытые сессии их не меняют.
-          {/if}
-        </p>
-      </div>
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0 flex-1">
+      <h2 class="text-base font-semibold tracking-[-0.015em] text-text-primary [text-wrap:balance]">
+        Агенты
+      </h2>
+      <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
+        {#if node}
+          Настройки узла {nodeDisplayName}. Действуют во всех браузерах, подключённых к этому узлу.
+        {:else}
+          Новые сессии стартуют с этими настройками. Открытые сессии их не меняют.
+        {/if}
+      </p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      {#if node && canPropagate && onPropagateSlices}
+        <PropagateSettingsPopover
+          sourceNode={node}
+          {nodes}
+          {localNodeId}
+          {preferences}
+          defaultSlices={[
+            "agents_access",
+            "agents_defaults",
+            "agents_autorename",
+            "agents_trigger_model",
+            "agents_mcp",
+          ]}
+          {isPhone}
+          onPropagate={onPropagateSlices}
+        />
+      {/if}
       {#if node && isLocal && sessionModified.length > 0 && !showingSessionReset}
         <Button
           variant="ghost"
@@ -159,16 +257,6 @@
         </Button>
       {/if}
     </div>
-    <NodeScopeBar
-      {nodes}
-      {selectedNodeId}
-      {activeSessionNodeId}
-      {localNodeId}
-      {preferences}
-      {isPhone}
-      forceShowWhenMissing={!node}
-      onSelectNode={onSelectScopeNode}
-    />
   </div>
 
   {#if !node}
@@ -229,6 +317,7 @@
       {remoteSettings}
       {remoteLoading}
       {onSaveRemoteSettings}
+      {onSaveRuntime}
       {onNotifySingleChange}
       {onLoadHarnessLaunchConfig}
       {onSaveHarnessLaunchConfig}
@@ -280,5 +369,60 @@
       {onSaveTriggerModel}
       {onRefreshNodes}
     />
+
+    <SettingsSection
+      title="Zavod MCP и субагенты"
+      fieldId="nodes.mcp"
+      highlighted={highlightedField === "nodes.mcp"}
+      testId="settings-mcp-card"
+    >
+      {#if mcpError}
+        <div role="alert" class="bg-status-danger-soft/45 px-4 py-2.5 text-xs text-status-danger">
+          {mcpError}
+        </div>
+      {/if}
+
+      <SettingsRow
+        title="Доступ к инструментам сессий (zavod mcp)"
+        description="Полный доступ разрешает создание и управление субагентами, чтение — только просмотр узлов и сессий. Понижение прав действует сразу даже для запущенных сессий."
+        stacked={true}
+        {isPhone}
+      >
+        {#snippet control()}
+          <SegmentedControl
+            options={mcpAccessOptions}
+            value={currentMCPAccess}
+            ariaLabel="Доступ к инструментам Zavod MCP"
+            testId="settings-mcp-access-mode"
+            layout="equal"
+            maxColumns={3}
+            disabled={mcpReadOnly}
+            {isPhone}
+            onChange={(next) => void persistMCP({ accessMode: next })}
+          />
+        {/snippet}
+      </SettingsRow>
+
+      <SettingsRow
+        title="Уведомления от субагентов во время хода"
+        description="Как доставлять отчёт завершившегося субагента, когда родительский агент занят."
+        stacked={true}
+        {isPhone}
+      >
+        {#snippet control()}
+          <SegmentedControl
+            options={wakeModeOptions}
+            value={currentWakeMode}
+            ariaLabel="Доставка уведомлений от субагентов"
+            testId="settings-mcp-wake-mode"
+            layout="equal"
+            maxColumns={2}
+            disabled={mcpReadOnly}
+            {isPhone}
+            onChange={(next) => void persistMCP({ subagentWakeMode: next })}
+          />
+        {/snippet}
+      </SettingsRow>
+    </SettingsSection>
   {/if}
 </div>

@@ -2767,6 +2767,8 @@ components:
           description: Indicates that automatic session renaming and manual title regeneration are enabled and completely configured on this node.
         newSessionDefaults:
           $ref: '#/components/schemas/NewSessionDefaults'
+        workspace:
+          $ref: '#/components/schemas/WorkspaceSettings'
         capabilities:
           type: array
           items:
@@ -3059,6 +3061,12 @@ components:
           type: string
         thinkingLevel:
           type: string
+        language:
+          type: string
+          enum: [auto, ru, en]
+        styleHint:
+          type: string
+          maxLength: 240
 
     NotificationEvents:
       type: object
@@ -3101,6 +3109,88 @@ components:
         thinkingLevel:
           type: string
           maxLength: 64
+
+    MCPSettings:
+      type: object
+      description: Node-wide ZAVOD MCP session tool access and subagent wake delivery policy.
+      properties:
+        accessMode:
+          type: string
+          enum: [full, read_only, disabled]
+        subagentWakeMode:
+          type: string
+          enum: [steer, queue]
+
+    WorkspaceSettings:
+      type: object
+      description: Per-node project discovery roots, default clone directory, and Git defaults for new sessions.
+      properties:
+        projectRoots:
+          type: array
+          maxItems: 20
+          items:
+            type: string
+            maxLength: 512
+        cloneTargetDir:
+          type: string
+          maxLength: 512
+        defaultGitMode:
+          type: string
+          enum: [checkout, worktree]
+        syncReposCheckout:
+          type: boolean
+        syncReposWorktree:
+          type: boolean
+
+    NodeRuntimeSettings:
+      type: object
+      description: Runtime overrides for CLI lifecycle and storage maintenance. Omitted fields inherit CLI startup flags or built-in defaults.
+      properties:
+        harnessIdleTimeoutMinutes:
+          type: integer
+          minimum: 0
+          maximum: 1440
+        shareCodexAppServer:
+          type: boolean
+        coldArchiveAgeDays:
+          type: integer
+          minimum: 0
+          maximum: 3650
+
+    NodeUpdateSettings:
+      type: object
+      description: Automatic update checks and post-update session resume policy.
+      properties:
+        autoCheck:
+          type: boolean
+        autoResumeOnUpdate:
+          type: boolean
+
+    NodeStorageStats:
+      type: object
+      description: Read-only SQLite file size and vacuum metrics for the node.
+      required: [dbBytes, freelistBytes, autoVacuum]
+      properties:
+        dbBytes:
+          type: integer
+          format: int64
+        freelistBytes:
+          type: integer
+          format: int64
+        autoVacuum:
+          type: integer
+
+    NodeEffectiveDefaults:
+      type: object
+      description: Startup CLI or built-in runtime defaults active when optional NodeRuntimeSettings fields are omitted.
+      required: [harnessIdleTimeoutMinutes, shareCodexAppServer, coldArchiveAgeDays]
+      properties:
+        harnessIdleTimeoutMinutes:
+          type: integer
+        shareCodexAppServer:
+          type: boolean
+        coldArchiveAgeDays:
+          type: integer
 
     NodeSettings:
       type: object
@@ -3151,6 +3241,14 @@ components:
           $ref: '#/components/schemas/NewSessionDefaults'
         triggerModel:
           $ref: '#/components/schemas/TriggerModel'
+        mcp:
+          $ref: '#/components/schemas/MCPSettings'
+        workspace:
+          $ref: '#/components/schemas/WorkspaceSettings'
+        runtime:
+          $ref: '#/components/schemas/NodeRuntimeSettings'
+        updates:
+          $ref: '#/components/schemas/NodeUpdateSettings'
 
     NodeSettingsResponse:
       type: object
@@ -3164,6 +3262,10 @@ components:
         updatedAt:
           type: string
           format: date-time
+        storageStats:
+          $ref: '#/components/schemas/NodeStorageStats'
+        effectiveDefaults:
+          $ref: '#/components/schemas/NodeEffectiveDefaults'
 
     UpdateNodeSettingsRequest:
       type: object
@@ -6518,6 +6620,9 @@ components:
         accessMode:
           $ref: '#/components/schemas/AtlassianAccessMode'
           description: Access level for MCP tools. Defaults to read_only; read_write is supported for Jira only.
+        defaultProject:
+          type: string
+          description: Optional preferred Jira project key for numeric issue lookup (must be allowed by scope).
 
     AtlassianConnection:
       type: object
@@ -6546,6 +6651,9 @@ components:
           type: string
         accessMode:
           $ref: '#/components/schemas/AtlassianAccessMode'
+        defaultProject:
+          type: string
+          description: Preferred Jira project key for numeric issue lookup when configured.
 
     AtlassianStatus:
       type: object

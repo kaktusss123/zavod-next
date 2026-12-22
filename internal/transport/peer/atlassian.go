@@ -43,14 +43,21 @@ func validJiraLookup(site string, result domain.JiraLookupResult) bool {
 }
 
 func prepareAtlassianPeerCommand(cmd domain.AtlassianCommand) domain.AtlassianCommand {
-	if cmd.Login == nil || cmd.Login.AccessMode != domain.AtlassianAccessReadOnly {
+	if cmd.Login == nil {
 		return cmd
 	}
-	// Omit the default read_only mode on the wire so older peer nodes using
-	// strict JSON decoding continue to accept read-only connect/scope updates,
-	// while explicit read_write still fails closed on unsupported peers.
+	trimmedDefault := strings.TrimSpace(cmd.Login.DefaultProject)
+	if cmd.Login.AccessMode != domain.AtlassianAccessReadOnly && trimmedDefault == cmd.Login.DefaultProject {
+		return cmd
+	}
+	// Omit the default read_only mode and whitespace-only defaultProject on the wire so
+	// older peer nodes using strict JSON decoding continue to accept compatible updates,
+	// while explicit read_write or non-empty defaultProject still fails closed on unsupported peers.
 	loginCopy := *cmd.Login
-	loginCopy.AccessMode = ""
+	if loginCopy.AccessMode == domain.AtlassianAccessReadOnly {
+		loginCopy.AccessMode = ""
+	}
+	loginCopy.DefaultProject = trimmedDefault
 	cmd.Login = &loginCopy
 	return cmd
 }

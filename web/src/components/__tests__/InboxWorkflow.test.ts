@@ -858,4 +858,88 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
       restoreLinux();
     }
   });
+
+  it("does not advance to the next inbox session when archiveAutoAdvance is disabled (direct and guarded archive)", async () => {
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockImplementation(async (_nodeId, sessionId) =>
+        makeSession({
+          id: sessionId,
+          archivedAt: "2026-12-06T03:00:00Z",
+          archiveRevision: 11,
+        }),
+      );
+
+    const stores = createTestStores({ patchSession });
+    stores.preferences.setArchiveAutoAdvance(false);
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      items: [
+        makeSummary({
+          id: "s-direct",
+          title: "Direct archive",
+          status: "idle",
+          updatedAt: "2026-12-06T03:00:00Z",
+        }),
+        makeSummary({
+          id: "s-guarded",
+          title: "Guarded archive",
+          status: "idle",
+          queuePaused: true,
+          queuedCount: 1,
+          archive: {
+            revision: 1,
+            requiresConfirmation: true,
+          },
+          updatedAt: "2026-12-06T02:30:00Z",
+        }),
+        makeResultSummary("s-next", "2026-12-06T02:00:00Z"),
+      ],
+    });
+    activateSession(stores, [], { id: "s-direct", title: "Direct archive", status: "idle" });
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      // 1. Direct archive with archiveAutoAdvance=false must stay on s-direct.
+      const directArchiveBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-archive-btn-node-local-s-direct"]',
+      )!;
+      directArchiveBtn.click();
+      await flushAll();
+      expect(patchSession).toHaveBeenCalledTimes(1);
+      expect(stores.session.activeSessionId).toBe("s-direct");
+
+      // 2. Guarded archive confirm with archiveAutoAdvance=false must stay on s-guarded.
+      activateSession(stores, [], {
+        id: "s-guarded",
+        title: "Guarded archive",
+        status: "idle",
+        queuePaused: true,
+      });
+      await flushAll();
+      const guardedArchiveBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="session-archive-btn-node-local-s-guarded"]',
+      )!;
+      guardedArchiveBtn.click();
+      await flushAll();
+      const confirmBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="archive-confirm-submit-btn"]',
+      )!;
+      confirmBtn.click();
+      await flushAll();
+      expect(patchSession).toHaveBeenCalledTimes(2);
+      expect(stores.session.activeSessionId).toBe("s-guarded");
+    } finally {
+      unmount(component);
+    }
+  });
 });

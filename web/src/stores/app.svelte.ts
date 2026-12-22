@@ -1,5 +1,6 @@
 import { createZavodApi, type ZavodApi } from "../lib/api.js";
 import { CommandIntake } from "../lib/commandIntake.svelte.js";
+import { optimizeImageWithPreset } from "../lib/imageOptimize.js";
 import { KnownProjectsCatalog } from "../lib/knownProjectsCatalog.svelte.js";
 import { ArchiveStore } from "./archive.svelte.js";
 import { ComposerStore } from "./composer.svelte.js";
@@ -104,9 +105,12 @@ export function createAppStores(options?: {
       snooze.wakeOnAcceptedActivity(nodeId, sessionId);
     },
   });
+  const optimizeImage = (file: File): Promise<File> =>
+    optimizeImageWithPreset(file, preferences.imageOptimizePreset);
   const composer = new ComposerStore(api, undefined, {
     getRestartEpoch,
     canRepeatCommand: (nodeId, commandId) => intake.canRepeatCommand(nodeId, commandId),
+    optimizeImage,
     onClarificationSettled: (submission, result) => {
       dialogs.recordClarificationResult(submission, result);
     },
@@ -184,6 +188,24 @@ export function createAppStores(options?: {
     isConnected: () => ws.status === "connected",
     getPreferredPermissionModes: () => preferences.harnessDefaultModes,
     getNewSessionDefaults: (nodeId) => shell.getNode(nodeId)?.newSessionDefaults,
+    optimizeImage,
+    onSyncReposChanged: (nodeId, mode, enabled) => {
+      if (
+        preferences.serverSyncLoaded &&
+        preferences.serverSyncNodeId === nodeId &&
+        !preferences.serverSyncConflict
+      ) {
+        const nextWs = {
+          ...(preferences.workspace ?? {}),
+          ...(mode === "worktree"
+            ? { syncReposWorktree: enabled }
+            : { syncReposCheckout: enabled }),
+        };
+        void preferences.setWorkspace(nextWs).then((res) => {
+          if (res.ok) void shell.loadNodes();
+        });
+      }
+    },
     ...(options && "firstSendStorage" in options
       ? { storage: options.firstSendStorage }
       : {}),

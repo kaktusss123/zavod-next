@@ -104,6 +104,12 @@ export interface FirstSendStoreOptions {
   readonly getPreferredPermissionModes?: () => Readonly<Record<string, string>>;
   /** Per-node preferred harness/model for new sessions (`NodeInfo.newSessionDefaults`). */
   readonly getNewSessionDefaults?: (nodeId: string) => NewSessionDefaults | undefined;
+  /** Optional callback to synchronize Git pull/fetch toggle back to node workspace settings. */
+  readonly onSyncReposChanged?: (
+    nodeId: string,
+    mode: "worktree" | "checkout",
+    enabled: boolean,
+  ) => void;
   readonly storage?: FirstSendStorage | null;
   readonly knownProjects?: KnownProjectsCatalog;
   readonly lookupReceipt?: (address: IntakeAddress) => Promise<IntakeReceipt | undefined>;
@@ -336,12 +342,19 @@ export class FirstSendStore {
     worktree: readSyncPreference("worktree"),
     checkout: readSyncPreference("checkout"),
   });
+  private syncOverrides = $state.raw<{
+    worktree?: {
+      readonly value: boolean;
+      readonly workspaceRef: NodeInfo["workspace"];
+    };
+    checkout?: {
+      readonly value: boolean;
+      readonly workspaceRef: NodeInfo["workspace"];
+    };
+  }>({});
   private gitMode = $derived<"worktree" | "checkout">(
     this.draft.worktreeBranch.trim() ? "worktree" : "checkout",
   );
-  syncCheckout = $derived(this.syncPreferences.checkout);
-  syncWorktree = $derived(this.syncPreferences.worktree);
-  syncRepos = $derived(this.syncPreferences[this.gitMode]);
   readonly knownProjects: KnownProjectsCatalog;
 
   private attemptNeedsRecovery = $state(false);
@@ -351,7 +364,39 @@ export class FirstSendStore {
   private readonly generateId: () => string;
   private readonly getPreferredPermissionModes: () => Readonly<Record<string, string>>;
   private readonly getNewSessionDefaults: (nodeId: string) => NewSessionDefaults | undefined;
+  private readonly onSyncReposChanged?: (
+    nodeId: string,
+    mode: "worktree" | "checkout",
+    enabled: boolean,
+  ) => void;
   private readonly storage: FirstSendStorage | null;
+
+  defaultGitMode = $derived.by<"worktree" | "checkout">(() =>
+    this.draft.nodeId &&
+      this.getNode(this.draft.nodeId)?.workspace?.defaultGitMode === "worktree"
+      ? "worktree"
+      : "checkout",
+  );
+  private resolveSyncMode(mode: "worktree" | "checkout"): boolean {
+    const workspace = this.draft.nodeId
+      ? this.getNode(this.draft.nodeId)?.workspace
+      : undefined;
+    const nodeVal =
+      mode === "worktree"
+        ? workspace?.syncReposWorktree
+        : workspace?.syncReposCheckout;
+    const override = this.syncOverrides[mode];
+    if (override !== undefined && override.workspaceRef === workspace) {
+      return override.value;
+    }
+    return nodeVal ?? this.syncPreferences[mode];
+  }
+
+  syncCheckout = $derived(this.resolveSyncMode("checkout"));
+  syncWorktree = $derived(this.resolveSyncMode("worktree"));
+  syncRepos = $derived(
+    this.gitMode === "worktree" ? this.syncWorktree : this.syncCheckout,
+  );
   private readonly lookupReceipt?: (address: IntakeAddress) => Promise<IntakeReceipt | undefined>;
   private readonly getRoute?: (nodeId: string) => NodeIntakeRoute;
   private readonly optimizeImage: (file: File) => Promise<File>;
@@ -367,6 +412,7 @@ export class FirstSendStore {
     this.generateId = options.generateId ?? uuidv7;
     this.getPreferredPermissionModes = options.getPreferredPermissionModes ?? (() => ({}));
     this.getNewSessionDefaults = options.getNewSessionDefaults ?? (() => undefined);
+    this.onSyncReposChanged = options.onSyncReposChanged;
     this.storage =
       options.storage === undefined ? getDefaultStorage() : options.storage;
     this.lookupReceipt = options.lookupReceipt;
@@ -554,6 +600,7 @@ export class FirstSendStore {
       this.pendingAttachmentNames.length === 0;
     this.knownProjects.cancel(this.draft.nodeId);
     this.preparationError = null;
+    this.syncOverrides = {};
     const node = nodeId ? this.getNode(nodeId) : undefined;
     const defaults = nodeId ? this.getNewSessionDefaults(nodeId) : undefined;
     // A launch selection carried over from another node was not chosen for
@@ -634,6 +681,13 @@ export class FirstSendStore {
     if (this.isLaunchLocked) return;
     this.preparationError = null;
     this.syncPreferences[mode] = enabled;
+    const workspaceRef = this.draft.nodeId
+      ? this.getNode(this.draft.nodeId)?.workspace
+      : undefined;
+    this.syncOverrides = {
+      ...this.syncOverrides,
+      [mode]: { value: enabled, workspaceRef },
+    };
     if (mode === "checkout" && !enabled && !this.draft.worktreeBranch.trim()) {
       this.draft = { ...this.draft, baseByProject: {} };
       this.persistDraft();
@@ -642,6 +696,9 @@ export class FirstSendStore {
       window.localStorage.setItem("zavod.syncRepos." + mode, enabled ? "1" : "0");
     } catch {
       // The preference remains usable in memory.
+    }
+    if (this.draft.nodeId) {
+      this.onSyncReposChanged?.(this.draft.nodeId, mode, enabled);
     }
   }
 

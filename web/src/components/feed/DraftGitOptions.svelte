@@ -276,7 +276,7 @@
       editing = "";
       query = "";
       branchError = null;
-      activeTab = task ? "worktree" : "checkout";
+      activeTab = task ? "worktree" : firstSend.defaultGitMode;
       if (task) {
         draftBranch = task;
       }

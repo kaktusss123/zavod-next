@@ -130,8 +130,21 @@ func normalize(product string, login domain.AtlassianLogin) (*connection, error)
 	default:
 		return nil, fmt.Errorf("%w: invalid accessMode", domain.ErrBadRequest)
 	}
+	defaultProject := strings.TrimSpace(login.DefaultProject)
+	if defaultProject != "" {
+		if product != jira {
+			return nil, fmt.Errorf("%w: defaultProject is supported for Jira only", domain.ErrBadRequest)
+		}
+		if defaultProject == "*" || !scopeKey.MatchString(defaultProject) {
+			return nil, fmt.Errorf("%w: invalid defaultProject", domain.ErrBadRequest)
+		}
+		defaultProject = strings.ToUpper(defaultProject)
+		if keys[0] != "*" && !slices.ContainsFunc(keys, func(k string) bool { return strings.EqualFold(k, defaultProject) }) {
+			return nil, fmt.Errorf("%w: defaultProject %q must be allowed by scope", domain.ErrBadRequest, defaultProject)
+		}
+	}
 	return &connection{AtlassianConnection: domain.AtlassianConnection{
-		Product: product, Edition: login.Edition, BaseURL: u.String(), Email: email, CloudID: id, Scope: keys, AccessMode: accessMode,
+		Product: product, Edition: login.Edition, BaseURL: u.String(), Email: email, CloudID: id, Scope: keys, AccessMode: accessMode, DefaultProject: defaultProject,
 	}, Token: token}, nil
 }
 
@@ -269,6 +282,14 @@ func (s *Service) load(product string) (*connection, error) {
 	}
 	if c.AccessMode != domain.AtlassianAccessReadOnly && (c.AccessMode != domain.AtlassianAccessReadWrite || product != jira) {
 		return nil, errStorage
+	}
+	if c.DefaultProject != "" {
+		trimmed := strings.ToUpper(strings.TrimSpace(c.DefaultProject))
+		if product != jira || trimmed == "*" || !scopeKey.MatchString(trimmed) || !c.allows(trimmed) {
+			c.DefaultProject = ""
+		} else {
+			c.DefaultProject = trimmed
+		}
 	}
 	s.active[product] = &c
 	return &c, nil

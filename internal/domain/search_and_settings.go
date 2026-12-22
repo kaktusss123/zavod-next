@@ -3,8 +3,10 @@ package domain
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // SessionSearchHit represents a single full-text search match inside a session on a node.
@@ -35,12 +37,96 @@ type HarnessPermissionRules struct {
 	Deny  []string `json:"deny"`
 }
 
+const (
+	AutoRenameLanguageAuto = "auto"
+	AutoRenameLanguageRU   = "ru"
+	AutoRenameLanguageEN   = "en"
+)
+
 // AutoRenameSettings configures per-node LLM-powered session title generation.
 type AutoRenameSettings struct {
 	Enabled       bool   `json:"enabled"`
 	Harness       string `json:"harness,omitempty"`
 	ModelID       string `json:"modelId,omitempty"`
 	ThinkingLevel string `json:"thinkingLevel,omitempty"`
+	Language      string `json:"language,omitempty"`
+	StyleHint     string `json:"styleHint,omitempty"`
+}
+
+// MCPSessionAccessMode controls which ZAVOD session MCP tools are exposed and
+// permitted on this node.
+type MCPSessionAccessMode string
+
+const (
+	MCPSessionAccessFull     MCPSessionAccessMode = "full"
+	MCPSessionAccessReadOnly MCPSessionAccessMode = "read_only"
+	MCPSessionAccessDisabled MCPSessionAccessMode = "disabled"
+)
+
+// MCPSettings configures node-wide ZAVOD MCP session tool access and subagent wake delivery.
+type MCPSettings struct {
+	AccessMode       string `json:"accessMode,omitempty"`
+	SubagentWakeMode string `json:"subagentWakeMode,omitempty"`
+}
+
+// WorkspaceSettings configures per-node project discovery roots, clone target,
+// and default Git / repo sync behavior for new sessions.
+type WorkspaceSettings struct {
+	ProjectRoots      []string `json:"projectRoots,omitempty"`
+	CloneTargetDir    string   `json:"cloneTargetDir,omitempty"`
+	DefaultGitMode    string   `json:"defaultGitMode,omitempty"`
+	SyncReposCheckout *bool    `json:"syncReposCheckout,omitempty"`
+	SyncReposWorktree *bool    `json:"syncReposWorktree,omitempty"`
+}
+
+// Clone returns a deep copy of WorkspaceSettings (or nil when w is nil).
+func (w *WorkspaceSettings) Clone() *WorkspaceSettings {
+	if w == nil {
+		return nil
+	}
+	out := &WorkspaceSettings{
+		ProjectRoots:   slices.Clone(w.ProjectRoots),
+		CloneTargetDir: w.CloneTargetDir,
+		DefaultGitMode: w.DefaultGitMode,
+	}
+	if w.SyncReposCheckout != nil {
+		v := *w.SyncReposCheckout
+		out.SyncReposCheckout = &v
+	}
+	if w.SyncReposWorktree != nil {
+		v := *w.SyncReposWorktree
+		out.SyncReposWorktree = &v
+	}
+	return out
+}
+
+// NodeRuntimeSettings configures runtime overrides for CLI lifecycle and storage maintenance.
+// Nil fields inherit startup CLI flags or built-in defaults.
+type NodeRuntimeSettings struct {
+	HarnessIdleTimeoutMinutes *int  `json:"harnessIdleTimeoutMinutes,omitempty"`
+	ShareCodexAppServer       *bool `json:"shareCodexAppServer,omitempty"`
+	ColdArchiveAgeDays        *int  `json:"coldArchiveAgeDays,omitempty"`
+}
+
+// NodeUpdateSettings configures automatic update checks and post-update session auto-resume.
+type NodeUpdateSettings struct {
+	AutoCheck          *bool `json:"autoCheck,omitempty"`
+	AutoResumeOnUpdate *bool `json:"autoResumeOnUpdate,omitempty"`
+}
+
+// NodeStorageStats reports read-only SQLite file size and vacuum metrics for a node.
+type NodeStorageStats struct {
+	DBBytes       int64 `json:"dbBytes"`
+	FreelistBytes int64 `json:"freelistBytes"`
+	AutoVacuum    int   `json:"autoVacuum"`
+}
+
+// NodeEffectiveDefaults reports startup CLI/built-in runtime defaults used when
+// optional NodeRuntimeSettings fields are omitted.
+type NodeEffectiveDefaults struct {
+	HarnessIdleTimeoutMinutes int  `json:"harnessIdleTimeoutMinutes"`
+	ShareCodexAppServer       bool `json:"shareCodexAppServer"`
+	ColdArchiveAgeDays        int  `json:"coldArchiveAgeDays"`
 }
 
 // IsConfigured reports whether auto-rename is enabled with a non-empty harness and model ID.
@@ -96,13 +182,41 @@ type NodeSettings struct {
 	AutoRename           AutoRenameSettings                `json:"autoRename,omitzero"`
 	NewSessionDefaults   *NewSessionDefaults               `json:"newSessionDefaults,omitempty"`
 	TriggerModel         *TriggerModel                     `json:"triggerModel,omitempty"`
+	MCP                  *MCPSettings                      `json:"mcp,omitempty"`
+	Workspace            *WorkspaceSettings                `json:"workspace,omitempty"`
+	Runtime              *NodeRuntimeSettings              `json:"runtime,omitempty"`
+	Updates              *NodeUpdateSettings               `json:"updates,omitempty"`
 }
 
-// NodeSettingsState pairs persisted node settings with their optimistic concurrency version.
+// EffectiveMCPSessionAccessMode resolves the active MCP session tool access mode,
+// defaulting to full when omitted.
+func (s NodeSettings) EffectiveMCPSessionAccessMode() MCPSessionAccessMode {
+	if s.MCP != nil {
+		switch MCPSessionAccessMode(s.MCP.AccessMode) {
+		case MCPSessionAccessFull, MCPSessionAccessReadOnly, MCPSessionAccessDisabled:
+			return MCPSessionAccessMode(s.MCP.AccessMode)
+		}
+	}
+	return MCPSessionAccessFull
+}
+
+// EffectiveSubagentWakeMode resolves the active busy-parent subagent wake delivery
+// mode ("steer" or "queue"), defaulting to "steer" when omitted.
+func (s NodeSettings) EffectiveSubagentWakeMode() string {
+	if s.MCP != nil && s.MCP.SubagentWakeMode == "queue" {
+		return "queue"
+	}
+	return "steer"
+}
+
+// NodeSettingsState pairs persisted node settings with their optimistic concurrency version
+// and optional read-only node runtime metadata.
 type NodeSettingsState struct {
-	Version   int64        `json:"version"`
-	Settings  NodeSettings `json:"settings"`
-	UpdatedAt *time.Time   `json:"updatedAt,omitempty"`
+	Version           int64                  `json:"version"`
+	Settings          NodeSettings           `json:"settings"`
+	UpdatedAt         *time.Time             `json:"updatedAt,omitempty"`
+	StorageStats      *NodeStorageStats      `json:"storageStats,omitempty"`
+	EffectiveDefaults *NodeEffectiveDefaults `json:"effectiveDefaults,omitempty"`
 }
 
 // UpdateNodeSettingsRequest updates versioned node settings using expectedVersion CAS.
@@ -112,18 +226,23 @@ type UpdateNodeSettingsRequest struct {
 }
 
 const (
-	maxPermissionRulesPerList = 100
-	maxPermissionRuleLen      = 240
-	maxHarnessKeyLen          = 64
-	maxAutoRenameModelIDLen   = 256
-	maxAutoRenameThinkingLen  = 64
-	maxNodeDisplayNameRunes   = 80
-	maxNewSessionHarnessLen   = 32
-	maxNewSessionModelIDLen   = 200
-	maxNewSessionThinkingLen  = 32
-	MinReadingFontSize        = 10
-	MaxReadingFontSize        = 28
-	DefaultReadingFontSize    = 15
+	maxPermissionRulesPerList    = 100
+	maxPermissionRuleLen         = 240
+	maxHarnessKeyLen             = 64
+	maxAutoRenameModelIDLen      = 256
+	maxAutoRenameThinkingLen     = 64
+	maxAutoRenameStyleHintRunes  = 240
+	maxNodeDisplayNameRunes      = 80
+	maxNewSessionHarnessLen      = 32
+	maxNewSessionModelIDLen      = 200
+	maxNewSessionThinkingLen     = 32
+	maxWorkspaceProjectRoots     = 20
+	maxWorkspacePathBytes        = 512
+	maxHarnessIdleTimeoutMinutes = 1440
+	maxColdArchiveAgeDays        = 3650
+	MinReadingFontSize           = 10
+	MaxReadingFontSize           = 28
+	DefaultReadingFontSize       = 15
 )
 
 // DefaultNodeSettings returns the canonical default settings for a node.
@@ -273,9 +392,14 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 	if hasControlRune(in.AutoRename.ThinkingLevel) {
 		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.thinkingLevel %q", ErrBadRequest, in.AutoRename.ThinkingLevel)
 	}
+	if hasControlOrLineSeparatorRune(in.AutoRename.StyleHint) {
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.styleHint", ErrBadRequest)
+	}
 	autoHarness := strings.TrimSpace(strings.ToLower(in.AutoRename.Harness))
 	autoModel := strings.TrimSpace(in.AutoRename.ModelID)
 	autoThinking := strings.TrimSpace(in.AutoRename.ThinkingLevel)
+	autoLanguage := strings.TrimSpace(strings.ToLower(in.AutoRename.Language))
+	autoStyleHint := strings.TrimSpace(in.AutoRename.StyleHint)
 	if len(autoHarness) > maxHarnessKeyLen {
 		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.harness %q", ErrBadRequest, in.AutoRename.Harness)
 	}
@@ -285,11 +409,21 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 	if len(autoThinking) > maxAutoRenameThinkingLen {
 		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.thinkingLevel %q", ErrBadRequest, in.AutoRename.ThinkingLevel)
 	}
+	switch autoLanguage {
+	case "", AutoRenameLanguageAuto, AutoRenameLanguageRU, AutoRenameLanguageEN:
+	default:
+		return NodeSettings{}, fmt.Errorf("%w: invalid autoRename.language %q", ErrBadRequest, in.AutoRename.Language)
+	}
+	if utf8.RuneCountInString(autoStyleHint) > maxAutoRenameStyleHintRunes {
+		return NodeSettings{}, fmt.Errorf("%w: autoRename.styleHint exceeds %d characters", ErrBadRequest, maxAutoRenameStyleHintRunes)
+	}
 	out.AutoRename = AutoRenameSettings{
 		Enabled:       in.AutoRename.Enabled,
 		Harness:       autoHarness,
 		ModelID:       autoModel,
 		ThinkingLevel: autoThinking,
+		Language:      autoLanguage,
+		StyleHint:     autoStyleHint,
 	}
 
 	defaults, err := normalizeNewSessionDefaults(in.NewSessionDefaults)
@@ -303,6 +437,26 @@ func ValidateAndNormalizeNodeSettings(in NodeSettings) (NodeSettings, error) {
 		return NodeSettings{}, err
 	}
 	out.TriggerModel = triggerModel
+
+	mcpSettings, err := normalizeMCPSettings(in.MCP)
+	if err != nil {
+		return NodeSettings{}, err
+	}
+	out.MCP = mcpSettings
+
+	workspaceSettings, err := normalizeWorkspaceSettings(in.Workspace)
+	if err != nil {
+		return NodeSettings{}, err
+	}
+	out.Workspace = workspaceSettings
+
+	runtimeSettings, err := normalizeNodeRuntimeSettings(in.Runtime)
+	if err != nil {
+		return NodeSettings{}, err
+	}
+	out.Runtime = runtimeSettings
+
+	out.Updates = normalizeNodeUpdateSettings(in.Updates)
 
 	return out, nil
 }
@@ -411,9 +565,170 @@ func normalizeRuleList(raw []string, harness, kind string) ([]string, error) {
 	return out, nil
 }
 
+func normalizeMCPSettings(in *MCPSettings) (*MCPSettings, error) {
+	if in == nil {
+		return nil, nil
+	}
+	accessMode := strings.TrimSpace(strings.ToLower(in.AccessMode))
+	switch accessMode {
+	case "", string(MCPSessionAccessFull), string(MCPSessionAccessReadOnly), string(MCPSessionAccessDisabled):
+	default:
+		return nil, fmt.Errorf("%w: invalid mcp.accessMode %q", ErrBadRequest, in.AccessMode)
+	}
+	wakeMode := strings.TrimSpace(strings.ToLower(in.SubagentWakeMode))
+	switch wakeMode {
+	case "", "steer", "queue":
+	default:
+		return nil, fmt.Errorf("%w: invalid mcp.subagentWakeMode %q", ErrBadRequest, in.SubagentWakeMode)
+	}
+	if accessMode == "" && wakeMode == "" {
+		return nil, nil
+	}
+	return &MCPSettings{
+		AccessMode:       accessMode,
+		SubagentWakeMode: wakeMode,
+	}, nil
+}
+
+func normalizeWorkspaceSettings(in *WorkspaceSettings) (*WorkspaceSettings, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if len(in.ProjectRoots) > maxWorkspaceProjectRoots {
+		return nil, fmt.Errorf("%w: workspace.projectRoots exceeds %d entries", ErrBadRequest, maxWorkspaceProjectRoots)
+	}
+	var roots []string
+	if len(in.ProjectRoots) > 0 {
+		seen := make(map[string]struct{}, len(in.ProjectRoots))
+		roots = make([]string, 0, len(in.ProjectRoots))
+		for _, entry := range in.ProjectRoots {
+			if hasControlRune(entry) {
+				return nil, fmt.Errorf("%w: invalid workspace.projectRoots entry", ErrBadRequest)
+			}
+			trimmed := strings.TrimSpace(entry)
+			if trimmed == "" {
+				continue
+			}
+			if len(trimmed) > maxWorkspacePathBytes {
+				return nil, fmt.Errorf("%w: workspace.projectRoots entry exceeds %d bytes", ErrBadRequest, maxWorkspacePathBytes)
+			}
+			if _, dup := seen[trimmed]; dup {
+				continue
+			}
+			seen[trimmed] = struct{}{}
+			roots = append(roots, trimmed)
+		}
+		if len(roots) == 0 {
+			roots = nil
+		}
+	}
+
+	if hasControlRune(in.CloneTargetDir) {
+		return nil, fmt.Errorf("%w: invalid workspace.cloneTargetDir", ErrBadRequest)
+	}
+	cloneDir := strings.TrimSpace(in.CloneTargetDir)
+	if len(cloneDir) > maxWorkspacePathBytes {
+		return nil, fmt.Errorf("%w: workspace.cloneTargetDir exceeds %d bytes", ErrBadRequest, maxWorkspacePathBytes)
+	}
+
+	gitMode := strings.TrimSpace(strings.ToLower(in.DefaultGitMode))
+	switch gitMode {
+	case "", "checkout", "worktree":
+	default:
+		return nil, fmt.Errorf("%w: invalid workspace.defaultGitMode %q", ErrBadRequest, in.DefaultGitMode)
+	}
+
+	var syncCheckout, syncWorktree *bool
+	if in.SyncReposCheckout != nil {
+		v := *in.SyncReposCheckout
+		syncCheckout = &v
+	}
+	if in.SyncReposWorktree != nil {
+		v := *in.SyncReposWorktree
+		syncWorktree = &v
+	}
+
+	if len(roots) == 0 && cloneDir == "" && gitMode == "" && syncCheckout == nil && syncWorktree == nil {
+		return nil, nil
+	}
+	return &WorkspaceSettings{
+		ProjectRoots:      roots,
+		CloneTargetDir:    cloneDir,
+		DefaultGitMode:    gitMode,
+		SyncReposCheckout: syncCheckout,
+		SyncReposWorktree: syncWorktree,
+	}, nil
+}
+
+func normalizeNodeRuntimeSettings(in *NodeRuntimeSettings) (*NodeRuntimeSettings, error) {
+	if in == nil {
+		return nil, nil
+	}
+	var idleMins *int
+	if in.HarnessIdleTimeoutMinutes != nil {
+		v := *in.HarnessIdleTimeoutMinutes
+		if v < 0 || v > maxHarnessIdleTimeoutMinutes {
+			return nil, fmt.Errorf("%w: runtime.harnessIdleTimeoutMinutes must be between 0 and %d", ErrBadRequest, maxHarnessIdleTimeoutMinutes)
+		}
+		idleMins = &v
+	}
+	var shareCodex *bool
+	if in.ShareCodexAppServer != nil {
+		v := *in.ShareCodexAppServer
+		shareCodex = &v
+	}
+	var coldDays *int
+	if in.ColdArchiveAgeDays != nil {
+		v := *in.ColdArchiveAgeDays
+		if v < 0 || v > maxColdArchiveAgeDays {
+			return nil, fmt.Errorf("%w: runtime.coldArchiveAgeDays must be between 0 and %d", ErrBadRequest, maxColdArchiveAgeDays)
+		}
+		coldDays = &v
+	}
+	if idleMins == nil && shareCodex == nil && coldDays == nil {
+		return nil, nil
+	}
+	return &NodeRuntimeSettings{
+		HarnessIdleTimeoutMinutes: idleMins,
+		ShareCodexAppServer:       shareCodex,
+		ColdArchiveAgeDays:        coldDays,
+	}, nil
+}
+
+func normalizeNodeUpdateSettings(in *NodeUpdateSettings) *NodeUpdateSettings {
+	if in == nil {
+		return nil
+	}
+	var autoCheck, autoResume *bool
+	if in.AutoCheck != nil {
+		v := *in.AutoCheck
+		autoCheck = &v
+	}
+	if in.AutoResumeOnUpdate != nil {
+		v := *in.AutoResumeOnUpdate
+		autoResume = &v
+	}
+	if autoCheck == nil && autoResume == nil {
+		return nil
+	}
+	return &NodeUpdateSettings{
+		AutoCheck:          autoCheck,
+		AutoResumeOnUpdate: autoResume,
+	}
+}
+
 func hasControlRune(s string) bool {
 	for _, r := range s {
 		if r <= 0x1f || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasControlOrLineSeparatorRune(s string) bool {
+	for _, r := range s {
+		if r <= 0x1f || r == 0x7f || r == '\u2028' || r == '\u2029' {
 			return true
 		}
 	}
@@ -497,6 +812,11 @@ type SessionSearchStore interface {
 type NodeSettingsStore interface {
 	GetNodeSettings(ctx context.Context) (NodeSettingsState, error)
 	UpdateNodeSettings(ctx context.Context, expectedVersion int64, settings NodeSettings) (NodeSettingsState, error)
+}
+
+// StorageStatsReader is an optional Store capability reporting SQLite size and vacuum stats.
+type StorageStatsReader interface {
+	NodeStorageStats(ctx context.Context) (NodeStorageStats, error)
 }
 
 // SessionSearchService is an optional EngineService capability for full-text session search.

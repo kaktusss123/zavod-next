@@ -3,7 +3,10 @@ import { ApiError } from "../lib/api.js";
 import {
   DEFAULT_NOTIFICATION_EVENTS,
   type NotificationEvents,
+  type NotificationScope,
 } from "../lib/backgroundNotifications.js";
+import type { MessageTimeFormat } from "../lib/deliveryPresentation.js";
+import type { ImageOptimizePreset } from "../lib/imageOptimize.js";
 import {
   normalizeNodeColorId,
   normalizeNodeIconId,
@@ -11,25 +14,67 @@ import {
   type NodeIconId,
 } from "../lib/nodeIcons.js";
 import type { LocalPreferenceFieldId } from "../lib/settingsCatalog.js";
+import type { InboxAdvanceScope } from "../lib/sidebarListView.js";
+import type { VisualizationMode } from "../lib/visualization.js";
 
 export type BusySubmitPreference = "steer" | "queue";
 export type ActionGroupDefaultPreference = "collapsed" | "expanded";
 export type ReadingFontPreference = "system" | "sans" | "mono";
 export type ReadingFontSizePreference = number;
 export type FeedColumnWidthPreference = "narrow" | "normal" | "wide" | "full";
+export type VisualizationModePreference = VisualizationMode;
+export type MessageTimeFormatPreference = MessageTimeFormat;
+export type SubmitShortcutPreference = "enter" | "mod_enter";
+export type InboxAdvanceScopePreference = InboxAdvanceScope;
+export type ImageOptimizePresetPreference = ImageOptimizePreset;
+export type NotificationScopePreference = NotificationScope;
 
 export const MIN_READING_FONT_SIZE = 10;
 export const MAX_READING_FONT_SIZE = 28;
+
+export const MIN_SNOOZE_MORNING_HOUR = 5;
+export const MAX_SNOOZE_MORNING_HOUR = 12;
+export const DEFAULT_SNOOZE_MORNING_HOUR = 9;
+
+export const MIN_SNOOZE_EVENING_HOUR = 15;
+export const MAX_SNOOZE_EVENING_HOUR = 23;
+export const DEFAULT_SNOOZE_EVENING_HOUR = 18;
+
+export const MAX_AUTO_RENAME_STYLE_HINT_CHARS = 240;
+export const MAX_PROJECT_ROOTS = 20;
 
 export interface HarnessPermissionRules {
   readonly allow: readonly string[];
   readonly deny: readonly string[];
 }
 
-export interface AutoRenameSaveResult {
+export interface NodeSettingsSaveResult {
   readonly ok: boolean;
   readonly conflict?: boolean;
   readonly error?: string;
+}
+
+export type AutoRenameSaveResult = NodeSettingsSaveResult;
+
+function stripControlRunes(raw: string): string {
+  let out = "";
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f) {
+      out += " ";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function sanitizeSingleLine(raw: unknown, maxRunes: number): string {
+  if (typeof raw !== "string") return "";
+  const compact = stripControlRunes(raw).replace(/\s+/g, " ").trim();
+  if (!compact) return "";
+  const runes = Array.from(compact);
+  return runes.length > maxRunes ? runes.slice(0, maxRunes).join("").trim() : compact;
 }
 
 function cloneAutoRename(
@@ -48,7 +93,10 @@ export function normalizeAutoRenameSettings(
   const modelId = typeof raw.modelId === "string" ? raw.modelId.trim() : "";
   const thinkingLevel =
     typeof raw.thinkingLevel === "string" ? raw.thinkingLevel.trim() : "";
-  if (!enabled && !harness && !modelId && !thinkingLevel) {
+  const language =
+    raw.language === "ru" || raw.language === "en" ? raw.language : undefined;
+  const styleHint = sanitizeSingleLine(raw.styleHint, MAX_AUTO_RENAME_STYLE_HINT_CHARS);
+  if (!enabled && !harness && !modelId && !thinkingLevel && !language && !styleHint) {
     return undefined;
   }
   return {
@@ -56,7 +104,160 @@ export function normalizeAutoRenameSettings(
     ...(harness ? { harness } : {}),
     ...(modelId ? { modelId } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
+    ...(language ? { language } : {}),
+    ...(styleHint ? { styleHint } : {}),
   };
+}
+
+export function normalizeMCPSettings(
+  raw: Schemas["MCPSettings"] | null | undefined,
+): Schemas["MCPSettings"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const accessMode =
+    raw.accessMode === "full" ||
+    raw.accessMode === "read_only" ||
+    raw.accessMode === "disabled"
+      ? raw.accessMode
+      : undefined;
+  const subagentWakeMode =
+    raw.subagentWakeMode === "steer" || raw.subagentWakeMode === "queue"
+      ? raw.subagentWakeMode
+      : undefined;
+  if (!accessMode && !subagentWakeMode) return undefined;
+  return {
+    ...(accessMode ? { accessMode } : {}),
+    ...(subagentWakeMode ? { subagentWakeMode } : {}),
+  };
+}
+
+function cloneMCP(
+  value: Schemas["MCPSettings"] | undefined,
+): Schemas["MCPSettings"] | undefined {
+  return value ? { ...value } : undefined;
+}
+
+export function normalizeWorkspaceSettings(
+  raw: Schemas["WorkspaceSettings"] | null | undefined,
+): Schemas["WorkspaceSettings"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const roots: string[] = [];
+  if (Array.isArray(raw.projectRoots)) {
+    const seen: Record<string, true> = Object.create(null);
+    for (const item of raw.projectRoots) {
+      if (typeof item !== "string") continue;
+      const cleaned = stripControlRunes(item).trim();
+      if (!cleaned || seen[cleaned]) continue;
+      seen[cleaned] = true;
+      roots.push(cleaned);
+      if (roots.length >= MAX_PROJECT_ROOTS) break;
+    }
+  }
+  const cloneTargetDir =
+    typeof raw.cloneTargetDir === "string"
+      ? stripControlRunes(raw.cloneTargetDir).trim()
+      : "";
+  const defaultGitMode =
+    raw.defaultGitMode === "checkout" || raw.defaultGitMode === "worktree"
+      ? raw.defaultGitMode
+      : undefined;
+  const syncReposCheckout =
+    typeof raw.syncReposCheckout === "boolean" ? raw.syncReposCheckout : undefined;
+  const syncReposWorktree =
+    typeof raw.syncReposWorktree === "boolean" ? raw.syncReposWorktree : undefined;
+
+  if (
+    roots.length === 0 &&
+    !cloneTargetDir &&
+    !defaultGitMode &&
+    syncReposCheckout === undefined &&
+    syncReposWorktree === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(roots.length > 0 ? { projectRoots: roots } : {}),
+    ...(cloneTargetDir ? { cloneTargetDir } : {}),
+    ...(defaultGitMode ? { defaultGitMode } : {}),
+    ...(syncReposCheckout !== undefined ? { syncReposCheckout } : {}),
+    ...(syncReposWorktree !== undefined ? { syncReposWorktree } : {}),
+  };
+}
+
+function cloneWorkspace(
+  value: Schemas["WorkspaceSettings"] | undefined,
+): Schemas["WorkspaceSettings"] | undefined {
+  if (!value) return undefined;
+  return {
+    ...value,
+    ...(value.projectRoots ? { projectRoots: [...value.projectRoots] } : {}),
+  };
+}
+
+export function normalizeRuntimeSettings(
+  raw: Schemas["NodeRuntimeSettings"] | null | undefined,
+): Schemas["NodeRuntimeSettings"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const idle =
+    typeof raw.harnessIdleTimeoutMinutes === "number" &&
+    Number.isInteger(raw.harnessIdleTimeoutMinutes) &&
+    raw.harnessIdleTimeoutMinutes >= 0 &&
+    raw.harnessIdleTimeoutMinutes <= 1440
+      ? raw.harnessIdleTimeoutMinutes
+      : undefined;
+  const shareCodexAppServer =
+    typeof raw.shareCodexAppServer === "boolean"
+      ? raw.shareCodexAppServer
+      : undefined;
+  const coldDays =
+    typeof raw.coldArchiveAgeDays === "number" &&
+    Number.isInteger(raw.coldArchiveAgeDays) &&
+    raw.coldArchiveAgeDays >= 0 &&
+    raw.coldArchiveAgeDays <= 3650
+      ? raw.coldArchiveAgeDays
+      : undefined;
+  if (
+    idle === undefined &&
+    shareCodexAppServer === undefined &&
+    coldDays === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(idle !== undefined ? { harnessIdleTimeoutMinutes: idle } : {}),
+    ...(shareCodexAppServer !== undefined ? { shareCodexAppServer } : {}),
+    ...(coldDays !== undefined ? { coldArchiveAgeDays: coldDays } : {}),
+  };
+}
+
+function cloneRuntime(
+  value: Schemas["NodeRuntimeSettings"] | undefined,
+): Schemas["NodeRuntimeSettings"] | undefined {
+  return value ? { ...value } : undefined;
+}
+
+export function normalizeUpdateSettings(
+  raw: Schemas["NodeUpdateSettings"] | null | undefined,
+): Schemas["NodeUpdateSettings"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const autoCheck =
+    typeof raw.autoCheck === "boolean" ? raw.autoCheck : undefined;
+  const autoResumeOnUpdate =
+    typeof raw.autoResumeOnUpdate === "boolean"
+      ? raw.autoResumeOnUpdate
+      : undefined;
+  if (autoCheck === undefined && autoResumeOnUpdate === undefined) {
+    return undefined;
+  }
+  return {
+    ...(autoCheck !== undefined ? { autoCheck } : {}),
+    ...(autoResumeOnUpdate !== undefined ? { autoResumeOnUpdate } : {}),
+  };
+}
+
+function cloneUpdateSettings(
+  value: Schemas["NodeUpdateSettings"] | undefined,
+): Schemas["NodeUpdateSettings"] | undefined {
+  return value ? { ...value } : undefined;
 }
 
 export function normalizeNotificationEvents(
@@ -73,6 +274,10 @@ export function normalizeNotificationEvents(
       typeof raw.turnCompleted === "boolean"
         ? raw.turnCompleted
         : DEFAULT_NOTIFICATION_EVENTS.turnCompleted,
+    snoozeWoken:
+      typeof raw.snoozeWoken === "boolean"
+        ? raw.snoozeWoken
+        : DEFAULT_NOTIFICATION_EVENTS.snoozeWoken,
   };
 }
 
@@ -80,7 +285,8 @@ export function isDefaultNotificationEvents(events: NotificationEvents): boolean
   return (
     events.waitingInput === DEFAULT_NOTIFICATION_EVENTS.waitingInput &&
     events.error === DEFAULT_NOTIFICATION_EVENTS.error &&
-    events.turnCompleted === DEFAULT_NOTIFICATION_EVENTS.turnCompleted
+    events.turnCompleted === DEFAULT_NOTIFICATION_EVENTS.turnCompleted &&
+    events.snoozeWoken === DEFAULT_NOTIFICATION_EVENTS.snoozeWoken
   );
 }
 
@@ -91,7 +297,8 @@ export function notificationEventsEqual(
   return (
     a.waitingInput === b.waitingInput &&
     a.error === b.error &&
-    a.turnCompleted === b.turnCompleted
+    a.turnCompleted === b.turnCompleted &&
+    a.snoozeWoken === b.snoozeWoken
   );
 }
 
@@ -101,6 +308,7 @@ export function serializeNotificationEvents(events: NotificationEvents): string 
     waitingInput: normalized.waitingInput,
     error: normalized.error,
     turnCompleted: normalized.turnCompleted,
+    snoozeWoken: normalized.snoozeWoken,
   });
 }
 
@@ -177,8 +385,22 @@ export interface NodeSettingsSyncApi {
   ) => Promise<Schemas["NodeSettingsResponse"]>;
 }
 
+// --- Browser-local storage keys & defaults ---
 export const BUSY_SUBMIT_PREFERENCE_STORAGE_KEY = "zavod.busySubmitPreference.v1";
 export const DEFAULT_BUSY_SUBMIT_PREFERENCE: BusySubmitPreference = "steer";
+
+export const SUBMIT_SHORTCUT_STORAGE_KEY = "zavod:submit-shortcut";
+export const DEFAULT_SUBMIT_SHORTCUT_PREFERENCE: SubmitShortcutPreference = "enter";
+
+export const ARCHIVE_AUTO_ADVANCE_STORAGE_KEY = "zavod:archive-auto-advance";
+export const DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE = true;
+
+export const INBOX_ADVANCE_SCOPE_STORAGE_KEY = "zavod:inbox-advance-scope";
+export const DEFAULT_INBOX_ADVANCE_SCOPE_PREFERENCE: InboxAdvanceScopePreference = "all";
+
+export const IMAGE_OPTIMIZE_PRESET_STORAGE_KEY = "zavod:image-optimize-preset";
+export const DEFAULT_IMAGE_OPTIMIZE_PRESET_PREFERENCE: ImageOptimizePresetPreference =
+  "balanced";
 
 export const ACTION_GROUP_DEFAULT_STORAGE_KEY = "zavod.actionGroupDefault.v1";
 export const DEFAULT_ACTION_GROUP_PREFERENCE: ActionGroupDefaultPreference = "collapsed";
@@ -192,10 +414,32 @@ export const DEFAULT_READING_FONT_SIZE_PREFERENCE: ReadingFontSizePreference = 1
 export const FEED_COLUMN_WIDTH_STORAGE_KEY = "zavod:feed-column-width";
 export const DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE: FeedColumnWidthPreference = "normal";
 
+export const VISUALIZATION_MODE_STORAGE_KEY = "zavod:visualization-mode";
+export const DEFAULT_VISUALIZATION_MODE_PREFERENCE: VisualizationModePreference = "auto";
+
+export const MESSAGE_TIME_FORMAT_STORAGE_KEY = "zavod:message-time-format";
+export const DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE: MessageTimeFormatPreference =
+  "relative";
+
+export const SHOW_QUOTA_RINGS_STORAGE_KEY = "zavod:show-quota-rings";
+export const DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE = true;
+
+export const SHOW_CARD_PREVIEW_STORAGE_KEY = "zavod:show-card-preview";
+export const DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE = true;
+
+export const SHOW_CARD_STATUS_AGE_STORAGE_KEY = "zavod:show-card-status-age";
+export const DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE = true;
+
 export const NOTIFICATIONS_ENABLED_STORAGE_KEY = "zavod:notifications-enabled";
 export const NOTIFICATIONS_SOUND_STORAGE_KEY = "zavod:notifications-sound";
-export const PERMISSION_RULES_STORAGE_KEY = "zavod:permission-rules:v1";
+export const NOTIFICATION_SCOPE_STORAGE_KEY = "zavod:notification-scope";
+export const DEFAULT_NOTIFICATION_SCOPE_PREFERENCE: NotificationScopePreference =
+  "background";
+export const NOTIFICATION_EVENTS_STORAGE_KEY = "zavod:notification-events";
+export const SNOOZE_MORNING_HOUR_STORAGE_KEY = "zavod:snooze-morning-hour";
+export const SNOOZE_EVENING_HOUR_STORAGE_KEY = "zavod:snooze-evening-hour";
 
+export const PERMISSION_RULES_STORAGE_KEY = "zavod:permission-rules:v1";
 export const DEFAULT_ACCESS_MODES_STORAGE_KEY = "zavod:default-access-modes";
 export const NODE_ALIASES_STORAGE_KEY = "zavod:node-aliases:v1";
 
@@ -212,7 +456,11 @@ export interface LocalFieldChange {
   readonly nextValue: string;
 }
 
-export type ResettableSettingsSectionId = "delivery" | "display" | "session";
+export type ResettableSettingsSectionId =
+  | "delivery"
+  | "display"
+  | "notifications"
+  | "session";
 
 export interface SectionResetBatch {
   readonly sectionId: ResettableSettingsSectionId;
@@ -229,6 +477,26 @@ export type SinglePreferenceUndoSpec =
       readonly field: "busySubmitMode";
       readonly previousValue: BusySubmitPreference;
       readonly expectedValue: BusySubmitPreference;
+    }
+  | {
+      readonly field: "submitShortcut";
+      readonly previousValue: SubmitShortcutPreference;
+      readonly expectedValue: SubmitShortcutPreference;
+    }
+  | {
+      readonly field: "archiveAutoAdvance";
+      readonly previousValue: boolean;
+      readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "inboxAdvanceScope";
+      readonly previousValue: InboxAdvanceScopePreference;
+      readonly expectedValue: InboxAdvanceScopePreference;
+    }
+  | {
+      readonly field: "imageOptimizePreset";
+      readonly previousValue: ImageOptimizePresetPreference;
+      readonly expectedValue: ImageOptimizePresetPreference;
     }
   | {
       readonly field: "actionGroupDefault";
@@ -251,9 +519,39 @@ export type SinglePreferenceUndoSpec =
       readonly expectedValue: FeedColumnWidthPreference;
     }
   | {
+      readonly field: "visualizationMode";
+      readonly previousValue: VisualizationModePreference;
+      readonly expectedValue: VisualizationModePreference;
+    }
+  | {
+      readonly field: "messageTimeFormat";
+      readonly previousValue: MessageTimeFormatPreference;
+      readonly expectedValue: MessageTimeFormatPreference;
+    }
+  | {
+      readonly field: "showQuotaRings";
+      readonly previousValue: boolean;
+      readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "showCardPreview";
+      readonly previousValue: boolean;
+      readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "showCardStatusAge";
+      readonly previousValue: boolean;
+      readonly expectedValue: boolean;
+    }
+  | {
       readonly field: "notificationsEnabled";
       readonly previousValue: boolean;
       readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "notificationScope";
+      readonly previousValue: NotificationScopePreference;
+      readonly expectedValue: NotificationScopePreference;
     }
   | {
       readonly field: "notificationEvents";
@@ -264,6 +562,16 @@ export type SinglePreferenceUndoSpec =
       readonly field: "notificationsSound";
       readonly previousValue: boolean;
       readonly expectedValue: boolean;
+    }
+  | {
+      readonly field: "snoozeMorningHour";
+      readonly previousValue: number;
+      readonly expectedValue: number;
+    }
+  | {
+      readonly field: "snoozeEveningHour";
+      readonly previousValue: number;
+      readonly expectedValue: number;
     }
   | {
       readonly field: "harnessDefaultMode";
@@ -298,27 +606,42 @@ function getDefaultStorage(): PreferencesStorage | null {
 export function parseBusySubmitPreference(
   raw: string | null | undefined,
 ): BusySubmitPreference {
-  if (raw === "steer" || raw === "queue") {
-    return raw;
-  }
+  if (raw === "steer" || raw === "queue") return raw;
   return DEFAULT_BUSY_SUBMIT_PREFERENCE;
+}
+
+export function parseSubmitShortcut(
+  raw: string | null | undefined,
+): SubmitShortcutPreference {
+  if (raw === "enter" || raw === "mod_enter") return raw;
+  return DEFAULT_SUBMIT_SHORTCUT_PREFERENCE;
+}
+
+export function parseInboxAdvanceScope(
+  raw: string | null | undefined,
+): InboxAdvanceScopePreference {
+  if (raw === "all" || raw === "attention_only") return raw;
+  return DEFAULT_INBOX_ADVANCE_SCOPE_PREFERENCE;
+}
+
+export function parseImageOptimizePreset(
+  raw: string | null | undefined,
+): ImageOptimizePresetPreference {
+  if (raw === "balanced" || raw === "compact" || raw === "original") return raw;
+  return DEFAULT_IMAGE_OPTIMIZE_PRESET_PREFERENCE;
 }
 
 export function parseActionGroupDefault(
   raw: string | null | undefined,
 ): ActionGroupDefaultPreference {
-  if (raw === "collapsed" || raw === "expanded") {
-    return raw;
-  }
+  if (raw === "collapsed" || raw === "expanded") return raw;
   return DEFAULT_ACTION_GROUP_PREFERENCE;
 }
 
 export function parseReadingFont(
   raw: string | null | undefined,
 ): ReadingFontPreference {
-  if (raw === "system" || raw === "sans" || raw === "mono") {
-    return raw;
-  }
+  if (raw === "system" || raw === "sans" || raw === "mono") return raw;
   return DEFAULT_READING_FONT_PREFERENCE;
 }
 
@@ -329,6 +652,51 @@ export function parseFeedColumnWidth(
     return raw;
   }
   return DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE;
+}
+
+export function parseVisualizationMode(
+  raw: string | null | undefined,
+): VisualizationModePreference {
+  if (raw === "auto" || raw === "collapsed" || raw === "expanded") return raw;
+  return DEFAULT_VISUALIZATION_MODE_PREFERENCE;
+}
+
+export function parseMessageTimeFormat(
+  raw: string | null | undefined,
+): MessageTimeFormatPreference {
+  if (raw === "relative" || raw === "exact" || raw === "hidden") return raw;
+  return DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE;
+}
+
+export function parseNotificationScope(
+  raw: string | null | undefined,
+): NotificationScopePreference {
+  if (raw === "background" || raw === "background_or_inactive") return raw;
+  return DEFAULT_NOTIFICATION_SCOPE_PREFERENCE;
+}
+
+export function parseSnoozeMorningHour(raw: string | number | null | undefined): number {
+  const num = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  if (
+    Number.isInteger(num) &&
+    num >= MIN_SNOOZE_MORNING_HOUR &&
+    num <= MAX_SNOOZE_MORNING_HOUR
+  ) {
+    return num;
+  }
+  return DEFAULT_SNOOZE_MORNING_HOUR;
+}
+
+export function parseSnoozeEveningHour(raw: string | number | null | undefined): number {
+  const num = typeof raw === "number" ? raw : Number(String(raw ?? "").trim());
+  if (
+    Number.isInteger(num) &&
+    num >= MIN_SNOOZE_EVENING_HOUR &&
+    num <= MAX_SNOOZE_EVENING_HOUR
+  ) {
+    return num;
+  }
+  return DEFAULT_SNOOZE_EVENING_HOUR;
 }
 
 export function parseBooleanPreference(
@@ -355,7 +723,15 @@ function normalizeRulePatterns(raw: unknown): string[] {
 }
 
 export function normalizePermissionRulesRecord(
-  raw: Readonly<Record<string, { readonly allow?: readonly string[]; readonly deny?: readonly string[] }>> | null | undefined,
+  raw:
+    | Readonly<
+        Record<
+          string,
+          { readonly allow?: readonly string[]; readonly deny?: readonly string[] }
+        >
+      >
+    | null
+    | undefined,
 ): Record<string, HarnessPermissionRules> {
   if (!raw || typeof raw !== "object") return {};
   const out: Record<string, HarnessPermissionRules> = {};
@@ -500,7 +876,10 @@ export function applyNodeAliasesToMap(
   return changed ? out : nodesById;
 }
 
-function safeReadKey(storage: PreferencesStorage | null, key: string): {
+function safeReadKey(
+  storage: PreferencesStorage | null,
+  key: string,
+): {
   readonly ok: boolean;
   readonly raw: string | null;
 } {
@@ -525,66 +904,98 @@ function serializeStringRecord(record: Readonly<Record<string, string>>): string
   return JSON.stringify(ordered);
 }
 
+function formatHourLabel(hour: number): string {
+  return `${String(hour).padStart(2, "0")}:00`;
+}
+
 export function formatLocalPreferenceValue(
   field: LocalPreferenceFieldId,
   value: string,
 ): string {
-  if (field === "busySubmitMode") {
-    return value === "queue" ? "Поставить в очередь" : "Уточнить сейчас";
+  switch (field) {
+    case "busySubmitMode":
+      return value === "queue" ? "Поставить в очередь" : "Уточнить сейчас";
+    case "submitShortcut":
+      return value === "mod_enter" ? "⌘/Ctrl+Enter — отправить" : "Enter — отправить";
+    case "archiveAutoAdvance":
+      return value === "true" ? "Включён" : "Выключен";
+    case "inboxAdvanceScope":
+      return value === "attention_only"
+        ? "Только ошибки и вопросы"
+        : "Все из инбокса";
+    case "imageOptimizePreset":
+      if (value === "compact") return "Компактный";
+      if (value === "original") return "Оригинал";
+      return "Сбалансированный";
+    case "readingFont":
+      if (value === "sans") return "Avenir Next";
+      if (value === "mono") return "Моноширинный";
+      return "Системный";
+    case "readingFontSize":
+      return `${parseReadingFontSize(value)} px`;
+    case "feedColumnWidth":
+      if (value === "narrow") return "Узкая";
+      if (value === "wide") return "Широкая";
+      if (value === "full") return "Во всю ширину";
+      return "Обычная";
+    case "visualizationMode":
+      if (value === "collapsed") return "Свёрнуты";
+      if (value === "expanded") return "Развёрнуты";
+      return "Авто";
+    case "messageTimeFormat":
+      if (value === "exact") return "Точное";
+      if (value === "hidden") return "Скрыто";
+      return "Относительное";
+    case "showQuotaRings":
+    case "showCardPreview":
+    case "showCardStatusAge":
+      return value === "true" ? "Показывать" : "Скрыть";
+    case "notificationsEnabled":
+    case "notificationsSound":
+      return value === "true" ? "Включены" : "Выключены";
+    case "notificationScope":
+      return value === "background_or_inactive"
+        ? "В фоне и другие задачи"
+        : "Только в фоне";
+    case "notificationEvents": {
+      const parsed = parseNotificationEvents(value);
+      const active: string[] = [];
+      if (parsed.waitingInput) active.push("Ждёт ответа");
+      if (parsed.error) active.push("Ошибка");
+      if (parsed.snoozeWoken) active.push("Напоминание");
+      if (parsed.turnCompleted) active.push("Ход завершён");
+      return active.length > 0 ? active.join(", ") : "Ничего";
+    }
+    case "snoozeMorningHour":
+      return formatHourLabel(parseSnoozeMorningHour(value));
+    case "snoozeEveningHour":
+      return formatHourLabel(parseSnoozeEveningHour(value));
+    case "permissionRules": {
+      const parsed = parsePermissionRules(value);
+      const total = Object.values(parsed).reduce(
+        (sum, entry) => sum + entry.allow.length + entry.deny.length,
+        0,
+      );
+      return total === 0 ? "Нет правил" : `Правил: ${total}`;
+    }
+    case "harnessDefaultModes": {
+      const parsed = parseStringRecord(value);
+      const entries = Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b));
+      if (entries.length === 0) return "По умолчанию";
+      return entries.map(([harness, mode]) => `${harness}: ${mode}`).join(", ");
+    }
+    case "actionGroupDefault":
+      return value === "expanded" ? "Развёрнуты" : "Свёрнуты";
   }
-  if (field === "readingFont") {
-    if (value === "sans") return "Avenir Next";
-    if (value === "mono") return "Моноширинный";
-    return "Системный";
-  }
-  if (field === "readingFontSize") {
-    return `${parseReadingFontSize(value)} px`;
-  }
-  if (field === "feedColumnWidth") {
-    if (value === "narrow") return "Узкая";
-    if (value === "wide") return "Широкая";
-    if (value === "full") return "Во всю ширину";
-    return "Обычная";
-  }
-  if (field === "notificationsEnabled" || field === "notificationsSound") {
-    return value === "true" ? "Включены" : "Выключены";
-  }
-  if (field === "notificationEvents") {
-    const parsed = parseNotificationEvents(value);
-    const active: string[] = [];
-    if (parsed.waitingInput) active.push("Ждёт ответа");
-    if (parsed.error) active.push("Ошибка");
-    if (parsed.turnCompleted) active.push("Ход завершён");
-    return active.length > 0 ? active.join(", ") : "Ничего";
-  }
-  if (field === "permissionRules") {
-    const parsed = parsePermissionRules(value);
-    const total = Object.values(parsed).reduce(
-      (sum, entry) => sum + entry.allow.length + entry.deny.length,
-      0,
-    );
-    return total === 0 ? "Нет правил" : `Правил: ${total}`;
-  }
-  if (field === "harnessDefaultModes") {
-    const parsed = parseStringRecord(value);
-    const entries = Object.entries(parsed).sort(([a], [b]) => a.localeCompare(b));
-    if (entries.length === 0) return "По умолчанию";
-    return entries.map(([harness, mode]) => `${harness}: ${mode}`).join(", ");
-  }
-  return value === "expanded" ? "Развёрнуты" : "Свёрнуты";
 }
 
 /**
- * Browser-local preferences store.
- * Persists strictly validated browser-local preferences with graceful in-memory
- * fallback, honest persistence error surfacing, cross-tab storage sync, and
- * concurrent-edit-safe section reset + undo.
+ * Coordinates strictly separated browser-local preferences (persisted solely in
+ * localStorage with cross-tab sync and undo) and local-node server settings
+ * (persisted via versioned CAS PUT on the owning local node).
  */
 export class PreferencesStore {
-  busySubmitMode = $state<BusySubmitPreference>(DEFAULT_BUSY_SUBMIT_PREFERENCE);
-  actionGroupDefault = $state<ActionGroupDefaultPreference>(
-    DEFAULT_ACTION_GROUP_PREFERENCE,
-  );
+  // --- Browser-local: display (Лента и чтение) ---
   readingFont = $state<ReadingFontPreference>(DEFAULT_READING_FONT_PREFERENCE);
   readingFontSize = $state<ReadingFontSizePreference>(
     DEFAULT_READING_FONT_SIZE_PREFERENCE,
@@ -592,19 +1003,62 @@ export class PreferencesStore {
   feedColumnWidth = $state<FeedColumnWidthPreference>(
     DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
   );
+  actionGroupDefault = $state<ActionGroupDefaultPreference>(
+    DEFAULT_ACTION_GROUP_PREFERENCE,
+  );
+  visualizationMode = $state<VisualizationModePreference>(
+    DEFAULT_VISUALIZATION_MODE_PREFERENCE,
+  );
+  messageTimeFormat = $state<MessageTimeFormatPreference>(
+    DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE,
+  );
+  showQuotaRings = $state<boolean>(DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE);
+  showCardPreview = $state<boolean>(DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE);
+  showCardStatusAge = $state<boolean>(DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE);
+
+  // --- Browser-local: delivery (Ввод и вложения) ---
+  busySubmitMode = $state<BusySubmitPreference>(DEFAULT_BUSY_SUBMIT_PREFERENCE);
+  submitShortcut = $state<SubmitShortcutPreference>(
+    DEFAULT_SUBMIT_SHORTCUT_PREFERENCE,
+  );
+  archiveAutoAdvance = $state<boolean>(DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE);
+  inboxAdvanceScope = $state<InboxAdvanceScopePreference>(
+    DEFAULT_INBOX_ADVANCE_SCOPE_PREFERENCE,
+  );
+  imageOptimizePreset = $state<ImageOptimizePresetPreference>(
+    DEFAULT_IMAGE_OPTIMIZE_PRESET_PREFERENCE,
+  );
+
+  // --- Browser-local: notifications (Уведомления и таймеры) ---
   notificationsEnabled = $state<boolean>(false);
   notificationsSound = $state<boolean>(false);
+  notificationScope = $state<NotificationScopePreference>(
+    DEFAULT_NOTIFICATION_SCOPE_PREFERENCE,
+  );
+  notificationEvents = $state<NotificationEvents>({
+    ...DEFAULT_NOTIFICATION_EVENTS,
+  });
+  snoozeMorningHour = $state<number>(DEFAULT_SNOOZE_MORNING_HOUR);
+  snoozeEveningHour = $state<number>(DEFAULT_SNOOZE_EVENING_HOUR);
+
+  // --- Node-scoped (synced with localNodeId via NodeSettings CAS) ---
   harnessDefaultModes = $state<Record<string, string>>({});
   permissionRules = $state<Record<string, HarnessPermissionRules>>({});
   autoRename = $state<Schemas["AutoRenameSettings"] | undefined>(undefined);
   nodeDisplayName = $state<string>("");
   nodeIcon = $state<NodeIconId | "">("");
   nodeColor = $state<NodeColorId | "">("");
-  notificationEvents = $state<NotificationEvents>({
-    ...DEFAULT_NOTIFICATION_EVENTS,
-  });
   newSessionDefaults = $state<Schemas["NewSessionDefaults"] | undefined>(undefined);
   triggerModel = $state<Schemas["TriggerModel"] | undefined>(undefined);
+  mcp = $state<Schemas["MCPSettings"] | undefined>(undefined);
+  workspace = $state<Schemas["WorkspaceSettings"] | undefined>(undefined);
+  runtime = $state<Schemas["NodeRuntimeSettings"] | undefined>(undefined);
+  updates = $state<Schemas["NodeUpdateSettings"] | undefined>(undefined);
+
+  localNodeStorageStats = $state<Schemas["NodeStorageStats"] | undefined>(undefined);
+  localNodeEffectiveDefaults = $state<Schemas["NodeEffectiveDefaults"] | undefined>(
+    undefined,
+  );
   nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
@@ -618,6 +1072,7 @@ export class PreferencesStore {
   private readonly storage: PreferencesStorage | null;
   private readonly usesWindowStorage: boolean;
   private serverSyncApi: NodeSettingsSyncApi | null = null;
+  private lastSyncedServerSettings: Schemas["NodeSettings"] = {};
   private lastSyncedAutoRename: Schemas["AutoRenameSettings"] | undefined = undefined;
   private autoRenameEditSeq = 0;
   private lastSyncedNodeDisplayName = "";
@@ -629,6 +1084,14 @@ export class PreferencesStore {
   private newSessionDefaultsEditSeq = 0;
   private lastSyncedTriggerModel: Schemas["TriggerModel"] | undefined = undefined;
   private triggerModelEditSeq = 0;
+  private lastSyncedMCP: Schemas["MCPSettings"] | undefined = undefined;
+  private mcpEditSeq = 0;
+  private lastSyncedWorkspace: Schemas["WorkspaceSettings"] | undefined = undefined;
+  private workspaceEditSeq = 0;
+  private lastSyncedRuntime: Schemas["NodeRuntimeSettings"] | undefined = undefined;
+  private runtimeEditSeq = 0;
+  private lastSyncedUpdates: Schemas["NodeUpdateSettings"] | undefined = undefined;
+  private updatesEditSeq = 0;
   private activeLoadPromise: Promise<boolean> | null = null;
   private activeSavePromise: Promise<void> | null = null;
   private activeSaveEpoch: number | null = null;
@@ -650,29 +1113,91 @@ export class PreferencesStore {
       this.syncFromStorage();
       return;
     }
-    if (event.key === BUSY_SUBMIT_PREFERENCE_STORAGE_KEY) {
-      this.busySubmitMode = parseBusySubmitPreference(event.newValue);
-    } else if (event.key === ACTION_GROUP_DEFAULT_STORAGE_KEY) {
-      this.actionGroupDefault = parseActionGroupDefault(event.newValue);
-    } else if (event.key === READING_FONT_STORAGE_KEY) {
-      this.readingFont = parseReadingFont(event.newValue);
-      applyReadingFontToDocument(this.readingFont);
-    } else if (event.key === READING_FONT_SIZE_STORAGE_KEY) {
-      this.readingFontSize = parseReadingFontSize(event.newValue);
-      applyReadingFontSizeToDocument(this.readingFontSize);
-    } else if (event.key === FEED_COLUMN_WIDTH_STORAGE_KEY) {
-      this.feedColumnWidth = parseFeedColumnWidth(event.newValue);
-      applyFeedColumnWidthToDocument(this.feedColumnWidth);
-    } else if (event.key === NOTIFICATIONS_ENABLED_STORAGE_KEY) {
-      this.notificationsEnabled = parseBooleanPreference(event.newValue, false);
-    } else if (event.key === NOTIFICATIONS_SOUND_STORAGE_KEY) {
-      this.notificationsSound = parseBooleanPreference(event.newValue, false);
-    } else if (event.key === DEFAULT_ACCESS_MODES_STORAGE_KEY) {
-      this.harnessDefaultModes = parseStringRecord(event.newValue);
-    } else if (event.key === PERMISSION_RULES_STORAGE_KEY) {
-      this.permissionRules = parsePermissionRules(event.newValue);
-    } else if (event.key === NODE_ALIASES_STORAGE_KEY) {
-      this.nodeAliases = parseStringRecord(event.newValue);
+    switch (event.key) {
+      case BUSY_SUBMIT_PREFERENCE_STORAGE_KEY:
+        this.busySubmitMode = parseBusySubmitPreference(event.newValue);
+        break;
+      case SUBMIT_SHORTCUT_STORAGE_KEY:
+        this.submitShortcut = parseSubmitShortcut(event.newValue);
+        break;
+      case ARCHIVE_AUTO_ADVANCE_STORAGE_KEY:
+        this.archiveAutoAdvance = parseBooleanPreference(
+          event.newValue,
+          DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE,
+        );
+        break;
+      case INBOX_ADVANCE_SCOPE_STORAGE_KEY:
+        this.inboxAdvanceScope = parseInboxAdvanceScope(event.newValue);
+        break;
+      case IMAGE_OPTIMIZE_PRESET_STORAGE_KEY:
+        this.imageOptimizePreset = parseImageOptimizePreset(event.newValue);
+        break;
+      case ACTION_GROUP_DEFAULT_STORAGE_KEY:
+        this.actionGroupDefault = parseActionGroupDefault(event.newValue);
+        break;
+      case READING_FONT_STORAGE_KEY:
+        this.readingFont = parseReadingFont(event.newValue);
+        applyReadingFontToDocument(this.readingFont);
+        break;
+      case READING_FONT_SIZE_STORAGE_KEY:
+        this.readingFontSize = parseReadingFontSize(event.newValue);
+        applyReadingFontSizeToDocument(this.readingFontSize);
+        break;
+      case FEED_COLUMN_WIDTH_STORAGE_KEY:
+        this.feedColumnWidth = parseFeedColumnWidth(event.newValue);
+        applyFeedColumnWidthToDocument(this.feedColumnWidth);
+        break;
+      case VISUALIZATION_MODE_STORAGE_KEY:
+        this.visualizationMode = parseVisualizationMode(event.newValue);
+        break;
+      case MESSAGE_TIME_FORMAT_STORAGE_KEY:
+        this.messageTimeFormat = parseMessageTimeFormat(event.newValue);
+        break;
+      case SHOW_QUOTA_RINGS_STORAGE_KEY:
+        this.showQuotaRings = parseBooleanPreference(
+          event.newValue,
+          DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE,
+        );
+        break;
+      case SHOW_CARD_PREVIEW_STORAGE_KEY:
+        this.showCardPreview = parseBooleanPreference(
+          event.newValue,
+          DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE,
+        );
+        break;
+      case SHOW_CARD_STATUS_AGE_STORAGE_KEY:
+        this.showCardStatusAge = parseBooleanPreference(
+          event.newValue,
+          DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE,
+        );
+        break;
+      case NOTIFICATIONS_ENABLED_STORAGE_KEY:
+        this.notificationsEnabled = parseBooleanPreference(event.newValue, false);
+        break;
+      case NOTIFICATIONS_SOUND_STORAGE_KEY:
+        this.notificationsSound = parseBooleanPreference(event.newValue, false);
+        break;
+      case NOTIFICATION_SCOPE_STORAGE_KEY:
+        this.notificationScope = parseNotificationScope(event.newValue);
+        break;
+      case NOTIFICATION_EVENTS_STORAGE_KEY:
+        this.notificationEvents = parseNotificationEvents(event.newValue);
+        break;
+      case SNOOZE_MORNING_HOUR_STORAGE_KEY:
+        this.snoozeMorningHour = parseSnoozeMorningHour(event.newValue);
+        break;
+      case SNOOZE_EVENING_HOUR_STORAGE_KEY:
+        this.snoozeEveningHour = parseSnoozeEveningHour(event.newValue);
+        break;
+      case DEFAULT_ACCESS_MODES_STORAGE_KEY:
+        this.harnessDefaultModes = parseStringRecord(event.newValue);
+        break;
+      case PERMISSION_RULES_STORAGE_KEY:
+        this.permissionRules = parsePermissionRules(event.newValue);
+        break;
+      case NODE_ALIASES_STORAGE_KEY:
+        this.nodeAliases = parseStringRecord(event.newValue);
+        break;
     }
   };
 
@@ -689,64 +1214,120 @@ export class PreferencesStore {
   }
 
   syncFromStorage(): void {
-    const busyRead = safeReadKey(this.storage, BUSY_SUBMIT_PREFERENCE_STORAGE_KEY);
-    this.busySubmitMode = busyRead.ok
-      ? parseBusySubmitPreference(busyRead.raw)
-      : this.busySubmitMode;
+    const read = (key: string) => safeReadKey(this.storage, key);
 
-    const groupRead = safeReadKey(this.storage, ACTION_GROUP_DEFAULT_STORAGE_KEY);
-    this.actionGroupDefault = groupRead.ok
-      ? parseActionGroupDefault(groupRead.raw)
-      : this.actionGroupDefault;
+    const busyRead = read(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY);
+    if (busyRead.ok) this.busySubmitMode = parseBusySubmitPreference(busyRead.raw);
 
-    const fontRead = safeReadKey(this.storage, READING_FONT_STORAGE_KEY);
-    this.readingFont = fontRead.ok
-      ? parseReadingFont(fontRead.raw)
-      : this.readingFont;
-    applyReadingFontToDocument(this.readingFont);
+    const shortcutRead = read(SUBMIT_SHORTCUT_STORAGE_KEY);
+    if (shortcutRead.ok) this.submitShortcut = parseSubmitShortcut(shortcutRead.raw);
 
-    const fontSizeRead = safeReadKey(this.storage, READING_FONT_SIZE_STORAGE_KEY);
-    this.readingFontSize = fontSizeRead.ok
-      ? parseReadingFontSize(fontSizeRead.raw)
-      : this.readingFontSize;
-    applyReadingFontSizeToDocument(this.readingFontSize);
-
-    const widthRead = safeReadKey(this.storage, FEED_COLUMN_WIDTH_STORAGE_KEY);
-    this.feedColumnWidth = widthRead.ok
-      ? parseFeedColumnWidth(widthRead.raw)
-      : this.feedColumnWidth;
-    applyFeedColumnWidthToDocument(this.feedColumnWidth);
-
-    const notifEnabledRead = safeReadKey(
-      this.storage,
-      NOTIFICATIONS_ENABLED_STORAGE_KEY,
-    );
-    if (notifEnabledRead.ok) {
-      this.notificationsEnabled = parseBooleanPreference(
-        notifEnabledRead.raw,
-        false,
+    const archiveAdvanceRead = read(ARCHIVE_AUTO_ADVANCE_STORAGE_KEY);
+    if (archiveAdvanceRead.ok) {
+      this.archiveAutoAdvance = parseBooleanPreference(
+        archiveAdvanceRead.raw,
+        DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE,
       );
     }
 
-    const notifSoundRead = safeReadKey(
-      this.storage,
-      NOTIFICATIONS_SOUND_STORAGE_KEY,
-    );
+    const inboxScopeRead = read(INBOX_ADVANCE_SCOPE_STORAGE_KEY);
+    if (inboxScopeRead.ok) {
+      this.inboxAdvanceScope = parseInboxAdvanceScope(inboxScopeRead.raw);
+    }
+
+    const imgPresetRead = read(IMAGE_OPTIMIZE_PRESET_STORAGE_KEY);
+    if (imgPresetRead.ok) {
+      this.imageOptimizePreset = parseImageOptimizePreset(imgPresetRead.raw);
+    }
+
+    const groupRead = read(ACTION_GROUP_DEFAULT_STORAGE_KEY);
+    if (groupRead.ok) this.actionGroupDefault = parseActionGroupDefault(groupRead.raw);
+
+    const fontRead = read(READING_FONT_STORAGE_KEY);
+    if (fontRead.ok) this.readingFont = parseReadingFont(fontRead.raw);
+    applyReadingFontToDocument(this.readingFont);
+
+    const fontSizeRead = read(READING_FONT_SIZE_STORAGE_KEY);
+    if (fontSizeRead.ok) this.readingFontSize = parseReadingFontSize(fontSizeRead.raw);
+    applyReadingFontSizeToDocument(this.readingFontSize);
+
+    const widthRead = read(FEED_COLUMN_WIDTH_STORAGE_KEY);
+    if (widthRead.ok) this.feedColumnWidth = parseFeedColumnWidth(widthRead.raw);
+    applyFeedColumnWidthToDocument(this.feedColumnWidth);
+
+    const vizRead = read(VISUALIZATION_MODE_STORAGE_KEY);
+    if (vizRead.ok) this.visualizationMode = parseVisualizationMode(vizRead.raw);
+
+    const timeFmtRead = read(MESSAGE_TIME_FORMAT_STORAGE_KEY);
+    if (timeFmtRead.ok) {
+      this.messageTimeFormat = parseMessageTimeFormat(timeFmtRead.raw);
+    }
+
+    const quotaRingsRead = read(SHOW_QUOTA_RINGS_STORAGE_KEY);
+    if (quotaRingsRead.ok) {
+      this.showQuotaRings = parseBooleanPreference(
+        quotaRingsRead.raw,
+        DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE,
+      );
+    }
+
+    const cardPreviewRead = read(SHOW_CARD_PREVIEW_STORAGE_KEY);
+    if (cardPreviewRead.ok) {
+      this.showCardPreview = parseBooleanPreference(
+        cardPreviewRead.raw,
+        DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE,
+      );
+    }
+
+    const cardAgeRead = read(SHOW_CARD_STATUS_AGE_STORAGE_KEY);
+    if (cardAgeRead.ok) {
+      this.showCardStatusAge = parseBooleanPreference(
+        cardAgeRead.raw,
+        DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE,
+      );
+    }
+
+    const notifEnabledRead = read(NOTIFICATIONS_ENABLED_STORAGE_KEY);
+    if (notifEnabledRead.ok) {
+      this.notificationsEnabled = parseBooleanPreference(notifEnabledRead.raw, false);
+    }
+
+    const notifSoundRead = read(NOTIFICATIONS_SOUND_STORAGE_KEY);
     if (notifSoundRead.ok) {
       this.notificationsSound = parseBooleanPreference(notifSoundRead.raw, false);
     }
 
-    const modesRead = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
+    const notifScopeRead = read(NOTIFICATION_SCOPE_STORAGE_KEY);
+    if (notifScopeRead.ok) {
+      this.notificationScope = parseNotificationScope(notifScopeRead.raw);
+    }
+
+    const notifEventsRead = read(NOTIFICATION_EVENTS_STORAGE_KEY);
+    if (notifEventsRead.ok) {
+      this.notificationEvents = parseNotificationEvents(notifEventsRead.raw);
+    }
+
+    const morningRead = read(SNOOZE_MORNING_HOUR_STORAGE_KEY);
+    if (morningRead.ok) {
+      this.snoozeMorningHour = parseSnoozeMorningHour(morningRead.raw);
+    }
+
+    const eveningRead = read(SNOOZE_EVENING_HOUR_STORAGE_KEY);
+    if (eveningRead.ok) {
+      this.snoozeEveningHour = parseSnoozeEveningHour(eveningRead.raw);
+    }
+
+    const modesRead = read(DEFAULT_ACCESS_MODES_STORAGE_KEY);
     if (modesRead.ok) {
       this.harnessDefaultModes = parseStringRecord(modesRead.raw);
     }
 
-    const rulesRead = safeReadKey(this.storage, PERMISSION_RULES_STORAGE_KEY);
+    const rulesRead = read(PERMISSION_RULES_STORAGE_KEY);
     if (rulesRead.ok) {
       this.permissionRules = parsePermissionRules(rulesRead.raw);
     }
 
-    const aliasesRead = safeReadKey(this.storage, NODE_ALIASES_STORAGE_KEY);
+    const aliasesRead = read(NODE_ALIASES_STORAGE_KEY);
     if (aliasesRead.ok) {
       this.nodeAliases = parseStringRecord(aliasesRead.raw);
     }
@@ -766,6 +1347,9 @@ export class PreferencesStore {
       this.serverSyncLoaded = false;
       this.serverSyncVersion = 0;
       this.serverSyncConflict = false;
+      this.lastSyncedServerSettings = {};
+      this.localNodeStorageStats = undefined;
+      this.localNodeEffectiveDefaults = undefined;
       this.suppressServerSave = true;
       try {
         this.permissionRules = {};
@@ -785,6 +1369,18 @@ export class PreferencesStore {
         this.triggerModelEditSeq += 1;
         this.triggerModel = undefined;
         this.lastSyncedTriggerModel = undefined;
+        this.mcpEditSeq += 1;
+        this.mcp = undefined;
+        this.lastSyncedMCP = undefined;
+        this.workspaceEditSeq += 1;
+        this.workspace = undefined;
+        this.lastSyncedWorkspace = undefined;
+        this.runtimeEditSeq += 1;
+        this.runtime = undefined;
+        this.lastSyncedRuntime = undefined;
+        this.updatesEditSeq += 1;
+        this.updates = undefined;
+        this.lastSyncedUpdates = undefined;
       } finally {
         this.suppressServerSave = false;
       }
@@ -807,7 +1403,9 @@ export class PreferencesStore {
         this.serverSyncLoaded = true;
         this.serverSyncConflict = false;
         this.serverSyncError = null;
-        // Preserve edits performed *after* this load/reload started (including during forceOverwrite reload).
+        this.lastSyncedServerSettings = res.settings ? { ...res.settings } : {};
+        this.localNodeStorageStats = res.storageStats;
+        this.localNodeEffectiveDefaults = res.effectiveDefaults;
         const dirtyKeys = this.dirtyDuringLoad;
         const modeOps = this.pendingHarnessModeOps;
         const ruleOps = this.pendingRuleOps;
@@ -820,7 +1418,7 @@ export class PreferencesStore {
         if (res.version > 0) {
           this.applyServerSettingsSnapshot(res.settings, dirtyKeys);
         } else {
-          // Fresh v0 node must never inherit stale cached rules or auto-rename config from a previous node.
+          // Fresh v0 node must never inherit stale cached node fields from a previous node.
           if (!dirtyKeys.autoRename) {
             this.autoRenameEditSeq += 1;
             this.autoRename = undefined;
@@ -844,6 +1442,26 @@ export class PreferencesStore {
             this.triggerModelEditSeq += 1;
             this.triggerModel = undefined;
             this.lastSyncedTriggerModel = undefined;
+          }
+          if (!dirtyKeys.mcp) {
+            this.mcpEditSeq += 1;
+            this.mcp = undefined;
+            this.lastSyncedMCP = undefined;
+          }
+          if (!dirtyKeys.workspace) {
+            this.workspaceEditSeq += 1;
+            this.workspace = undefined;
+            this.lastSyncedWorkspace = undefined;
+          }
+          if (!dirtyKeys.runtime) {
+            this.runtimeEditSeq += 1;
+            this.runtime = undefined;
+            this.lastSyncedRuntime = undefined;
+          }
+          if (!dirtyKeys.updates) {
+            this.updatesEditSeq += 1;
+            this.updates = undefined;
+            this.lastSyncedUpdates = undefined;
           }
           if (!dirtyKeys.permissionRules) {
             this.suppressServerSave = true;
@@ -914,12 +1532,17 @@ export class PreferencesStore {
     });
   }
 
-  private markDirtyIfLoading(field: LocalPreferenceFieldId): void {
+  private markDirtyIfLoading(field: string): void {
     if (!this.suppressServerSave && this.serverLoadInFlight) {
       this.dirtyDuringLoad[field] = true;
     }
   }
 
+  /**
+   * Builds the local-node CAS payload by merging ONLY node-scoped fields onto
+   * `lastSyncedServerSettings` so legacy browser fields stored by older clients
+   * are preserved without this browser clobbering or syncing its own local UI state.
+   */
   private buildServerSettingsPayload(): Schemas["NodeSettings"] {
     const permissionRules: Record<string, { allow: string[]; deny: string[] }> = {};
     for (const [harness, entry] of Object.entries(this.permissionRules)) {
@@ -929,20 +1552,23 @@ export class PreferencesStore {
         deny: [...entry.deny],
       };
     }
+    const base: Schemas["NodeSettings"] = { ...this.lastSyncedServerSettings };
+    delete base.nodeDisplayName;
+    delete base.nodeIcon;
+    delete base.nodeColor;
+    delete base.autoRename;
+    delete base.newSessionDefaults;
+    delete base.triggerModel;
+    delete base.mcp;
+    delete base.workspace;
+    delete base.runtime;
+    delete base.updates;
+
     return {
-      busySubmitMode: this.busySubmitMode,
-      actionGroupDefault: this.actionGroupDefault,
-      readingFont: this.readingFont,
-      readingFontSize: this.readingFontSize,
+      ...base,
       ...(this.nodeDisplayName ? { nodeDisplayName: this.nodeDisplayName } : {}),
       ...(this.nodeIcon ? { nodeIcon: this.nodeIcon } : {}),
       ...(this.nodeColor ? { nodeColor: this.nodeColor } : {}),
-      feedColumnWidth: this.feedColumnWidth,
-      notificationsEnabled: this.notificationsEnabled,
-      notificationsSound: this.notificationsSound,
-      ...(isDefaultNotificationEvents(this.notificationEvents)
-        ? {}
-        : { notificationEvents: { ...this.notificationEvents } }),
       harnessDefaultModes: { ...this.harnessDefaultModes },
       permissionRules,
       ...(this.autoRename ? { autoRename: { ...this.autoRename } } : {}),
@@ -950,29 +1576,23 @@ export class PreferencesStore {
         ? { newSessionDefaults: { ...this.newSessionDefaults } }
         : {}),
       ...(this.triggerModel ? { triggerModel: { ...this.triggerModel } } : {}),
+      ...(this.mcp ? { mcp: { ...this.mcp } } : {}),
+      ...(this.workspace ? { workspace: cloneWorkspace(this.workspace) } : {}),
+      ...(this.runtime ? { runtime: { ...this.runtime } } : {}),
+      ...(this.updates ? { updates: { ...this.updates } } : {}),
     };
   }
 
+  /**
+   * Applies ONLY node-scoped settings from a server snapshot. Browser-local
+   * display/delivery/notification preferences are strictly untouched.
+   */
   private applyServerSettingsSnapshot(
     settings: Schemas["NodeSettings"],
     skipFields: Readonly<Record<string, true>> = Object.create(null),
   ): void {
     this.suppressServerSave = true;
     try {
-      if (settings.busySubmitMode && !skipFields.busySubmitMode) {
-        this.setBusySubmitMode(parseBusySubmitPreference(settings.busySubmitMode));
-      }
-      if (settings.actionGroupDefault && !skipFields.actionGroupDefault) {
-        this.setActionGroupDefault(
-          parseActionGroupDefault(settings.actionGroupDefault),
-        );
-      }
-      if (settings.readingFont && !skipFields.readingFont) {
-        this.setReadingFont(parseReadingFont(settings.readingFont));
-      }
-      if (settings.readingFontSize !== undefined && !skipFields.readingFontSize) {
-        this.setReadingFontSize(parseReadingFontSize(settings.readingFontSize));
-      }
       const nextDisplayName =
         typeof settings.nodeDisplayName === "string"
           ? settings.nodeDisplayName.trim()
@@ -987,18 +1607,6 @@ export class PreferencesStore {
         this.nodeDisplayName = nextDisplayName;
         this.nodeIcon = nextNodeIcon;
         this.nodeColor = nextNodeColor;
-      }
-      if (settings.feedColumnWidth && !skipFields.feedColumnWidth) {
-        this.setFeedColumnWidth(parseFeedColumnWidth(settings.feedColumnWidth));
-      }
-      if (!skipFields.notificationsEnabled) {
-        this.setNotificationsEnabled(Boolean(settings.notificationsEnabled));
-      }
-      if (!skipFields.notificationsSound) {
-        this.setNotificationsSound(Boolean(settings.notificationsSound));
-      }
-      if (!skipFields.notificationEvents) {
-        this.setNotificationEvents(normalizeNotificationEvents(settings.notificationEvents));
       }
       if (!skipFields.harnessDefaultModes) {
         this.setHarnessDefaultModes(settings.harnessDefaultModes ?? {});
@@ -1025,6 +1633,30 @@ export class PreferencesStore {
       if (!skipFields.triggerModel) {
         this.triggerModelEditSeq += 1;
         this.triggerModel = cloneTriggerModel(normalizedTriggerModel);
+      }
+      const normalizedMCP = normalizeMCPSettings(settings.mcp);
+      this.lastSyncedMCP = normalizedMCP;
+      if (!skipFields.mcp) {
+        this.mcpEditSeq += 1;
+        this.mcp = cloneMCP(normalizedMCP);
+      }
+      const normalizedWorkspace = normalizeWorkspaceSettings(settings.workspace);
+      this.lastSyncedWorkspace = normalizedWorkspace;
+      if (!skipFields.workspace) {
+        this.workspaceEditSeq += 1;
+        this.workspace = cloneWorkspace(normalizedWorkspace);
+      }
+      const normalizedRuntime = normalizeRuntimeSettings(settings.runtime);
+      this.lastSyncedRuntime = normalizedRuntime;
+      if (!skipFields.runtime) {
+        this.runtimeEditSeq += 1;
+        this.runtime = cloneRuntime(normalizedRuntime);
+      }
+      const normalizedUpdates = normalizeUpdateSettings(settings.updates);
+      this.lastSyncedUpdates = normalizedUpdates;
+      if (!skipFields.updates) {
+        this.updatesEditSeq += 1;
+        this.updates = cloneUpdateSettings(normalizedUpdates);
       }
     } finally {
       this.suppressServerSave = false;
@@ -1086,25 +1718,29 @@ export class PreferencesStore {
           break;
         }
         this.serverSyncVersion = res.version;
-        this.lastSyncedAutoRename = normalizeAutoRenameSettings(
-          res.settings?.autoRename ?? settings.autoRename,
-        );
+        const persisted = res.settings ?? settings;
+        this.lastSyncedServerSettings = { ...persisted };
+        if (res.storageStats !== undefined) {
+          this.localNodeStorageStats = res.storageStats;
+        }
+        if (res.effectiveDefaults !== undefined) {
+          this.localNodeEffectiveDefaults = res.effectiveDefaults;
+        }
+        this.lastSyncedAutoRename = normalizeAutoRenameSettings(persisted.autoRename);
         this.lastSyncedNodeDisplayName =
-          typeof (res.settings?.nodeDisplayName ?? settings.nodeDisplayName) === "string"
-            ? String(res.settings?.nodeDisplayName ?? settings.nodeDisplayName).trim()
+          typeof persisted.nodeDisplayName === "string"
+            ? persisted.nodeDisplayName.trim()
             : "";
-        this.lastSyncedNodeIcon = normalizeNodeIconId(
-          res.settings?.nodeIcon ?? settings.nodeIcon,
-        );
-        this.lastSyncedNodeColor = normalizeNodeColorId(
-          res.settings?.nodeColor ?? settings.nodeColor,
-        );
+        this.lastSyncedNodeIcon = normalizeNodeIconId(persisted.nodeIcon);
+        this.lastSyncedNodeColor = normalizeNodeColorId(persisted.nodeColor);
         this.lastSyncedNewSessionDefaults = normalizeNewSessionDefaults(
-          res.settings?.newSessionDefaults ?? settings.newSessionDefaults,
+          persisted.newSessionDefaults,
         );
-        this.lastSyncedTriggerModel = normalizeTriggerModel(
-          res.settings?.triggerModel ?? settings.triggerModel,
-        );
+        this.lastSyncedTriggerModel = normalizeTriggerModel(persisted.triggerModel);
+        this.lastSyncedMCP = normalizeMCPSettings(persisted.mcp);
+        this.lastSyncedWorkspace = normalizeWorkspaceSettings(persisted.workspace);
+        this.lastSyncedRuntime = normalizeRuntimeSettings(persisted.runtime);
+        this.lastSyncedUpdates = normalizeUpdateSettings(persisted.updates);
         this.serverSyncConflict = false;
         this.serverSyncError = null;
       } while (
@@ -1138,21 +1774,17 @@ export class PreferencesStore {
 
   /**
    * Runs one optimistic node-settings edit through the serialized CAS save
-   * loop shared by all node settings, so concurrent preference writes never
-   * race `serverSyncVersion` or wipe each other's fields. `apply` sets the
-   * optimistic state and returns a rollback used when the save fails.
+   * loop shared by all node settings, so concurrent writes never race
+   * `serverSyncVersion` or wipe each other's fields.
    */
   private async saveServerEdit(
     apply: () => () => void,
     failureMessage: string,
-  ): Promise<AutoRenameSaveResult> {
+  ): Promise<NodeSettingsSaveResult> {
     const initialNodeId = this.serverSyncNodeId;
     let lastAwaitedLoad: Promise<boolean> | null = null;
     let lastLoadOk = true;
-    while (
-      this.activeLoadPromise &&
-      this.activeLoadPromise !== lastAwaitedLoad
-    ) {
+    while (this.activeLoadPromise && this.activeLoadPromise !== lastAwaitedLoad) {
       lastAwaitedLoad = this.activeLoadPromise;
       lastLoadOk = await lastAwaitedLoad;
       if (initialNodeId !== null && this.serverSyncNodeId !== initialNodeId) {
@@ -1218,7 +1850,7 @@ export class PreferencesStore {
   /** Updates the owning local node's auto-rename settings. */
   setAutoRename(
     next: Schemas["AutoRenameSettings"] | null | undefined,
-  ): Promise<AutoRenameSaveResult> {
+  ): Promise<NodeSettingsSaveResult> {
     const normalized = normalizeAutoRenameSettings(next);
     return this.saveServerEdit(() => {
       const editSeq = ++this.autoRenameEditSeq;
@@ -1234,7 +1866,7 @@ export class PreferencesStore {
   /** Updates the owning local node's preferred harness/model for new sessions. */
   setNewSessionDefaults(
     next: Schemas["NewSessionDefaults"] | null | undefined,
-  ): Promise<AutoRenameSaveResult> {
+  ): Promise<NodeSettingsSaveResult> {
     const normalized = normalizeNewSessionDefaults(next);
     return this.saveServerEdit(() => {
       const editSeq = ++this.newSessionDefaultsEditSeq;
@@ -1269,7 +1901,7 @@ export class PreferencesStore {
     readonly displayName?: string;
     readonly icon?: NodeIconId | "";
     readonly color?: NodeColorId | "";
-  }): Promise<AutoRenameSaveResult> {
+  }): Promise<NodeSettingsSaveResult> {
     return this.saveServerEdit(() => {
       const editSeq = ++this.nodeIdentityEditSeq;
       if (next.displayName !== undefined) {
@@ -1291,79 +1923,204 @@ export class PreferencesStore {
     }, "Не удалось сохранить имя и иконку узла.");
   }
 
-  setNotificationEvents(next: Partial<NotificationEvents>): void {
-    this.notificationEvents = normalizeNotificationEvents({
-      ...this.notificationEvents,
-      ...next,
-    });
-    this.markDirtyIfLoading("notificationEvents");
-    this.scheduleServerSave();
+  setMCP(
+    next: Schemas["MCPSettings"] | null | undefined,
+  ): Promise<NodeSettingsSaveResult> {
+    const normalized = normalizeMCPSettings(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.mcpEditSeq;
+      this.mcp = cloneMCP(normalized);
+      return () => {
+        if (this.mcpEditSeq === editSeq) {
+          this.mcp = cloneMCP(this.lastSyncedMCP);
+        }
+      };
+    }, "Не удалось сохранить настройки Zavod MCP.");
   }
+
+  setWorkspace(
+    next: Schemas["WorkspaceSettings"] | null | undefined,
+  ): Promise<NodeSettingsSaveResult> {
+    const normalized = normalizeWorkspaceSettings(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.workspaceEditSeq;
+      this.workspace = cloneWorkspace(normalized);
+      return () => {
+        if (this.workspaceEditSeq === editSeq) {
+          this.workspace = cloneWorkspace(this.lastSyncedWorkspace);
+        }
+      };
+    }, "Не удалось сохранить настройки проектов и Git.");
+  }
+
+  setRuntime(
+    next: Schemas["NodeRuntimeSettings"] | null | undefined,
+  ): Promise<NodeSettingsSaveResult> {
+    const normalized = normalizeRuntimeSettings(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.runtimeEditSeq;
+      this.runtime = cloneRuntime(normalized);
+      return () => {
+        if (this.runtimeEditSeq === editSeq) {
+          this.runtime = cloneRuntime(this.lastSyncedRuntime);
+        }
+      };
+    }, "Не удалось сохранить настройки ресурсов узла.");
+  }
+
+  setUpdates(
+    next: Schemas["NodeUpdateSettings"] | null | undefined,
+  ): Promise<NodeSettingsSaveResult> {
+    const normalized = normalizeUpdateSettings(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.updatesEditSeq;
+      this.updates = cloneUpdateSettings(normalized);
+      return () => {
+        if (this.updatesEditSeq === editSeq) {
+          this.updates = cloneUpdateSettings(this.lastSyncedUpdates);
+        }
+      };
+    }, "Не удалось сохранить политику обновлений узла.");
+  }
+
+  // --- Browser-local setters (strictly localStorage only, never trigger server CAS) ---
 
   setBusySubmitMode(next: BusySubmitPreference): void {
     const validated = parseBusySubmitPreference(next);
     this.busySubmitMode = validated;
-    this.markDirtyIfLoading("busySubmitMode");
     this.persistValue(BUSY_SUBMIT_PREFERENCE_STORAGE_KEY, validated);
-    this.scheduleServerSave();
+  }
+
+  setSubmitShortcut(next: SubmitShortcutPreference): void {
+    const validated = parseSubmitShortcut(next);
+    this.submitShortcut = validated;
+    this.persistValue(SUBMIT_SHORTCUT_STORAGE_KEY, validated);
+  }
+
+  setArchiveAutoAdvance(next: boolean): void {
+    const normalized = Boolean(next);
+    this.archiveAutoAdvance = normalized;
+    this.persistValue(ARCHIVE_AUTO_ADVANCE_STORAGE_KEY, normalized ? "true" : "false");
+  }
+
+  setInboxAdvanceScope(next: InboxAdvanceScopePreference): void {
+    const validated = parseInboxAdvanceScope(next);
+    this.inboxAdvanceScope = validated;
+    this.persistValue(INBOX_ADVANCE_SCOPE_STORAGE_KEY, validated);
+  }
+
+  setImageOptimizePreset(next: ImageOptimizePresetPreference): void {
+    const validated = parseImageOptimizePreset(next);
+    this.imageOptimizePreset = validated;
+    this.persistValue(IMAGE_OPTIMIZE_PRESET_STORAGE_KEY, validated);
   }
 
   setActionGroupDefault(next: ActionGroupDefaultPreference): void {
     const validated = parseActionGroupDefault(next);
     this.actionGroupDefault = validated;
-    this.markDirtyIfLoading("actionGroupDefault");
     this.persistValue(ACTION_GROUP_DEFAULT_STORAGE_KEY, validated);
-    this.scheduleServerSave();
   }
 
   setReadingFont(next: ReadingFontPreference): void {
     const validated = parseReadingFont(next);
     this.readingFont = validated;
     applyReadingFontToDocument(validated);
-    this.markDirtyIfLoading("readingFont");
     this.persistValue(READING_FONT_STORAGE_KEY, validated);
-    this.scheduleServerSave();
   }
 
   setReadingFontSize(next: ReadingFontSizePreference): void {
     const validated = parseReadingFontSize(next);
     this.readingFontSize = validated;
     applyReadingFontSizeToDocument(validated);
-    this.markDirtyIfLoading("readingFontSize");
     this.persistValue(READING_FONT_SIZE_STORAGE_KEY, String(validated));
-    this.scheduleServerSave();
   }
 
   setFeedColumnWidth(next: FeedColumnWidthPreference): void {
     const validated = parseFeedColumnWidth(next);
     this.feedColumnWidth = validated;
     applyFeedColumnWidthToDocument(validated);
-    this.markDirtyIfLoading("feedColumnWidth");
     this.persistValue(FEED_COLUMN_WIDTH_STORAGE_KEY, validated);
-    this.scheduleServerSave();
+  }
+
+  setVisualizationMode(next: VisualizationModePreference): void {
+    const validated = parseVisualizationMode(next);
+    this.visualizationMode = validated;
+    this.persistValue(VISUALIZATION_MODE_STORAGE_KEY, validated);
+  }
+
+  setMessageTimeFormat(next: MessageTimeFormatPreference): void {
+    const validated = parseMessageTimeFormat(next);
+    this.messageTimeFormat = validated;
+    this.persistValue(MESSAGE_TIME_FORMAT_STORAGE_KEY, validated);
+  }
+
+  setShowQuotaRings(next: boolean): void {
+    const normalized = Boolean(next);
+    this.showQuotaRings = normalized;
+    this.persistValue(SHOW_QUOTA_RINGS_STORAGE_KEY, normalized ? "true" : "false");
+  }
+
+  setShowCardPreview(next: boolean): void {
+    const normalized = Boolean(next);
+    this.showCardPreview = normalized;
+    this.persistValue(SHOW_CARD_PREVIEW_STORAGE_KEY, normalized ? "true" : "false");
+  }
+
+  setShowCardStatusAge(next: boolean): void {
+    const normalized = Boolean(next);
+    this.showCardStatusAge = normalized;
+    this.persistValue(SHOW_CARD_STATUS_AGE_STORAGE_KEY, normalized ? "true" : "false");
   }
 
   setNotificationsEnabled(next: boolean): void {
     const normalized = Boolean(next);
     this.notificationsEnabled = normalized;
-    this.markDirtyIfLoading("notificationsEnabled");
     this.persistValue(
       NOTIFICATIONS_ENABLED_STORAGE_KEY,
       normalized ? "true" : "false",
     );
-    this.scheduleServerSave();
   }
 
   setNotificationsSound(next: boolean): void {
     const normalized = Boolean(next);
     this.notificationsSound = normalized;
-    this.markDirtyIfLoading("notificationsSound");
     this.persistValue(
       NOTIFICATIONS_SOUND_STORAGE_KEY,
       normalized ? "true" : "false",
     );
-    this.scheduleServerSave();
   }
+
+  setNotificationScope(next: NotificationScopePreference): void {
+    const validated = parseNotificationScope(next);
+    this.notificationScope = validated;
+    this.persistValue(NOTIFICATION_SCOPE_STORAGE_KEY, validated);
+  }
+
+  setNotificationEvents(next: Partial<NotificationEvents>): void {
+    const normalized = normalizeNotificationEvents({
+      ...this.notificationEvents,
+      ...next,
+    });
+    this.notificationEvents = normalized;
+    this.persistValue(
+      NOTIFICATION_EVENTS_STORAGE_KEY,
+      serializeNotificationEvents(normalized),
+    );
+  }
+
+  setSnoozeMorningHour(next: number): void {
+    const validated = parseSnoozeMorningHour(next);
+    this.snoozeMorningHour = validated;
+    this.persistValue(SNOOZE_MORNING_HOUR_STORAGE_KEY, String(validated));
+  }
+
+  setSnoozeEveningHour(next: number): void {
+    const validated = parseSnoozeEveningHour(next);
+    this.snoozeEveningHour = validated;
+    this.persistValue(SNOOZE_EVENING_HOUR_STORAGE_KEY, String(validated));
+  }
+
+  // --- Node-scoped access modes & rules ---
 
   setHarnessDefaultMode(harness: string, mode: string): void {
     const trimmed = mode.trim();
@@ -1509,13 +2266,14 @@ export class PreferencesStore {
     this.persistValue(NODE_ALIASES_STORAGE_KEY, JSON.stringify(next));
   }
 
+  // --- Section reset & undo ---
+
   getModifiedFieldsForSection(
     sectionId: ResettableSettingsSectionId,
     fields?: readonly LocalPreferenceFieldId[],
   ): readonly LocalFieldChange[] {
-    let changes: LocalFieldChange[];
+    const changes: LocalFieldChange[] = [];
     if (sectionId === "delivery") {
-      changes = [];
       if (this.busySubmitMode !== DEFAULT_BUSY_SUBMIT_PREFERENCE) {
         changes.push({
           field: "busySubmitMode",
@@ -1524,12 +2282,53 @@ export class PreferencesStore {
           nextValue: DEFAULT_BUSY_SUBMIT_PREFERENCE,
         });
       }
+      if (this.submitShortcut !== DEFAULT_SUBMIT_SHORTCUT_PREFERENCE) {
+        changes.push({
+          field: "submitShortcut",
+          label: "Клавиша отправки",
+          previousValue: this.submitShortcut,
+          nextValue: DEFAULT_SUBMIT_SHORTCUT_PREFERENCE,
+        });
+      }
+      if (this.archiveAutoAdvance !== DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE) {
+        changes.push({
+          field: "archiveAutoAdvance",
+          label: "Автопереход после архивации",
+          previousValue: String(this.archiveAutoAdvance),
+          nextValue: String(DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE),
+        });
+      }
+      if (this.inboxAdvanceScope !== DEFAULT_INBOX_ADVANCE_SCOPE_PREFERENCE) {
+        changes.push({
+          field: "inboxAdvanceScope",
+          label: "Какие задачи открывать при переходе",
+          previousValue: this.inboxAdvanceScope,
+          nextValue: DEFAULT_INBOX_ADVANCE_SCOPE_PREFERENCE,
+        });
+      }
+      if (this.imageOptimizePreset !== DEFAULT_IMAGE_OPTIMIZE_PRESET_PREFERENCE) {
+        changes.push({
+          field: "imageOptimizePreset",
+          label: "Сжатие изображений при загрузке",
+          previousValue: this.imageOptimizePreset,
+          nextValue: DEFAULT_IMAGE_OPTIMIZE_PRESET_PREFERENCE,
+        });
+      }
+    } else if (sectionId === "notifications") {
       if (this.notificationsEnabled) {
         changes.push({
           field: "notificationsEnabled",
-          label: "Уведомления в фоне",
+          label: "Системные уведомления",
           previousValue: "true",
           nextValue: "false",
+        });
+      }
+      if (this.notificationScope !== DEFAULT_NOTIFICATION_SCOPE_PREFERENCE) {
+        changes.push({
+          field: "notificationScope",
+          label: "Когда показывать уведомления",
+          previousValue: this.notificationScope,
+          nextValue: DEFAULT_NOTIFICATION_SCOPE_PREFERENCE,
         });
       }
       if (!isDefaultNotificationEvents(this.notificationEvents)) {
@@ -1543,13 +2342,28 @@ export class PreferencesStore {
       if (this.notificationsSound) {
         changes.push({
           field: "notificationsSound",
-          label: "Тихий звук уведомлений",
+          label: "Тихий звуковой сигнал",
           previousValue: "true",
           nextValue: "false",
         });
       }
+      if (this.snoozeMorningHour !== DEFAULT_SNOOZE_MORNING_HOUR) {
+        changes.push({
+          field: "snoozeMorningHour",
+          label: "Утро для откладывания",
+          previousValue: String(this.snoozeMorningHour),
+          nextValue: String(DEFAULT_SNOOZE_MORNING_HOUR),
+        });
+      }
+      if (this.snoozeEveningHour !== DEFAULT_SNOOZE_EVENING_HOUR) {
+        changes.push({
+          field: "snoozeEveningHour",
+          label: "Вечер для откладывания",
+          previousValue: String(this.snoozeEveningHour),
+          nextValue: String(DEFAULT_SNOOZE_EVENING_HOUR),
+        });
+      }
     } else if (sectionId === "session") {
-      changes = [];
       const currentSerialized = serializeStringRecord(this.harnessDefaultModes);
       if (currentSerialized !== "{}") {
         changes.push({
@@ -1569,7 +2383,6 @@ export class PreferencesStore {
         });
       }
     } else {
-      changes = [];
       if (this.readingFont !== DEFAULT_READING_FONT_PREFERENCE) {
         changes.push({
           field: "readingFont",
@@ -1597,9 +2410,49 @@ export class PreferencesStore {
       if (this.actionGroupDefault !== DEFAULT_ACTION_GROUP_PREFERENCE) {
         changes.push({
           field: "actionGroupDefault",
-          label: "Раскрытие групп действий по умолчанию",
+          label: "Шаги агента в ленте",
           previousValue: this.actionGroupDefault,
           nextValue: DEFAULT_ACTION_GROUP_PREFERENCE,
+        });
+      }
+      if (this.visualizationMode !== DEFAULT_VISUALIZATION_MODE_PREFERENCE) {
+        changes.push({
+          field: "visualizationMode",
+          label: "Визуализации в ленте",
+          previousValue: this.visualizationMode,
+          nextValue: DEFAULT_VISUALIZATION_MODE_PREFERENCE,
+        });
+      }
+      if (this.messageTimeFormat !== DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE) {
+        changes.push({
+          field: "messageTimeFormat",
+          label: "Время сообщений",
+          previousValue: this.messageTimeFormat,
+          nextValue: DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE,
+        });
+      }
+      if (this.showQuotaRings !== DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE) {
+        changes.push({
+          field: "showQuotaRings",
+          label: "Индикатор квот в списке задач",
+          previousValue: String(this.showQuotaRings),
+          nextValue: String(DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE),
+        });
+      }
+      if (this.showCardPreview !== DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE) {
+        changes.push({
+          field: "showCardPreview",
+          label: "Превью последнего ответа на карточках",
+          previousValue: String(this.showCardPreview),
+          nextValue: String(DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE),
+        });
+      }
+      if (this.showCardStatusAge !== DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE) {
+        changes.push({
+          field: "showCardStatusAge",
+          label: "Время статуса на карточках",
+          previousValue: String(this.showCardStatusAge),
+          nextValue: String(DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE),
         });
       }
     }
@@ -1614,106 +2467,387 @@ export class PreferencesStore {
     const changes = this.getModifiedFieldsForSection(sectionId, fields);
     if (changes.length === 0) return null;
     for (const change of changes) {
-      if (change.field === "busySubmitMode") {
-        this.setBusySubmitMode(DEFAULT_BUSY_SUBMIT_PREFERENCE);
-      } else if (change.field === "actionGroupDefault") {
-        this.setActionGroupDefault(DEFAULT_ACTION_GROUP_PREFERENCE);
-      } else if (change.field === "readingFont") {
-        this.setReadingFont(DEFAULT_READING_FONT_PREFERENCE);
-      } else if (change.field === "readingFontSize") {
-        this.setReadingFontSize(DEFAULT_READING_FONT_SIZE_PREFERENCE);
-      } else if (change.field === "feedColumnWidth") {
-        this.setFeedColumnWidth(DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE);
-      } else if (change.field === "notificationsEnabled") {
-        this.setNotificationsEnabled(false);
-      } else if (change.field === "notificationEvents") {
-        this.setNotificationEvents({ ...DEFAULT_NOTIFICATION_EVENTS });
-      } else if (change.field === "notificationsSound") {
-        this.setNotificationsSound(false);
-      } else if (change.field === "harnessDefaultModes") {
-        this.setHarnessDefaultModes({});
-      } else if (change.field === "permissionRules") {
-        this.setPermissionRules({});
+      switch (change.field) {
+        case "busySubmitMode":
+          this.setBusySubmitMode(DEFAULT_BUSY_SUBMIT_PREFERENCE);
+          break;
+        case "submitShortcut":
+          this.setSubmitShortcut(DEFAULT_SUBMIT_SHORTCUT_PREFERENCE);
+          break;
+        case "archiveAutoAdvance":
+          this.setArchiveAutoAdvance(DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE);
+          break;
+        case "inboxAdvanceScope":
+          this.setInboxAdvanceScope(DEFAULT_INBOX_ADVANCE_SCOPE_PREFERENCE);
+          break;
+        case "imageOptimizePreset":
+          this.setImageOptimizePreset(DEFAULT_IMAGE_OPTIMIZE_PRESET_PREFERENCE);
+          break;
+        case "actionGroupDefault":
+          this.setActionGroupDefault(DEFAULT_ACTION_GROUP_PREFERENCE);
+          break;
+        case "readingFont":
+          this.setReadingFont(DEFAULT_READING_FONT_PREFERENCE);
+          break;
+        case "readingFontSize":
+          this.setReadingFontSize(DEFAULT_READING_FONT_SIZE_PREFERENCE);
+          break;
+        case "feedColumnWidth":
+          this.setFeedColumnWidth(DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE);
+          break;
+        case "visualizationMode":
+          this.setVisualizationMode(DEFAULT_VISUALIZATION_MODE_PREFERENCE);
+          break;
+        case "messageTimeFormat":
+          this.setMessageTimeFormat(DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE);
+          break;
+        case "showQuotaRings":
+          this.setShowQuotaRings(DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE);
+          break;
+        case "showCardPreview":
+          this.setShowCardPreview(DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE);
+          break;
+        case "showCardStatusAge":
+          this.setShowCardStatusAge(DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE);
+          break;
+        case "notificationsEnabled":
+          this.setNotificationsEnabled(false);
+          break;
+        case "notificationScope":
+          this.setNotificationScope(DEFAULT_NOTIFICATION_SCOPE_PREFERENCE);
+          break;
+        case "notificationEvents":
+          this.setNotificationEvents({ ...DEFAULT_NOTIFICATION_EVENTS });
+          break;
+        case "notificationsSound":
+          this.setNotificationsSound(false);
+          break;
+        case "snoozeMorningHour":
+          this.setSnoozeMorningHour(DEFAULT_SNOOZE_MORNING_HOUR);
+          break;
+        case "snoozeEveningHour":
+          this.setSnoozeEveningHour(DEFAULT_SNOOZE_EVENING_HOUR);
+          break;
+        case "harnessDefaultModes":
+          this.setHarnessDefaultModes({});
+          break;
+        case "permissionRules":
+          this.setPermissionRules({});
+          break;
       }
     }
     return { sectionId, changes };
   }
 
+  private tryRestoreScalar<T>(
+    key: string,
+    parse: (raw: string | null | undefined) => T,
+    getCurrent: () => T,
+    applyMemoryOnly: (next: T) => void,
+    applyValue: (next: T) => void,
+    expectedValue: T,
+    previousValue: T,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, key);
+    const current = getCurrent();
+    const livePersisted = persisted.ok ? parse(persisted.raw) : current;
+    if (current !== expectedValue || livePersisted !== expectedValue) {
+      if (persisted.ok && livePersisted !== current) {
+        applyMemoryOnly(livePersisted);
+      }
+      return false;
+    }
+    applyValue(previousValue);
+    return true;
+  }
+
+  private tryRestoreNotificationEvents(
+    expectedValue: NotificationEvents,
+    previousValue: NotificationEvents,
+  ): boolean {
+    const persisted = safeReadKey(this.storage, NOTIFICATION_EVENTS_STORAGE_KEY);
+    const livePersisted = persisted.ok
+      ? parseNotificationEvents(persisted.raw)
+      : this.notificationEvents;
+    if (
+      !notificationEventsEqual(this.notificationEvents, expectedValue) ||
+      !notificationEventsEqual(livePersisted, expectedValue)
+    ) {
+      if (
+        persisted.ok &&
+        !notificationEventsEqual(livePersisted, this.notificationEvents)
+      ) {
+        this.notificationEvents = livePersisted;
+      }
+      return false;
+    }
+    this.setNotificationEvents(previousValue);
+    return true;
+  }
+
+  private restoreFieldChange(
+    field: LocalPreferenceFieldId,
+    expectedRaw: string,
+    previousRaw: string,
+  ): boolean {
+    switch (field) {
+      case "busySubmitMode":
+        return this.tryRestoreScalar(
+          BUSY_SUBMIT_PREFERENCE_STORAGE_KEY,
+          parseBusySubmitPreference,
+          () => this.busySubmitMode,
+          (v) => (this.busySubmitMode = v),
+          (v) => this.setBusySubmitMode(v),
+          parseBusySubmitPreference(expectedRaw),
+          parseBusySubmitPreference(previousRaw),
+        );
+      case "submitShortcut":
+        return this.tryRestoreScalar(
+          SUBMIT_SHORTCUT_STORAGE_KEY,
+          parseSubmitShortcut,
+          () => this.submitShortcut,
+          (v) => (this.submitShortcut = v),
+          (v) => this.setSubmitShortcut(v),
+          parseSubmitShortcut(expectedRaw),
+          parseSubmitShortcut(previousRaw),
+        );
+      case "archiveAutoAdvance":
+        return this.tryRestoreScalar(
+          ARCHIVE_AUTO_ADVANCE_STORAGE_KEY,
+          (raw) =>
+            parseBooleanPreference(raw, DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE),
+          () => this.archiveAutoAdvance,
+          (v) => (this.archiveAutoAdvance = v),
+          (v) => this.setArchiveAutoAdvance(v),
+          parseBooleanPreference(expectedRaw, DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE),
+          parseBooleanPreference(previousRaw, DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE),
+        );
+      case "inboxAdvanceScope":
+        return this.tryRestoreScalar(
+          INBOX_ADVANCE_SCOPE_STORAGE_KEY,
+          parseInboxAdvanceScope,
+          () => this.inboxAdvanceScope,
+          (v) => (this.inboxAdvanceScope = v),
+          (v) => this.setInboxAdvanceScope(v),
+          parseInboxAdvanceScope(expectedRaw),
+          parseInboxAdvanceScope(previousRaw),
+        );
+      case "imageOptimizePreset":
+        return this.tryRestoreScalar(
+          IMAGE_OPTIMIZE_PRESET_STORAGE_KEY,
+          parseImageOptimizePreset,
+          () => this.imageOptimizePreset,
+          (v) => (this.imageOptimizePreset = v),
+          (v) => this.setImageOptimizePreset(v),
+          parseImageOptimizePreset(expectedRaw),
+          parseImageOptimizePreset(previousRaw),
+        );
+      case "actionGroupDefault":
+        return this.tryRestoreScalar(
+          ACTION_GROUP_DEFAULT_STORAGE_KEY,
+          parseActionGroupDefault,
+          () => this.actionGroupDefault,
+          (v) => (this.actionGroupDefault = v),
+          (v) => this.setActionGroupDefault(v),
+          parseActionGroupDefault(expectedRaw),
+          parseActionGroupDefault(previousRaw),
+        );
+      case "readingFont":
+        return this.tryRestoreScalar(
+          READING_FONT_STORAGE_KEY,
+          parseReadingFont,
+          () => this.readingFont,
+          (v) => {
+            this.readingFont = v;
+            applyReadingFontToDocument(v);
+          },
+          (v) => this.setReadingFont(v),
+          parseReadingFont(expectedRaw),
+          parseReadingFont(previousRaw),
+        );
+      case "readingFontSize":
+        return this.tryRestoreScalar(
+          READING_FONT_SIZE_STORAGE_KEY,
+          parseReadingFontSize,
+          () => this.readingFontSize,
+          (v) => {
+            this.readingFontSize = v;
+            applyReadingFontSizeToDocument(v);
+          },
+          (v) => this.setReadingFontSize(v),
+          parseReadingFontSize(expectedRaw),
+          parseReadingFontSize(previousRaw),
+        );
+      case "feedColumnWidth":
+        return this.tryRestoreScalar(
+          FEED_COLUMN_WIDTH_STORAGE_KEY,
+          parseFeedColumnWidth,
+          () => this.feedColumnWidth,
+          (v) => {
+            this.feedColumnWidth = v;
+            applyFeedColumnWidthToDocument(v);
+          },
+          (v) => this.setFeedColumnWidth(v),
+          parseFeedColumnWidth(expectedRaw),
+          parseFeedColumnWidth(previousRaw),
+        );
+      case "visualizationMode":
+        return this.tryRestoreScalar(
+          VISUALIZATION_MODE_STORAGE_KEY,
+          parseVisualizationMode,
+          () => this.visualizationMode,
+          (v) => (this.visualizationMode = v),
+          (v) => this.setVisualizationMode(v),
+          parseVisualizationMode(expectedRaw),
+          parseVisualizationMode(previousRaw),
+        );
+      case "messageTimeFormat":
+        return this.tryRestoreScalar(
+          MESSAGE_TIME_FORMAT_STORAGE_KEY,
+          parseMessageTimeFormat,
+          () => this.messageTimeFormat,
+          (v) => (this.messageTimeFormat = v),
+          (v) => this.setMessageTimeFormat(v),
+          parseMessageTimeFormat(expectedRaw),
+          parseMessageTimeFormat(previousRaw),
+        );
+      case "showQuotaRings":
+        return this.tryRestoreScalar(
+          SHOW_QUOTA_RINGS_STORAGE_KEY,
+          (raw) => parseBooleanPreference(raw, DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE),
+          () => this.showQuotaRings,
+          (v) => (this.showQuotaRings = v),
+          (v) => this.setShowQuotaRings(v),
+          parseBooleanPreference(expectedRaw, DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE),
+          parseBooleanPreference(previousRaw, DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE),
+        );
+      case "showCardPreview":
+        return this.tryRestoreScalar(
+          SHOW_CARD_PREVIEW_STORAGE_KEY,
+          (raw) => parseBooleanPreference(raw, DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE),
+          () => this.showCardPreview,
+          (v) => (this.showCardPreview = v),
+          (v) => this.setShowCardPreview(v),
+          parseBooleanPreference(expectedRaw, DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE),
+          parseBooleanPreference(previousRaw, DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE),
+        );
+      case "showCardStatusAge":
+        return this.tryRestoreScalar(
+          SHOW_CARD_STATUS_AGE_STORAGE_KEY,
+          (raw) => parseBooleanPreference(raw, DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE),
+          () => this.showCardStatusAge,
+          (v) => (this.showCardStatusAge = v),
+          (v) => this.setShowCardStatusAge(v),
+          parseBooleanPreference(expectedRaw, DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE),
+          parseBooleanPreference(previousRaw, DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE),
+        );
+      case "notificationsEnabled":
+        return this.tryRestoreScalar(
+          NOTIFICATIONS_ENABLED_STORAGE_KEY,
+          (raw) => parseBooleanPreference(raw, false),
+          () => this.notificationsEnabled,
+          (v) => (this.notificationsEnabled = v),
+          (v) => this.setNotificationsEnabled(v),
+          parseBooleanPreference(expectedRaw, false),
+          parseBooleanPreference(previousRaw, false),
+        );
+      case "notificationScope":
+        return this.tryRestoreScalar(
+          NOTIFICATION_SCOPE_STORAGE_KEY,
+          parseNotificationScope,
+          () => this.notificationScope,
+          (v) => (this.notificationScope = v),
+          (v) => this.setNotificationScope(v),
+          parseNotificationScope(expectedRaw),
+          parseNotificationScope(previousRaw),
+        );
+      case "notificationEvents":
+        return this.tryRestoreNotificationEvents(
+          parseNotificationEvents(expectedRaw),
+          parseNotificationEvents(previousRaw),
+        );
+      case "notificationsSound":
+        return this.tryRestoreScalar(
+          NOTIFICATIONS_SOUND_STORAGE_KEY,
+          (raw) => parseBooleanPreference(raw, false),
+          () => this.notificationsSound,
+          (v) => (this.notificationsSound = v),
+          (v) => this.setNotificationsSound(v),
+          parseBooleanPreference(expectedRaw, false),
+          parseBooleanPreference(previousRaw, false),
+        );
+      case "snoozeMorningHour":
+        return this.tryRestoreScalar(
+          SNOOZE_MORNING_HOUR_STORAGE_KEY,
+          parseSnoozeMorningHour,
+          () => this.snoozeMorningHour,
+          (v) => (this.snoozeMorningHour = v),
+          (v) => this.setSnoozeMorningHour(v),
+          parseSnoozeMorningHour(expectedRaw),
+          parseSnoozeMorningHour(previousRaw),
+        );
+      case "snoozeEveningHour":
+        return this.tryRestoreScalar(
+          SNOOZE_EVENING_HOUR_STORAGE_KEY,
+          parseSnoozeEveningHour,
+          () => this.snoozeEveningHour,
+          (v) => (this.snoozeEveningHour = v),
+          (v) => this.setSnoozeEveningHour(v),
+          parseSnoozeEveningHour(expectedRaw),
+          parseSnoozeEveningHour(previousRaw),
+        );
+      case "permissionRules": {
+        const persisted = safeReadKey(this.storage, PERMISSION_RULES_STORAGE_KEY);
+        const livePersisted = persisted.ok
+          ? parsePermissionRules(persisted.raw)
+          : this.permissionRules;
+        const liveMemorySerialized = serializePermissionRules(this.permissionRules);
+        const livePersistedSerialized = serializePermissionRules(livePersisted);
+        const expectedSerialized = serializePermissionRules(
+          parsePermissionRules(expectedRaw),
+        );
+        if (
+          liveMemorySerialized !== expectedSerialized ||
+          livePersistedSerialized !== expectedSerialized
+        ) {
+          if (persisted.ok && livePersistedSerialized !== liveMemorySerialized) {
+            this.permissionRules = livePersisted;
+          }
+          return false;
+        }
+        this.setPermissionRules(parsePermissionRules(previousRaw));
+        return true;
+      }
+      case "harnessDefaultModes": {
+        const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
+        const livePersisted = persisted.ok
+          ? parseStringRecord(persisted.raw)
+          : this.harnessDefaultModes;
+        const liveMemorySerialized = serializeStringRecord(this.harnessDefaultModes);
+        const livePersistedSerialized = serializeStringRecord(livePersisted);
+        const expectedSerialized = serializeStringRecord(
+          parseStringRecord(expectedRaw),
+        );
+        if (
+          liveMemorySerialized !== expectedSerialized ||
+          livePersistedSerialized !== expectedSerialized
+        ) {
+          if (persisted.ok && livePersistedSerialized !== liveMemorySerialized) {
+            this.harnessDefaultModes = livePersisted;
+          }
+          return false;
+        }
+        this.setHarnessDefaultModes(parseStringRecord(previousRaw));
+        return true;
+      }
+    }
+  }
+
   /**
    * Reverts a single local preference save only when live memory AND
    * localStorage (when readable) still match the value written by that save.
-   * Map-backed preferences (`harnessDefaultMode`, `nodeAlias`) check and revert
-   * only their single key while preserving concurrent edits to other keys.
    */
   undoFieldChange(spec: SinglePreferenceUndoSpec): SingleFieldUndoResult {
-    if (spec.field === "busySubmitMode") {
-      const ok = this.tryRestoreBusySubmitMode(
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
-    if (spec.field === "actionGroupDefault") {
-      const ok = this.tryRestoreActionGroupDefault(
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
-    if (spec.field === "readingFont") {
-      const ok = this.tryRestoreReadingFont(
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
-    if (spec.field === "readingFontSize") {
-      const ok = this.tryRestoreReadingFontSize(
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
-    if (spec.field === "feedColumnWidth") {
-      const ok = this.tryRestoreFeedColumnWidth(
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
-    if (spec.field === "notificationsEnabled") {
-      const ok = this.tryRestoreBooleanPreference(
-        NOTIFICATIONS_ENABLED_STORAGE_KEY,
-        () => this.notificationsEnabled,
-        (v) => {
-          this.notificationsEnabled = v;
-        },
-        (v) => this.setNotificationsEnabled(v),
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
-    if (spec.field === "notificationEvents") {
-      if (!notificationEventsEqual(this.notificationEvents, spec.expectedValue)) {
-        return { restored: false, conflict: true };
-      }
-      this.setNotificationEvents(spec.previousValue);
-      return { restored: true, conflict: false };
-    }
-    if (spec.field === "notificationsSound") {
-      const ok = this.tryRestoreBooleanPreference(
-        NOTIFICATIONS_SOUND_STORAGE_KEY,
-        () => this.notificationsSound,
-        (v) => {
-          this.notificationsSound = v;
-        },
-        (v) => this.setNotificationsSound(v),
-        spec.expectedValue,
-        spec.previousValue,
-      );
-      return { restored: ok, conflict: !ok };
-    }
     if (spec.field === "harnessDefaultMode") {
       const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
       const livePersisted = persisted.ok
@@ -1742,316 +2876,65 @@ export class PreferencesStore {
       this.setHarnessDefaultModes(next);
       return { restored: true, conflict: false };
     }
-    const persisted = safeReadKey(this.storage, NODE_ALIASES_STORAGE_KEY);
-    const livePersisted = persisted.ok
-      ? parseStringRecord(persisted.raw)
-      : this.nodeAliases;
-    const liveMemoryVal = this.nodeAliases[spec.nodeId] ?? "";
-    const livePersistedVal = livePersisted[spec.nodeId] ?? "";
-    const expected = spec.expectedValue.trim();
-    if (liveMemoryVal !== expected || livePersistedVal !== expected) {
-      if (
-        persisted.ok &&
-        serializeStringRecord(livePersisted) !==
-          serializeStringRecord(this.nodeAliases)
-      ) {
-        this.nodeAliases = livePersisted;
+    if (spec.field === "nodeAlias") {
+      const persisted = safeReadKey(this.storage, NODE_ALIASES_STORAGE_KEY);
+      const livePersisted = persisted.ok
+        ? parseStringRecord(persisted.raw)
+        : this.nodeAliases;
+      const liveMemoryVal = this.nodeAliases[spec.nodeId] ?? "";
+      const livePersistedVal = livePersisted[spec.nodeId] ?? "";
+      const expected = spec.expectedValue.trim();
+      if (liveMemoryVal !== expected || livePersistedVal !== expected) {
+        if (
+          persisted.ok &&
+          serializeStringRecord(livePersisted) !==
+            serializeStringRecord(this.nodeAliases)
+        ) {
+          this.nodeAliases = livePersisted;
+        }
+        return { restored: false, conflict: true };
       }
-      return { restored: false, conflict: true };
+      const next = { ...livePersisted };
+      const prevTrimmed = spec.previousValue.trim();
+      if (prevTrimmed && prevTrimmed !== spec.defaultName) {
+        next[spec.nodeId] = prevTrimmed;
+      } else {
+        delete next[spec.nodeId];
+      }
+      this.nodeAliases = next;
+      this.persistValue(NODE_ALIASES_STORAGE_KEY, JSON.stringify(next));
+      return { restored: true, conflict: false };
     }
-    const next = { ...livePersisted };
-    const prevTrimmed = spec.previousValue.trim();
-    if (prevTrimmed && prevTrimmed !== spec.defaultName) {
-      next[spec.nodeId] = prevTrimmed;
-    } else {
-      delete next[spec.nodeId];
+    if (spec.field === "notificationEvents") {
+      const ok = this.tryRestoreNotificationEvents(
+        spec.expectedValue,
+        spec.previousValue,
+      );
+      return { restored: ok, conflict: !ok };
     }
-    this.nodeAliases = next;
-    this.persistValue(NODE_ALIASES_STORAGE_KEY, JSON.stringify(next));
-    return { restored: true, conflict: false };
+    const ok = this.restoreFieldChange(
+      spec.field,
+      String(spec.expectedValue),
+      String(spec.previousValue),
+    );
+    return { restored: ok, conflict: !ok };
   }
 
-  /**
-   * Reverts a section reset only for fields whose live value (in both memory
-   * and localStorage, when readable) still equals the reset default. Concurrent
-   * edits in this tab or another tab are preserved and reported explicitly.
-   */
   undoSectionReset(batch: SectionResetBatch): SectionResetUndoResult {
     const restored: LocalPreferenceFieldId[] = [];
     const skippedConcurrent: LocalPreferenceFieldId[] = [];
 
     for (const change of batch.changes) {
-      if (change.field === "busySubmitMode") {
-        if (
-          this.tryRestoreBusySubmitMode(
-            parseBusySubmitPreference(change.nextValue),
-            parseBusySubmitPreference(change.previousValue),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "actionGroupDefault") {
-        if (
-          this.tryRestoreActionGroupDefault(
-            parseActionGroupDefault(change.nextValue),
-            parseActionGroupDefault(change.previousValue),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "readingFont") {
-        if (
-          this.tryRestoreReadingFont(
-            parseReadingFont(change.nextValue),
-            parseReadingFont(change.previousValue),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "readingFontSize") {
-        if (
-          this.tryRestoreReadingFontSize(
-            parseReadingFontSize(change.nextValue),
-            parseReadingFontSize(change.previousValue),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "feedColumnWidth") {
-        if (
-          this.tryRestoreFeedColumnWidth(
-            parseFeedColumnWidth(change.nextValue),
-            parseFeedColumnWidth(change.previousValue),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "notificationsEnabled") {
-        if (
-          this.tryRestoreBooleanPreference(
-            NOTIFICATIONS_ENABLED_STORAGE_KEY,
-            () => this.notificationsEnabled,
-            (v) => {
-              this.notificationsEnabled = v;
-            },
-            (v) => this.setNotificationsEnabled(v),
-            parseBooleanPreference(change.nextValue, false),
-            parseBooleanPreference(change.previousValue, false),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "notificationEvents") {
-        const expected = parseNotificationEvents(change.nextValue);
-        const previous = parseNotificationEvents(change.previousValue);
-        if (notificationEventsEqual(this.notificationEvents, expected)) {
-          this.setNotificationEvents(previous);
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "notificationsSound") {
-        if (
-          this.tryRestoreBooleanPreference(
-            NOTIFICATIONS_SOUND_STORAGE_KEY,
-            () => this.notificationsSound,
-            (v) => {
-              this.notificationsSound = v;
-            },
-            (v) => this.setNotificationsSound(v),
-            parseBooleanPreference(change.nextValue, false),
-            parseBooleanPreference(change.previousValue, false),
-          )
-        ) {
-          restored.push(change.field);
-        } else {
-          skippedConcurrent.push(change.field);
-        }
-      } else if (change.field === "permissionRules") {
-        const persisted = safeReadKey(this.storage, PERMISSION_RULES_STORAGE_KEY);
-        const livePersisted = persisted.ok
-          ? parsePermissionRules(persisted.raw)
-          : this.permissionRules;
-        const liveMemorySerialized = serializePermissionRules(this.permissionRules);
-        const livePersistedSerialized = serializePermissionRules(livePersisted);
-        const expectedSerialized = serializePermissionRules(
-          parsePermissionRules(change.nextValue),
-        );
-        if (
-          liveMemorySerialized !== expectedSerialized ||
-          livePersistedSerialized !== expectedSerialized
-        ) {
-          if (persisted.ok && livePersistedSerialized !== liveMemorySerialized) {
-            this.permissionRules = livePersisted;
-          }
-          skippedConcurrent.push(change.field);
-          continue;
-        }
-        this.setPermissionRules(parsePermissionRules(change.previousValue));
+      if (
+        this.restoreFieldChange(change.field, change.nextValue, change.previousValue)
+      ) {
         restored.push(change.field);
-      } else if (change.field === "harnessDefaultModes") {
-        const persisted = safeReadKey(this.storage, DEFAULT_ACCESS_MODES_STORAGE_KEY);
-        const livePersisted = persisted.ok
-          ? parseStringRecord(persisted.raw)
-          : this.harnessDefaultModes;
-        const liveMemorySerialized = serializeStringRecord(this.harnessDefaultModes);
-        const livePersistedSerialized = serializeStringRecord(livePersisted);
-        const expectedSerialized = serializeStringRecord(
-          parseStringRecord(change.nextValue),
-        );
-        if (
-          liveMemorySerialized !== expectedSerialized ||
-          livePersistedSerialized !== expectedSerialized
-        ) {
-          if (persisted.ok && livePersistedSerialized !== liveMemorySerialized) {
-            this.harnessDefaultModes = livePersisted;
-          }
-          skippedConcurrent.push(change.field);
-          continue;
-        }
-        this.setHarnessDefaultModes(parseStringRecord(change.previousValue));
-        restored.push(change.field);
+      } else {
+        skippedConcurrent.push(change.field);
       }
     }
 
     return { restored, skippedConcurrent };
-  }
-
-  private tryRestoreBusySubmitMode(
-    expectedValue: BusySubmitPreference,
-    previousValue: BusySubmitPreference,
-  ): boolean {
-    const persisted = safeReadKey(this.storage, BUSY_SUBMIT_PREFERENCE_STORAGE_KEY);
-    const livePersisted = persisted.ok
-      ? parseBusySubmitPreference(persisted.raw)
-      : this.busySubmitMode;
-    if (this.busySubmitMode !== expectedValue || livePersisted !== expectedValue) {
-      if (persisted.ok && livePersisted !== this.busySubmitMode) {
-        this.busySubmitMode = livePersisted;
-      }
-      return false;
-    }
-    this.setBusySubmitMode(previousValue);
-    return true;
-  }
-
-  private tryRestoreActionGroupDefault(
-    expectedValue: ActionGroupDefaultPreference,
-    previousValue: ActionGroupDefaultPreference,
-  ): boolean {
-    const persisted = safeReadKey(this.storage, ACTION_GROUP_DEFAULT_STORAGE_KEY);
-    const livePersisted = persisted.ok
-      ? parseActionGroupDefault(persisted.raw)
-      : this.actionGroupDefault;
-    if (
-      this.actionGroupDefault !== expectedValue ||
-      livePersisted !== expectedValue
-    ) {
-      if (persisted.ok && livePersisted !== this.actionGroupDefault) {
-        this.actionGroupDefault = livePersisted;
-      }
-      return false;
-    }
-    this.setActionGroupDefault(previousValue);
-    return true;
-  }
-
-  private tryRestoreReadingFont(
-    expectedValue: ReadingFontPreference,
-    previousValue: ReadingFontPreference,
-  ): boolean {
-    const persisted = safeReadKey(this.storage, READING_FONT_STORAGE_KEY);
-    const livePersisted = persisted.ok
-      ? parseReadingFont(persisted.raw)
-      : this.readingFont;
-    if (this.readingFont !== expectedValue || livePersisted !== expectedValue) {
-      if (persisted.ok && livePersisted !== this.readingFont) {
-        this.readingFont = livePersisted;
-        applyReadingFontToDocument(livePersisted);
-      }
-      return false;
-    }
-    this.setReadingFont(previousValue);
-    return true;
-  }
-
-  private tryRestoreReadingFontSize(
-    expectedValue: ReadingFontSizePreference,
-    previousValue: ReadingFontSizePreference,
-  ): boolean {
-    const persisted = safeReadKey(this.storage, READING_FONT_SIZE_STORAGE_KEY);
-    const livePersisted = persisted.ok
-      ? parseReadingFontSize(persisted.raw)
-      : this.readingFontSize;
-    if (
-      this.readingFontSize !== expectedValue ||
-      livePersisted !== expectedValue
-    ) {
-      if (persisted.ok && livePersisted !== this.readingFontSize) {
-        this.readingFontSize = livePersisted;
-        applyReadingFontSizeToDocument(livePersisted);
-      }
-      return false;
-    }
-    this.setReadingFontSize(previousValue);
-    return true;
-  }
-
-  private tryRestoreFeedColumnWidth(
-    expectedValue: FeedColumnWidthPreference,
-    previousValue: FeedColumnWidthPreference,
-  ): boolean {
-    const persisted = safeReadKey(this.storage, FEED_COLUMN_WIDTH_STORAGE_KEY);
-    const livePersisted = persisted.ok
-      ? parseFeedColumnWidth(persisted.raw)
-      : this.feedColumnWidth;
-    if (
-      this.feedColumnWidth !== expectedValue ||
-      livePersisted !== expectedValue
-    ) {
-      if (persisted.ok && livePersisted !== this.feedColumnWidth) {
-        this.feedColumnWidth = livePersisted;
-        applyFeedColumnWidthToDocument(livePersisted);
-      }
-      return false;
-    }
-    this.setFeedColumnWidth(previousValue);
-    return true;
-  }
-
-  private tryRestoreBooleanPreference(
-    key: string,
-    getCurrent: () => boolean,
-    applyMemoryOnly: (next: boolean) => void,
-    applyValue: (next: boolean) => void,
-    expectedValue: boolean,
-    previousValue: boolean,
-  ): boolean {
-    const persisted = safeReadKey(this.storage, key);
-    const current = getCurrent();
-    const livePersisted = persisted.ok
-      ? parseBooleanPreference(persisted.raw, false)
-      : current;
-    if (current !== expectedValue || livePersisted !== expectedValue) {
-      if (persisted.ok && livePersisted !== current) {
-        applyMemoryOnly(livePersisted);
-      }
-      return false;
-    }
-    applyValue(previousValue);
-    return true;
   }
 
   destroy(): void {

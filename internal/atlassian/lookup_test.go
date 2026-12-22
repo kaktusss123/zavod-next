@@ -434,3 +434,91 @@ func TestMergeLookupResultsDynamicQuota(t *testing.T) {
 		t.Fatalf("expected 9 non-truncated issues, got len=%d truncated=%v", len(issues2), truncated2)
 	}
 }
+
+func TestJiraDefaultProjectValidationPersistenceAndLookupPriority(t *testing.T) {
+	s, login := serviceFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/api/2/myself":
+			_, _ = fmt.Fprint(w, `{"name":"alex","displayName":"Alex"}`)
+		case "/rest/api/2/issue/ALPHA-42":
+			_, _ = fmt.Fprint(w, makeRawIssue("1", "ALPHA-42", "Alpha issue", "In Progress", "indeterminate", "Other", ""))
+		case "/rest/api/2/issue/BETA-42":
+			_, _ = fmt.Fprint(w, makeRawIssue("2", "BETA-42", "Beta issue", "In Progress", "indeterminate", "Other", ""))
+		case "/rest/api/2/search":
+			var body struct{ JQL string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if strings.Contains(body.JQL, "assignee = currentUser()") {
+				_, _ = fmt.Fprint(w, `{"issues":[],"total":0}`)
+				return
+			}
+			_, _ = fmt.Fprintf(w, `{"issues":[%s,%s],"total":2}`,
+				makeRawIssue("3", "ALPHA-9", "Cache tuning", "In Progress", "indeterminate", "Other", ""),
+				makeRawIssue("4", "BETA-9", "Cache tuning", "In Progress", "indeterminate", "Other", ""),
+			)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	// Reject wildcard or out-of-scope defaultProject.
+	badWildcard := login
+	badWildcard.Scope = []string{"ALPHA", "BETA"}
+	badWildcard.DefaultProject = "*"
+	if err := s.Connect(t.Context(), jira, badWildcard); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("wildcard defaultProject err = %v, want ErrBadRequest", err)
+	}
+	badScope := login
+	badScope.Scope = []string{"ALPHA", "BETA"}
+	badScope.DefaultProject = "GAMMA"
+	if err := s.Connect(t.Context(), jira, badScope); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("out-of-scope defaultProject err = %v, want ErrBadRequest", err)
+	}
+	// Reject defaultProject on Confluence.
+	confLogin := login
+	confLogin.Scope = []string{"DOCS"}
+	confLogin.DefaultProject = "DOCS"
+	if err := s.Connect(t.Context(), confluence, confLogin); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("confluence defaultProject err = %v, want ErrBadRequest", err)
+	}
+
+	// Valid lowercase defaultProject is uppercased, persisted, and returned in Status().
+	login.Scope = []string{"ALPHA", "BETA"}
+	login.DefaultProject = " beta "
+	mustConnect(t, s, jira, login)
+
+	// Reload from encrypted disk in a fresh Service instance.
+	reloaded := New(s.dir, s.client.Transport)
+	st := reloaded.Status()
+	if len(st.Connections) != 1 || st.Connections[0].DefaultProject != "BETA" {
+		t.Fatalf("reloaded Status() = %+v, want DefaultProject=BETA", st.Connections)
+	}
+
+	// Numeric lookup "42" probes BETA before ALPHA so BETA-42 ranks first.
+	numRes, err := reloaded.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: "42"})
+	if err != nil {
+		t.Fatalf("numeric lookup: %v", err)
+	}
+	if len(numRes.Issues) != 2 || numRes.Issues[0].Key != "BETA-42" || numRes.Issues[1].Key != "ALPHA-42" {
+		t.Fatalf("numeric lookup order = %+v, want BETA-42 then ALPHA-42", numRes.Issues)
+	}
+
+	// Text lookup boosts BETA (defaultProject) ahead of ALPHA even though ALPHA arrived first.
+	txtRes, err := reloaded.LookupJiraIssues(t.Context(), domain.JiraLookup{Site: login.BaseURL, Query: "Cache tuning"})
+	if err != nil {
+		t.Fatalf("text lookup: %v", err)
+	}
+	if len(txtRes.Issues) != 2 || txtRes.Issues[0].Key != "BETA-9" {
+		t.Fatalf("text lookup order = %+v, want BETA-9 first", txtRes.Issues)
+	}
+
+	// Updating defaultProject without re-entering token succeeds.
+	updateLogin := login
+	updateLogin.Token = ""
+	updateLogin.DefaultProject = "ALPHA"
+	if err := reloaded.Connect(t.Context(), jira, updateLogin); err != nil {
+		t.Fatalf("tokenless update defaultProject: %v", err)
+	}
+	if got := reloaded.Status().Connections[0].DefaultProject; got != "ALPHA" {
+		t.Fatalf("updated DefaultProject = %q, want ALPHA", got)
+	}
+}

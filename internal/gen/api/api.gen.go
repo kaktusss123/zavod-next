@@ -112,6 +112,27 @@ func (e AttachProjectCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for AutoRenameSettingsLanguage.
+const (
+	AutoRenameSettingsLanguageAuto AutoRenameSettingsLanguage = "auto"
+	AutoRenameSettingsLanguageEn   AutoRenameSettingsLanguage = "en"
+	AutoRenameSettingsLanguageRu   AutoRenameSettingsLanguage = "ru"
+)
+
+// Valid indicates whether the value is a known member of the AutoRenameSettingsLanguage enum.
+func (e AutoRenameSettingsLanguage) Valid() bool {
+	switch e {
+	case AutoRenameSettingsLanguageAuto:
+		return true
+	case AutoRenameSettingsLanguageEn:
+		return true
+	case AutoRenameSettingsLanguageRu:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for CapabilitiesAvailability.
 const (
 	CapabilitiesAvailabilityAuthRequired CapabilitiesAvailability = "auth_required"
@@ -913,6 +934,45 @@ func (e InputMode) Valid() bool {
 	case InputModeSend:
 		return true
 	case InputModeSteer:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MCPSettingsAccessMode.
+const (
+	MCPSettingsAccessModeDisabled MCPSettingsAccessMode = "disabled"
+	MCPSettingsAccessModeFull     MCPSettingsAccessMode = "full"
+	MCPSettingsAccessModeReadOnly MCPSettingsAccessMode = "read_only"
+)
+
+// Valid indicates whether the value is a known member of the MCPSettingsAccessMode enum.
+func (e MCPSettingsAccessMode) Valid() bool {
+	switch e {
+	case MCPSettingsAccessModeDisabled:
+		return true
+	case MCPSettingsAccessModeFull:
+		return true
+	case MCPSettingsAccessModeReadOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for MCPSettingsSubagentWakeMode.
+const (
+	MCPSettingsSubagentWakeModeQueue MCPSettingsSubagentWakeMode = "queue"
+	MCPSettingsSubagentWakeModeSteer MCPSettingsSubagentWakeMode = "steer"
+)
+
+// Valid indicates whether the value is a known member of the MCPSettingsSubagentWakeMode enum.
+func (e MCPSettingsSubagentWakeMode) Valid() bool {
+	switch e {
+	case MCPSettingsSubagentWakeModeQueue:
+		return true
+	case MCPSettingsSubagentWakeModeSteer:
 		return true
 	default:
 		return false
@@ -2521,6 +2581,24 @@ func (e UpdateState) Valid() bool {
 	}
 }
 
+// Defines values for WorkspaceSettingsDefaultGitMode.
+const (
+	WorkspaceSettingsDefaultGitModeCheckout WorkspaceSettingsDefaultGitMode = "checkout"
+	WorkspaceSettingsDefaultGitModeWorktree WorkspaceSettingsDefaultGitMode = "worktree"
+)
+
+// Valid indicates whether the value is a known member of the WorkspaceSettingsDefaultGitMode enum.
+func (e WorkspaceSettingsDefaultGitMode) Valid() bool {
+	switch e {
+	case WorkspaceSettingsDefaultGitModeCheckout:
+		return true
+	case WorkspaceSettingsDefaultGitModeWorktree:
+		return true
+	default:
+		return false
+	}
+}
+
 // AckResponse defines model for AckResponse.
 type AckResponse struct {
 	Ok  bool   `json:"ok"`
@@ -2568,8 +2646,11 @@ type AtlassianConnection struct {
 	BaseUrl    string               `json:"baseUrl"`
 
 	// CloudId Cloud site ID for scoped API tokens
-	CloudId string           `json:"cloudId"`
-	Edition AtlassianEdition `json:"edition"`
+	CloudId string `json:"cloudId"`
+
+	// DefaultProject Preferred Jira project key for numeric issue lookup when configured.
+	DefaultProject *string          `json:"defaultProject,omitempty"`
+	Edition        AtlassianEdition `json:"edition"`
 
 	// Email Cloud account email
 	Email   string           `json:"email"`
@@ -2588,8 +2669,11 @@ type AtlassianLogin struct {
 	BaseUrl    string               `json:"baseUrl"`
 
 	// CloudId Cloud site ID for scoped API tokens
-	CloudId *string          `json:"cloudId,omitempty"`
-	Edition AtlassianEdition `json:"edition"`
+	CloudId *string `json:"cloudId,omitempty"`
+
+	// DefaultProject Optional preferred Jira project key for numeric issue lookup (must be allowed by scope).
+	DefaultProject *string          `json:"defaultProject,omitempty"`
+	Edition        AtlassianEdition `json:"edition"`
 
 	// Email Cloud account email
 	Email *string `json:"email,omitempty"`
@@ -2639,11 +2723,16 @@ type AttachmentRef struct {
 
 // AutoRenameSettings defines model for AutoRenameSettings.
 type AutoRenameSettings struct {
-	Enabled       bool    `json:"enabled"`
-	Harness       *string `json:"harness,omitempty"`
-	ModelId       *string `json:"modelId,omitempty"`
-	ThinkingLevel *string `json:"thinkingLevel,omitempty"`
+	Enabled       bool                        `json:"enabled"`
+	Harness       *string                     `json:"harness,omitempty"`
+	Language      *AutoRenameSettingsLanguage `json:"language,omitempty"`
+	ModelId       *string                     `json:"modelId,omitempty"`
+	StyleHint     *string                     `json:"styleHint,omitempty"`
+	ThinkingLevel *string                     `json:"thinkingLevel,omitempty"`
 }
+
+// AutoRenameSettingsLanguage defines model for AutoRenameSettings.Language.
+type AutoRenameSettingsLanguage string
 
 // Capabilities defines model for Capabilities.
 type Capabilities struct {
@@ -3448,6 +3537,18 @@ type ListSessionsResponse struct {
 	Sessions []SessionSummary `json:"sessions"`
 }
 
+// MCPSettings Node-wide ZAVOD MCP session tool access and subagent wake delivery policy.
+type MCPSettings struct {
+	AccessMode       *MCPSettingsAccessMode       `json:"accessMode,omitempty"`
+	SubagentWakeMode *MCPSettingsSubagentWakeMode `json:"subagentWakeMode,omitempty"`
+}
+
+// MCPSettingsAccessMode defines model for MCPSettings.AccessMode.
+type MCPSettingsAccessMode string
+
+// MCPSettingsSubagentWakeMode defines model for MCPSettings.SubagentWakeMode.
+type MCPSettingsSubagentWakeMode string
+
 // MessageEventPayload defines model for MessageEventPayload.
 type MessageEventPayload struct {
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
@@ -3527,6 +3628,13 @@ type NodeCapabilitiesFrameType string
 type NodeCursor struct {
 	NodeEpoch string `json:"nodeEpoch"`
 	Seq       int64  `json:"seq"`
+}
+
+// NodeEffectiveDefaults Startup CLI or built-in runtime defaults active when optional NodeRuntimeSettings fields are omitted.
+type NodeEffectiveDefaults struct {
+	ColdArchiveAgeDays        int  `json:"coldArchiveAgeDays"`
+	HarnessIdleTimeoutMinutes int  `json:"harnessIdleTimeoutMinutes"`
+	ShareCodexAppServer       bool `json:"shareCodexAppServer"`
 }
 
 // NodeForgeStatusResponse defines model for NodeForgeStatusResponse.
@@ -3617,6 +3725,9 @@ type NodeInfo struct {
 
 	// SupportsUpdates Explicit confirmation from the owning node that it supports in-app update status, on-demand checks, and self-updates via `/api/nodes/{nodeId}/update*`.
 	SupportsUpdates *bool `json:"supportsUpdates,omitempty"`
+
+	// Workspace Per-node project discovery roots, default clone directory, and Git defaults for new sessions.
+	Workspace *WorkspaceSettings `json:"workspace,omitempty"`
 }
 
 // NodeProjectClonesFrame defines model for NodeProjectClonesFrame.
@@ -3638,6 +3749,13 @@ type NodeQuotasResponse struct {
 // NodeRole defines model for NodeRole.
 type NodeRole string
 
+// NodeRuntimeSettings Runtime overrides for CLI lifecycle and storage maintenance. Omitted fields inherit CLI startup flags or built-in defaults.
+type NodeRuntimeSettings struct {
+	ColdArchiveAgeDays        *int  `json:"coldArchiveAgeDays,omitempty"`
+	HarnessIdleTimeoutMinutes *int  `json:"harnessIdleTimeoutMinutes,omitempty"`
+	ShareCodexAppServer       *bool `json:"shareCodexAppServer,omitempty"`
+}
+
 // NodeSettings defines model for NodeSettings.
 type NodeSettings struct {
 	ActionGroupDefault  *NodeSettingsActionGroupDefault `json:"actionGroupDefault,omitempty"`
@@ -3645,6 +3763,9 @@ type NodeSettings struct {
 	BusySubmitMode      *NodeSettingsBusySubmitMode     `json:"busySubmitMode,omitempty"`
 	FeedColumnWidth     *NodeSettingsFeedColumnWidth    `json:"feedColumnWidth,omitempty"`
 	HarnessDefaultModes map[string]string               `json:"harnessDefaultModes,omitempty"`
+
+	// Mcp Node-wide ZAVOD MCP session tool access and subagent wake delivery policy.
+	Mcp *MCPSettings `json:"mcp,omitempty"`
 
 	// NewSessionDefaults Preferred harness and model for new sessions on the node. Omitted means automatic selection.
 	NewSessionDefaults *NewSessionDefaults `json:"newSessionDefaults,omitempty"`
@@ -3662,8 +3783,17 @@ type NodeSettings struct {
 	ReadingFont          *NodeSettingsReadingFont          `json:"readingFont,omitempty"`
 	ReadingFontSize      *int                              `json:"readingFontSize,omitempty"`
 
+	// Runtime Runtime overrides for CLI lifecycle and storage maintenance. Omitted fields inherit CLI startup flags or built-in defaults.
+	Runtime *NodeRuntimeSettings `json:"runtime,omitempty"`
+
 	// TriggerModel Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model.
 	TriggerModel *TriggerModel `json:"triggerModel,omitempty"`
+
+	// Updates Automatic update checks and post-update session resume policy.
+	Updates *NodeUpdateSettings `json:"updates,omitempty"`
+
+	// Workspace Per-node project discovery roots, default clone directory, and Git defaults for new sessions.
+	Workspace *WorkspaceSettings `json:"workspace,omitempty"`
 }
 
 // NodeSettingsActionGroupDefault defines model for NodeSettings.ActionGroupDefault.
@@ -3680,9 +3810,14 @@ type NodeSettingsReadingFont string
 
 // NodeSettingsResponse defines model for NodeSettingsResponse.
 type NodeSettingsResponse struct {
-	Settings  NodeSettings `json:"settings"`
-	UpdatedAt *time.Time   `json:"updatedAt,omitempty"`
-	Version   int64        `json:"version"`
+	// EffectiveDefaults Startup CLI or built-in runtime defaults active when optional NodeRuntimeSettings fields are omitted.
+	EffectiveDefaults *NodeEffectiveDefaults `json:"effectiveDefaults,omitempty"`
+	Settings          NodeSettings           `json:"settings"`
+
+	// StorageStats Read-only SQLite file size and vacuum metrics for the node.
+	StorageStats *NodeStorageStats `json:"storageStats,omitempty"`
+	UpdatedAt    *time.Time        `json:"updatedAt,omitempty"`
+	Version      int64             `json:"version"`
 }
 
 // NodeState defines model for NodeState.
@@ -3699,6 +3834,13 @@ type NodeStatusFrame struct {
 // NodeStatusFrameType defines model for NodeStatusFrame.Type.
 type NodeStatusFrameType string
 
+// NodeStorageStats Read-only SQLite file size and vacuum metrics for the node.
+type NodeStorageStats struct {
+	AutoVacuum    int   `json:"autoVacuum"`
+	DbBytes       int64 `json:"dbBytes"`
+	FreelistBytes int64 `json:"freelistBytes"`
+}
+
 // NodeUpdateFrame defines model for NodeUpdateFrame.
 type NodeUpdateFrame struct {
 	NodeId string              `json:"nodeId"`
@@ -3708,6 +3850,12 @@ type NodeUpdateFrame struct {
 
 // NodeUpdateFrameType defines model for NodeUpdateFrame.Type.
 type NodeUpdateFrameType string
+
+// NodeUpdateSettings Automatic update checks and post-update session resume policy.
+type NodeUpdateSettings struct {
+	AutoCheck          *bool `json:"autoCheck,omitempty"`
+	AutoResumeOnUpdate *bool `json:"autoResumeOnUpdate,omitempty"`
+}
 
 // NodeUpdateStatus defines model for NodeUpdateStatus.
 type NodeUpdateStatus struct {
@@ -5176,6 +5324,18 @@ type WorkspaceProjectStatus struct {
 	UntrackedCount  int32                     `json:"untrackedCount"`
 	Worktrees       []WorkspaceWorktreeStatus `json:"worktrees,omitempty"`
 }
+
+// WorkspaceSettings Per-node project discovery roots, default clone directory, and Git defaults for new sessions.
+type WorkspaceSettings struct {
+	CloneTargetDir    *string                          `json:"cloneTargetDir,omitempty"`
+	DefaultGitMode    *WorkspaceSettingsDefaultGitMode `json:"defaultGitMode,omitempty"`
+	ProjectRoots      []string                         `json:"projectRoots,omitempty"`
+	SyncReposCheckout *bool                            `json:"syncReposCheckout,omitempty"`
+	SyncReposWorktree *bool                            `json:"syncReposWorktree,omitempty"`
+}
+
+// WorkspaceSettingsDefaultGitMode defines model for WorkspaceSettings.DefaultGitMode.
+type WorkspaceSettingsDefaultGitMode string
 
 // WorkspaceView defines model for WorkspaceView.
 type WorkspaceView struct {

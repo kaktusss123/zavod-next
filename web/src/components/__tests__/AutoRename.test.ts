@@ -278,13 +278,24 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       thinkingLevel: "low",
     });
 
-    // Editing readingFont MUST preserve autoRename on PUT.
+    // Browser-local readingFont edit does NOT trigger server PUT and leaves autoRename intact.
     prefs.setReadingFont("mono");
+    await Promise.resolve();
+    expect(putPayloads).toHaveLength(0);
+    expect(prefs.autoRename).toEqual({
+      enabled: true,
+      harness: "codex",
+      modelId: "gpt-5.4-mini",
+      thinkingLevel: "low",
+    });
+
+    // Editing a node-scoped field (harnessDefaultMode) MUST preserve autoRename on PUT.
+    prefs.setHarnessDefaultMode("codex", "read-only");
     await vi.waitFor(() => {
       expect(prefs.serverSyncBusy).toBe(false);
       expect(prefs.serverSyncVersion).toBe(4);
     });
-    expect(putPayloads.at(-1)!.settings.readingFont).toBe("mono");
+    expect(putPayloads.at(-1)!.settings.harnessDefaultModes?.codex).toBe("read-only");
     expect(putPayloads.at(-1)!.settings.autoRename).toEqual({
       enabled: true,
       harness: "codex",
@@ -292,9 +303,9 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
       thinkingLevel: "low",
     });
 
-    // Resetting display section MUST NOT clear or touch autoRename.
-    const batch = prefs.resetSection("display");
-    expect(batch?.changes.some((c) => c.field === "readingFont")).toBe(true);
+    // Resetting session access section MUST NOT clear or touch autoRename.
+    const batch = prefs.resetSection("session");
+    expect(batch?.changes.some((c) => c.field === "harnessDefaultModes")).toBe(true);
     await vi.waitFor(() => {
       expect(prefs.serverSyncBusy).toBe(false);
       expect(prefs.serverSyncVersion).toBe(5);
@@ -302,8 +313,8 @@ describe("Session Auto-Rename & LLM Title Regeneration", () => {
     expect(prefs.autoRename?.enabled).toBe(true);
     expect(putPayloads.at(-1)!.settings.autoRename?.modelId).toBe("gpt-5.4-mini");
 
-    // Updating autoRename via setAutoRename serializes with concurrent edits without CAS race.
-    prefs.setBusySubmitMode("queue");
+    // Updating autoRename via setAutoRename serializes with concurrent node edits without CAS race.
+    prefs.setHarnessDefaultMode("agy", "auto");
     const saveRes = await prefs.setAutoRename({
       enabled: true,
       harness: "pi",

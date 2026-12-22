@@ -123,3 +123,96 @@ func TestNodeInfoAndSettingsAppearanceAndDefaultsConversion(t *testing.T) {
 		t.Fatalf("SessionSummary.Schedule = %+v, want ruleId=rule-review", sum.Schedule)
 	}
 }
+
+func TestNodeSettingsAndNodeInfoExtendedConversion(t *testing.T) {
+	idleMins := 30
+	coldDays := 14
+	tr, fl := true, false
+	ws := &domain.WorkspaceSettings{
+		ProjectRoots:      []string{"~/code", "/srv/repos"},
+		CloneTargetDir:    "~/code",
+		DefaultGitMode:    "worktree",
+		SyncReposCheckout: &fl,
+		SyncReposWorktree: &tr,
+	}
+
+	wireNode := NodeInfoToAPI(domain.NodeInfo{
+		NodeID:    "n1",
+		Name:      "Node 1",
+		Workspace: ws,
+	})
+	if wireNode.Workspace == nil || len(wireNode.Workspace.ProjectRoots) != 2 ||
+		wireNode.Workspace.CloneTargetDir == nil || *wireNode.Workspace.CloneTargetDir != "~/code" ||
+		wireNode.Workspace.DefaultGitMode == nil || string(*wireNode.Workspace.DefaultGitMode) != "worktree" ||
+		wireNode.Workspace.SyncReposCheckout == nil || *wireNode.Workspace.SyncReposCheckout ||
+		wireNode.Workspace.SyncReposWorktree == nil || !*wireNode.Workspace.SyncReposWorktree {
+		t.Fatalf("NodeInfo.Workspace = %+v", wireNode.Workspace)
+	}
+
+	in := domain.NodeSettingsState{
+		Version: 4,
+		StorageStats: &domain.NodeStorageStats{
+			DBBytes:       4096 * 100,
+			FreelistBytes: 4096 * 5,
+			AutoVacuum:    2,
+		},
+		EffectiveDefaults: &domain.NodeEffectiveDefaults{
+			HarnessIdleTimeoutMinutes: 15,
+			ShareCodexAppServer:       true,
+			ColdArchiveAgeDays:        30,
+		},
+		Settings: domain.NodeSettings{
+			AutoRename: domain.AutoRenameSettings{
+				Enabled:   true,
+				Harness:   "codex",
+				ModelID:   "gpt-5.4",
+				Language:  "ru",
+				StyleHint: "Use concise action verbs",
+			},
+			MCP: &domain.MCPSettings{
+				AccessMode:       "read_only",
+				SubagentWakeMode: "queue",
+			},
+			Workspace: ws,
+			Runtime: &domain.NodeRuntimeSettings{
+				HarnessIdleTimeoutMinutes: &idleMins,
+				ShareCodexAppServer:       &tr,
+				ColdArchiveAgeDays:        &coldDays,
+			},
+			Updates: &domain.NodeUpdateSettings{
+				AutoCheck:          &fl,
+				AutoResumeOnUpdate: &fl,
+			},
+		},
+	}
+
+	wire := NodeSettingsStateToAPI(in)
+	if wire.StorageStats == nil || wire.StorageStats.DbBytes != 4096*100 || wire.StorageStats.AutoVacuum != 2 {
+		t.Fatalf("StorageStats = %+v", wire.StorageStats)
+	}
+	if wire.EffectiveDefaults == nil || wire.EffectiveDefaults.HarnessIdleTimeoutMinutes != 15 ||
+		!wire.EffectiveDefaults.ShareCodexAppServer || wire.EffectiveDefaults.ColdArchiveAgeDays != 30 {
+		t.Fatalf("EffectiveDefaults = %+v", wire.EffectiveDefaults)
+	}
+
+	roundTrip := NodeSettingsFromAPI(wire.Settings)
+	if roundTrip.AutoRename.Language != "ru" || roundTrip.AutoRename.StyleHint != "Use concise action verbs" {
+		t.Fatalf("roundTrip.AutoRename = %+v", roundTrip.AutoRename)
+	}
+	if roundTrip.MCP == nil || roundTrip.MCP.AccessMode != "read_only" || roundTrip.MCP.SubagentWakeMode != "queue" {
+		t.Fatalf("roundTrip.MCP = %+v", roundTrip.MCP)
+	}
+	if roundTrip.Workspace == nil || len(roundTrip.Workspace.ProjectRoots) != 2 ||
+		roundTrip.Workspace.CloneTargetDir != "~/code" || roundTrip.Workspace.DefaultGitMode != "worktree" ||
+		roundTrip.Workspace.SyncReposCheckout == nil || *roundTrip.Workspace.SyncReposCheckout ||
+		roundTrip.Workspace.SyncReposWorktree == nil || !*roundTrip.Workspace.SyncReposWorktree {
+		t.Fatalf("roundTrip.Workspace = %+v", roundTrip.Workspace)
+	}
+	if roundTrip.Runtime == nil || *roundTrip.Runtime.HarnessIdleTimeoutMinutes != 30 ||
+		!*roundTrip.Runtime.ShareCodexAppServer || *roundTrip.Runtime.ColdArchiveAgeDays != 14 {
+		t.Fatalf("roundTrip.Runtime = %+v", roundTrip.Runtime)
+	}
+	if roundTrip.Updates == nil || *roundTrip.Updates.AutoCheck || *roundTrip.Updates.AutoResumeOnUpdate {
+		t.Fatalf("roundTrip.Updates = %+v", roundTrip.Updates)
+	}
+}

@@ -1726,3 +1726,73 @@ func TestLateEventOnOlderSealedTurnDoesNotClearLatestTurnResult(t *testing.T) {
 		t.Fatalf("summary.Result after late event on sealed t1 = %+v, want t2 'Turn 2 final result'", summary.Result)
 	}
 }
+
+func TestStoreSetColdArchiveAgeAndNodeStorageStats(t *testing.T) {
+	ctx := context.Background()
+	baseNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	now := baseNow
+	dbPath := filepath.Join(t.TempDir(), "storage.sqlite")
+	s, err := Open(ctx, dbPath, WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	stats, err := s.NodeStorageStats(ctx)
+	if err != nil {
+		t.Fatalf("NodeStorageStats: %v", err)
+	}
+	if stats.DBBytes <= 0 || stats.FreelistBytes < 0 {
+		t.Fatalf("unexpected NodeStorageStats = %+v", stats)
+	}
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+	var batch []domain.NewStreamEvent
+	for i := range 270 {
+		batch = append(batch, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("read-%d", i), Name: "read",
+				Category: domain.ToolCallCategoryRead, Status: domain.ToolCallStatusCompleted,
+				Summary: "read file", Output: strings.Repeat("file-content-", 30),
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	archiveTrue := true
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Archived: &archiveTrue}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance clock 5 days (younger than default 30d, older than 2d override).
+	now = baseNow.Add(5 * 24 * time.Hour)
+
+	// Runtime override applied before StartBackgroundStorageMaintenance must survive startup.
+	s.SetColdArchiveAge(0)
+	s.StartBackgroundStorageMaintenance(ctx, StorageMaintenanceConfig{
+		ColdArchiveAge: 24 * time.Hour,
+	})
+	if n, err := s.CompactColdArchiveSessions(ctx); err != nil || n != 0 {
+		t.Fatalf("disabled cold archive compacted %d sessions (err=%v), want 0", n, err)
+	}
+
+	// Re-enabling with 2d threshold compacts the 5-day-old archived session.
+	s.SetColdArchiveAge(2 * 24 * time.Hour)
+	if n, err := s.CompactColdArchiveSessions(ctx); err != nil || n != 1 {
+		t.Fatalf("enabled cold archive compacted %d sessions (err=%v), want 1", n, err)
+	}
+}

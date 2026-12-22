@@ -1380,7 +1380,12 @@
     if (questionOpen) return;
     if (editingPreview || event.isComposing || isComposing || event.keyCode === 229) return;
     if (handlePopupNavigationKey(event, true)) return;
-    actionRunner.handleEnterKeydown(event, isPhone, getActionContext());
+    actionRunner.handleEnterKeydown(
+      event,
+      isPhone,
+      getActionContext(),
+      preferences.submitShortcut,
+    );
   }
 </script>
 
@@ -1881,6 +1886,7 @@
             targetKey={actionTargetKey}
             editVersion={actionRunner.draftEditVersion}
             {isPhone}
+            submitShortcut={preferences.submitShortcut}
             onExecute={(kind) => void actionRunner.execute(kind, getActionContext())}
           />
         </div>

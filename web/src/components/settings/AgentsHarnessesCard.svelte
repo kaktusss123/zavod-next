@@ -26,6 +26,7 @@
   import { getDenyOnlyModeInfo } from "./routes.js";
   import SettingsSection from "./SettingsSection.svelte";
   import type { ExternalLaunchSync } from "./types.js";
+  import Switch from "../ui/Switch.svelte";
 
   type HarnessLaunchSpec = Schemas["HarnessLaunchSpec"];
   type NodeHarnessLaunchResponse = Schemas["NodeHarnessLaunchConfigResponse"];
@@ -47,6 +48,9 @@
     onSaveRemoteSettings: (
       updater: (current: Schemas["NodeSettings"]) => Schemas["NodeSettings"],
     ) => Promise<boolean>;
+    onSaveRuntime?: (
+      next: Schemas["NodeRuntimeSettings"] | null,
+    ) => Promise<{ readonly ok: boolean; readonly error?: string }>;
     onNotifySingleChange: (title: string, detail: string, spec: SinglePreferenceUndoSpec) => void;
     onLoadHarnessLaunchConfig?: (nodeId: string) => Promise<NodeHarnessLaunchResponse>;
     onSaveHarnessLaunchConfig?: (
@@ -76,6 +80,7 @@
     remoteSettings,
     remoteLoading,
     onSaveRemoteSettings,
+    onSaveRuntime,
     onNotifySingleChange,
     onLoadHarnessLaunchConfig,
     onSaveHarnessLaunchConfig,
@@ -101,6 +106,8 @@
     null,
   );
   let savingRemote = $state(false);
+  let savingCodexShare = $state(false);
+  let codexShareError = $state<string | null>(null);
   let remoteSaveSeq = 0;
   let showRestartAgyPrompt = $state(false);
   let restartingAgy = $state(false);
@@ -149,6 +156,39 @@
     }),
   );
 
+  const effectiveRuntime = $derived<Schemas["NodeRuntimeSettings"] | undefined>(
+    isLocal ? preferences.runtime : remoteSettings?.settings.runtime,
+  );
+  const effectiveDefaults = $derived<Schemas["NodeEffectiveDefaults"] | undefined>(
+    isLocal ? preferences.localNodeEffectiveDefaults : remoteSettings?.effectiveDefaults,
+  );
+  const effectiveShareCodexDefault = $derived(
+    effectiveDefaults?.shareCodexAppServer ?? false,
+  );
+  const shareCodexChecked = $derived(
+    effectiveRuntime?.shareCodexAppServer ?? effectiveShareCodexDefault,
+  );
+  const shareCodexExplicit = $derived(
+    effectiveRuntime?.shareCodexAppServer !== undefined,
+  );
+
+  async function handleToggleShareCodex(next: boolean): Promise<void> {
+    if (!onSaveRuntime || accessReadOnly || savingCodexShare) return;
+    savingCodexShare = true;
+    codexShareError = null;
+    try {
+      const res = await onSaveRuntime({
+        ...(effectiveRuntime ?? {}),
+        shareCodexAppServer: next,
+      });
+      if (!res.ok) {
+        codexShareError = res.error ?? "Не удалось сохранить настройку сервера Codex.";
+      }
+    } finally {
+      savingCodexShare = false;
+    }
+  }
+
   const legacyAgyRules = $derived(extractLegacyAgyRules(effectiveRulesMap));
 
   function pickDefaultExpandHarness(requireRules = false): string {
@@ -186,7 +226,9 @@
         savingRemote = false;
         pendingElevatedMode = null;
         showRestartAgyPrompt = false;
-        if (
+        if (highlightedField === "nodes.shareCodexAppServer") {
+          expandedHarness = "codex";
+        } else if (
           highlightedField === "nodes.harnessLaunch" ||
           highlightedField === "permissionRules"
         ) {
@@ -203,9 +245,23 @@
 
   $effect(() => {
     const field = highlightedField;
-    if (field !== "nodes.harnessLaunch" && field !== "permissionRules") return;
+    if (
+      field !== "nodes.harnessLaunch" &&
+      field !== "permissionRules" &&
+      field !== "nodes.shareCodexAppServer"
+    ) {
+      return;
+    }
     const requireRules = field === "permissionRules";
     untrack(() => {
+      if (field === "nodes.shareCodexAppServer") {
+        if (expandedHarness !== "codex" && harnessIds.includes("codex")) {
+          launch.stashDraft(expandedHarness);
+          expandedHarness = "codex";
+          launch.syncDraftFor("codex");
+        }
+        return;
+      }
       if (!expandedHarness || (requireRules && expandedHarness === "pi")) {
         const target = pickDefaultExpandHarness(requireRules);
         if (target !== expandedHarness) {
@@ -384,6 +440,38 @@
           onAddRule={(kind, pattern) => handleAddRule(h, kind, pattern)}
           onRemoveRule={handleRemoveRule}
         />
+      {/if}
+
+      {#if h === "codex" && onSaveRuntime && supportsSettings}
+        <div
+          data-setting-field="nodes.shareCodexAppServer"
+          class="flex items-center justify-between gap-4 border-t border-border-subtle pt-3.5 {highlightedField === 'nodes.shareCodexAppServer'
+            ? 'rounded-md ring-1 ring-accent/60 ring-offset-4 ring-offset-bg-surface'
+            : ''}"
+        >
+          <div class="min-w-0 flex-1">
+            <div class="text-[0.8125rem] font-medium text-text-primary">
+              Общий сервер Codex для одного проекта
+            </div>
+            <p class="mt-0.5 text-xs leading-relaxed text-text-muted">
+              Экономит память, объединяя сессии с одинаковым набором проектов в один процесс app-server.
+              {#if !shareCodexExplicit}
+                По умолчанию узла: {effectiveShareCodexDefault ? "включено" : "выключено"}.
+              {/if}
+            </p>
+            {#if codexShareError}
+              <p role="alert" class="mt-1 text-xs text-status-danger">{codexShareError}</p>
+            {/if}
+          </div>
+          <Switch
+            checked={shareCodexChecked}
+            ariaLabel="Общий сервер Codex для одного проекта"
+            testId="settings-share-codex-app-server"
+            disabled={accessReadOnly || !localReady || savingCodexShare}
+            {isPhone}
+            onChange={(next) => void handleToggleShareCodex(next)}
+          />
+        </div>
       {/if}
 
       {#if onLoadHarnessLaunchConfig}

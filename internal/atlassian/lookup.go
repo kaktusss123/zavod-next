@@ -210,7 +210,11 @@ func (c *connection) knownUserProjects() []string {
 	my := slices.Clone(c.myProjects)
 	recent := slices.Clone(c.recentProjects)
 	c.selfMu.Unlock()
-	return mergeProjectLists(c, my, recent)
+	var preferred []string
+	if c.DefaultProject != "" {
+		preferred = []string{c.DefaultProject}
+	}
+	return mergeProjectLists(c, preferred, my, recent)
 }
 
 func mergeProjectLists(c *connection, lists ...[]string) []string {
@@ -274,8 +278,12 @@ func (s *Service) lookupCandidateProjects(ctx context.Context, c *connection) []
 	my := slices.Clone(c.myProjects)
 	c.selfMu.Unlock()
 
+	var preferred []string
+	if c.DefaultProject != "" {
+		preferred = []string{c.DefaultProject}
+	}
 	if c.Scope[0] != "*" {
-		return mergeProjectLists(c, my, c.Scope)
+		return mergeProjectLists(c, preferred, my, c.Scope)
 	}
 	recent := s.recentJiraProjects(ctx, c)
 	if len(my) == 0 && len(recent) == 0 {
@@ -287,7 +295,7 @@ func (s *Service) lookupCandidateProjects(ctx context.Context, c *connection) []
 			c.selfMu.Unlock()
 		}
 	}
-	return mergeProjectLists(c, my, recent)
+	return mergeProjectLists(c, preferred, my, recent)
 }
 
 func (s *Service) lookupByNumber(ctx context.Context, c *connection, digits string) (domain.JiraLookupResult, error) {

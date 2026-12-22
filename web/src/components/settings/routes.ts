@@ -68,9 +68,17 @@ const AGENTS_FIELDS = new Set<string>([
   "harnessDefaultModes",
   "permissionRules",
   "nodes.harnessLaunch",
+  "nodes.shareCodexAppServer",
   "nodes.newSessionDefaults",
   "nodes.autoRename",
   "nodes.triggerModel",
+  "nodes.mcp",
+]);
+
+const WORKSPACE_FIELDS = new Set<string>([
+  "nodes.projectRoots",
+  "nodes.cloneTargetDir",
+  "nodes.gitDefaults",
 ]);
 
 const INTEGRATIONS_FIELDS = new Set<string>([
@@ -78,23 +86,44 @@ const INTEGRATIONS_FIELDS = new Set<string>([
   "nodes.forgeIntegrations",
 ]);
 
+const NODE_DETAIL_FIELDS = new Set<string>([
+  "nodes.identity",
+  "nodes.updates",
+  "nodes.runtime",
+]);
+
 const DISPLAY_FIELDS = new Set<string>([
   "readingFont",
   "readingFontSize",
   "feedColumnWidth",
   "actionGroupDefault",
+  "visualizationMode",
+  "messageTimeFormat",
+  "showQuotaRings",
+  "showCardPreview",
+  "showCardStatusAge",
 ]);
 
 const DELIVERY_FIELDS = new Set<string>([
   "busySubmitMode",
+  "submitShortcut",
+  "archiveAutoAdvance",
+  "inboxAdvanceScope",
+  "imageOptimizePreset",
+]);
+
+const NOTIFICATIONS_FIELDS = new Set<string>([
   "notificationsEnabled",
+  "notificationScope",
   "notificationEvents",
   "notificationsSound",
+  "snoozeMorningHour",
+  "snoozeEveningHour",
 ]);
 
 /**
  * Pure entry/deep-link resolver for SettingsModal.
- * Maps both the flat 6-page routes and legacy section/field deep links
+ * Maps both the 8-page routes and legacy section/field deep links
  * (`session`, `updates`, `peers`, `nodes` + `nodes.atlassian`, `node:<id>`).
  */
 export function resolveSettingsEntry(
@@ -169,6 +198,14 @@ export function resolveSettingsEntry(
         highlightField: fieldId,
       };
     }
+    if (WORKSPACE_FIELDS.has(fieldId)) {
+      return {
+        kind: "route",
+        route: { page: "workspace", nodeId: scopeNodeId },
+        scopeNodeId,
+        highlightField: fieldId,
+      };
+    }
     if (AGENTS_FIELDS.has(fieldId)) {
       return {
         kind: "route",
@@ -185,7 +222,7 @@ export function resolveSettingsEntry(
         highlightField: fieldId,
       };
     }
-    if (fieldId === "nodes.identity") {
+    if (NODE_DETAIL_FIELDS.has(fieldId)) {
       return {
         kind: "route",
         route: { page: "nodes", detailNodeId: scopeNodeId },
@@ -217,6 +254,14 @@ export function resolveSettingsEntry(
         highlightField: fieldId,
       };
     }
+    if (NOTIFICATIONS_FIELDS.has(fieldId)) {
+      return {
+        kind: "route",
+        route: { page: "notifications" },
+        scopeNodeId,
+        highlightField: fieldId,
+      };
+    }
   }
 
   if (sectionId === "delivery") {
@@ -227,10 +272,26 @@ export function resolveSettingsEntry(
       highlightField: fieldId,
     };
   }
+  if (sectionId === "notifications") {
+    return {
+      kind: "route",
+      route: { page: "notifications" },
+      scopeNodeId,
+      highlightField: fieldId,
+    };
+  }
   if (sectionId === "display") {
     return {
       kind: "route",
       route: { page: "display" },
+      scopeNodeId,
+      highlightField: fieldId,
+    };
+  }
+  if (sectionId === "workspace") {
+    return {
+      kind: "route",
+      route: { page: "workspace", nodeId: scopeNodeId },
       scopeNodeId,
       highlightField: fieldId,
     };
@@ -280,6 +341,7 @@ export function switchSettingsPage(
       : (nodes[0]?.nodeId ?? null);
   if (targetPage === "display") return { page: "display" };
   if (targetPage === "delivery") return { page: "delivery" };
+  if (targetPage === "notifications") return { page: "notifications" };
   if (targetPage === "nodes") {
     return {
       page: "nodes",
@@ -295,6 +357,7 @@ export function switchScopeNode(
 ): SettingsRoute {
   if (
     route.page === "agents" ||
+    route.page === "workspace" ||
     route.page === "integrations" ||
     route.page === "devices"
   ) {
@@ -400,6 +463,7 @@ export function getActiveRouteNodeId(
 ): string | null {
   if (
     route.page === "agents" ||
+    route.page === "workspace" ||
     route.page === "integrations" ||
     route.page === "devices"
   ) {
@@ -421,6 +485,9 @@ export function formatSettingsBreadcrumb(
   if (route.page === "agents") {
     return currentNodeName ? `Агенты / ${currentNodeName}` : "Агенты";
   }
+  if (route.page === "workspace") {
+    return currentNodeName ? `Проекты и Git / ${currentNodeName}` : "Проекты и Git";
+  }
   if (route.page === "integrations") {
     return currentNodeName ? `Интеграции / ${currentNodeName}` : "Интеграции";
   }
@@ -432,5 +499,6 @@ export function formatSettingsBreadcrumb(
     return currentNodeName ? `Узлы / ${currentNodeName}` : "Узлы";
   }
   if (route.page === "display") return "Лента и чтение";
-  return "Ввод и уведомления";
+  if (route.page === "notifications") return "Уведомления и таймеры";
+  return "Ввод и вложения";
 }

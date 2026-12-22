@@ -127,6 +127,7 @@ type Engine struct {
 	sessionReadStore    domain.SessionReadStore
 	subagentWakeStore   domain.SubagentWakeStore
 	nodeSettingsStore   domain.NodeSettingsStore
+	storageStatsReader  domain.StorageStatsReader
 	autoRenameStore     domain.SessionAutoRenameStore
 	handoffStore        domain.SessionHandoffStore
 	handoffStorage      domain.HandoffFileStorage
@@ -180,6 +181,7 @@ type Engine struct {
 	harnessLaunchCfg domain.NodeHarnessLaunchConfig
 
 	nodeSettingsMu      sync.RWMutex
+	nodeSettingsApplyMu sync.Mutex
 	nodeSettings        domain.NodeSettings
 	nodeSettingsVersion int64
 	nodeSettingsLoaded  bool
@@ -237,6 +239,7 @@ func New(cfg Config) (*Engine, error) {
 	sessionReadStore, _ := cfg.Store.(domain.SessionReadStore)
 	subagentWakeStore, _ := cfg.Store.(domain.SubagentWakeStore)
 	nodeSettingsStore, _ := cfg.Store.(domain.NodeSettingsStore)
+	storageStatsReader, _ := cfg.Store.(domain.StorageStatsReader)
 	autoRenameStore, _ := cfg.Store.(domain.SessionAutoRenameStore)
 	handoffStore, _ := cfg.Store.(domain.SessionHandoffStore)
 	handoffStorage, _ := cfg.Workspace.(domain.HandoffFileStorage)
@@ -262,6 +265,7 @@ func New(cfg Config) (*Engine, error) {
 		sessionReadStore:    sessionReadStore,
 		subagentWakeStore:   subagentWakeStore,
 		nodeSettingsStore:   nodeSettingsStore,
+		storageStatsReader:  storageStatsReader,
 		autoRenameStore:     autoRenameStore,
 		handoffStore:        handoffStore,
 		handoffStorage:      handoffStorage,
@@ -538,6 +542,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		copied := *d
 		newSessionDefaults = &copied
 	}
+	workspaceSettings := e.nodeSettings.Workspace.Clone()
 	e.nodeSettingsMu.RUnlock()
 	return domain.NodeInfo{
 		SupportsCommandIntake:        e.supportsIntake(),
@@ -569,6 +574,7 @@ func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
 		SupportsLiveTurnSettings:     true,
 		AutoRenameEnabled:            e.isAutoRenameReady(),
 		NewSessionDefaults:           newSessionDefaults,
+		Workspace:                    workspaceSettings,
 	}, nil
 }
 

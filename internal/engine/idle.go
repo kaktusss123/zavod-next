@@ -6,11 +6,26 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func (e *Engine) idleTimeoutFor(kind domain.SessionKind) time.Duration {
-	if kind == domain.SessionKindSubagent {
-		return e.cfg.SubagentIdleTimeout
+func (e *Engine) effectiveHarnessIdleTimeout() time.Duration {
+	e.nodeSettingsMu.RLock()
+	rt := e.nodeSettings.Runtime
+	e.nodeSettingsMu.RUnlock()
+	if rt != nil && rt.HarnessIdleTimeoutMinutes != nil {
+		return time.Duration(*rt.HarnessIdleTimeoutMinutes) * time.Minute
 	}
 	return e.cfg.HarnessIdleTimeout
+}
+
+func (e *Engine) idleTimeoutFor(kind domain.SessionKind) time.Duration {
+	harnessTimeout := e.effectiveHarnessIdleTimeout()
+	if kind == domain.SessionKindSubagent {
+		subTimeout := e.cfg.SubagentIdleTimeout
+		if harnessTimeout > 0 && (subTimeout <= 0 || harnessTimeout < subTimeout) {
+			return harnessTimeout
+		}
+		return subTimeout
+	}
+	return harnessTimeout
 }
 
 // One sweep also retries archives deferred by background work, even when

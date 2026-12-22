@@ -59,6 +59,8 @@
     restartDisabledReason?: string | null;
     onArchiveSession?: (item: SessionSummary) => void;
     onRestoreSession?: (item: SessionSummary) => void;
+    snoozeMorningHour?: number;
+    snoozeEveningHour?: number;
   }
 
   let {
@@ -83,6 +85,8 @@
     restartDisabledReason = null,
     onArchiveSession,
     onRestoreSession,
+    snoozeMorningHour,
+    snoozeEveningHour,
   }: Props = $props();
 
   let menuOpen = $state(false);
@@ -251,9 +255,16 @@
       customSnoozeOpen = false;
     }
   });
-  const snoozePresets = $derived(buildSnoozePresets(snoozeNowMs));
+  const snoozePresets = $derived(
+    buildSnoozePresets(snoozeNowMs, {
+      morningHour: snoozeMorningHour,
+      eveningHour: snoozeEveningHour,
+    }),
+  );
   const parsedCustomSnooze = $derived(
-    parseCustomSnoozeDuration(customSnoozeDraft, snoozeNowMs),
+    parseCustomSnoozeDuration(customSnoozeDraft, snoozeNowMs, {
+      morningHour: snoozeMorningHour,
+    }),
   );
   const customSnoozePreview = $derived(
     parsedCustomSnooze !== null
@@ -370,7 +381,9 @@
 
   function submitCustomSnooze(): void {
     if (!snooze || !activeNodeId) return;
-    const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now());
+    const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now(), {
+      morningHour: snoozeMorningHour,
+    });
     if (until === null) return;
     snooze.snoozeTimed(activeNodeId, session.id, until, snoozeOptions);
     customSnoozeOpen = false;

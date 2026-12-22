@@ -2,23 +2,31 @@
   import {
     DEFAULT_ACTION_GROUP_PREFERENCE,
     DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
+    DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE,
     DEFAULT_READING_FONT_PREFERENCE,
     DEFAULT_READING_FONT_SIZE_PREFERENCE,
+    DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE,
+    DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE,
+    DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE,
+    DEFAULT_VISUALIZATION_MODE_PREFERENCE,
     MAX_READING_FONT_SIZE,
     MIN_READING_FONT_SIZE,
     formatLocalPreferenceValue,
     parseReadingFontSize,
     type ActionGroupDefaultPreference,
     type FeedColumnWidthPreference,
+    type MessageTimeFormatPreference,
     type PreferencesStore,
     type ReadingFontPreference,
     type ReadingFontSizePreference,
     type SinglePreferenceUndoSpec,
+    type VisualizationModePreference,
   } from "../../stores/preferences.svelte.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import SegmentedControl, { type SegmentedOption } from "../ui/SegmentedControl.svelte";
   import SelectMenu, { type SelectMenuOption } from "../ui/SelectMenu.svelte";
+  import Switch from "../ui/Switch.svelte";
   import AppearanceFeedPreview from "./AppearanceFeedPreview.svelte";
   import SettingsResetPreview from "./SettingsResetPreview.svelte";
   import SettingsRow from "./SettingsRow.svelte";
@@ -27,7 +35,6 @@
 
   interface Props {
     preferences: PreferencesStore;
-    localNodeName?: string;
     isPhone?: boolean;
     highlightedField?: string | null;
     pendingReset: PendingResetPreview | null;
@@ -39,7 +46,6 @@
 
   let {
     preferences,
-    localNodeName = "",
     isPhone = false,
     highlightedField = null,
     pendingReset,
@@ -82,17 +88,53 @@
     { value: "expanded", label: "Развёрнуты", testId: "pref-actions-expanded" },
   ];
 
+  const visualizationOptions: readonly SegmentedOption<VisualizationModePreference>[] = [
+    { value: "auto", label: "Авто", testId: "pref-viz-auto" },
+    { value: "collapsed", label: "Свёрнуты", testId: "pref-viz-collapsed" },
+    { value: "expanded", label: "Развёрнуты", testId: "pref-viz-expanded" },
+  ];
+
+  const messageTimeOptions: readonly SegmentedOption<MessageTimeFormatPreference>[] = [
+    { value: "relative", label: "Относительное", testId: "pref-time-relative" },
+    { value: "exact", label: "Точное", testId: "pref-time-exact" },
+    { value: "hidden", label: "Скрыто", testId: "pref-time-hidden" },
+  ];
+
   const fontModified = $derived(preferences.readingFont !== DEFAULT_READING_FONT_PREFERENCE);
   const sizeModified = $derived(preferences.readingFontSize !== DEFAULT_READING_FONT_SIZE_PREFERENCE);
   const widthModified = $derived(
     preferences.feedColumnWidth !== DEFAULT_FEED_COLUMN_WIDTH_PREFERENCE,
   );
   const typographyModified = $derived(fontModified || sizeModified || widthModified);
-  const feedModified = $derived(
+
+  const actionGroupModified = $derived(
     preferences.actionGroupDefault !== DEFAULT_ACTION_GROUP_PREFERENCE,
   );
+  const vizModified = $derived(
+    preferences.visualizationMode !== DEFAULT_VISUALIZATION_MODE_PREFERENCE,
+  );
+  const timeModified = $derived(
+    preferences.messageTimeFormat !== DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE,
+  );
+  const feedModified = $derived(actionGroupModified || vizModified || timeModified);
+
+  const quotaRingsModified = $derived(
+    preferences.showQuotaRings !== DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE,
+  );
+  const cardPreviewModified = $derived(
+    preferences.showCardPreview !== DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE,
+  );
+  const cardAgeModified = $derived(
+    preferences.showCardStatusAge !== DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE,
+  );
+  const sidebarModified = $derived(
+    quotaRingsModified || cardPreviewModified || cardAgeModified,
+  );
+
   const showingReset = $derived(
-    pendingReset?.target === "reading" || pendingReset?.target === "feed",
+    pendingReset?.target === "reading" ||
+      pendingReset?.target === "feed" ||
+      pendingReset?.target === "sidebar",
   );
 
   function handleFontChange(next: ReadingFontPreference): void {
@@ -136,8 +178,63 @@
     preferences.setActionGroupDefault(next);
     onNotifySingleChange(
       "Сохранено",
-      `Группы действий: ${formatLocalPreferenceValue("actionGroupDefault", next)}`,
+      `Шаги агента: ${formatLocalPreferenceValue("actionGroupDefault", next)}`,
       { field: "actionGroupDefault", previousValue: prev, expectedValue: next },
+    );
+  }
+
+  function handleVisualizationModeChange(next: VisualizationModePreference): void {
+    const prev = preferences.visualizationMode;
+    if (prev === next) return;
+    preferences.setVisualizationMode(next);
+    onNotifySingleChange(
+      "Сохранено",
+      `Визуализации: ${formatLocalPreferenceValue("visualizationMode", next)}`,
+      { field: "visualizationMode", previousValue: prev, expectedValue: next },
+    );
+  }
+
+  function handleMessageTimeFormatChange(next: MessageTimeFormatPreference): void {
+    const prev = preferences.messageTimeFormat;
+    if (prev === next) return;
+    preferences.setMessageTimeFormat(next);
+    onNotifySingleChange(
+      "Сохранено",
+      `Время сообщений: ${formatLocalPreferenceValue("messageTimeFormat", next)}`,
+      { field: "messageTimeFormat", previousValue: prev, expectedValue: next },
+    );
+  }
+
+  function handleShowQuotaRingsChange(next: boolean): void {
+    const prev = preferences.showQuotaRings;
+    if (prev === next) return;
+    preferences.setShowQuotaRings(next);
+    onNotifySingleChange(
+      "Сохранено",
+      `Индикатор квот: ${next ? "показывать" : "скрыть"}`,
+      { field: "showQuotaRings", previousValue: prev, expectedValue: next },
+    );
+  }
+
+  function handleShowCardPreviewChange(next: boolean): void {
+    const prev = preferences.showCardPreview;
+    if (prev === next) return;
+    preferences.setShowCardPreview(next);
+    onNotifySingleChange(
+      "Сохранено",
+      `Превью на карточках: ${next ? "показывать" : "скрыть"}`,
+      { field: "showCardPreview", previousValue: prev, expectedValue: next },
+    );
+  }
+
+  function handleShowCardStatusAgeChange(next: boolean): void {
+    const prev = preferences.showCardStatusAge;
+    if (prev === next) return;
+    preferences.setShowCardStatusAge(next);
+    onNotifySingleChange(
+      "Сохранено",
+      `Время статуса на карточках: ${next ? "показывать" : "скрыть"}`,
+      { field: "showCardStatusAge", previousValue: prev, expectedValue: next },
     );
   }
 
@@ -157,12 +254,31 @@
   }
 
   function openFeedReset(): void {
-    const changes = preferences.getModifiedFieldsForSection("display", ["actionGroupDefault"]);
+    const changes = preferences.getModifiedFieldsForSection("display", [
+      "actionGroupDefault",
+      "visualizationMode",
+      "messageTimeFormat",
+    ]);
     if (changes.length === 0) return;
     onRequestReset({
       sectionId: "display",
       target: "feed",
-      title: "Сбросить отображение групп действий?",
+      title: "Сбросить настройки ленты?",
+      changes,
+    });
+  }
+
+  function openSidebarReset(): void {
+    const changes = preferences.getModifiedFieldsForSection("display", [
+      "showQuotaRings",
+      "showCardPreview",
+      "showCardStatusAge",
+    ]);
+    if (changes.length === 0) return;
+    onRequestReset({
+      sectionId: "display",
+      target: "sidebar",
+      title: "Сбросить настройки списка задач?",
       changes,
     });
   }
@@ -174,7 +290,7 @@
       Лента и чтение
     </h2>
     <p class="mt-1 text-[0.8125rem] text-text-muted [text-wrap:pretty]">
-      Общие для всех браузеров, открытых через {localNodeName || "локальный узел"}.
+      Сохраняются только в этом браузере и не влияют на другие устройства.
     </p>
   </div>
 
@@ -327,7 +443,7 @@
       description="Чтение файлов и команды в ленте по умолчанию."
       fieldId="actionGroupDefault"
       highlighted={highlightedField === "actionGroupDefault"}
-      modified={feedModified}
+      modified={actionGroupModified}
       resetLabel="Сбросить раскрытие шагов по умолчанию"
       resetTestId="pref-action-group-reset"
       onReset={() => handleActionGroupChange(DEFAULT_ACTION_GROUP_PREFERENCE)}
@@ -341,6 +457,134 @@
           testId="pref-action-group-default"
           {isPhone}
           onChange={handleActionGroupChange}
+        />
+      {/snippet}
+    </SettingsRow>
+
+    <SettingsRow
+      title="Визуализации"
+      description="Открывать встроенные виджеты автоматически, по клику или сразу во всю высоту."
+      fieldId="visualizationMode"
+      highlighted={highlightedField === "visualizationMode"}
+      modified={vizModified}
+      resetLabel="Сбросить режим визуализаций по умолчанию"
+      resetTestId="pref-visualization-mode-reset"
+      onReset={() => handleVisualizationModeChange(DEFAULT_VISUALIZATION_MODE_PREFERENCE)}
+      {isPhone}
+    >
+      {#snippet control()}
+        <SegmentedControl
+          options={visualizationOptions}
+          value={preferences.visualizationMode}
+          ariaLabel="Режим визуализаций в ленте"
+          testId="pref-visualization-mode"
+          {isPhone}
+          onChange={handleVisualizationModeChange}
+        />
+      {/snippet}
+    </SettingsRow>
+
+    <SettingsRow
+      title="Время сообщений"
+      description="Подписи времени под сообщениями в ленте."
+      fieldId="messageTimeFormat"
+      highlighted={highlightedField === "messageTimeFormat"}
+      modified={timeModified}
+      resetLabel="Сбросить формат времени сообщений по умолчанию"
+      resetTestId="pref-message-time-format-reset"
+      onReset={() => handleMessageTimeFormatChange(DEFAULT_MESSAGE_TIME_FORMAT_PREFERENCE)}
+      {isPhone}
+    >
+      {#snippet control()}
+        <SegmentedControl
+          options={messageTimeOptions}
+          value={preferences.messageTimeFormat}
+          ariaLabel="Формат времени сообщений"
+          testId="pref-message-time-format"
+          {isPhone}
+          onChange={handleMessageTimeFormatChange}
+        />
+      {/snippet}
+    </SettingsRow>
+  </SettingsSection>
+
+  <SettingsSection title="Список задач">
+    {#snippet action()}
+      {#if sidebarModified && pendingReset?.target !== "sidebar"}
+        <Button
+          variant="ghost"
+          size="xs"
+          data-testid="settings-reset-sidebar-btn"
+          onclick={openSidebarReset}
+        >
+          <Icon name="rotate-ccw" size={12} />
+          <span>Сбросить</span>
+        </Button>
+      {/if}
+    {/snippet}
+
+    <SettingsRow
+      title="Индикатор квот"
+      description="Кольца лимитов подписок внизу боковой панели."
+      fieldId="showQuotaRings"
+      highlighted={highlightedField === "showQuotaRings"}
+      modified={quotaRingsModified}
+      resetLabel="Сбросить показ квот по умолчанию"
+      resetTestId="pref-show-quota-rings-reset"
+      onReset={() => handleShowQuotaRingsChange(DEFAULT_SHOW_QUOTA_RINGS_PREFERENCE)}
+      {isPhone}
+    >
+      {#snippet control()}
+        <Switch
+          checked={preferences.showQuotaRings}
+          ariaLabel="Показывать индикатор квот"
+          testId="pref-show-quota-rings"
+          {isPhone}
+          onChange={handleShowQuotaRingsChange}
+        />
+      {/snippet}
+    </SettingsRow>
+
+    <SettingsRow
+      title="Превью последнего ответа"
+      description="Краткий текст последнего результата или ошибки на карточке задачи."
+      fieldId="showCardPreview"
+      highlighted={highlightedField === "showCardPreview"}
+      modified={cardPreviewModified}
+      resetLabel="Сбросить показ превью по умолчанию"
+      resetTestId="pref-show-card-preview-reset"
+      onReset={() => handleShowCardPreviewChange(DEFAULT_SHOW_CARD_PREVIEW_PREFERENCE)}
+      {isPhone}
+    >
+      {#snippet control()}
+        <Switch
+          checked={preferences.showCardPreview}
+          ariaLabel="Показывать превью на карточках задач"
+          testId="pref-show-card-preview"
+          {isPhone}
+          onChange={handleShowCardPreviewChange}
+        />
+      {/snippet}
+    </SettingsRow>
+
+    <SettingsRow
+      title="Время статуса"
+      description="Длительность текущего состояния на карточке (например, 4 м или 2 ч)."
+      fieldId="showCardStatusAge"
+      highlighted={highlightedField === "showCardStatusAge"}
+      modified={cardAgeModified}
+      resetLabel="Сбросить показ времени статуса по умолчанию"
+      resetTestId="pref-show-card-status-age-reset"
+      onReset={() => handleShowCardStatusAgeChange(DEFAULT_SHOW_CARD_STATUS_AGE_PREFERENCE)}
+      {isPhone}
+    >
+      {#snippet control()}
+        <Switch
+          checked={preferences.showCardStatusAge}
+          ariaLabel="Показывать время статуса на карточках задач"
+          testId="pref-show-card-status-age"
+          {isPhone}
+          onChange={handleShowCardStatusAgeChange}
         />
       {/snippet}
     </SettingsRow>

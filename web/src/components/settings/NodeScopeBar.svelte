@@ -75,7 +75,14 @@
 </script>
 
 {#if showBar}
-  <div class="mt-3" data-testid="settings-node-scope-bar">
+  <div
+    class="shrink-0 border-b border-border-subtle bg-bg-canvas px-4 py-2 sm:px-7"
+    data-testid="settings-node-scope-bar"
+  >
+    <div class="mx-auto flex max-w-[44rem] flex-wrap items-center gap-2">
+      <span class="shrink-0 text-[0.6875rem] font-medium tracking-[0.03em] text-text-faint uppercase">
+        Узел
+      </span>
     {#if useSwitcher && selectedNode}
       <Popover.Root bind:open={pickerOpen}>
         <Popover.Trigger>
@@ -236,5 +243,6 @@
         {/each}
       </div>
     {/if}
+    </div>
   </div>
 {/if}

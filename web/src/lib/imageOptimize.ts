@@ -1,6 +1,11 @@
+export type ImageOptimizePreset = "balanced" | "compact" | "original";
+
 export const OPTIMIZE_SIZE_THRESHOLD_BYTES = 512 * 1024;
 export const MAX_OPTIMIZE_DIMENSION = 2048;
 export const OPTIMIZE_JPEG_QUALITY = 0.88;
+export const COMPACT_SIZE_THRESHOLD_BYTES = 256 * 1024;
+export const COMPACT_MAX_DIMENSION = 1280;
+export const COMPACT_JPEG_QUALITY = 0.78;
 
 const ELIGIBLE_IMAGE_MIMES = new Set([
   "image/png",
@@ -244,4 +249,21 @@ export async function optimizeImageForUpload(
   } finally {
     decoded?.close?.();
   }
+}
+
+export async function optimizeImageWithPreset(
+  file: File,
+  preset: ImageOptimizePreset,
+  extraOptions: OptimizeImageOptions = {},
+): Promise<File> {
+  if (preset === "original") return file;
+  if (preset === "compact") {
+    return optimizeImageForUpload(file, {
+      sizeThresholdBytes: COMPACT_SIZE_THRESHOLD_BYTES,
+      maxDimension: COMPACT_MAX_DIMENSION,
+      quality: COMPACT_JPEG_QUALITY,
+      ...extraOptions,
+    });
+  }
+  return optimizeImageForUpload(file, extraOptions);
 }

@@ -449,7 +449,46 @@ func TestSharedServerCanceledInputCanRetryWithoutClose(t *testing.T) {
 		t.Fatalf("canceled dialog: %+v", out)
 	}
 	waitUntil(t, 3*time.Second, func() bool { sink.mu.Lock(); defer sink.mu.Unlock(); return sink.exitCalled })
-	if out = b.SendInput(t.Context(), domain.TurnInput{TurnID: "sibling", Text: "alive"}, domain.DeliveryGuard{}); out.Err != nil {
+	if out = b.SendInput(t.Context(), domain.TurnInput{Text: "alive", TurnID: "sibling"}, domain.DeliveryGuard{}); out.Err != nil {
 		t.Fatal(out.Err)
+	}
+}
+
+func TestSetShareAppServerRuntimeToggle(t *testing.T) {
+	d, project := sharingDriver(t), t.TempDir()
+
+	// 1. Starts enabled: two compatible sessions share one PID.
+	a := startShared(t, d, sharedSpec(t, project, 1), newRecordingSink())
+	b := startShared(t, d, sharedSpec(t, project, 2), newRecordingSink())
+	if a.PID() != b.PID() {
+		t.Fatalf("expected shared PIDs when enabled, got %d vs %d", a.PID(), b.PID())
+	}
+
+	// 2. Disable sharing: pooled servers are forgotten so new session gets a fresh dedicated PID,
+	// while existing shared sessions stay alive and functional.
+	d.SetShareAppServer(false)
+	isolated := startShared(t, d, sharedSpec(t, project, 3), newRecordingSink())
+	if isolated.PID() == a.PID() {
+		t.Fatalf("expected isolated PID after SetShareAppServer(false), still got shared PID %d", isolated.PID())
+	}
+	if out := a.SendInput(t.Context(), domain.TurnInput{TurnID: "drain-a", Text: "still alive"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatalf("existing shared session failed while draining: %+v", out)
+	}
+	if err := a.Close(t.Context()); err != nil {
+		t.Fatalf("close shared a: %v", err)
+	}
+	if err := b.Close(t.Context()); err != nil {
+		t.Fatalf("close shared b: %v", err)
+	}
+	if err := isolated.Close(t.Context()); err != nil {
+		t.Fatalf("close isolated: %v", err)
+	}
+
+	// 3. Re-enable sharing: subsequent compatible sessions share a new app-server again.
+	d.SetShareAppServer(true)
+	c1 := startShared(t, d, sharedSpec(t, project, 4), newRecordingSink())
+	c2 := startShared(t, d, sharedSpec(t, project, 5), newRecordingSink())
+	if c1.PID() != c2.PID() {
+		t.Fatalf("expected shared PIDs after re-enabling, got %d vs %d", c1.PID(), c2.PID())
 	}
 }

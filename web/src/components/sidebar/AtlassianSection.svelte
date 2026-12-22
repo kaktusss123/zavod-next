@@ -49,6 +49,7 @@
   let showCloudId = $state(false);
   let token = $state("");
   let keys = $state("");
+  let defaultProject = $state("");
   let busy = $state(false);
   let loadError = $state("");
   let formError = $state("");
@@ -209,6 +210,7 @@
   function reset() {
     editing = removing = null;
     loadError = formError = redirectSuggestion = notice = token = "";
+    defaultProject = "";
     showCloudId = false;
   }
 
@@ -229,6 +231,7 @@
     cloudId = current?.cloudId ?? "";
     showCloudId = Boolean(current?.cloudId);
     keys = current?.scope[0] === "*" ? "" : (current?.scope.join(", ") ?? "");
+    defaultProject = product === "jira" ? (current?.defaultProject ?? "") : "";
     void tick().then(() => {
       const form = panelEl?.querySelector<HTMLFormElement>(`#atl-url-${product}`)?.form;
       if (form && !form.contains(document.activeElement)) {
@@ -356,6 +359,22 @@
       redirectSuggestion = "";
       return;
     }
+    const trimmedDefaultProject = product === "jira" ? defaultProject.trim().toUpperCase() : "";
+    if (trimmedDefaultProject) {
+      if (!/^[A-Za-z0-9_~.-]{1,128}$/.test(trimmedDefaultProject)) {
+        formError = "Основной проект Jira должен быть ключом проекта (латиница, цифры, _ . - ~).";
+        redirectSuggestion = "";
+        return;
+      }
+      if (
+        !isAllScope &&
+        !scope.some((k) => k.toUpperCase() === trimmedDefaultProject)
+      ) {
+        formError = `Основной проект «${trimmedDefaultProject}» должен входить в список ограниченных проектов.`;
+        redirectSuggestion = "";
+        return;
+      }
+    }
     const trimmedToken = token.trim();
     const requireToken = needsToken(product, current);
     if (requireToken && !trimmedToken) {
@@ -368,6 +387,7 @@
       edition,
       scope,
       ...(product === "jira" ? { accessMode } : {}),
+      ...(trimmedDefaultProject ? { defaultProject: trimmedDefaultProject } : {}),
       ...(trimmedToken ? { token: trimmedToken } : {}),
       ...(edition === "cloud" ? { email: email.trim(), cloudId: cloudId.trim() } : {}),
     };
@@ -512,6 +532,15 @@
                       >
                         {current.accessMode === "read_write" ? "Чтение и запись" : "Только чтение"}
                       </span>
+                      {#if current.defaultProject}
+                        <span
+                          data-testid="atlassian-jira-default-project"
+                          class="atlKeyChip"
+                          title="Основной проект для поиска по номеру"
+                        >
+                          #{current.defaultProject}
+                        </span>
+                      {/if}
                     {/if}
                   {/if}
                 </div>
@@ -834,6 +863,28 @@
                     {/if}
                   </span>
                 </div>
+
+                {#if product.id === "jira"}
+                  <div class="atlField">
+                    <div class="atlLabelRow">
+                      <label class="atlLabel" for="atl-default-project-jira">
+                        Основной проект для поиска по номеру
+                      </label>
+                      <span class="atlOptionalTag">необязательно</span>
+                    </div>
+                    <input
+                      id="atl-default-project-jira"
+                      data-testid="atlassian-jira-default-project-input"
+                      class="atlInput atlMono"
+                      type="text"
+                      bind:value={defaultProject}
+                      placeholder="Например, TEAM"
+                    />
+                    <span class="atlFieldHint">
+                      Подставляется первым при поиске задачи по цифровому номеру (например, 1234 → TEAM-1234).
+                    </span>
+                  </div>
+                {/if}
 
                 {#if formError}
                   <div class="atlFormAlert atlFormAlertDanger" role="alert">

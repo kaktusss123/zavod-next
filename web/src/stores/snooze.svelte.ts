@@ -195,20 +195,36 @@ function formatClockMs(ms: number): string {
   }).format(ms);
 }
 
-function nextMorningNineMs(nowMs: number): number {
+export interface SnoozePresetHours {
+  readonly morningHour?: number;
+  readonly eveningHour?: number;
+}
+
+function clampSnoozeHour(raw: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= min && raw <= max) {
+    return raw;
+  }
+  return fallback;
+}
+
+function formatHourClock(hour: number): string {
+  return `${String(hour).padStart(2, "0")}:00`;
+}
+
+function nextMorningHourMs(nowMs: number, morningHour: number): number {
   const base = new Date(nowMs);
   return new Date(
     base.getFullYear(),
     base.getMonth(),
     base.getDate() + 1,
-    9,
+    morningHour,
     0,
     0,
     0,
   ).getTime();
 }
 
-function nextMondayNineMs(nowMs: number): number {
+function nextMondayHourMs(nowMs: number, morningHour: number): number {
   const base = new Date(nowMs);
   const day = base.getDay();
   const delta = day === 1 ? 7 : (8 - day) % 7;
@@ -216,7 +232,7 @@ function nextMondayNineMs(nowMs: number): number {
     base.getFullYear(),
     base.getMonth(),
     base.getDate() + delta,
-    9,
+    morningHour,
     0,
     0,
     0,
@@ -230,14 +246,14 @@ function formatWeekdayClockMs(ms: number): string {
   return `${wd} ${formatClockMs(ms)}`;
 }
 
-function todayEveningEighteenMs(nowMs: number): number | null {
+function todayEveningHourMs(nowMs: number, eveningHour: number): number | null {
   const base = new Date(nowMs);
-  if (base.getHours() >= 18) return null;
+  if (base.getHours() >= eveningHour) return null;
   const evening = new Date(
     base.getFullYear(),
     base.getMonth(),
     base.getDate(),
-    18,
+    eveningHour,
     0,
     0,
     0,
@@ -245,7 +261,12 @@ function todayEveningEighteenMs(nowMs: number): number | null {
   return evening > nowMs ? evening : null;
 }
 
-export function buildSnoozePresets(nowMs = Date.now()): readonly SnoozePreset[] {
+export function buildSnoozePresets(
+  nowMs = Date.now(),
+  hours?: SnoozePresetHours,
+): readonly SnoozePreset[] {
+  const morningHour = clampSnoozeHour(hours?.morningHour, 5, 12, 9);
+  const eveningHour = clampSnoozeHour(hours?.eveningHour, 15, 23, 18);
   const presets: SnoozePreset[] = [
     {
       id: "1h",
@@ -260,36 +281,42 @@ export function buildSnoozePresets(nowMs = Date.now()): readonly SnoozePreset[] 
       resolveUntilMs: (now) => now + 3 * 60 * 60 * 1000,
     },
   ];
-  const eveningMs = todayEveningEighteenMs(nowMs);
+  const eveningMs = todayEveningHourMs(nowMs, eveningHour);
   if (eveningMs !== null) {
     presets.push({
       id: "evening",
       label: "Сегодня вечером",
-      hint: "18:00",
-      resolveUntilMs: (now) => todayEveningEighteenMs(now) ?? nextMorningNineMs(now),
+      hint: formatHourClock(eveningHour),
+      resolveUntilMs: (now) =>
+        todayEveningHourMs(now, eveningHour) ?? nextMorningHourMs(now, morningHour),
     });
   }
   presets.push(
     {
       id: "tomorrow",
       label: "Завтра",
-      hint: "09:00",
-      resolveUntilMs: (now) => nextMorningNineMs(now),
+      hint: formatHourClock(morningHour),
+      resolveUntilMs: (now) => nextMorningHourMs(now, morningHour),
     },
     {
       id: "monday",
       label: "В понедельник",
-      hint: formatWeekdayClockMs(nextMondayNineMs(nowMs)),
-      resolveUntilMs: (now) => nextMondayNineMs(now),
+      hint: formatWeekdayClockMs(nextMondayHourMs(nowMs, morningHour)),
+      resolveUntilMs: (now) => nextMondayHourMs(now, morningHour),
     },
   );
   return presets;
 }
 
-export function parseCustomSnoozeDuration(raw: string, nowMs = Date.now()): number | null {
+export function parseCustomSnoozeDuration(
+  raw: string,
+  nowMs = Date.now(),
+  hours?: Pick<SnoozePresetHours, "morningHour">,
+): number | null {
   if (!isValidSnoozeTimestamp(nowMs)) return null;
   const trimmed = raw.trim().toLowerCase().replace(/\s+/g, " ");
   if (!trimmed) return null;
+  const defaultMorningHour = clampSnoozeHour(hours?.morningHour, 5, 12, 9);
 
   // 1. Relative duration: 45м, 2ч, 3д, 1w, 30m, 1.5h, 1,5ч
   const relMatch = /^(\d+(?:[.,]\d+)?)\s*(m|м|мин|min|h|ч|d|д|w|н)$/i.exec(trimmed);
@@ -346,7 +373,9 @@ export function parseCustomSnoozeDuration(raw: string, nowMs = Date.now()): numb
     trimmed,
   );
   if (tomorrowMatch) {
-    const clock = tomorrowMatch[1] ? parseClockParts(tomorrowMatch[1]) : { hour: 9, minute: 0 };
+    const clock = tomorrowMatch[1]
+      ? parseClockParts(tomorrowMatch[1])
+      : { hour: defaultMorningHour, minute: 0 };
     if (!clock) return null;
     const untilMs = localTimestampMs(
       base.year,
@@ -365,7 +394,7 @@ export function parseCustomSnoozeDuration(raw: string, nowMs = Date.now()): numb
     if (targetDay !== undefined) {
       const clock = weekdayMatch[2]
         ? parseClockParts(weekdayMatch[2])
-        : { hour: 9, minute: 0 };
+        : { hour: defaultMorningHour, minute: 0 };
       if (!clock) return null;
       let deltaDays = (targetDay - base.weekday + 7) % 7;
       if (deltaDays === 0) deltaDays = 7;
@@ -391,7 +420,9 @@ export function parseCustomSnoozeDuration(raw: string, nowMs = Date.now()): numb
     const maxDays =
       month === 2 ? 29 : month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
     if (day > maxDays) return null;
-    const clock = dateMatch[3] ? parseClockParts(dateMatch[3]) : { hour: 9, minute: 0 };
+    const clock = dateMatch[3]
+      ? parseClockParts(dateMatch[3])
+      : { hour: defaultMorningHour, minute: 0 };
     if (!clock) return null;
 
     for (let yearOffset = 0; yearOffset <= 8; yearOffset += 1) {

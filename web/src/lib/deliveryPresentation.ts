@@ -125,17 +125,26 @@ function isSameLocalCalendarDay(a: Date, b: Date): boolean {
   );
 }
 
+export type MessageTimeFormat = "relative" | "exact" | "hidden";
+
 export function formatMessageTime(
   isoTimestamp?: string,
   nowMs: number = Date.now(),
+  format: MessageTimeFormat = "relative",
 ): string | null {
-  if (!isoTimestamp) return null;
+  if (format === "hidden" || !isoTimestamp) return null;
   const parsed = new Date(isoTimestamp);
   if (Number.isNaN(parsed.getTime())) return null;
 
   const hours = String(parsed.getHours()).padStart(2, "0");
   const minutes = String(parsed.getMinutes()).padStart(2, "0");
   const timePart = `${hours}:${minutes}`;
+
+  if (format === "exact") {
+    const day = String(parsed.getDate()).padStart(2, "0");
+    const month = String(parsed.getMonth() + 1).padStart(2, "0");
+    return `${day}.${month}.${parsed.getFullYear()}, ${timePart}`;
+  }
 
   const now = new Date(nowMs);
   if (Number.isNaN(now.getTime()) || isSameLocalCalendarDay(parsed, now)) {

@@ -255,4 +255,87 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 			t.Fatalf("RegenerateSessionTitle(legacy) err = %v, want ErrUnsupportedCapability", err)
 		}
 	})
+
+	t.Run("propagates extended settings, storage stats, effective defaults, and workspace on NodeInfo", func(t *testing.T) {
+		nodeA := newBidirTestNode(t, "node-a", "Node A", domain.NodeRoleHub)
+		nodeB := newBidirTestNode(t, "node-b", "Node B", domain.NodeRoleNode)
+
+		_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Node B", 5*time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "node-b", "Node B")
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientCtx, cancelClient := context.WithCancel(ctx)
+		client, err := NewClient(ClientConfig{
+			HubURL: nodeA.server.URL, Credential: cred, Engine: nodeB.engine, Hub: nodeB.hub,
+			BaseBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); _ = client.Run(clientCtx) }()
+		t.Cleanup(func() { cancelClient(); <-done })
+		if err := client.WaitConnected(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitForPeerState(t, nodeA.hub, "node-b", true)
+
+		tr, fl := true, false
+		idleMins, coldDays := 45, 7
+
+		got, err := nodeA.hub.UpdateNodeSettings(ctx, "node-b", domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				MCP: &domain.MCPSettings{
+					AccessMode:       "read_only",
+					SubagentWakeMode: "queue",
+				},
+				Workspace: &domain.WorkspaceSettings{
+					ProjectRoots:      []string{"~/code"},
+					CloneTargetDir:    "~/code",
+					DefaultGitMode:    "worktree",
+					SyncReposCheckout: &fl,
+					SyncReposWorktree: &tr,
+				},
+				Runtime: &domain.NodeRuntimeSettings{
+					HarnessIdleTimeoutMinutes: &idleMins,
+					ShareCodexAppServer:       &tr,
+					ColdArchiveAgeDays:        &coldDays,
+				},
+				Updates: &domain.NodeUpdateSettings{
+					AutoCheck:          &fl,
+					AutoResumeOnUpdate: &fl,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("UpdateNodeSettings extended: %v", err)
+		}
+		if got.EffectiveDefaults == nil || got.StorageStats == nil || got.StorageStats.DBBytes <= 0 {
+			t.Fatalf("missing read-only metadata on peer response: defaults=%+v stats=%+v", got.EffectiveDefaults, got.StorageStats)
+		}
+		if got.Settings.MCP == nil || got.Settings.MCP.AccessMode != "read_only" || got.Settings.MCP.SubagentWakeMode != "queue" {
+			t.Fatalf("peer MCP = %+v", got.Settings.MCP)
+		}
+		if got.Settings.Runtime == nil || *got.Settings.Runtime.HarnessIdleTimeoutMinutes != 45 || *got.Settings.Runtime.ColdArchiveAgeDays != 7 {
+			t.Fatalf("peer Runtime = %+v", got.Settings.Runtime)
+		}
+		if got.Settings.Updates == nil || *got.Settings.Updates.AutoCheck || *got.Settings.Updates.AutoResumeOnUpdate {
+			t.Fatalf("peer Updates = %+v", got.Settings.Updates)
+		}
+		if nodeB.engine.MCPSessionAccessMode() != domain.MCPSessionAccessReadOnly {
+			t.Fatalf("remote engine MCP access mode = %q, want read_only", nodeB.engine.MCPSessionAccessMode())
+		}
+
+		peers, err := nodeA.hub.ListPeerNodes(ctx)
+		if err != nil || len(peers) != 1 || peers[0].Workspace == nil ||
+			peers[0].Workspace.DefaultGitMode != "worktree" ||
+			peers[0].Workspace.SyncReposWorktree == nil || !*peers[0].Workspace.SyncReposWorktree {
+			t.Fatalf("ListPeerNodes workspace projection = %+v (err=%v)", peers, err)
+		}
+	})
 }

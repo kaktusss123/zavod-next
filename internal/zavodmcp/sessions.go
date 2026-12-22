@@ -304,7 +304,7 @@ func addSessionTool[T any](
 	})
 }
 
-func registerSessionTools(server *mcp.Server, client bridgeClient) {
+func registerSessionTools(server *mcp.Server, client bridgeClient, allowWrite bool) {
 	readOnly := &mcp.ToolAnnotations{
 		ReadOnlyHint:    true,
 		DestructiveHint: new(false),
@@ -323,6 +323,12 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. Use discussionTargets for manually linked PR/MR discussions, including comments and replies. "+
 			"Use zavod_schedule_change even at seq=0. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
+	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
+	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
+	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
+	if !allowWrite {
+		return
+	}
 	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
 		"Read zavod_schedules first. To offer watching comments or reviews on a linked PR or MR, use action=propose_discussion with spec.reviewUrl from discussionTargets and optionally a short one-line spec.reason in the user's language describing what you will assess and propose (evaluate whether findings are valid and suggest fixes/replies without editing files until confirmed); spec.condition is optional (bots and noise are filtered by default). "+
 			"This only shows a one-click prompt above the composer. Do not activate, repeat a declined offer or ask separately. Never schedule work or snooze on your own initiative. Use other actions only on explicit user instruction. "+
@@ -336,12 +342,18 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
 			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
 		sessionBridgeScheduleChangePath, mutating)
-	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
-	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
-	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
 	addSessionTool[createSessionInput](server, client, "zavod_create_session", "Create a new ZAVOD session on the local or a paired peer node. Use kind='subagent' (with an initial prompt) for delegated work hidden from the main sidebar. "+subagentInstructions, sessionBridgeCreatePath, mutating)
 	addSessionTool[sendMessageInput](server, client, "zavod_send_message", "Send, queue, or steer a text message into a ZAVOD session on the local or a paired peer node. Follow-up messages sent to your own subagent automatically re-arm completion wake delivery.", sessionBridgeSendPath, mutating)
 	addSessionTool[controlSessionInput](server, client, "zavod_control_session", "Control a ZAVOD session: stop, restart, archive, unarchive, or patch metadata (title, modelId, thinkingLevel, serviceTier). Changing permissionMode, deleting sessions, and answering dialogs are not permitted via MCP. Archiving/unarchiving is not allowed for subagent sessions.", sessionBridgeCtrlPath, mutating)
+}
+
+func isSessionWriteAction(action sessionAction) bool {
+	switch action {
+	case actionScheduleChange, actionCreateSession, actionSendMessage, actionControlSession:
+		return true
+	default:
+		return false
+	}
 }
 
 type sessionDeps struct {
@@ -378,6 +390,15 @@ func serveSessionEndpoint[Req, Resp any](
 	}
 	if err := validateSessionAccess(caller, action, tgt); err != nil {
 		writeBridgeError(w, err)
+		return
+	}
+	mode := b.getSessionAccessMode()
+	if mode == domain.MCPSessionAccessDisabled {
+		writeBridgeError(w, fmt.Errorf("%w: MCP session tools are disabled on this node", domain.ErrForbidden))
+		return
+	}
+	if mode == domain.MCPSessionAccessReadOnly && isSessionWriteAction(action) {
+		writeBridgeError(w, fmt.Errorf("%w: MCP session tools are restricted to read-only mode on this node", domain.ErrForbidden))
 		return
 	}
 	resp, err := fn(ctx, sessionDeps{
@@ -431,7 +452,7 @@ func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 			return ownSchedules(ctx, d, nil)
 		})
 	case sessionBridgeScheduleChangePath:
-		serveSessionEndpoint(b, w, r, router, subagents, actionSchedules, true, nil, func(ctx context.Context, d sessionDeps, c domain.ScheduleChange) (domain.SessionSchedules, error) {
+		serveSessionEndpoint(b, w, r, router, subagents, actionScheduleChange, true, nil, func(ctx context.Context, d sessionDeps, c domain.ScheduleChange) (domain.SessionSchedules, error) {
 			return ownSchedules(ctx, d, &c)
 		})
 	case sessionBridgeNodesPath:
