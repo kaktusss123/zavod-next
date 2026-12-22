@@ -163,7 +163,7 @@ describe("Session fork UI triggers and modal", () => {
     const comp = mount(ForkSessionModal, {
       target,
       props: {
-        target: { message: msg, isTip: false },
+        target: { nodeId: "node-1", sessionId: "sess-1", message: msg, isTip: false },
         sourceTitle: "Refactor auth",
         sourceHarness: "agy",
         capabilities: caps,

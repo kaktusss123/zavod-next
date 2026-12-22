@@ -250,11 +250,15 @@
     message: XRayMessage,
     triggerEl: HTMLElement | null,
   ): void {
-    if (!canForkActiveSession || message.seq <= 0) return;
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!canForkActiveSession || !nodeId || !sessionId || message.seq <= 0) return;
     forkTriggerEl = triggerEl;
     forkError = null;
     forkSubmitting = false;
     forkTarget = {
+      nodeId,
+      sessionId,
       message,
       isTip: isMessageAtSessionTip(message),
     };
@@ -265,10 +269,9 @@
     harness: string;
   }): Promise<void> {
     const target = forkTarget;
-    const nodeId = app.session.activeNodeId;
-    const sessionId = app.session.activeSessionId;
     const forkSession = app.api.forkSession;
-    if (!target || !nodeId || !sessionId || !forkSession || forkSubmitting) return;
+    if (!target || !forkSession || forkSubmitting) return;
+    const { nodeId, sessionId } = target;
 
     forkSubmitting = true;
     forkError = null;
@@ -279,6 +282,7 @@
         ...(params.title ? { title: params.title } : {}),
         ...(params.harness ? { harness: params.harness } : {}),
       });
+      if (forkTarget !== target) return;
       forkTarget = null;
       forkTriggerEl = null;
       if (res.prefillText) {
@@ -286,6 +290,7 @@
       }
       navigation.selectSession(nodeId, res.session.id);
     } catch (err) {
+      if (forkTarget !== target) return;
       forkError =
         err instanceof Error && err.message
           ? err.message
@@ -981,6 +986,10 @@
     if (key !== lastSessionKey) {
       lastSessionKey = key;
       changeRequestEdit = null;
+      forkTarget = null;
+      forkTriggerEl = null;
+      forkError = null;
+      forkSubmitting = false;
       subagentDrawerOpen = false;
       subagentDrawerReturnEl = null;
       if (localSearchOpen && navigation.currentStep?.localSearch?.open !== true) {

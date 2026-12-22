@@ -88,6 +88,10 @@ func (e *Engine) ForkSession(ctx context.Context, cmd domain.ForkSessionCmd) (do
 	if err != nil {
 		return domain.ForkSessionResult{}, err
 	}
+	var sourceMaxSeq int64
+	if len(events) > 0 {
+		sourceMaxSeq = events[len(events)-1].Seq
+	}
 	plan, err := planForkCutoff(events, cmd.AnchorSeq, cmd.Mode)
 	if err != nil {
 		return domain.ForkSessionResult{}, err
@@ -150,8 +154,15 @@ func (e *Engine) ForkSession(ctx context.Context, cmd domain.ForkSessionCmd) (do
 				}
 				nativeRes, fErr := forker.ForkNativeSession(ctx, nativeReq)
 				if fErr == nil && nativeRes.NativeSessionID != "" {
-					strategy = domain.ForkStrategyNative
-					nativeSessionID = nativeRes.NativeSessionID
+					if e.verifyNativeForkSnapshotConsistent(ctx, srcSess, sourceMaxSeq) {
+						strategy = domain.ForkStrategyNative
+						nativeSessionID = nativeRes.NativeSessionID
+					} else {
+						e.cfg.Logger.Info("source session changed during native fork; falling back to handoff brief",
+							"sourceSessionId", srcSess.ID,
+							"harness", targetHarness,
+							"anchorSeq", cmd.AnchorSeq)
+					}
 				} else if fErr != nil {
 					e.cfg.Logger.Info("native fork unavailable or failed; falling back to handoff brief",
 						"sourceSessionId", srcSess.ID,
@@ -228,6 +239,9 @@ func (e *Engine) ForkSession(ctx context.Context, cmd domain.ForkSessionCmd) (do
 }
 
 func (e *Engine) canAttemptNativeFork(ctx context.Context, src domain.Session) bool {
+	if strings.TrimSpace(src.PendingHandoffPath) != "" {
+		return false
+	}
 	if src.Status == domain.SessionStatusRunning ||
 		src.Status == domain.SessionStatusStopping ||
 		src.Status == domain.SessionStatusWaitingInput {
@@ -247,6 +261,30 @@ func (e *Engine) canAttemptNativeFork(ctx context.Context, src domain.Session) b
 	busy := rt.launching || rt.restarting || rt.stopping || rt.turnActive || rt.dispatching || len(rt.openDialogs) > 0
 	rt.mu.Unlock()
 	return !busy
+}
+
+func (e *Engine) verifyNativeForkSnapshotConsistent(
+	ctx context.Context,
+	srcSnapshot domain.Session,
+	snapshotMaxSeq int64,
+) bool {
+	fresh, err := e.store.GetSession(ctx, srcSnapshot.ID)
+	if err != nil || fresh.DeletedAt != nil {
+		return false
+	}
+	if fresh.Harness != srcSnapshot.Harness ||
+		fresh.NativeSessionID != srcSnapshot.NativeSessionID ||
+		strings.TrimSpace(fresh.PendingHandoffPath) != "" {
+		return false
+	}
+	if !e.canAttemptNativeFork(ctx, fresh) {
+		return false
+	}
+	later, err := e.handoffStore.ReadHandoffSourceEvents(ctx, srcSnapshot.ID, snapshotMaxSeq)
+	if err != nil || len(later) > 0 {
+		return false
+	}
+	return true
 }
 
 type logicalForkMessage struct {
@@ -284,9 +322,17 @@ func planForkCutoff(
 
 	anchorIdx := -1
 	for i := range msgs {
-		if msgs[i].firstSeq == anchorSeq || (anchorSeq >= msgs[i].firstSeq && anchorSeq <= msgs[i].lastSeq) {
+		if msgs[i].firstSeq == anchorSeq {
 			anchorIdx = i
 			break
+		}
+	}
+	if anchorIdx < 0 {
+		for i := range msgs {
+			if anchorSeq >= msgs[i].firstSeq && anchorSeq <= msgs[i].lastSeq {
+				anchorIdx = i
+				break
+			}
 		}
 	}
 	if anchorIdx < 0 {
@@ -310,19 +356,41 @@ func planForkCutoff(
 	turnTerminalSeq := make(map[string]int64)
 	var completedTurnOrder []string
 	completedTurnSeen := make(map[string]bool)
+	hasPriorHandoff := false
+	hasNotSentTurn := false
+	hasNotSentUserMsg := false
+	hasSubagentWake := false
 	for _, ev := range events {
 		if ev.TurnID != "" {
 			if _, ok := turnFirstSeq[ev.TurnID]; !ok {
 				turnFirstSeq[ev.TurnID] = ev.Seq
 			}
 		}
-		if ev.Kind == domain.StreamEventKindTurn && ev.TurnID != "" {
+		switch ev.Kind {
+		case domain.StreamEventKindHandoff:
+			hasPriorHandoff = true
+		case domain.StreamEventKindMessage:
+			var mp domain.MessageEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &mp) == nil && strings.EqualFold(mp.Role, "user") {
+				if mp.DeliveryState == domain.DeliveryStateNotSent {
+					hasNotSentUserMsg = true
+				}
+				if mp.Origin == domain.MessageOriginSubagentWake {
+					hasSubagentWake = true
+				}
+			}
+		case domain.StreamEventKindTurn:
 			var tp domain.TurnEventPayload
-			if json.Unmarshal(ev.PayloadJSON, &tp) == nil && isTerminalForkTurnStatus(tp.Status) {
-				turnTerminalSeq[ev.TurnID] = ev.Seq
-				if !completedTurnSeen[ev.TurnID] {
-					completedTurnSeen[ev.TurnID] = true
-					completedTurnOrder = append(completedTurnOrder, ev.TurnID)
+			if json.Unmarshal(ev.PayloadJSON, &tp) == nil {
+				if tp.DeliveryState == domain.DeliveryStateNotSent {
+					hasNotSentTurn = true
+				}
+				if ev.TurnID != "" && isTerminalForkTurnStatus(tp.Status) {
+					turnTerminalSeq[ev.TurnID] = ev.Seq
+					if !completedTurnSeen[ev.TurnID] {
+						completedTurnSeen[ev.TurnID] = true
+						completedTurnOrder = append(completedTurnOrder, ev.TurnID)
+					}
 				}
 			}
 		}
@@ -439,6 +507,8 @@ func planForkCutoff(
 	plan.includedDialogueCount = includedDialogue
 
 	// Compute turn-boundary alignment for Codex native fork/rollback.
+	// Only permit non-tip rollback when the root stream maps 1:1 to a single
+	// harness without prior handoffs or not_sent failed deliveries.
 	includedCompleted := 0
 	for _, tid := range completedTurnOrder {
 		if turnTerminalSeq[tid] <= plan.cutoffSeq {
@@ -448,13 +518,15 @@ func planForkCutoff(
 	if plan.isTip {
 		plan.canNativeTurnFork = true
 		plan.dropTurnsFromEnd = 0
-	} else if openTurn == "" && includedCompleted > 0 && len(completedTurnOrder) >= includedCompleted {
+	} else if !hasPriorHandoff && !hasNotSentTurn && !hasNotSentUserMsg && openTurn == "" && includedCompleted > 0 && len(completedTurnOrder) >= includedCompleted {
 		plan.canNativeTurnFork = true
 		plan.dropTurnsFromEnd = len(completedTurnOrder) - includedCompleted
 	}
 
-	// Compute Pi message indices for non-tip JSONL slicing.
-	if !plan.isTip {
+	// Compute Pi message indices for non-tip JSONL slicing only when root
+	// messages map 1:1 to Pi JSONL entries without handoff, not_sent, or
+	// synthetic subagent-wake drift.
+	if !plan.isTip && !hasPriorHandoff && !hasNotSentUserMsg && !hasSubagentWake {
 		if mode == domain.ForkAnchorModeBefore && anchor.role == "user" {
 			userIdx := 0
 			for i := 0; i < anchorIdx; i++ {

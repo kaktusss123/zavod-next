@@ -28,6 +28,7 @@ type forkCapableDriver struct {
 	forkReqs   []domain.NativeForkRequest
 	forkResult string
 	forkErr    error
+	onFork     func()
 }
 
 func (d *forkCapableDriver) ForkNativeSession(_ context.Context, req domain.NativeForkRequest) (domain.NativeForkResult, error) {
@@ -35,7 +36,11 @@ func (d *forkCapableDriver) ForkNativeSession(_ context.Context, req domain.Nati
 	d.forkReqs = append(d.forkReqs, req)
 	res := d.forkResult
 	err := d.forkErr
+	hook := d.onFork
 	d.forkMu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	if err != nil {
 		return domain.NativeForkResult{}, err
 	}
@@ -353,6 +358,132 @@ func TestForkSessionHTTPAndEngine(t *testing.T) {
 		})
 		if !errors.Is(err, domain.ErrUnsupportedCapability) {
 			t.Fatalf("legacy peer ForkSession err = %v, want ErrUnsupportedCapability", err)
+		}
+	})
+
+	t.Run("pending delta handoff brief disables native fork and falls back to compiled handoff", func(t *testing.T) {
+		ctx := context.Background()
+		pendingSess, _, _, pendingU2Seq, _, _ := seedTwoTurnSession(t, st, eng, "pi")
+		// Simulate an unconsumed delta handoff brief on a session that also has a NativeSessionID.
+		if _, _, err := st.CommitSessionHandoff(ctx, domain.CommitSessionHandoffCmd{
+			SessionID:          pendingSess.ID,
+			FromHarness:        "pi",
+			FromNativeID:       "native-src-1",
+			ToHarness:          "agy",
+			ToNativeID:         "native-agy-delta",
+			ToModelID:          "pro",
+			PendingHandoffPath: "handoffs/pending-brief.md",
+			EventPayload: domain.HandoffEventPayload{
+				Kind:        domain.StreamEventKindHandoff,
+				FromHarness: "pi",
+				ToHarness:   "agy",
+				Strategy:    domain.HandoffStrategyDelta,
+			},
+		}); err != nil {
+			t.Fatalf("CommitSessionHandoff: %v", err)
+		}
+		agyDrv.forkMu.Lock()
+		agyDrv.forkErr = nil
+		agyDrv.forkResult = "should-not-be-used"
+		agyDrv.forkReqs = nil
+		agyDrv.forkMu.Unlock()
+		defer func() {
+			agyDrv.forkMu.Lock()
+			agyDrv.forkErr = domain.ErrUnsupportedCapability
+			agyDrv.forkResult = ""
+			agyDrv.forkMu.Unlock()
+		}()
+
+		rec, resp := postForkHTTP(t, handler, nodeID, pendingSess.ID, api.ForkSessionRequest{
+			AnchorSeq: pendingU2Seq,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if resp.Strategy != api.ForkStrategyHandoff {
+			t.Fatalf("strategy = %q, want handoff when source has pending handoff brief", resp.Strategy)
+		}
+		agyDrv.forkMu.Lock()
+		called := len(agyDrv.forkReqs)
+		agyDrv.forkMu.Unlock()
+		if called != 0 {
+			t.Fatalf("expected ForkNativeSession not to be called when PendingHandoffPath is non-empty, got %d", called)
+		}
+	})
+
+	t.Run("concurrent source event during native fork triggers TOCTOU fallback to handoff", func(t *testing.T) {
+		ctx := context.Background()
+		raceSess, _, _, _, raceA2Seq, _ := seedTwoTurnSession(t, st, eng, "pi")
+
+		piDrv.forkMu.Lock()
+		piDrv.onFork = func() {
+			raw, _ := json.Marshal(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: "Concurrent turn started",
+			})
+			_, _ = st.AppendEvents(ctx, raceSess.ID, []domain.NewStreamEvent{{
+				TurnID:      "turn-3",
+				Kind:        domain.StreamEventKindMessage,
+				PayloadJSON: raw,
+				CreatedAt:   time.Now().UTC(),
+			}})
+		}
+		piDrv.forkMu.Unlock()
+		defer func() {
+			piDrv.forkMu.Lock()
+			piDrv.onFork = nil
+			piDrv.forkMu.Unlock()
+		}()
+
+		rec, resp := postForkHTTP(t, handler, nodeID, raceSess.ID, api.ForkSessionRequest{
+			AnchorSeq: raceA2Seq,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if resp.Strategy != api.ForkStrategyHandoff {
+			t.Fatalf("strategy = %q, want handoff fallback after concurrent source mutation", resp.Strategy)
+		}
+	})
+
+	t.Run("secret-marked tool calls are excluded from copied fork events and handoff brief", func(t *testing.T) {
+		ctx := context.Background()
+		secSess, _, _, _, _, _ := seedTwoTurnSession(t, st, eng, "pi")
+		secretToolRaw, _ := json.Marshal(domain.ToolCallEventPayload{
+			Kind:       domain.StreamEventKindToolCall,
+			ToolCallID: "tc-secret",
+			Name:       "read",
+			Category:   domain.ToolCallCategoryRead,
+			Status:     domain.ToolCallStatusCompleted,
+			Summary:    "SUPER_SECRET_TOKEN_VALUE",
+			SecretFile: &domain.SecretFileRef{ID: "sec-1", Name: ".env", SizeBytes: 42},
+		})
+		finalMsgRaw, _ := json.Marshal(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "a-after-secret", Text: "Done safely",
+		})
+		appended, err := st.AppendEvents(ctx, secSess.ID, []domain.NewStreamEvent{
+			{TurnID: "turn-3", Kind: domain.StreamEventKindToolCall, PayloadJSON: secretToolRaw, CreatedAt: time.Now().UTC()},
+			{TurnID: "turn-3", Kind: domain.StreamEventKindMessage, PayloadJSON: finalMsgRaw, CreatedAt: time.Now().UTC()},
+		})
+		if err != nil {
+			t.Fatalf("AppendEvents: %v", err)
+		}
+
+		targetHarness := "agy"
+		rec, resp := postForkHTTP(t, handler, nodeID, secSess.ID, api.ForkSessionRequest{
+			AnchorSeq: appended[1].Seq,
+			Harness:   &targetHarness,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		}
+		snap, err := st.ReadSessionSnapshot(ctx, resp.Session.Id)
+		if err != nil {
+			t.Fatalf("ReadSessionSnapshot: %v", err)
+		}
+		for _, ev := range snap.Events {
+			if strings.Contains(string(ev.PayloadJSON), "SUPER_SECRET_TOKEN_VALUE") {
+				t.Fatalf("secret tool payload leaked into forked session events: %s", string(ev.PayloadJSON))
+			}
 		}
 	})
 }

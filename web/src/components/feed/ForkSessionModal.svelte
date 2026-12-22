@@ -1,11 +1,14 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
+  import { untrack } from "svelte";
   import type { Capabilities } from "../../gen/client.js";
   import type { XRayMessage } from "../../lib/xray.js";
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
 
   export interface ForkModalTarget {
+    readonly nodeId: string;
+    readonly sessionId: string;
     readonly message: XRayMessage;
     readonly isTip: boolean;
   }
@@ -81,9 +84,11 @@
 
   $effect(() => {
     if (!target) return;
-    const base = sourceTitle.trim() || "Новая сессия";
-    titleDraft = `${base} (ветка)`;
-    selectedHarness = sourceHarness;
+    untrack(() => {
+      const base = sourceTitle.trim() || "Новая сессия";
+      titleDraft = `${base} (ветка)`;
+      selectedHarness = sourceHarness;
+    });
   });
 
   function handleSubmit(event: SubmitEvent): void {

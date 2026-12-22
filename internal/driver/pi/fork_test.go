@@ -178,4 +178,37 @@ func TestPiForkNativeSession(t *testing.T) {
 			t.Fatalf("err = %v, want ErrUnsupportedCapability", err)
 		}
 	})
+
+	t.Run("rejects empty anchor text and accepts Attached file suffix", func(t *testing.T) {
+		_, err := drv.ForkNativeSession(context.Background(), domain.NativeForkRequest{
+			SourceNativeSessionID: srcFile,
+			SourceWorkspaceDir:    srcWS,
+			TargetWorkspaceDir:    dstWS,
+			PiCutBeforeUserIndex:  1,
+			PiCutBeforeUserText:   "",
+			PiCutAfterAsstIndex:   -1,
+		})
+		if !errors.Is(err, domain.ErrUnsupportedCapability) {
+			t.Fatalf("empty text anchor err = %v, want ErrUnsupportedCapability", err)
+		}
+
+		attWS := t.TempDir()
+		attFile := writeTestPiJSONL(t, attWS, []map[string]any{
+			{"type": "session", "version": 3, "id": "sess-att", "timestamp": "2026-12-22T10:00:00Z", "cwd": attWS},
+			{"type": "message", "id": "u1", "parentId": nil, "message": map[string]any{"role": "user", "content": "Hello"}},
+			{"type": "message", "id": "a1", "parentId": "u1", "message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "Hi"}}}},
+			{"type": "message", "id": "u2", "parentId": "a1", "message": map[string]any{"role": "user", "content": "Check this\nAttached file: uploads/spec.txt"}},
+		})
+		res, err := drv.ForkNativeSession(context.Background(), domain.NativeForkRequest{
+			SourceNativeSessionID: attFile,
+			SourceWorkspaceDir:    attWS,
+			TargetWorkspaceDir:    dstWS,
+			PiCutBeforeUserIndex:  1,
+			PiCutBeforeUserText:   "Check this",
+			PiCutAfterAsstIndex:   -1,
+		})
+		if err != nil || res.NativeSessionID == "" {
+			t.Fatalf("ForkNativeSession(attached suffix) = (%+v, %v), want native forked file", res, err)
+		}
+	})
 }

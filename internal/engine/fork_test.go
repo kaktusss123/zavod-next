@@ -150,4 +150,76 @@ func TestPlanForkCutoff(t *testing.T) {
 			t.Fatalf("expected error for synthetic message anchor")
 		}
 	})
+
+	t.Run("prior handoff disables non-tip native rollback and Pi index slicing", func(t *testing.T) {
+		withHandoff := append([]domain.StreamEvent(nil), events[:5]...)
+		withHandoff = append(withHandoff, mustForkEvent(t, 50, "", domain.StreamEventKindHandoff, domain.HandoffEventPayload{
+			Kind: domain.StreamEventKindHandoff, FromHarness: "agy", ToHarness: "codex", Strategy: domain.HandoffStrategyFull,
+		}))
+		for _, ev := range events[5:] {
+			cp := ev
+			cp.Seq += 50
+			withHandoff = append(withHandoff, cp)
+		}
+		plan, err := planForkCutoff(withHandoff, 56, "")
+		if err != nil {
+			t.Fatalf("planForkCutoff: %v", err)
+		}
+		if plan.canNativeTurnFork || plan.piCutBeforeUserIndex != -1 {
+			t.Fatalf("expected non-tip native fork disabled after prior handoff, got %+v", plan)
+		}
+	})
+
+	t.Run("not_sent turn and subagent wake disable non-tip native rollback and Pi slicing", func(t *testing.T) {
+		withNotSent := append([]domain.StreamEvent(nil), events...)
+		withNotSent = append(withNotSent, mustForkEvent(t, 12, "t3", domain.StreamEventKindTurn, domain.TurnEventPayload{
+			Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusFailed, DeliveryState: domain.DeliveryStateNotSent,
+		}))
+		plan, err := planForkCutoff(withNotSent, 6, "")
+		if err != nil {
+			t.Fatalf("planForkCutoff(not_sent): %v", err)
+		}
+		if plan.canNativeTurnFork {
+			t.Fatalf("expected canNativeTurnFork=false when not_sent turn exists")
+		}
+
+		withWake := append([]domain.StreamEvent(nil), events...)
+		withWake = append(withWake, mustForkEvent(t, 12, "t3", domain.StreamEventKindMessage, domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "user", Origin: domain.MessageOriginSubagentWake, Text: "Child finished",
+		}))
+		planWake, err := planForkCutoff(withWake, 6, "")
+		if err != nil {
+			t.Fatalf("planForkCutoff(wake): %v", err)
+		}
+		if planWake.piCutBeforeUserIndex != -1 {
+			t.Fatalf("expected Pi non-tip slicing disabled when subagent_wake exists, got %d", planWake.piCutBeforeUserIndex)
+		}
+	})
+
+	t.Run("exact firstSeq wins over range overlap for interleaved messageId deltas", func(t *testing.T) {
+		interleaved := []domain.StreamEvent{
+			mustForkEvent(t, 1, "t1", domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: "Go",
+			}),
+			mustForkEvent(t, 2, "t1", domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Text: "A1", Delta: true,
+			}),
+			mustForkEvent(t, 3, "t1", domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m2", Text: "B1", Delta: true,
+			}),
+			mustForkEvent(t, 4, "t1", domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1", Text: "A1A2", Delta: false,
+			}),
+			mustForkEvent(t, 5, "t1", domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m2", Text: "B1B2", Delta: false,
+			}),
+		}
+		plan, err := planForkCutoff(interleaved, 3, domain.ForkAnchorModeAfter)
+		if err != nil {
+			t.Fatalf("planForkCutoff(interleaved): %v", err)
+		}
+		if plan.cutoffSeq != 5 {
+			t.Fatalf("cutoffSeq = %d, want 5 (m2 lastSeq, not m1)", plan.cutoffSeq)
+		}
+	})
 }

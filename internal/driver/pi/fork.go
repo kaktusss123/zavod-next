@@ -299,8 +299,10 @@ func inspectPiMessage(raw json.RawMessage) (role, text string, hasToolCall bool)
 func piAnchorTextCompatible(expected, actual string) bool {
 	exp := strings.TrimSpace(expected)
 	if exp == "" {
-		return true
+		// Attachment-only messages have no text anchor to verify index alignment safely;
+		// fall back to compiled handoff rather than risking slicing at the wrong entry.
+		return false
 	}
 	act := strings.TrimSpace(actual)
-	return act == exp || strings.HasSuffix(act, exp)
+	return act == exp || strings.HasPrefix(act, exp+"\nAttached file:")
 }
