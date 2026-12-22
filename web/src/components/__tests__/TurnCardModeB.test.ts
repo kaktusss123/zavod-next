@@ -133,7 +133,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     expect(copyBtn).not.toBeNull();
     expect(copyBtn.getAttribute("title")).toBeNull();
     expect(timeEl).not.toBeNull();
-    expect(timeEl.getAttribute("datetime")).toBe(expectedHm);
+    expect(timeEl.getAttribute("datetime")).toBe(ts);
     expect(timeEl.getAttribute("aria-label")).toBe(`Время сообщения ${expectedHm}`);
     expect(timeEl.textContent?.trim()).toBe(expectedHm);
 

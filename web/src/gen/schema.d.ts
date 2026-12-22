@@ -894,6 +894,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/fork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a new top-level session branching from a user message or assistant reply in an existing session */
+        post: operations["forkSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}": {
         parameters: {
             query?: never;
@@ -1217,6 +1234,8 @@ export interface components {
             supportsSessionReadApi?: boolean;
             /** @description Explicit confirmation from the owning node that it supports in-place cross-agent session handoff via `POST /api/nodes/{nodeId}/sessions/{id}/handoff`. */
             supportsSessionHandoff?: boolean;
+            /** @description Explicit confirmation from the owning node that it supports branching a new session from a message via `POST /api/nodes/{nodeId}/sessions/{id}/fork`. */
+            supportsSessionFork?: boolean;
             /** @description Explicit confirmation from the owning node that it supports hidden subagent sessions (`kind=subagent`) and external subagent stream metadata. */
             supportsSubagentSessions?: boolean;
             /** @description Explicit confirmation from the owning node that saved model, thinking level, and service tier changes apply automatically on the next turn without restarting the live harness process. */
@@ -2322,6 +2341,42 @@ export interface components {
             strategy: components["schemas"]["HandoffStrategy"];
             /** @description Session-relative path to the full redacted Markdown transcript written for this handoff. */
             transcriptPath: string;
+            includedMessages: number;
+            omittedMessages: number;
+        };
+        /**
+         * @description Whether to branch strictly before the anchor message (default for user messages, prefilling its text) or inclusively after the anchor message (default for assistant replies).
+         * @enum {string}
+         */
+        ForkAnchorMode: "before" | "after";
+        /**
+         * @description Whether the forked session cloned native harness state directly, compiled a budgeted handoff brief, or started empty before the first prompt.
+         * @enum {string}
+         */
+        ForkStrategy: "native" | "handoff" | "empty";
+        ForkSessionRequest: {
+            /**
+             * Format: int64
+             * @description Sequence number (`seq`) of the root-stream user or assistant message to fork from.
+             */
+            anchorSeq: number;
+            mode?: components["schemas"]["ForkAnchorMode"];
+            /** @description Optional explicit title for the forked session. */
+            title?: string;
+            /** @description Optional target harness override; defaults to the source session's harness. */
+            harness?: string;
+            modelId?: string;
+            thinkingLevel?: string;
+            serviceTier?: string;
+            permissionMode?: string;
+        };
+        ForkSessionResponse: {
+            session: components["schemas"]["Session"];
+            strategy: components["schemas"]["ForkStrategy"];
+            /** @description Original user message text to prefill into the new session's composer when branching before a user message. */
+            prefillText?: string;
+            /** @description Session-relative path to the compiled Markdown transcript when `strategy` is `handoff`. */
+            transcriptPath?: string;
             includedMessages: number;
             omittedMessages: number;
         };
@@ -5326,6 +5381,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HandoffSessionResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    forkSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForkSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Forked session created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForkSessionResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -522,15 +522,17 @@ func (e *Engine) ensureDriverSessionWithHandoffFallback(
 }
 
 type compileHandoffRequest struct {
-	sess          domain.Session
-	fromHarness   string
-	fromModelID   string
-	toHarness     string
-	toModelID     string
-	strategy      domain.HandoffStrategy
-	afterSeq      int64
-	excludeTurnID string
-	budgetBytes   int
+	sess               domain.Session
+	fromHarness        string
+	fromModelID        string
+	toHarness          string
+	toModelID          string
+	strategy           domain.HandoffStrategy
+	afterSeq           int64
+	upToSeq            int64
+	targetWorkspaceDir string
+	excludeTurnID      string
+	budgetBytes        int
 }
 
 type compiledHandoff struct {
@@ -549,9 +551,32 @@ func (e *Engine) compileAndWriteHandoff(
 	if err != nil {
 		return compiledHandoff{}, "", "", err
 	}
-	latestPlan, err := e.handoffStore.ReadLatestSessionPlan(ctx, req.sess.ID)
-	if err != nil {
-		return compiledHandoff{}, "", "", err
+	var latestPlan *domain.PlanEventPayload
+	if req.upToSeq > 0 {
+		filtered := events[:0]
+		for _, ev := range events {
+			if ev.Seq > req.upToSeq {
+				break
+			}
+			filtered = append(filtered, ev)
+			if ev.Kind == domain.StreamEventKindPlan && !domain.HasSecretMarkerJSON(ev.PayloadJSON) {
+				var p domain.PlanEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+					if len(p.Entries) > 0 {
+						cp := p
+						latestPlan = &cp
+					} else {
+						latestPlan = nil
+					}
+				}
+			}
+		}
+		events = filtered
+	} else {
+		latestPlan, err = e.handoffStore.ReadLatestSessionPlan(ctx, req.sess.ID)
+		if err != nil {
+			return compiledHandoff{}, "", "", err
+		}
 	}
 	projects, err := e.store.ListProjects(ctx, req.sess.ID)
 	if err != nil {
@@ -594,8 +619,12 @@ func (e *Engine) compileAndWriteHandoff(
 		budgetBytes:       req.budgetBytes,
 	})
 
+	writeDir := req.sess.WorkspaceDir
+	if strings.TrimSpace(req.targetWorkspaceDir) != "" {
+		writeDir = req.targetWorkspaceDir
+	}
 	briefRelPath, writtenTranscriptPath, err := e.handoffStorage.WriteHandoffFiles(
-		req.sess.WorkspaceDir,
+		writeDir,
 		handoffID,
 		[]byte(compiled.brief),
 		[]byte(compiled.transcript),

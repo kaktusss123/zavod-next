@@ -7,6 +7,7 @@
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
+  import type { SidebarPendingLaunch } from "../../lib/firstSendState.js";
   import { computeSidebarSignals } from "../../lib/sessionList.js";
   import {
     captureSidebarFocusRecovery,
@@ -19,6 +20,7 @@
     filterSidebarSessions,
     groupByWait,
     findDetachedArchiveErrors,
+    projectSessionsByNode,
   } from "../../lib/sidebarListView.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import {
@@ -52,6 +54,8 @@
     preferences?: PreferencesStore;
     updates?: UpdatesStore;
     quotas?: QuotasStore;
+    sessionsByNodeOverride?: Readonly<Record<string, readonly SessionSummary[]>>;
+    pendingLaunches?: readonly SidebarPendingLaunch[];
     draftNodeId?: string | null;
     isPhone?: boolean;
     onOpenCreate: (triggerEl?: HTMLElement | null) => void;
@@ -64,6 +68,10 @@
       sessionId: string,
       options?: { readonly preserveSnooze?: boolean },
     ) => void;
+    onArchiveSession?: (item: SessionSummary) => void;
+    onRestoreSession?: (item: SessionSummary) => void;
+    onRetryPendingLaunch?: (createCommandId: string) => void;
+    onDismissPendingLaunch?: (createCommandId: string) => void;
     onCollapse?: () => void;
     onUndoArchive?: () => void;
     onDismissUndoToast?: () => void;
@@ -83,6 +91,8 @@
     preferences,
     updates,
     quotas,
+    sessionsByNodeOverride,
+    pendingLaunches = [],
     draftNodeId = null,
     isPhone = false,
     onOpenCreate,
@@ -91,6 +101,10 @@
     onOpenSettings,
     onOpenUpdates,
     onSelectSession,
+    onArchiveSession,
+    onRestoreSession,
+    onRetryPendingLaunch,
+    onDismissPendingLaunch,
     onCollapse,
     onUndoArchive,
     onDismissUndoToast,
@@ -154,10 +168,18 @@
 
   const wsConnected = $derived(ws.status === "connected");
   let signalsOnly = $state(false);
+  const effectiveSessionsByNode = $derived(
+    sessionsByNodeOverride ??
+      projectSessionsByNode({
+        sessionsByNode: shell.sessionsByNode,
+        pendingArchiveActions: archive.pendingActionByKey,
+        pendingLaunches,
+      }),
+  );
   const signals = $derived(
     computeSidebarSignals(
       shell.nodeList,
-      shell.sessionsByNode,
+      effectiveSessionsByNode,
       ws.status,
       shell.nodeSummarySynced,
       snooze ? (nodeId, sessionId) => snooze.get(nodeId, sessionId) !== null : undefined,
@@ -177,7 +199,7 @@
   const sessionLists = $derived(
     buildSidebarSessionLists(
       shell.nodeList,
-      shell.sessionsByNode,
+      effectiveSessionsByNode,
       archive.selectedNodeFilter,
     ),
   );
@@ -564,7 +586,11 @@
       archive.archiveExpanded = false;
     }
     captureActionFocus(triggerEl);
-    void archive.requestArchive(item);
+    if (onArchiveSession) {
+      onArchiveSession(item);
+    } else {
+      void archive.requestArchive(item);
+    }
   }
 
   function handleRestoreItem(
@@ -573,7 +599,15 @@
   ): void {
     snooze?.dismissUndo();
     captureActionFocus(triggerEl, archivedSessions.length <= 1);
+    if (onRestoreSession) {
+      onRestoreSession(item);
+      return;
+    }
     void archive.requestRestore(item);
+    if (archive.getPendingAction(item.nodeId, item.id) === "restore") {
+      archive.closeArchiveDrawer();
+      onSelectSession(item.nodeId, item.id);
+    }
   }
 
   function handleToggleSearch(): void {
@@ -650,12 +684,15 @@
     {isPhone}
     {archive}
     {snooze}
+    {pendingLaunches}
     isTitleGenerating={(nodeId, sessionId) => session.isTitleGenerating(nodeId, sessionId)}
     {showStatusGaps}
     gapClass="flex flex-col gap-[0.375rem]"
     onSelect={onSelectSession}
     onArchive={handleArchiveItem}
     onRestore={handleRestoreItem}
+    {onRetryPendingLaunch}
+    {onDismissPendingLaunch}
   />
 {/snippet}
 

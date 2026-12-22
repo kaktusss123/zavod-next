@@ -394,6 +394,7 @@ func (s *Session) onTurnStarted(ctx context.Context, params json.RawMessage) {
 	s.emitTurn(ctx, streamID, n.Turn.ID, domain.TurnEventPayload{
 		Kind:            domain.StreamEventKindTurn,
 		Status:          domain.TurnStatusStarted,
+		NativeTurnID:    n.Turn.ID,
 		RuntimeSettings: runtimeSettings,
 	})
 }
@@ -437,6 +438,7 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 	payload := domain.TurnEventPayload{
 		Kind:              domain.StreamEventKindTurn,
 		Status:            status,
+		NativeTurnID:      n.Turn.ID,
 		OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed,
 		Usage:             s.takeTurnUsage(n.ThreadID, n.Turn.ID),
 		RuntimeSettings:   runtimeSettings,

@@ -787,6 +787,45 @@ func (e ForgeProvider) Valid() bool {
 	}
 }
 
+// Defines values for ForkAnchorMode.
+const (
+	ForkAnchorModeAfter  ForkAnchorMode = "after"
+	ForkAnchorModeBefore ForkAnchorMode = "before"
+)
+
+// Valid indicates whether the value is a known member of the ForkAnchorMode enum.
+func (e ForkAnchorMode) Valid() bool {
+	switch e {
+	case ForkAnchorModeAfter:
+		return true
+	case ForkAnchorModeBefore:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ForkStrategy.
+const (
+	ForkStrategyEmpty   ForkStrategy = "empty"
+	ForkStrategyHandoff ForkStrategy = "handoff"
+	ForkStrategyNative  ForkStrategy = "native"
+)
+
+// Valid indicates whether the value is a known member of the ForkStrategy enum.
+func (e ForkStrategy) Valid() bool {
+	switch e {
+	case ForkStrategyEmpty:
+		return true
+	case ForkStrategyHandoff:
+		return true
+	case ForkStrategyNative:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GuardedArchiveAction.
 const (
 	GuardedArchiveActionHide    GuardedArchiveAction = "hide"
@@ -3176,6 +3215,47 @@ type ForgeProviderStatus struct {
 	Version      *string           `json:"version,omitempty"`
 }
 
+// ForkAnchorMode Whether to branch strictly before the anchor message (default for user messages, prefilling its text) or inclusively after the anchor message (default for assistant replies).
+type ForkAnchorMode string
+
+// ForkSessionRequest defines model for ForkSessionRequest.
+type ForkSessionRequest struct {
+	// AnchorSeq Sequence number (`seq`) of the root-stream user or assistant message to fork from.
+	AnchorSeq int64 `json:"anchorSeq"`
+
+	// Harness Optional target harness override; defaults to the source session's harness.
+	Harness *string `json:"harness,omitempty"`
+
+	// Mode Whether to branch strictly before the anchor message (default for user messages, prefilling its text) or inclusively after the anchor message (default for assistant replies).
+	Mode           *ForkAnchorMode `json:"mode,omitempty"`
+	ModelId        *string         `json:"modelId,omitempty"`
+	PermissionMode *string         `json:"permissionMode,omitempty"`
+	ServiceTier    *string         `json:"serviceTier,omitempty"`
+	ThinkingLevel  *string         `json:"thinkingLevel,omitempty"`
+
+	// Title Optional explicit title for the forked session.
+	Title *string `json:"title,omitempty"`
+}
+
+// ForkSessionResponse defines model for ForkSessionResponse.
+type ForkSessionResponse struct {
+	IncludedMessages int `json:"includedMessages"`
+	OmittedMessages  int `json:"omittedMessages"`
+
+	// PrefillText Original user message text to prefill into the new session's composer when branching before a user message.
+	PrefillText *string `json:"prefillText,omitempty"`
+	Session     Session `json:"session"`
+
+	// Strategy Whether the forked session cloned native harness state directly, compiled a budgeted handoff brief, or started empty before the first prompt.
+	Strategy ForkStrategy `json:"strategy"`
+
+	// TranscriptPath Session-relative path to the compiled Markdown transcript when `strategy` is `handoff`.
+	TranscriptPath *string `json:"transcriptPath,omitempty"`
+}
+
+// ForkStrategy Whether the forked session cloned native harness state directly, compiled a budgeted handoff brief, or started empty before the first prompt.
+type ForkStrategy string
+
 // GuardedArchive Conditional archive command verified against the owning node's latest committed session revision (`seq`).
 // Must be sent alone in `PatchSessionRequest` (mutually exclusive with `archived` and all metadata fields).
 // `confirm: true` is valid only when `action` is `hide`.
@@ -3522,6 +3602,9 @@ type NodeInfo struct {
 
 	// SupportsServerSnooze Explicit confirmation from the owning node that it persists session snooze in SQLite, synchronizes it via `shell` snapshots/deltas, and runs server-side wake timers and auto-wake. Omission or false indicates an older node where clients fall back to local browser snooze.
 	SupportsServerSnooze *bool `json:"supportsServerSnooze,omitempty"`
+
+	// SupportsSessionFork Explicit confirmation from the owning node that it supports branching a new session from a message via `POST /api/nodes/{nodeId}/sessions/{id}/fork`.
+	SupportsSessionFork *bool `json:"supportsSessionFork,omitempty"`
 
 	// SupportsSessionHandoff Explicit confirmation from the owning node that it supports in-place cross-agent session handoff via `POST /api/nodes/{nodeId}/sessions/{id}/handoff`.
 	SupportsSessionHandoff *bool `json:"supportsSessionHandoff,omitempty"`
@@ -5431,6 +5514,9 @@ type SetSessionChangeRequestLinkJSONRequestBody = SetSessionChangeRequestLinkReq
 
 // RespondDialogJSONRequestBody defines body for RespondDialog for application/json ContentType.
 type RespondDialogJSONRequestBody = RespondDialogRequest
+
+// ForkSessionJSONRequestBody defines body for ForkSession for application/json ContentType.
+type ForkSessionJSONRequestBody = ForkSessionRequest
 
 // HandoffSessionJSONRequestBody defines body for HandoffSession for application/json ContentType.
 type HandoffSessionJSONRequestBody = HandoffSessionRequest
@@ -7470,6 +7556,9 @@ type ServerInterface interface {
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
 	SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams)
+	// ForkSession Create a new top-level session branching from a user message or assistant reply in an existing session
+	// (POST /api/nodes/{nodeId}/sessions/{id}/fork)
+	ForkSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
 	// HandoffSession Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief
 	// (POST /api/nodes/{nodeId}/sessions/{id}/handoff)
 	HandoffSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId)
@@ -7799,6 +7888,12 @@ func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, n
 // SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 // (GET /api/nodes/{nodeId}/sessions/{id}/files)
 func (_ Unimplemented) SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ForkSession Create a new top-level session branching from a user message or assistant reply in an existing session
+// (POST /api/nodes/{nodeId}/sessions/{id}/fork)
+func (_ Unimplemented) ForkSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -9709,6 +9804,41 @@ func (siw *ServerInterfaceWrapper) SearchSessionFiles(w http.ResponseWriter, r *
 	handler.ServeHTTP(w, r)
 }
 
+// ForkSession operation middleware
+func (siw *ServerInterfaceWrapper) ForkSession(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ForkSession(w, r, nodeId, id)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // HandoffSession operation middleware
 func (siw *ServerInterfaceWrapper) HandoffSession(w http.ResponseWriter, r *http.Request) {
 
@@ -11223,6 +11353,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/handoff", wrapper.HandoffSession)
+	})
+	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/fork", wrapper.ForkSession)
 	})
 	r.Group(func(r chi.Router) {
 		r.Post(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}", wrapper.RespondDialog)
@@ -15134,6 +15267,116 @@ func (response SearchSessionFiles503JSONResponse) VisitSearchSessionFilesRespons
 	return err
 }
 
+type ForkSessionRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Body   *ForkSessionJSONRequestBody
+}
+
+type ForkSessionResponseObject interface {
+	VisitForkSessionResponse(w http.ResponseWriter) error
+}
+
+type ForkSession201JSONResponse ForkSessionResponse
+
+func (response ForkSession201JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(201)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ForkSession400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ForkSession400JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ForkSession401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ForkSession401JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ForkSession404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ForkSession404JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ForkSession409JSONResponse struct{ ConflictJSONResponse }
+
+func (response ForkSession409JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ConflictJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(409)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ForkSession502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ForkSession502JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ForkSession503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ForkSession503JSONResponse) VisitForkSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type HandoffSessionRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -18310,6 +18553,9 @@ type StrictServerInterface interface {
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
 	SearchSessionFiles(ctx context.Context, request SearchSessionFilesRequestObject) (SearchSessionFilesResponseObject, error)
+	// ForkSession Create a new top-level session branching from a user message or assistant reply in an existing session
+	// (POST /api/nodes/{nodeId}/sessions/{id}/fork)
+	ForkSession(ctx context.Context, request ForkSessionRequestObject) (ForkSessionResponseObject, error)
 	// HandoffSession Switch a session's active harness in place while preserving workspace state and compiling a budgeted handoff brief
 	// (POST /api/nodes/{nodeId}/sessions/{id}/handoff)
 	HandoffSession(ctx context.Context, request HandoffSessionRequestObject) (HandoffSessionResponseObject, error)
@@ -19614,6 +19860,40 @@ func (sh *strictHandler) SearchSessionFiles(w http.ResponseWriter, r *http.Reque
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SearchSessionFilesResponseObject); ok {
 		if err := validResponse.VisitSearchSessionFilesResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ForkSession operation middleware
+func (sh *strictHandler) ForkSession(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId) {
+	var request ForkSessionRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+
+	var body ForkSessionJSONRequestBody
+	if err := runtime.BindJSONBody(r, &body); err != nil {
+		sh.options.RequestErrorHandlerFunc(w, r, fmt.Errorf("can't decode JSON body: %w", err))
+		return
+	}
+	request.Body = &body
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ForkSession(ctx, request.(ForkSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ForkSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ForkSessionResponseObject); ok {
+		if err := validResponse.VisitForkSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

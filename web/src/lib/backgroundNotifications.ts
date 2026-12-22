@@ -47,39 +47,198 @@ export async function requestBrowserNotificationPermission(): Promise<
   }
 }
 
-/**
- * Plays a gentle two-note sine chime via Web Audio API without external audio
- * assets. Silently no-ops if Web Audio is unavailable or blocked by autoplay policy.
- */
-export function playSubtleNotificationChime(kind: NotificationEventKind): void {
-  if (typeof window === "undefined") return;
-  const AudioCtx =
+export function isPageInBackground(
+  doc: Pick<Document, "hidden" | "hasFocus"> | null =
+    typeof document !== "undefined" ? document : null,
+): boolean {
+  if (!doc) return false;
+  return doc.hidden || (typeof doc.hasFocus === "function" && !doc.hasFocus());
+}
+
+const CHIME_PEAK_GAIN = 0.14;
+const AUDIO_RESUME_TIMEOUT_MS = 300;
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getAudioContextConstructor(): typeof AudioContext | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (
     window.AudioContext ||
-    (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AudioCtx) return;
+    (window as Window & { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext
+  );
+}
+
+function getOrCreateAudioContext(): AudioContext | null {
+  const AudioCtx = getAudioContextConstructor();
+  if (!AudioCtx) return null;
+  if (sharedAudioCtx && sharedAudioCtx.state !== "closed") {
+    return sharedAudioCtx;
+  }
   try {
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const freqs = kind === "error" ? [440, 349.23] : [587.33, 783.99];
-    freqs.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
-      gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
-      gain.gain.exponentialRampToValueAtTime(0.045, now + idx * 0.11 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.18);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.11);
-      osc.stop(now + idx * 0.11 + 0.2);
-    });
-    setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 500);
+    sharedAudioCtx = new AudioCtx();
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Warms up the shared AudioContext during a user gesture so subsequent
+ * background chimes are not blocked in a suspended state by autoplay policy.
+ */
+export function primeNotificationAudio(): void {
+  const ctx = getOrCreateAudioContext();
+  if (!ctx || ctx.state === "running") return;
+  try {
+    void ctx.resume().catch(() => {});
   } catch {
     // Ignore autoplay/audio device restrictions.
   }
+}
+
+/**
+ * Registers capture-phase user-gesture listeners to unlock the shared
+ * AudioContext once, automatically cleaning up as soon as it reaches "running".
+ */
+export function installNotificationAudioUnlock(): () => void {
+  if (typeof window === "undefined" || !getAudioContextConstructor()) {
+    return () => {};
+  }
+  if (sharedAudioCtx?.state === "running") {
+    return () => {};
+  }
+
+  let disposed = false;
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    window.removeEventListener("pointerdown", handleGesture, true);
+    window.removeEventListener("keydown", handleGesture, true);
+  };
+
+  const handleGesture = () => {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) {
+      cleanup();
+      return;
+    }
+    if (ctx.state === "running") {
+      cleanup();
+      return;
+    }
+    try {
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === "running") {
+            cleanup();
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Keep listeners armed for a subsequent gesture.
+    }
+  };
+
+  window.addEventListener("pointerdown", handleGesture, {
+    capture: true,
+    passive: true,
+  });
+  window.addEventListener("keydown", handleGesture, {
+    capture: true,
+    passive: true,
+  });
+  return cleanup;
+}
+
+/** Resets the cached AudioContext between unit tests. */
+export function resetNotificationAudioForTests(): void {
+  const ctx = sharedAudioCtx;
+  sharedAudioCtx = null;
+  if (ctx && ctx.state !== "closed") {
+    try {
+      void ctx.close().catch(() => {});
+    } catch {
+      // Ignore close errors in test mocks.
+    }
+  }
+}
+
+function scheduleNotificationChime(
+  ctx: AudioContext,
+  kind: NotificationEventKind,
+): boolean {
+  try {
+    const now = ctx.currentTime;
+    const freqs = kind === "error" ? [440, 349.23] : [587.33, 783.99];
+    freqs.forEach((freq, idx) => {
+      const start = now + idx * 0.12;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(CHIME_PEAK_GAIN, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore teardown errors on closed contexts.
+        }
+      };
+      osc.start(start);
+      osc.stop(start + 0.26);
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAudioContextRunning(ctx: AudioContext): boolean {
+  return ctx.state === "running";
+}
+
+/**
+ * Plays a gentle two-note sine chime via a shared Web Audio API context without
+ * external audio assets. Resolves to true when scheduled on a running context,
+ * or false if Web Audio is unavailable or blocked by autoplay policy.
+ */
+export async function playSubtleNotificationChime(
+  kind: NotificationEventKind,
+): Promise<boolean> {
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return false;
+
+  if (isAudioContextRunning(ctx)) {
+    return scheduleNotificationChime(ctx, kind);
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      ctx.resume().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, AUDIO_RESUME_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+
+  if (!isAudioContextRunning(ctx)) {
+    return false;
+  }
+  return scheduleNotificationChime(ctx, kind);
 }
 
 /**
@@ -98,7 +257,7 @@ export class BackgroundNotificationTracker {
     sessions: readonly SessionSummary[],
     options: {
       readonly enabled: boolean;
-      readonly isDocumentHidden: boolean;
+      readonly isBackground: boolean;
       readonly isSnoozed: (nodeId: string, sessionId: string) => boolean;
       readonly events?: Readonly<NotificationEvents>;
     },
@@ -119,7 +278,7 @@ export class BackgroundNotificationTracker {
         resultTurnId,
       });
 
-      if (!prev || !options.enabled || !options.isDocumentHidden) {
+      if (!prev || !options.enabled || !options.isBackground) {
         continue;
       }
       if (s.archivedAt || options.isSnoozed(s.nodeId, s.id)) {
@@ -182,12 +341,16 @@ export class BackgroundNotificationTracker {
 export function dispatchBrowserNotification(
   alert: BackgroundAlertEvent,
   options: {
+    readonly notify?: boolean;
     readonly sound: boolean;
     readonly onActivate?: (nodeId: string, sessionId: string) => void;
   },
 ): boolean {
   if (options.sound) {
-    playSubtleNotificationChime(alert.kind);
+    void playSubtleNotificationChime(alert.kind);
+  }
+  if (options.notify === false) {
+    return false;
   }
   if (
     typeof window === "undefined" ||

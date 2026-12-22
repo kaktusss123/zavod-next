@@ -7,6 +7,10 @@
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
+  import ForkSessionModal, {
+    type ForkModalTarget,
+  } from "./components/feed/ForkSessionModal.svelte";
+  import type { XRayMessage } from "./lib/xray.js";
   import StartupChecklist from "./components/feed/StartupChecklist.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
@@ -43,6 +47,8 @@
   import {
     BackgroundNotificationTracker,
     dispatchBrowserNotification,
+    installNotificationAudioUnlock,
+    isPageInBackground,
   } from "./lib/backgroundNotifications.js";
   import { changeRequestEditor, type ChangeRequestEdit, type ChangeRequestEditor } from "./lib/crq.js";
   import {
@@ -74,7 +80,23 @@
     type PaletteItem,
     type SearchPaletteResult,
   } from "./lib/searchPalette.js";
-  import { computeSidebarSignals, sessionAddressKey } from "./lib/sessionList.js";
+  import { getArchiveBlockReason } from "./lib/archivePolicy.js";
+  import { isMacPlatform } from "./lib/composerActions.js";
+  import {
+    computeSidebarSignals,
+    getNodeSummaryFreshness,
+    isPendingLaunchSessionId,
+    parsePendingLaunchCommandId,
+    sessionAddressKey,
+  } from "./lib/sessionList.js";
+  import {
+    buildSidebarSessionLists,
+    hasDraftFailure,
+    hasShellAdvancedSinceSend,
+    pickNextInboxSession,
+    projectSessionsByNode,
+    type OptimisticDispatchedEntry,
+  } from "./lib/sidebarListView.js";
   import {
     SessionNavigationController,
     type NavFileSnapshot,
@@ -96,6 +118,7 @@
   import { resolveClarificationTarget } from "./lib/steerTarget.js";
   import { visualizationReader } from "./lib/visualization.js";
   import { getSessionWriteDisabledReason } from "./lib/writeAccess.js";
+  import type { InputMode } from "./stores/composer.svelte.js";
   import {
     applyNodeAliasesToList,
   } from "./stores/preferences.svelte.js";
@@ -222,15 +245,83 @@
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
+  let forkTarget = $state<ForkModalTarget | null>(null);
+  let forkTriggerEl: HTMLElement | null = null;
+  let forkSubmitting = $state(false);
+  let forkError = $state<string | null>(null);
+
   const hasOpenModal = () =>
     peersModalOpen ||
     settingsModalOpen ||
     updatesModalOpen ||
     paletteOpen ||
     feedPreviewTarget !== null ||
+    forkTarget !== null ||
     changeRequestEdit !== null ||
     app.inspector.viewer.open ||
     app.archive.pendingConfirm !== null;
+
+  function isMessageAtSessionTip(message: XRayMessage): boolean {
+    if (message.role !== "assistant" || rootTurns.length === 0) return false;
+    const lastTurn = rootTurns[rootTurns.length - 1];
+    if (!lastTurn || lastTurn.assistantMessages.length === 0) return false;
+    const lastAsst = lastTurn.assistantMessages[lastTurn.assistantMessages.length - 1];
+    return lastAsst?.seq === message.seq;
+  }
+
+  function handleOpenForkModal(
+    message: XRayMessage,
+    triggerEl: HTMLElement | null,
+  ): void {
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    if (!canForkActiveSession || !nodeId || !sessionId || message.seq <= 0) return;
+    forkTriggerEl = triggerEl;
+    forkError = null;
+    forkSubmitting = false;
+    forkTarget = {
+      nodeId,
+      sessionId,
+      message,
+      isTip: isMessageAtSessionTip(message),
+    };
+  }
+
+  async function handleConfirmFork(params: {
+    title: string;
+    harness: string;
+  }): Promise<void> {
+    const target = forkTarget;
+    const forkSession = app.api.forkSession;
+    if (!target || !forkSession || forkSubmitting) return;
+    const { nodeId, sessionId } = target;
+
+    forkSubmitting = true;
+    forkError = null;
+    try {
+      const res = await forkSession(nodeId, sessionId, {
+        anchorSeq: target.message.seq,
+        mode: target.message.role === "user" ? "before" : "after",
+        ...(params.title ? { title: params.title } : {}),
+        ...(params.harness ? { harness: params.harness } : {}),
+      });
+      if (forkTarget !== target) return;
+      forkSubmitting = false;
+      forkTarget = null;
+      forkTriggerEl = null;
+      if (res.prefillText) {
+        app.composer.setDraftText(nodeId, res.session.id, res.prefillText);
+      }
+      navigation.selectSession(nodeId, res.session.id);
+    } catch (err) {
+      if (forkTarget !== target) return;
+      forkSubmitting = false;
+      forkError =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось создать ответвление";
+    }
+  }
 
   function handlePreviewFeedAttachment(
     att: AttachmentRef,
@@ -541,6 +632,40 @@
       if (handleStopSession()) {
         event.preventDefault();
       }
+      return;
+    }
+
+    // Cmd+E (macOS) / Ctrl+E (Win/Linux) archives the active session and advances to the next inbox session.
+    const archiveMod = isMacPlatform()
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && !event.metaKey;
+    if (archiveMod && !event.shiftKey && (key === "e" || event.code === "KeyE")) {
+      if (event.repeat) return;
+      if (!hasActiveSession || hasBlockingStopLayer()) {
+        return;
+      }
+      const summary = activeSessionSummary;
+      if (!summary || summary.archivedAt) {
+        return;
+      }
+      event.preventDefault();
+      if (app.archive.isInFlight(summary.nodeId, summary.id)) {
+        return;
+      }
+      if (app.archive.isReconciling(summary.nodeId, summary.id)) {
+        navigationNotice = "Дождитесь завершения сверки состояния с узлом.";
+        return;
+      }
+      const block = getArchiveBlockReason(summary, {
+        nodeOnline: activeNode?.state === "online",
+        wsConnected: app.ws.status === "connected",
+        summarySynced: activeNodeSummarySynced,
+      });
+      if (block) {
+        navigationNotice = block.message;
+        return;
+      }
+      handleArchiveSession(summary);
     }
   }
 
@@ -807,6 +932,12 @@
   });
 
   onDestroy(() => {
+    for (const timer of Object.values(optimisticDispatchedTimers)) {
+      clearTimeout(timer);
+    }
+    for (const key of Object.keys(optimisticDispatchedTimers)) {
+      delete optimisticDispatchedTimers[key];
+    }
     if (ownsStores) {
       app.preferences.destroy();
       app.destroy();
@@ -926,6 +1057,10 @@
     if (key !== lastSessionKey) {
       lastSessionKey = key;
       changeRequestEdit = null;
+      forkTarget = null;
+      forkTriggerEl = null;
+      forkError = null;
+      forkSubmitting = false;
       subagentDrawerOpen = false;
       subagentDrawerReturnEl = null;
       if (localSearchOpen && navigation.currentStep?.localSearch?.open !== true) {
@@ -963,6 +1098,18 @@
   let subscriptionError = $derived(app.session.subscriptionError);
   let activeNodeOffline = $derived(
     activeNode?.state === "offline" || subscriptionError === "node_offline",
+  );
+  const canForkActiveSession = $derived(
+    Boolean(
+      app.api.forkSession &&
+        app.session.activeNodeId &&
+        app.session.activeSessionId &&
+        app.session.session &&
+        app.session.session.kind !== "subagent" &&
+        activeNode?.supportsSessionFork === true &&
+        !activeNodeOffline &&
+        app.ws.status === "connected",
+    ),
   );
 
   $effect(() => {
@@ -1147,10 +1294,84 @@
     }
     changeRequestEdit = null;
   }
+  let optimisticDispatchedByKey = $state<Record<string, OptimisticDispatchedEntry>>({});
+  const optimisticDispatchedTimers: Record<string, ReturnType<typeof setTimeout>> =
+    Object.create(null);
+
+  function clearOptimisticDispatched(key: string): void {
+    const timer = optimisticDispatchedTimers[key];
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      delete optimisticDispatchedTimers[key];
+    }
+    if (key in optimisticDispatchedByKey) {
+      const next = { ...optimisticDispatchedByKey };
+      delete next[key];
+      optimisticDispatchedByKey = next;
+    }
+  }
+
+  function recordOptimisticDispatched(
+    nodeId: string,
+    sessionId: string,
+    entry: OptimisticDispatchedEntry,
+  ): void {
+    const key = sessionAddressKey(nodeId, sessionId);
+    const prevTimer = optimisticDispatchedTimers[key];
+    if (prevTimer !== undefined) {
+      clearTimeout(prevTimer);
+    }
+    optimisticDispatchedByKey = { ...optimisticDispatchedByKey, [key]: entry };
+    if (typeof setTimeout === "undefined") return;
+    optimisticDispatchedTimers[key] = setTimeout(() => {
+      delete optimisticDispatchedTimers[key];
+      clearOptimisticDispatched(key);
+    }, 3000);
+  }
+
+  $effect(() => {
+    const sessionsByNode = app.shell.sessionsByNode;
+    const drafts = app.composer.sessionDrafts;
+    const dispatchedEntries = Object.entries(optimisticDispatchedByKey);
+    untrack(() => {
+      for (const [key, entry] of dispatchedEntries) {
+        const draft = drafts[key];
+        if (draft && !draft.submitting && hasDraftFailure(draft)) {
+          clearOptimisticDispatched(key);
+          continue;
+        }
+        // Find matching raw summary across nodes to see if shell has advanced.
+        for (const items of Object.values(sessionsByNode)) {
+          const found = items.find(
+            (item) => sessionAddressKey(item.nodeId, item.id) === key,
+          );
+          if (found) {
+            if (hasShellAdvancedSinceSend(found, entry)) {
+              clearOptimisticDispatched(key);
+            }
+            break;
+          }
+        }
+      }
+      app.archive.reconcileWithShell();
+      app.firstSend.reconcileBackgroundLaunchesWithShell(sessionsByNode);
+    });
+  });
+
+  const projectedSessionsByNode = $derived(
+    projectSessionsByNode({
+      sessionsByNode: app.shell.sessionsByNode,
+      drafts: app.composer.sessionDrafts,
+      pendingArchiveActions: app.archive.pendingActionByKey,
+      pendingLaunches: app.firstSend.pendingSidebarLaunches,
+      recentlyDispatchedKeys: app.firstSend.recentlyDispatchedKeys,
+      optimisticDispatchedByKey,
+    }),
+  );
   const sidebarSignals = $derived(
     computeSidebarSignals(
       app.shell.nodeList,
-      app.shell.sessionsByNode,
+      projectedSessionsByNode,
       app.ws.status,
       app.shell.nodeSummarySynced,
       (nodeId, sessionId) => app.snooze.get(nodeId, sessionId) !== null,
@@ -1579,11 +1800,162 @@
     }
   });
 
+  function isFreshSummaryNode(nodeId: string): boolean {
+    const node = app.shell.getNode(nodeId);
+    return (
+      getNodeSummaryFreshness({
+        wsConnected: app.ws.status === "connected",
+        nodeOnline: node?.state === "online",
+        summarySynced: app.shell.isNodeSummarySynced(nodeId),
+      }) === "fresh"
+    );
+  }
+
+  function getOrderedVisibleActiveSessions(
+    anchorSession?: { readonly nodeId: string; readonly sessionId: string },
+  ): readonly SessionSummary[] {
+    let sourceByNode = projectedSessionsByNode;
+    if (anchorSession) {
+      const rawAnchor = app.shell.getSessionSummary(
+        anchorSession.nodeId,
+        anchorSession.sessionId,
+      );
+      if (rawAnchor && !rawAnchor.archivedAt) {
+        const list = sourceByNode[anchorSession.nodeId] ?? [];
+        sourceByNode = {
+          ...sourceByNode,
+          [anchorSession.nodeId]: list.map((item) =>
+            item.id === anchorSession.sessionId ? rawAnchor : item,
+          ),
+        };
+      }
+    }
+    const { activeSessions } = buildSidebarSessionLists(
+      app.shell.nodeList,
+      sourceByNode,
+      app.archive.selectedNodeFilter,
+    );
+    return activeSessions.filter(
+      (item) => app.snooze.get(item.nodeId, item.id) === null,
+    );
+  }
+
+  function focusComposerSoon(): void {
+    void tick().then(() => {
+      if (
+        !hasOpenModal() &&
+        !layout.hasOpenOverlayDrawer &&
+        isFocusableElement(composerTextareaEl)
+      ) {
+        restoreFocusWithoutTooltip(composerTextareaEl);
+      }
+    });
+  }
+
+  function advanceInbox(
+    excludeNodeId: string,
+    excludeSessionId: string,
+    anchorOrderedSessions?: readonly SessionSummary[],
+    focusComposer = true,
+  ): void {
+    const excludeKey = sessionAddressKey(excludeNodeId, excludeSessionId);
+    const ordered =
+      anchorOrderedSessions ??
+      getOrderedVisibleActiveSessions({
+        nodeId: excludeNodeId,
+        sessionId: excludeSessionId,
+      });
+    const next = pickNextInboxSession(
+      ordered,
+      excludeKey,
+      isFreshSummaryNode,
+      new Set([excludeKey]),
+    );
+    if (next) {
+      handleSelectSession(next.nodeId, next.id);
+      if (focusComposer) {
+        focusComposerSoon();
+      }
+      return;
+    }
+    handleOpenHome();
+  }
+
+  function handleArchiveSession(item: SessionSummary): void {
+    app.snooze.dismissUndo();
+    const isActive =
+      app.session.activeNodeId === item.nodeId &&
+      app.session.activeSessionId === item.id;
+    const anchorList = isActive ? getOrderedVisibleActiveSessions() : undefined;
+    void app.archive.requestArchive(item);
+    if (
+      isActive &&
+      app.archive.getPendingAction(item.nodeId, item.id) === "hide"
+    ) {
+      advanceInbox(item.nodeId, item.id, anchorList, true);
+    }
+  }
+
+  function handleRestoreSession(item: SessionSummary): void {
+    app.snooze.dismissUndo();
+    void app.archive.requestRestore(item);
+    if (app.archive.getPendingAction(item.nodeId, item.id) === "restore") {
+      app.archive.closeArchiveDrawer();
+      handleSelectSession(item.nodeId, item.id);
+    }
+  }
+
+  function handleSessionSubmitStarted(info: {
+    readonly nodeId: string;
+    readonly sessionId: string;
+    readonly mode: InputMode | "continue";
+    readonly advance: boolean;
+  }): void {
+    app.firstSend.dismissBackgroundLaunchForSession(info.nodeId, info.sessionId);
+    const rawSummary = app.shell.getSessionSummary(info.nodeId, info.sessionId);
+    const wasArchived = Boolean(
+      rawSummary?.archivedAt ??
+        (app.session.activeNodeId === info.nodeId &&
+        app.session.activeSessionId === info.sessionId
+          ? app.session.session?.archivedAt
+          : null),
+    );
+    recordOptimisticDispatched(info.nodeId, info.sessionId, {
+      baselineStatus: rawSummary?.status ?? null,
+      baselineResultTurnId: rawSummary?.result?.turnId ?? null,
+      baselineUpdatedAt: rawSummary?.updatedAt ?? null,
+      wasArchived,
+      directSend: info.mode === "send" || info.mode === "continue",
+    });
+    if (wasArchived && app.archive.archiveOpen) {
+      app.archive.closeArchiveDrawer();
+    }
+    if (info.advance) {
+      advanceInbox(info.nodeId, info.sessionId, undefined, true);
+    }
+  }
+
   function handleSelectSession(
     nodeId: string,
     sessionId: string,
     options?: { readonly preserveSnooze?: boolean },
   ): void {
+    if (isPendingLaunchSessionId(sessionId)) {
+      const cmdId = parsePendingLaunchCommandId(sessionId);
+      if (cmdId) {
+        const bgLaunch = app.firstSend.getBackgroundLaunch(cmdId);
+        if (bgLaunch?.phase === "error") {
+          const restored = app.firstSend.restoreBackgroundLaunchToDraft(cmdId);
+          if (!restored) {
+            navigationNotice =
+              "Очистите текущий черновик новой сессии или повторите запуск прямо на карточке.";
+            return;
+          }
+        }
+      }
+      handleOpenHome();
+      return;
+    }
     if (!options?.preserveSnooze) {
       if (app.snooze.get(nodeId, sessionId)) {
         app.snooze.unsnooze(nodeId, sessionId, { silent: true });
@@ -1858,13 +2230,21 @@
     });
   });
 
+  // Warm up the shared AudioContext on the first user gesture while sound is
+  // enabled so background chimes are not blocked in a suspended state.
+  $effect(() => {
+    if (!app.preferences.notificationsSound) return;
+    return installNotificationAudioUnlock();
+  });
+
   // Dispatch background browser notifications and subtle sound when a session
-  // enters attention/error or completes a turn while the tab is hidden, for the
-  // event kinds enabled in node settings. Play at most one chime per batch.
+  // enters attention/error or completes a turn while the tab is hidden or the
+  // window is unfocused, for the event kinds enabled in node settings. Play at
+  // most one chime per batch.
   $effect(() => {
     const byNode = app.shell.sessionsByNode;
-    const enabled = app.preferences.notificationsEnabled;
-    const sound = app.preferences.notificationsSound;
+    const notificationsEnabled = app.preferences.notificationsEnabled;
+    const soundEnabled = app.preferences.notificationsSound;
     const notificationEvents = app.preferences.notificationEvents;
     const allSessions: SessionSummary[] = [];
     for (const sessions of Object.values(byNode)) {
@@ -1874,14 +2254,14 @@
     }
     untrack(() => {
       const events = backgroundNotificationTracker.evaluate(allSessions, {
-        isDocumentHidden: typeof document !== "undefined" ? document.hidden : false,
-        enabled,
+        isBackground: isPageInBackground(),
+        enabled: notificationsEnabled || soundEnabled,
         isSnoozed: (nodeId, sessionId) =>
           app.snooze.get(nodeId, sessionId) !== null,
         events: notificationEvents,
       });
       if (events.length === 0) return;
-      const soundIndex = sound
+      const soundIndex = soundEnabled
         ? (() => {
             const errIdx = events.findIndex((ev) => ev.kind === "error");
             return errIdx >= 0 ? errIdx : 0;
@@ -1889,6 +2269,7 @@
         : -1;
       events.forEach((event, idx) => {
         dispatchBrowserNotification(event, {
+          notify: notificationsEnabled,
           sound: idx === soundIndex,
           onActivate: (nodeId, sessionId) => handleSelectSession(nodeId, sessionId),
         });
@@ -2243,6 +2624,8 @@
       preferences={app.preferences}
       updates={app.updates}
       quotas={app.quotas}
+      sessionsByNodeOverride={projectedSessionsByNode}
+      pendingLaunches={app.firstSend.pendingSidebarLaunches}
       draftNodeId={app.firstSend.draft.nodeId}
       isPhone={layout.isPhone}
       onOpenCreate={() => handleOpenHome()}
@@ -2251,6 +2634,10 @@
       onOpenSettings={(triggerEl) => openSettingsModal(triggerEl)}
       onOpenUpdates={(triggerEl) => openUpdatesModal("sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
+      onArchiveSession={handleArchiveSession}
+      onRestoreSession={handleRestoreSession}
+      onRetryPendingLaunch={(cmdId) => app.firstSend.retryBackgroundLaunch(cmdId)}
+      onDismissPendingLaunch={(cmdId) => app.firstSend.dismissBackgroundLaunch(cmdId)}
       onCollapse={() => togglePanel("left")}
       onUndoArchive={() => void shellFocus.runUndoAction()}
       onDismissUndoToast={() => shellFocus.dismissUndoToast()}
@@ -2309,6 +2696,8 @@
         shellFocus.rememberModalOpen("canvas", trigger);
         openSettingsModal(undefined, "nodes", "nodes.atlassian");
       }}
+      onArchiveSession={handleArchiveSession}
+      onRestoreSession={handleRestoreSession}
       bind:leftToggleEl={leftOpenBtn}
       bind:rightToggleEl={rightOpenBtn}
     />
@@ -2476,6 +2865,7 @@
                 onInspectSubagent={handleInspectSubagent}
                 onOpenFileLink={handleOpenMarkdownFileLink}
                 onPreviewAttachment={handlePreviewFeedAttachment}
+                onForkMessage={canForkActiveSession ? handleOpenForkModal : undefined}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
                 toolDetailsLoader={app.session.toolDetailsLoader}
               />
@@ -2723,6 +3113,7 @@
           bind:textareaEl={composerTextareaEl}
           onGlideStateChange={(gliding) => (composerGliding = gliding)}
           onFirstSendCompleted={handleFirstSendCompleted}
+          onSessionSubmitStarted={handleSessionSubmitStarted}
           onOpenSession={handleSelectSession}
           onOpenPeers={(triggerEl) => openPeersModal("canvas", triggerEl)}
           atlassian={app.api.atlassian}
@@ -3134,7 +3525,27 @@
   isPhone={layout.isPhone}
   onConfirm={() => {
     shellFocus.markArchiveConfirmSubmitted();
-    void app.archive.confirmPendingAction();
+    const pending = app.archive.pendingConfirm;
+    const anchorList =
+      pending?.mode === "guarded_hide" &&
+      app.session.activeNodeId === pending.nodeId &&
+      app.session.activeSessionId === pending.sessionId
+        ? getOrderedVisibleActiveSessions()
+        : undefined;
+    void app.archive.confirmPendingAction().then((outcome) => {
+      if (!pending || outcome.status !== "completed") return;
+      if (pending.mode === "guarded_hide") {
+        if (
+          app.session.activeNodeId === pending.nodeId &&
+          app.session.activeSessionId === pending.sessionId
+        ) {
+          advanceInbox(pending.nodeId, pending.sessionId, anchorList, true);
+        }
+      } else if (pending.mode === "legacy_restore") {
+        app.archive.closeArchiveDrawer();
+        handleSelectSession(pending.nodeId, pending.sessionId);
+      }
+    });
   }}
   onCancel={() => app.archive.cancelPendingConfirm()}
   onAfterClose={() => shellFocus.handleArchiveConfirmAfterClose()}
@@ -3211,6 +3622,29 @@
   onAfterClose={() => {
     const targetEl = feedPreviewTriggerEl;
     feedPreviewTriggerEl = null;
+    if (targetEl?.isConnected) {
+      restoreFocusWithoutTooltip(targetEl);
+    }
+  }}
+/>
+
+<ForkSessionModal
+  target={forkTarget}
+  sourceTitle={app.session.session?.title ?? ""}
+  sourceHarness={app.session.session?.harness ?? ""}
+  capabilities={activeNode?.capabilities ?? []}
+  submitting={forkSubmitting}
+  error={forkError}
+  isPhone={layout.isPhone}
+  onConfirm={(params) => void handleConfirmFork(params)}
+  onCancel={() => {
+    if (forkSubmitting) return;
+    forkTarget = null;
+    forkError = null;
+  }}
+  onAfterClose={() => {
+    const targetEl = forkTriggerEl;
+    forkTriggerEl = null;
     if (targetEl?.isConnected) {
       restoreFocusWithoutTooltip(targetEl);
     }

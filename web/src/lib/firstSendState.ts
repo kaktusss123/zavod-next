@@ -133,12 +133,34 @@ export interface FirstSendHandoff {
   readonly uploadedCount: number;
 }
 
+export type PendingLaunchPhase = "creating" | "dispatching" | "error";
+
+export interface SidebarPendingLaunch {
+  readonly key: string;
+  readonly createCommandId: string;
+  readonly nodeId: string;
+  readonly sessionId: string | null;
+  readonly title: string;
+  readonly harness: string;
+  readonly projectCount: number;
+  readonly firstProjectName?: string;
+  readonly createdAt: string;
+  readonly phase: PendingLaunchPhase;
+  readonly error: string | null;
+  readonly canRetry: boolean;
+  readonly source: "primary" | "background";
+}
+
 export type FirstSendActionResult =
   | {
       readonly kind: "completed";
       readonly target: { readonly nodeId: string; readonly sessionId: string };
       readonly shouldNavigate: boolean;
       readonly deliveryState: Schemas["DeliveryState"] | null;
+    }
+  | {
+      readonly kind: "background_started";
+      readonly createCommandId: string;
     }
   | {
       readonly kind: "accepted_not_delivered";

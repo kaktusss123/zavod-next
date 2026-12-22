@@ -12,6 +12,7 @@
   import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
+    mode?: "draft" | "session";
     actions: ComposerActionsState;
     targetKey: string;
     editVersion?: number;
@@ -42,6 +43,7 @@
   }
 
   let {
+    mode = "session",
     actions,
     targetKey,
     editVersion = 0,
@@ -420,15 +422,13 @@
   });
   const primaryShortcut = $derived(enterSubmits ? "Enter" : "Ctrl+Enter");
   const macPlatform = $derived(isMacPlatform());
-  const altShortcut = $derived(macPlatform || !enterSubmits ? "⌘↵" : "Ctrl+↵");
-  const altMenuShortcut = $derived(macPlatform || !enterSubmits ? "⌘ ↵" : "Ctrl+↵");
+  const advanceShortcut = $derived(macPlatform ? "⌘↵" : "Ctrl+↵");
   const stopShortcut = $derived(macPlatform ? "⌘." : "Ctrl+.");
-  const hasAvailableAlternative = $derived(
-    Boolean(
-      actions.alternative &&
-        !actions.alternative.disabled &&
-        !actions.alternative.busy,
-    ),
+  const canAdvertiseAdvance = $derived(
+    enterSubmits &&
+      actions.primary.kind !== "stop" &&
+      !actions.primary.disabled &&
+      !actions.primary.busy,
   );
   const hasAvailableStopInMenu = $derived(
     actions.menuItems.some(
@@ -441,7 +441,7 @@
       !actions.primary.busy,
   );
   const tooltipShortcut = $derived.by(() => {
-    if (hasAvailableAlternative) return `${primaryShortcut} · ${altShortcut}`;
+    if (canAdvertiseAdvance) return `${primaryShortcut} · ${advanceShortcut}`;
     if (primaryStopAvailable) return `${primaryShortcut} · ${stopShortcut}`;
     return primaryShortcut;
   });
@@ -458,8 +458,12 @@
     }
     if (actions.primary.detail) return actions.primary.detail;
     const parts: string[] = [];
-    if (hasAvailableAlternative && actions.alternative) {
-      parts.push(`${altShortcut} — ${actions.alternative.label}`);
+    if (canAdvertiseAdvance) {
+      parts.push(
+        mode === "draft"
+          ? `${advanceShortcut} — создать в фоне`
+          : `${advanceShortcut} — отправить и перейти дальше`,
+      );
     }
     if (hasAvailableStopInMenu) {
       parts.push(`${stopShortcut} — остановить ход`);
@@ -559,11 +563,6 @@
         class="flex flex-col gap-0.5 focus:outline-none"
       >
         {#each actions.menuItems as item (item.kind)}
-          {@const showShortcut =
-            enterSubmits &&
-            actions.alternative?.kind === item.kind &&
-            !item.disabled &&
-            !item.busy}
           {@const descriptionText =
             item.disabled && item.disabledReason
               ? item.disabledReason
@@ -588,11 +587,6 @@
               <span class="text-sm leading-[1.1875rem] text-text-primary">
                 {item.label}
               </span>
-              {#if showShortcut}
-                <kbd class="shrink-0 font-sans text-[0.8125rem] text-text-secondary">
-                  {altMenuShortcut}
-                </kbd>
-              {/if}
             </span>
             {#if item.disabled && item.disabledReason}
               <span

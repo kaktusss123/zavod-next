@@ -18,6 +18,7 @@
     getArchiveBlockReason,
     isLegacyNodeSession,
   } from "../../lib/archivePolicy.js";
+  import { isMacPlatform } from "../../lib/composerActions.js";
   import { classifySessionTone } from "../../lib/sessionList.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
@@ -56,6 +57,8 @@
     onRestartProcess?: () => void;
     restartingProcess?: boolean;
     restartDisabledReason?: string | null;
+    onArchiveSession?: (item: SessionSummary) => void;
+    onRestoreSession?: (item: SessionSummary) => void;
   }
 
   let {
@@ -78,6 +81,8 @@
     onRestartProcess,
     restartingProcess = false,
     restartDisabledReason = null,
+    onArchiveSession,
+    onRestoreSession,
   }: Props = $props();
 
   let menuOpen = $state(false);
@@ -414,11 +419,19 @@
     return isArchived ? "Восстановить задачу из архива" : "Скрыть задачу в архив";
   });
 
+  const archiveShortcut = $derived(isMacPlatform() ? "⌘E" : "Ctrl+E");
+
   function handleArchiveToggle(): void {
     if (!summary || archiveActionDisabled) return;
     menuOpen = false;
     if (isArchived) {
-      void archive.requestRestore(summary);
+      if (onRestoreSession) {
+        onRestoreSession(summary);
+      } else {
+        void archive.requestRestore(summary);
+      }
+    } else if (onArchiveSession) {
+      onArchiveSession(summary);
     } else {
       void archive.requestArchive(summary);
     }
@@ -1140,11 +1153,16 @@
                   data-testid="session-header-archive-btn"
                   disabled={archiveActionDisabled}
                   onclick={handleArchiveToggle}
-                  class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"
+                  class="zavod-session-menu-item justify-between {isPhone ? 'min-h-[44px]' : ''}"
                 >
                   <span>
                     {isArchived ? "Восстановить из архива" : "В архив"}
                   </span>
+                  {#if !isArchived && !isPhone}
+                    <kbd class="shrink-0 font-sans text-xs text-text-muted">
+                      {archiveShortcut}
+                    </kbd>
+                  {/if}
                 </button>
               </Tooltip>
 

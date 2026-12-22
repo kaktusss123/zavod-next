@@ -102,13 +102,61 @@ export function hasDeliveryIssueNotice(view: UserMessageDeliveryView): boolean {
   );
 }
 
-export function formatMessageTime(isoTimestamp?: string): string | null {
+const SHORT_RU_MONTHS = [
+  "янв",
+  "фев",
+  "мар",
+  "апр",
+  "мая",
+  "июн",
+  "июл",
+  "авг",
+  "сен",
+  "окт",
+  "ноя",
+  "дек",
+] as const;
+
+function isSameLocalCalendarDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+export function formatMessageTime(
+  isoTimestamp?: string,
+  nowMs: number = Date.now(),
+): string | null {
   if (!isoTimestamp) return null;
   const parsed = new Date(isoTimestamp);
   if (Number.isNaN(parsed.getTime())) return null;
+
   const hours = String(parsed.getHours()).padStart(2, "0");
   const minutes = String(parsed.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  const timePart = `${hours}:${minutes}`;
+
+  const now = new Date(nowMs);
+  if (Number.isNaN(now.getTime()) || isSameLocalCalendarDay(parsed, now)) {
+    return timePart;
+  }
+
+  const yesterday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - 1,
+  );
+  if (isSameLocalCalendarDay(parsed, yesterday)) {
+    return `вчера, ${timePart}`;
+  }
+
+  const day = parsed.getDate();
+  const month = SHORT_RU_MONTHS[parsed.getMonth()];
+  if (parsed.getFullYear() === now.getFullYear()) {
+    return `${day} ${month}, ${timePart}`;
+  }
+  return `${day} ${month} ${parsed.getFullYear()}, ${timePart}`;
 }
 
 export function formatSafeDeliveryReason(errorCode: string): string | null {

@@ -600,7 +600,7 @@ func TestQueuedDeliveryNotSentRetryDeliveredEmitsTerminalTurnEvents(t *testing.T
 			return false
 		}
 		snap, sErr := st.ReadSessionSnapshot(ctx, sessID)
-		if sErr != nil || snap.Session.Status != domain.SessionStatusIdle {
+		if sErr != nil || snap.Session.Status != domain.SessionStatusError {
 			return false
 		}
 		if len(snap.Queue) != 1 || snap.Queue[0].State != domain.QueuedMessageStateQueued {

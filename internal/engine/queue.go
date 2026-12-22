@@ -264,6 +264,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
+		e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, domain.DeliveryErrorSecretFileUnavailable)
 		return
 	}
@@ -274,6 +275,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
 		e.cfg.Logger.Warn("read pending handoff brief for queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
+		e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "input_preparation_failed")
 		return
 	}
@@ -292,6 +294,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 		default:
 			e.cfg.Logger.Warn("prepare queued input", "sessionId", rt.sessionID, "messageId", lease.Message.ID, "err", err)
 		}
+		e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code)
 		return
 	}
@@ -303,6 +306,9 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		code := launchFailureCode(err, "launch_failed")
+		if !errors.Is(err, domain.ErrLaunchSuperseded) && !errors.Is(err, domain.ErrNotFound) {
+			e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
+		}
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, code)
 		cancelFin()
 		return
@@ -321,7 +327,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	_, resolvedSecrets, err = e.resolveSecretFilesForUse(ctx, rt.sessionID, secretIDs)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
-		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, true)
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, domain.DeliveryErrorSecretFileUnavailable)
 		cancelFin()
 		return
@@ -343,7 +349,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	if err := e.markIntakeWritePossible(ctx, lease.Intake); err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		e.finishAndPublishQueuedDelivery(finCtx, rt, lease.AttemptID, domain.DeliveryStateNotSent, "write_not_authorized")
-		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, !errors.Is(err, domain.ErrLaunchSuperseded))
 		cancelFin()
 		return
 	}
@@ -368,7 +374,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
 	if state == domain.DeliveryStateNotSent {
-		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, isUnsentDeliveryError(outcome))
 	}
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, rt.sessionID); err != nil {

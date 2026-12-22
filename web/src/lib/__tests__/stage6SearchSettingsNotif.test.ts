@@ -158,7 +158,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
     // Initial baseline seed even when hidden and already in error must not spam.
     expect(
       tracker.evaluate([makeSummary({ id: "s1", status: "error" })], {
-        isDocumentHidden: true,
+        isBackground: true,
         enabled: true,
         isSnoozed: () => false,
       }),
@@ -168,7 +168,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
     const running = makeSummary({ id: "s2", status: "running" });
     expect(
       tracker.evaluate([running], {
-        isDocumentHidden: false,
+        isBackground: false,
         enabled: true,
         isSnoozed: () => false,
       }),
@@ -183,7 +183,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
         }),
       ],
       {
-        isDocumentHidden: true,
+        isBackground: true,
         enabled: true,
         isSnoozed: () => false,
       },
@@ -203,7 +203,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
           }),
         ],
         {
-          isDocumentHidden: true,
+          isBackground: true,
           enabled: true,
           isSnoozed: () => false,
         },
@@ -213,7 +213,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
     // Transition to error while visible does NOT fire.
     expect(
       tracker.evaluate([makeSummary({ id: "s2", status: "error" })], {
-        isDocumentHidden: false,
+        isBackground: false,
         enabled: true,
         isSnoozed: () => false,
       }),
@@ -228,7 +228,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
         makeSummary({ id: "s-snooze", status: "running" }),
       ],
       {
-        isDocumentHidden: true,
+        isBackground: true,
         enabled: true,
         isSnoozed: () => false,
       },
@@ -244,7 +244,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
         makeSummary({ id: "s-snooze", status: "waiting_input" }),
       ],
       {
-        isDocumentHidden: true,
+        isBackground: true,
         enabled: true,
         isSnoozed: (_nodeId, sessionId) => sessionId === "s-snooze",
       },
@@ -254,7 +254,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
 
   it("fires turn_completed on a new completed result turnId only when enabled", () => {
     const tracker = new BackgroundNotificationTracker();
-    const hidden = { isDocumentHidden: true, enabled: true, isSnoozed: () => false };
+    const hidden = { isBackground: true, enabled: true, isSnoozed: () => false };
     const allOn = { waitingInput: true, error: true, turnCompleted: true };
     const completed = (turnId: string) =>
       makeSummary({ id: "s1", status: "idle", result: { turnId, status: "completed", text: "done" } });
@@ -272,7 +272,7 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
     expect(tracker.evaluate([completed("t3")], hidden)).toEqual([]);
     expect(tracker.evaluate([completed("t3")], { ...hidden, events: allOn })).toEqual([]);
 
-    // A failed turn is not a completion, and a visible tab never alerts.
+    // A failed turn is not a completion, and a focused visible tab never alerts.
     expect(
       tracker.evaluate(
         [makeSummary({ id: "s1", status: "idle", result: { turnId: "t4", status: "failed", text: "" } })],
@@ -280,13 +280,13 @@ describe("Stage 6 — BackgroundNotificationTracker", () => {
       ),
     ).toEqual([]);
     expect(
-      tracker.evaluate([completed("t5")], { ...hidden, isDocumentHidden: false, events: allOn }),
+      tracker.evaluate([completed("t5")], { ...hidden, isBackground: false, events: allOn }),
     ).toEqual([]);
   });
 
   it("filters each event kind by notificationEvents and falls back to the next enabled kind", () => {
     const tracker = new BackgroundNotificationTracker();
-    const hidden = { isDocumentHidden: true, enabled: true, isSnoozed: () => false };
+    const hidden = { isBackground: true, enabled: true, isSnoozed: () => false };
     tracker.evaluate(
       [
         makeSummary({ id: "err", status: "running" }),
@@ -1104,7 +1104,7 @@ describe("Stage 6 — PreferencesStore server sync, feed width, and permission r
 
     // 4. BackgroundNotificationTracker coalesces running/0 -> running/1 -> waiting_input/1 into one alert.
     const tracker = new BackgroundNotificationTracker();
-    const opts = { enabled: true, isDocumentHidden: true, isSnoozed: () => false };
+    const opts = { enabled: true, isBackground: true, isSnoozed: () => false };
     expect(tracker.evaluate([makeSummary({ status: "running", pendingDialogsCount: 0 })], opts)).toHaveLength(0);
     expect(tracker.evaluate([makeSummary({ status: "running", pendingDialogsCount: 1 })], opts)).toHaveLength(1);
     expect(tracker.evaluate([makeSummary({ status: "waiting_input", pendingDialogsCount: 1 })], opts)).toHaveLength(0);

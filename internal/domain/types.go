@@ -281,6 +281,7 @@ type NodeInfo struct {
 	SupportsSessionTask          bool                `json:",omitempty"`
 	SupportsSessionReadAPI       bool                `json:",omitempty"`
 	SupportsSessionHandoff       bool                `json:",omitempty"`
+	SupportsSessionFork          bool                `json:",omitempty"`
 	SupportsSubagentSessions     bool                `json:",omitempty"`
 	SupportsLiveTurnSettings     bool                `json:",omitempty"`
 	AutoRenameEnabled            bool                `json:",omitempty"`

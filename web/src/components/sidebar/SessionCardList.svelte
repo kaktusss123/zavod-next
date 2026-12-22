@@ -5,8 +5,12 @@
     SessionSummary,
     Stream,
   } from "../../gen/client.js";
+  import type { SidebarPendingLaunch } from "../../lib/firstSendState.js";
   import { isLocalNode as checkIsLocalNode } from "../../lib/nodeIcons.js";
-  import { sessionAddressKey } from "../../lib/sessionList.js";
+  import {
+    parsePendingLaunchCommandId,
+    sessionAddressKey,
+  } from "../../lib/sessionList.js";
   import { activeSessionStatusRank } from "../../lib/sidebarListView.js";
   import type { ArchiveStore } from "../../stores/archive.svelte.js";
   import type { SnoozeStore } from "../../stores/snooze.svelte.js";
@@ -27,12 +31,15 @@
     isPhone: boolean;
     archive: ArchiveStore;
     snooze?: SnoozeStore;
+    pendingLaunches?: readonly SidebarPendingLaunch[];
     isTitleGenerating?: (nodeId: string, sessionId: string) => boolean;
     gapClass?: string;
     showStatusGaps?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
+    onRetryPendingLaunch?: (createCommandId: string) => void;
+    onDismissPendingLaunch?: (createCommandId: string) => void;
   }
 
   let {
@@ -50,13 +57,31 @@
     isPhone,
     archive,
     snooze,
+    pendingLaunches = [],
     isTitleGenerating,
     gapClass = "flex flex-col gap-[0.375rem]",
     showStatusGaps = false,
     onSelect,
     onArchive,
     onRestore,
+    onRetryPendingLaunch,
+    onDismissPendingLaunch,
   }: Props = $props();
+
+  function findBackgroundLaunchError(
+    item: SessionSummary,
+  ): SidebarPendingLaunch | undefined {
+    if (pendingLaunches.length === 0) return undefined;
+    const cmdId = parsePendingLaunchCommandId(item.id);
+    return pendingLaunches.find(
+      (launch) =>
+        launch.source === "background" &&
+        launch.phase === "error" &&
+        launch.nodeId === item.nodeId &&
+        ((cmdId !== null && launch.createCommandId === cmdId) ||
+          (launch.sessionId !== null && launch.sessionId === item.id)),
+    );
+  }
 
   let listEl: HTMLDivElement | null = $state(null);
   let prevTops: Record<string, number> = Object.create(null);
@@ -111,6 +136,7 @@
       showStatusGaps &&
       idx > 0 &&
       activeSessionStatusRank(items[idx - 1]) !== activeSessionStatusRank(item)}
+    {@const bgError = findBackgroundLaunchError(item)}
     <SessionCard
       {item}
       node={nodesById[item.nodeId]}
@@ -131,6 +157,9 @@
         ? isTitleGenerating(item.nodeId, item.id)
         : Boolean(item.titleGenerating)}
       error={archive.getError(item.nodeId, item.id)}
+      pendingLaunchError={bgError?.error ?? null}
+      pendingLaunchCommandId={bgError?.createCommandId ?? null}
+      pendingLaunchCanRetry={bgError?.canRetry ?? false}
       {snooze}
       statusGroupGap={hasGroupGap}
       {onSelect}
@@ -138,6 +167,8 @@
       {onRestore}
       onDismissError={(nodeId, sessionId) =>
         archive.clearError(nodeId, sessionId)}
+      {onRetryPendingLaunch}
+      {onDismissPendingLaunch}
     />
   {/each}
 </div>

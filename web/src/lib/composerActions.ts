@@ -102,8 +102,8 @@ function createSendDescriptor(
 }
 
 /**
- * Single source of truth for the primary composer action, the one-shot
- * Cmd+Enter alternative, and the context/long-press/Shift+F10 one-shot menu.
+ * Single source of truth for the primary composer action and the
+ * context/long-press/Shift+F10 one-shot menu.
  *
  * The menu contains only one-shot alternatives (never duplicating the primary
  * action), uses matching short Russian visible labels and accessible names, and

@@ -412,6 +412,12 @@ func (s *stubTransportServer) HandoffSession(context.Context, api.HandoffSession
 	}, nil
 }
 
+func (s *stubTransportServer) ForkSession(context.Context, api.ForkSessionRequestObject) (api.ForkSessionResponseObject, error) {
+	return api.ForkSession201JSONResponse{
+		Strategy: api.ForkStrategyNative,
+	}, nil
+}
+
 func (s *stubTransportServer) UploadSessionFile(context.Context, api.UploadSessionFileRequestObject) (api.UploadSessionFileResponseObject, error) {
 	return api.UploadSessionFile201JSONResponse{}, nil
 }

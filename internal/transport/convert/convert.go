@@ -158,6 +158,7 @@ func NodeInfoToAPI(n domain.NodeInfo) api.NodeInfo {
 		SupportsQuotas:               boolPtr(n.SupportsQuotas),
 		SupportsSessionReadApi:       boolPtr(n.SupportsSessionReadAPI),
 		SupportsSessionHandoff:       boolPtr(n.SupportsSessionHandoff),
+		SupportsSessionFork:          boolPtr(n.SupportsSessionFork),
 		SupportsSubagentSessions:     boolPtr(n.SupportsSubagentSessions),
 		SupportsLiveTurnSettings:     boolPtr(n.SupportsLiveTurnSettings),
 		AutoRenameEnabled:            boolPtr(n.AutoRenameEnabled),
@@ -945,6 +946,21 @@ func HandoffSessionResultToAPI(r domain.HandoffSessionResult) api.HandoffSession
 		Session:          SessionToAPI(r.Session),
 		Strategy:         strategy,
 		TranscriptPath:   r.TranscriptPath,
+		IncludedMessages: max(r.IncludedMessages, 0),
+		OmittedMessages:  max(r.OmittedMessages, 0),
+	}
+}
+
+func ForkSessionResultToAPI(r domain.ForkSessionResult) api.ForkSessionResponse {
+	strategy := api.ForkStrategy(r.Strategy)
+	if !strategy.Valid() {
+		strategy = api.ForkStrategyHandoff
+	}
+	return api.ForkSessionResponse{
+		Session:          SessionToAPI(r.Session),
+		Strategy:         strategy,
+		PrefillText:      strPtr(r.PrefillText),
+		TranscriptPath:   strPtr(r.TranscriptPath),
 		IncludedMessages: max(r.IncludedMessages, 0),
 		OmittedMessages:  max(r.OmittedMessages, 0),
 	}

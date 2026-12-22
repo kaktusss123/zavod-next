@@ -44,6 +44,7 @@
     isTurnActiveInFeed,
     projectStreamPlan,
     projectStreamTurns,
+    type XRayMessage,
     type XRayPlan,
     type XRayTurn,
   } from "../../lib/xray.js";
@@ -131,6 +132,7 @@
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
+    onForkMessage?: (message: XRayMessage, triggerEl: HTMLElement | null) => void;
     onScrollbarWidthChange?: (width: number) => void;
     toolDetailsLoader?: ToolDetailsLoader;
   }
@@ -174,6 +176,7 @@
     onInspectSubagent,
     onOpenFileLink,
     onPreviewAttachment,
+    onForkMessage,
     onScrollbarWidthChange,
     toolDetailsLoader,
   }: Props = $props();
@@ -1238,6 +1241,7 @@
                 {onOpenFileLink}
                 {resolveAttachmentUrl}
                 {onPreviewAttachment}
+                {onForkMessage}
               />
             </div>
           {:else if entry.kind === "handoff"}
