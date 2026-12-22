@@ -348,33 +348,33 @@
       case ".tsx":
       case ".mts":
       case ".cts":
-        return { kind: "code", colorClass: "text-[#5ea6d8]" };
+        return { kind: "code", colorClass: "text-accent-text" };
       case ".js":
       case ".jsx":
       case ".mjs":
       case ".cjs":
-        return { kind: "code", colorClass: "text-[#e5c07b]" };
+        return { kind: "code", colorClass: "text-status-warning-text" };
       case ".vue":
-        return { kind: "code", colorClass: "text-[#4fd69c]" };
+        return { kind: "code", colorClass: "text-status-running-text" };
       case ".svelte":
-        return { kind: "code", colorClass: "text-[#f08c55]" };
+        return { kind: "code", colorClass: "text-status-warning-text" };
       case ".go":
       case ".py":
       case ".rs":
       case ".sh":
-        return { kind: "code", colorClass: "text-[#73b7ff]" };
+        return { kind: "code", colorClass: "text-accent-text" };
       case ".css":
       case ".html":
       case ".json":
       case ".yaml":
       case ".yml":
-        return { kind: "code", colorClass: "text-[#b4b2aa]" };
+        return { kind: "code", colorClass: "text-text-secondary" };
       case ".md":
       case ".txt":
       case ".log":
-        return { kind: "text", colorClass: "text-[#9c9b95]" };
+        return { kind: "text", colorClass: "text-text-muted" };
       default:
-        return { kind: "file", colorClass: "text-[#9c9b95]" };
+        return { kind: "file", colorClass: "text-text-muted" };
     }
   }
 
@@ -1165,7 +1165,7 @@
     <span
       role="img"
       aria-label="добавлен"
-      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-online-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-run)]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-sm bg-[var(--zavod-status-online-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-status-running-text"
     >
       A
     </span>
@@ -1173,7 +1173,7 @@
     <span
       role="img"
       aria-label="изменён"
-      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-warning-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-wait)]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-sm bg-[var(--zavod-status-warning-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-status-warning-text"
     >
       M
     </span>
@@ -1181,7 +1181,7 @@
     <span
       role="img"
       aria-label="удалён"
-      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-status-danger-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-fault)]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-sm bg-[var(--zavod-status-danger-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-status-danger-text"
     >
       D
     </span>
@@ -1189,7 +1189,7 @@
     <span
       role="img"
       aria-label="переименован"
-      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-accent-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--lamp-outcome)]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-sm bg-[var(--zavod-accent-soft)] font-mono text-[0.6875rem] font-semibold leading-none text-accent-text"
     >
       R
     </span>
@@ -1197,7 +1197,7 @@
     <span
       role="img"
       aria-label="не отслеживается"
-      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-[0.25rem] bg-[var(--zavod-bg-elevated)] font-mono text-[0.6875rem] font-semibold leading-none text-[var(--chalk-3)]"
+      class="inline-flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-sm bg-[var(--zavod-bg-elevated)] font-mono text-[0.6875rem] font-semibold leading-none text-text-muted"
     >
       ?
     </span>
@@ -1237,7 +1237,7 @@
         type="button"
         data-testid="changes-card-toggle-btn"
         onclick={() => toggleExpanded(file)}
-        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
+        class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm bg-transparent text-text-muted transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary cursor-pointer"
         aria-label="Переключить патч {file.path}"
         aria-expanded={open}
       >
@@ -1251,11 +1251,11 @@
       <button
         type="button"
         onclick={() => toggleExpanded(file)}
-        class="min-w-0 flex-1 truncate text-left font-mono text-[0.78125rem] cursor-pointer {file.status ===
+        class="min-w-0 flex-1 truncate text-left font-mono text-[0.8125rem] cursor-pointer {file.status ===
         'deleted'
-          ? 'line-through text-[var(--lamp-fault)]'
-          : 'text-[var(--chalk)]'}"
-      >{#if parts.dir}<span class={file.status === "deleted" ? "text-[var(--lamp-fault)]/75" : "text-[var(--chalk-3)]"}>{parts.dir}</span>{/if}<strong class="font-semibold {file.status === 'deleted' ? 'text-[var(--lamp-fault)]' : 'text-[var(--chalk)]'}">{parts.name}</strong></button>
+          ? 'line-through text-status-danger-text'
+          : 'text-text-primary'}"
+      >{#if parts.dir}<span class={file.status === "deleted" ? "text-status-danger-text/75" : "text-text-muted"}>{parts.dir}</span>{/if}<strong class="font-semibold {file.status === 'deleted' ? 'text-status-danger-text' : 'text-text-primary'}">{parts.name}</strong></button>
 
       <div class="zavod-delta flex shrink-0 items-center gap-1.5">
         {#if file.staged}
@@ -1285,7 +1285,7 @@
             onclick={(event) =>
               openFile(file, event.currentTarget, null, { useOldVersion: true })}
             aria-label="Открыть старую версию {file.oldPath || file.path}"
-            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
+            class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-transparent text-text-muted transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary cursor-pointer"
           >
             <History class="h-[15px] w-[15px]" strokeWidth={1.8} />
           </button>
@@ -1307,7 +1307,7 @@
           data-file-viewer-key={key}
           onclick={(event) => openFile(file, event.currentTarget)}
           aria-label="Открыть файл {file.path}"
-          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
+          class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-transparent text-text-muted transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary cursor-pointer"
         >
           <FileText class="h-[15px] w-[15px]" strokeWidth={1.8} />
         </button>
@@ -1336,10 +1336,10 @@
 <div
   bind:this={rootEl}
   data-narrow={isNarrow ? "true" : "false"}
-  class="zavod-wide-changes flex h-full min-h-0 flex-col bg-[var(--bench)] text-[var(--chalk)]"
+  class="zavod-wide-changes flex h-full min-h-0 flex-col bg-bg-panel text-text-primary"
 >
   <!-- Row 1: 50px review header -->
-  <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[var(--seam)] bg-[var(--bench)] px-4">
+  <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-border-subtle bg-bg-panel px-4">
     <div class="flex min-w-0 items-center gap-2">
       {#if onClose}
         <button
@@ -1347,21 +1347,21 @@
           data-testid="changes-back-btn"
           onclick={onClose}
           aria-label="Вернуться к сессии"
-          class="inline-flex min-w-0 items-center gap-2 rounded-[0.375rem] py-1 pr-2 text-[0.9375rem] font-[550] text-[var(--chalk)] transition-colors hover:text-white cursor-pointer"
+          class="inline-flex min-w-0 items-center gap-2 rounded-md py-1 pr-2 text-[0.9375rem] font-[550] text-text-primary transition-colors hover:text-text-primary cursor-pointer"
         >
-          <ArrowLeft class="h-4 w-4 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.8} />
+          <ArrowLeft class="h-4 w-4 shrink-0 text-text-muted" strokeWidth={1.8} />
           <span class="truncate">{headerTitle}</span>
           {#if headerBranch}
-            <span class="shrink-0 font-normal text-[var(--chalk-4)]">/</span>
-            <span class="truncate font-normal text-[var(--chalk-2)]">{headerBranch}</span>
+            <span class="shrink-0 font-normal text-text-faint">/</span>
+            <span class="truncate font-normal text-text-secondary">{headerBranch}</span>
           {/if}
         </button>
       {:else}
-        <span class="inline-flex min-w-0 items-center gap-2 text-[0.9375rem] font-[550] text-[var(--chalk)]">
+        <span class="inline-flex min-w-0 items-center gap-2 text-[0.9375rem] font-[550] text-text-primary">
           <span class="truncate">{headerTitle}</span>
           {#if headerBranch}
-            <span class="shrink-0 font-normal text-[var(--chalk-4)]">/</span>
-            <span class="truncate font-normal text-[var(--chalk-2)]">{headerBranch}</span>
+            <span class="shrink-0 font-normal text-text-faint">/</span>
+            <span class="truncate font-normal text-text-secondary">{headerBranch}</span>
           {/if}
         </span>
       {/if}
@@ -1376,14 +1376,14 @@
           aria-label="Фильтр диффа по проекту"
           value={projectFilter}
           onchange={handleProjectFilterChange}
-          class="max-w-[11.25rem] truncate rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] px-2 py-1 text-[0.75rem] text-[var(--chalk-2)] transition-colors hover:border-[var(--seam-strong)] hover:text-[var(--chalk)] focus:border-[var(--lamp-run)] focus:outline-none cursor-pointer"
+          class="max-w-[11.25rem] truncate rounded-md border border-border-subtle bg-bg-code px-2 py-1 text-xs text-text-secondary transition-colors hover:border-border-default hover:text-text-primary focus:border-focus-ring focus:outline-none cursor-pointer"
         >
-          <option value="" class="bg-[var(--plate)] text-[var(--chalk)]">Все проекты</option>
+          <option value="" class="bg-bg-surface text-text-primary">Все проекты</option>
           {#each session.projects as proj (proj.bindingId ?? `${proj.name}:${proj.canonicalPath}`)}
-            <option value={proj.name} class="bg-[var(--plate)] text-[var(--chalk)]">{proj.name}</option>
+            <option value={proj.name} class="bg-bg-surface text-text-primary">{proj.name}</option>
           {/each}
           {#each linkedWorktrees as wt (wt.path)}
-            <option value={wt.name} class="bg-[var(--plate)] text-[var(--chalk)]">
+            <option value={wt.name} class="bg-bg-surface text-text-primary">
               {wt.branch ? `${wt.parentName} · ${wt.branch}` : wt.name}
             </option>
           {/each}
@@ -1401,24 +1401,28 @@
         </span>
       {/if}
 
-      <button
-        bind:this={refreshButtonEl}
-        type="button"
-        data-testid="changes-refresh-btn"
-        data-changes-focus-fallback="true"
-        onclick={refreshDiff}
-        aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
-        aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
-        title={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
-        class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center {diffView.loadingCurrentRevision
-          ? 'opacity-45 cursor-not-allowed'
-          : ''}"
+      <Tooltip
+        text={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
+        placement="bottom"
       >
-        <RefreshCw
-          class="h-4 w-4 {diffView.loading || backgroundSyncStatus ? 'animate-spin' : ''}"
-          strokeWidth={1.8}
-        />
-      </button>
+        <button
+          bind:this={refreshButtonEl}
+          type="button"
+          data-testid="changes-refresh-btn"
+          data-changes-focus-fallback="true"
+          onclick={refreshDiff}
+          aria-disabled={diffView.loadingCurrentRevision ? "true" : undefined}
+          aria-label={backgroundSyncStatus ? backgroundSyncStatus.label : "Обновить изменения"}
+          class="zavod-ghost-icon-btn inline-flex h-7 w-7 items-center justify-center {diffView.loadingCurrentRevision
+            ? 'opacity-45 cursor-not-allowed'
+            : ''}"
+        >
+          <RefreshCw
+            class="h-4 w-4 {diffView.loading || backgroundSyncStatus ? 'animate-spin' : ''}"
+            strokeWidth={1.8}
+          />
+        </button>
+      </Tooltip>
 
       {#if onClose}
         <button
@@ -1438,7 +1442,7 @@
   {#if hasGitProject || files.length > 0 || (!isNarrow && !treeVisible && diffView.loading && !currentDiff)}
     <div
       data-testid="changes-scope-bar"
-      class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-[var(--seam)] bg-[var(--bench)] px-4 py-1.5 text-[0.75rem]"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border-subtle bg-bg-panel px-4 py-1.5 text-xs"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         {#if (files.length > 0 && (!treeVisible || isNarrow)) || (!isNarrow && !treeVisible && diffView.loading && !currentDiff)}
@@ -1450,7 +1454,7 @@
             aria-expanded={treeVisible}
             aria-controls={treeRegionId}
             onclick={toggleTree}
-            class="zavod-ghost-icon-btn inline-flex h-7 shrink-0 items-center gap-1.5 px-2 text-[0.75rem] font-medium text-[var(--chalk-2)]"
+            class="zavod-ghost-icon-btn inline-flex h-7 shrink-0 items-center gap-1.5 px-2 text-xs font-medium text-text-secondary"
           >
             <PanelLeft class="h-4 w-4 shrink-0" strokeWidth={1.8} />
             <span class="tabular-nums">{files.length > 0 ? `Файлы (${files.length})` : "Файлы"}</span>
@@ -1462,17 +1466,17 @@
             role="group"
             aria-label="Режим диффа"
             data-testid="changes-mode-switcher"
-            class="inline-flex flex-wrap items-center rounded-[0.4375rem] border border-[var(--seam)] bg-[var(--well)] p-0.5"
+            class="inline-flex flex-wrap items-center rounded-md border border-border-subtle bg-bg-code p-0.5"
           >
             <button
               type="button"
               data-testid="changes-mode-working"
               aria-pressed={diffMode === "working"}
               onclick={() => selectDiffMode("working")}
-              class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+              class="rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer {diffMode ===
               'working'
-                ? 'bg-[var(--plate)] font-medium text-[var(--chalk)]'
-                : 'text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+                ? 'bg-bg-surface font-medium text-text-primary'
+                : 'text-text-muted hover:text-text-primary'}"
             >
               Рабочее дерево
             </button>
@@ -1481,16 +1485,16 @@
               data-testid="changes-mode-commits"
               aria-pressed={diffMode === "commits" || diffMode === "commit"}
               onclick={() => selectDiffMode("commits")}
-              class="inline-flex items-center gap-1.5 rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+              class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer {diffMode ===
                 'commits' || diffMode === 'commit'
-                ? 'bg-[var(--plate)] font-medium text-[var(--chalk)]'
-                : 'text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+                ? 'bg-bg-surface font-medium text-text-primary'
+                : 'text-text-muted hover:text-text-primary'}"
             >
               <span>Коммиты</span>
               {#if branchAheadCount > 0}
                 <span
                   data-testid="changes-ahead-count"
-                  class="rounded-full bg-[var(--zavod-bg-active)] px-1.5 py-0.2 text-[0.65625rem] tabular-nums text-[var(--chalk-2)]"
+                  class="rounded-full bg-[var(--zavod-bg-active)] px-1.5 py-0.2 text-[0.6875rem] tabular-nums text-text-secondary"
                 >
                   {branchAheadCount}
                 </span>
@@ -1501,10 +1505,10 @@
               data-testid="changes-mode-branch"
               aria-pressed={diffMode === "branch"}
               onclick={() => selectDiffMode("branch")}
-              class="rounded-[0.3125rem] px-2.5 py-1 text-[0.71875rem] transition-colors cursor-pointer {diffMode ===
+              class="rounded-md px-2.5 py-1 text-xs transition-colors cursor-pointer {diffMode ===
               'branch'
-                ? 'bg-[var(--plate)] font-medium text-[var(--chalk)]'
-                : 'text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+                ? 'bg-bg-surface font-medium text-text-primary'
+                : 'text-text-muted hover:text-text-primary'}"
             >
               Вся ветка
             </button>
@@ -1529,18 +1533,18 @@
                 aria-label="Выбрать коммит ветки"
                 value={diffMode === "commit" ? selectedCommit : ""}
                 onchange={handleCommitSelectChange}
-                class="max-w-[16rem] max-sm:flex-1 max-sm:max-w-none truncate rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] px-2 py-1 font-mono text-[0.71875rem] text-[var(--chalk-2)] focus:border-[var(--lamp-run)] focus:outline-none cursor-pointer"
+                class="max-w-[16rem] max-sm:flex-1 max-sm:max-w-none truncate rounded-md border border-border-subtle bg-bg-code px-2 py-1 font-mono text-xs text-text-secondary focus:border-focus-ring focus:outline-none cursor-pointer"
               >
-                <option value="" class="bg-[var(--plate)] text-[var(--chalk)]">
+                <option value="" class="bg-bg-surface text-text-primary">
                   Все коммиты ({branchBaseRef ? `${branchBaseRef}..HEAD` : "ветка"})
                 </option>
                 {#if selectedCommitMissing}
-                  <option value={selectedCommit} class="bg-[var(--plate)] text-[var(--chalk)]">
+                  <option value={selectedCommit} class="bg-bg-surface text-text-primary">
                     {formatShortRef(selectedCommit)} · выбранный коммит
                   </option>
                 {/if}
                 {#each branchCommits as commit (commit.sha)}
-                  <option value={commit.sha} class="bg-[var(--plate)] text-[var(--chalk)]">
+                  <option value={commit.sha} class="bg-bg-surface text-text-primary">
                     {commit.shortSha} · {commit.subject}
                   </option>
                 {/each}
@@ -1561,7 +1565,7 @@
           {:else if branchBaseRef && diffMode !== "working"}
             <span
               data-testid="changes-range-label"
-              class="truncate font-mono text-[0.6875rem] text-[var(--chalk-3)]"
+              class="truncate font-mono text-[0.6875rem] text-text-muted"
             >
               {diffMode === "branch"
                 ? `${branchBaseRef}..working`
@@ -1575,9 +1579,9 @@
         <div class="flex shrink-0 flex-wrap items-center gap-2">
           <div
             data-testid="changes-summary-bar"
-            class="zavod-delta flex flex-wrap items-center gap-1.5 text-[var(--chalk-3)]"
+            class="zavod-delta flex flex-wrap items-center gap-1.5 text-text-muted"
           >
-            <span class="tabular-nums text-[var(--chalk)]">
+            <span class="tabular-nums text-text-primary">
               {formatRussianFileCount(summaryCounts.uniquePaths)}
             </span>
             {#if aggregateLineStats.canShowLineTotals}
@@ -1602,16 +1606,18 @@
               <Badge tone="neutral">{summaryCounts.untrackedEntries} новых</Badge>
             {/if}
             {#if diffView.incomplete}
-              <span
-                data-testid="changes-incomplete-badge"
-                title="Показаны не все файлы из-за пагинации или лимита размера"
+              <Tooltip
+                text="Показаны не все файлы из-за пагинации или лимита размера"
+                placement="bottom"
               >
-                <Badge tone="warning">часть файлов</Badge>
-              </span>
+                <span data-testid="changes-incomplete-badge">
+                  <Badge tone="warning">часть файлов</Badge>
+                </span>
+              </Tooltip>
             {/if}
           </div>
 
-          <span aria-hidden="true" class="h-4 w-px bg-[var(--seam)]"></span>
+          <span aria-hidden="true" class="h-4 w-px bg-border-subtle"></span>
 
           <div class="flex items-center gap-0.5">
             <Tooltip
@@ -1662,13 +1668,13 @@
   {#if diffView.notice || statusBanner}
     <div
       data-testid="changes-status-region"
-      class="shrink-0 max-h-[min(10rem,40%)] overflow-y-auto overscroll-contain border-b border-[var(--seam)] bg-[var(--bench)] px-4 py-2 space-y-2"
+      class="shrink-0 max-h-[min(10rem,40%)] overflow-y-auto overscroll-contain border-b border-border-subtle bg-bg-panel px-4 py-2 space-y-2"
     >
       {#if diffView.notice}
         <div
           role="status"
           data-testid="changes-focus-loss-notice"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border border-[var(--seam)] bg-[var(--plate)] px-3 py-2 text-xs text-[var(--chalk)]"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-xs text-text-primary"
         >
           <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{diffView.notice}</span>
           <Button
@@ -1687,7 +1693,7 @@
           data-testid={statusBanner.testId}
           data-stale-reason={statusBanner.staleReason}
           data-cursor-shifted={statusBanner.cursorShifted}
-          class="flex flex-wrap items-center justify-between gap-2 rounded-[0.5rem] border {statusBanner.tone === 'danger'
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border {statusBanner.tone === 'danger'
             ? 'border-status-danger/35 bg-status-danger-soft text-status-danger'
             : 'border-status-warning/35 bg-status-warning-soft text-status-warning'} px-3 py-2 text-xs"
         >
@@ -1732,7 +1738,7 @@
         aria-label="Навигация по изменённым файлам"
         class="zavod-changes-tree flex min-h-0 flex-col {isNarrow
           ? 'is-overlay'
-          : 'bg-[var(--bench)]'}"
+          : 'bg-bg-panel'}"
       >
         <div class="mb-2 flex items-center gap-1.5">
           <input
@@ -1743,12 +1749,12 @@
             value={pathFilter}
             oninput={handlePathFilterInput}
             placeholder="Имя или путь"
-            class="min-w-0 flex-1 rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] px-2.5 py-1 text-[0.75rem] text-[var(--chalk)] placeholder:text-[var(--chalk-4)] focus:border-[var(--lamp-run)] focus:outline-none"
+            class="min-w-0 flex-1 rounded-md border border-border-subtle bg-bg-code px-2.5 py-1 text-xs text-text-primary placeholder:text-text-faint focus:border-focus-ring focus:outline-none"
           />
           <div
             role="group"
             aria-label="Режим списка файлов"
-            class="inline-flex shrink-0 items-center rounded-[0.375rem] border border-[var(--seam)] bg-[var(--well)] p-[1px]"
+            class="inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-bg-code p-[1px]"
           >
             <Tooltip text="Дерево файлов" placement="bottom">
               <button
@@ -1757,10 +1763,10 @@
                 onclick={() => setNavMode("tree")}
                 aria-pressed={navViewMode === "tree"}
                 aria-label="Дерево файлов"
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
+                class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer {navViewMode ===
                 'tree'
-                  ? 'bg-[var(--plate)] text-[var(--chalk)]'
-                  : 'bg-transparent text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+                  ? 'bg-bg-surface text-text-primary'
+                  : 'bg-transparent text-text-muted hover:text-text-primary'}"
               >
                 <ListTree class="h-4 w-4" strokeWidth={1.8} />
               </button>
@@ -1772,10 +1778,10 @@
                 onclick={() => setNavMode("list")}
                 aria-pressed={navViewMode === "list"}
                 aria-label="Плоский список"
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {navViewMode ===
+                class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer {navViewMode ===
                 'list'
-                  ? 'bg-[var(--plate)] text-[var(--chalk)]'
-                  : 'bg-transparent text-[var(--chalk-3)] hover:text-[var(--chalk)]'}"
+                  ? 'bg-bg-surface text-text-primary'
+                  : 'bg-transparent text-text-muted hover:text-text-primary'}"
               >
                 <List class="h-4 w-4" strokeWidth={1.8} />
               </button>
@@ -1789,7 +1795,7 @@
                 aria-expanded="true"
                 aria-controls={treeRegionId}
                 onclick={toggleTree}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] bg-transparent text-[var(--chalk-3)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] cursor-pointer"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-transparent text-text-muted transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary cursor-pointer"
               >
                 <PanelLeftClose class="h-4 w-4" strokeWidth={1.8} />
               </button>
@@ -1804,13 +1810,13 @@
               aria-live="polite"
               class="space-y-2 px-2 py-3"
             >
-              <div class="h-5 w-4/5 animate-pulse rounded bg-[var(--plate)]"></div>
-              <div class="h-5 w-11/12 animate-pulse rounded bg-[var(--plate)]"></div>
-              <div class="h-5 w-3/4 animate-pulse rounded bg-[var(--plate)]"></div>
-              <div class="h-5 w-5/6 animate-pulse rounded bg-[var(--plate)]"></div>
+              <div class="h-5 w-4/5 animate-pulse rounded bg-bg-surface"></div>
+              <div class="h-5 w-11/12 animate-pulse rounded bg-bg-surface"></div>
+              <div class="h-5 w-3/4 animate-pulse rounded bg-bg-surface"></div>
+              <div class="h-5 w-5/6 animate-pulse rounded bg-bg-surface"></div>
             </div>
           {:else if visibleFiles.length === 0}
-            <div class="px-2 py-6 text-center text-[0.75rem] text-[var(--chalk-3)] space-y-2.5">
+            <div class="px-2 py-6 text-center text-xs text-text-muted space-y-2.5">
               <div>Нет совпадений</div>
               <Button
                 variant="secondary"
@@ -1835,17 +1841,17 @@
                     {#each Array(row.depth) as _, gIdx (gIdx)}
                       <span
                         aria-hidden="true"
-                        class="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--seam)]"
+                        class="pointer-events-none absolute top-0 bottom-0 w-px bg-border-subtle"
                         style="left: {gIdx * 12 + 12}px;"
                       ></span>
                     {/each}
                   {/if}
                   {#if isCollapsed}
-                    <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.8} />
+                    <ChevronRight class="h-3.5 w-3.5 shrink-0 text-text-muted" strokeWidth={1.8} />
                   {:else}
-                    <ChevronDown class="h-3.5 w-3.5 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.8} />
+                    <ChevronDown class="h-3.5 w-3.5 shrink-0 text-text-muted" strokeWidth={1.8} />
                   {/if}
-                  <Folder class="h-3.5 w-3.5 shrink-0 text-[var(--chalk-3)]" strokeWidth={1.7} />
+                  <Folder class="h-3.5 w-3.5 shrink-0 text-text-muted" strokeWidth={1.7} />
                   <span class="truncate">{row.label}</span>
                 </button>
               {:else if row.file}
@@ -1862,7 +1868,7 @@
                     {#each Array(row.depth) as _, gIdx (gIdx)}
                       <span
                         aria-hidden="true"
-                        class="pointer-events-none absolute top-0 bottom-0 w-px bg-[var(--seam)]"
+                        class="pointer-events-none absolute top-0 bottom-0 w-px bg-border-subtle"
                         style="left: {gIdx * 12 + 12}px;"
                       ></span>
                     {/each}
@@ -1870,7 +1876,7 @@
                   {@render fileGlyph(file.path, file.status === "deleted")}
                   <span
                     class="min-w-0 flex-1 truncate {file.status === 'deleted'
-                      ? 'line-through text-[var(--lamp-fault)]'
+                      ? 'line-through text-status-danger-text'
                       : ''}"
                   >
                     {row.label}
@@ -1902,13 +1908,13 @@
                 <div class="min-w-0 flex-1">
                   <div
                     class="truncate {file.status === 'deleted'
-                      ? 'line-through text-[var(--lamp-fault)]'
+                      ? 'line-through text-status-danger-text'
                       : ''}"
                   >
                     {parts.name}
                   </div>
                   {#if parts.dir}
-                    <div class="truncate text-[0.6875rem] text-[var(--chalk-3)]">{parts.dir}</div>
+                    <div class="truncate text-[0.6875rem] text-text-muted">{parts.dir}</div>
                   {/if}
                 </div>
                 <span class="zavod-delta flex shrink-0 items-center gap-1">
@@ -1933,37 +1939,37 @@
       data-testid="changes-scroll-list"
       inert={isNarrow && narrowTreeOpen ? true : undefined}
       onscroll={handleListScroll}
-      class="zavod-changes-reader min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--bench)] zavod-changes-scroll"
+      class="zavod-changes-reader min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-bg-panel zavod-changes-scroll"
     >
       <div class="zavod-changes-reader-inner space-y-3">
         {#if diffView.loading && !currentDiff}
           <div
             data-testid="changes-loading-state"
             role="status"
-            class="flex items-center justify-center gap-2 rounded-[0.5rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-10 text-xs text-[var(--chalk-2)]"
+            class="flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-bg-surface px-4 py-10 text-xs text-text-secondary"
           >
-            <LoaderCircle class="h-4 w-4 animate-spin text-[var(--chalk-3)]" strokeWidth={1.8} />
+            <LoaderCircle class="h-4 w-4 animate-spin text-text-muted" strokeWidth={1.8} />
             <span>{loadingLabel}</span>
           </div>
         {:else if currentDiff && files.length === 0 && !diffView.error && (!diffView.stale || Boolean(backgroundSyncStatus))}
           {#if currentDiff.truncated || currentDiff.nextCursor}
             <div
               data-testid="changes-empty-incomplete"
-              class="rounded-[0.6875rem] border border-status-warning/35 bg-status-warning-soft px-4 py-6 text-center text-xs text-status-warning"
+              class="rounded-xl border border-status-warning/35 bg-status-warning-soft px-4 py-6 text-center text-xs text-status-warning"
             >
               Ответ diff был обрезан до перечисления файлов. Обновите список, чтобы проверить изменения.
             </div>
           {:else if filteredProjects.length > 0 && !hasGitProject}
             <div
               data-testid="changes-git-unavailable"
-              class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-8 text-center text-xs text-[var(--chalk-3)]"
+              class="rounded-xl border border-border-subtle bg-bg-surface px-4 py-8 text-center text-xs text-text-muted"
             >
               Git diff недоступен — подключённая папка не является Git-репозиторием.
             </div>
           {:else}
             <div
               data-testid="changes-empty-clean"
-              class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-8 text-center text-xs text-[var(--chalk-3)] space-y-3"
+              class="rounded-xl border border-border-subtle bg-bg-surface px-4 py-8 text-center text-xs text-text-muted space-y-3"
             >
               <div>
                 {#if diffMode === "commits"}
@@ -1981,7 +1987,7 @@
                   type="button"
                   data-testid="changes-empty-switch-commits-btn"
                   onclick={() => selectDiffMode("commits")}
-                  class="inline-flex items-center gap-1.5 rounded-[0.375rem] border border-[var(--seam-strong)] bg-[var(--zavod-bg-elevated)] px-3 py-1.5 text-[0.75rem] text-[var(--chalk)] transition-colors hover:bg-[var(--zavod-bg-hover)] cursor-pointer"
+                  class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-[var(--zavod-bg-elevated)] px-3 py-1.5 text-xs text-text-primary transition-colors hover:bg-[var(--zavod-bg-hover)] cursor-pointer"
                 >
                   Показать коммиты ветки ({branchAheadCount})
                 </button>
@@ -1992,7 +1998,7 @@
           {#if files.length > 0 && visibleFiles.length === 0}
             <div
               data-testid="changes-empty-filtered"
-              class="rounded-[0.6875rem] border border-[var(--seam)] bg-[var(--plate)] px-4 py-6 text-center text-xs text-[var(--chalk-3)] space-y-3"
+              class="rounded-xl border border-border-subtle bg-bg-surface px-4 py-6 text-center text-xs text-text-muted space-y-3"
             >
               <div>
                 {#if currentDiff?.nextCursor}
@@ -2043,7 +2049,7 @@
               {:else if diffView.hasTruncatedPatches}
                 <span
                   data-testid="changes-truncated-patches-notice"
-                  class="block text-[0.6875rem] text-[var(--chalk-3)]"
+                  class="block text-[0.6875rem] text-text-muted"
                 >
                   Патчи одного или нескольких файлов обрезаны по лимиту размера.
                 </span>
@@ -2051,7 +2057,7 @@
               {#if (diffMode === "working" || diffMode === "branch") && (currentDiff?.nextCursor || diffView.pages > 1) && !diffView.cursorShifted}
                 <p
                   data-testid="changes-pagination-note"
-                  class="text-[0.6875rem] text-[var(--chalk-3)]"
+                  class="text-[0.6875rem] text-text-muted"
                 >
                   Файлы могут быть пропущены, если список изменился между страницами. Нажмите «Обновить» выше, чтобы загрузить сначала.
                 </p>
@@ -2081,21 +2087,21 @@
 
   .zavod-ghost-icon-btn {
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
-    color: var(--chalk-3);
+    color: var(--zavod-text-muted);
     cursor: pointer;
     transition: background-color 120ms ease, color 120ms ease;
   }
 
   .zavod-ghost-icon-btn:hover {
     background: var(--zavod-bg-hover);
-    color: var(--chalk);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-ghost-icon-btn.is-active {
     background: var(--zavod-bg-active);
-    color: var(--chalk);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-delta {
@@ -2107,11 +2113,11 @@
   }
 
   .zavod-delta-add {
-    color: var(--lamp-run);
+    color: var(--zavod-status-running);
   }
 
   .zavod-delta-del {
-    color: var(--lamp-fault);
+    color: var(--zavod-status-danger);
   }
 
   .zavod-changes-pair {
@@ -2140,7 +2146,7 @@
     width: 100%;
     flex-shrink: 0;
     padding: 0.625rem;
-    border-right: 1px solid var(--seam);
+    border-right: 1px solid var(--zavod-border-subtle);
     box-sizing: border-box;
     overflow-anchor: none;
   }
@@ -2151,10 +2157,10 @@
     width: min(20rem, 100%);
     height: 100%;
     max-height: none;
-    background: var(--plate);
+    background: var(--zavod-bg-surface);
     box-shadow: 6px 0 24px rgba(0, 0, 0, 0.45);
     z-index: 3;
-    border-right: 1px solid var(--seam-strong);
+    border-right: 1px solid var(--zavod-border-default);
     border-bottom: 0;
   }
 
@@ -2185,7 +2191,7 @@
     border: 0;
     border-radius: 0.25rem;
     background: transparent;
-    color: var(--chalk-3);
+    color: var(--zavod-text-muted);
     font-size: 0.75rem;
     cursor: pointer;
     overflow-wrap: anywhere;
@@ -2194,7 +2200,7 @@
 
   .zavod-tree-folder:hover {
     background: var(--zavod-bg-hover);
-    color: var(--chalk);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-tree-file {
@@ -2202,7 +2208,7 @@
     border-radius: 0.25rem;
     background: transparent;
     padding-block: 0.375rem;
-    color: var(--chalk-2);
+    color: var(--zavod-text-secondary);
     cursor: pointer;
     overflow-wrap: anywhere;
     transition: background-color 120ms ease, color 120ms ease;
@@ -2210,42 +2216,42 @@
 
   .zavod-tree-file:hover {
     background: var(--zavod-bg-hover);
-    color: var(--chalk);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-tree-file[aria-current="true"] {
     background: var(--zavod-bg-elevated);
-    color: var(--chalk);
-    box-shadow: inset 2px 0 0 var(--lamp-run);
+    color: var(--zavod-text-primary);
+    box-shadow: inset 2px 0 0 var(--zavod-status-running);
   }
 
   .zavod-diff-card {
     overflow: clip;
-    border-radius: 0.5rem;
-    border: 1px solid var(--seam);
-    background: var(--floor);
+    border-radius: var(--zavod-radius-md);
+    border: 1px solid var(--zavod-border-subtle);
+    background: var(--zavod-bg-canvas);
     scroll-margin-top: 0.75rem;
     transition: border-color 120ms ease;
   }
 
   .zavod-diff-card.is-selected {
-    border-color: var(--seam-strong);
+    border-color: var(--zavod-border-default);
   }
 
   .zavod-diff-card-head {
     position: sticky;
     top: 0;
     z-index: 5;
-    background: var(--plate);
+    background: var(--zavod-bg-surface);
     padding: 0.5rem 0.625rem;
   }
 
   .zavod-diff-card-head.is-open {
-    border-bottom: 1px solid var(--seam);
+    border-bottom: 1px solid var(--zavod-border-subtle);
   }
 
   .zavod-changes-scroll {
     scrollbar-width: thin;
-    scrollbar-color: var(--seam-strong) transparent;
+    scrollbar-color: var(--zavod-border-default) transparent;
   }
 </style>

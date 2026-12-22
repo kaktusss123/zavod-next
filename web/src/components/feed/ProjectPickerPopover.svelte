@@ -1183,13 +1183,13 @@
     aria-label={selectedPaths.length > 0
       ? `Проекты сессии: ${formatProjectsSummary(selectedPaths)}`
       : "Выбрать проекты сессии"}
-    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-[#b8b8b8] transition-colors hover:bg-[#202020] hover:text-[#f2f2f2] data-[state=open]:bg-[#202020] data-[state=open]:text-[#f2f2f2] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+    class="inline-flex max-w-full items-center gap-[0.375rem] rounded-md px-[0.5625rem] py-[0.375rem] text-[0.8125rem] leading-[1.125rem] font-normal text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
       ? 'min-h-[44px]'
       : 'min-h-[1.875rem]'}"
   >
     <Icon name="folder" size={14} class="shrink-0" />
     <span class="truncate">Проекты</span>
-    <Icon name="chevron-down" size={12} class="shrink-0 text-[#888888]" />
+    <Icon name="chevron-down" size={12} class="shrink-0 text-text-muted" />
   </button>
 {/snippet}
 
@@ -1197,7 +1197,7 @@
   <Icon
     name={isGitKind(kind) ? "git-branch" : "folder"}
     size={13}
-    class="shrink-0 {selected ? 'text-[#ededed]' : 'text-[#8e8e88]'}"
+    class="shrink-0 {selected ? 'text-text-primary' : 'text-text-muted'}"
   />
 {/snippet}
 
@@ -1211,7 +1211,7 @@
         <div
           role="alert"
           data-testid="projects-clone-action-error"
-          class="flex items-start justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-[0.75rem] leading-snug text-status-danger"
+          class="flex items-start justify-between gap-2 rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-1.5 text-xs leading-snug text-status-danger"
         >
           <span class="min-w-0 break-words">{cloneActionError}</span>
           <button
@@ -1272,7 +1272,7 @@
             type="button"
             data-testid="projects-clone-back"
             onclick={exitCloneMode}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] px-1.5 py-1 text-[0.75rem] font-medium text-[#cccccc] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
               ? 'min-h-[44px] px-2.5'
               : ''}"
           >
@@ -1284,7 +1284,7 @@
             type="button"
             data-testid="projects-browse-back"
             onclick={exitBrowseMode}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] px-1.5 py-1 text-[0.75rem] font-medium text-[#cccccc] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
               ? 'min-h-[44px] px-2.5'
               : ''}"
           >
@@ -1292,12 +1292,12 @@
             <span>К проектам</span>
           </button>
         {:else}
-          <span class="shrink-0 text-[0.875rem] font-[550] text-[#ededed]">
+          <span class="shrink-0 text-sm font-[550] text-text-primary">
             Проекты
           </span>
         {/if}
         {#if nodeDisplayName && !cloneMode}
-          <span class="truncate text-[0.75rem] text-[#8e8e88]">
+          <span class="truncate text-xs text-text-muted">
             {nodeDisplayName}
           </span>
         {/if}
@@ -1309,7 +1309,7 @@
             type="button"
             data-testid="projects-clone-toggle"
             onclick={() => enterCloneMode(queryLooksLikeGitUrl ? query : "")}
-            class="inline-flex items-center gap-1 rounded-[0.4375rem] border border-[#303030] bg-[#1b1b1b] px-2 text-[0.75rem] text-[#cccccc] transition-colors hover:border-[#444444] hover:bg-[#262626] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md border border-border-default bg-bg-surface px-2 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
               ? 'min-h-[44px] px-2.5'
               : 'h-7'}"
           >
@@ -1318,25 +1318,26 @@
           </button>
         {/if}
         {#if canBrowseFs && !browseMode && !pathMode && !cloneMode}
-          <button
-            type="button"
-            data-testid="projects-browse-toggle"
-            aria-label="Обзор папок"
-            title="Обзор папок"
-            onclick={() => enterBrowseMode()}
-            class="inline-flex items-center gap-1 rounded-[0.4375rem] border border-[#303030] bg-[#1b1b1b] px-2 text-[0.75rem] text-[#cccccc] transition-colors hover:border-[#444444] hover:bg-[#262626] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-              ? 'min-h-[44px] px-2.5'
-              : 'h-7'}"
-          >
-            <Icon name="folder" size={12} />
-            <span>Папки</span>
-          </button>
+          <Tooltip text="Обзор папок" placement="bottom">
+            <button
+              type="button"
+              data-testid="projects-browse-toggle"
+              aria-label="Обзор папок"
+              onclick={() => enterBrowseMode()}
+              class="inline-flex items-center gap-1 rounded-md border border-border-default bg-bg-elevated px-2 text-xs text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+                ? 'min-h-[44px] px-2.5'
+                : 'h-7'}"
+            >
+              <Icon name="folder" size={12} />
+              <span>Папки</span>
+            </button>
+          </Tooltip>
         {/if}
         <button
           type="button"
           onclick={closeWithFocusRestore}
           aria-label="Закрыть выбор проектов"
-          class="inline-flex items-center justify-center rounded-[0.4375rem] text-[#aaaaaa] transition-colors hover:bg-[#303030] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+          class="inline-flex items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
@@ -1356,7 +1357,7 @@
           <div class="space-y-1">
             <label
               for="{testIdPrefix}-clone-url"
-              class="block text-[0.75rem] font-medium text-[#cccccc]"
+              class="block text-xs font-medium text-text-secondary"
             >
               URL репозитория
             </label>
@@ -1373,7 +1374,7 @@
                 if (cloneError) cloneError = null;
               }}
               placeholder="https://github.com/org/repo.git или git@host:org/repo.git"
-              class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
+              class="w-full min-w-0 rounded-lg border border-border-default bg-bg-elevated px-2.5 text-[0.8125rem] text-text-primary placeholder:text-text-muted focus:border-focus-ring focus:outline-2 focus:outline-offset-[-1px] focus:outline-focus-ring disabled:opacity-55 {isPhone
                 ? 'min-h-[44px] py-2'
                 : 'h-[2.125rem]'}"
             />
@@ -1382,7 +1383,7 @@
           <div class="space-y-1">
             <label
               for="{testIdPrefix}-clone-target"
-              class="block text-[0.75rem] font-medium text-[#cccccc]"
+              class="block text-xs font-medium text-text-secondary"
             >
               Куда клонировать
             </label>
@@ -1399,11 +1400,11 @@
                       cloneTargetDir = chipLabel;
                       if (cloneError) cloneError = null;
                     }}
-                    class="inline-flex items-center justify-center rounded-[0.375rem] px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                    class="inline-flex items-center justify-center rounded-md px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 cursor-pointer {isPhone
                       ? 'min-h-[44px] min-w-[44px] px-2.5'
                       : 'py-0.5'} {isActiveRoot
-                      ? 'bg-[#2c2c2c] font-medium text-white'
-                      : 'bg-[#1c1c1c] text-[#aaaaaa] hover:bg-[#262626] hover:text-[#ededed]'}"
+                      ? 'bg-bg-elevated font-medium text-text-primary'
+                      : 'bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
                   >
                     {root.label}
                   </button>
@@ -1422,7 +1423,7 @@
                 if (cloneError) cloneError = null;
               }}
               placeholder={catalog.homeDir ? "~/repos (по умолчанию)" : "/path/to/repos"}
-              class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 font-mono text-[0.75rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
+              class="w-full min-w-0 rounded-lg border border-border-default bg-bg-elevated px-2.5 font-mono text-xs text-text-primary placeholder:text-text-muted focus:border-focus-ring focus:outline-2 focus:outline-offset-[-1px] focus:outline-focus-ring disabled:opacity-55 {isPhone
                 ? 'min-h-[44px] py-2'
                 : 'h-[2rem]'}"
             />
@@ -1431,9 +1432,9 @@
           <div class="space-y-1">
             <label
               for="{testIdPrefix}-clone-folder"
-              class="block text-[0.75rem] font-medium text-[#cccccc]"
+              class="block text-xs font-medium text-text-secondary"
             >
-              Имя папки <span class="font-normal text-[#888888]">(опционально)</span>
+              Имя папки <span class="font-normal text-text-muted">(опционально)</span>
             </label>
             <input
               id="{testIdPrefix}-clone-folder"
@@ -1447,7 +1448,7 @@
                 if (cloneError) cloneError = null;
               }}
               placeholder={cloneDerivedFolder ?? "Определится из URL"}
-              class="w-full min-w-0 rounded-[0.5rem] border border-[#393939] bg-[#1e1e1e] px-2.5 font-mono text-[0.75rem] text-[#eeeeee] placeholder:text-[#7c7c77] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] disabled:opacity-55 {isPhone
+              class="w-full min-w-0 rounded-lg border border-border-default bg-bg-elevated px-2.5 font-mono text-xs text-text-primary placeholder:text-text-muted focus:border-focus-ring focus:outline-2 focus:outline-offset-[-1px] focus:outline-focus-ring disabled:opacity-55 {isPhone
                 ? 'min-h-[44px] py-2'
                 : 'h-[2rem]'}"
             />
@@ -1456,10 +1457,10 @@
           {#if cloneDestinationPreview}
             <div
               data-testid="projects-clone-preview"
-              class="flex items-center gap-1.5 rounded-[0.4375rem] bg-[#1a1a1a] px-2.5 py-1.5 text-[0.75rem] text-[#aaa9a2]"
+              class="flex items-center gap-1.5 rounded-md bg-bg-surface px-2.5 py-1.5 text-xs text-text-secondary"
             >
-              <Icon name="folder" size={12} class="shrink-0 text-[#888888]" />
-              <span class="min-w-0 truncate font-mono text-[#ddddda]">
+              <Icon name="folder" size={12} class="shrink-0 text-text-muted" />
+              <span class="min-w-0 truncate font-mono text-text-primary">
                 {cloneDestinationPreview}
               </span>
             </div>
@@ -1468,7 +1469,7 @@
           {#if matchingRunningClone}
             <div
               data-testid="projects-clone-already-running-hint"
-              class="rounded-[0.4375rem] border border-accent/30 bg-accent-soft px-2.5 py-1.5 text-[0.75rem] leading-snug text-text-primary"
+              class="rounded-md border border-accent/30 bg-accent-soft px-2.5 py-1.5 text-xs leading-snug text-text-primary"
             >
               Клонирование в эту папку уже идёт — прогресс показан выше. Чтобы запустить другое клонирование, укажите другое имя папки.
             </div>
@@ -1481,7 +1482,7 @@
               data-testid="projects-clone-error"
               class="space-y-2 rounded-md border {cloneError.conflictPath
                 ? 'border-status-warning/35 bg-status-warning-soft text-status-warning'
-                : 'border-status-danger/35 bg-status-danger-soft text-status-danger'} px-2.5 py-2 text-[0.75rem] leading-snug"
+                : 'border-status-danger/35 bg-status-danger-soft text-status-danger'} px-2.5 py-2 text-xs leading-snug"
             >
               <div class="break-words">{cloneError.message}</div>
               {#if cloneError.hint}
@@ -1492,7 +1493,7 @@
                   type="button"
                   data-testid="projects-clone-use-existing"
                   onclick={() => selectConflictExistingPath(cloneError!.conflictPath!)}
-                  class="inline-flex items-center gap-1.5 rounded-[0.375rem] bg-[#262626] px-2.5 py-1 text-[0.75rem] font-medium text-[#ededed] transition-colors hover:bg-[#333333] cursor-pointer {isPhone
+                  class="inline-flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''}"
                 >
@@ -1504,11 +1505,11 @@
           {/if}
         </div>
 
-        <div class="flex shrink-0 items-center justify-end gap-2 border-t border-[#2a2a2a] bg-[#171717] px-3.5 py-2">
+        <div class="flex shrink-0 items-center justify-end gap-2 border-t border-border-subtle bg-bg-surface px-3.5 py-2">
           <button
             type="button"
             onclick={runningCloneCount > 0 ? closeWithFocusRestore : exitCloneMode}
-            class="rounded-[0.4375rem] px-3 text-[0.75rem] font-medium text-[#aaaaaa] transition-colors hover:bg-[#262626] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+            class="rounded-md px-3 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-8'}"
           >
@@ -1518,7 +1519,7 @@
             type="submit"
             disabled={cloneLoading || !cloneUrl.trim() || Boolean(matchingRunningClone)}
             data-testid="projects-clone-submit"
-            class="inline-flex items-center gap-1.5 rounded-[0.4375rem] bg-[#e5e5e5] px-3 text-[0.75rem] font-medium text-[#151515] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex items-center gap-1.5 rounded-md bg-primary-bg px-3 text-xs font-medium text-primary-fg transition-colors hover:bg-primary-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-8'}"
           >
@@ -1546,7 +1547,7 @@
         <Icon
           name={pathMode ? "folder" : "search"}
           size={13}
-          class="pointer-events-none absolute left-2.5 text-[#888888]"
+          class="pointer-events-none absolute left-2.5 text-text-muted"
         />
         <input
           autocomplete="off"
@@ -1561,9 +1562,9 @@
             : "Найти или ввести /путь/к/папке"}
           aria-label="Поиск проекта по имени или пути"
           aria-invalid={pathError ? "true" : undefined}
-          class="w-full min-w-0 rounded-[0.5rem] border {pathError
+          class="w-full min-w-0 rounded-lg border {pathError
             ? 'border-status-danger'
-            : 'border-[#393939]'} bg-[#1e1e1e] pl-8 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#888888] focus:border-[#9ebce3] focus:outline-2 focus:outline-offset-[-1px] focus:outline-[#9ebce3] {isPhone
+            : 'border-border-default'} bg-bg-elevated pl-8 text-[0.8125rem] text-text-primary placeholder:text-text-muted focus:border-focus-ring focus:outline-2 focus:outline-offset-[-1px] focus:outline-focus-ring {isPhone
             ? 'min-h-[44px] py-2 pr-11'
             : 'h-[2.125rem] pr-7'}"
         />
@@ -1576,7 +1577,7 @@
               inputEl?.focus();
             }}
             aria-label="Очистить поиск"
-            class="absolute inline-flex items-center justify-center rounded text-[#aaaaaa] hover:text-white cursor-pointer {isPhone
+            class="absolute inline-flex items-center justify-center rounded text-text-secondary hover:text-text-primary cursor-pointer {isPhone
               ? 'right-0 h-11 w-11'
               : 'right-1.5 h-6 w-6'}"
           >
@@ -1595,54 +1596,55 @@
                 <button
                   type="button"
                   onclick={() => void loadDirectory(root.path, browseIncludeHidden)}
-                  class="rounded-[0.375rem] px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                  class="rounded-md px-2 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                     ? 'min-h-[44px] px-2.5'
                     : 'py-0.5'} {isCurrentRoot
-                    ? 'bg-[#2c2c2c] font-medium text-white'
-                    : 'bg-[#1c1c1c] text-[#aaaaaa] hover:bg-[#262626] hover:text-[#ededed]'}"
+                    ? 'bg-bg-elevated font-medium text-text-primary'
+                    : 'bg-bg-surface text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
                 >
                   {root.label}
                 </button>
               {/each}
-              <button
-                type="button"
-                aria-pressed={browseIncludeHidden}
-                data-testid="projects-browse-hidden-toggle"
-                onclick={handleToggleHidden}
-                title="Показать скрытые папки"
-                class="ml-auto rounded-[0.375rem] px-1.5 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
-                  ? 'min-h-[44px] px-2.5'
-                  : 'py-0.5'} {browseIncludeHidden
-                  ? 'bg-[#2c2c2c] text-white'
-                  : 'text-[#888888] hover:bg-[#262626] hover:text-[#cccccc]'}"
-              >
-                Скрытые
-              </button>
+              <Tooltip text="Показать скрытые папки" placement="bottom" class="ml-auto">
+                <button
+                  type="button"
+                  aria-pressed={browseIncludeHidden}
+                  data-testid="projects-browse-hidden-toggle"
+                  onclick={handleToggleHidden}
+                  class="rounded-md px-1.5 text-[0.6875rem] transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+                    ? 'min-h-[44px] px-2.5'
+                    : 'py-0.5'} {browseIncludeHidden
+                    ? 'bg-bg-active text-text-primary'
+                    : 'text-text-muted hover:bg-bg-hover hover:text-text-secondary'}"
+                >
+                  Скрытые
+                </button>
+              </Tooltip>
             </div>
           {/if}
 
           {#if dirListing}
             {@const currentSelected = isPathSelected(dirListing.currentPath)}
             {@const currentPending = pendingSet.has(dirListing.currentPath)}
-            <div class="flex items-center justify-between gap-2 rounded-[0.4375rem] bg-[#1a1a1a] px-2 py-1">
+            <div class="flex items-center justify-between gap-2 rounded-md bg-bg-surface px-2 py-1">
               <nav
                 aria-label="Путь каталога"
                 data-testid="projects-browse-breadcrumbs"
-                class="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-[0.75rem] text-[#aaaaaa]"
+                class="flex min-w-0 flex-1 flex-wrap items-center gap-0.5 text-xs text-text-secondary"
               >
                 {#each breadcrumbs as crumb, idx (crumb.path)}
                   {#if idx > 0}
-                    <span class="text-[#555555]">/</span>
+                    <span class="text-text-faint">/</span>
                   {/if}
                   <button
                     type="button"
                     onclick={() => void loadDirectory(crumb.path, browseIncludeHidden)}
-                    class="max-w-[8.75rem] truncate rounded px-1 transition-colors hover:bg-[#2a2a2a] hover:text-white cursor-pointer {isPhone
+                    class="max-w-[8.75rem] truncate rounded px-1 transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
                       ? 'min-h-[44px] px-2'
                       : 'py-0.5'} {idx ===
                     breadcrumbs.length - 1
-                      ? 'font-medium text-[#ededed]'
-                      : 'text-[#aaaaaa]'}"
+                      ? 'font-medium text-text-primary'
+                      : 'text-text-secondary'}"
                   >
                     {crumb.label}
                   </button>
@@ -1655,11 +1657,11 @@
                 data-testid="projects-select-current-dir"
                 aria-pressed={currentSelected}
                 onclick={() => togglePathLive(dirListing!.currentPath)}
-                class="inline-flex shrink-0 items-center gap-1 rounded-[0.375rem] px-2 text-[0.6875rem] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                class="inline-flex shrink-0 items-center gap-1 rounded-md px-2 text-[0.6875rem] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 cursor-pointer {isPhone
                   ? 'min-h-[44px] px-2.5'
                   : 'py-1'} {currentSelected
-                  ? 'bg-[#e5e5e5] text-[#151515]'
-                  : 'bg-[#2a2a2a] text-[#ededed] hover:bg-[#383838]'}"
+                  ? 'bg-primary-bg text-primary-fg'
+                  : 'bg-bg-elevated text-text-primary hover:bg-bg-hover'}"
               >
                 {#if currentPending}
                   <Icon name="loader-circle" size={11} class="animate-spin" />
@@ -1770,22 +1772,22 @@
     >
       {#if pathMode || browseMode}
         {#if dirLoading && flatRows.length === 0}
-          <div class="px-2.5 py-3 text-xs text-[#999999]">Открытие папки…</div>
+          <div class="px-2.5 py-3 text-xs text-text-muted">Открытие папки…</div>
         {:else if flatRows.length === 0}
           {@const activeDirFilter = pathMode
             ? (parsedPath?.leafFilter ?? "")
             : query.trim()}
-          <div class="space-y-2 px-2.5 py-3 text-xs text-[#999999]">
+          <div class="space-y-2 px-2.5 py-3 text-xs text-text-muted">
             {#if queryLooksLikeGitUrl}
               <button
                 type="button"
                 data-testid="projects-clone-from-query"
                 onclick={() => enterCloneMode(query)}
-                class="flex w-full items-center gap-2 rounded-[0.4375rem] bg-[#242424] px-2.5 py-2 text-left text-[0.8125rem] font-medium text-[#ededed] transition-colors hover:bg-[#2d2d2d] focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                class="flex w-full items-center gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : ''}"
               >
-                <Icon name="git-branch" size={13} class="shrink-0 text-[#cccccc]" />
+                <Icon name="git-branch" size={13} class="shrink-0 text-text-secondary" />
                 <span class="min-w-0 flex-1 truncate">
                   Клонировать «{deriveCloneFolderName(query) ?? query.trim()}»…
                 </span>
@@ -1801,7 +1803,7 @@
               <button
                 type="button"
                 onclick={handleToggleHidden}
-                class="text-[#cccccc] underline-offset-2 hover:text-white hover:underline cursor-pointer"
+                class="text-text-secondary underline-offset-2 hover:text-text-primary hover:underline cursor-pointer"
               >
                 Показать скрытые папки
               </button>
@@ -1820,11 +1822,11 @@
                 <div
                   data-picker-row-index={idx}
                   data-project-path={entry.path}
-                  class="flex items-center gap-1 rounded-[0.4375rem] pr-1 transition-colors {isActive
-                    ? 'bg-[#2a2a2a]'
+                  class="flex items-center gap-1 rounded-md pr-1 transition-colors {isActive
+                    ? 'bg-bg-elevated'
                     : checked
-                      ? 'bg-[#232323]'
-                      : 'hover:bg-[#262626]'}"
+                      ? 'bg-bg-elevated'
+                      : 'hover:bg-bg-hover'}"
                 >
                   {#if !isGit}
                     <button
@@ -1834,17 +1836,17 @@
                       aria-label="Выбрать папку {entry.name}"
                       aria-pressed={checked}
                       onclick={() => togglePathLive(entry.path)}
-                      class="inline-flex shrink-0 items-center justify-center rounded-[0.375rem] focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                      class="inline-flex shrink-0 items-center justify-center rounded-md focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 cursor-pointer {isPhone
                         ? 'h-11 w-11'
                         : 'h-8 w-8'}"
                     >
                       {#if pending}
-                        <Icon name="loader-circle" size={13} class="animate-spin text-[#cccccc]" />
+                        <Icon name="loader-circle" size={13} class="animate-spin text-text-secondary" />
                       {:else}
                         <span
-                          class="inline-flex h-[0.9375rem] w-[0.9375rem] items-center justify-center rounded-[0.25rem] border {checked
-                            ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
-                            : 'border-[#555555] bg-[#1e1e1e]'}"
+                          class="inline-flex h-[0.9375rem] w-[0.9375rem] items-center justify-center rounded-sm border {checked
+                            ? 'border-card-active-border bg-primary-bg text-primary-fg'
+                            : 'border-border-strong bg-bg-elevated'}"
                         >
                           {#if checked}
                             <Icon name="check" size={11} />
@@ -1856,22 +1858,22 @@
                       type="button"
                       data-testid="dir-row-open"
                       onclick={() => navigateIntoDir(entry)}
-                      class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[0.375rem] py-1.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                      class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md py-1.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                         ? 'min-h-[44px]'
                         : 'min-h-[2.125rem]'}"
                     >
                       <span class="flex min-w-0 items-center gap-2">
                         {@render kindIcon(entry.kind, checked)}
-                        <span class="truncate text-[0.8125rem] text-[#ededed] {entry.hidden ? 'opacity-75' : ''}">
+                        <span class="truncate text-[0.8125rem] text-text-primary {entry.hidden ? 'opacity-75' : ''}">
                           {entry.name}
                         </span>
                         {#if coveredBy}
-                          <span class="shrink-0 rounded bg-[#202020] px-1.5 py-0.5 text-[0.625rem] text-[#bbbbbb]">
+                          <span class="shrink-0 rounded bg-bg-elevated px-1.5 py-0.5 text-[0.625rem] text-text-secondary">
                             Входит в {formatProjectBasenameDisplay(coveredBy)}
                           </span>
                         {/if}
                       </span>
-                      <Icon name="chevron-right" size={13} class="shrink-0 text-[#777777]" />
+                      <Icon name="chevron-right" size={13} class="shrink-0 text-text-muted" />
                     </button>
                   {:else}
                     <button
@@ -1880,17 +1882,17 @@
                       data-testid="dir-repo-toggle"
                       aria-pressed={checked}
                       onclick={() => togglePathLive(entry.path)}
-                      class="flex min-w-0 flex-1 items-center gap-2.5 rounded-[0.375rem] px-2.5 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:opacity-50 cursor-pointer {isPhone
+                      class="flex min-w-0 flex-1 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 cursor-pointer {isPhone
                         ? 'min-h-[44px]'
                         : 'min-h-[2.125rem]'}"
                     >
                       {#if pending}
-                        <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-[#cccccc]" />
+                        <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-text-secondary" />
                       {:else}
                         <span
-                          class="inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
-                            ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
-                            : 'border-[#555555] bg-[#1e1e1e]'}"
+                          class="inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-sm border {checked
+                            ? 'border-card-active-border bg-primary-bg text-primary-fg'
+                            : 'border-border-strong bg-bg-elevated'}"
                         >
                           {#if checked}
                             <Icon name="check" size={11} />
@@ -1898,11 +1900,11 @@
                         </span>
                       {/if}
                       {@render kindIcon(entry.kind, checked)}
-                      <span class="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-[#ededed]">
+                      <span class="min-w-0 flex-1 truncate text-[0.8125rem] font-medium text-text-primary">
                         {entry.name}
                       </span>
                       {#if coveredBy}
-                        <span class="shrink-0 rounded bg-[#202020] px-1.5 py-0.5 text-[0.625rem] text-[#bbbbbb]">
+                        <span class="shrink-0 rounded bg-bg-elevated px-1.5 py-0.5 text-[0.625rem] text-text-secondary">
                           Входит в {formatProjectBasenameDisplay(coveredBy)}
                         </span>
                       {/if}
@@ -1912,7 +1914,7 @@
                       data-testid="dir-repo-enter"
                       aria-label="Открыть папку {entry.name}"
                       onclick={() => navigateIntoDir(entry)}
-                      class="inline-flex shrink-0 items-center justify-center rounded-[0.375rem] text-[#777777] transition-colors hover:bg-[#333333] hover:text-white focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                      class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                         ? 'h-11 w-11'
                         : 'h-7 w-7'}"
                     >
@@ -1926,11 +1928,11 @@
                   data-picker-row-index={idx}
                   data-testid="projects-manual-add-row"
                   onclick={() => submitManualPath(row.raw)}
-                  class="flex w-full items-center gap-2 rounded-[0.4375rem] px-2.5 py-2 text-left text-[0.8125rem] transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                  class="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[0.8125rem] transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                     ? 'min-h-[44px]'
-                    : ''} {isActive ? 'bg-[#2a2a2a] text-white' : 'text-[#dddddd] hover:bg-[#262626]'}"
+                    : ''} {isActive ? 'bg-bg-elevated text-text-primary' : 'text-text-primary hover:bg-bg-hover'}"
                 >
-                  <Icon name="plus" size={13} class="shrink-0 text-[#aaaaaa]" />
+                  <Icon name="plus" size={13} class="shrink-0 text-text-secondary" />
                   <span class="min-w-0 flex-1 truncate">
                     {row.normalizedPath
                       ? `Выбрать путь «${formatCompactProjectPath(row.normalizedPath, catalog.homeDir)}»`
@@ -1942,7 +1944,7 @@
           </div>
 
           {#if dirListing?.truncated}
-            <div class="mt-1.5 px-2.5 py-1 text-[0.6875rem] text-[#999999]">
+            <div class="mt-1.5 px-2.5 py-1 text-[0.6875rem] text-text-muted">
               Показаны первые 250 папок. Уточните путь в поле выше.
             </div>
           {/if}
@@ -1950,19 +1952,19 @@
       {:else}
         <!-- Catalog / search view -->
         {#if catalog.loading && flatRows.length === 0}
-          <div class="px-2.5 py-3 text-xs text-[#999999]">Загрузка проектов…</div>
+          <div class="px-2.5 py-3 text-xs text-text-muted">Загрузка проектов…</div>
         {:else if flatRows.length === 0 && query.trim().length > 0}
-          <div class="space-y-2 px-2.5 py-3 text-xs text-[#999999]">
+          <div class="space-y-2 px-2.5 py-3 text-xs text-text-muted">
             {#if queryLooksLikeGitUrl}
               <button
                 type="button"
                 data-testid="projects-clone-from-query"
                 onclick={() => enterCloneMode(query)}
-                class="flex w-full items-center gap-2 rounded-[0.4375rem] bg-[#242424] px-2.5 py-2 text-left text-[0.8125rem] font-medium text-[#ededed] transition-colors hover:bg-[#2d2d2d] focus-visible:outline-2 focus-visible:outline-[#9ebce3] cursor-pointer {isPhone
+                class="flex w-full items-center gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-left text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : ''}"
               >
-                <Icon name="git-branch" size={13} class="shrink-0 text-[#cccccc]" />
+                <Icon name="git-branch" size={13} class="shrink-0 text-text-secondary" />
                 <span class="min-w-0 flex-1 truncate">
                   Клонировать «{deriveCloneFolderName(query) ?? query.trim()}»…
                 </span>
@@ -1977,7 +1979,7 @@
                   query = "";
                   inputEl?.focus();
                 }}
-                class="text-[#dddddd] underline-offset-2 hover:text-white hover:underline cursor-pointer"
+                class="text-text-primary underline-offset-2 hover:text-text-primary hover:underline cursor-pointer"
               >
                 Очистить поиск
               </button>
@@ -1985,7 +1987,7 @@
                 <button
                   type="button"
                   onclick={() => enterBrowseMode()}
-                  class="text-[#dddddd] underline-offset-2 hover:text-white hover:underline cursor-pointer"
+                  class="text-text-primary underline-offset-2 hover:text-text-primary hover:underline cursor-pointer"
                 >
                   Обзор папок…
                 </button>
@@ -1993,7 +1995,7 @@
             </div>
           </div>
         {:else if flatRows.length === 0}
-          <div class="space-y-2 px-2.5 py-3 text-xs leading-relaxed text-[#999999]">
+          <div class="space-y-2 px-2.5 py-3 text-xs leading-relaxed text-text-muted">
             <p>
               {canBrowseFs
                 ? "На этой машине ещё нет сохранённых проектов."
@@ -2003,7 +2005,7 @@
               <button
                 type="button"
                 onclick={() => enterBrowseMode()}
-                class="inline-flex items-center gap-1.5 rounded-[0.4375rem] bg-[#262626] px-2.5 py-1.5 text-[0.75rem] font-medium text-[#ededed] hover:bg-[#333333] cursor-pointer"
+                class="inline-flex items-center gap-1.5 rounded-md bg-bg-elevated px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-bg-hover cursor-pointer"
               >
                 <Icon name="folder" size={13} />
                 <span>Открыть обзор папок</span>
@@ -2020,7 +2022,7 @@
                   prevRow.rowType !== "catalog" ||
                   prevRow.section !== row.section}
                 {#if showSectionHeader}
-                  <div class="px-2 pt-2 pb-1 text-[0.6875rem] font-medium tracking-wide text-[#888888] first:pt-1">
+                  <div class="px-2 pt-2 pb-1 text-[0.6875rem] font-medium tracking-wide text-text-muted first:pt-1">
                     {row.section === "selected"
                       ? "Выбранные"
                       : row.section === "recent"
@@ -2046,25 +2048,25 @@
                   disabled={pending || missingDisabled}
                   onclick={() => togglePathLive(row.path)}
                   aria-pressed={checked}
-                  class="flex w-full items-start gap-2.5 rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                  class="flex w-full items-start gap-2.5 rounded-md px-[0.5625rem] py-[0.375rem] text-left transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : 'min-h-[2.25rem]'} {isActive
-                    ? 'bg-[#2a2a2a] text-white'
+                    ? 'bg-bg-elevated text-text-primary'
                     : checked
-                      ? 'bg-[#242424] text-white'
-                      : 'bg-transparent text-[#dddddd] hover:bg-[#262626]'}"
+                      ? 'bg-bg-elevated text-text-primary'
+                      : 'bg-transparent text-text-primary hover:bg-bg-hover'}"
                 >
                   {#if pending}
                     <Icon
                       name="loader-circle"
                       size={14}
-                      class="mt-0.5 shrink-0 animate-spin text-[#cccccc]"
+                      class="mt-0.5 shrink-0 animate-spin text-text-secondary"
                     />
                   {:else}
                     <span
-                      class="mt-0.5 inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-[0.25rem] border {checked
-                        ? 'border-[#e5e5e5] bg-[#e5e5e5] text-[#151515]'
-                        : 'border-[#555555] bg-[#1e1e1e]'}"
+                      class="mt-0.5 inline-flex h-[0.9375rem] w-[0.9375rem] shrink-0 items-center justify-center rounded-sm border {checked
+                        ? 'border-card-active-border bg-primary-bg text-primary-fg'
+                        : 'border-border-strong bg-bg-elevated'}"
                     >
                       {#if checked}
                         <Icon name="check" size={11} />
@@ -2075,29 +2077,29 @@
                   <span class="min-w-0 flex-1">
                     <span class="flex min-w-0 flex-wrap items-center gap-1.5">
                       {@render kindIcon(row.kind, checked)}
-                      <span class="truncate text-[0.8125rem] font-medium leading-[1.125rem] text-[#ededed]">
+                      <span class="truncate text-[0.8125rem] font-medium leading-[1.125rem] text-text-primary">
                         {formatProjectBasenameDisplay(row.path)}
                       </span>
                       {#if !row.exists}
-                        <span class="shrink-0 rounded bg-[#232323] px-1.5 py-0.5 text-[0.625rem] text-status-warning">
+                        <span class="shrink-0 rounded bg-bg-elevated px-1.5 py-0.5 text-[0.625rem] text-status-warning">
                           не найдена
                         </span>
                       {/if}
                       {#if trailingSpaces > 0}
-                        <span class="shrink-0 rounded bg-[#232323] px-1 py-0.5 text-[0.625rem] text-status-warning">
+                        <span class="shrink-0 rounded bg-bg-elevated px-1 py-0.5 text-[0.625rem] text-status-warning">
                           пробел в конце
                         </span>
                       {/if}
                       {#if coveredBy}
-                        <span class="max-w-full shrink-0 truncate rounded bg-[#232323] px-1.5 py-0.5 text-[0.625rem] text-[#cccccc]">
+                        <span class="max-w-full shrink-0 truncate rounded bg-bg-elevated px-1.5 py-0.5 text-[0.625rem] text-text-secondary">
                           Входит в {formatProjectBasenameDisplay(coveredBy)}
                         </span>
                       {/if}
                     </span>
                     <span
-                      class="block break-all whitespace-pre-wrap text-[0.75rem] leading-[1rem] {showFull
-                        ? 'text-[#cccccc]'
-                        : 'text-[#8e8e88]'}"
+                      class="block break-all whitespace-pre-wrap text-xs leading-[1rem] {showFull
+                        ? 'text-text-secondary'
+                        : 'text-text-muted'}"
                     >
                       {compactPath}{#if trailingSpaces > 0}<span
                           aria-hidden="true"
@@ -2118,7 +2120,7 @@
     {#if mode === "draft" && reduced.covered.length > 0}
       <div
         data-testid="projects-covered-notice"
-        class="shrink-0 border-t border-[#303030] bg-[#191919] px-3.5 py-1.5 text-[0.6875rem] leading-snug text-[#cccccc]"
+        class="shrink-0 border-t border-border-default bg-bg-surface px-3.5 py-1.5 text-[0.6875rem] leading-snug text-text-secondary"
       >
         В запрос пойдёт только родитель (исключено вложенных: {reduced.covered.length}). Для внешней символической ссылки выберите целевую папку отдельно.
       </div>
@@ -2129,9 +2131,9 @@
       <div
         bind:this={selectedDrawerEl}
         data-testid="projects-selected-drawer"
-        class="picker-selected-drawer shrink-0 max-h-[min(120px,24dvh)] space-y-1 overflow-y-auto overscroll-contain border-t border-[#303030] bg-[#191919] px-3 py-2"
+        class="picker-selected-drawer shrink-0 max-h-[min(120px,24dvh)] space-y-1 overflow-y-auto overscroll-contain border-t border-border-default bg-bg-surface px-3 py-2"
       >
-        <div class="flex items-center justify-between gap-2 text-[0.6875rem] text-[#aaaaaa]">
+        <div class="flex items-center justify-between gap-2 text-[0.6875rem] text-text-secondary">
           <span>
             {mode === "session" ? "Привязано" : "В запрос"} ({reduced.effective.length})
           </span>
@@ -2142,7 +2144,7 @@
                 onClearAll();
                 expandedSelected = false;
               }}
-              class="text-[#cccccc] hover:text-white cursor-pointer {isPhone
+              class="text-text-secondary hover:text-text-primary cursor-pointer {isPhone
                 ? 'inline-flex min-h-[44px] items-center px-1.5 text-xs'
                 : 'text-[0.6875rem]'}"
             >
@@ -2153,12 +2155,12 @@
         {#each reduced.effective as path (path)}
           {@const trailingSpaces = countTrailingWhitespace(path)}
           {@const pending = pendingSet.has(path)}
-          <div class="flex items-center justify-between gap-2 rounded-[0.4375rem] bg-[#1e1e1e] px-2 py-1 text-xs">
+          <div class="flex items-center justify-between gap-2 rounded-md bg-bg-elevated px-2 py-1 text-xs">
             <div class="min-w-0 flex-1">
-              <div class="truncate font-medium text-[#ededed]">
+              <div class="truncate font-medium text-text-primary">
                 {formatProjectBasenameDisplay(path)}
               </div>
-              <div class="truncate whitespace-pre text-[0.6875rem] leading-[0.9375rem] text-[#8e8e88]">
+              <div class="truncate whitespace-pre text-[0.6875rem] leading-[0.9375rem] text-text-muted">
                 {formatCompactProjectPath(path, catalog.homeDir)}{#if trailingSpaces > 0}<span
                     aria-hidden="true"
                     class="select-none text-status-warning">{"␣".repeat(trailingSpaces)}</span
@@ -2170,7 +2172,7 @@
               disabled={pending}
               onclick={() => togglePathLive(path)}
               aria-label="Убрать проект {path}"
-              class="inline-flex shrink-0 items-center justify-center rounded text-[#aaaaaa] hover:bg-[#303030] hover:text-status-danger disabled:opacity-40 cursor-pointer {isPhone
+              class="inline-flex shrink-0 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-status-danger disabled:opacity-40 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-6 w-6'}"
             >
@@ -2187,10 +2189,10 @@
   </div>
 
   <!-- Compact live footer (no Apply button) -->
-  <div class="picker-footer flex shrink-0 items-center justify-between gap-2 border-t border-[#2a2a2a] bg-[#171717] px-3 py-1.5">
+  <div class="picker-footer flex shrink-0 items-center justify-between gap-2 border-t border-border-subtle bg-bg-surface px-3 py-1.5">
     <div class="min-w-0">
       {#if reduced.effective.length === 0}
-        <span data-testid="projects-footer-summary" class="text-[0.75rem] text-[#8e8e88]">
+        <span data-testid="projects-footer-summary" class="text-xs text-text-muted">
           {mode === "session" ? "Нет привязанных проектов" : "Без проекта"}
         </span>
       {:else}
@@ -2199,14 +2201,14 @@
           data-testid="projects-footer-summary"
           aria-expanded={expandedSelected}
           onclick={toggleExpandedSelected}
-          class="inline-flex max-w-full items-center gap-1 rounded-[0.4375rem] px-1.5 py-1 text-[0.75rem] text-[#dddddd] transition-colors hover:bg-[#2a2a2a] hover:text-white cursor-pointer {isPhone
+          class="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-1 text-xs text-text-primary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
             ? 'min-h-[44px]'
             : ''}"
         >
           <span>
             {mode === "session" ? "Привязано" : "Выбрано"}: {reduced.effective.length}
             {#if reduced.covered.length > 0}
-              <span class="text-[#8e8e88]"> (+{reduced.covered.length} влож.)</span>
+              <span class="text-text-muted"> (+{reduced.covered.length} влож.)</span>
             {/if}
           </span>
           <Icon
@@ -2221,7 +2223,7 @@
     {#if runningCloneCount > 0}
       <span
         data-testid="projects-footer-cloning"
-        class="shrink-0 text-[0.71875rem] font-medium tabular-nums text-accent"
+        class="shrink-0 text-xs font-medium tabular-nums text-accent"
       >
         Клонируется: {runningCloneCount}
       </span>
@@ -2233,7 +2235,7 @@
           onClearAll();
           expandedSelected = false;
         }}
-        class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaaaaa] transition-colors hover:bg-[#2a2a2a] hover:text-white cursor-pointer {isPhone
+        class="rounded-md px-2 py-1 text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
           ? 'min-h-[44px] px-3'
           : ''}"
       >
@@ -2279,7 +2281,7 @@
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
-          class="zavod-project-picker-sheet fixed inset-x-0 bottom-0 z-[var(--zavod-z-menu)] flex max-h-[min(86dvh,calc(100dvh-16px))] w-full flex-col overflow-hidden rounded-t-[0.8125rem] border-t border-[#383838] bg-[#151515] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="zavod-project-picker-sheet fixed inset-x-0 bottom-0 z-[var(--zavod-z-menu)] flex max-h-[min(86dvh,calc(100dvh-16px))] w-full flex-col overflow-hidden rounded-t-[0.8125rem] border-t border-border-default bg-bg-surface text-text-primary shadow-popover focus:outline-none"
         >
           {@render pickerBody()}
         </Dialog.Content>
@@ -2317,7 +2319,7 @@
           onOpenAutoFocus={handleOpenAutoFocus}
           onCloseAutoFocus={handleCloseAutoFocus}
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(468px,calc(100vw-24px))] max-h-[min(460px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] text-[#ededed] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(468px,calc(100vw-24px))] max-h-[min(460px,var(--bits-popover-content-available-height,calc(100dvh-16px)))] flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface text-text-primary shadow-popover focus:outline-none"
         >
           {@render pickerBody()}
         </Popover.Content>

@@ -254,21 +254,21 @@
   {#key spec.fingerprint}
     <div
       data-testid={testId}
-      class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
+      class="max-h-48 space-y-1 overflow-y-auto rounded-lg bg-bg-field px-3 py-2 font-mono text-[0.8125rem] [overflow-wrap:anywhere]"
     >
       {#each Object.entries(entries) as [key, value] (key)}
         {@const text = formatJsonSafe(value)}
         {#if text.length > 240 || text.split("\n", 5).length > 4}
           <details>
-            <summary class="cursor-pointer whitespace-pre-wrap text-[#c6c4ba]">{key} · {text.length} символов JSON</summary>
+            <summary class="cursor-pointer whitespace-pre-wrap text-text-secondary">{key} · {text.length} символов JSON</summary>
             <pre class="m-0 whitespace-pre-wrap">{text}</pre>
           </details>
         {:else}
-          <div class="whitespace-pre-wrap"><span class="text-[#9e9e97]">{key}</span> {text}</div>
+          <div class="whitespace-pre-wrap"><span class="text-text-muted">{key}</span> {text}</div>
         {/if}
       {:else}
         {#if emptyLabel}
-          <span class="text-[#9e9e97]">{emptyLabel}</span>
+          <span class="text-text-muted">{emptyLabel}</span>
         {/if}
       {/each}
     </div>
@@ -280,14 +280,13 @@
   {@const tipText = optionTooltip(opt)}
   {#snippet buttonEl()}
     <Button
-      variant={opt.tone}
+      variant={isPrimaryPill ? "primary" : "secondary"}
       size="md"
+      pill
       data-testid={`permission-option-${opt.kind}`}
       data-permission-option={opt.key}
       aria-describedby={describedBy}
-      class="{isPrimaryPill
-        ? '!rounded-full !border-transparent !bg-[#e6e5da] !px-4 !py-1.5 !text-[0.8125rem] !font-medium !text-[#171715] hover:!bg-white'
-        : '!rounded-full !border-[#3a3b36] !bg-[#21221f] !px-3.5 !py-1.5 !text-[0.8125rem] !font-medium !text-[#ecebe6] hover:!bg-[#2b2c28] hover:!text-white'} {opt.exactAnswerJson === undefined
+      class="{isPrimaryPill ? 'px-4 py-1.5 text-[0.8125rem]' : 'px-3.5 py-1.5 text-[0.8125rem] font-medium'} {opt.exactAnswerJson === undefined
         ? touchBtnClass
         : `${touchBtnClass} h-auto! min-h-8 max-w-full py-1.5 text-left whitespace-pre-wrap [overflow-wrap:anywhere]`}"
       disabled={!canWrite}
@@ -312,15 +311,15 @@
   data-testid="permission-dock"
   data-dialog-id={dialog.requestId}
   data-permission-mode={spec.mode}
-  class="permission-card mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[0.875rem] leading-[1.55] text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none"
+  class="permission-card mb-[0.4375rem] rounded-composer border border-status-warning-border bg-bg-surface px-4 py-3.5 text-sm leading-[1.55] text-text-primary shadow-card transition-colors focus-within:border-status-warning/40 focus:outline-none"
 >
   {#if sharedEditor}
     {@render sharedEditor()}
   {:else}
-  <div class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[0.8125rem] text-[#9e9e97]">
+  <div class="flex flex-wrap items-center justify-between gap-2 pb-2 text-[0.8125rem] text-text-muted">
     <div class="flex min-w-0 items-center gap-2">
-      <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />
-      <span data-testid="permission-action-kind" class="font-medium text-[#b8b7b0]">{actionKindLabel}</span>
+      <Icon name="shield" size={15} class="shrink-0 text-status-warning/80" />
+      <span data-testid="permission-action-kind" class="font-medium text-text-secondary">{actionKindLabel}</span>
     </div>
 
     <div class="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -329,7 +328,7 @@
           type="button"
           data-testid="permission-remaining-btn"
           onclick={actions.onCollapseToGate}
-          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#e4bf82]/30 bg-[#23211b] px-2.5 py-0.5 text-[0.75rem] font-medium tabular-nums text-[#e4bf82] hover:bg-[#2c2920] cursor-pointer {touchBtnClass}"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-warning-border bg-status-warning-soft px-2.5 py-0.5 text-xs font-medium tabular-nums text-status-warning-text hover:bg-status-warning/15 cursor-pointer {touchBtnClass}"
         >
           Ещё {remainingCount}
         </button>
@@ -340,7 +339,7 @@
           data-testid="permission-details-toggle-btn"
           aria-expanded={detailsOpen || isJsonMode || showRawProposal}
           onclick={() => (detailsOpen = !detailsOpen)}
-          class="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[0.75rem] font-normal text-[#9e9e97] transition-colors hover:bg-[#242521] hover:text-[#ecebe6] cursor-pointer {touchBtnClass}"
+          class="inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-normal text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {touchBtnClass}"
         >
           Детали
         </button>
@@ -350,7 +349,7 @@
 
   <div class="space-y-2">
     {#if showDisplayTitle}
-      <h2 class="min-w-0 text-[0.9375rem] font-semibold leading-snug text-[#f2f1ec] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+      <h2 class="min-w-0 text-[0.9375rem] font-semibold leading-snug text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
         {displayTitle}
       </h2>
     {/if}
@@ -359,7 +358,7 @@
       {#if targetDisplay.wrap}
         <div
           data-testid="permission-target"
-          class="min-w-0 rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug font-medium text-[#f2f1ec] whitespace-pre-wrap [overflow-wrap:anywhere]"
+          class="min-w-0 rounded-lg bg-bg-field px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug font-medium text-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]"
         >
           {targetDisplay.full}
         </div>
@@ -367,10 +366,10 @@
         <Tooltip text={targetDisplay.full} placement="top" class="block min-w-0">
           <div
             data-testid="permission-target"
-            class="flex min-w-0 items-baseline truncate rounded-[0.5rem] bg-[#121210] px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
+            class="flex min-w-0 items-baseline truncate rounded-lg bg-bg-field px-2.5 py-1.5 font-mono text-[0.8125rem] leading-snug"
           >
             {#each targetDisplay.parts as part, idx (idx)}
-              <span class={part.tone === "dim" ? "shrink truncate text-[#8b8b85]" : "min-w-0 truncate font-medium text-[#f2f1ec]"}>
+              <span class={part.tone === "dim" ? "shrink truncate text-text-muted" : "min-w-0 truncate font-medium text-text-primary"}>
                 {part.text}
               </span>
             {/each}
@@ -386,7 +385,7 @@
     {#if spec.workflowScript}
       <pre
         data-testid="permission-workflow-script"
-        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap [overflow-wrap:anywhere]"
+        class="m-0 max-h-40 overflow-y-auto rounded-lg bg-bg-field px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-text-primary whitespace-pre-wrap [overflow-wrap:anywhere]"
       >{spec.workflowScript}</pre>
     {/if}
 
@@ -397,30 +396,30 @@
     {#if spec.command}
       <pre
         data-testid="permission-command"
-        class="m-0 max-h-40 overflow-y-auto rounded-[0.625rem] bg-[#121210] px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="m-0 max-h-40 overflow-y-auto rounded-lg bg-bg-field px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >{spec.command}</pre>
     {/if}
 
     {#if spec.cwd}
       <p
         data-testid="permission-cwd"
-        class="text-[0.8125rem] leading-snug text-[#9e9e97] break-words [overflow-wrap:anywhere]"
+        class="text-[0.8125rem] leading-snug text-text-muted break-words [overflow-wrap:anywhere]"
       >
-        Каталог · <span class="whitespace-pre-wrap text-[#c6c4ba]">{spec.cwd}</span>
+        Каталог · <span class="whitespace-pre-wrap text-text-secondary">{spec.cwd}</span>
       </p>
     {/if}
 
     {#if displayReasonBelow}
       <p
         data-testid="permission-description"
-        class="text-[0.84375rem] leading-snug text-[#c6c4ba] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+        class="text-sm leading-snug text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
       >
         {displayReasonBelow}
       </p>
     {/if}
 
     {#if !spec.secretBlocked && !hasActionDetails}
-      <p data-testid="permission-unknown-details" class="text-xs text-[#c6c4ba]">
+      <p data-testid="permission-unknown-details" class="text-xs text-text-secondary">
         Сведения о действии не указаны.
       </p>
     {/if}
@@ -485,7 +484,7 @@
           value={rawText}
           oninput={(e) => actions.onRawInput(e.currentTarget.value)}
           disabled={!canWrite}
-          class="w-full rounded-[0.5rem] border border-[#716752] bg-[#181817] p-[0.4375rem] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
+          class="w-full rounded-lg border border-status-warning-border bg-bg-surface p-[0.4375rem] font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
         ></textarea>
         <Button
           variant="secondary"
@@ -571,7 +570,7 @@
                   data-testid="permission-rejection-input"
                   bind:value={rejectionText}
                   disabled={!canWrite}
-                  class="w-full rounded-[0.5rem] border border-[#716752] bg-[#181817] p-[0.4375rem] font-mono text-xs text-[#ecebe6] focus:border-[#e3bd7b] focus:outline-none"
+                  class="w-full rounded-lg border border-status-warning-border bg-bg-surface p-[0.4375rem] font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
                 ></textarea>
               </div>
             {:else}
@@ -636,7 +635,7 @@
       <div
         data-testid="permission-technical-details"
         hidden={!detailsOpen && !isJsonMode && !showRawProposal}
-        class="space-y-1.5 border-t border-[#2b2c28] pt-2.5 text-xs text-[#999992]"
+        class="space-y-1.5 border-t border-border-subtle pt-2.5 text-xs text-text-muted"
       >
         <div class="flex flex-wrap items-center gap-2">
           {#if onCreateRule}
@@ -650,7 +649,7 @@
               data-testid="permission-mode-toggle-btn"
               aria-pressed={isJsonMode}
               onclick={actions.onToggleJsonMode}
-              class="rounded-[0.4375rem] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+              class="rounded-md border border-border-default px-2 py-0.5 font-mono text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             >
               {isJsonMode ? "Форма" : "JSON"}
             </button>
@@ -660,7 +659,7 @@
               data-testid="permission-raw-view-btn"
               aria-expanded={showRawProposal}
               onclick={() => (showRawProposal = !showRawProposal)}
-              class="rounded-[0.4375rem] border border-[rgba(240,236,224,0.12)] px-2 py-0.5 font-mono text-xs text-[#bdbeb8] transition-colors hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+              class="rounded-md border border-border-default px-2 py-0.5 font-mono text-xs text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             >
               JSON
             </button>
@@ -675,7 +674,7 @@
                 <div
                   id={`${optionIdPrefix}-${opt.key}-meta`}
                   data-testid="permission-option-meta"
-                  class="font-mono text-xs text-[#aaa9a2] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                  class="font-mono text-xs text-text-secondary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                 >{opt.label} · {metaText}</div>
               {/if}
             {/each}
@@ -685,14 +684,14 @@
         {#if spec.actionDetails}
           <pre
             data-testid="permission-details"
-            class="max-h-40 overflow-y-auto rounded-[0.5rem] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[0.5625rem] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+            class="max-h-40 overflow-y-auto rounded-lg border border-border-subtle bg-bg-panel p-[0.5625rem] font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
           >{formatJsonSafe(spec.actionDetails)}</pre>
         {/if}
 
         {#if spec.permissionsPayload}
           <pre
             data-testid="permission-requested-json"
-            class="max-h-36 overflow-y-auto rounded-[0.5rem] border border-[rgba(240,236,224,0.07)] bg-[#141413] p-[0.5625rem] font-mono text-xs leading-relaxed text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+            class="max-h-36 overflow-y-auto rounded-lg border border-border-subtle bg-bg-panel p-[0.5625rem] font-mono text-xs leading-relaxed text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
           >{formatJsonSafe(spec.permissionsPayload)}</pre>
         {/if}
 
@@ -713,7 +712,7 @@
 
 <style>
   .permission-card :global(:focus-visible) {
-    outline: 2px solid #eabd78;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 1px;
   }
 

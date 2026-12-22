@@ -398,7 +398,7 @@
                 <div class="flex min-w-0 items-center gap-2">
                   <span
                     class="min-w-0 [overflow-wrap:anywhere] {tone === 'amber'
-                      ? 'text-[#ffc658]'
+                      ? 'text-status-warning-text'
                       : ''}"
                   >{text}</span>
                   {#if shortcut}

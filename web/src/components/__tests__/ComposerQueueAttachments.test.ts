@@ -149,10 +149,10 @@ describe("Queue bubbles, attachment thumbnails/tooltips, launch bar keyboard nav
     expect(row.className).toContain("max-w-[78%]");
 
     const bubble = row.querySelector<HTMLElement>('[data-queue-bubble="true"]')!;
-    expect(bubble.className).toContain("rounded-[1.375rem]");
-    expect(bubble.className).toContain("bg-[#293f37]");
+    expect(bubble.className).toContain("rounded-composer");
+    expect(bubble.className).toContain("bg-user-bg");
     expect(bubble.className).toContain("border-dashed");
-    expect(bubble.className).toContain("border-[rgba(240,236,224,0.46)]");
+    expect(bubble.className).toContain("border-card-active-border");
 
     const textEl = bubble.querySelector<HTMLElement>('[data-testid="queue-item-text"]')!;
     expect(textEl.className).toContain("text-[0.9375rem]");

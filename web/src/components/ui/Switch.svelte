@@ -35,14 +35,14 @@
 >
   <span
     aria-hidden="true"
-    class="relative inline-flex h-[1.25rem] w-[2.125rem] items-center rounded-full p-[2px] transition-colors duration-150 {checked
-      ? 'bg-[#3d9a72]'
-      : 'bg-[#30302e]'}"
+    class="relative inline-flex h-[1.25rem] w-[2.125rem] items-center rounded-full border p-[2px] transition-colors duration-150 {checked
+      ? 'border-transparent bg-switch-on'
+      : 'border-border-default bg-switch-off'}"
   >
     <span
-      class="inline-block h-[1rem] w-[1rem] rounded-full bg-[#f0efe9] transition-transform duration-150 {checked
-        ? 'translate-x-[0.875rem]'
-        : 'translate-x-0'}"
+      class="inline-block h-[1rem] w-[1rem] rounded-full transition-transform duration-150 {checked
+        ? 'translate-x-[0.875rem] bg-text-primary'
+        : 'translate-x-0 bg-text-secondary'}"
     ></span>
   </span>
 </button>

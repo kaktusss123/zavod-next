@@ -104,7 +104,7 @@
   }
 </script>
 
-<section aria-label="Устройства" data-setting-field="nodes.devices" class="mb-5 overflow-hidden rounded-xl border border-border-subtle bg-[#10100f] text-[0.8125rem]">
+<section aria-label="Устройства" data-setting-field="nodes.devices" class="mb-5 overflow-hidden rounded-xl border border-border-subtle bg-bg-field text-[0.8125rem]">
   <div class="space-y-3 px-4 py-4">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <strong class="font-medium">Устройства</strong>

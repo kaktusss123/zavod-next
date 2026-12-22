@@ -150,11 +150,11 @@
   function ringStrokeColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "#b4b2aa";
+        return "#a8a69e";
       case "warning":
-        return "#ffc658";
+        return "var(--zavod-status-warning)";
       case "danger":
-        return "#ff766e";
+        return "var(--zavod-status-danger)";
     }
   }
 
@@ -373,10 +373,10 @@
             aria-hidden="true"
             class="zavod-dock-dot"
           ></span>
-          <span class="text-[0.75rem] font-medium text-[#ecebe6]">Агенты</span>
+          <span class="text-xs font-medium text-text-primary">Агенты</span>
           <span
             data-testid="floating-agents-count"
-            class="text-[0.75rem] tabular-nums text-[#aaa9a2]"
+            class="text-xs tabular-nums text-text-secondary"
           >
             {subagentCount}
           </span>
@@ -454,12 +454,12 @@
             </svg>
             <span
               data-testid="floating-usage-percent"
-              class="relative z-10 text-[10px] leading-none font-semibold tabular-nums {usageContext?.band ===
+              class="relative z-[var(--zavod-z-pinned)] text-[0.625rem] leading-none font-semibold tabular-nums {usageContext?.band ===
               'danger'
-                ? 'text-[#ff766e]'
+                ? 'text-status-danger-text'
                 : usageContext
-                  ? 'text-[#ecebe6]'
-                  : 'text-[#999992]'}"
+                  ? 'text-text-primary'
+                  : 'text-text-muted'}"
             >
               {ringPercentText}
             </span>
@@ -481,17 +481,17 @@
     >
       <div class="zavod-floating-popover-head">
         <div class="flex items-center gap-2">
-          <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+          <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-text-primary">
             Все агенты
           </span>
-          <span class="text-[0.75rem] tabular-nums text-[#999992]">{subagentCount}</span>
+          <span class="text-xs tabular-nums text-text-muted">{subagentCount}</span>
         </div>
         <button
           type="button"
           data-testid="floating-popover-close-btn"
           aria-label="Закрыть список агентов"
           onclick={() => closePopover(true)}
-          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6]"
+          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
         >
           <Icon name="x" size={14} />
         </button>
@@ -516,7 +516,7 @@
       class="zavod-floating-popover pointer-events-auto"
     >
       <div class="zavod-floating-popover-head">
-        <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+        <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-text-primary">
           Ресурсы
         </span>
         <button
@@ -524,7 +524,7 @@
           data-testid="floating-popover-close-btn"
           aria-label="Закрыть ресурсы"
           onclick={() => closePopover(true)}
-          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6]"
+          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
         >
           <Icon name="x" size={14} />
         </button>
@@ -564,9 +564,9 @@
     min-height: 44px;
     padding: 0 14px;
     border-radius: 9999px;
-    background: #171715;
-    border: 1px solid rgba(240, 236, 224, 0.11);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    background: var(--zavod-bg-surface);
+    border: 1px solid var(--zavod-border-default);
+    box-shadow: var(--zavod-shadow-card);
     cursor: pointer;
     transition:
       background-color 140ms ease,
@@ -576,8 +576,8 @@
 
   .zavod-dock-pill:hover,
   .zavod-dock-pill.is-open {
-    background: #1d1d1a;
-    border-color: rgba(240, 236, 224, 0.2);
+    background: var(--zavod-bg-elevated);
+    border-color: var(--zavod-border-strong);
   }
 
   .zavod-dock-pill:active {
@@ -589,15 +589,15 @@
     height: 7px;
     border-radius: 9999px;
     flex-shrink: 0;
-    background: #8c8b84;
+    background: var(--zavod-text-muted);
   }
 
   .zavod-dock-dot[data-status="active"] {
-    background: #4fd69c;
+    background: var(--zavod-status-running);
   }
 
   .zavod-dock-dot[data-status="error"] {
-    background: #ff766e;
+    background: var(--zavod-status-danger);
   }
 
   .zavod-dock-ring {
@@ -609,9 +609,9 @@
     height: 44px;
     padding: 0;
     border-radius: 9999px;
-    background: #171715;
-    border: 1px solid rgba(240, 236, 224, 0.11);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    background: var(--zavod-bg-surface);
+    border: 1px solid var(--zavod-border-default);
+    box-shadow: var(--zavod-shadow-card);
     cursor: pointer;
     transition:
       background-color 140ms ease,
@@ -622,8 +622,8 @@
 
   .zavod-dock-ring:hover,
   .zavod-dock-ring.is-open {
-    background: #1d1d1a;
-    border-color: rgba(240, 236, 224, 0.2);
+    background: var(--zavod-bg-elevated);
+    border-color: var(--zavod-border-strong);
   }
 
   .zavod-dock-ring:active {
@@ -650,10 +650,10 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border-radius: 12px;
-    background: #181816;
-    border: 1px solid rgba(240, 236, 224, 0.11);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    border-radius: var(--zavod-radius-lg);
+    background: var(--zavod-bg-surface);
+    border: 1px solid var(--zavod-border-default);
+    box-shadow: var(--zavod-shadow-popover);
     transform-origin: bottom right;
   }
 
@@ -669,7 +669,7 @@
     gap: 8px;
     flex-shrink: 0;
     padding: 10px 10px 8px 14px;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+    border-bottom: 1px solid var(--zavod-border-subtle);
   }
 
   @media (prefers-reduced-motion: no-preference) {

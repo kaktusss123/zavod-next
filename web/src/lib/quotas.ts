@@ -22,13 +22,15 @@ export const SPLIT_UPPER_SPAN_DEG = 104;
 export const SPLIT_LOWER_START_DEG = 194;
 export const SPLIT_LOWER_SPAN_DEG = 208;
 
-export const QUOTA_COLOR_NORMAL = "#b4b2aa";
-export const QUOTA_COLOR_WARNING = "#ffc658";
-export const QUOTA_COLOR_CRITICAL = "#ff766e";
-export const QUOTA_TRACK_NORMAL = "rgba(240, 236, 224, 0.12)";
-export const QUOTA_TRACK_DEPLETED = "rgba(255, 118, 110, 0.34)";
-export const QUOTA_ICON_NORMAL = "#ecebe6";
-export const QUOTA_ICON_MUTED = "#999992";
+export const QUOTA_COLOR_NORMAL = "#a8a69e";
+export const QUOTA_COLOR_WARNING = "#d9b474";
+export const QUOTA_COLOR_CRITICAL = "#d97e76";
+export const QUOTA_TEXT_WARNING = "#dfcaa1";
+export const QUOTA_TEXT_CRITICAL = "#e6b5b0";
+export const QUOTA_TRACK_NORMAL = "rgba(240, 236, 224, 0.10)";
+export const QUOTA_TRACK_DEPLETED = "rgba(217, 126, 118, 0.30)";
+export const QUOTA_ICON_NORMAL = "#e8e7e1";
+export const QUOTA_ICON_MUTED = "#8a8a83";
 
 export interface QuotaRingArcSpec {
   readonly kind: QuotaWindow["kind"];
@@ -75,9 +77,9 @@ export function clampQuotaPercent(value: number): number {
 
 /**
  * Color band strictly by unrounded SPENT percentage (`usedPercent`):
- * - `<= 70%`: calm neutral chalk (`#b4b2aa`)
- * - `> 70% && <= 90%`: amber (`#ffc658`)
- * - `> 90%`: red (`#ff766e`)
+ * - `<= 70%`: calm neutral chalk (`#a8a69e`)
+ * - `> 70% && <= 90%`: muted ochre (`#d9b474`)
+ * - `> 90%`: muted coral (`#d97e76`)
  */
 export function getQuotaBand(usedPercent: number): QuotaBand {
   const spent = clampQuotaPercent(usedPercent);
@@ -102,9 +104,9 @@ export function getQuotaTextColor(usedPercent: number): string {
     case "normal":
       return QUOTA_ICON_NORMAL;
     case "warning":
-      return QUOTA_COLOR_WARNING;
+      return QUOTA_TEXT_WARNING;
     case "critical":
-      return QUOTA_COLOR_CRITICAL;
+      return QUOTA_TEXT_CRITICAL;
   }
 }
 

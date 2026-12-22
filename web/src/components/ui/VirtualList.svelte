@@ -815,7 +815,7 @@
           data-testid="jump-to-bottom-btn"
           onclick={handleJumpToBottom}
           aria-label="К свежему тексту"
-          class="zavod-latest-pill inline-flex items-center justify-center rounded-full border border-[rgba(240,236,224,0.14)] bg-[#1c1c1a]/95 text-[#ecebe6] hover:bg-[#272724] shadow-[0_4px_16px_rgba(0,0,0,0.45)] transition-colors cursor-pointer {isPhone
+          class="zavod-latest-pill inline-flex items-center justify-center rounded-full border border-border-strong bg-bg-elevated/95 text-text-primary hover:bg-bg-surface shadow-card transition-colors cursor-pointer {isPhone
             ? 'h-11 w-11'
             : 'h-9 w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
         >
@@ -841,7 +841,7 @@
   }
 
   .zavod-latest-pill:focus-visible {
-    outline: 2px solid #efbd69;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
   }
 </style>

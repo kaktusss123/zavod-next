@@ -8,6 +8,7 @@
   import Button from "../ui/Button.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     harness: string;
@@ -118,18 +119,19 @@
         <Badge tone="neutral">Не установлена</Badge>
       {:else if availableModeIds.length > 0}
         {#if showResetMode}
-          <button
-            type="button"
-            data-testid="pref-access-mode-reset-{harness}"
-            aria-label="Сбросить режим {harness} по умолчанию"
-            title="Сбросить режим по умолчанию"
-            onclick={onResetMode}
-            class="inline-flex items-center justify-center rounded text-accent transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'min-h-[44px] min-w-[44px]'
-              : 'h-7 w-7'}"
-          >
-            <Icon name="rotate-ccw" size={13} />
-          </button>
+          <Tooltip text="Сбросить режим по умолчанию" placement="top">
+            <button
+              type="button"
+              data-testid="pref-access-mode-reset-{harness}"
+              aria-label="Сбросить режим {harness} по умолчанию"
+              onclick={onResetMode}
+              class="inline-flex items-center justify-center rounded-sm text-accent-text transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                ? 'min-h-[44px] min-w-[44px]'
+                : 'h-7 w-7'}"
+            >
+              <Icon name="rotate-ccw" size={13} />
+            </button>
+          </Tooltip>
         {/if}
         <ComposerAccessMenu
           modes={availableModeIds}

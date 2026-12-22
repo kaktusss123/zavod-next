@@ -289,7 +289,7 @@
         aria-expanded={archive.archiveOpen}
         aria-controls="zavod-archive-panel"
         onclick={handleToggleOpen}
-        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[0.3125rem] text-left text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
           ? 'min-h-[44px] px-1.5 py-1'
           : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
       >
@@ -303,7 +303,7 @@
         </span>
         <span
           data-testid="archive-group-count"
-          class="shrink-0 text-[0.75rem] tabular-nums text-text-muted"
+          class="shrink-0 text-xs tabular-nums text-text-muted"
         >
           {items.length}
         </span>

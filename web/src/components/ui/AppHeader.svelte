@@ -291,7 +291,7 @@
   class="zavod-center-header relative flex shrink-0 items-center"
 >
   {#if showLeftToggle}
-    <div class="absolute top-1/2 z-20 -translate-y-1/2 {layout.isPhone ? 'left-1' : 'left-[0.625rem]'}">
+    <div class="absolute top-1/2 z-[var(--zavod-z-sticky)] -translate-y-1/2 {layout.isPhone ? 'left-1' : 'left-[0.625rem]'}">
       <Tooltip
         text="Открыть список сессий"
         detail={leftToggleDetail}
@@ -324,14 +324,14 @@
             {#if signals.waiting > 0}
               <span
                 data-testid="sidebar-signal-waiting"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
+                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.waiting > 99 ? "99+" : signals.waiting}
               </span>
             {:else if signals.error > 0}
               <span
                 data-testid="sidebar-signal-error"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-[#121212] tabular-nums"
+                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.error > 99 ? "99+" : signals.error}
               </span>
@@ -426,7 +426,7 @@
                 cancelDraftTitleEdit();
               }
             }}
-            class="zavod-conv-title-input min-w-0 flex-1 rounded-[0.4375rem] border border-accent bg-bg-field px-2 py-1 placeholder:text-text-muted focus:outline-none"
+            class="zavod-conv-title-input min-w-0 flex-1 rounded-md border border-accent bg-bg-field px-2 py-1 placeholder:text-text-muted focus:outline-none"
           />
           <Button
             type="submit"
@@ -464,7 +464,7 @@
             data-testid="draft-title"
             disabled={!firstSend || firstSend.isLaunchLocked}
             onclick={() => void startDraftTitleEdit()}
-            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center rounded-[0.4375rem] px-[0.5625rem] py-[0.4375rem] text-left disabled:cursor-default cursor-pointer"
+            class="zavod-draft-title-btn inline-flex min-w-0 max-w-full items-center rounded-md px-[0.5625rem] py-[0.4375rem] text-left disabled:cursor-default cursor-pointer"
           >
             <h1
               data-testid="new-session-title"
@@ -479,7 +479,7 @@
   </div>
 
   {#if showRightToggle || showDesktopHeaderTask}
-    <div class="absolute top-1/2 z-20 flex -translate-y-1/2 items-center gap-1.5 {layout.isPhone ? 'right-1' : 'right-[0.375rem]'}">
+    <div class="absolute top-1/2 z-[var(--zavod-z-sticky)] flex -translate-y-1/2 items-center gap-1.5 {layout.isPhone ? 'right-1' : 'right-[0.375rem]'}">
       {#if showDesktopHeaderTask && session}
         <div class="inline-flex" use:measureTaskControl>
           {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
@@ -510,7 +510,7 @@
                     disabled={!writeEnabled}
                     data-testid="header-task-attach"
                     aria-label="Прикрепить задачу из Jira"
-                    class="inline-flex max-w-[10rem] min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[7px] border border-[#353632] px-2 text-[0.75rem] text-[#c4c4bd] hover:bg-white/5 hover:text-white disabled:cursor-default disabled:opacity-45"
+                    class="inline-flex max-w-[10rem] min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-default px-2 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:cursor-default disabled:opacity-45"
                   >
                     {#if branchTaskRef && !layout.rightOpen}
                       <span data-testid="header-task-badge" class="truncate">{branchTaskRef}</span>
@@ -570,19 +570,19 @@
     z-index: calc(var(--zavod-z-pinned) + 1);
     height: var(--zavod-header-height, 50px);
     min-height: 3.125rem;
-    background: var(--bench, #111110);
-    color: var(--chalk, #ecebe6);
-    border-bottom: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
-    font-family: var(--sans, system-ui, sans-serif);
+    background: var(--zavod-bg-panel);
+    color: var(--zavod-text-primary);
+    border-bottom: 1px solid var(--zavod-border-subtle);
+    font-family: var(--font-sans);
   }
 
   .zavod-conv-title,
   .zavod-conv-title-input {
-    font-family: var(--sans, system-ui, sans-serif);
+    font-family: var(--font-sans);
     font-size: 0.9375rem;
     font-weight: 600;
     line-height: 1.40625rem;
-    color: var(--chalk, #ecebe6);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-draft-title-btn {
@@ -590,25 +590,25 @@
   }
 
   .zavod-draft-title-btn:hover:not(:disabled) {
-    background: #252624;
+    background: var(--zavod-bg-hover);
   }
 
   .zavod-header-icon-btn {
-    color: var(--chalk-2, #bdbeb8);
+    color: var(--zavod-text-secondary);
     transition:
       background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
       color 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
   .zavod-header-icon-btn:hover {
-    background: #252624;
-    color: var(--chalk, #ecebe6);
+    background: var(--zavod-bg-hover);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-header-offline-badge {
-    border: 1px solid var(--bench, #111110);
-    background: #e2b376;
-    color: #121212;
+    border: 1px solid var(--zavod-bg-panel);
+    background: var(--zavod-status-warning);
+    color: var(--zavod-primary-fg);
   }
 
   button.zavod-header-menu-btn:focus,

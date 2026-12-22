@@ -173,12 +173,12 @@ body { font-size: 0.875rem; }
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
   @supports (background-clip: text) or (-webkit-background-clip: text) {
     .zavod-title-generating {
-      color: var(--chalk-3, #999992);
+      color: var(--zavod-text-muted);
       background-image: linear-gradient(
         108deg,
-        var(--chalk-3, #999992) 34%,
+        var(--zavod-text-muted) 34%,
         #fffefa 50%,
-        var(--chalk-3, #999992) 66%
+        var(--zavod-text-muted) 66%
       );
       background-size: 260% 100%;
       background-position: 100% 0;
@@ -202,6 +202,6 @@ body { font-size: 0.875rem; }
     animation: none !important;
     background-image: none;
     -webkit-text-fill-color: currentColor;
-    color: var(--chalk-2, #bdbeb8);
+    color: var(--zavod-text-secondary);
   }
 }

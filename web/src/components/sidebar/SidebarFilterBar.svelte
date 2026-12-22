@@ -126,49 +126,49 @@
 
 <style>
   .zavod-filter-bar {
-    border-bottom: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
-    background: var(--bench, #111110);
+    border-bottom: 1px solid var(--zavod-border-subtle);
+    background: var(--zavod-bg-panel);
     padding: 0.5rem;
   }
 
   .zavod-filter-input {
     width: 100%;
     box-sizing: border-box;
-    border: 1px solid var(--seam-strong, rgba(240, 236, 224, 0.13));
-    border-radius: 0.5rem;
-    background: var(--zavod-bg-field, #101010);
-    color: var(--chalk, #ecebe6);
-    font-family: var(--sans, system-ui, sans-serif);
+    border: 1px solid var(--zavod-border-default);
+    border-radius: var(--zavod-radius-md);
+    background: var(--zavod-bg-field);
+    color: var(--zavod-text-primary);
+    font-family: var(--font-sans);
     transition: border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
   .zavod-filter-input::placeholder {
-    color: var(--field-edge, #73716a);
+    color: var(--zavod-text-muted);
   }
 
   .zavod-filter-input:focus {
-    border-color: var(--lamp-outcome, #94c7f2);
+    border-color: var(--zavod-focus-ring);
     outline: none;
   }
 
   .zavod-filter-clear {
-    color: var(--chalk-3, #999992);
+    color: var(--zavod-text-muted);
     transition:
       background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
       color 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
   .zavod-filter-clear:hover {
-    background: rgba(255, 255, 255, 0.08);
-    color: var(--chalk, #ecebe6);
+    background: var(--zavod-border-subtle);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-filter-pill {
     border: 0;
-    border-radius: 0.375rem;
-    background: var(--plate, #181816);
-    color: #b1b5b6;
-    font-family: var(--sans, system-ui, sans-serif);
+    border-radius: var(--zavod-radius-sm);
+    background: var(--zavod-bg-surface);
+    color: var(--zavod-text-secondary);
+    font-family: var(--font-sans);
     font-weight: 400;
     transition:
       background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -176,15 +176,15 @@
   }
 
   .zavod-filter-pill:hover {
-    background: rgba(240, 236, 224, 0.06);
-    color: var(--chalk, #ecebe6);
+    background: var(--zavod-bg-hover);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-filter-pill[aria-pressed="true"] {
-    background: rgba(240, 236, 224, 0.09);
-    color: var(--chalk, #ecebe6);
+    background: var(--zavod-bg-active);
+    color: var(--zavod-text-primary);
     font-weight: 500;
-    box-shadow: inset 0 0 0 1px var(--zavod-border-strong, rgba(240, 236, 224, 0.17));
+    box-shadow: inset 0 0 0 1px var(--zavod-border-strong);
   }
 
   @media (prefers-reduced-motion: reduce) {

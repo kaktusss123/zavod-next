@@ -596,7 +596,7 @@
     <div
       data-testid="subagent-unavailable"
       data-requested-stream-id={unavailableSummary.requestedStreamId}
-      class="zavod-rl-upper flex flex-1 flex-col overflow-y-auto text-[0.75rem]"
+      class="zavod-rl-upper flex flex-1 flex-col overflow-y-auto text-xs"
     >
       <div class="zavod-rl-sec space-y-2.5">
         <div class="flex items-center justify-between gap-2">
@@ -604,7 +604,7 @@
             type="button"
             data-testid="subagent-back-btn"
             onclick={() => void returnToList()}
-            class="zavod-plain-k inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-1 text-[0.75rem] text-[#aaa9a2]"
+            class="zavod-plain-k inline-flex items-center gap-1 rounded-sm px-1.5 py-1 text-xs text-text-secondary"
           >
             <ArrowLeft class="h-3.5 w-3.5" />
             Все запуски
@@ -618,7 +618,7 @@
           </span>
         </div>
 
-        <div class="rounded-[0.5rem] border border-status-warning/35 bg-status-warning-soft p-2.5 space-y-1.5">
+        <div class="rounded-lg border border-status-warning/35 bg-status-warning-soft p-2.5 space-y-1.5">
           <div class="flex items-start gap-2 text-status-warning">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div class="min-w-0 space-y-1">
@@ -631,7 +631,7 @@
         </div>
 
         {#if unavailableSummary.verdictDetail}
-          <div class="text-[0.75rem] leading-[1.125rem] font-[550] text-[#ecebe6]">
+          <div class="text-xs leading-[1.125rem] font-[550] text-text-primary">
             {unavailableSummary.verdictDetail}
           </div>
         {/if}
@@ -642,7 +642,7 @@
           <div class="zavod-rl-sec-title">Известный итог</div>
           <pre
             data-testid="subagent-unavailable-report"
-            class="whitespace-pre-wrap break-words font-sans text-[0.75rem] leading-[1.125rem] text-[#ecebe6]"
+            class="whitespace-pre-wrap break-words font-sans text-xs leading-[1.125rem] text-text-primary"
           >{unavailableSummary.fullReport}</pre>
         </div>
       {/if}
@@ -650,13 +650,13 @@
   {:else if selectedRun}
     {@const latest = selectedRun.latestOutcome}
     {@const latestTone = outcomeTone(latest.state, latest.verdict)}
-    <div class="flex shrink-0 flex-col gap-1.5 border-b border-[rgba(240,236,224,0.07)] bg-[#111110] px-[0.9375rem] pb-2.5 pt-1 text-[0.75rem]">
+    <div class="flex shrink-0 flex-col gap-1.5 border-b border-border-subtle bg-bg-panel px-[0.9375rem] pb-2.5 pt-1 text-xs">
       <div class="flex items-center justify-between gap-2">
         <button
           type="button"
           data-testid="subagent-back-btn"
           onclick={() => void returnToList()}
-          class="zavod-plain-k -ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.75rem] text-[#aaa9a2]"
+          class="zavod-plain-k -ml-1.5 inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs text-text-secondary"
         >
           <ArrowLeft class="h-3 w-3" />
           Все запуски
@@ -689,8 +689,8 @@
             aria-expanded={searchOpen}
             aria-pressed={searchOpen}
             onclick={toggleSearch}
-            class="find-open inline-flex shrink-0 items-center justify-center rounded-[0.375rem] border-0 bg-transparent text-[#aaa9a2] transition-colors hover:bg-[#ffffff09] hover:text-[#ecebe6] cursor-pointer {searchOpen
-              ? 'bg-[#21392e] text-[#80deb2]'
+            class="find-open inline-flex shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {searchOpen
+              ? 'bg-status-running-soft text-status-running-text'
               : ''}"
           >
             <Search class="h-4 w-4" />
@@ -699,34 +699,36 @@
       </div>
 
       <div class="min-w-0 space-y-1">
-        <div class="truncate text-[0.875rem] leading-[1.25rem] font-medium text-[#ecebe6]" title={selectedRun.stream.title || selectedRun.shortId}>
-          {selectedRun.stream.title || selectedRun.shortId}
-        </div>
-        <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]">
+        <Tooltip text={selectedRun.stream.title || selectedRun.shortId} placement="bottom" class="block min-w-0">
+          <div class="truncate text-sm leading-[1.25rem] font-medium text-text-primary">
+            {selectedRun.stream.title || selectedRun.shortId}
+          </div>
+        </Tooltip>
+        <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.6875rem] leading-[1rem] text-text-muted">
           <Tooltip text={selectedRun.stream.harness} placement="bottom">
             <span
               aria-label={selectedRun.stream.harness}
-              class="inline-flex items-center text-[#aaa9a2]"
+              class="inline-flex items-center text-text-secondary"
             >
               <ExecutorIcon harness={selectedRun.stream.harness} size={13} />
             </span>
           </Tooltip>
           <Tooltip text={selectedRun.stream.id} placement="bottom">
-            <span class="font-mono text-[#8e8e88]">{selectedRun.shortId}</span>
+            <span class="font-mono text-text-muted">{selectedRun.shortId}</span>
           </Tooltip>
           {#if selectedRun.stream.modelId}
-            <span aria-hidden="true" class="text-[#555550]">·</span>
-            <span class="truncate font-mono text-[#8e8e88]">{selectedRun.stream.modelId}</span>
+            <span aria-hidden="true" class="text-text-faint">·</span>
+            <span class="truncate font-mono text-text-muted">{selectedRun.stream.modelId}</span>
           {/if}
           {#if selectedRun.parentLabel && selectedRun.parentLabel !== "основной поток"}
-            <span aria-hidden="true" class="text-[#555550]">·</span>
+            <span aria-hidden="true" class="text-text-faint">·</span>
             <span class="truncate">от {selectedRun.parentLabel}</span>
           {/if}
         </div>
       </div>
 
       {#if latest.verdictDetail || latest.reason}
-        <div class="text-[0.75rem] leading-[1.125rem] text-[#aaa9a2] break-words">
+        <div class="text-xs leading-[1.125rem] text-text-secondary break-words">
           {latest.verdictDetail ?? latest.reason}
         </div>
       {/if}
@@ -734,22 +736,26 @@
       {#if selectedRun.turnOutcomes.length > 1}
         <div
           data-testid="subagent-multiturn-outcomes"
-          class="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-[0.6875rem] leading-[1rem] text-text-muted"
         >
           {#each selectedRun.turnOutcomes as turnOut (turnOut.turnId)}
-            <span
-              data-testid="subagent-turn-outcome-{turnOut.turnIndex}"
-              title="Ход {turnOut.turnIndex + 1}: {outcomeBadgeText(turnOut.label, turnOut.verdict)}"
-              class="zavod-turn-pill"
-              data-tone={outcomeTone(turnOut.state, turnOut.verdict)}
+            <Tooltip
+              text={`Ход ${turnOut.turnIndex + 1}: ${outcomeBadgeText(turnOut.label, turnOut.verdict)}`}
+              placement="top"
             >
-              <span class="zavod-turn-dot" aria-hidden="true"></span>
-              <span>Ход {turnOut.turnIndex + 1}: {compactTurnOutcomeLabel(
-                turnOut.state,
-                turnOut.label,
-                turnOut.verdict,
-              )}</span>
-            </span>
+              <span
+                data-testid="subagent-turn-outcome-{turnOut.turnIndex}"
+                class="zavod-turn-pill"
+                data-tone={outcomeTone(turnOut.state, turnOut.verdict)}
+              >
+                <span class="zavod-turn-dot" aria-hidden="true"></span>
+                <span>Ход {turnOut.turnIndex + 1}: {compactTurnOutcomeLabel(
+                  turnOut.state,
+                  turnOut.label,
+                  turnOut.verdict,
+                )}</span>
+              </span>
+            </Tooltip>
           {/each}
         </div>
       {/if}
@@ -762,7 +768,7 @@
         aria-label="Поиск у исполнителя"
         class="zavod-subagent-find shrink-0"
       >
-        <Search class="h-3.5 w-3.5 shrink-0 text-[#858b84]" />
+        <Search class="h-3.5 w-3.5 shrink-0 text-text-muted" />
         <input
           bind:this={searchInputEl}
           type="search"
@@ -777,12 +783,12 @@
             searchJumpSeq += 1;
           }}
           onkeydown={handleSearchKeydown}
-          class="zavod-subagent-find-input min-w-0 flex-1 border-0 bg-transparent px-1 py-1 text-[0.8125rem] leading-[1.125rem] text-[#eeeeee] caret-[#4fd69c] placeholder:text-[#858b84] focus:outline-none"
+          class="zavod-subagent-find-input min-w-0 flex-1 border-0 bg-transparent px-1 py-1 text-[0.8125rem] leading-[1.125rem] text-text-primary caret-[#4fd69c] placeholder:text-text-muted focus:outline-none"
         />
         <span
           data-testid="subagent-search-counter"
           aria-live="polite"
-          class="shrink-0 whitespace-nowrap px-1 text-[0.75rem] text-[#afb5ae] tabular-nums"
+          class="shrink-0 whitespace-nowrap px-1 text-xs text-text-secondary tabular-nums"
         >
           {searchCounterLabel}
         </span>
@@ -792,7 +798,7 @@
           aria-label="Предыдущее совпадение"
           disabled={searchMatches.length === 0}
           onclick={() => stepSearchMatch(-1)}
-          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.3125rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer"
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-text-secondary transition-colors hover:bg-bg-hover disabled:cursor-default disabled:opacity-[0.34] cursor-pointer"
         >
           <ChevronUp class="h-3.5 w-3.5" />
         </button>
@@ -802,7 +808,7 @@
           aria-label="Следующее совпадение"
           disabled={searchMatches.length === 0}
           onclick={() => stepSearchMatch(1)}
-          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.3125rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] disabled:cursor-default disabled:opacity-[0.34] cursor-pointer"
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-text-secondary transition-colors hover:bg-bg-hover disabled:cursor-default disabled:opacity-[0.34] cursor-pointer"
         >
           <ChevronDown class="h-3.5 w-3.5" />
         </button>
@@ -811,7 +817,7 @@
           data-testid="subagent-search-close-btn"
           aria-label="Закрыть поиск у исполнителя"
           onclick={() => closeSearch(true)}
-          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.3125rem] border-0 bg-transparent text-[#c5cac5] transition-colors hover:bg-white/[0.07] cursor-pointer"
+          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-text-secondary transition-colors hover:bg-bg-hover cursor-pointer"
         >
           <X class="h-3.5 w-3.5" />
         </button>
@@ -819,12 +825,12 @@
     {/if}
 
     {#if !isExternalLive && selectedRun.turns.length === 0 && latest.fullReport}
-      <div class="border-b border-[rgba(240,236,224,0.07)] bg-[#111110] px-[0.9375rem] py-2.5 text-[0.75rem]">
+      <div class="border-b border-border-subtle bg-bg-panel px-[0.9375rem] py-2.5 text-xs">
         <div class="zavod-rl-sec mb-0 space-y-1.5">
           <div class="zavod-rl-sec-title">Отчёт запуска</div>
           <pre
             data-testid="subagent-owner-report"
-            class="whitespace-pre-wrap break-words font-sans text-[0.75rem] leading-[1.125rem] text-[#ecebe6]"
+            class="whitespace-pre-wrap break-words font-sans text-xs leading-[1.125rem] text-text-primary"
           >{latest.fullReport}</pre>
         </div>
       </div>
@@ -863,7 +869,7 @@
         </div>
 
         {#if externalDeferredWithQuestions && dialogStore && subagentSession.activeNodeId && subagentSession.session}
-          <div class="shrink-0 border-t border-[rgba(240,236,224,0.08)] bg-[#111110] px-3 py-2">
+          <div class="shrink-0 border-t border-border-subtle bg-bg-panel px-3 py-2">
             <button
               type="button"
               data-testid="subagent-restore-deferred-question"
@@ -876,7 +882,7 @@
                   );
                 }
               }}
-              class="w-full cursor-pointer rounded-md border border-[#ffc658]/35 bg-[#ffc658]/14 px-2.5 py-1.5 text-center text-[0.75rem] font-medium text-[#ffdf9f] transition-colors hover:bg-[#ffc658]/22"
+              class="w-full cursor-pointer rounded-md border border-status-warning-border bg-status-warning-soft px-2.5 py-1.5 text-center text-xs font-medium text-status-warning-text transition-colors hover:bg-status-warning/22"
             >
               Показать отложенный вопрос
             </button>
@@ -886,7 +892,7 @@
         {#if externalHasDialogSurface && dialogStore && composer && subagentSession.activeNodeId && subagentSession.session}
           <div
             data-testid="subagent-dialogs-region"
-            class="shrink-0 max-h-[55%] overflow-y-auto overscroll-contain border-t border-[rgba(240,236,224,0.08)] bg-[#111110] py-2"
+            class="shrink-0 max-h-[55%] overflow-y-auto overscroll-contain border-t border-border-subtle bg-bg-panel py-2"
             style="--zavod-col-gutter: 12px; --zavod-scrollbar-reserve: 0px; --zavod-float-right-extra: 0px;"
           >
             <DialogsPanel
@@ -942,7 +948,7 @@
     {/if}
   {:else if allRunSummaries.length === 0}
     <div class="zavod-rl-upper pt-1">
-      <p class="text-[0.75rem] leading-[1.125rem] text-[#aaa9a2]">Нет запусков</p>
+      <p class="text-xs leading-[1.125rem] text-text-secondary">Нет запусков</p>
     </div>
   {:else}
     <div
@@ -955,7 +961,7 @@
           <div class="zavod-rl-sec-head">
             <div class="flex items-center gap-2">
               <span class="zavod-rl-sec-title">Активные агенты</span>
-              <span class="text-[0.75rem] tabular-nums text-[#aaa9a2]">{activeRuns.length}</span>
+              <span class="text-xs tabular-nums text-text-secondary">{activeRuns.length}</span>
             </div>
           </div>
           <div>
@@ -974,7 +980,7 @@
                 <div class="flex items-baseline justify-between gap-2">
                   <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
                     <span class="flex min-w-0 items-baseline gap-1.5">
-                      <strong class="truncate font-semibold text-[#ecece7]">
+                      <strong class="truncate font-semibold text-text-primary">
                         {run.stream.title || run.shortId}
                       </strong>
                       <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
@@ -991,7 +997,7 @@
                       ждёт подтверждения
                     </span>
                   {:else if duration}
-                    <span class="shrink-0 text-[0.75rem] tabular-nums text-[#aaa9a2]">
+                    <span class="shrink-0 text-xs tabular-nums text-text-secondary">
                       {duration}
                     </span>
                   {/if}
@@ -1002,7 +1008,7 @@
                   </div>
                 {/if}
                 {#if taskSnippet}
-                  <p class="mt-0.5 line-clamp-2 text-[0.75rem] leading-[1.0625rem] text-[#aaa9a2]">
+                  <p class="mt-0.5 line-clamp-2 text-xs leading-[1.0625rem] text-text-secondary">
                     {taskSnippet}
                   </p>
                 {/if}
@@ -1010,7 +1016,7 @@
                   <CrossfadeCaption
                     text={displayedAgentActionLabels[run.stream.id]}
                     testId="subagent-running-action"
-                    class="mt-0.5 font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
+                    class="mt-0.5 font-mono text-xs leading-[1.125rem] text-status-running-text"
                   />
                 {/if}
               </button>
@@ -1024,7 +1030,7 @@
           <div class="zavod-rl-sec-head">
             <div class="flex items-center gap-2">
               <span class="zavod-rl-sec-title">Завершённые агенты</span>
-              <span class="text-[0.75rem] tabular-nums text-[#aaa9a2]">{finishedRuns.length}</span>
+              <span class="text-xs tabular-nums text-text-secondary">{finishedRuns.length}</span>
             </div>
           </div>
           <div>
@@ -1042,7 +1048,7 @@
                 class="zavod-who-k zavod-plain-k"
               >
                 <div class="flex items-center justify-between gap-2">
-                  <strong class="min-w-0 flex-1 truncate font-semibold text-[#ecece7]">
+                  <strong class="min-w-0 flex-1 truncate font-semibold text-text-primary">
                     {run.stream.title || run.shortId}
                   </strong>
                   {#if outcome.state !== "observed" || outcome.verdict !== null}
@@ -1058,20 +1064,20 @@
                     </Tooltip>
                   {/if}
                 </div>
-                <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.6875rem] leading-[1rem] text-[#8e8e88]">
+                <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.6875rem] leading-[1rem] text-text-muted">
                   <Tooltip text={run.stream.id} placement="top">
                     <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
                       {run.shortId}
                     </code>
                   </Tooltip>
                   {#if duration}
-                    <span aria-hidden="true" class="text-[#5a5a55]">·</span>
-                    <span class="shrink-0 tabular-nums text-[#9a9992]">
+                    <span aria-hidden="true" class="text-text-faint">·</span>
+                    <span class="shrink-0 tabular-nums text-text-muted">
                       {duration}
                     </span>
                   {/if}
                   {#if run.parentLabel && run.parentLabel !== "основной поток"}
-                    <span aria-hidden="true" class="text-[#5a5a55]">·</span>
+                    <span aria-hidden="true" class="text-text-faint">·</span>
                     <span class="min-w-0 truncate">
                       родитель: {run.parentLabel}
                     </span>
@@ -1107,9 +1113,9 @@
   }
 
   .zavod-rl-sec {
-    background: #171716;
+    background: var(--zavod-bg-surface);
     border: 0;
-    border-radius: 0.625rem;
+    border-radius: var(--zavod-radius-lg);
     padding: 0.75rem 0.5625rem;
     margin: 0 0 0.625rem;
   }
@@ -1132,7 +1138,7 @@
     font-size: 0.8125rem;
     line-height: 1.21875rem;
     font-weight: 600;
-    color: #d8d7d1;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-plain-k {
@@ -1144,12 +1150,12 @@
   }
 
   .zavod-plain-k:hover {
-    color: #ffffff;
-    background: #ffffff09;
+    color: var(--zavod-text-primary);
+    background: var(--zavod-bg-hover);
   }
 
   .zavod-agents-root button:focus-visible {
-    outline: 2px solid #4fd69c;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 
@@ -1162,7 +1168,7 @@
   }
 
   .zavod-who-k + .zavod-who-k {
-    border-top: 1px solid rgba(240, 236, 224, 0.08);
+    border-top: 1px solid var(--zavod-border-subtle);
     border-top-left-radius: 0;
     border-top-right-radius: 0;
   }
@@ -1172,7 +1178,7 @@
     margin: 2px 0 0;
     font-size: 0.75rem;
     line-height: 1.0625rem;
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
     overflow-wrap: anywhere;
   }
 
@@ -1181,18 +1187,18 @@
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     line-height: 1rem;
-    color: #8e8e88;
+    color: var(--zavod-text-muted);
   }
 
   .zavod-id-dup {
     flex: none;
     border-radius: 3px;
-    background: rgba(240, 236, 224, 0.11);
+    background: var(--zavod-border-default);
     padding: 0 0.3125rem;
     font-family: var(--font-mono);
     font-size: 0.6875rem;
     line-height: 1rem;
-    color: #d8d7d1;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-outcome-k {
@@ -1207,66 +1213,66 @@
   }
 
   .zavod-outcome-k[data-tone="running"] {
-    background: rgba(79, 214, 156, 0.14);
-    color: #4fd69c;
+    background: var(--zavod-status-running-soft);
+    color: var(--zavod-status-running-text);
   }
 
   .zavod-outcome-k[data-tone="online"] {
-    background: rgba(79, 214, 156, 0.14);
-    color: #4fd69c;
+    background: var(--zavod-status-running-soft);
+    color: var(--zavod-status-running-text);
   }
 
   .zavod-outcome-k[data-tone="danger"] {
-    background: rgba(255, 118, 110, 0.16);
-    color: #ff766e;
+    background: var(--zavod-status-danger-soft);
+    color: var(--zavod-status-danger-text);
   }
 
   .zavod-outcome-k[data-tone="warning"] {
-    background: rgba(255, 198, 88, 0.16);
-    color: #ffc658;
+    background: var(--zavod-status-warning-soft);
+    color: var(--zavod-status-warning-text);
   }
 
   .zavod-outcome-k[data-tone="uncertain"] {
-    background: rgba(214, 185, 150, 0.16);
-    color: #d6b996;
+    background: var(--zavod-status-uncertain-soft);
+    color: var(--zavod-status-uncertain-text);
   }
 
   .zavod-outcome-k[data-tone="neutral"] {
-    background: rgba(240, 236, 224, 0.08);
-    color: #bdbeb8;
+    background: var(--zavod-border-subtle);
+    color: var(--zavod-text-secondary);
   }
 
   .zavod-turn-pill {
     display: inline-flex;
     align-items: center;
     gap: 0.3125rem;
-    color: #9e9d96;
+    color: var(--zavod-text-muted);
     white-space: nowrap;
   }
 
   .zavod-turn-dot {
     width: 0.375rem;
     height: 0.375rem;
-    border-radius: 999px;
-    background: #6c6c66;
+    border-radius: 9999px;
+    background: var(--zavod-text-faint);
     flex: none;
   }
 
   .zavod-turn-pill[data-tone="running"] .zavod-turn-dot,
   .zavod-turn-pill[data-tone="online"] .zavod-turn-dot {
-    background: #4fd69c;
+    background: var(--zavod-status-running);
   }
 
   .zavod-turn-pill[data-tone="danger"] .zavod-turn-dot {
-    background: #ff766e;
+    background: var(--zavod-status-danger);
   }
 
   .zavod-turn-pill[data-tone="warning"] .zavod-turn-dot {
-    background: #ffc658;
+    background: var(--zavod-status-warning);
   }
 
   .zavod-turn-pill[data-tone="uncertain"] .zavod-turn-dot {
-    background: #b5a084;
+    background: var(--zavod-status-uncertain);
   }
 
   .find-open {
@@ -1278,14 +1284,14 @@
     display: flex;
     align-items: center;
     gap: 0.25rem;
-    background: #131513;
-    border-bottom: 1px solid #30322f;
+    background: var(--zavod-bg-panel);
+    border-bottom: 1px solid var(--zavod-border-subtle);
     padding: 0.25rem 0.9375rem;
     transition: border-color 120ms ease;
   }
 
   .zavod-subagent-find:focus-within {
-    border-bottom-color: color-mix(in srgb, #4fd69c 42%, transparent);
+    border-bottom-color: color-mix(in srgb, var(--zavod-focus-ring) 55%, transparent);
   }
 
   .zavod-subagent-find-input::-webkit-search-cancel-button {

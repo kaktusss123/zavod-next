@@ -237,28 +237,28 @@ export function orderChangeRequestsForSummary(
 export function crqStateColorClass(state: ChangeRequestState): string {
   switch (state) {
     case "open":
-      return "text-[#70d79d]";
+      return "text-status-running-text";
     case "draft":
-      return "text-[#efb446]";
+      return "text-status-warning-text";
     case "merged":
-      return "text-[#82bdff]";
+      return "text-accent-text";
     case "closed":
-      return "text-[#ff9289]";
+      return "text-status-danger-text";
     default:
-      return "text-[#c0c4c7]";
+      return "text-text-secondary";
   }
 }
 
 export function crqCIColorClass(ciState: ChangeRequestCIState): string {
   switch (ciState) {
     case "passed":
-      return "text-[#86d4a1]";
+      return "text-status-running-text";
     case "failed":
-      return "text-[#ff9289]";
+      return "text-status-danger-text";
     case "running":
     case "pending":
-      return "text-[#f1c076]";
+      return "text-status-warning-text";
     default:
-      return "text-[#b6b9b3]";
+      return "text-text-secondary";
   }
 }

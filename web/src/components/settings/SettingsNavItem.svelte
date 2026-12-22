@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { IconName } from "../../lib/icons.js";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     icon: IconName;
@@ -45,20 +46,22 @@
     <span class="truncate">{label}</span>
   </span>
   {#if warningDotTitle}
-    <span
-      data-testid={testId ? `${testId}-warning-dot` : undefined}
-      title={warningDotTitle}
-      class="inline-flex h-2 w-2 shrink-0 rounded-full bg-status-warning"
-    >
-      <span class="sr-only">{warningDotTitle}</span>
-    </span>
+    <Tooltip text={warningDotTitle} placement="right">
+      <span
+        data-testid={testId ? `${testId}-warning-dot` : undefined}
+        class="inline-flex h-2 w-2 shrink-0 rounded-full bg-status-warning"
+      >
+        <span class="sr-only">{warningDotTitle}</span>
+      </span>
+    </Tooltip>
   {:else if accentDotTitle}
-    <span
-      data-testid={testId ? `${testId}-accent-dot` : undefined}
-      title={accentDotTitle}
-      class="inline-flex h-2 w-2 shrink-0 rounded-full bg-accent"
-    >
-      <span class="sr-only">{accentDotTitle}</span>
-    </span>
+    <Tooltip text={accentDotTitle} placement="right">
+      <span
+        data-testid={testId ? `${testId}-accent-dot` : undefined}
+        class="inline-flex h-2 w-2 shrink-0 rounded-full bg-accent"
+      >
+        <span class="sr-only">{accentDotTitle}</span>
+      </span>
+    </Tooltip>
   {/if}
 </button>

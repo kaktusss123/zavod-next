@@ -207,7 +207,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     for (const el of msgEls) {
       expect(el.dataset.assistantEarlier).toBeUndefined();
       const bodyClass = el.querySelector(".markdown-body")?.className ?? "";
-      expect(bodyClass).toContain("text-[#ecebe6]");
+      expect(bodyClass).toContain("text-text-primary");
       expect(bodyClass).not.toContain("text-[#b9bab4]");
       expect(bodyClass).not.toContain("earlier");
     }
@@ -243,7 +243,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       '[data-segment-kind="assistant_message"]',
     )!;
     expect(singleMsg.dataset.assistantEarlier).toBeUndefined();
-    expect(singleMsg.querySelector(".markdown-body")?.className).toContain("text-[#ecebe6]");
+    expect(singleMsg.querySelector(".markdown-body")?.className).toContain("text-text-primary");
     unmount(comp2);
   });
 
@@ -841,7 +841,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     flushSync();
     expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("run");
     expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Сейчас");
-    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#4fd69c]");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-status-running-text");
     expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Working");
     unmount(runComp);
 
@@ -858,7 +858,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     flushSync();
     expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("idle");
     expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Далее");
-    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#a5a5a0]");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-text-secondary");
     expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Upcoming step");
     unmount(pendingComp);
 
@@ -875,7 +875,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     flushSync();
     expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("wait");
     expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("Заблокировано");
-    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#ffc658]");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-status-warning-text");
     expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Waiting on approval");
     unmount(blockedComp);
 
@@ -918,7 +918,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     flushSync();
     expect(target.querySelector('[data-testid="feed-plan-strip"]')?.getAttribute("data-tone")).toBe("wait");
     expect(target.querySelector('[data-testid="feed-plan-label"]')?.textContent?.trim()).toBe("До обрыва связи");
-    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-[#ffc658]");
+    expect(target.querySelector('[data-testid="feed-plan-label"]')?.className).toContain("text-status-warning-text");
     expect(target.querySelector('[data-testid="feed-plan-current"]')?.textContent?.trim()).toBe("Active step");
     unmount(offlineComp);
   });

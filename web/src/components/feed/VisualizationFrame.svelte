@@ -251,7 +251,7 @@
     height: 44px;
     padding-inline: 1rem 0.75rem;
     border: 1px solid var(--zavod-border-default);
-    border-radius: 999px;
+    border-radius: 9999px;
     font-size: 0.8125rem;
     font-weight: 500;
     color: var(--zavod-text-secondary);
@@ -288,7 +288,7 @@
     flex: none;
     width: 2.5rem;
     height: 2.5rem;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     cursor: pointer;
   }
   button:is(:hover, :focus-visible) {

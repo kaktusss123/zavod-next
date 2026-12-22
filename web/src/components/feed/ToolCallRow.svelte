@@ -296,17 +296,17 @@
   function chipClasses(tone: StationChip["tone"]): string {
     switch (tone) {
       case "bad":
-        return "text-[#ef6b60] border-[#ef6b60]/35 bg-[#ef6b60]/[0.06]";
+        return "text-status-danger-text border-status-danger-border bg-status-danger/[0.06]";
       case "warn":
-        return "text-[#e9a43b] border-[#e9a43b]/35 bg-[#e9a43b]/[0.06]";
+        return "text-status-warning-text border-status-warning-border bg-status-warning/[0.06]";
       case "pass":
-        return "bg-[#b4b2aa] text-[#0b0b0a] border-transparent font-medium";
+        return "bg-text-secondary text-primary-fg border-transparent font-medium";
       case "fail":
-        return "bg-[#ef6b60] text-[#0b0b0a] border-transparent font-medium";
+        return "bg-status-danger text-primary-fg border-transparent font-medium";
       case "ok":
-        return "text-[#9f9f98] border-[rgba(240,236,224,0.07)] bg-[rgba(240,236,224,0.035)]";
+        return "text-text-muted border-border-subtle bg-bg-hover";
       default:
-        return "text-[#8e8e88] border-[rgba(240,236,224,0.07)] bg-[rgba(240,236,224,0.03)]";
+        return "text-text-muted border-border-subtle bg-bg-hover";
     }
   }
 </script>
@@ -316,25 +316,25 @@
   data-tool-call-id={tool.id}
   data-error={tool.status === "failed" ? "true" : undefined}
 >
-  <div class="zavod-st-head flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem]">
+  <div class="zavod-st-head flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-1.5 py-1 text-[0.8125rem]">
     <!-- Calm 7px lamp dot matching design system -->
     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
       {#if isLiveRunning}
-        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#4fd69c] animate-pulse"></span>
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-running animate-pulse"></span>
       {:else if tool.status === "running"}
         <span
-          class="h-[0.4375rem] w-[0.4375rem] rounded-full border-[1.5px] border-[#e9a43b] bg-transparent"
+          class="h-[0.4375rem] w-[0.4375rem] rounded-full border-[1.5px] border-status-warning-border bg-transparent"
           aria-label="Не завершено"
         ></span>
       {:else if tool.status === "failed"}
-        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ef6b60]"></span>
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-danger"></span>
       {:else}
-        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#5a5a55]"></span>
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-text-faint"></span>
       {/if}
     </span>
 
     <!-- Plain muted mono uppercase verb (no noisy pill box) -->
-    <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-[#8b8b85]">
+    <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-text-muted">
       {station.verb}
     </span>
 
@@ -345,12 +345,12 @@
       placement="top"
       class="min-w-0 flex-[1_1_6rem]"
     >
-      <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-[0.75rem] leading-[1.45]">
+      <span class="flex min-w-0 flex-1 items-baseline truncate font-mono text-xs leading-[1.45]">
         {#each station.subjectParts as part, idx (idx)}
           <span
             class={part.tone === "dim"
-              ? "shrink truncate text-[#8b8b85]"
-              : "min-w-0 truncate text-[#e5e4de]"}
+              ? "shrink truncate text-text-muted"
+              : "min-w-0 truncate text-text-primary"}
           >
             {part.text}
           </span>
@@ -363,7 +363,7 @@
       {#if elapsedLabel}
         <span
           data-testid="tool-elapsed-clock"
-          class="font-mono text-[0.6875rem] tabular-nums text-[#8e8e88]"
+          class="font-mono text-[0.6875rem] tabular-nums text-text-muted"
         >
           {elapsedLabel}
         </span>
@@ -373,14 +373,14 @@
         {#if chip.title}
           <Tooltip text={chip.title} placement="top" class="min-w-0 max-w-full">
             <span
-              class="inline-flex max-w-[11.25rem] truncate rounded-[0.25rem] border px-[0.4375rem] py-[1px] font-mono text-[0.65625rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
+              class="inline-flex max-w-[11.25rem] truncate rounded-sm border px-[0.4375rem] py-[1px] font-mono text-[0.6875rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
             >
               {chip.text}
             </span>
           </Tooltip>
         {:else}
           <span
-            class="inline-flex max-w-[11.25rem] truncate rounded-[0.25rem] border px-[0.4375rem] py-[1px] font-mono text-[0.65625rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
+            class="inline-flex max-w-[11.25rem] truncate rounded-sm border px-[0.4375rem] py-[1px] font-mono text-[0.6875rem] leading-[0.984375rem] {chipClasses(chip.tone)}"
           >
             {chip.text}
           </span>
@@ -392,7 +392,7 @@
           <span
             data-testid="tool-secret-file-chip"
             data-secret-id={tool.secretFile.id}
-            class="inline-flex max-w-[10rem] items-center gap-1 truncate rounded-[0.25rem] px-[0.375rem] py-[1px] font-mono text-[0.65625rem] leading-[1.45] text-[#a8a7a0] ring-1 ring-inset ring-[#ffffff1c]"
+            class="inline-flex max-w-[10rem] items-center gap-1 truncate rounded-sm px-[0.375rem] py-[1px] font-mono text-[0.6875rem] leading-[1.45] text-text-secondary ring-1 ring-inset ring-border-strong"
           >
             <LockKeyhole class="h-2.5 w-2.5 shrink-0" />
             <span class="truncate">{tool.secretFile.name}</span>
@@ -416,9 +416,9 @@
             }
             toggleSection("subagent");
           }}
-          class="inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[0.65625rem] font-medium cursor-pointer {hasPendingDialog
-            ? 'bg-[#ffc658]/15 text-[#ffc658] ring-1 ring-inset ring-[#ffc658]/45 hover:bg-[#ffc658]/20'
-            : 'text-[#e9a43b] ring-1 ring-inset ring-[#e9a43b]/35 hover:bg-[#e9a43b]/10'}"
+          class="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[0.6875rem] font-medium cursor-pointer {hasPendingDialog
+            ? 'bg-status-warning-soft text-status-warning-text ring-1 ring-inset ring-status-warning/45 hover:bg-status-warning/20'
+            : 'text-status-warning-text ring-1 ring-inset ring-status-warning/35 hover:bg-status-warning-soft'}"
         >
           <Network class="h-2.5 w-2.5" />
           {isExternalSubagent && onInspectSubagent
@@ -427,7 +427,7 @@
               ? "hide subagent"
               : childStream?.title || "subagent"}
           {#if hasPendingDialog}
-            <span aria-label="ждёт подтверждения" class="h-1.5 w-1.5 rounded-full bg-[#ffc658]"></span>
+            <span aria-label="ждёт подтверждения" class="h-1.5 w-1.5 rounded-full bg-status-warning"></span>
           {/if}
         </button>
 
@@ -438,7 +438,7 @@
               data-focus-id="tool-inspect:{tool.id}"
               onclick={() => onInspectSubagent(tool.childStreamId!)}
               aria-label="Inspect subagent in right panel"
-              class="rounded p-0.5 text-[#8e8e88] hover:bg-[#ffffff0d] hover:text-[#ecebe6] cursor-pointer"
+              class="rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             >
               <PanelRightOpen class="h-3.5 w-3.5" />
             </button>
@@ -452,7 +452,7 @@
           data-focus-id="tool-more:{tool.id}"
           aria-expanded={showMore}
           onclick={() => toggleSection("more")}
-          class="font-mono text-[0.6875rem] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
+          class="font-mono text-[0.6875rem] text-text-muted underline decoration-text-faint underline-offset-[3px] transition-colors hover:text-text-primary hover:decoration-text-muted cursor-pointer"
         >
           {showMore ? "less" : "more"}
         </button>
@@ -466,7 +466,7 @@
         <div
           data-testid="tool-details-loading"
           role="status"
-          class="font-mono text-[0.6875rem] text-[#8e8e88]"
+          class="font-mono text-[0.6875rem] text-text-muted"
         >
           Загрузка деталей…
         </div>
@@ -474,14 +474,14 @@
         <div
           data-testid="tool-details-error"
           role="alert"
-          class="flex flex-wrap items-center gap-2 rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.6875rem] text-[#ef6b60]"
+          class="flex flex-wrap items-center gap-2 rounded-md border border-status-danger-border bg-status-danger-soft px-2.5 py-1.5 font-mono text-[0.6875rem] text-status-danger-text"
         >
           <span>{detailsError}</span>
           <button
             type="button"
             data-testid="tool-details-retry"
             onclick={() => loadDeferredDetails()}
-            class="underline decoration-[#ef6b60]/60 underline-offset-[3px] hover:text-[#f7b1aa] cursor-pointer"
+            class="underline decoration-status-danger-text underline-offset-[3px] hover:text-status-danger-text cursor-pointer"
           >
             Повторить
           </button>
@@ -489,23 +489,23 @@
       {/if}
 
       {#if station.scriptLines.length > 0}
-        <div class="space-y-0.5 font-mono text-[0.71875rem] leading-[1.5]">
+        <div class="space-y-0.5 font-mono text-xs leading-[1.5]">
           {#each station.scriptLines as line, idx (idx)}
             <div class="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap">
-              <span class="shrink-0 text-[#5a5a55]">$</span>
+              <span class="shrink-0 text-text-faint">$</span>
               {#if line.envPrefix}
-                <span class="shrink truncate text-[#8b8b85]">{line.envPrefix}</span>
+                <span class="shrink truncate text-text-muted">{line.envPrefix}</span>
               {/if}
-              <span class="max-w-full truncate font-medium text-[#e5e4de]">{line.prog}</span>
+              <span class="max-w-full truncate font-medium text-text-primary">{line.prog}</span>
               <span class="min-w-0 truncate">
                 {#each line.args as arg, argIdx (argIdx)}
-                  <span class={arg.dim ? "text-[#8b8b85]" : "text-[#c4c3bc]"}>{arg.text}</span>
+                  <span class={arg.dim ? "text-text-muted" : "text-text-secondary"}>{arg.text}</span>
                 {/each}
               </span>
             </div>
           {/each}
           {#if station.moreScriptCount > 0}
-            <div class="text-[0.6875rem] text-[#8b8b85]">
+            <div class="text-[0.6875rem] text-text-muted">
               … ещё {station.moreScriptCount}
             </div>
           {/if}
@@ -513,35 +513,35 @@
       {/if}
 
       {#if effectiveTool.error}
-        <div class="rounded-[0.375rem] border border-[#ef6b60]/30 bg-[#ef6b60]/10 px-2.5 py-1.5 font-mono text-[0.71875rem] text-[#ef6b60]">
+        <div class="rounded-md border border-status-danger-border bg-status-danger-soft px-2.5 py-1.5 font-mono text-xs text-status-danger-text">
           {effectiveTool.error}
         </div>
       {/if}
 
       {#if station.schedulePrompt}
-        <p class="whitespace-pre-wrap break-words text-[0.75rem] leading-relaxed text-text-secondary">{station.schedulePrompt}</p>
+        <p class="whitespace-pre-wrap break-words text-xs leading-relaxed text-text-secondary">{station.schedulePrompt}</p>
       {/if}
 
       {#if defineSubagentSpec}
         <div
           data-testid="tool-define-subagent"
-          class="space-y-1.5 rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2 text-[0.75rem] leading-[1.45]"
+          class="space-y-1.5 rounded-md border border-border-subtle bg-bg-code px-2.5 py-2 text-xs leading-[1.45]"
         >
           <div class="flex flex-wrap items-center gap-1.5">
-            <span class="font-mono font-medium text-[#ecebe6]">
+            <span class="font-mono font-medium text-text-primary">
               {defineSubagentSpec.name}
             </span>
             {#each defineSubagentSpec.capabilities as cap (cap)}
-              <span class="rounded-[0.25rem] border border-[#ffffff18] bg-[#ffffff08] px-1.5 py-[1px] font-mono text-[0.65625rem] text-[#b4b2aa]">
+              <span class="rounded-sm border border-border-default bg-bg-hover px-1.5 py-[1px] font-mono text-[0.6875rem] text-text-secondary">
                 {cap}
               </span>
             {/each}
           </div>
           {#if defineSubagentSpec.description}
-            <p class="text-[#bdbeb8]">{defineSubagentSpec.description}</p>
+            <p class="text-text-secondary">{defineSubagentSpec.description}</p>
           {/if}
           {#if defineSubagentSpec.systemPrompt}
-            <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-[0.25rem] bg-[#141413] px-2 py-1.5 font-mono text-[0.6875rem] leading-[1.5] text-[#9a9992]">{defineSubagentSpec.systemPrompt}</pre>
+            <pre class="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg-panel px-2 py-1.5 font-mono text-[0.6875rem] leading-[1.5] text-text-muted">{defineSubagentSpec.systemPrompt}</pre>
           {/if}
         </div>
       {/if}
@@ -549,33 +549,33 @@
       {#if planSteps && planSteps.length > 0}
         <ul
           data-testid="tool-plan-steps"
-          class="space-y-1 rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2 text-[0.75rem] leading-[1.45]"
+          class="space-y-1 rounded-md border border-border-subtle bg-bg-code px-2.5 py-2 text-xs leading-[1.45]"
         >
           {#each planSteps as step, idx (idx)}
             <li class="flex items-start gap-2">
               <span class="mt-[0.1875rem] flex h-3.5 w-3.5 shrink-0 items-center justify-center" aria-hidden="true">
                 {#if step.status === "done"}
-                  <Check class="h-3 w-3 text-[#4fd69c]" />
+                  <Check class="h-3 w-3 text-status-running-text" />
                 {:else if step.status === "in_progress"}
-                  <span class="h-2 w-2 rounded-full bg-[#4fd69c]"></span>
+                  <span class="h-2 w-2 rounded-full bg-status-running"></span>
                 {:else if step.status === "blocked"}
-                  <AlertTriangle class="h-3 w-3 text-[#ef6b60]" />
+                  <AlertTriangle class="h-3 w-3 text-status-danger-text" />
                 {:else if step.status === "skipped"}
-                  <Minus class="h-3 w-3 text-[#73716a]" />
+                  <Minus class="h-3 w-3 text-text-muted" />
                 {:else}
-                  <Circle class="h-2.5 w-2.5 text-[#6b6a64]" />
+                  <Circle class="h-2.5 w-2.5 text-text-faint" />
                 {/if}
               </span>
               <span
                 class={step.status === "in_progress"
-                  ? "font-medium text-[#ecebe6]"
+                  ? "font-medium text-text-primary"
                   : step.status === "done"
-                    ? "text-[#9a9992]"
+                    ? "text-text-muted"
                     : step.status === "blocked"
-                      ? "font-medium text-[#f3b6ae]"
+                      ? "font-medium text-status-danger-text"
                       : step.status === "skipped"
-                        ? "line-through text-[#73716a]"
-                        : "text-[#bdbeb8]"}
+                        ? "line-through text-text-muted"
+                        : "text-text-secondary"}
               >
                 {step.title}
               </span>
@@ -587,44 +587,44 @@
       {#if editDiff && parsedEditDiffLines.length > 0}
         <div
           data-testid="tool-edit-diff"
-          class="overflow-hidden rounded-[0.375rem] border border-[#ffffff12] bg-[#10100f]"
+          class="overflow-hidden rounded-md border border-border-subtle bg-bg-field"
         >
           {#if editDiff.additions > 0 || editDiff.deletions > 0 || effectiveTool.outputTruncated}
-            <div class="flex items-center justify-between gap-2 border-b border-[#ffffff0d] bg-[#141413] px-2.5 py-1 font-mono text-[0.65625rem]">
-              <span class="truncate text-[#999992]">{editDiff.filePath}</span>
+            <div class="flex items-center justify-between gap-2 border-b border-border-subtle bg-bg-panel px-2.5 py-1 font-mono text-[0.6875rem]">
+              <span class="truncate text-text-muted">{editDiff.filePath}</span>
               <span class="flex shrink-0 items-center gap-1.5 tabular-nums">
                 {#if effectiveTool.outputTruncated}
                   <Badge tone="warning">truncated</Badge>
                 {/if}
                 {#if editDiff.additions > 0}
-                  <span class="text-[#72d8a6]">+{editDiff.additions}</span>
+                  <span class="text-status-running-text">+{editDiff.additions}</span>
                 {/if}
                 {#if editDiff.deletions > 0}
-                  <span class="text-[#ea8f86]">−{editDiff.deletions}</span>
+                  <span class="text-status-danger-text">−{editDiff.deletions}</span>
                 {/if}
               </span>
             </div>
           {/if}
-          <div class="max-h-72 overflow-auto py-1 font-mono text-[0.71875rem] leading-[1.45]">
+          <div class="max-h-72 overflow-auto py-1 font-mono text-xs leading-[1.45]">
             {#each visibleEditDiffLines as line, idx (idx)}
               {#if line.kind === "hunk"}
-                <div class="bg-[#181817] px-2.5 py-0.5 text-[0.65625rem] text-[#8e8e88]">
+                <div class="bg-bg-surface px-2.5 py-0.5 text-[0.6875rem] text-text-muted">
                   {line.text}
                 </div>
               {:else if line.kind === "no_newline"}
-                <div class="px-2.5 py-0.5 text-[0.65625rem] italic text-[#666660]">
+                <div class="px-2.5 py-0.5 text-[0.6875rem] italic text-text-faint">
                   {line.text}
                 </div>
               {:else}
                 {@const rowClass =
                   line.kind === "add"
-                    ? "bg-[#173329] text-[#e6f2eb]"
+                    ? "bg-diff-add-bg text-diff-add-text"
                     : line.kind === "del"
-                      ? "bg-[#372120] text-[#f3e1df]"
-                      : "text-[#b8b7b0]"}
+                      ? "bg-diff-del-bg text-diff-del-text"
+                      : "text-text-secondary"}
                 {@const tokens = tokenizeCodeLine(line.content, editDiffSyntaxLang)}
                 <div class="flex items-start px-2 {rowClass}">
-                  <span class="w-4 shrink-0 select-none {line.kind === 'add' ? 'text-[#a2e5bd]' : line.kind === 'del' ? 'text-[#efaaa4]' : 'text-[#666660]'}">{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
+                  <span class="w-4 shrink-0 select-none {line.kind === 'add' ? 'text-diff-add-text' : line.kind === 'del' ? 'text-diff-del-text' : 'text-text-faint'}">{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
                   <span class="min-w-0 flex-1 whitespace-pre-wrap break-words">{#each tokens as tok, tIdx (tIdx)}{#if tok.kind === "plain"}{tok.text}{:else}<span class={syntaxTokenColorClass(tok.kind)}>{tok.text}</span>{/if}{/each}</span>
                 </div>
               {/if}
@@ -634,7 +634,7 @@
             <button
               type="button"
               onclick={() => (diffExpandedFull = true)}
-              class="w-full border-t border-[#ffffff0d] bg-[#141413] px-2.5 py-1 text-left font-mono text-[0.65625rem] text-[#9a9992] hover:text-[#ecebe6] cursor-pointer"
+              class="w-full border-t border-border-subtle bg-bg-panel px-2.5 py-1 text-left font-mono text-[0.6875rem] text-text-muted hover:text-text-primary cursor-pointer"
             >
               Показать ещё {hiddenEditDiffCount} строк…
             </button>
@@ -643,22 +643,22 @@
       {/if}
 
       {#if showRawFormattedOutput && formattedOutput}
-        <div class="rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] px-2.5 py-2">
+        <div class="rounded-md border border-border-subtle bg-bg-code px-2.5 py-2">
           {#if effectiveTool.outputTruncated}
             <div class="mb-1 flex items-center justify-end">
               <Badge tone="warning">truncated</Badge>
             </div>
           {/if}
           <pre
-            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-[0.71875rem] leading-[1.55] {effectiveTool.status === 'failed'
-              ? 'text-[#ef6b60]'
-              : 'text-[#b4b2aa]'}"
+            class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-[1.55] {effectiveTool.status === 'failed'
+              ? 'text-status-danger-text'
+              : 'text-text-secondary'}"
           >{formattedOutput}</pre>
         </div>
       {:else if effectiveTool.outputPruned && !editDiff}
         <div
           data-testid="tool-output-pruned"
-          class="rounded-[0.375rem] border border-[#ffffff10] bg-[#0d0e0c] px-2.5 py-2 font-mono text-[0.71875rem] text-[#8b8b85]"
+          class="rounded-md border border-border-subtle bg-bg-code px-2.5 py-2 font-mono text-xs text-text-muted"
         >
           Содержимое очищено политикой хранения архива.
         </div>
@@ -671,7 +671,7 @@
           data-focus-id="tool-tech:{tool.id}"
           aria-expanded={showTechnical}
           onclick={() => toggleSection("technical")}
-          class="inline-flex items-center gap-1 font-mono text-[0.6875rem] text-[#8b8b85] underline decoration-[#484842] underline-offset-[3px] hover:text-[#ecebe6] cursor-pointer"
+          class="inline-flex items-center gap-1 font-mono text-[0.6875rem] text-text-muted underline decoration-text-faint underline-offset-[3px] hover:text-text-primary cursor-pointer"
         >
           {#if showTechnical}
             <ChevronDown class="h-3 w-3" />
@@ -686,18 +686,18 @@
           <div class="mt-2 space-y-2">
             {#if effectiveTool.rawArguments}
               <div>
-                <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-[#8b8b85]">
+                <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-text-muted">
                   rawArguments
                 </div>
-                <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatRawArguments(effectiveTool.rawArguments)}</pre>
+                <pre class="max-h-56 overflow-auto rounded-md border border-border-subtle bg-bg-code p-2 font-mono text-[0.6875rem] leading-[1.45] text-text-secondary">{formatRawArguments(effectiveTool.rawArguments)}</pre>
               </div>
             {/if}
 
             <div>
-              <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-[#8b8b85]">
+              <div class="mb-1 text-[0.625rem] uppercase tracking-wider text-text-muted">
                 Canonical ToolCallEventPayload
               </div>
-              <pre class="max-h-56 overflow-auto rounded-[0.375rem] border border-[#ffffff12] bg-[#0d0e0c] p-2 font-mono text-[0.65625rem] leading-[1.45] text-[#b4b2aa]">{formatJsonSafe(effectiveTool.canonical)}</pre>
+              <pre class="max-h-56 overflow-auto rounded-md border border-border-subtle bg-bg-code p-2 font-mono text-[0.6875rem] leading-[1.45] text-text-secondary">{formatJsonSafe(effectiveTool.canonical)}</pre>
             </div>
           </div>
         {/if}
@@ -706,9 +706,9 @@
   {/if}
 
   {#if showInlineSubagent && tool.childStreamId && renderSubagent}
-    <div class="mt-2 ml-[4rem] rounded-[0.5rem] border border-[#e9a43b]/25 bg-[#121210] p-2.5">
-      <div class="mb-2 flex items-center justify-between border-b border-[#ffffff12] pb-1.5 text-[0.6875rem]">
-        <div class="flex items-center gap-1.5 text-[#e9a43b]">
+    <div class="mt-2 ml-[4rem] rounded-lg border border-status-warning-border bg-bg-field p-2.5">
+      <div class="mb-2 flex items-center justify-between border-b border-border-subtle pb-1.5 text-[0.6875rem]">
+        <div class="flex items-center gap-1.5 text-status-warning-text">
           <Network class="h-3 w-3" />
           <span class="font-medium">{childStream?.title || tool.childStreamId}</span>
         </div>
@@ -717,7 +717,7 @@
         {/if}
       </div>
       {#if isChildCycle}
-        <p data-testid="subagent-cycle-guard" class="text-[0.6875rem] text-[#e9a43b]">
+        <p data-testid="subagent-cycle-guard" class="text-[0.6875rem] text-status-warning-text">
           Ссылка ведёт на родительский поток ({tool.childStreamId}); рекурсивный показ остановлен.
         </p>
       {:else}
@@ -733,6 +733,6 @@
   }
 
   .zavod-st-head:hover {
-    background: rgba(240, 236, 224, 0.035);
+    background: var(--zavod-bg-hover);
   }
 </style>

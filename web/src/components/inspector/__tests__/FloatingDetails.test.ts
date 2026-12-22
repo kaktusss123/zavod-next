@@ -382,7 +382,7 @@ describe("FloatingDetails, SubagentDrawer, Zen mode, and icon-only sidebar foote
       expect(usageBtn.textContent).not.toContain("$1.35");
       expect(
         host.querySelector<HTMLElement>('[data-testid="floating-usage-percent"]')?.className,
-      ).toContain("text-[#ff766e]");
+      ).toContain("text-status-danger-text");
 
       // Mutual exclusivity: opening Usage popover, then Agents popover swaps cleanly
       usageBtn.click();

@@ -650,15 +650,15 @@
                     void cancelEditTitle();
                   }
                 }}
-                class="h-[2.3125rem] w-full rounded-[0.5rem] border {renameError
+                class="h-[2.3125rem] w-full rounded-lg border {renameError
                   ? 'border-status-danger'
-                  : 'border-[#73716a]'} bg-[#0b0b0a] px-2.5 text-[0.875rem] text-[#ecebe6] focus:border-[#76dcb0] focus:outline-none"
+                  : 'border-border-strong'} bg-bg-canvas px-2.5 text-sm text-text-primary focus:border-focus-ring focus:outline-none"
               />
               {#if renameError}
                 <span
                   id={renameErrorId}
                   role="alert"
-                  class="text-[0.75rem] leading-snug text-status-danger"
+                  class="text-xs leading-snug text-status-danger"
                 >
                   {renameError}
                 </span>
@@ -667,7 +667,7 @@
                 type="submit"
                 variant="secondary"
                 size="md"
-                class="h-[2.1875rem] w-full justify-start px-3 !border-0 !bg-[#383936] !text-[0.875rem] !font-normal !text-[#eeeeee] hover:!bg-[#464744]"
+                class="h-[2.1875rem] w-full justify-start px-3 !border-0 !bg-bg-elevated !text-sm !font-normal !text-text-primary hover:!bg-bg-elevated"
                 disabled={!writeEnabled || titleActionBusy}
               >
                 Сохранить
@@ -684,7 +684,7 @@
                   submitCustomSnooze();
                 }}
               >
-                <label class="text-[0.75rem] text-[#aaa9a2]">
+                <label class="text-xs text-text-secondary">
                   Когда вернуть
                   <input
                     bind:this={customSnoozeInputEl}
@@ -706,22 +706,22 @@
                         void tick().then(() => focusSnoozeMenuButton(0));
                       }
                     }}
-                    class="mt-1 w-full rounded-[0.375rem] border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
+                    class="mt-1 w-full rounded-md border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
                       ? 'border-status-danger'
-                      : 'border-[#4a4b47]'} bg-[#171816] px-2 py-1 text-[0.8125rem] text-[#eeeeee] focus:border-[#9ebce3] focus:outline-none"
+                      : 'border-border-strong'} bg-bg-surface px-2 py-1 text-[0.8125rem] text-text-primary focus:border-focus-ring focus:outline-none"
                   />
                 </label>
                 {#if customSnoozePreview}
                   <div
                     data-testid="session-header-snooze-custom-preview"
-                    class="text-[0.75rem] text-[#9bc6b2]"
+                    class="text-xs text-status-running-text"
                   >
                     {customSnoozePreview}
                   </div>
                 {:else if customSnoozeDraft.trim().length > 0}
                   <div
                     data-testid="session-header-snooze-custom-error"
-                    class="text-[0.75rem] text-[#aaa9a2]"
+                    class="text-xs text-text-secondary"
                   >
                     Например: 45м, 2ч, 18:00, завтра, пн 10:00, 15.05
                   </div>
@@ -734,7 +734,7 @@
                       customSnoozeOpen = false;
                       void tick().then(() => focusSnoozeMenuButton(0));
                     }}
-                    class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#383936] hover:text-white cursor-pointer"
+                    class="rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                   >
                     Назад
                   </button>
@@ -742,7 +742,7 @@
                     type="submit"
                     data-testid="session-header-snooze-custom-submit"
                     disabled={parsedCustomSnooze === null}
-                    class="rounded-[0.375rem] bg-[#e6e5da] px-2.5 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                    class="rounded-md bg-primary-bg px-2.5 py-1 text-xs font-medium text-primary-fg hover:bg-primary-bg-hover disabled:opacity-45 disabled:cursor-default cursor-pointer"
                   >
                     Отложить
                   </button>
@@ -759,11 +759,11 @@
                 <button
                   type="button"
                   onclick={() => (choosingSnooze = false)}
-                  class="zavod-session-menu-item text-[#aaa9a2]!"
+                  class="zavod-session-menu-item text-text-secondary!"
                 >
                   <span>← Назад</span>
                 </button>
-                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <div class="my-1 border-t border-border-default"></div>
                 {#if activeSnooze}
                   <button
                     type="button"
@@ -793,10 +793,10 @@
                     class="zavod-session-menu-item justify-between"
                   >
                     <span>{preset.label}</span>
-                    <span class="text-[0.75rem] tabular-nums text-[#aaa9a2]">{preset.hint}</span>
+                    <span class="text-xs tabular-nums text-text-secondary">{preset.hint}</span>
                   </button>
                 {/each}
-                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <div class="my-1 border-t border-border-default"></div>
                 <button
                   type="button"
                   data-testid="session-header-snooze-forever-btn"
@@ -832,11 +832,11 @@
                   choosingTask = false;
                   taskError = null;
                 }}
-                class="zavod-session-menu-item min-h-[44px] text-[#aaa9a2]!"
+                class="zavod-session-menu-item min-h-[44px] text-text-secondary!"
               >
                 <span>← Назад</span>
               </button>
-              <div class="my-1 border-t border-[#3b3c39]"></div>
+              <div class="my-1 border-t border-border-default"></div>
 
               {#if !session.task && branchTaskRef}
                 <div class="zavod-session-task-detected">
@@ -888,7 +888,7 @@
                 {/if}
               {:else}
                 <div class="zavod-session-task-disconnected">
-                  <p class="m-0 text-[0.75rem] leading-snug text-[#bdbeb8]">
+                  <p class="m-0 text-xs leading-snug text-text-secondary">
                     {activeNodeId
                       ? "Jira не подключена на этом узле."
                       : "Выберите доступный узел для подключения Jira."}
@@ -1010,14 +1010,14 @@
                         </span>
                       </span>
                       {#if branchTaskRef && !directTaskToSettings}
-                        <span class="shrink-0 font-mono text-[0.75rem] text-[#9b9b94]">
+                        <span class="shrink-0 font-mono text-xs text-text-muted">
                           {branchTaskRef}
                         </span>
                       {/if}
                     </button>
                   </Tooltip>
                 {/if}
-                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <div class="my-1 border-t border-border-default"></div>
               {/if}
               {#if onOpenLocalSearch}
                 <button
@@ -1034,7 +1034,7 @@
               {/if}
               {#if writeEnabled}
                 {#if onOpenLocalSearch}
-                  <div class="my-1 border-t border-[#3b3c39]"></div>
+                  <div class="my-1 border-t border-border-default"></div>
                 {/if}
                 <button
                   type="button"
@@ -1055,7 +1055,7 @@
                   >
                     <span class="inline-flex items-center gap-2">
                       {#if titleGenerating}
-                        <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-[#aaa9a2]" />
+                        <Icon name="loader-circle" size={14} class="shrink-0 animate-spin text-text-secondary" />
                       {/if}
                       <span>Перегенерировать название</span>
                     </span>
@@ -1069,7 +1069,7 @@
                   restartingProcess ||
                   session.status === "stopping" ||
                   Boolean(restartDisabledReason)}
-                <div class="my-1 border-t border-[#3b3c39]"></div>
+                <div class="my-1 border-t border-border-default"></div>
                 <Tooltip
                   text={restartDisabledReason ??
                     (restartingProcess
@@ -1097,7 +1097,7 @@
                       <Icon
                         name={restartingProcess ? "loader-circle" : "refresh-cw"}
                         size={14}
-                        class="shrink-0 text-[#aaa9a2] {restartingProcess ? 'animate-spin' : ''}"
+                        class="shrink-0 text-text-secondary {restartingProcess ? 'animate-spin' : ''}"
                       />
                       <span>{restartingProcess ? "Перезапуск…" : "Перезапустить процесс"}</span>
                     </span>
@@ -1105,7 +1105,7 @@
                 </Tooltip>
               {/if}
 
-              <div class="my-1 border-t border-[#3b3c39]"></div>
+              <div class="my-1 border-t border-border-default"></div>
 
               {#if !isArchived && snooze && activeNodeId}
                 {#if !isRunningSession}
@@ -1165,11 +1165,11 @@
 
 <style>
   .zavod-session-title-input {
-    font-family: var(--sans, system-ui, sans-serif);
+    font-family: var(--font-sans);
     font-size: 0.9375rem;
     font-weight: 600;
     line-height: 1.40625rem;
-    color: var(--chalk, #ecebe6);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-session-title-btn {
@@ -1180,10 +1180,10 @@
     max-width: 100%;
     padding: 0.4375rem 0.5625rem;
     border: 0;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
-    color: var(--chalk, #ecebe6);
-    font-family: var(--sans, system-ui, sans-serif);
+    color: var(--zavod-text-primary);
+    font-family: var(--font-sans);
     font-size: 0.9375rem;
     font-weight: 550;
     line-height: 1.3125rem;
@@ -1194,7 +1194,7 @@
 
   .zavod-session-title-btn:hover,
   .zavod-session-title-btn[aria-expanded="true"] {
-    background: #252624;
+    background: var(--zavod-bg-elevated);
   }
 
   .zavod-session-title-btn.is-stacked {
@@ -1241,7 +1241,7 @@
     flex: none;
     font-size: 0.6875rem;
     line-height: 0.875rem;
-    color: var(--chalk-4, #5a5852);
+    color: var(--zavod-text-faint);
   }
 
   .zavod-session-node-subtitle {
@@ -1254,26 +1254,26 @@
     font-size: 0.6875rem;
     font-weight: 400;
     line-height: 0.875rem;
-    color: #9b9b94;
+    color: var(--zavod-text-muted);
   }
 
   .zavod-session-title-chevron {
     display: inline-flex;
     flex: none;
-    color: #aaaaaa;
+    color: var(--zavod-text-muted);
   }
 
   :global(.zavod-session-title-menu) {
     width: min(259px, calc(100vw - 16px));
     max-height: calc(100dvh - 68px);
     overflow-y: auto;
-    padding: 0.375rem;
-    border: 1px solid #42433f;
-    border-radius: 0.625rem;
-    background: #232421;
-    color: #eeeeee;
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
-    font-family: var(--sans, system-ui, sans-serif);
+    padding: 0.25rem;
+    border: 1px solid var(--zavod-border-default);
+    border-radius: var(--zavod-radius-lg);
+    background: var(--zavod-bg-surface);
+    color: var(--zavod-text-primary);
+    box-shadow: var(--zavod-shadow-popover);
+    font-family: var(--font-sans);
     font-size: 0.875rem;
     line-height: 1.5;
   }
@@ -1287,8 +1287,8 @@
     flex-direction: column;
     gap: 0.25rem;
     padding: 0.375rem 0.625rem 0.4375rem;
-    border-radius: 0.375rem;
-    background: #1a1b18;
+    border-radius: var(--zavod-radius-sm);
+    background: var(--zavod-bg-surface);
   }
 
   .zavod-session-menu-task-head {
@@ -1312,7 +1312,7 @@
     min-height: 2.75rem;
     min-width: 0;
     font-size: 0.8125rem;
-    color: var(--zavod-accent, #94c7f2);
+    color: var(--zavod-accent-text);
     text-decoration: none;
   }
 
@@ -1329,25 +1329,25 @@
     white-space: nowrap;
     line-height: 2.75rem;
     font-size: 0.8125rem;
-    color: var(--chalk, #ecebe6);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-session-menu-task-detach {
     flex: none;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     min-height: 2.75rem;
     padding: 0.25rem 0.625rem;
-    color: #9c9b95;
+    color: var(--zavod-text-muted);
     font: inherit;
     font-size: 0.75rem;
     cursor: pointer;
   }
 
   .zavod-session-menu-task-detach:hover:enabled {
-    background: rgba(239, 107, 96, 0.14);
-    color: var(--zavod-status-danger, #ef6b60);
+    background: var(--zavod-status-danger-soft);
+    color: var(--zavod-status-danger-text);
   }
 
   .zavod-session-menu-task-detach:disabled {
@@ -1359,7 +1359,7 @@
     margin: 0;
     font-size: 0.75rem;
     line-height: 1.35;
-    color: #bdbeb8;
+    color: var(--zavod-text-secondary);
     display: -webkit-box;
     line-clamp: 2;
     -webkit-line-clamp: 2;
@@ -1369,11 +1369,11 @@
 
   .zavod-session-task-detected {
     padding: 0.375rem 0.5rem;
-    border-radius: 0.375rem;
-    background: #1a1b18;
+    border-radius: var(--zavod-radius-sm);
+    background: var(--zavod-bg-surface);
     font-size: 0.75rem;
     line-height: 1.4;
-    color: #9c9b95;
+    color: var(--zavod-text-muted);
   }
 
   .zavod-session-task-error {
@@ -1381,7 +1381,7 @@
     align-items: center;
     gap: 0.375rem;
     padding: 0.4375rem 0.625rem;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: var(--zavod-status-danger-soft);
     color: var(--zavod-status-danger);
     font-size: 0.75rem;
@@ -1401,7 +1401,7 @@
     display: flex;
     justify-content: flex-end;
     padding: 0.25rem 0.25rem 0.125rem;
-    border-top: 1px solid #3b3c39;
+    border-top: 1px solid var(--zavod-border-subtle);
   }
 
   .zavod-session-task-settings-btn {
@@ -1410,18 +1410,18 @@
     gap: 0.25rem;
     min-height: 2.75rem;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     padding: 0.25rem 0.625rem;
     background: transparent;
-    color: #9c9b95;
+    color: var(--zavod-text-muted);
     font: inherit;
     font-size: 0.75rem;
     cursor: pointer;
   }
 
   .zavod-session-task-settings-btn:hover {
-    background: #383936;
-    color: #eeeeee;
+    background: var(--zavod-bg-elevated);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-session-task-disconnected {
@@ -1438,7 +1438,7 @@
     min-height: 2.75rem;
     padding: 0 0.75rem;
     border: 0;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     background: var(--zavod-primary-bg);
     color: var(--zavod-primary-fg);
     font: inherit;
@@ -1458,7 +1458,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 0.375rem;
-    border-bottom: 1px solid #40413d;
+    border-bottom: 1px solid var(--zavod-border-subtle);
     padding: 0.3125rem 0.5rem 0.5625rem;
     margin-bottom: 2px;
   }
@@ -1472,11 +1472,11 @@
   .zavod-session-menu-full-title {
     padding: 0.375rem 0.625rem 0.5rem;
     margin-bottom: 2px;
-    border-bottom: 1px solid #3b3c39;
+    border-bottom: 1px solid var(--zavod-border-subtle);
     font-size: 0.8125rem;
     font-weight: 500;
     line-height: 1.4;
-    color: var(--chalk, #ecebe6);
+    color: var(--zavod-text-primary);
     overflow-wrap: anywhere;
   }
 
@@ -1486,10 +1486,10 @@
     align-items: center;
     gap: 0.5rem;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     padding: 0.4375rem 0.625rem;
-    color: #eeeeee;
+    color: var(--zavod-text-primary);
     font-family: inherit;
     font-size: 0.875rem;
     line-height: 1.45;
@@ -1499,21 +1499,21 @@
   }
 
   .zavod-session-menu-item:hover:not(:disabled) {
-    background: #383936;
+    background: var(--zavod-bg-elevated);
   }
 
   .zavod-session-menu-item:disabled {
-    color: #aaaaaa;
+    color: var(--zavod-text-muted);
     opacity: 0.7;
     cursor: default;
   }
 
   .zavod-session-menu-item-danger {
-    color: var(--lamp-fault, #ef6b60);
+    color: var(--zavod-status-danger);
   }
 
   .zavod-session-menu-item-danger:hover:not(:disabled) {
-    background: rgba(239, 107, 96, 0.14);
+    background: var(--zavod-status-danger-soft);
   }
 
   .zavod-session-menu-confirm {
@@ -1521,9 +1521,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;
-    border: 1px solid rgba(239, 107, 96, 0.35);
-    border-radius: 0.375rem;
-    background: rgba(239, 107, 96, 0.14);
+    border: 1px solid var(--zavod-status-danger-border);
+    border-radius: var(--zavod-radius-sm);
+    background: var(--zavod-status-danger-soft);
     padding: 0.4375rem 0.625rem;
   }
 

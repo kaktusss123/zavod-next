@@ -40,10 +40,10 @@
 
 <Dialog.Root open={true} onOpenChange={(open) => { if (!open) onCancel(); }}>
   <Dialog.Portal>
-    <Dialog.Overlay style="z-index: var(--zavod-z-modal)" class="fixed inset-0 bg-black/60" />
+    <Dialog.Overlay style="z-index: var(--zavod-z-modal)" class="fixed inset-0 bg-bg-scrim" />
     <Dialog.Content
       style="z-index: var(--zavod-z-modal)"
-      class="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-border-default bg-bg-panel p-4 text-text-primary shadow-2xl"
+      class="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-border-default bg-bg-surface p-4 text-text-primary shadow-modal"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         restoreFocusWithoutTooltip(
@@ -79,12 +79,12 @@
               autocomplete="off"
               spellcheck="false"
               placeholder="https://…"
-              class="block w-full rounded-md border border-border-default bg-bg-field px-2.5 py-2 text-sm text-text-primary focus-visible:outline-2 focus-visible:outline-status-online"
+              class="block w-full rounded-md border border-border-default bg-bg-field px-2.5 py-2 text-sm text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
             />
           </label>
         {/if}
         {#if error || disabledReason}
-          <div role="alert" class="text-xs text-status-danger [overflow-wrap:anywhere]">{disabledReason ?? error}</div>
+          <div role="alert" class="text-xs text-status-danger-text [overflow-wrap:anywhere]">{disabledReason ?? error}</div>
         {/if}
         <div class="flex justify-end gap-2 pt-1">
           <Button variant="ghost" size="md" class="pointer-coarse:min-h-11" onclick={onCancel}>

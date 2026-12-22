@@ -97,7 +97,7 @@
   data-testid={testId}
   class="{layout === 'equal'
     ? 'grid w-full'
-    : 'inline-flex flex-wrap max-w-full'} gap-[2px] rounded-[0.5rem] border border-border-default bg-bg-field p-[2px] {className}"
+    : 'inline-flex flex-wrap max-w-full'} gap-[2px] rounded-lg border border-border-default bg-bg-field p-[2px] {className}"
   style:grid-template-columns={gridCols}
 >
   {#each options as opt, idx (opt.value)}
@@ -106,18 +106,18 @@
     {@const focusable = active || (activeIdx === -1 && idx === firstEnabledIdx())}
     {@const attempted = attemptedValue === opt.value && !active}
     {@const elevated = opt.tone === "amber"}
-    {@const btnClass = `inline-flex items-center justify-center gap-1.5 rounded-[0.375rem] border text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 ${
+    {@const btnClass = `inline-flex items-center justify-center gap-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 ${
       layout === "equal" ? "w-full px-2" : "px-2.5"
-    } ${isPhone ? "min-h-[40px]" : "h-[1.875rem]"} ${
+    } ${isPhone ? "min-h-[44px]" : "h-[1.875rem]"} ${
       active
         ? elevated
-          ? "border-[rgba(227,163,59,0.42)] bg-[rgba(227,163,59,0.14)] text-[#f3c169]"
-          : "border-[rgba(240,236,224,0.18)] bg-[#22221f] text-white"
+          ? "border-status-warning-border bg-status-warning-soft text-status-warning-text"
+          : "border-border-strong bg-bg-elevated text-text-primary"
         : attempted
           ? attemptedUncertain
-            ? "border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]"
-            : "border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]"
-          : "border-transparent bg-transparent text-text-muted hover:bg-[rgba(240,236,224,0.05)] hover:text-text-primary"
+            ? "border-status-uncertain-border bg-status-uncertain-soft text-text-primary"
+            : "border-status-danger-border bg-status-danger-soft text-text-primary"
+          : "border-transparent bg-transparent text-text-muted hover:bg-bg-hover hover:text-text-primary"
     }`}
     {#if opt.description}
       <Tooltip

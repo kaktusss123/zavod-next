@@ -182,7 +182,7 @@
     aria-controls={panelId}
     aria-label={panelLabel}
     onclick={() => (open = !open)}
-    class="zavod-settings-toggle inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+    class="zavod-settings-toggle inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring cursor-pointer"
   >
     <Icon name="sliders-horizontal" size={12} class="shrink-0" />
     {#if showLabel}

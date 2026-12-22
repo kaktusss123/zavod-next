@@ -1042,7 +1042,7 @@
           aria-expanded={expanded}
           onclick={(e) => toggleGroup(segment.id, e.currentTarget)}
           class="zavod-strip-head max-w-full items-center gap-2 border-0 text-left cursor-pointer {expanded
-            ? 'sticky z-10 flex w-full py-1.5'
+            ? 'sticky z-[var(--zavod-z-pinned)] flex w-full py-1.5'
             : 'inline-flex bg-transparent px-0 py-0.5'}"
         >
           <span
@@ -1123,9 +1123,9 @@
             >
               {#snippet renderText(encoded)}
                 {@const caption = splitActiveSeriesCaption(encoded)}
-                <span class="font-normal text-[#bdbeb8]">{caption.verb}</span>
+                <span class="font-normal text-text-secondary">{caption.verb}</span>
                 {#if caption.detail}
-                  <span class="ml-1 font-medium text-[#deded8]">{caption.detail}</span>
+                  <span class="ml-1 font-medium text-text-primary">{caption.detail}</span>
                 {/if}
               {/snippet}
             </CrossfadeCaption>
@@ -1148,7 +1148,7 @@
             {#if isOffline}
               <span
                 data-testid="active-series-stale"
-                class="shrink-0 text-[0.75rem] text-status-warning"
+                class="shrink-0 text-xs text-status-warning"
               >
                 (последнее известное)
               </span>
@@ -1186,42 +1186,42 @@
                     toggleGroup(segment.id);
                   }
                 }}
-                class="flex w-full items-start gap-2.5 rounded-[0.5rem] border border-[rgba(240,236,224,0.1)] bg-[#141413] px-3 py-2 text-left transition-colors hover:border-[rgba(240,236,224,0.2)] hover:bg-[#191917] cursor-pointer"
+                class="flex w-full items-start gap-2.5 rounded-lg border border-border-default bg-bg-panel px-3 py-2 text-left transition-colors hover:border-border-strong hover:bg-bg-surface cursor-pointer"
               >
                 <span class="mt-[0.3125rem] flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
                   {#if subPendingDialog}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ffc658] animate-pulse"></span>
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-warning animate-pulse"></span>
                   {:else if subRunning}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#4fd69c] animate-pulse"></span>
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-running animate-pulse"></span>
                   {:else if subFailed}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#ef6b60]"></span>
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-danger"></span>
                   {:else if subInterrupted}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#e6b36b]"></span>
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-warning"></span>
                   {:else if subUnfinished}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full border border-[#e6b36b] bg-transparent"></span>
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full border border-status-warning-border bg-transparent"></span>
                   {:else}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#73726c]"></span>
+                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-text-muted"></span>
                   {/if}
                 </span>
                 <span class="min-w-0 flex-1">
                   <span class="flex items-center gap-2">
-                    <span class="truncate text-[0.8125rem] font-medium text-[#ecebe6]">
+                    <span class="truncate text-[0.8125rem] font-medium text-text-primary">
                       {desc.role}
                     </span>
                     {#if shortId}
-                      <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.65625rem] text-[#9a9992]">
+                      <span class="shrink-0 rounded-sm bg-bg-active px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-muted">
                         {shortId}
                       </span>
                     {/if}
                     <span class="ml-auto shrink-0 font-mono text-[0.6875rem] {subPendingDialog
-                      ? 'text-[#ffc658]'
+                      ? 'text-status-warning-text'
                       : subRunning
-                        ? 'text-[#4fd69c]'
+                        ? 'text-status-running-text'
                         : subFailed
-                          ? 'text-[#ef6b60]'
+                          ? 'text-status-danger-text'
                           : subInterrupted || subUnfinished
-                            ? 'text-[#e6b36b]'
-                            : 'text-[#8e8e88]'}">
+                            ? 'text-status-warning-text'
+                            : 'text-text-muted'}">
                       {subPendingDialog
                         ? "ждёт подтверждения"
                         : subRunning
@@ -1236,7 +1236,7 @@
                     </span>
                   </span>
                   {#if desc.task}
-                    <span class="mt-0.5 block truncate text-[0.75rem] text-[#9a9992]">
+                    <span class="mt-0.5 block truncate text-xs text-text-muted">
                       {desc.task}
                     </span>
                   {/if}
@@ -1247,7 +1247,7 @@
         {/if}
 
         {#if expanded}
-          <div use:trackGroupHeader class="group-actions mt-2 ml-2 space-y-0.5 border-l border-[#ffffff14] pl-3">
+          <div use:trackGroupHeader class="group-actions mt-2 ml-2 space-y-0.5 border-l border-border-default pl-3">
             {#each expandedEntries as entry (entry.kind === "read_batch" ? entry.id : entry.action.id)}
               {#if entry.kind === "read_batch"}
                 {@const batchOpen = Boolean(expandedReadBatches[entry.id])}
@@ -1256,16 +1256,16 @@
                   .map((t) => extractToolDisplayPath(t))}
                 {@const extraCount = entry.tools.length - previewNames.length}
                 <div class="min-w-0" data-testid="read-batch-row">
-                  <div class="flex min-w-0 items-center gap-2 rounded-[0.375rem] px-1.5 py-1 text-[0.78125rem] hover:bg-[#f0ece009]">
+                  <div class="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-[0.8125rem] hover:bg-bg-hover">
                     <span class="flex w-3 shrink-0 items-center justify-center" aria-hidden="true">
-                      <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-[#5a5a55]"></span>
+                      <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-text-faint"></span>
                     </span>
-                    <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-[#8b8b85]">
+                    <span class="w-[3.125rem] shrink-0 font-mono text-[0.6875rem] tracking-[0.06em] uppercase text-text-muted">
                       READ
                     </span>
-                    <span class="min-w-0 flex-1 truncate font-mono text-[0.75rem] leading-[1.45]">
-                      <span class="text-[#e5e4de]">{formatRussianFileCount(entry.tools.length)}</span>
-                      <span class="ml-1 text-[#8b8b85]">
+                    <span class="min-w-0 flex-1 truncate font-mono text-xs leading-[1.45]">
+                      <span class="text-text-primary">{formatRussianFileCount(entry.tools.length)}</span>
+                      <span class="ml-1 text-text-muted">
                         · {previewNames.join(", ")}{extraCount > 0 ? ` +${extraCount}` : ""}
                       </span>
                     </span>
@@ -1273,13 +1273,13 @@
                       type="button"
                       aria-expanded={batchOpen}
                       onclick={() => toggleReadBatch(entry.id)}
-                      class="shrink-0 font-mono text-[0.6875rem] text-[#8e8e88] underline decoration-[#484842] underline-offset-[3px] transition-colors hover:text-[#ecebe6] hover:decoration-[#8e8e88] cursor-pointer"
+                      class="shrink-0 font-mono text-[0.6875rem] text-text-muted underline decoration-text-faint underline-offset-[3px] transition-colors hover:text-text-primary hover:decoration-text-muted cursor-pointer"
                     >
                       {batchOpen ? "less" : "more"}
                     </button>
                   </div>
                   {#if batchOpen}
-                    <div class="mt-0.5 ml-4 space-y-0.5 border-l border-[#ffffff10] pl-2.5">
+                    <div class="mt-0.5 ml-4 space-y-0.5 border-l border-border-subtle pl-2.5">
                       {#each entry.tools as readTool (readTool.id)}
                         <ToolCallRow
                           tool={readTool}
@@ -1328,7 +1328,7 @@
                       <div
                         data-testid="external-subagent-link-card"
                         data-stream-id={childId}
-                        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[rgba(240,236,224,0.1)] bg-[#141413] px-3 py-2 text-xs text-[#ecebe6]"
+                        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-default bg-bg-panel px-3 py-2 text-xs text-text-primary"
                       >
                         <div class="min-w-0 space-y-0.5">
                           <div class="flex flex-wrap items-center gap-1.5">
@@ -1336,21 +1336,21 @@
                               {extChild.title || extChild.targetSessionId}
                             </span>
                             {#if extChild.harness}
-                              <span class="rounded bg-[rgba(240,236,224,0.06)] px-1.5 py-0.5 font-mono text-[0.65625rem] text-[#9a9992]">
+                              <span class="rounded bg-bg-active px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-muted">
                                 {extChild.harness}
                               </span>
                             {/if}
                             {#if extChild.targetNodeId}
-                              <span class="font-mono text-[0.65625rem] text-[#8e8e88]">
+                              <span class="font-mono text-[0.6875rem] text-text-muted">
                                 {extChild.targetNodeId}
                               </span>
                             {/if}
                           </div>
                           <div class="flex items-center gap-1.5 text-[0.6875rem]">
                             {#if extChild.hasPendingDialog && extChild.status === "running"}
-                              <span class="font-medium text-[#ffc658]">ждёт подтверждения</span>
+                              <span class="font-medium text-status-warning-text">ждёт подтверждения</span>
                             {:else}
-                              <span class="text-[#8e8e88]">{extChild.status}</span>
+                              <span class="text-text-muted">{extChild.status}</span>
                             {/if}
                           </div>
                         </div>
@@ -1359,7 +1359,7 @@
                             type="button"
                             data-testid="external-subagent-open-btn"
                             onclick={() => onInspectSubagent(childId)}
-                            class="shrink-0 cursor-pointer rounded-md border border-[rgba(240,236,224,0.14)] bg-[#1c1c1a] px-2.5 py-1 text-[0.75rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#252522]"
+                            class="shrink-0 cursor-pointer rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-hover"
                           >
                             Открыть в инспекторе →
                           </button>
@@ -1406,7 +1406,7 @@
         {#if msg.text}
           {#each answerBlocks(msg.text) as block, index (index)}
             {#if block.kind === "markdown"}
-              <MarkdownBody content={block.content} class="text-[#ecebe6]" {onOpenFileLink} />
+              <MarkdownBody content={block.content} class="text-text-primary" {onOpenFileLink} />
             {:else if msg.streaming && !block.closed}
               <div class="py-3 text-xs text-text-muted">Подготовка визуализации…</div>
             {:else if isOffline || !streamAddress}
@@ -1467,8 +1467,8 @@
   {#if isActiveTurn && !hasAgentActivity && !isOffline && !hideWaitingPlaceholder}
     {@const waitingDelivery = turn.deliveryState ?? turn.userMessages[0]?.deliveryState ?? null}
     <div class="zavod-active-series" data-testid="turn-waiting-status" role="status">
-      <span class="h-[0.4375rem] w-[0.4375rem] shrink-0 rounded-full bg-[#4fd69c] animate-pulse" aria-hidden="true"></span>
-      <span class="font-normal text-[#bdbeb8]">
+      <span class="h-[0.4375rem] w-[0.4375rem] shrink-0 rounded-full bg-status-running animate-pulse" aria-hidden="true"></span>
+      <span class="font-normal text-text-secondary">
         {waitingDelivery === "dispatching" ? "Передача сообщения…" : "Ожидание ответа…"}
       </span>
     </div>
@@ -1502,7 +1502,7 @@
     background: transparent;
     border: 0;
     box-shadow: none;
-    color: #b4b2aa;
+    color: var(--zavod-text-secondary);
     font: 400 0.8125rem/1.25rem var(--font-sans);
   }
 
@@ -1513,7 +1513,7 @@
   }
 
   .zavod-strip-head:hover .zavod-strip-label {
-    color: #f2f1ec;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-strip-ticks {
@@ -1533,7 +1533,7 @@
     flex-shrink: 0;
     /* Encode per-kind base alpha into background-color so the running wave
        animates compositor-only `opacity` without main-thread style recalc. */
-    background-color: #5a5852;
+    background-color: var(--zavod-text-faint);
   }
 
   .zavod-tick.is-think {
@@ -1541,7 +1541,7 @@
   }
 
   .zavod-tick.is-agent {
-    background-color: color-mix(in srgb, var(--lamp-run, #4fd69c) 60%, transparent);
+    background-color: color-mix(in srgb, var(--zavod-status-running) 60%, transparent);
   }
 
   .zavod-tick.is-failed {
@@ -1550,39 +1550,39 @@
 
   .zavod-strip-ticks.is-offline .zavod-tick {
     animation: none;
-    background-color: #5a5852;
+    background-color: var(--zavod-text-faint);
     opacity: 0.48;
   }
 
   .zavod-strip-ticks.is-offline .zavod-tick.is-think {
-    background-color: #85837b;
+    background-color: var(--zavod-text-muted);
   }
 
   .zavod-strip-ticks.is-offline .zavod-tick.is-agent {
-    background-color: var(--lamp-run, #4fd69c);
+    background-color: var(--zavod-status-running);
   }
 
   .zavod-strip-ticks.is-offline .zavod-tick.is-failed {
-    background-color: #a6544d;
+    background-color: var(--zavod-status-danger);
     opacity: 0.72;
   }
 
   .zavod-ticks-more {
     font-family: var(--font-mono);
-    color: #85837b;
-    font-size: 0.65625rem;
+    color: var(--zavod-text-muted);
+    font-size: 0.6875rem;
     line-height: 1;
     flex-shrink: 0;
   }
 
   .zavod-ticks-more.is-failed {
-    color: #b5635c;
+    color: var(--zavod-status-danger-text);
   }
 
   .zavod-strip-label {
     flex: 0 1 auto;
     min-width: 0;
-    color: #bdbeb8;
+    color: var(--zavod-text-secondary);
     transition: color 120ms ease;
   }
 
@@ -1591,7 +1591,7 @@
     box-sizing: border-box;
     width: 0.4375rem;
     height: 0.4375rem;
-    border: solid #aaa9a2;
+    border: solid var(--zavod-text-secondary);
     border-width: 1px 1px 0 0;
     transform: rotate(45deg);
     opacity: 0.85;
@@ -1657,24 +1657,24 @@
     min-width: 0;
     margin-top: 2px;
     font: 400 0.875rem/1.3125rem var(--font-sans);
-    color: #bdbeb8;
+    color: var(--zavod-text-secondary);
     white-space: nowrap;
   }
 
   .zavod-active-series-more {
     flex: none;
     font: 400 0.8125rem/1.3125rem var(--font-sans, system-ui);
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
     font-variant-numeric: tabular-nums;
   }
 
   .zavod-active-series-clock {
     flex: none;
-    border-left: 1px solid #484842;
+    border-left: 1px solid var(--zavod-border-strong);
     padding-left: 0.625rem;
     font: 400 0.8125rem/1.3125rem var(--font-sans);
     font-variant-numeric: tabular-nums;
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
   }
 
   .fold-btn {
@@ -1685,9 +1685,9 @@
     height: var(--fold-height);
     padding: 0;
     border: 0;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
-    color: #a7a8a3;
+    color: var(--zavod-text-secondary);
     font: 0.875rem/1.375rem var(--font-sans, system-ui);
     text-align: left;
     cursor: pointer;
@@ -1706,7 +1706,7 @@
     opacity: 0.85;
     flex: none;
     margin-right: 0.25rem;
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
     transition: transform 140ms ease;
   }
 
@@ -1715,7 +1715,7 @@
   }
 
   .fold-btn:hover {
-    color: #f2f1ec;
+    color: var(--zavod-text-primary);
     background: transparent;
     border-color: transparent;
     box-shadow: none;
@@ -1770,7 +1770,7 @@
   }
 
   .fold-btn:focus-visible {
-    outline: 2px solid #efbd69;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
   }
 
@@ -1818,31 +1818,31 @@
     justify-content: center;
     gap: 0.25rem;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     padding: 3px 0.375rem;
     background: transparent;
-    color: #999a95;
+    color: var(--zavod-text-muted);
     font: 400 0.75rem/1.125rem var(--font-sans, system-ui);
     cursor: pointer;
     transition: color 120ms ease, background-color 120ms ease;
   }
 
   .msg-copy-btn:hover {
-    color: #ecebe6;
-    background: rgba(240, 236, 224, 0.08);
+    color: var(--zavod-text-primary);
+    background: var(--zavod-border-subtle);
   }
 
   .msg-copy-btn:focus-visible {
-    outline: 2px solid #efbd69;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
   }
 
   .stampR {
     align-self: center;
     flex: none;
-    font: 400 0.8125rem/1.25rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans); font-size: 0.8125rem; line-height: 1.25rem; font-weight: 400;
     font-variant-numeric: tabular-nums;
-    color: #999a95;
+    color: var(--zavod-text-muted);
     white-space: nowrap;
     margin-inline: 4px;
   }
@@ -1881,7 +1881,7 @@
     .zavod-tick:global(.zavod-tick-active):not(.is-failed) {
       animation: none;
       opacity: 1;
-      background-color: var(--lamp-run, #4fd69c);
+      background-color: var(--zavod-status-running);
     }
     .zavod-tick.is-failed {
       animation: none;

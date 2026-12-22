@@ -114,11 +114,11 @@
   function summaryBarColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "bg-[#b4b2aa]";
+        return "bg-text-secondary";
       case "warning":
-        return "bg-[#ffc658]";
+        return "bg-status-warning";
       case "danger":
-        return "bg-[#ff766e]";
+        return "bg-status-danger";
     }
   }
 
@@ -135,10 +135,10 @@
 <aside
   id="zavod-details"
   aria-label="Детали сессии"
-  class="zavod-details flex h-full w-full flex-col bg-[#111110] text-[#ecebe6]"
+  class="zavod-details flex h-full w-full flex-col bg-bg-panel text-text-primary"
 >
   <div class="relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 px-[0.9375rem]">
-    <h2 class="zavod-details-heading min-w-0 truncate text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+    <h2 class="zavod-details-heading min-w-0 truncate text-[0.8125rem] leading-[1.21875rem] font-semibold text-text-primary">
       Детали сессии
     </h2>
 
@@ -152,7 +152,7 @@
           aria-expanded="true"
           aria-controls="zavod-details"
           data-testid="details-close-btn"
-          class="inline-flex shrink-0 items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] cursor-pointer {asSheet
+          class="inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {asSheet
             ? 'h-11 w-11'
             : 'h-7 w-7'}"
         >
@@ -243,27 +243,27 @@
       </Tabs.Content>
 
       {#if visibleTab !== "usage" && (usageSummary?.context || footerCostLabel)}
-        <div class="shrink-0 border-t border-[rgba(240,236,224,0.07)] bg-[#111110] px-[0.9375rem] pb-[1.25rem]">
+        <div class="shrink-0 border-t border-border-subtle bg-bg-panel px-[0.9375rem] pb-[1.25rem]">
           <button
             type="button"
             data-testid="work-usage-footer"
             onclick={() => onTabChange("usage")}
-            class="flex min-h-[2.5rem] w-full items-center gap-[0.5rem] py-[0.5rem] text-left transition-colors hover:text-[#ecebe6] cursor-pointer"
+            class="flex min-h-[2.5rem] w-full items-center gap-[0.5rem] py-[0.5rem] text-left transition-colors hover:text-text-primary cursor-pointer"
           >
             {#if usageSummary?.context}
               <span
                 data-testid="work-context-percent"
                 data-context-band={usageSummary.context.band}
-                class="shrink-0 text-[0.75rem] leading-[1.125rem] font-normal tabular-nums text-[#ecebe6]"
+                class="shrink-0 text-xs leading-[1.125rem] font-normal tabular-nums text-text-primary"
               >
                 {usageSummary.context.isEstimated ? "≈" : ""}{usageSummary.context.percentLabel.replace(".", ",")}
               </span>
-              <div class="h-[0.25rem] min-w-0 flex-1 overflow-hidden rounded-[0.25rem] bg-[#080807]">
+              <div class="h-[0.25rem] min-w-0 flex-1 overflow-hidden rounded-sm bg-bg-code">
                 <div
                   data-testid="work-context-bar"
                   data-context-band={usageSummary.context.band}
                   style="width: {usageSummary.context.barPercent}%;"
-                  class="h-full rounded-[0.25rem] transition-all {summaryBarColor(usageSummary.context.band)}"
+                  class="h-full rounded-sm transition-[width] {summaryBarColor(usageSummary.context.band)}"
                 ></div>
               </div>
             {:else}
@@ -273,13 +273,13 @@
             {#if footerCostLabel}
               <span
                 data-testid="work-footer-cost"
-                class="shrink-0 font-mono text-[0.75rem] leading-[1.125rem] font-semibold tabular-nums text-[#ecebe6]"
+                class="shrink-0 font-mono text-xs leading-[1.125rem] font-semibold tabular-nums text-text-primary"
               >
                 {footerCostLabel}
               </span>
             {/if}
 
-            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-[#aaa9a2]" />
+            <ChevronRight class="h-3.5 w-3.5 shrink-0 text-text-secondary" />
           </button>
         </div>
       {/if}
@@ -287,7 +287,7 @@
   {:else}
     <div
       data-testid="details-empty-state"
-      class="px-[1.9375rem] pt-[0.9375rem] pb-4 text-[0.875rem] leading-[1.3125rem] text-[#aaa9a2]"
+      class="px-[1.9375rem] pt-[0.9375rem] pb-4 text-sm leading-[1.3125rem] text-text-secondary"
     >
       {session.activeSessionId
         ? "Загрузка деталей сессии…"
@@ -310,7 +310,7 @@
 
   .zavod-rl-tabs-wrap {
     margin: 0 0.9375rem 0.5rem;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+    border-bottom: 1px solid var(--zavod-border-subtle);
   }
 
   .zavod-details :global(.zavod-rl-tabs) {
@@ -334,23 +334,23 @@
     font-size: 0.75rem;
     line-height: 1.125rem;
     font-weight: 400;
-    color: #999992;
+    color: var(--zavod-text-muted);
     white-space: nowrap;
     cursor: pointer;
     transition: color 120ms ease;
   }
 
   .zavod-details :global(.zavod-rl-tab:hover) {
-    color: #ecebe6;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-details :global(.zavod-rl-tab[data-state="active"]) {
-    color: #ecebe6;
-    border-bottom-color: #bdbeb8;
+    color: var(--zavod-text-primary);
+    border-bottom-color: var(--zavod-text-secondary);
   }
 
   .zavod-details :global(.zavod-rl-tab:focus-visible) {
-    outline: 2px solid #4fd69c;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 
@@ -371,7 +371,7 @@
   .zavod-rl-tab-count {
     font-size: 0.75rem;
     line-height: 1.125rem;
-    color: #999992;
+    color: var(--zavod-text-muted);
     font-variant-numeric: tabular-nums;
   }
 </style>

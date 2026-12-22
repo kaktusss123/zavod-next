@@ -146,7 +146,7 @@
           }}
           data-testid="session-task-popover"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(372px,calc(100vw-16px))] max-h-[min(460px,calc(100dvh-24px))] flex-col overflow-hidden rounded-[0.75rem] border border-border-default bg-bg-panel text-text-primary shadow-[0_12px_36px_rgba(0,0,0,0.48),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(372px,calc(100vw-16px))] max-h-[min(460px,calc(100dvh-24px))] flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface text-text-primary shadow-popover focus:outline-none"
         >
           {#if task}
             <div class="stpCurrent">
@@ -294,17 +294,17 @@
 
   .stpClearBtn {
     border: 0;
-    border-radius: 0.3125rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     padding: 0.125rem 0.375rem;
-    color: #9c9b95;
+    color: var(--zavod-text-muted);
     font: inherit;
     font-size: 0.71875rem;
     cursor: pointer;
   }
 
   .stpClearBtn:hover:enabled {
-    background: rgba(239, 107, 96, 0.14);
+    background: var(--zavod-status-danger-soft);
     color: var(--zavod-status-danger);
   }
 
@@ -374,7 +374,7 @@
     height: 1.875rem;
     padding: 0 0.75rem;
     border: 0;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     background: var(--zavod-primary-bg);
     color: var(--zavod-primary-fg);
     font: inherit;
@@ -384,7 +384,7 @@
   }
 
   .stpPrimaryBtn:hover:enabled {
-    background: #ffffff;
+    background: var(--zavod-primary-bg-hover);
   }
 
   .stpPrimaryBtn.isPhone {

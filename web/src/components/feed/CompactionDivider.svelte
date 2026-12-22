@@ -24,24 +24,24 @@
   data-testid="compaction-divider"
   class="flex w-full min-w-0 items-center gap-3.5 py-2.5 text-[0.8125rem] leading-[1.35] text-text-secondary"
 >
-  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
   <span class="inline-flex min-w-0 flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-center">
-    <span class="inline-flex items-center gap-1.5 text-[#a8a9a3]">
+    <span class="inline-flex items-center gap-1.5 text-text-secondary">
       <Icon name="minimize-2" size={14} />
       <span class:shimmer={compaction.running}>{label}</span>
     </span>
     {#if range}
-      <span class="font-mono text-[0.75rem] tabular-nums">{range}</span>
+      <span class="font-mono text-xs tabular-nums">{range}</span>
     {/if}
   </span>
-  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
 </div>
 
 <style>
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
     @supports (background-clip: text) {
       .shimmer {
-        background: linear-gradient(108deg, var(--chalk-3) 36%, #fffefa 50%, var(--chalk-3) 64%);
+        background: linear-gradient(108deg, var(--zavod-text-muted) 36%, #fffefa 50%, var(--zavod-text-muted) 64%);
         background-size: 260% 100%;
         background-clip: text;
         color: transparent;

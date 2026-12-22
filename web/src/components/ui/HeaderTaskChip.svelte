@@ -34,11 +34,11 @@
   <SessionTaskMark {task} />
   <span class="truncate">{task.key}</span>
   {#if href}
-    <Icon name="external-link" size={12} class="shrink-0 text-[#b5c3ce]" />
+    <Icon name="external-link" size={12} class="shrink-0 opacity-75" />
   {/if}
 {/snippet}
 
-<div role="group" aria-label={label} class="inline-flex items-center rounded-[7px] border border-[#30393f] bg-[#1b2025] text-[#d3e7f7]">
+<div role="group" aria-label={label} class="inline-flex items-center rounded-md border border-accent-border bg-accent-soft text-accent-text">
   <Tooltip text={label} detail={task.title} placement="bottom">
     {#if href}
       <a
@@ -47,7 +47,7 @@
         rel="noopener noreferrer"
         data-testid="header-task-badge"
         aria-label={`Открыть ${label} в новой вкладке`}
-        class="task-key hover:bg-white/5"
+        class="task-key hover:bg-bg-hover"
       >
         {@render key()}
       </a>
@@ -64,14 +64,14 @@
       aria-label={`Отвязать ${task.key} от сессии`}
       disabled={disabled || detaching}
       onclick={detach}
-      class="inline-flex size-7 items-center justify-center rounded-r-[6px] border-l border-[#343d44] text-[#c6d6e4] hover:bg-white/5 hover:text-white disabled:opacity-45 disabled:cursor-default cursor-pointer"
+      class="inline-flex size-7 items-center justify-center rounded-r-[calc(var(--zavod-radius-sm)-1px)] border-l border-accent-border text-accent-text/85 hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 disabled:cursor-default cursor-pointer"
     >
       <Icon name="x" size={14} />
     </button>
   </Tooltip>
 </div>
 {#if error}
-  <div role="alert" class="absolute right-0 top-full mt-2 flex w-max max-w-[min(20rem,calc(100vw-24px))] items-center gap-2 rounded-lg border border-border-default bg-bg-elevated px-3 py-2 text-sm text-status-danger shadow-lg">
+  <div role="alert" class="absolute right-0 top-full mt-2 flex w-max max-w-[min(20rem,calc(100vw-24px))] items-center gap-2 rounded-lg border border-status-danger-border bg-bg-elevated px-3 py-2 text-sm text-status-danger-text shadow-popover">
     <span class="min-w-0 [overflow-wrap:anywhere]">{error}</span>
     <button type="button" aria-label="Закрыть сообщение" class="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center" onclick={() => (error = "")}>
       <Icon name="x" size={14} />
@@ -87,7 +87,7 @@
     max-width: 10rem;
     height: 1.75rem;
     padding: 0 0.5rem;
-    border-radius: 6px 0 0 6px;
+    border-radius: calc(var(--zavod-radius-sm) - 1px) 0 0 calc(var(--zavod-radius-sm) - 1px);
     font-size: 0.75rem;
     color: inherit;
     text-decoration: none;

@@ -835,7 +835,7 @@
     <Dialog.Overlay
       data-testid="file-viewer-backdrop"
       style="z-index: calc(var(--zavod-z-modal) - 1);"
-      class="fixed inset-0 bg-black/30"
+      class="fixed inset-0 bg-bg-scrim"
     />
     <Dialog.Content
       bind:ref={dialogEl}
@@ -868,9 +868,9 @@
           }
         : undefined}
       style="z-index: var(--zavod-z-modal); {isPhone || isDesktopExpanded ? '' : `--zavod-overlay-w: ${desktopWidth}px;`}"
-      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-[#10100f] text-[#ecece7] {isDesktopExpanded
+      class="zavod-file-viewer fixed inset-y-0 left-0 right-0 flex flex-col overflow-hidden bg-bg-field text-text-primary {isDesktopExpanded
         ? ''
-        : 'shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-overlay-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]'}"
+        : 'shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-overlay-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-border-default'}"
     >
       {#if !isPhone && !isDesktopExpanded}
         <div
@@ -882,13 +882,13 @@
           onpointermove={moveOverlayResize}
           onpointerup={endOverlayResize}
           onpointercancel={endOverlayResize}
-          class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingOverlay ? 'bg-[#4fd69c]/45' : ''}"
+          class="absolute inset-y-0 left-0 z-[var(--zavod-z-sticky)] hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-status-running/30 {resizingOverlay ? 'bg-status-running/45' : ''}"
         ></div>
       {/if}
 
       <!-- Top bar: desktop 50px icon-first strip and stacked phone layout -->
       {#if isPhone}
-        <div class="shrink-0 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-3 py-2 space-y-1.5">
+        <div class="shrink-0 border-b border-border-default bg-bg-field px-3 py-2 space-y-1.5">
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-1">
               {#if canReturnToMessage && onReturnToMessage}
@@ -896,7 +896,7 @@
                   type="button"
                   data-testid="file-viewer-return-message-btn"
                   onclick={onReturnToMessage}
-                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-[0.375rem] px-1.5 text-[0.8125rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-1.5 text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                   К сообщению
@@ -906,7 +906,7 @@
                   type="button"
                   data-testid="file-viewer-back-btn"
                   onclick={onGoBack}
-                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-[0.375rem] px-1.5 text-[0.8125rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center gap-1.5 rounded-md px-1.5 text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                   Назад
@@ -917,7 +917,7 @@
                   type="button"
                   data-testid="file-viewer-return-search-btn"
                   onclick={onReturnToSearch}
-                  class="inline-flex min-h-[44px] items-center rounded-[0.375rem] px-2 text-[0.75rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
+                  class="inline-flex min-h-[44px] items-center rounded-md px-2 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   К поиску
                 </button>
@@ -926,7 +926,7 @@
 
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer"
+              class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
               aria-label="Close file viewer"
             >
               <X class="h-4 w-4" />
@@ -934,12 +934,12 @@
           </div>
 
           <div class="flex items-center justify-between gap-2 px-1.5">
-            <Dialog.Title class="min-w-0 flex-1 font-mono text-[0.8125rem] [overflow-wrap:anywhere]">{#if displayPath.dir}<span class="text-[#8e8e88]">{displayPath.dir}</span>{/if}<strong class="font-semibold text-[#ecebe6]">{displayPath.name}</strong></Dialog.Title>
+            <Dialog.Title class="min-w-0 flex-1 font-mono text-[0.8125rem] [overflow-wrap:anywhere]">{#if displayPath.dir}<span class="text-text-muted">{displayPath.dir}</span>{/if}<strong class="font-semibold text-text-primary">{displayPath.name}</strong></Dialog.Title>
             {#if onOpenChanges}
               <button
                 type="button"
                 onclick={onOpenChanges}
-                class="shrink-0 rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
+                class="shrink-0 rounded-md px-2 py-1 text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
               >
                 Изменения
               </button>
@@ -952,7 +952,7 @@
                 <div
                   role="tablist"
                   aria-label="Режим отображения"
-                  class="inline-flex items-center rounded-[0.4375rem] border border-[rgba(240,236,224,0.085)] bg-[#080807] p-0.5"
+                  class="inline-flex items-center rounded-md border border-border-subtle bg-bg-code p-0.5"
                 >
                   <button
                     type="button"
@@ -962,9 +962,9 @@
                     aria-selected={effectiveMode === "preview"}
                     onclick={() => setViewMode("preview")}
                     onkeydown={handleModeTabKeydown}
-                    class="inline-flex h-10 w-10 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {effectiveMode === 'preview'
-                      ? 'bg-[#222320] text-[#ecebe6]'
-                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                    class="inline-flex h-10 w-10 items-center justify-center rounded-md transition-colors cursor-pointer {effectiveMode === 'preview'
+                      ? 'bg-bg-elevated text-text-primary'
+                      : 'text-text-muted hover:text-text-primary'}"
                   >
                     <Eye class="h-4 w-4" />
                   </button>
@@ -976,9 +976,9 @@
                     aria-selected={effectiveMode === "code"}
                     onclick={() => setViewMode("code")}
                     onkeydown={handleModeTabKeydown}
-                    class="inline-flex h-10 w-10 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer {effectiveMode === 'code'
-                      ? 'bg-[#222320] text-[#ecebe6]'
-                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                    class="inline-flex h-10 w-10 items-center justify-center rounded-md transition-colors cursor-pointer {effectiveMode === 'code'
+                      ? 'bg-bg-elevated text-text-primary'
+                      : 'text-text-muted hover:text-text-primary'}"
                   >
                     <Code class="h-4 w-4" />
                   </button>
@@ -992,9 +992,9 @@
                   aria-label="Поиск в файле"
                   aria-expanded={searchOpen}
                   onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
-                  class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] transition-colors cursor-pointer {searchOpen
-                    ? 'bg-[#21382f] text-[#82dfb3]'
-                    : 'text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6]'}"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-md transition-colors cursor-pointer {searchOpen
+                    ? 'bg-status-running-soft text-status-running-text'
+                    : 'text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
                 >
                   <Search class="h-4 w-4" />
                 </button>
@@ -1007,7 +1007,7 @@
                   aria-label="Скачать файл"
                   disabled={downloading}
                   onclick={() => void handleDownload()}
-                  class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer"
                 >
                   {#if downloading}
                     <LoaderCircle class="h-4 w-4 animate-spin" />
@@ -1024,7 +1024,7 @@
                   rel="noopener noreferrer"
                   data-testid="file-viewer-new-tab-link"
                   aria-label="Открыть в новой вкладке"
-                  class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6]"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary"
                 >
                   <ExternalLink class="h-4 w-4" />
                 </a>
@@ -1037,7 +1037,7 @@
                   aria-label="Обновить файл"
                   disabled={loading}
                   onclick={handleRefresh}
-                  class="inline-flex h-11 w-11 items-center justify-center rounded-[0.375rem] text-[#aaa9a2] hover:bg-[#20201e] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+                  class="inline-flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer"
                 >
                   <RefreshCw class="h-4 w-4 {loading ? 'animate-spin' : ''}" />
                 </button>
@@ -1053,7 +1053,7 @@
                 </Tooltip>
               {/if}
               {#if root}
-                <span data-testid="file-viewer-root-badge" class="font-mono text-[0.6875rem] text-[#aaa9a2]">
+                <span data-testid="file-viewer-root-badge" class="font-mono text-[0.6875rem] text-text-secondary">
                   {root.rootKind === "project"
                     ? (root.projectName ?? "project")
                     : root.rootKind === "host"
@@ -1073,14 +1073,14 @@
           </div>
         </div>
       {:else}
-        <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-3 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4">
+        <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-3 border-b border-border-default bg-bg-field px-4">
           <div class="flex min-w-0 flex-1 items-center gap-2.5">
             {#if canReturnToMessage && onReturnToMessage}
               <button
                 type="button"
                 data-testid="file-viewer-return-message-btn"
                 onclick={onReturnToMessage}
-                class="inline-flex shrink-0 items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                 К сообщению
@@ -1090,7 +1090,7 @@
                 type="button"
                 data-testid="file-viewer-back-btn"
                 onclick={onGoBack}
-                class="inline-flex shrink-0 items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 <ArrowLeft class="h-3.5 w-3.5 shrink-0" />
                 Назад
@@ -1102,7 +1102,7 @@
                 type="button"
                 data-testid="file-viewer-return-search-btn"
                 onclick={onReturnToSearch}
-                class="inline-flex shrink-0 items-center rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#aaa9a2] transition-colors hover:bg-[#20201e] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
+                class="inline-flex shrink-0 items-center rounded-md px-1.5 py-1 text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer [@media(pointer:coarse)]:min-h-[44px]"
               >
                 К поиску
               </button>
@@ -1114,14 +1114,14 @@
               placement="bottom"
               class="min-w-0"
             >
-              <Dialog.Title class="min-w-0 truncate font-mono text-[0.8125rem]">{#if displayPath.dir}<span class="text-[#8e8e88]">{displayPath.dir}</span>{/if}<strong class="font-semibold text-[#ecebe6]">{displayPath.name}</strong></Dialog.Title>
+              <Dialog.Title class="min-w-0 truncate font-mono text-[0.8125rem]">{#if displayPath.dir}<span class="text-text-muted">{displayPath.dir}</span>{/if}<strong class="font-semibold text-text-primary">{displayPath.name}</strong></Dialog.Title>
             </Tooltip>
 
             {#if onOpenChanges}
               <button
                 type="button"
                 onclick={onOpenChanges}
-                class="shrink-0 rounded-[0.375rem] px-2 py-1 text-[0.8125rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer"
+                class="shrink-0 rounded-md px-2 py-1 text-[0.8125rem] text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
               >
                 Изменения
               </button>
@@ -1136,7 +1136,7 @@
                 </Tooltip>
               {/if}
               {#if root}
-                <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[0.6875rem] text-[#8e8e88]">
+                <span data-testid="file-viewer-root-badge" class="hidden sm:inline font-mono text-[0.6875rem] text-text-muted">
                   {root.rootKind === "project"
                     ? (root.projectName ?? "project")
                     : root.rootKind === "host"
@@ -1160,7 +1160,7 @@
               <div
                 role="tablist"
                 aria-label="Режим отображения"
-                class="mr-1 inline-flex items-center rounded-[0.4375rem] border border-[rgba(240,236,224,0.085)] bg-[#080807] p-0.5"
+                class="mr-1 inline-flex items-center rounded-md border border-border-subtle bg-bg-code p-0.5"
               >
                 <Tooltip text="Предпросмотр" placement="bottom">
                   <button
@@ -1171,9 +1171,9 @@
                     aria-selected={effectiveMode === "preview"}
                     onclick={() => setViewMode("preview")}
                     onkeydown={handleModeTabKeydown}
-                    class="inline-flex h-6 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 {effectiveMode === 'preview'
-                      ? 'bg-[#222320] text-[#ecebe6] shadow-[inset_0_0_0_1px_rgba(240,236,224,0.1)]'
-                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                    class="inline-flex h-6 w-7 items-center justify-center rounded-md transition-colors cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 {effectiveMode === 'preview'
+                      ? 'bg-bg-elevated text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.1)]'
+                      : 'text-text-muted hover:text-text-primary'}"
                   >
                     <Eye class="h-3.5 w-3.5" />
                   </button>
@@ -1187,9 +1187,9 @@
                     aria-selected={effectiveMode === "code"}
                     onclick={() => setViewMode("code")}
                     onkeydown={handleModeTabKeydown}
-                    class="inline-flex h-6 w-7 items-center justify-center rounded-[0.3125rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 {effectiveMode === 'code'
-                      ? 'bg-[#222320] text-[#ecebe6] shadow-[inset_0_0_0_1px_rgba(240,236,224,0.1)]'
-                      : 'text-[#8e8e88] hover:text-[#ecebe6]'}"
+                    class="inline-flex h-6 w-7 items-center justify-center rounded-md transition-colors cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10 {effectiveMode === 'code'
+                      ? 'bg-bg-elevated text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.1)]'
+                      : 'text-text-muted hover:text-text-primary'}"
                   >
                     <Code class="h-3.5 w-3.5" />
                   </button>
@@ -1205,9 +1205,9 @@
                   aria-label="Поиск в файле"
                   aria-expanded={searchOpen}
                   onclick={() => (searchOpen ? closeInFileSearch() : void openInFileSearch())}
-                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[0.375rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
-                    ? 'border border-[rgba(240,236,224,0.12)] bg-[#222320] text-[#ecebe6]'
-                    : 'text-[#9c9b95] hover:bg-[#1c1d1b] hover:text-[#ecebe6]'}"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {searchOpen
+                    ? 'border border-border-default bg-bg-elevated text-text-primary'
+                    : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'}"
                 >
                   <Search class="h-3.5 w-3.5" />
                 </button>
@@ -1222,7 +1222,7 @@
                   aria-label="Скачать файл"
                   disabled={downloading}
                   onclick={() => void handleDownload()}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
                 >
                   {#if downloading}
                     <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
@@ -1241,7 +1241,7 @@
                   rel="noopener noreferrer"
                   data-testid="file-viewer-new-tab-link"
                   aria-label="Открыть в новой вкладке"
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
                 >
                   <ExternalLink class="h-3.5 w-3.5" />
                 </a>
@@ -1257,9 +1257,9 @@
                   aria-label={isDesktopExpanded ? "Свернуть в панель" : "На весь экран"}
                   aria-pressed={isDesktopExpanded}
                   onclick={toggleExpanded}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {isDesktopExpanded
-                    ? 'bg-[#222320] text-[#ecebe6]'
-                    : 'text-[#9c9b95] hover:bg-[#1c1d1b] hover:text-[#ecebe6]'}"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {isDesktopExpanded
+                    ? 'bg-bg-elevated text-text-primary'
+                    : 'text-text-muted hover:bg-bg-hover hover:text-text-primary'}"
                 >
                   {#if isDesktopExpanded}
                     <Minimize2 class="h-3.5 w-3.5" />
@@ -1270,7 +1270,7 @@
               </Tooltip>
             {/if}
 
-            <span class="mx-0.5 h-4 w-px bg-[rgba(240,236,224,0.1)]" aria-hidden="true"></span>
+            <span class="mx-0.5 h-4 w-px bg-bg-active" aria-hidden="true"></span>
 
             {#if onRefresh && !ambiguousCandidates}
               <Tooltip text="Обновить файл" placement="bottom">
@@ -1280,7 +1280,7 @@
                   aria-label="Обновить файл"
                   disabled={loading}
                   onclick={handleRefresh}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
                 >
                   <RefreshCw class="h-3.5 w-3.5 {loading ? 'animate-spin' : ''}" />
                 </button>
@@ -1290,7 +1290,7 @@
             <Tooltip text="Закрыть" placement="bottom">
               <Dialog.Close
                 bind:ref={closeButtonEl}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
                 aria-label="Close file viewer"
               >
                 <X class="h-4 w-4" />
@@ -1304,10 +1304,10 @@
       {#if searchOpen && canSearchInFile}
         <div
           data-testid="file-viewer-search-bar"
-          class="flex flex-wrap items-center gap-2 border-b border-[rgba(255,255,255,0.095)] bg-[#10100f] px-4 py-2 text-xs"
+          class="flex flex-wrap items-center gap-2 border-b border-border-default bg-bg-field px-4 py-2 text-xs"
         >
           <div class="relative flex min-w-[10rem] flex-1 items-center gap-2">
-            <Search class="h-3.5 w-3.5 shrink-0 text-[#8e8e88]" />
+            <Search class="h-3.5 w-3.5 shrink-0 text-text-muted" />
             <div class="relative flex flex-1 items-center">
               <input
                 bind:this={searchInputEl}
@@ -1328,7 +1328,7 @@
                   }
                 }}
                 placeholder="Найти в файле..."
-                class="w-full rounded-[0.375rem] border border-[#4fd69c] bg-[#0e0f0e] pl-2.5 pr-8 text-[#ecebe6] placeholder:text-[#5a5852] focus:border-[#4fd69c] focus:outline-none {isPhone
+                class="w-full rounded-md border border-status-running-border bg-bg-code pl-2.5 pr-8 text-text-primary placeholder:text-text-faint focus:border-status-running-border focus:outline-none {isPhone
                   ? 'min-h-[44px] py-2 text-sm'
                   : 'py-1 text-[0.8125rem] [@media(pointer:coarse)]:min-h-[44px]'}"
               />
@@ -1340,7 +1340,7 @@
                     updateSearch("", 0);
                     searchInputEl?.focus();
                   }}
-                  class="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-[0.25rem] text-[#9c9b95] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+                  class="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-sm text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   <X class="h-3.5 w-3.5" />
                 </button>
@@ -1350,7 +1350,7 @@
 
           <span
             data-testid="file-viewer-search-count"
-            class="text-[0.75rem] text-[#9c9b95] tabular-nums"
+            class="text-xs text-text-muted tabular-nums"
           >
             {inFileMatches.length > 0 ? `${activeMatchIdx + 1} / ${inFileMatches.length}` : "0"}
           </span>
@@ -1361,7 +1361,7 @@
               aria-label="Предыдущее совпадение"
               disabled={inFileMatches.length === 0}
               onclick={() => stepMatch(-1)}
-              class="inline-flex items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-35 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
@@ -1372,7 +1372,7 @@
               aria-label="Следующее совпадение"
               disabled={inFileMatches.length === 0}
               onclick={() => stepMatch(1)}
-              class="inline-flex items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] disabled:opacity-35 cursor-pointer {isPhone
+              class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-35 cursor-pointer {isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
             >
@@ -1396,7 +1396,7 @@
             type="button"
             aria-label="Закрыть поиск в файле"
             onclick={closeInFileSearch}
-            class="inline-flex items-center justify-center rounded-[0.375rem] text-[#9c9b95] transition-colors hover:bg-[#1c1d1b] hover:text-[#ecebe6] cursor-pointer {isPhone
+            class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-7 w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
           >
@@ -1451,7 +1451,7 @@
               type="button"
               aria-label="Скрыть ошибку"
               onclick={() => (downloadError = null)}
-              class="inline-flex h-6 w-6 items-center justify-center rounded text-status-danger hover:bg-white/10 cursor-pointer"
+              class="inline-flex h-6 w-6 items-center justify-center rounded text-status-danger hover:bg-bg-hover cursor-pointer"
             >
               <X class="h-3.5 w-3.5" />
             </button>
@@ -1476,7 +1476,7 @@
               type="button"
               aria-label="Скрыть предупреждение"
               onclick={() => (externalNoticeDismissed = true)}
-              class="inline-flex h-6 w-6 items-center justify-center rounded text-status-warning hover:bg-white/10 cursor-pointer"
+              class="inline-flex h-6 w-6 items-center justify-center rounded text-status-warning hover:bg-bg-hover cursor-pointer"
             >
               <X class="h-3.5 w-3.5" />
             </button>
@@ -1501,13 +1501,13 @@
 
       <!-- Content body -->
       {#if ambiguousCandidates && ambiguousCandidates.length > 0}
-        <div class="flex-1 overflow-auto bg-[#10100f] py-3 zavod-file-scroll">
+        <div class="flex-1 overflow-auto bg-bg-field py-3 zavod-file-scroll">
           <div
             data-testid="file-viewer-ambiguous-picker"
-            class="space-y-3 px-4 py-2 font-sans text-xs text-[#ecece7]"
+            class="space-y-3 px-4 py-2 font-sans text-xs text-text-primary"
           >
-            <p class="text-[#aaa9a2]">
-              Относительный путь <code class="font-mono text-[#ecebe6]">{requestedPath}</code> соответствует нескольким разрешённым корням. Выберите нужный корень для чтения:
+            <p class="text-text-secondary">
+              Относительный путь <code class="font-mono text-text-primary">{requestedPath}</code> соответствует нескольким разрешённым корням. Выберите нужный корень для чтения:
             </p>
             <div class="space-y-2">
               {#each ambiguousCandidates as candidate (candidate.fullPath)}
@@ -1515,14 +1515,14 @@
                   type="button"
                   data-testid="file-viewer-candidate-btn"
                   onclick={() => onSelectAmbiguousCandidate?.(candidate)}
-                  class="flex w-full items-center gap-2.5 rounded-[0.6875rem] bg-[#1c1c1a] px-3.5 py-2.5 text-left transition-colors hover:bg-[#262623] cursor-pointer {isPhone
+                  class="flex w-full items-center gap-2.5 rounded-xl bg-bg-elevated px-3.5 py-2.5 text-left transition-colors hover:bg-bg-hover cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : '[@media(pointer:coarse)]:min-h-[44px]'}"
                 >
-                  <FolderOpen class="h-4 w-4 shrink-0 text-[#4fd69c]" />
+                  <FolderOpen class="h-4 w-4 shrink-0 text-status-running-text" />
                   <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5">
-                      <span class="font-[550] text-[#ecebe6]">
+                      <span class="font-[550] text-text-primary">
                         {candidate.rootKind === "project"
                           ? candidate.projectName
                           : candidate.rootKind === "host"
@@ -1531,7 +1531,7 @@
                       </span>
                       <Badge tone="neutral" mono>{candidate.rootKind}</Badge>
                     </div>
-                    <div class="truncate font-mono text-[0.6875rem] text-[#aaa9a2]">
+                    <div class="truncate font-mono text-[0.6875rem] text-text-secondary">
                       {candidate.fullPath}{candidate.line ? `:${candidate.line}` : ""}
                     </div>
                   </div>
@@ -1541,12 +1541,12 @@
           </div>
         </div>
       {:else if loading}
-        <div class="flex flex-1 items-center justify-center bg-[#10100f] py-10 font-sans text-[0.8125rem] text-[#aaa9a2]">
+        <div class="flex flex-1 items-center justify-center bg-bg-field py-10 font-sans text-[0.8125rem] text-text-secondary">
           Загружаем {displayPath.name || "файл"}…
         </div>
       {:else if error}
-        <div class="flex-1 overflow-auto bg-[#10100f] py-4">
-          <div class="mx-4 rounded-[0.6875rem] border border-status-danger/30 bg-status-danger-soft p-3.5 font-sans text-xs text-status-danger">
+        <div class="flex-1 overflow-auto bg-bg-field py-4">
+          <div class="mx-4 rounded-xl border border-status-danger/30 bg-status-danger-soft p-3.5 font-sans text-xs text-status-danger">
             {error}
           </div>
         </div>
@@ -1554,9 +1554,9 @@
         {#if file.sizeBytes === 0}
           <div
             data-testid="file-viewer-empty-state"
-            class="flex flex-1 flex-col items-center justify-center gap-3 bg-[#10100f] px-6 text-center font-sans text-xs text-[#aaa9a2]"
+            class="flex flex-1 flex-col items-center justify-center gap-3 bg-bg-field px-6 text-center font-sans text-xs text-text-secondary"
           >
-            <p>Файл <span class="font-mono text-[#ecebe6]">{displayPath.name}</span> пуст (0 Б).</p>
+            <p>Файл <span class="font-mono text-text-primary">{displayPath.name}</span> пуст (0 Б).</p>
             <div class="flex items-center gap-2">
               <Button variant="ghost" size="xs" onclick={() => setViewMode("code")}>
                 Открыть код
@@ -1569,7 +1569,7 @@
             </div>
           </div>
         {:else if previewUrl}
-          <div class="relative flex min-h-0 flex-1 flex-col bg-[#0b0b0a]">
+          <div class="relative flex min-h-0 flex-1 flex-col bg-bg-canvas">
             {#if previewKind === "html"}
               <iframe
                 data-testid="file-viewer-html-frame"
@@ -1586,12 +1586,12 @@
                 sandbox=""
                 referrerpolicy="no-referrer"
                 src={previewUrl}
-                class="h-full w-full flex-1 border-0 bg-[#141413]"
+                class="h-full w-full flex-1 border-0 bg-bg-panel"
               ></iframe>
             {/if}
           </div>
         {:else}
-          <div class="flex flex-1 flex-col items-center justify-center gap-2 bg-[#10100f] px-6 text-center text-xs text-[#aaa9a2]">
+          <div class="flex flex-1 flex-col items-center justify-center gap-2 bg-bg-field px-6 text-center text-xs text-text-secondary">
             <p>Предпросмотр недоступен без контекста сессии.</p>
             <Button variant="ghost" size="xs" onclick={() => setViewMode("code")}>
               Открыть код
@@ -1602,9 +1602,9 @@
         {#if file.sizeBytes === 0}
           <div
             data-testid="file-viewer-empty-state"
-            class="flex flex-1 flex-col items-center justify-center gap-3 bg-[#10100f] px-6 text-center font-sans text-xs text-[#aaa9a2]"
+            class="flex flex-1 flex-col items-center justify-center gap-3 bg-bg-field px-6 text-center font-sans text-xs text-text-secondary"
           >
-            <p>Файл <span class="font-mono text-[#ecebe6]">{displayPath.name}</span> пуст (0 Б).</p>
+            <p>Файл <span class="font-mono text-text-primary">{displayPath.name}</span> пуст (0 Б).</p>
             <Button variant="ghost" size="xs" onclick={() => setViewMode("code")}>
               Открыть код
             </Button>
@@ -1612,7 +1612,7 @@
         {:else}
           <div
             data-testid="file-viewer-markdown-preview"
-            class="flex-1 overflow-auto bg-[#10100f] px-6 py-6 sm:px-10 zavod-file-scroll"
+            class="flex-1 overflow-auto bg-bg-field px-6 py-6 sm:px-10 zavod-file-scroll"
           >
             <div class="mx-auto max-w-[46rem]">
               <MarkdownBody content={file.content ?? ""} {onOpenFileLink} />
@@ -1622,11 +1622,11 @@
       {:else if file && previewKind === "image"}
         <div
           data-testid="file-viewer-image-stage"
-          class="relative flex min-h-0 flex-1 flex-col bg-[#080807]"
+          class="relative flex min-h-0 flex-1 flex-col bg-bg-code"
         >
           {#if !previewUrl || imageError}
-            <div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-xs text-[#aaa9a2]">
-              <p>Не удалось загрузить изображение <span class="font-mono text-[#ecebe6]">{displayPath.name}</span>.</p>
+            <div class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center text-xs text-text-secondary">
+              <p>Не удалось загрузить изображение <span class="font-mono text-text-primary">{displayPath.name}</span>.</p>
               <div class="flex items-center gap-2">
                 <Button variant="ghost" size="xs" onclick={handleRefresh}>Повторить</Button>
                 {#if canDownload}
@@ -1658,24 +1658,24 @@
               />
             </div>
 
-            <div class="flex shrink-0 items-center justify-center border-t border-[rgba(240,236,224,0.07)] bg-[#10100f] px-4 py-2">
+            <div class="flex shrink-0 items-center justify-center border-t border-border-subtle bg-bg-field px-4 py-2">
               <div
                 role="group"
                 aria-label="Масштаб изображения"
-                class="inline-flex items-center gap-1 rounded-[0.5rem] border border-[rgba(240,236,224,0.1)] bg-[#181816] p-1"
+                class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface p-1"
               >
                 <button
                   type="button"
                   data-testid="file-viewer-zoom-out"
                   aria-label="Уменьшить"
                   onclick={() => applyImageZoom(imageZoom / 1.25)}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded text-[#bdbeb8] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
                 >
                   <Minus class="h-3.5 w-3.5" />
                 </button>
                 <span
                   data-testid="file-viewer-zoom-value"
-                  class="min-w-[3.25rem] text-center font-mono text-xs text-[#bdbeb8] tabular-nums"
+                  class="min-w-[3.25rem] text-center font-mono text-xs text-text-secondary tabular-nums"
                 >
                   {Math.round(imageZoom * 100)}%
                 </span>
@@ -1684,7 +1684,7 @@
                   data-testid="file-viewer-zoom-in"
                   aria-label="Увеличить"
                   onclick={() => applyImageZoom(imageZoom * 1.25)}
-                  class="inline-flex h-7 w-7 items-center justify-center rounded text-[#bdbeb8] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
+                  class="inline-flex h-7 w-7 items-center justify-center rounded text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10"
                 >
                   <Plus class="h-3.5 w-3.5" />
                 </button>
@@ -1692,7 +1692,7 @@
                   type="button"
                   data-testid="file-viewer-zoom-reset"
                   onclick={resetImageTransform}
-                  class="rounded px-2 py-1 text-xs text-[#9c9b95] hover:bg-[#222320] hover:text-[#ecebe6] cursor-pointer"
+                  class="rounded px-2 py-1 text-xs text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   Сбросить
                 </button>
@@ -1703,19 +1703,19 @@
       {:else if file?.binary}
         <div
           data-testid="file-viewer-binary-card"
-          class="flex flex-1 items-center justify-center bg-[#10100f] px-6 py-10"
+          class="flex flex-1 items-center justify-center bg-bg-field px-6 py-10"
         >
-          <div class="flex w-full max-w-[23rem] flex-col items-center gap-3 rounded-[0.6875rem] border border-[rgba(240,236,224,0.13)] bg-[#181816] px-6 py-7 text-center font-sans">
-            <div class="flex h-11 w-11 items-center justify-center rounded-[0.5625rem] border border-[rgba(240,236,224,0.08)] bg-[#222320] text-[#bdbeb8]">
+          <div class="flex w-full max-w-[23rem] flex-col items-center gap-3 rounded-xl border border-border-default bg-bg-surface px-6 py-7 text-center font-sans">
+            <div class="flex h-11 w-11 items-center justify-center rounded-lg border border-border-subtle bg-bg-elevated text-text-secondary">
               <FileIcon class="h-5 w-5" />
             </div>
-            <div class="w-full font-mono text-[0.875rem] font-semibold text-[#ecebe6] [overflow-wrap:anywhere]">
+            <div class="w-full font-mono text-sm font-semibold text-text-primary [overflow-wrap:anywhere]">
               {displayPath.name}
             </div>
-            <div class="font-mono text-xs text-[#999992] tabular-nums">
+            <div class="font-mono text-xs text-text-muted tabular-nums">
               {formatViewerFileSize(file.sizeBytes)}{#if root} · {root.rootKind === "project" ? (root.projectName ?? "project") : root.rootKind}{/if}
             </div>
-            <p class="text-xs leading-relaxed text-[#999992]">
+            <p class="text-xs leading-relaxed text-text-muted">
               Двоичный файл не отображается как текст. Можно скачать его напрямую с узла.
             </p>
             {#if canDownload}
@@ -1724,7 +1724,7 @@
                 data-testid="file-viewer-binary-download-btn"
                 disabled={downloading}
                 onclick={() => void handleDownload()}
-                class="mt-1 inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[0.4375rem] bg-[#f3f3f2] px-4 text-[0.8125rem] font-semibold text-[#121212] transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
+                class="mt-1 inline-flex min-h-[38px] items-center justify-center gap-2 rounded-md bg-primary-bg px-4 text-[0.8125rem] font-semibold text-primary-fg transition-opacity hover:opacity-90 disabled:opacity-60 cursor-pointer"
               >
                 {#if downloading}
                   <LoaderCircle class="h-4 w-4 animate-spin" />
@@ -1743,7 +1743,7 @@
           onscroll={() => {
             if (scrollEl && file && !loading) onScrollTopChange?.(scrollEl.scrollTop);
           }}
-          class="flex-1 overflow-auto bg-[#10100f] py-3 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-file-scroll"
+          class="flex-1 overflow-auto bg-bg-field py-3 font-mono text-[0.8125rem] leading-[1.3125rem] zavod-file-scroll"
         >
           <table class="w-full border-collapse">
             <tbody>
@@ -1753,13 +1753,13 @@
                 <tr
                   data-line-number={lineNum}
                   data-testid={isTarget ? "file-viewer-target-line" : undefined}
-                  class={isTarget ? "bg-[#173329]" : "hover:bg-white/[0.025]"}
+                  class={isTarget ? "bg-diff-add-bg" : "hover:bg-bg-hover"}
                 >
-                  <td class="w-12 select-none pr-4 pl-3 text-right align-top text-[0.75rem] text-[#73716a] opacity-75 tabular-nums">
+                  <td class="w-12 select-none pr-4 pl-3 text-right align-top text-xs text-text-muted opacity-75 tabular-nums">
                     {lineNum}
                   </td>
                   <td
-                    class="pr-4 text-[#ecece7] {isPhone
+                    class="pr-4 text-text-primary {isPhone
                       ? 'whitespace-pre-wrap break-words'
                       : 'whitespace-pre'}"
                   >{#each splitLineSegments(line, idx) as seg, sIdx (sIdx)}{#if seg.matchIdx !== null}<mark
@@ -1767,8 +1767,8 @@
                           ? "file-viewer-active-match"
                           : "file-viewer-match"}
                         class="rounded-[2px] px-0.5 {seg.matchIdx === activeMatchIdx
-                          ? 'bg-[#4fd69c] font-medium text-[#0b0b0a]'
-                          : 'bg-[#21382f] text-[#a2e5bd]'}"
+                          ? 'bg-status-running font-medium text-primary-fg'
+                          : 'bg-status-running-soft text-diff-add-text'}"
                       >{seg.text}</mark>{:else if seg.kind === "plain"}{seg.text}{:else}<span class={syntaxTokenColorClass(seg.kind)}>{seg.text}</span>{/if}{/each}</td>
                 </tr>
               {/each}
@@ -1783,7 +1783,7 @@
 <style>
   :global(.zavod-file-viewer button:focus-visible),
   :global(.zavod-file-viewer a:focus-visible) {
-    outline: 2px solid #4fd69c;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 

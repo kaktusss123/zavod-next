@@ -67,7 +67,7 @@
     data-testid="subagent-wake-divider"
     class="flex w-full min-w-0 items-center gap-3.5 py-2.5 text-[0.8125rem] leading-[1.35] text-text-secondary"
   >
-    <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
+    <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
     {#if hasDetails}
       <button
         type="button"
@@ -75,29 +75,29 @@
         aria-expanded={expanded}
         onclick={() => (expanded = !expanded)}
         title={previewHeadline || label}
-        class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 text-[#a8a9a3] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6]"
+        class="inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-0.5 text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary"
       >
-        <Network class="h-3.5 w-3.5 shrink-0 text-[#8e8e88]" />
+        <Network class="h-3.5 w-3.5 shrink-0 text-text-muted" />
         <span class="shrink-0">{label}</span>
         {#if expanded}
-          <ChevronUp class="h-3 w-3 shrink-0 text-[#8e8e88]" />
+          <ChevronUp class="h-3 w-3 shrink-0 text-text-muted" />
         {:else}
-          <ChevronDown class="h-3 w-3 shrink-0 text-[#8e8e88]" />
+          <ChevronDown class="h-3 w-3 shrink-0 text-text-muted" />
         {/if}
       </button>
     {:else}
-      <span class="inline-flex items-center gap-1.5 text-[#a8a9a3]">
-        <Network class="h-3.5 w-3.5 shrink-0 text-[#8e8e88]" />
+      <span class="inline-flex items-center gap-1.5 text-text-secondary">
+        <Network class="h-3.5 w-3.5 shrink-0 text-text-muted" />
         <span>{label}</span>
       </span>
     {/if}
-    <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
+    <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
   </div>
 
   {#if expanded && hasDetails}
     <pre
       data-testid="subagent-wake-body"
-      class="w-full max-w-full min-w-0 whitespace-pre-wrap break-words rounded-xl border border-[rgba(240,236,224,0.08)] bg-[#141413] px-3 py-2 font-sans text-xs leading-relaxed text-[#bdbeb8] [overflow-wrap:anywhere]"
+      class="w-full max-w-full min-w-0 whitespace-pre-wrap break-words rounded-xl border border-border-subtle bg-bg-panel px-3 py-2 font-sans text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]"
     >{message.text}</pre>
   {/if}
 

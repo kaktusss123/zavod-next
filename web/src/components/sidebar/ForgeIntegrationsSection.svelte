@@ -313,54 +313,54 @@
       case "authenticated":
         return {
           label: hs.username ? `Подключён (@${hs.username})` : "Подключён",
-          dotClass: "bg-[#4fd69c]",
-          textClass: "text-[#86d4a1]",
+          dotClass: "bg-status-running",
+          textClass: "text-status-running-text",
         };
       case "network_error":
         return {
           label: "Ошибка сети / прокси",
-          dotClass: "bg-[#ff766e]",
-          textClass: "text-[#ff9289]",
+          dotClass: "bg-status-danger",
+          textClass: "text-status-danger-text",
         };
       case "token_invalid":
         return {
           label: "Токен недействителен",
-          dotClass: "bg-[#ff766e]",
-          textClass: "text-[#ff9289]",
+          dotClass: "bg-status-danger",
+          textClass: "text-status-danger-text",
         };
       case "not_installed":
         return {
           label: "CLI не установлен",
-          dotClass: "bg-[#8d918b]",
-          textClass: "text-[#a4a7a1]",
+          dotClass: "bg-text-muted",
+          textClass: "text-text-secondary",
         };
       default:
         return {
           label: "Требуется вход",
-          dotClass: "bg-[#ffc658]",
-          textClass: "text-[#f1c076]",
+          dotClass: "bg-status-warning",
+          textClass: "text-status-warning-text",
         };
     }
   }
 
   function providerSummaryLabel(p: ForgeProviderStatus): { text: string; tone: string } {
     if (!p.installed) {
-      return { text: "Не установлен", tone: "text-[#a4a7a1]" };
+      return { text: "Не установлен", tone: "text-text-secondary" };
     }
     const authCount = p.hosts.filter((h) => h.status === "authenticated").length;
     const errorCount = p.hosts.filter(
       (h) => h.status === "network_error" || h.status === "token_invalid",
     ).length;
     if (authCount > 0 && errorCount === 0) {
-      return { text: "Готово", tone: "text-[#86d4a1]" };
+      return { text: "Готово", tone: "text-status-running-text" };
     }
     if (authCount > 0 && errorCount > 0) {
-      return { text: "Частично", tone: "text-[#f1c076]" };
+      return { text: "Частично", tone: "text-status-warning-text" };
     }
     if (errorCount > 0) {
-      return { text: "Ошибка", tone: "text-[#ff9289]" };
+      return { text: "Ошибка", tone: "text-status-danger-text" };
     }
-    return { text: "Не настроен", tone: "text-[#f1c076]" };
+    return { text: "Не настроен", tone: "text-status-warning-text" };
   }
 </script>
 
@@ -370,9 +370,9 @@
   data-testid="forge-integrations-section"
   class="zavod-forge-box {highlighted ? 'zavod-forge-hit' : ''}"
 >
-  <div class="flex flex-wrap items-start justify-between gap-2 border-b border-[rgba(240,236,224,0.08)] px-4 py-3">
-    <p class="m-0 max-w-[34rem] text-[0.8125rem] leading-[1.45] text-[#b4b7b1]">
-      Автоматически определяет PR/MR и статус CI через локальные <code class="font-mono text-[#e2e4de]">gh</code> и <code class="font-mono text-[#e2e4de]">glab</code> на этом узле. Токены передаются напрямую в хранилище CLI через stdin.
+  <div class="flex flex-wrap items-start justify-between gap-2 border-b border-border-subtle px-4 py-3">
+    <p class="m-0 max-w-[34rem] text-[0.8125rem] leading-[1.45] text-text-secondary">
+      Автоматически определяет PR/MR и статус CI через локальные <code class="font-mono text-text-primary">gh</code> и <code class="font-mono text-text-primary">glab</code> на этом узле. Токены передаются напрямую в хранилище CLI через stdin.
     </p>
     {#if isOnline && onLoadStatus}
       <button
@@ -380,7 +380,7 @@
         data-testid="forge-refresh-btn"
         disabled={loading || busyProvider !== null}
         onclick={() => void load(true)}
-        class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[rgba(240,236,224,0.16)] bg-transparent px-2.5 py-1 text-[0.75rem] text-[#e4e6e2] transition-colors hover:bg-[#ffffff0d] disabled:opacity-45 cursor-pointer"
+        class="inline-flex items-center gap-1.5 rounded-md border border-border-strong bg-transparent px-2.5 py-1 text-xs text-text-primary transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer"
       >
         <Icon name="refresh-cw" size={13} class={loading ? "animate-spin" : ""} />
         <span>{loading ? "Проверка…" : "Проверить"}</span>
@@ -389,22 +389,22 @@
   </div>
 
   {#if !isOnline}
-    <div class="px-4 py-3 text-[0.8125rem] text-[#b4b7b1]">
+    <div class="px-4 py-3 text-[0.8125rem] text-text-secondary">
       Узел сейчас недоступен. Проверка и настройка <code class="font-mono">gh</code> / <code class="font-mono">glab</code> станут доступны после восстановления связи.
     </div>
   {:else if loadError}
-    <div class="px-4 py-3 text-[0.8125rem] text-[#ff9289]">
+    <div class="px-4 py-3 text-[0.8125rem] text-status-danger-text">
       {loadError}
     </div>
   {:else if loading && !status}
-    <div class="px-4 py-3 text-[0.8125rem] text-[#b4b7b1]">
+    <div class="px-4 py-3 text-[0.8125rem] text-text-secondary">
       Проверяем <code class="font-mono">gh</code> и <code class="font-mono">glab</code> на узле…
     </div>
   {:else if status}
     {#if actionError}
       <div
         data-testid="forge-action-error"
-        class="mx-4 mt-3 rounded-[0.5rem] border border-[#ff766e]/30 bg-[#ff766e]/10 px-3 py-2 text-[0.75rem] text-[#ff9289]"
+        class="mx-4 mt-3 rounded-lg border border-status-danger-border bg-status-danger-soft px-3 py-2 text-xs text-status-danger-text"
       >
         {actionError}
       </div>
@@ -412,13 +412,13 @@
     {#if actionMessage}
       <div
         data-testid="forge-action-message"
-        class="mx-4 mt-3 rounded-[0.5rem] border border-[#4fd69c]/30 bg-[#4fd69c]/10 px-3 py-2 text-[0.75rem] text-[#86d4a1]"
+        class="mx-4 mt-3 rounded-lg border border-status-running-border bg-status-running-soft px-3 py-2 text-xs text-status-running-text"
       >
         {actionMessage}
       </div>
     {/if}
 
-    <div class="divide-y divide-[rgba(240,236,224,0.08)]">
+    <div class="divide-y divide-border-subtle">
       {#each status.providers as provider (provider.provider)}
         {@const summary = providerSummaryLabel(provider)}
         {@const isBusy = busyProvider === provider.provider}
@@ -435,13 +435,13 @@
                 state={provider.installed ? "open" : "unknown"}
                 size={16}
               />
-              <strong class="text-[0.875rem] font-[550] text-[#ecebe6]">
+              <strong class="text-sm font-[550] text-text-primary">
                 {formatProviderDisplayName(provider.provider)}
               </strong>
-              <span class="rounded-[0.25rem] bg-[#222320] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#b4b2aa]">
+              <span class="rounded-sm bg-bg-elevated px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-secondary">
                 {provider.binary}
               </span>
-              <span class="text-[0.75rem] font-medium {summary.tone}">
+              <span class="text-xs font-medium {summary.tone}">
                 {summary.text}
               </span>
             </div>
@@ -456,7 +456,7 @@
                     isLoginOpen
                       ? (loginOpenFor = null)
                       : openLoginForm(provider.provider, provider.hosts[0]?.host)}
-                  class="rounded-[0.4375rem] border border-[rgba(240,236,224,0.16)] px-2.5 py-1 text-[0.75rem] text-[#e4e6e2] hover:bg-[#ffffff0d] disabled:opacity-45 cursor-pointer"
+                  class="rounded-md border border-border-strong px-2.5 py-1 text-xs text-text-primary hover:bg-bg-hover disabled:opacity-45 cursor-pointer"
                 >
                   {isLoginOpen ? "Скрыть вход" : "Подключить хост"}
                 </button>
@@ -470,7 +470,7 @@
                       ...envOpenFor,
                       [provider.provider]: !isEnvOpen,
                     })}
-                  class="rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#ffffff0d] hover:text-[#ecebe6] cursor-pointer"
+                  class="rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   {isEnvOpen ? "Скрыть прокси/env" : "Бинарь и прокси"}
                 </button>
@@ -479,14 +479,14 @@
           </div>
 
           {#if provider.installed && (provider.version || provider.resolvedPath)}
-            <div class="mt-1 text-[0.75rem] text-[#9b9e98]">
+            <div class="mt-1 text-xs text-text-muted">
               {provider.version || ""}{provider.version && provider.resolvedPath ? " · " : ""}{provider.resolvedPath || ""}
             </div>
           {:else if !provider.installed}
-            <div class="mt-2 rounded-[0.5rem] border border-[rgba(240,236,224,0.1)] bg-[#141514] px-3 py-2 text-[0.75rem] text-[#c4c6c0]">
-              Утилита <code class="font-mono text-[#ecebe6]">{provider.binary}</code> не найдена на этом узле.
+            <div class="mt-2 rounded-lg border border-border-default bg-bg-panel px-3 py-2 text-xs text-text-secondary">
+              Утилита <code class="font-mono text-text-primary">{provider.binary}</code> не найдена на этом узле.
               {#if provider.installHint}
-                Установите: <code class="font-mono text-[#86d4a1]">{provider.installHint}</code>, затем нажмите «Проверить».
+                Установите: <code class="font-mono text-status-running-text">{provider.installHint}</code>, затем нажмите «Проверить».
               {/if}
             </div>
           {/if}
@@ -499,20 +499,20 @@
                 {@const createUrl = safeExternalHttpUrl(host.tokenUrl)}
                 <div
                   data-testid="forge-host-{provider.provider}-{host.host}"
-                  class="rounded-[0.5rem] border border-[rgba(240,236,224,0.08)] bg-[#141514] px-3 py-2"
+                  class="rounded-lg border border-border-subtle bg-bg-panel px-3 py-2"
                 >
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex min-w-0 items-center gap-2">
                       <span class="h-2 w-2 shrink-0 rounded-full {meta.dotClass}"></span>
-                      <span class="truncate font-mono text-[0.8125rem] text-[#ecebe6]">
+                      <span class="truncate font-mono text-[0.8125rem] text-text-primary">
                         {host.host}
                       </span>
                       {#if host.detectedFromRepos}
-                        <span class="rounded-[0.25rem] bg-[#242a25] px-1.5 py-0.5 text-[0.6875rem] text-[#a7cfb5]">
+                        <span class="rounded-sm bg-status-running-soft px-1.5 py-0.5 text-[0.6875rem] text-status-running-text">
                           из проектов
                         </span>
                       {/if}
-                      <span class="text-[0.75rem] {meta.textClass}">
+                      <span class="text-xs {meta.textClass}">
                         {meta.label}
                       </span>
                     </div>
@@ -524,7 +524,7 @@
                           data-testid="forge-connect-host-{provider.provider}-{host.host}"
                           disabled={isBusy}
                           onclick={() => openLoginForm(provider.provider, host.host)}
-                          class="rounded-[0.375rem] bg-[#e6e5da] px-2.5 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 cursor-pointer"
+                          class="rounded-md bg-primary-bg px-2.5 py-1 text-xs font-medium text-primary-fg hover:bg-primary-bg-hover disabled:opacity-45 cursor-pointer"
                         >
                           {host.status === "token_invalid" ? "Обновить токен" : "Войти"}
                         </button>
@@ -535,7 +535,7 @@
                           data-testid="forge-logout-host-{provider.provider}-{host.host}"
                           disabled={isBusy}
                           onclick={() => void handleLogout(provider.provider, host.host)}
-                          class="rounded-[0.375rem] px-2 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#ffffff0d] hover:text-[#ff9289] disabled:opacity-45 cursor-pointer"
+                          class="rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-bg-hover hover:text-status-danger-text disabled:opacity-45 cursor-pointer"
                         >
                           Выйти
                         </button>
@@ -544,10 +544,10 @@
                   </div>
 
                   {#if host.message && host.status !== "authenticated"}
-                    <div class="mt-1.5 space-y-1 text-[0.75rem] leading-[1.4] text-[#c2c4be]">
+                    <div class="mt-1.5 space-y-1 text-xs leading-[1.4] text-text-secondary">
                       <div class="break-words">{host.message}</div>
                       {#if host.status === "network_error"}
-                        <div class="text-[#f1c076]">
+                        <div class="text-status-warning-text">
                           Проверьте VPN или задайте/сбросьте прокси в «Бинарь и прокси» (например <code class="font-mono">HTTPS_PROXY=</code>).
                         </div>
                       {/if}
@@ -557,7 +557,7 @@
                             href={createUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            class="inline-flex items-center gap-0.5 text-[#8bbafa] hover:underline"
+                            class="inline-flex items-center gap-0.5 text-accent-text hover:underline"
                           >
                             <span>Создать токен</span>
                             <Icon name="external-link" size={11} />
@@ -576,14 +576,14 @@
             {@const patLink = safeExternalHttpUrl(tokenCreationUrl(provider.provider, loginHost))}
             <form
               data-testid="forge-login-form-{provider.provider}"
-              class="mt-3 space-y-2.5 rounded-[0.5625rem] border border-[rgba(240,236,224,0.14)] bg-[#171816] p-3"
+              class="mt-3 space-y-2.5 rounded-lg border border-border-default bg-bg-surface p-3"
               onsubmit={(e) => {
                 e.preventDefault();
                 void submitLogin(provider.provider);
               }}
             >
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="text-[0.8125rem] font-medium text-[#ecebe6]">
+                <span class="text-[0.8125rem] font-medium text-text-primary">
                   Вход в {formatProviderDisplayName(provider.provider)} по токену
                 </span>
                 {#if patLink}
@@ -591,7 +591,7 @@
                     href={patLink}
                     target="_blank"
                     rel="noopener noreferrer"
-                    class="inline-flex items-center gap-1 text-[0.75rem] text-[#8bbafa] hover:underline"
+                    class="inline-flex items-center gap-1 text-xs text-accent-text hover:underline"
                   >
                     <span>Создать токен на {loginHost || (provider.provider === "github" ? "github.com" : "gitlab.com")}</span>
                     <Icon name="external-link" size={12} />
@@ -600,17 +600,17 @@
               </div>
 
               <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <label class="sm:col-span-2 block text-[0.75rem] text-[#aaa9a2]">
+                <label class="sm:col-span-2 block text-xs text-text-secondary">
                   Хост
                   <input
                     type="text"
                     data-testid="forge-login-host-input"
                     bind:value={loginHost}
                     placeholder={provider.provider === "github" ? "github.com" : "gitlab.com или git.company.ru"}
-                    class="mt-1 w-full rounded-[0.375rem] border border-[#3d3f3c] bg-[#101110] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[#ecebe6] focus:border-[#9ebce3] focus:outline-none"
+                    class="mt-1 w-full rounded-md border border-border-default bg-bg-field px-2.5 py-1.5 font-mono text-[0.8125rem] text-text-primary focus:border-focus-ring focus:outline-none"
                   />
                 </label>
-                <div class="block text-[0.75rem] text-[#aaa9a2]">
+                <div class="block text-xs text-text-secondary">
                   <div>Git протокол</div>
                   <div class="mt-1">
                     <SegmentedControl
@@ -624,7 +624,7 @@
                 </div>
               </div>
 
-              <label class="block text-[0.75rem] text-[#aaa9a2]">
+              <label class="block text-xs text-text-secondary">
                 Personal Access Token
                 <input
                   type="password"
@@ -633,7 +633,7 @@
                   autocomplete="off"
                   spellcheck={false}
                   placeholder={provider.provider === "github" ? "ghp_… (scopes: repo, read:org)" : "glpat-… (scopes: api, read_repository)"}
-                  class="mt-1 w-full rounded-[0.375rem] border border-[#3d3f3c] bg-[#101110] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[#ecebe6] focus:border-[#9ebce3] focus:outline-none"
+                  class="mt-1 w-full rounded-md border border-border-default bg-bg-field px-2.5 py-1.5 font-mono text-[0.8125rem] text-text-primary focus:border-focus-ring focus:outline-none"
                 />
               </label>
 
@@ -644,7 +644,7 @@
                     loginOpenFor = null;
                     loginToken = "";
                   }}
-                  class="rounded-[0.375rem] px-2.5 py-1 text-[0.75rem] text-[#aaa9a2] hover:bg-[#ffffff0d] hover:text-[#ecebe6] cursor-pointer"
+                  class="rounded-md px-2.5 py-1 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                 >
                   Отмена
                 </button>
@@ -652,7 +652,7 @@
                   type="submit"
                   data-testid="forge-login-submit-btn"
                   disabled={isBusy || !loginToken.trim()}
-                  class="rounded-[0.375rem] bg-[#e6e5da] px-3 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 cursor-pointer"
+                  class="rounded-md bg-primary-bg px-3 py-1 text-xs font-medium text-primary-fg hover:bg-primary-bg-hover disabled:opacity-45 cursor-pointer"
                 >
                   {isBusy ? "Подключение…" : "Подключить"}
                 </button>
@@ -664,24 +664,24 @@
           {#if isEnvOpen && onSaveConfig}
             <div
               data-testid="forge-env-form-{provider.provider}"
-              class="mt-3 space-y-2.5 rounded-[0.5625rem] border border-[rgba(240,236,224,0.1)] bg-[#141514] p-3"
+              class="mt-3 space-y-2.5 rounded-lg border border-border-default bg-bg-panel p-3"
             >
-              <label class="block text-[0.75rem] text-[#aaa9a2]">
+              <label class="block text-xs text-text-secondary">
                 Путь к бинарю (необязательно)
                 <input
                   type="text"
                   bind:value={binaryDrafts[provider.provider]}
                   placeholder={provider.provider === "github" ? "gh" : "glab"}
-                  class="mt-1 w-full rounded-[0.375rem] border border-[#3d3f3c] bg-[#101110] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[#ecebe6] focus:border-[#9ebce3] focus:outline-none"
+                  class="mt-1 w-full rounded-md border border-border-default bg-bg-field px-2.5 py-1.5 font-mono text-[0.8125rem] text-text-primary focus:border-focus-ring focus:outline-none"
                 />
               </label>
-              <label class="block text-[0.75rem] text-[#aaa9a2]">
+              <label class="block text-xs text-text-secondary">
                 Переменные окружения (по одной <code class="font-mono">KEY=VALUE</code>; пустое значение <code class="font-mono">HTTPS_PROXY=</code> сбрасывает прокси)
                 <textarea
                   rows={3}
                   bind:value={envDrafts[provider.provider]}
                   placeholder={ENV_PLACEHOLDER}
-                  class="mt-1 w-full rounded-[0.375rem] border border-[#3d3f3c] bg-[#101110] px-2.5 py-1.5 font-mono text-[0.75rem] text-[#ecebe6] focus:border-[#9ebce3] focus:outline-none"
+                  class="mt-1 w-full rounded-md border border-border-default bg-bg-field px-2.5 py-1.5 font-mono text-xs text-text-primary focus:border-focus-ring focus:outline-none"
                 ></textarea>
               </label>
               <div class="flex justify-end">
@@ -690,7 +690,7 @@
                   data-testid="forge-env-save-{provider.provider}"
                   disabled={isBusy}
                   onclick={() => void handleSaveProviderConfig(provider.provider)}
-                  class="rounded-[0.375rem] bg-[#e6e5da] px-3 py-1 text-[0.75rem] font-medium text-[#171715] hover:bg-white disabled:opacity-45 cursor-pointer"
+                  class="rounded-md bg-primary-bg px-3 py-1 text-xs font-medium text-primary-fg hover:bg-primary-bg-hover disabled:opacity-45 cursor-pointer"
                 >
                   {isBusy ? "Сохранение…" : "Сохранить и проверить"}
                 </button>
@@ -713,7 +713,7 @@
 
   .zavod-forge-box {
     border: 1px solid var(--zavod-border-subtle);
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     background: var(--zavod-bg-surface);
     overflow: hidden;
   }

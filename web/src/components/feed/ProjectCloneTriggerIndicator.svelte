@@ -26,7 +26,7 @@
 <span
   data-testid="project-clone-trigger-pill"
   data-clone-trigger-state={isFailed ? "failed" : warn ? "warning" : "running"}
-  class="inline-flex min-w-0 items-center gap-1.5 font-mono text-[0.71875rem] font-medium tabular-nums"
+  class="inline-flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium tabular-nums"
 >
   <span
     aria-hidden="true"

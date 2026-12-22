@@ -16,6 +16,7 @@
   import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import NodeIcon from "../ui/NodeIcon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
   import { findDuplicateNodeIdentities, nodeTileStyle } from "./routes.js";
   import SettingsSection from "./SettingsSection.svelte";
 
@@ -246,21 +247,22 @@
           {saving ? "Сохранение…" : "Сохранить"}
         </Button>
         {#if savedCustomName && !readOnly}
-          <button
-            type="button"
-            disabled={saving}
-            aria-label="Вернуть исходное имя узла"
-            title="Вернуть исходное имя ({node.name})"
-            onclick={() => {
-              nameDraft = "";
-              void savePatch({ displayName: "" });
-            }}
-            class="inline-flex items-center justify-center rounded text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-11 w-11'
-              : 'h-8 w-8'}"
-          >
-            <Icon name="rotate-ccw" size={13} />
-          </button>
+          <Tooltip text={`Вернуть исходное имя (${node.name})`} placement="top">
+            <button
+              type="button"
+              disabled={saving}
+              aria-label="Вернуть исходное имя узла"
+              onclick={() => {
+                nameDraft = "";
+                void savePatch({ displayName: "" });
+              }}
+              class="inline-flex items-center justify-center rounded-sm text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-8 w-8'}"
+            >
+              <Icon name="rotate-ccw" size={13} />
+            </button>
+          </Tooltip>
         {/if}
       </div>
       <p class="text-xs text-text-muted">{roleSubtitle}</p>
@@ -282,23 +284,24 @@
     >
       {#each NODE_ICON_OPTIONS as opt, idx (opt.id)}
         {@const selected = opt.id === activeIcon}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={selected}
-          aria-label="Иконка: {opt.label}"
-          tabindex={selected ? 0 : -1}
-          disabled={readOnly}
-          data-testid="settings-node-icon-{opt.id}"
-          title={opt.label}
-          onclick={() => handlePickIcon(opt.id)}
-          onkeydown={(e) => handleIconKeydown(e, idx)}
-          class="inline-flex aspect-square items-center justify-center rounded-lg border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed {selected
-            ? 'border-card-active-border bg-bg-elevated text-text-primary'
-            : 'border-border-subtle bg-bg-field text-text-muted hover:border-border-default hover:text-text-primary disabled:opacity-45'}"
-        >
-          <NodeIcon icon={opt.id} color={selected ? savedColor : ""} size={17} />
-        </button>
+        <Tooltip text={opt.label} placement="top">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label="Иконка: {opt.label}"
+            tabindex={selected ? 0 : -1}
+            disabled={readOnly}
+            data-testid="settings-node-icon-{opt.id}"
+            onclick={() => handlePickIcon(opt.id)}
+            onkeydown={(e) => handleIconKeydown(e, idx)}
+            class="inline-flex aspect-square w-full items-center justify-center rounded-lg border transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed {selected
+              ? 'border-card-active-border bg-bg-elevated text-text-primary'
+              : 'border-border-subtle bg-bg-field text-text-muted hover:border-border-default hover:text-text-primary disabled:opacity-45'}"
+          >
+            <NodeIcon icon={opt.id} color={selected ? savedColor : ""} size={17} />
+          </button>
+        </Tooltip>
       {/each}
     </div>
 
@@ -307,51 +310,53 @@
       aria-label="Цвет узла"
       class="flex flex-wrap items-center {isPhone ? 'gap-1' : 'gap-2'}"
     >
-      <button
-        type="button"
-        role="radio"
-        aria-checked={savedColor === ""}
-        aria-label="Цвет: Нейтральный"
-        title="Нейтральный"
-        disabled={readOnly}
-        data-testid="settings-node-color-neutral"
-        onclick={() => handlePickColor("")}
-        class="inline-flex items-center justify-center rounded-full transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
-          ? 'h-11 w-11'
-          : 'h-6 w-6'}"
-      >
-        <span
-          aria-hidden="true"
-          class="inline-block rounded-full border border-border-strong bg-text-muted/35 {isPhone
-            ? 'h-7 w-7'
-            : 'h-6 w-6'} {savedColor === '' ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
-        ></span>
-        <span class="sr-only">Нейтральный</span>
-      </button>
-      {#each NODE_COLOR_OPTIONS as opt (opt.id)}
-        {@const selected = savedColor === opt.id}
+      <Tooltip text="Нейтральный" placement="top">
         <button
           type="button"
           role="radio"
-          aria-checked={selected}
-          aria-label="Цвет: {opt.label}"
-          title={opt.label}
+          aria-checked={savedColor === ""}
+          aria-label="Цвет: Нейтральный"
           disabled={readOnly}
-          data-testid="settings-node-color-{opt.id}"
-          onclick={() => handlePickColor(opt.id)}
+          data-testid="settings-node-color-neutral"
+          onclick={() => handlePickColor("")}
           class="inline-flex items-center justify-center rounded-full transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
             ? 'h-11 w-11'
             : 'h-6 w-6'}"
         >
           <span
             aria-hidden="true"
-            style:background-color={nodeColorCssVar(opt.id)}
-            class="inline-block rounded-full shadow-[inset_0_0_0_1px_rgba(255,255,255,0.16)] {isPhone
+            class="inline-block rounded-full border border-border-strong bg-text-muted/35 {isPhone
               ? 'h-7 w-7'
-              : 'h-6 w-6'} {selected ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
+              : 'h-6 w-6'} {savedColor === '' ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
           ></span>
-          <span class="sr-only">{opt.label}</span>
+          <span class="sr-only">Нейтральный</span>
         </button>
+      </Tooltip>
+      {#each NODE_COLOR_OPTIONS as opt (opt.id)}
+        {@const selected = savedColor === opt.id}
+        <Tooltip text={opt.label} placement="top">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            aria-label="Цвет: {opt.label}"
+            disabled={readOnly}
+            data-testid="settings-node-color-{opt.id}"
+            onclick={() => handlePickColor(opt.id)}
+            class="inline-flex items-center justify-center rounded-full transition-transform cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+              ? 'h-11 w-11'
+              : 'h-6 w-6'}"
+          >
+            <span
+              aria-hidden="true"
+              style:background-color={nodeColorCssVar(opt.id)}
+              class="inline-block rounded-full shadow-[inset_0_0_0_1px_rgba(240,236,224,0.16)] {isPhone
+                ? 'h-7 w-7'
+                : 'h-6 w-6'} {selected ? 'outline-2 outline-offset-2 outline-text-primary' : ''}"
+            ></span>
+            <span class="sr-only">{opt.label}</span>
+          </button>
+        </Tooltip>
       {/each}
     </div>
 
