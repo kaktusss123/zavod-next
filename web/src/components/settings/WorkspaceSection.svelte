@@ -85,6 +85,15 @@
       (isLocal && (preferences.serverSyncConflict || !localReady)),
   );
 
+  const canPropagate = $derived(
+    Boolean(node && isOnline && supportsSettings && onPropagateSlices) &&
+      (isLocal
+        ? preferences.serverSyncLoaded &&
+          preferences.serverSyncNodeId === node?.nodeId &&
+          !preferences.serverSyncConflict
+        : remoteSettings !== null && !remoteLoading),
+  );
+
   const effectiveWorkspace = $derived<Schemas["WorkspaceSettings"] | undefined>(
     isLocal ? preferences.workspace : remoteSettings?.settings.workspace,
   );
@@ -196,7 +205,7 @@
         {/if}
       </p>
     </div>
-    {#if node && isOnline && supportsSettings && remoteReady && onPropagateSlices}
+    {#if node && canPropagate && onPropagateSlices}
       <PropagateSettingsPopover
         sourceNode={node}
         {nodes}

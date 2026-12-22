@@ -151,6 +151,14 @@
       (!isLocal && (remoteLoading || !remoteReady)) ||
       (isLocal && (preferences.serverSyncConflict || !localReady)),
   );
+  const canPropagate = $derived(
+    Boolean(node && isOnline && supportsSettings && onPropagateSlices) &&
+      (isLocal
+        ? preferences.serverSyncLoaded &&
+          preferences.serverSyncNodeId === node?.nodeId &&
+          !preferences.serverSyncConflict
+        : remoteSettings !== null && !remoteLoading),
+  );
   const sessionModified = $derived(
     node && isLocal ? preferences.getModifiedFieldsForSection("session") : [],
   );
@@ -211,7 +219,7 @@
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-2">
-      {#if node && isOnline && supportsSettings && remoteReady && onPropagateSlices}
+      {#if node && canPropagate && onPropagateSlices}
         <PropagateSettingsPopover
           sourceNode={node}
           {nodes}

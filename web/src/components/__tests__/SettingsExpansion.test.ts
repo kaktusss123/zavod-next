@@ -19,7 +19,11 @@ import { UpdatesStore } from "../../stores/updates.svelte.js";
 import { ArchiveStore } from "../../stores/archive.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
 import { WSStore } from "../../stores/ws.svelte.js";
-import { mergeNodeSettingsSlices } from "../settings/remoteNodeSettings.svelte.js";
+import { formatNonResumableReason } from "../../lib/updates.js";
+import {
+  mergeNodeSettingsSlices,
+  RemoteNodeSettingsController,
+} from "../settings/remoteNodeSettings.svelte.js";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import AtlassianSection from "../sidebar/AtlassianSection.svelte";
 import SessionCard from "../sidebar/SessionCard.svelte";
@@ -1028,6 +1032,138 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
       cardHost.remove();
       archive.destroy();
       ws.disconnect();
+    }
+  });
+
+  it("fails closed on multi-node propagation when source settings are unloaded, conflicted, or fail to load", async () => {
+    const localNode = makeNode({ nodeId: "node-local", role: "local" });
+    const remoteSource = makeNode({
+      nodeId: "node-remote-src",
+      name: "remote-src",
+      displayName: "Remote Src",
+      role: "node",
+    });
+    const remoteTarget = makeNode({
+      nodeId: "node-remote-dst",
+      name: "remote-dst",
+      displayName: "Remote Dst",
+      role: "node",
+    });
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+
+    const onLoad = vi.fn(async (nodeId: string): Promise<Schemas["NodeSettingsResponse"]> => {
+      if (nodeId === "node-remote-src") {
+        throw new Error("remote source unavailable");
+      }
+      return {
+        version: 2,
+        settings: { mcp: { accessMode: "full", subagentWakeMode: "steer" } },
+      };
+    });
+    const onSave = vi.fn(async (_id: string, body: Schemas["UpdateNodeSettingsRequest"]) => ({
+      version: body.expectedVersion + 1,
+      settings: body.settings,
+    }));
+
+    const controller = new RemoteNodeSettingsController({
+      isOpen: () => true,
+      getNodes: () => [localNode, remoteSource, remoteTarget],
+      getLocalNodeId: () => "node-local",
+      getPreferences: () => prefs,
+      getOnLoadNodeSettings: () => onLoad,
+      getOnSaveNodeSettings: () => onSave,
+      getOnRefreshNodes: () => undefined,
+    });
+
+    // 1. Local source not loaded yet -> fail closed without writing to targets.
+    const unloadedOutcomes = await controller.propagateSlices(
+      localNode,
+      ["node-remote-dst"],
+      ["agents_mcp"],
+    );
+    expect(unloadedOutcomes).toEqual([
+      {
+        nodeId: "node-remote-dst",
+        ok: false,
+        error: "Настройки исходного узла ещё не загружены.",
+      },
+    ]);
+    expect(onSave).not.toHaveBeenCalled();
+
+    // 2. Local source in 409 conflict -> fail closed without writing to targets.
+    prefs.serverSyncLoaded = true;
+    prefs.serverSyncNodeId = "node-local";
+    prefs.serverSyncConflict = true;
+    const conflictOutcomes = await controller.propagateSlices(
+      localNode,
+      ["node-remote-dst"],
+      ["agents_mcp"],
+    );
+    expect(conflictOutcomes[0]?.ok).toBe(false);
+    expect(conflictOutcomes[0]?.error).toContain("устарели");
+    expect(onSave).not.toHaveBeenCalled();
+
+    // 3. Remote source GET fails -> fail closed without overwriting target slices with {}.
+    const remoteFailOutcomes = await controller.propagateSlices(
+      remoteSource,
+      ["node-remote-dst"],
+      ["agents_mcp"],
+    );
+    expect(remoteFailOutcomes).toEqual([
+      {
+        nodeId: "node-remote-dst",
+        ok: false,
+        error: "remote source unavailable",
+      },
+    ]);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("defaults shareCodexAppServer to false when effectiveDefaults are omitted and localizes auto_resume_disabled", async () => {
+    expect(formatNonResumableReason("auto_resume_disabled")).toBe(
+      "автовозобновление отключено в настройках узла",
+    );
+
+    const storage = createMemoryStorage();
+    const prefs = new PreferencesStore({ storage });
+    const node = makeNode({ nodeId: "node-local", role: "local" });
+    await prefs.loadNodeSettings("node-local", {
+      getNodeSettings: vi.fn(async () => ({
+        version: 1,
+        settings: {},
+      })),
+      updateNodeSettings: vi.fn(async (_id, body) => ({
+        version: body.expectedVersion + 1,
+        settings: body.settings,
+      })),
+    });
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        nodes: [node],
+        localNodeId: node.nodeId,
+        activeNode: node,
+        initialSectionId: "agents",
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushMicrotasks();
+      const codexRow = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-harness-toggle-codex"]',
+      )!;
+      codexRow.click();
+      await flushMicrotasks();
+      const shareSwitch = document.querySelector<HTMLButtonElement>(
+        '[data-testid="settings-share-codex-app-server"]',
+      )!;
+      expect(shareSwitch.getAttribute("aria-checked")).toBe("false");
+    } finally {
+      await unmount(comp);
     }
   });
 });

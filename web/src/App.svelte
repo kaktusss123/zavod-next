@@ -3553,6 +3553,7 @@
       if (!pending || outcome.status !== "completed") return;
       if (pending.mode === "guarded_hide") {
         if (
+          app.preferences.archiveAutoAdvance &&
           app.session.activeNodeId === pending.nodeId &&
           app.session.activeSessionId === pending.sessionId
         ) {

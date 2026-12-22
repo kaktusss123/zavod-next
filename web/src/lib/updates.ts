@@ -169,6 +169,7 @@ const NON_RESUMABLE_REASON_LABELS: Readonly<Record<string, string>> = {
   archived: "сессия в архиве",
   deleted: "сессия удалена",
   no_active_runtime: "нет активного процесса исполнителя",
+  auto_resume_disabled: "автовозобновление отключено в настройках узла",
 };
 
 export function formatNonResumableReason(reason: string): string {

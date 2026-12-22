@@ -163,7 +163,7 @@
     isLocal ? preferences.localNodeEffectiveDefaults : remoteSettings?.effectiveDefaults,
   );
   const effectiveShareCodexDefault = $derived(
-    effectiveDefaults?.shareCodexAppServer ?? true,
+    effectiveDefaults?.shareCodexAppServer ?? false,
   );
   const shareCodexChecked = $derived(
     effectiveRuntime?.shareCodexAppServer ?? effectiveShareCodexDefault,

@@ -515,24 +515,50 @@ export class RemoteNodeSettingsController {
     );
   }
 
-  private readSourceSettingsSnapshot(sourceNode: NodeInfo): Schemas["NodeSettings"] {
+  private readSourceSettingsSnapshot(
+    sourceNode: NodeInfo,
+  ):
+    | { readonly ok: true; readonly settings: Schemas["NodeSettings"] }
+    | { readonly ok: false; readonly error: string } {
     if (nodeIsLocal(sourceNode, this.host.getLocalNodeId())) {
       const prefs = this.host.getPreferences();
+      if (prefs.serverSyncConflict) {
+        return {
+          ok: false,
+          error: "Настройки исходного узла устарели. Обновите их перед переносом.",
+        };
+      }
+      if (!prefs.serverSyncLoaded || prefs.serverSyncNodeId !== sourceNode.nodeId) {
+        return {
+          ok: false,
+          error: "Настройки исходного узла ещё не загружены.",
+        };
+      }
       return {
-        harnessDefaultModes: { ...prefs.harnessDefaultModes },
-        permissionRules: clonePermissionRules(prefs.permissionRules),
-        ...(prefs.autoRename ? { autoRename: { ...prefs.autoRename } } : {}),
-        ...(prefs.newSessionDefaults
-          ? { newSessionDefaults: { ...prefs.newSessionDefaults } }
-          : {}),
-        ...(prefs.triggerModel ? { triggerModel: { ...prefs.triggerModel } } : {}),
-        ...(prefs.mcp ? { mcp: { ...prefs.mcp } } : {}),
-        ...(prefs.workspace ? { workspace: { ...prefs.workspace } } : {}),
-        ...(prefs.runtime ? { runtime: { ...prefs.runtime } } : {}),
-        ...(prefs.updates ? { updates: { ...prefs.updates } } : {}),
+        ok: true,
+        settings: {
+          harnessDefaultModes: { ...prefs.harnessDefaultModes },
+          permissionRules: clonePermissionRules(prefs.permissionRules),
+          ...(prefs.autoRename ? { autoRename: { ...prefs.autoRename } } : {}),
+          ...(prefs.newSessionDefaults
+            ? { newSessionDefaults: { ...prefs.newSessionDefaults } }
+            : {}),
+          ...(prefs.triggerModel ? { triggerModel: { ...prefs.triggerModel } } : {}),
+          ...(prefs.mcp ? { mcp: { ...prefs.mcp } } : {}),
+          ...(prefs.workspace ? { workspace: { ...prefs.workspace } } : {}),
+          ...(prefs.runtime ? { runtime: { ...prefs.runtime } } : {}),
+          ...(prefs.updates ? { updates: { ...prefs.updates } } : {}),
+        },
       };
     }
-    return this.cache[sourceNode.nodeId]?.state?.settings ?? {};
+    const entry = this.cache[sourceNode.nodeId];
+    if (!entry?.state) {
+      return {
+        ok: false,
+        error: entry?.error ?? "Не удалось загрузить настройки исходного узла.",
+      };
+    }
+    return { ok: true, settings: entry.state.settings ?? {} };
   }
 
   /**
@@ -556,14 +582,22 @@ export class RemoteNodeSettingsController {
     }
     if (slices.length === 0 || targetNodeIds.length === 0) return [];
 
-    let sourceSettings = this.readSourceSettingsSnapshot(sourceNode);
     if (
       !nodeIsLocal(sourceNode, this.host.getLocalNodeId()) &&
       !this.cache[sourceNode.nodeId]?.state
     ) {
       await this.load(sourceNode.nodeId, true);
-      sourceSettings = this.readSourceSettingsSnapshot(sourceNode);
     }
+
+    const sourceSnapshot = this.readSourceSettingsSnapshot(sourceNode);
+    if (!sourceSnapshot.ok) {
+      return targetNodeIds.map((nodeId) => ({
+        nodeId,
+        ok: false,
+        error: sourceSnapshot.error,
+      }));
+    }
+    const sourceSettings = sourceSnapshot.settings;
 
     const epoch = this.closeEpoch;
     const localNodeId = this.host.getLocalNodeId();
