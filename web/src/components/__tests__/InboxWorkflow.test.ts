@@ -52,10 +52,32 @@ function makeResultSummary(id: string, updatedAt: string, overrides: Partial<Ses
   });
 }
 
+function stubNavigatorPlatform(platform: string, userAgent: string): () => void {
+  const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
+  const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent");
+  Object.defineProperty(Navigator.prototype, "platform", {
+    configurable: true,
+    get: () => platform,
+  });
+  Object.defineProperty(Navigator.prototype, "userAgent", {
+    configurable: true,
+    get: () => userAgent,
+  });
+  return () => {
+    if (origPlatform) Object.defineProperty(Navigator.prototype, "platform", origPlatform);
+    if (origUA) Object.defineProperty(Navigator.prototype, "userAgent", origUA);
+  };
+}
+
 describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, archive auto-close, background draft)", () => {
   let host: HTMLDivElement;
+  let restorePlatform: () => void;
 
   beforeEach(() => {
+    restorePlatform = stubNavigatorPlatform(
+      "MacIntel",
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+    );
     host = document.createElement("div");
     document.body.appendChild(host);
     window.history.replaceState(null, "", "/");
@@ -63,6 +85,7 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
 
   afterEach(() => {
     host.remove();
+    restorePlatform();
     vi.restoreAllMocks();
   });
 
@@ -688,6 +711,24 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
       );
       await flushAll();
 
+      // Server emits shell.delta with status: "error" for bg-retry (real server behavior on not_sent);
+      // the background launch error alert and Retry button MUST stay visible rather than being auto-dismissed.
+      stores.shell.handleFrame({
+        type: "shell.snapshot",
+        nodeId: "node-local",
+        nodeEpoch: "epoch-1",
+        seq: 10,
+        items: [
+          makeSummary({
+            id: "bg-retry",
+            title: "Retry task",
+            status: "error",
+            updatedAt: "2026-12-06T00:05:00Z",
+          }),
+        ],
+      });
+      await flushAll();
+
       const retryCmdId = stores.firstSend.backgroundLaunches[0]!.createCommandId;
       expect(submitInput).toHaveBeenCalledTimes(1);
       const firstInputCmdId = submitInput.mock.calls[0][2];
@@ -727,6 +768,94 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
       ).not.toBeNull();
     } finally {
       unmount(component);
+    }
+  });
+
+  it("keeps an errored session green across HTTP dispatching handoff and supports Ctrl+E/Ctrl+Enter on non-Mac", async () => {
+    const restoreLinux = stubNavigatorPlatform(
+      "Linux x86_64",
+      "Mozilla/5.0 (X11; Linux x86_64)",
+    );
+    const req1 = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
+    const submitInput = vi
+      .fn<ZavodApi["submitInput"]>()
+      .mockReturnValueOnce(req1.promise);
+    const patchSession = vi
+      .fn<ZavodApi["patchSession"]>()
+      .mockResolvedValue(
+        makeSession({ id: "s2", archivedAt: "2026-12-06T02:00:00Z", archiveRevision: 11 }),
+      );
+
+    const stores = createTestStores({ submitInput, patchSession });
+    stores.shell.handleFrame({
+      type: "shell.snapshot",
+      nodeId: "node-local",
+      nodeEpoch: "epoch-1",
+      seq: 10,
+      items: [
+        makeSummary({
+          id: "err-1",
+          title: "Errored task",
+          status: "error",
+          updatedAt: "2026-12-06T03:00:00Z",
+        }),
+        makeResultSummary("s2", "2026-12-06T02:00:00Z"),
+      ],
+    });
+    activateSession(stores, [], { id: "err-1", title: "Errored task", status: "error" });
+
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      const ta = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      ta.focus();
+      ta.value = "Retry errored task";
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+
+      // On Linux/Windows, Ctrl+Enter sends and advances to s2
+      ta.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(stores.session.activeSessionId).toBe("s2");
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-err-1"]')?.getAttribute("data-tone"),
+      ).toBe("running");
+
+      // Phase 1 resolves with dispatching before shell.delta arrives: err-1 MUST stay green (not snap back to error)
+      req1.resolve({
+        commandId: submitInput.mock.calls[0][2],
+        mode: "send",
+        accepted: true,
+        replayed: false,
+        deliveryAttemptId: "att-err-1",
+        deliveryState: "dispatching",
+      });
+      await flushAll();
+      expect(
+        host.querySelector('[data-testid="session-card-node-local-err-1"]')?.getAttribute("data-tone"),
+      ).toBe("running");
+
+      // Deliver s2's snapshot (as WS would after selecting s2) and press Ctrl+E on Linux/Windows
+      activateSession(stores, [], { id: "s2", title: "Ready s2", status: "idle" });
+      await flushAll();
+      const ta2 = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      ta2.focus();
+      ta2.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "e", code: "KeyE", ctrlKey: true, bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(patchSession).toHaveBeenCalledTimes(1);
+      expect(stores.session.activeSessionId).toBeNull();
+    } finally {
+      unmount(component);
+      restoreLinux();
     }
   });
 });

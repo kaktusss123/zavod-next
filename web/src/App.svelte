@@ -1819,6 +1819,7 @@
           : null),
     );
     recordOptimisticDispatched(info.nodeId, info.sessionId, {
+      baselineStatus: rawSummary?.status ?? null,
       baselineResultTurnId: rawSummary?.result?.turnId ?? null,
       baselineUpdatedAt: rawSummary?.updatedAt ?? null,
       wasArchived,

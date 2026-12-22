@@ -1111,7 +1111,7 @@ export class FirstSendStore {
           toDismiss.push(launch.createCommandId);
         } else if (
           launch.phase === "error" &&
-          (summary.status !== "idle" ||
+          ((summary.status !== "idle" && summary.status !== "error") ||
             Boolean(summary.result) ||
             summary.archive?.blockedBy === "delivery")
         ) {

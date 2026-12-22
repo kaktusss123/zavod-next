@@ -32,6 +32,7 @@ export function isInboxSessionTone(tone: SessionTone): boolean {
 }
 
 export interface OptimisticDispatchedEntry {
+  readonly baselineStatus: SessionSummary["status"] | null;
   readonly baselineResultTurnId: string | null;
   readonly baselineUpdatedAt: string | null;
   readonly wasArchived: boolean;
@@ -70,7 +71,16 @@ export function hasShellAdvancedSinceSend(
   item: SessionSummary,
   entry: OptimisticDispatchedEntry,
 ): boolean {
-  if (item.status !== "idle") return true;
+  if (
+    item.status === "running" ||
+    item.status === "stopping" ||
+    item.status === "waiting_input"
+  ) {
+    return true;
+  }
+  if (entry.baselineStatus !== null && item.status !== entry.baselineStatus) {
+    return true;
+  }
   if (item.archive?.blockedBy === "delivery") return true;
   if ((item.result?.turnId ?? null) !== entry.baselineResultTurnId) return true;
   if (
