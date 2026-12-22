@@ -1,7 +1,10 @@
 <script lang="ts">
   import {
     DEFAULT_NOTIFICATION_EVENTS,
+    dispatchBrowserNotification,
     getBrowserNotificationPermission,
+    playSubtleNotificationChime,
+    primeNotificationAudio,
     requestBrowserNotificationPermission,
     type NotificationEvents,
   } from "../../lib/backgroundNotifications.js";
@@ -54,6 +57,22 @@
     getBrowserNotificationPermission(),
   );
   let requestingPermission = $state(false);
+  let testingNotification = $state(false);
+  let testFeedback = $state<{
+    readonly tone: "info" | "warning";
+    readonly text: string;
+  } | null>(null);
+
+  $effect(() => {
+    if (typeof window === "undefined") return;
+    const syncPermission = () => {
+      permissionState = getBrowserNotificationPermission();
+    };
+    window.addEventListener("focus", syncPermission);
+    return () => {
+      window.removeEventListener("focus", syncPermission);
+    };
+  });
 
   const busyOptions: readonly SegmentedOption<BusySubmitPreference>[] = [
     { value: "steer", label: "Уточнить сейчас", testId: "pref-busy-steer" },
@@ -120,12 +139,14 @@
   async function handleNotificationsToggle(next: boolean): Promise<void> {
     const prev = preferences.notificationsEnabled;
     if (prev === next) return;
+    testFeedback = null;
     preferences.setNotificationsEnabled(next);
     onNotifySingleChange(
       "Сохранено",
       `Уведомления в фоне: ${next ? "включены" : "выключены"}`,
       { field: "notificationsEnabled", previousValue: prev, expectedValue: next },
     );
+    permissionState = getBrowserNotificationPermission();
     if (next && permissionState === "default") {
       requestingPermission = true;
       try {
@@ -157,12 +178,106 @@
   function handleSoundToggle(next: boolean): void {
     const prev = preferences.notificationsSound;
     if (prev === next) return;
+    testFeedback = null;
+    if (next) {
+      primeNotificationAudio();
+    }
     preferences.setNotificationsSound(next);
     onNotifySingleChange(
       "Сохранено",
       `Тихий звук уведомлений: ${next ? "включён" : "выключен"}`,
       { field: "notificationsSound", previousValue: prev, expectedValue: next },
     );
+  }
+
+  async function handleTestNotification(): Promise<void> {
+    const wantNotify = preferences.notificationsEnabled;
+    const wantSound = preferences.notificationsSound;
+    if (!wantNotify && !wantSound) return;
+
+    testingNotification = true;
+    testFeedback = null;
+    try {
+      // Prime audio synchronously inside the click gesture before any awaited
+      // permission prompt can consume transient user activation.
+      if (wantSound) {
+        primeNotificationAudio();
+      }
+
+      let currentPermission = getBrowserNotificationPermission();
+      if (wantNotify && currentPermission === "default") {
+        currentPermission = await requestBrowserNotificationPermission();
+      }
+      permissionState = currentPermission;
+
+      const soundPlayed = wantSound
+        ? await playSubtleNotificationChime("waiting_input")
+        : false;
+
+      const notificationSent = wantNotify
+        ? dispatchBrowserNotification(
+            {
+              nodeId: "test",
+              sessionId: "preview",
+              title: "ZAVOD",
+              kind: "waiting_input",
+              body: "Тестовое уведомление — доставка работает",
+            },
+            { notify: true, sound: false },
+          )
+        : false;
+
+      if (wantNotify && wantSound) {
+        if (notificationSent && soundPlayed) {
+          testFeedback = {
+            tone: "info",
+            text: "Отправлено тестовое уведомление и воспроизведён звук.",
+          };
+        } else if (notificationSent) {
+          testFeedback = {
+            tone: "warning",
+            text: "Уведомление отправлено, но браузер не дал воспроизвести звук.",
+          };
+        } else if (soundPlayed) {
+          testFeedback = {
+            tone: "warning",
+            text:
+              currentPermission === "denied"
+                ? "Звук воспроизведён, но системные уведомления заблокированы браузером."
+                : "Звук воспроизведён, но системные уведомления недоступны в этом браузере.",
+          };
+        } else {
+          testFeedback = {
+            tone: "warning",
+            text:
+              currentPermission === "denied"
+                ? "Браузер заблокировал уведомления и не дал воспроизвести звук."
+                : "Не удалось отправить уведомление и воспроизвести звук.",
+          };
+        }
+      } else if (wantNotify) {
+        testFeedback = notificationSent
+          ? { tone: "info", text: "Отправлено тестовое уведомление." }
+          : {
+              tone: "warning",
+              text:
+                currentPermission === "denied"
+                  ? "Браузер заблокировал уведомления для этого адреса — разрешите их в настройках сайта."
+                  : currentPermission === "unsupported"
+                    ? "Системные уведомления не поддерживаются этим браузером."
+                    : "Не удалось отправить уведомление — подтвердите разрешение в браузере.",
+            };
+      } else {
+        testFeedback = soundPlayed
+          ? { tone: "info", text: "Воспроизведён тестовый звук." }
+          : {
+              tone: "warning",
+              text: "Не удалось воспроизвести звук — проверьте настройки звука браузера.",
+            };
+      }
+    } finally {
+      testingNotification = false;
+    }
   }
 
   async function handleRequestPermission(): Promise<void> {
@@ -243,9 +358,22 @@
   </SettingsSection>
 
   <SettingsSection title="Уведомления в фоне">
+    {#snippet action()}
+      <Button
+        variant="ghost"
+        size="xs"
+        disabled={testingNotification || (!preferences.notificationsEnabled && !preferences.notificationsSound)}
+        data-testid="settings-notifications-test-btn"
+        onclick={() => void handleTestNotification()}
+      >
+        <Icon name="bell" size={12} />
+        <span>Проверить</span>
+      </Button>
+    {/snippet}
+
     <SettingsRow
       title="Системные уведомления"
-      description="Когда вкладка свёрнута и в задаче наступило выбранное событие."
+      description="Когда вкладка в фоне или окно не в фокусе и в задаче наступило выбранное событие."
       fieldId="notificationsEnabled"
       highlighted={highlightedField === "notificationsEnabled"}
       modified={preferences.notificationsEnabled}
@@ -335,7 +463,7 @@
 
     <SettingsRow
       title="Тихий звуковой сигнал"
-      description="Короткий мягкий тон в фоновой вкладке. Работает и без системных уведомлений."
+      description="Короткий мягкий тон, когда вкладка в фоне или окно не в фокусе. Работает и без системных уведомлений."
       fieldId="notificationsSound"
       highlighted={highlightedField === "notificationsSound"}
       modified={preferences.notificationsSound}
@@ -354,5 +482,17 @@
         />
       {/snippet}
     </SettingsRow>
+
+    {#if testFeedback}
+      <div
+        role="status"
+        data-testid="settings-notifications-test-feedback"
+        class="px-4 py-2.5 text-xs {testFeedback.tone === 'warning'
+          ? 'bg-status-warning-soft/35 text-text-secondary'
+          : 'bg-bg-elevated/60 text-text-secondary'}"
+      >
+        {testFeedback.text}
+      </div>
+    {/if}
   </SettingsSection>
 </div>
