@@ -552,6 +552,57 @@ describe("toolPresentation", () => {
     expect(extractSkillRead(codexListFilesDeferred)).toBeNull();
     expect(resolveToolDisplayCategory(codexListFilesDeferred)).toBe("read");
 
+    // Codex single-action bash with type="unknown" (e.g. piped `cat | head`) keeps live/deferred parity.
+    const codexUnknownLive = makeTool({
+      category: "bash",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      summary: "/bin/zsh -lc \"cat ~/.agents/skills/simple-design/SKILL.md | head -n 120\"",
+      rawArguments: JSON.stringify({
+        command: "/bin/zsh -lc \"cat ~/.agents/skills/simple-design/SKILL.md | head -n 120\"",
+        cwd: "/Users/dev/repos/zavod-next",
+        actions: [
+          {
+            type: "unknown",
+            command: "cat ~/.agents/skills/simple-design/SKILL.md | head -n 120",
+          },
+        ],
+      }),
+    });
+    const codexUnknownDeferred = makeTool({
+      category: "bash",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      detailsDeferred: true,
+      summary: "/bin/zsh -lc \"cat ~/.agents/skills/simple-design/SKILL.md | head -n 120\"",
+    });
+    expect(extractSkillRead(codexUnknownLive)?.name).toBe("simple-design");
+    expect(extractSkillRead(codexUnknownDeferred)).toEqual(extractSkillRead(codexUnknownLive));
+    expect(resolveToolDisplayCategory(codexUnknownLive)).toBe("skill");
+    expect(resolveToolDisplayCategory(codexUnknownDeferred)).toBe("skill");
+
+    // Codex single-action read with bare relative path="SKILL.md" resolves cd target from rec.command.
+    const codexRelativeRead = makeTool({
+      category: "read",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      summary: "cd ~/.agents/skills/interface-design && cat SKILL.md",
+      rawArguments: JSON.stringify({
+        command: "cd ~/.agents/skills/interface-design && cat SKILL.md",
+        cwd: "/Users/dev/repos/zavod-next",
+        actions: [
+          {
+            type: "read",
+            command: "cat SKILL.md",
+            name: "SKILL.md",
+            path: "SKILL.md",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexRelativeRead)?.name).toBe("interface-design");
+    expect(formatToolStation(codexRelativeRead).verb).toBe("SKILL");
+
     // Codex multi-action bash command starting with SKILL.md must NOT collapse into a single SKILL read.
     const codexMultiActionBash = makeTool({
       category: "bash",

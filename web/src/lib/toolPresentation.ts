@@ -1383,45 +1383,60 @@ export function extractToolEditDiff(tool: XRayToolCall): ToolEditDiffPreview | n
   return null;
 }
 
-function extractRawArgField(rawArguments: string | undefined, keys: readonly string[]): string | null {
+function parseRawArgsObject(rawArguments: string | undefined): Record<string, unknown> | null {
   if (!rawArguments) return null;
+  const trimmed = rawArguments.trim();
+  if (!trimmed.startsWith("{")) return null;
   try {
-    const parsed: unknown = JSON.parse(rawArguments);
+    const parsed: unknown = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const record = parsed as Record<string, unknown>;
-    // Prefer Codex `actions[0].command` when available because it already contains
-    // the unwrapped inner script without outer `zsh -lc "..."` quoting.
-    if (Array.isArray(record.actions) && record.actions.length > 0) {
-      const firstAction = record.actions[0];
-      if (firstAction && typeof firstAction === "object" && !Array.isArray(firstAction)) {
-        const actionCmd = (firstAction as Record<string, unknown>).command;
-        if (typeof actionCmd === "string" && actionCmd.trim()) {
-          return actionCmd.trim();
-        }
-      }
-    }
-    for (const key of keys) {
-      const val = record[key];
-      if (typeof val === "string" && val.trim()) return val.trim();
-      if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === "string")) {
-        const arr = val as string[];
-        // Handle argv shell wrapper arrays like ["/bin/zsh", "-lc", "export ...; git status"]
-        if (
-          arr.length >= 3 &&
-          /^(?:\/[^\s]+\/)?(?:ba|z|da|k|a)?sh$/.test(arr[0] ?? "") &&
-          /^-[A-Za-z]*c[A-Za-z]*$/.test(arr[1] ?? "") &&
-          (arr[2] ?? "").trim()
-        ) {
-          return arr[2]!.trim();
-        }
-        const joined = arr.join(" ").trim();
-        if (joined) return joined;
-      }
-    }
+    return parsed as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+function extractObjectStringOrArgv(
+  rec: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | null {
+  if (!rec) return null;
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+    if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === "string")) {
+      const arr = val as string[];
+      // Handle argv shell wrapper arrays like ["/bin/zsh", "-lc", "export ...; git status"]
+      if (
+        arr.length >= 3 &&
+        /^(?:\/[^\s]+\/)?(?:ba|z|da|k|a)?sh$/.test(arr[0] ?? "") &&
+        /^-[A-Za-z]*c[A-Za-z]*$/.test(arr[1] ?? "") &&
+        (arr[2] ?? "").trim()
+      ) {
+        return arr[2]!.trim();
+      }
+      const joined = arr.join(" ").trim();
+      if (joined) return joined;
+    }
+  }
   return null;
+}
+
+function extractRawArgField(rawArguments: string | undefined, keys: readonly string[]): string | null {
+  const record = parseRawArgsObject(rawArguments);
+  if (!record) return null;
+  // Prefer Codex `actions[0].command` when available because it already contains
+  // the unwrapped inner script without outer `zsh -lc "..."` quoting.
+  if (Array.isArray(record.actions) && record.actions.length > 0) {
+    const firstAction = record.actions[0];
+    if (firstAction && typeof firstAction === "object" && !Array.isArray(firstAction)) {
+      const actionCmd = (firstAction as Record<string, unknown>).command;
+      if (typeof actionCmd === "string" && actionCmd.trim()) {
+        return actionCmd.trim();
+      }
+    }
+  }
+  return extractObjectStringOrArgv(record, keys);
 }
 
 export function formatToolOutputText(raw: string | undefined): string | null {
@@ -1623,44 +1638,6 @@ export function parseSkillPath(rawPath: string): SkillReadInfo | null {
   };
 }
 
-function parseRawArgsObject(rawArguments: string | undefined): Record<string, unknown> | null {
-  if (!rawArguments) return null;
-  const trimmed = rawArguments.trim();
-  if (!trimmed.startsWith("{")) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-function extractObjectStringOrArgv(
-  rec: Record<string, unknown> | null,
-  keys: readonly string[],
-): string | null {
-  if (!rec) return null;
-  for (const key of keys) {
-    const val = rec[key];
-    if (typeof val === "string" && val.trim()) return val.trim();
-    if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === "string")) {
-      const arr = val as string[];
-      if (
-        arr.length >= 3 &&
-        /^(?:\/[^\s]+\/)?(?:ba|z|da|k|a)?sh$/.test(arr[0] ?? "") &&
-        /^-[A-Za-z]*c[A-Za-z]*$/.test(arr[1] ?? "") &&
-        (arr[2] ?? "").trim()
-      ) {
-        return arr[2]!.trim();
-      }
-      const joined = arr.join(" ").trim();
-      if (joined) return joined;
-    }
-  }
-  return null;
-}
-
 const SHELL_TOOL_NAMES = new Set(["bash", "shell", "sh", "run_command"]);
 
 function extractShellSkillReadPath(rawCommand: string, cwd?: string): string | null {
@@ -1775,19 +1752,37 @@ export function extractSkillRead(tool: XRayToolCall): SkillReadInfo | null {
   const effectiveCwd =
     rec && typeof rec.cwd === "string" && rec.cwd.trim() ? rec.cwd.trim() : tool.cwd;
 
-  // Codex commandExecution payloads include structured `actions`. A command with
-  // multiple actions or a non-read action (e.g. `listFiles`) is never a single skill read.
+  // Codex commandExecution payloads include structured `actions`. Multi-action
+  // commands and explicit `listFiles`/`search` actions are never single skill reads;
+  // single `read` or shell-typed actions (e.g. `unknown` for piped `cat | head`)
+  // fall back to full command parsing so live, deferred, and hydrated views agree.
   if (rec && Array.isArray(rec.actions) && rec.actions.length > 0) {
     if (rec.actions.length === 1) {
       const action = rec.actions[0];
       if (action && typeof action === "object" && !Array.isArray(action)) {
         const actionRec = action as Record<string, unknown>;
-        if (actionRec.type === "read") {
-          if (typeof actionRec.path === "string" && actionRec.path.trim()) {
+        const actionType = typeof actionRec.type === "string" ? actionRec.type : "";
+        if (actionType !== "listFiles" && actionType !== "search") {
+          if (actionType === "read" && typeof actionRec.path === "string" && actionRec.path.trim()) {
             result = parseSkillPath(resolveRelativePath(effectiveCwd, actionRec.path.trim()));
-          } else if (typeof actionRec.command === "string" && actionRec.command.trim()) {
-            const shellPath = extractShellSkillReadPath(actionRec.command.trim(), effectiveCwd);
-            if (shellPath) result = parseSkillPath(shellPath);
+          }
+          if (!result) {
+            const fullCmd = extractObjectStringOrArgv(rec, [
+              "command",
+              "cmd",
+              "CommandLine",
+              "script",
+              "argv",
+            ]);
+            const actionCmd =
+              typeof actionRec.command === "string" && actionRec.command.trim()
+                ? actionRec.command.trim()
+                : null;
+            const cmd = fullCmd ?? actionCmd;
+            if (cmd) {
+              const shellPath = extractShellSkillReadPath(cmd, effectiveCwd);
+              if (shellPath) result = parseSkillPath(shellPath);
+            }
           }
         }
       }
