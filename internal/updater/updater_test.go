@@ -2502,16 +2502,20 @@ func TestUpdaterRejectsTokenHostMismatchHTTPSDowngradeAndEdgeRollback(t *testing
 		t.Fatal("expected HTTP asset URL downgrade to fail")
 	}
 
-	// 3. Default HTTP client CheckRedirect blocks HTTPS -> HTTP downgrade.
+	// 3. Default HTTP client CheckRedirect blocks direct and multi-hop HTTPS -> HTTP downgrades.
 	client := newDefaultHTTPClient(5 * time.Second)
+	fromHTTP, _ := http.NewRequest(http.MethodGet, "http://api.github.com/repos/org/repo", nil)
 	fromHTTPS, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/org/repo", nil)
 	fromHTTPS.Header.Set("Authorization", "Bearer secret")
 	toHTTP, _ := http.NewRequest(http.MethodGet, "http://api.github.com/repos/org/repo", nil)
 	if err := client.CheckRedirect(toHTTP, []*http.Request{fromHTTPS}); err == nil {
 		t.Fatal("expected CheckRedirect to reject HTTPS -> HTTP downgrade")
 	}
+	if err := client.CheckRedirect(toHTTP, []*http.Request{fromHTTP, fromHTTPS}); err == nil {
+		t.Fatal("expected CheckRedirect to reject HTTP -> HTTPS -> HTTP downgrade")
+	}
 
-	// 4. Edge channel marks a release built earlier than current binary as a downgrade.
+	// 4. Edge channel marks a release built earlier than current binary (or lacking timestamps) as a downgrade.
 	svc := New(Config{
 		Repo:     "org/repo",
 		ExecPath: makeFakeExec(t, "current"),
@@ -2526,25 +2530,33 @@ func TestUpdaterRejectsTokenHostMismatchHTTPSDowngradeAndEdgeRollback(t *testing
 	})
 	defer func() { _ = svc.Close() }()
 
-	rel, err := svc.evaluateAvailability(domain.UpdateChannelEdge, &fetchedRelease{
-		release: githubRelease{
-			TagName: "edge",
-			Assets: []githubAsset{
-				{Name: "zavod-linux-amd64"},
-				{Name: "SHA256SUMS"},
+	for _, tc := range []struct {
+		name    string
+		builtAt string
+	}{
+		{"older edge release", "2026-06-01T12:00:00Z"},
+		{"edge release missing timestamp", ""},
+	} {
+		rel, err := svc.evaluateAvailability(domain.UpdateChannelEdge, &fetchedRelease{
+			release: githubRelease{
+				TagName: "edge",
+				Assets: []githubAsset{
+					{Name: "zavod-linux-amd64"},
+					{Name: "SHA256SUMS"},
+				},
 			},
-		},
-		info: domain.UpdateRelease{
-			Tag:     "edge",
-			Version: "edge",
-			Commit:  commitOld,
-			BuiltAt: "2026-06-01T12:00:00Z",
-		},
-	})
-	if err != nil {
-		t.Fatalf("evaluateAvailability: %v", err)
-	}
-	if rel == nil || !rel.IsDowngrade {
-		t.Fatalf("expected older edge release to set IsDowngrade=true, got %+v", rel)
+			info: domain.UpdateRelease{
+				Tag:     "edge",
+				Version: "edge",
+				Commit:  commitOld,
+				BuiltAt: tc.builtAt,
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: evaluateAvailability: %v", tc.name, err)
+		}
+		if rel == nil || !rel.IsDowngrade {
+			t.Fatalf("%s: expected IsDowngrade=true, got %+v", tc.name, rel)
+		}
 	}
 }

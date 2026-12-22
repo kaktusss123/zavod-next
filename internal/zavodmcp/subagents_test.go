@@ -12,6 +12,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/engine"
+	"github.com/kaktusss123/zavod-next/internal/store"
+	"github.com/kaktusss123/zavod-next/internal/transport"
+	"github.com/kaktusss123/zavod-next/internal/workspace"
 	"github.com/kaktusss123/zavod-next/internal/zavodmcp"
 )
 
@@ -25,6 +29,14 @@ func (r *fakeRemoteRouter) ResolveNodeID(ctx context.Context, nodeID string) (st
 		return r.remoteNode.NodeID, false, nil
 	}
 	return r.SessionRouter.ResolveNodeID(ctx, nodeID)
+}
+
+func (r *fakeRemoteRouter) ListNodes(ctx context.Context, refresh bool) (string, []domain.NodeInfo, error) {
+	localID, nodes, err := r.SessionRouter.ListNodes(ctx, refresh)
+	if err != nil {
+		return "", nil, err
+	}
+	return localID, append(nodes, r.remoteNode), nil
 }
 
 func (r *fakeRemoteRouter) ListKnownNodes(ctx context.Context) (string, []domain.NodeInfo, error) {
@@ -534,18 +546,119 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 		}
 	}
 
-	// 2. Creating a session with escalated unrestricted permissionMode is forbidden.
-	for _, mode := range []string{"never", domain.PermissionModeZavodAutoApprove} {
+	// 2. Creating a session with escalated or unadvertised permissionMode is rejected.
+	for _, mode := range []string{"never", domain.PermissionModeZavodAutoApprove, "full-access", "AUTO", "workspace-write", "full"} {
 		errMsg := callMCPError(t, ctx, client, "zavod_create_session", map[string]any{
 			"harness":        "codex",
 			"permissionMode": mode,
 		})
-		if !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
-			t.Fatalf("create permissionMode=%q error = %q, want forbidden", mode, errMsg)
+		low := strings.ToLower(errMsg)
+		if !strings.Contains(low, "forbidden") && !strings.Contains(low, "permission") && !strings.Contains(low, "unsupported") {
+			t.Fatalf("create permissionMode=%q error = %q, want forbidden/unsupported", mode, errMsg)
 		}
 	}
 
-	// 3. A subagent session cannot escape lineage/depth via kind="standard".
+	// 3. Realistic Codex capabilities with empty DefaultPermissionMode + unprompted pi:
+	//    read-only caller cannot escalate via aliases/case/empty default or by switching to pi,
+	//    and omitting permissionMode clamps safely to read-only.
+	dataDir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dataDir, "zavod.sqlite"), store.WithNodeID("local-codex-sec"), store.WithNodeEpoch("ep-sec"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	codexDrv := &mcpFakeDriver{
+		name: "codex",
+		caps: &domain.Capabilities{
+			Harness:               "codex",
+			Availability:          domain.HarnessReady,
+			DefaultPermissionMode: "",
+			PermissionModes:       []string{"read-only", "on-request", "auto", "never"},
+			PermissionModeKinds: map[string]domain.PermissionModeKind{
+				"read-only":  domain.PermissionModeKindReadOnly,
+				"on-request": domain.PermissionModeKindWorkspaceOnRequest,
+				"auto":       domain.PermissionModeKindAutomatic,
+				"never":      domain.PermissionModeKindUnrestricted,
+			},
+		},
+	}
+	piDrv := &mcpFakeDriver{
+		name: "pi",
+		caps: &domain.Capabilities{
+			Harness:      "pi",
+			Availability: domain.HarnessReady,
+		},
+	}
+	eng, err := engine.New(engine.Config{
+		DataDir:   dataDir,
+		NodeName:  "Codex Sec",
+		NodeRole:  domain.NodeRoleLocal,
+		Store:     st,
+		Workspace: workspace.New(dataDir),
+		Drivers:   map[string]domain.HarnessDriver{"codex": codexDrv, "pi": piDrv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	srv, err := transport.NewServer(transport.Config{Engine: eng, AuthStore: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+
+	roCallerRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:          "Read-Only Caller",
+		Harness:        "codex",
+		PermissionMode: "read-only",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBridge, err := zavodmcp.Listen(nil, st.GetSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roBridge.SetRouter(srv.NodeRouter)
+	roBridge.SetSubagentCoordinator(srv.Subagents)
+	t.Cleanup(roBridge.Close)
+	roClient := connectMCPClientForSession(t, ctx, roCallerRes.Session.WorkspaceDir, roBridge.Path)
+
+	for _, mode := range []string{"full-access", "AUTO", "workspace-write", "on-request", "auto", "never"} {
+		errMsg := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+			"harness":        "codex",
+			"permissionMode": mode,
+		})
+		low := strings.ToLower(errMsg)
+		if !strings.Contains(low, "forbidden") && !strings.Contains(low, "unsupported") && !strings.Contains(low, "permission") {
+			t.Fatalf("read-only create mode=%q error = %q, want forbidden/unsupported", mode, errMsg)
+		}
+	}
+	if piErr := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+		"harness": "pi",
+	}); !strings.Contains(strings.ToLower(piErr), "forbidden") && !strings.Contains(strings.ToLower(piErr), "permission") {
+		t.Fatalf("read-only -> pi error = %q, want forbidden", piErr)
+	}
+	var clampedResp struct {
+		Session struct {
+			ID string `json:"id"`
+		} `json:"session"`
+	}
+	callMCPJSON(t, ctx, roClient, "zavod_create_session", map[string]any{
+		"harness": "codex",
+	}, &clampedResp)
+	clampedSess, err := st.GetSession(ctx, clampedResp.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clampedSess.PermissionMode != "read-only" {
+		t.Fatalf("omitted permissionMode for read-only caller resolved to %q, want read-only", clampedSess.PermissionMode)
+	}
+
+	// 4. A subagent session cannot escape lineage/depth via kind="standard".
 	var subResp struct {
 		Session struct {
 			ID           string `json:"id"`

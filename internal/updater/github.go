@@ -127,8 +127,10 @@ func newDefaultHTTPClient(timeout time.Duration) *http.Client {
 				return errors.New("stopped after 10 redirects")
 			}
 			if len(via) > 0 {
-				if strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-					return errors.New("refusing redirect downgrade from HTTPS")
+				for _, prev := range via {
+					if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+						return errors.New("refusing redirect downgrade from HTTPS")
+					}
 				}
 				// Never forward GitHub API tokens across host or scheme boundaries (e.g. S3 presigned URLs).
 				if !strings.EqualFold(req.URL.Host, via[0].URL.Host) || !strings.EqualFold(req.URL.Scheme, via[0].URL.Scheme) {

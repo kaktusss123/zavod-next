@@ -98,7 +98,7 @@ type controlSessionInput struct {
 	ModelID        *string `json:"modelId,omitempty" jsonschema:"New model ID (only valid with action='patch'; exact id from zavod_list_nodes, applied on the next turn)."`
 	ThinkingLevel  *string `json:"thinkingLevel,omitempty" jsonschema:"New thinking level (only valid with action='patch')."`
 	ServiceTier    *string `json:"serviceTier,omitempty" jsonschema:"New service tier (only valid with action='patch')."`
-	PermissionMode *string `json:"permissionMode,omitempty" jsonschema:"New permission mode (only valid with action='patch')."`
+	PermissionMode *string `json:"permissionMode,omitempty" jsonschema:"Rejected with forbidden: permissionMode cannot be changed via MCP."`
 }
 
 type mcpModelSummary struct {
@@ -807,13 +807,26 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 		return mcpCreateSessionResponse{}, err
 	}
 
-	localID, nodes, listErr := router.ListKnownNodes(ctx)
+	localID, nodes, listErr := router.ListNodes(ctx, false)
 	if listErr != nil {
 		return mcpCreateSessionResponse{}, listErr
 	}
 	callerCaps := findHarnessCapabilities(nodes, localID, deps.caller.Harness)
 	targetCaps := findHarnessCapabilities(nodes, targetNodeID, harness)
 	requestedMode := strings.TrimSpace(args.PermissionMode)
+	if requestedMode == "" {
+		if len(targetCaps.PermissionModes) > 0 {
+			if strings.TrimSpace(targetCaps.DefaultPermissionMode) == "" ||
+				domain.PermissionModeExceeds("", targetCaps, deps.caller.PermissionMode, callerCaps) {
+				requestedMode = domain.ResolveHandoffPermissionMode("", deps.caller.PermissionMode, callerCaps, targetCaps)
+			}
+		} else if strings.EqualFold(targetCaps.Harness, deps.caller.Harness) {
+			requestedMode = strings.TrimSpace(deps.caller.PermissionMode)
+		}
+	}
+	if requestedMode != "" && len(targetCaps.PermissionModes) > 0 && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
+		return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported permissionMode %q for harness %q", domain.ErrBadRequest, requestedMode, harness)
+	}
 	if domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {
 		return mcpCreateSessionResponse{}, fmt.Errorf("%w: permissionMode %q exceeds caller session permission level", domain.ErrForbidden, requestedMode)
 	}

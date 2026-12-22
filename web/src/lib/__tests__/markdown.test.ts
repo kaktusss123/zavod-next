@@ -329,6 +329,28 @@ describe("renderMarkdown", () => {
     expect(frag.textContent).toContain("raw");
   });
 
+  it("strips zero-click HTML resource attributes while preserving GFM task checkboxes", () => {
+    const input = [
+      '<input type="image" src="https://evil.example/leak.png" alt="btn">',
+      '<table background="https://evil.example/tbl.png"><tr><td background="/api/auth/redeem?token=abc">cell</td></tr></table>',
+      '<button formaction="https://evil.example/steal">go</button>',
+      "- [x] Done item",
+      "- [ ] Todo item",
+    ].join("\n\n");
+
+    const html = renderMarkdown(input);
+    const frag = parseHtml(html);
+
+    expect(html.toLowerCase()).not.toContain("evil.example");
+    expect(html.toLowerCase()).not.toContain("/api/auth/redeem");
+    expect(frag.querySelector("[src], [srcset], [background], [poster], [action], [formaction]")).toBeNull();
+
+    const checkboxes = frag.querySelectorAll('input[type="checkbox"]');
+    expect(checkboxes).toHaveLength(2);
+    expect((checkboxes[0] as HTMLInputElement).checked).toBe(true);
+    expect((checkboxes[1] as HTMLInputElement).checked).toBe(false);
+  });
+
   it("preserves safe relative, hash anchor, and mailto links without target=_blank", () => {
     const input = [
       "[Guide](/docs/guide)",

@@ -460,10 +460,12 @@ func buildEnvFromConfig(cfg domain.NodeForgeConfig, provider domain.ForgeProvide
 }
 
 func isScrubbedForgeEnvKey(key string) bool {
+	if domain.IsDangerousExecEnvKey(key) {
+		return true
+	}
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	for _, prefix := range []string{
 		"ZAVOD_", "AWS_", "OPENAI_", "ANTHROPIC_", "GEMINI_", "ATLASSIAN_",
-		"LD_", "DYLD_",
 	} {
 		if strings.HasPrefix(upper, prefix) {
 			return true
@@ -474,12 +476,7 @@ func isScrubbedForgeEnvKey(key string) bool {
 			return true
 		}
 	}
-	switch upper {
-	case "BASH_ENV", "ENV", "IFS", "CDPATH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 func isProxyEnvVar(upper string) bool {

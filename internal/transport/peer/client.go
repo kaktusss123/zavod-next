@@ -343,27 +343,42 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 	negotiatedHistoryPages := ackInfo.HistoryPages && ackInfo.BinaryFrames && historyPages
 	negotiatedFileStreams := ackInfo.FileStreams && ackInfo.BinaryFrames
 
-	if ackInfo.NodeInfo != nil {
-		remoteID := strings.TrimSpace(ackInfo.NodeInfo.NodeID)
-		if strings.EqualFold(remoteID, "local") {
+	var remoteInfo domain.NodeInfo
+	hasRemoteInfo := ackInfo.NodeInfo != nil
+	if hasRemoteInfo {
+		remoteInfo = *ackInfo.NodeInfo
+		remoteInfo.NodeID = strings.TrimSpace(remoteInfo.NodeID)
+		remoteInfo.Name = strings.TrimSpace(remoteInfo.Name)
+		if strings.EqualFold(remoteInfo.NodeID, "local") {
 			_ = conn.Close(websocket.StatusPolicyViolation, "reserved remote node id")
-			return fmt.Errorf("%w: remote hub advertised reserved nodeId %q", domain.ErrBadRequest, remoteID)
+			return fmt.Errorf("%w: remote hub advertised reserved nodeId %q", domain.ErrBadRequest, remoteInfo.NodeID)
 		}
-		if c.expectedHubNodeID != "" && remoteID != c.expectedHubNodeID {
+		c.mu.Lock()
+		expectedHubID := c.expectedHubNodeID
+		c.mu.Unlock()
+		if expectedHubID != "" && remoteInfo.NodeID != expectedHubID {
 			_ = conn.Close(websocket.StatusPolicyViolation, "remote node id mismatch")
-			return fmt.Errorf("%w: remote hub advertised nodeId %q, expected %q", domain.ErrForbidden, remoteID, c.expectedHubNodeID)
+			return fmt.Errorf("%w: remote hub advertised nodeId %q, expected %q", domain.ErrForbidden, remoteInfo.NodeID, expectedHubID)
 		}
-		cp := *ackInfo.NodeInfo
+	}
+
+	commitRemoteInfo := func() {
+		if !hasRemoteInfo {
+			return
+		}
+		cp := remoteInfo
 		c.mu.Lock()
 		c.remoteInfo = &cp
+		if c.expectedHubNodeID == "" && cp.NodeID != "" {
+			c.expectedHubNodeID = cp.NodeID
+		}
 		c.mu.Unlock()
 		if c.onRemoteNodeInfo != nil {
 			c.onRemoteNodeInfo(cp)
 		}
 	}
 
-	if c.hub != nil && ackInfo.Bidirectional && ackInfo.NodeInfo != nil {
-		remoteInfo := *ackInfo.NodeInfo
+	if c.hub != nil && ackInfo.Bidirectional && hasRemoteInfo {
 		if remoteInfo.NodeID == "" {
 			_ = conn.Close(websocket.StatusProtocolError, "missing remote node id")
 			return fmt.Errorf("%w: remote hub did not advertise nodeId", domain.ErrBadRequest)
@@ -376,9 +391,12 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			remoteInfo.Name = c.peerName
 		}
 		return c.hub.serveOutboundConn(ctx, conn, remoteInfo, c.outboundID, binaryFrames, negotiatedHistoryPages, negotiatedFileStreams, c.engine, func() {
+			commitRemoteInfo()
 			c.setConnected(conn, true)
 		})
 	}
+
+	commitRemoteInfo()
 
 	responder := newLocalResponder(
 		connCtx,

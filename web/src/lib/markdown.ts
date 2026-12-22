@@ -463,20 +463,11 @@ const markdownParser = new Marked({
       return `<div class="zavod-code-block">${head}<pre><code${langClass}>${highlightCodeHtml(text, safeLang)}</code></pre></div>`;
     },
     image(this, image: Tokens.Image) {
-      const path = agentFilePath(image.href);
-      if (path) {
-        const text = image.text || path;
-        return this.link({
-          ...image,
-          type: "link",
-          tokens: [{ type: "text", raw: text, text }],
-        });
-      }
       // Never auto-fetch remote or arbitrary Markdown images on render (prevents zero-click
-      // data exfiltration via prompt-injected image URLs). Render safe http(s) URLs as links.
-      const classified = classifyMarkdownHref(image.href);
-      if (classified.kind === "external") {
-        const text = image.text || image.href;
+      // data exfiltration via prompt-injected image URLs). Render safe links instead.
+      const path = agentFilePath(image.href);
+      if (path || classifyMarkdownHref(image.href).kind === "external") {
+        const text = image.text || path || image.href;
         return this.link({
           ...image,
           type: "link",
@@ -560,7 +551,7 @@ const SANITIZE_CONFIG: DOMPurifyConfig = {
     "video",
     "track",
   ],
-  FORBID_ATTR: ["style"],
+  FORBID_ATTR: ["style", "src", "srcset", "poster", "background", "action", "formaction"],
 };
 
 export type MarkdownSource = string | Token[];

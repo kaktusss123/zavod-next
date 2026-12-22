@@ -292,14 +292,27 @@ func ValidateAndNormalizeForgeConfig(cfg NodeForgeConfig) (NodeForgeConfig, erro
 	return out, nil
 }
 
-func isDisallowedForgeEnvOverride(key string) bool {
+// IsDangerousExecEnvKey reports environment variable names that can hijack
+// dynamic loader, shell, or git subprocess execution.
+func IsDangerousExecEnvKey(key string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "GIT_CONFIG_") {
 		return true
 	}
 	switch upper {
-	case "PATH", "BASH_ENV", "ENV", "IFS", "CDPATH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
-		"EDITOR", "VISUAL", "PAGER", "GH_EDITOR", "GLAB_EDITOR", "BROWSER":
+	case "BASH_ENV", "ENV", "IFS", "CDPATH", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDisallowedForgeEnvOverride(key string) bool {
+	if IsDangerousExecEnvKey(key) {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "PATH", "EDITOR", "VISUAL", "PAGER", "GH_EDITOR", "GLAB_EDITOR", "BROWSER":
 		return true
 	default:
 		return false

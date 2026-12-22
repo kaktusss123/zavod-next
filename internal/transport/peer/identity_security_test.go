@@ -147,18 +147,25 @@ func TestHubPreventsCrossDirectionPeerNodeIDEviction(t *testing.T) {
 	}))
 	defer maliciousHub.Close()
 
+	var poisonedInfoCalled bool
 	outClient, err := NewClient(ClientConfig{
 		HubURL:     maliciousHub.URL,
 		Credential: "evil-cred",
 		OutboundID: "out-evil",
 		Engine:     hubNode.engine,
 		Hub:        hubNode.hub,
+		OnRemoteNodeInfo: func(domain.NodeInfo) {
+			poisonedInfoCalled = true
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := outClient.connectAndServe(ctx); !errors.Is(err, domain.ErrConflict) {
 		t.Fatalf("outbound impersonating inbound peer: err = %v, want ErrConflict", err)
+	}
+	if poisonedInfoCalled || outClient.RemoteNodeInfo() != nil {
+		t.Fatalf("rejected conflict must not call OnRemoteNodeInfo (%v) or cache RemoteNodeInfo (%+v)", poisonedInfoCalled, outClient.RemoteNodeInfo())
 	}
 
 	// Legitimate inbound peer-b must remain online and untouched.
@@ -167,6 +174,88 @@ func TestHubPreventsCrossDirectionPeerNodeIDEviction(t *testing.T) {
 	hubNode.hub.mu.RUnlock()
 	if active == nil || active.outbound || active.isClosed() {
 		t.Fatalf("legitimate inbound peer-b was disrupted: %+v", active)
+	}
+
+	// 2b. TOFU pinning: an outbound client starting with empty ExpectedHubNodeID pins the first
+	//     accepted NodeID in memory and rejects any spoofed NodeID (including padded whitespace) on reconnect.
+	attempt := 0
+	tofuHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempt++
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		advID := " hub-tofu "
+		if attempt > 1 {
+			advID = "victim-after-reconnect"
+		}
+		ackPayload, _ := marshalPayload(helloAckPayload{
+			PeerID:        "hub-main",
+			HubNodeID:     advID,
+			Bidirectional: true,
+			NodeInfo: &domain.NodeInfo{
+				NodeID: advID,
+				Name:   "TOFU Hub",
+				Role:   domain.NodeRoleHub,
+			},
+		})
+		raw, _ := json.Marshal(Envelope{Type: FrameHelloAck, Payload: ackPayload})
+		_ = conn.Write(r.Context(), websocket.MessageText, raw)
+		if attempt == 1 {
+			// Wait for shell subscription frame, then close to trigger reconnect.
+			_, _, _ = conn.Read(r.Context())
+			_ = conn.Close(websocket.StatusNormalClosure, "restart")
+			return
+		}
+		_, _, _ = conn.Read(r.Context())
+	}))
+	defer tofuHub.Close()
+
+	tofuClient, err := NewClient(ClientConfig{
+		HubURL:     tofuHub.URL,
+		Credential: "tofu-cred",
+		OutboundID: "out-tofu",
+		Engine:     hubNode.engine,
+		Hub:        hubNode.hub,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = tofuClient.connectAndServe(ctx)
+	if ri := tofuClient.RemoteNodeInfo(); ri == nil || ri.NodeID != "hub-tofu" {
+		t.Fatalf("TOFU first connect RemoteNodeInfo = %+v, want trimmed hub-tofu", ri)
+	}
+	if err := tofuClient.connectAndServe(ctx); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("TOFU reconnect with switched NodeID: err = %v, want ErrForbidden", err)
+	}
+
+	// 2c. ConnectCommand rejects a hub whose /api/peer/join returns reserved hubNodeId="local".
+	fakeJoinHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"peerId":     "hub-main",
+			"credential": "cred-1",
+			"hubNodeId":  "local",
+			"hubName":    "Fake Local",
+		})
+	}))
+	defer fakeJoinHub.Close()
+	outMgr, err := NewOutboundManager(OutboundManagerConfig{
+		DataDir:    t.TempDir(),
+		Engine:     hubNode.engine,
+		Hub:        hubNode.hub,
+		HTTPClient: fakeJoinHub.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = outMgr.Close() }()
+	if _, err := outMgr.ConnectCommand(ctx, ConnectRequest{HubURL: fakeJoinHub.URL, Token: "tok"}, ""); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("ConnectCommand with hubNodeId=local: err = %v, want ErrBadRequest", err)
 	}
 
 	// 3. JoinPeerForHub rejects reserved "local" peer ID without consuming invite.

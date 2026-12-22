@@ -193,6 +193,16 @@ func TestLoopbackCSRFAndDNSRebindingBlocked(t *testing.T) {
 		t.Fatalf("loopback localhost logout: status = %d, want 200", cliLogout.Code)
 	}
 
+	// Default port in Host (:80 for HTTP) matches browser Origin without default port.
+	defaultPortInvite := sendLoopback(http.MethodPost, "127.0.0.1:80", "/api/peer/invites", map[string]string{
+		"Content-Type":   "application/json",
+		"Origin":         "http://127.0.0.1",
+		"Sec-Fetch-Site": "same-origin",
+	}, `{"name":"default-port"}`)
+	if defaultPortInvite.Code != http.StatusCreated {
+		t.Fatalf("default-port same-origin invite: status = %d, want 201 (body=%s)", defaultPortInvite.Code, defaultPortInvite.Body.String())
+	}
+
 	// 4. Oversized unauthenticated POST /api/peer/join body is bounded to 4 KiB.
 	hugeBody, _ := json.Marshal(map[string]string{"token": strings.Repeat("A", 8<<10)})
 	joinReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7420/api/peer/join", bytes.NewReader(hugeBody))

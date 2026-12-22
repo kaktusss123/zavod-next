@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -157,8 +158,23 @@ func (h *peerHandlers) HandleConnectPeer(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	const maxConnectBodyBytes = 4 << 10
+	if r.ContentLength > maxConnectBodyBytes {
+		convert.WriteError(w, domain.ErrPayloadTooLarge)
+		return
+	}
 	var req peer.ConnectRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxConnectBodyBytes))
+	if err := dec.Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			convert.WriteError(w, domain.ErrPayloadTooLarge)
+			return
+		}
+		convert.WriteError(w, fmt.Errorf("%w: invalid JSON body", domain.ErrBadRequest))
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			convert.WriteError(w, domain.ErrPayloadTooLarge)

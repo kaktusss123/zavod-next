@@ -1254,7 +1254,7 @@ func (s *Service) evaluateAvailability(reqChannel domain.UpdateChannel, fetched 
 		cp := fetched.info
 		curTime, curOK := parseBuildTimestamp(s.current.BuiltAt)
 		remTime, remOK := releaseTimestamp(fetched.info)
-		cp.IsDowngrade = curOK && remOK && remTime.Before(curTime)
+		cp.IsDowngrade = curOK && (!remOK || remTime.Before(curTime))
 		return &cp, nil
 
 	case domain.UpdateChannelStable:

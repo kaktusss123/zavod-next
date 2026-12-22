@@ -236,7 +236,7 @@ func (i *Inspector) ensureSafeGitConfig(ctx context.Context, vp *verifiedProject
 		return "", domain.ErrForbidden
 	}
 
-	res, err := i.runGitExec(ctx, vp, i.gitTimeout, 256<<10, false, "config", "--no-includes", "--file", configPath, "--null", "--list")
+	res, err := i.runGitRaw(ctx, vp, i.gitTimeout, 256<<10, "config", "--no-includes", "--file", configPath, "--null", "--list")
 	if err != nil {
 		if ctx.Err() == nil {
 			vp.configDone = true
@@ -266,10 +266,13 @@ func (i *Inspector) ensureSafeGitConfig(ctx context.Context, vp *verifiedProject
 }
 
 func (i *Inspector) runGitWithTimeout(ctx context.Context, vp *verifiedProject, timeout time.Duration, maxOutBytes int, args ...string) (gitRunResult, error) {
-	return i.runGitExec(ctx, vp, timeout, maxOutBytes, true, args...)
+	if _, err := i.ensureSafeGitConfig(ctx, vp); err != nil {
+		return gitRunResult{}, err
+	}
+	return i.runGitRaw(ctx, vp, timeout, maxOutBytes, args...)
 }
 
-func (i *Inspector) runGitExec(ctx context.Context, vp *verifiedProject, timeout time.Duration, maxOutBytes int, checkConfig bool, args ...string) (gitRunResult, error) {
+func (i *Inspector) runGitRaw(ctx context.Context, vp *verifiedProject, timeout time.Duration, maxOutBytes int, args ...string) (gitRunResult, error) {
 	if err := ctx.Err(); err != nil {
 		return gitRunResult{}, err
 	}
@@ -283,18 +286,7 @@ func (i *Inspector) runGitExec(ctx context.Context, vp *verifiedProject, timeout
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var (
-		cmd *exec.Cmd
-		err error
-	)
-	if checkConfig {
-		cmd, err = i.prepareGitCommand(cmdCtx, vp, args)
-	} else {
-		cmd, err = i.prepareGitCommandRaw(cmdCtx, vp, args)
-	}
-	if err != nil {
-		return gitRunResult{}, err
-	}
+	cmd := i.buildGitCommand(cmdCtx, vp, args)
 
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -351,10 +343,10 @@ func (i *Inspector) prepareGitCommand(ctx context.Context, vp *verifiedProject, 
 	if _, err := i.ensureSafeGitConfig(ctx, vp); err != nil {
 		return nil, err
 	}
-	return i.prepareGitCommandRaw(ctx, vp, args)
+	return i.buildGitCommand(ctx, vp, args), nil
 }
 
-func (i *Inspector) prepareGitCommandRaw(ctx context.Context, vp *verifiedProject, args []string) (*exec.Cmd, error) {
+func (i *Inspector) buildGitCommand(ctx context.Context, vp *verifiedProject, args []string) *exec.Cmd {
 	fullArgs := make([]string, 0, len(args)+24)
 	fullArgs = append(fullArgs,
 		"-C", vp.canonicalPath,
@@ -374,7 +366,7 @@ func (i *Inspector) prepareGitCommandRaw(ctx context.Context, vp *verifiedProjec
 	cmd := exec.CommandContext(ctx, i.gitBin, fullArgs...)
 	cmd.Env = append(sanitizedGitEnv(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
 	configureSubprocessGroup(cmd)
-	return cmd, nil
+	return cmd
 }
 
 func (i *Inspector) protectedExcludeRel(repoRoot string) string {

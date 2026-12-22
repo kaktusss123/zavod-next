@@ -1267,6 +1267,7 @@ func TestProbeStatusDoesNotProbeUnconfiguredRepoHostsAndScrubsEnv(t *testing.T) 
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
 	t.Setenv("MY_APP_API_KEY", "secret-api")
 	t.Setenv("LD_PRELOAD", "/tmp/evil.so")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.sshCommand=evil'")
 
 	var probedHosts []string
 	var seenEnv []string
@@ -1322,7 +1323,7 @@ func TestProbeStatusDoesNotProbeUnconfiguredRepoHostsAndScrubsEnv(t *testing.T) 
 
 	// Sensitive daemon env vars must be scrubbed from child CLI env.
 	for _, entry := range seenEnv {
-		for _, forbidden := range []string{"ZAVOD_TEST_INTERNAL=", "AWS_SECRET_ACCESS_KEY=", "MY_APP_API_KEY=", "LD_PRELOAD="} {
+		for _, forbidden := range []string{"ZAVOD_TEST_INTERNAL=", "AWS_SECRET_ACCESS_KEY=", "MY_APP_API_KEY=", "LD_PRELOAD=", "GIT_CONFIG_PARAMETERS="} {
 			if strings.HasPrefix(entry, forbidden) {
 				t.Fatalf("forge child env leaked %q", forbidden)
 			}

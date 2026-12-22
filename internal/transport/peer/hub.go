@@ -748,7 +748,7 @@ func (h *Hub) serveOutboundConn(
 		return domain.ErrNodeOffline
 	}
 	prev := h.peers[remoteInfo.NodeID]
-	if prev != nil && (!prev.outbound || (pc.outboundID != "" && prev.outboundID != "" && prev.outboundID != pc.outboundID)) {
+	if prev != nil && (!prev.outbound || prev.outboundID != pc.outboundID) {
 		h.mu.Unlock()
 		h.eventMu.Unlock()
 		pc.stop()

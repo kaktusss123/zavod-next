@@ -32,6 +32,7 @@ import (
 
 type mcpFakeDriver struct {
 	name     string
+	caps     *domain.Capabilities
 	capCalls atomic.Int32
 
 	mu           sync.Mutex
@@ -46,6 +47,9 @@ func (d *mcpFakeDriver) Name() string { return d.name }
 
 func (d *mcpFakeDriver) Capabilities(context.Context) (domain.Capabilities, error) {
 	d.capCalls.Add(1)
+	if d.caps != nil {
+		return *d.caps, nil
+	}
 	return domain.Capabilities{
 		Harness:               d.name,
 		Availability:          domain.HarnessReady,

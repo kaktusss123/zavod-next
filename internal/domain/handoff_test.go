@@ -188,6 +188,12 @@ func TestPermissionModeExceeds(t *testing.T) {
 			"never":      PermissionModeKindUnrestricted,
 		},
 	}
+	codexNoDefaultCaps := Capabilities{
+		Harness:               "codex",
+		PermissionModes:       []string{"read-only", "on-request", "auto", "never"},
+		DefaultPermissionMode: "",
+		PermissionModeKinds:   codexCaps.PermissionModeKinds,
+	}
 	piCaps := Capabilities{Harness: "pi"}
 
 	cases := []struct {
@@ -202,12 +208,20 @@ func TestPermissionModeExceeds(t *testing.T) {
 		{"more restrictive mode allowed", "read-only", codexCaps, "on-request", codexCaps, false},
 		{"read-only to on-request blocked", "on-request", codexCaps, "read-only", codexCaps, true},
 		{"read-only omitting target uses default and is blocked", "", codexCaps, "read-only", codexCaps, true},
+		{"read-only omitting target with empty default fails closed", "", codexNoDefaultCaps, "read-only", codexNoDefaultCaps, true},
+		{"read-only to full-access alias blocked", "full-access", codexCaps, "read-only", codexCaps, true},
+		{"read-only to uppercase AUTO blocked", "AUTO", codexCaps, "read-only", codexCaps, true},
+		{"read-only to workspace-write alias blocked", "workspace-write", codexCaps, "read-only", codexCaps, true},
+		{"legacy readonly caller to on-request blocked", "on-request", codexCaps, "readonly", codexCaps, true},
 		{"on-request to never blocked", "never", codexCaps, "on-request", codexCaps, true},
 		{"auto to zavod-auto-approve blocked", PermissionModeZavodAutoApprove, agyCaps, "auto", agyCaps, true},
 		{"zavod-auto-approve to zavod-auto-approve allowed", PermissionModeZavodAutoApprove, agyCaps, PermissionModeZavodAutoApprove, agyCaps, false},
 		{"read-only to unprompted pi blocked", "", piCaps, "read-only", codexCaps, true},
 		{"on-request to pi remains allowed", "", piCaps, "on-request", codexCaps, false},
 		{"literal never blocked even when kinds missing", "never", Capabilities{Harness: "codex"}, "workspace", Capabilities{Harness: "codex"}, true},
+		{"unrecognized explicit mode on unprobed harness fails closed", "custom-exec", Capabilities{Harness: "codex"}, "read-only", Capabilities{Harness: "codex"}, true},
+		{"same literal mode on same custom harness allowed", "workspace", Capabilities{Harness: "codex", PermissionModes: []string{"read-only", "workspace", "full"}}, "workspace", Capabilities{Harness: "codex", PermissionModes: []string{"read-only", "workspace", "full"}}, false},
+		{"downgrade to read-only from custom mode allowed", "read-only", Capabilities{Harness: "codex", PermissionModes: []string{"read-only", "workspace", "full"}}, "workspace", Capabilities{Harness: "codex", PermissionModes: []string{"read-only", "workspace", "full"}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

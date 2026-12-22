@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -245,7 +246,17 @@ func requestOrigin(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host
+	host := r.Host
+	if h, port, err := net.SplitHostPort(host); err == nil {
+		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+			if strings.Contains(h, ":") {
+				host = "[" + h + "]"
+			} else {
+				host = h
+			}
+		}
+	}
+	return scheme + "://" + host
 }
 
 // guardHTTPOriginAndHost blocks DNS rebinding on the unencrypted loopback listener
