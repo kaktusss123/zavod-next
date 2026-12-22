@@ -3191,6 +3191,10 @@ components:
         archivedAt:
           type: string
           format: date-time
+        snoozeWokenAt:
+          type: string
+          format: date-time
+          description: Original deadline of an expired reminder awaiting acknowledgement.
         snoozedUntil:
           type: string
           format: date-time
@@ -3337,6 +3341,13 @@ components:
         archivedAt:
           type: string
           format: date-time
+        snoozeWakeSupported:
+          type: boolean
+          description: When true, a missing snoozeWokenAt means the owner has no outstanding reminder. Older owners omit this flag.
+        snoozeWokenAt:
+          type: string
+          format: date-time
+          description: Original deadline of an expired reminder awaiting acknowledgement.
         snoozedUntil:
           type: string
           format: date-time
@@ -4437,7 +4448,7 @@ components:
 
     SessionSnoozeMode:
       type: string
-      enum: [none, timed, forever]
+      enum: [none, timed, forever, ack]
 
     SessionSnoozePatch:
       type: object
@@ -4448,7 +4459,7 @@ components:
         until:
           type: string
           format: date-time
-          description: Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+          description: Required for `timed` (future, within 10 years) and `ack` (must match the outstanding snoozeWokenAt). Must be omitted for `none` and `forever`.
 
     PatchSessionRequest:
       type: object

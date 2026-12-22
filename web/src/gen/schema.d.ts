@@ -1427,6 +1427,11 @@ export interface components {
             archivedAt?: string;
             /**
              * Format: date-time
+             * @description Original deadline of an expired reminder awaiting acknowledgement.
+             */
+            snoozeWokenAt?: string;
+            /**
+             * Format: date-time
              * @description UTC timestamp until which the session is snoozed (omitted when not timed-snoozed).
              */
             snoozedUntil?: string;
@@ -1512,6 +1517,13 @@ export interface components {
             queuedCount: number;
             /** Format: date-time */
             archivedAt?: string;
+            /** @description When true, a missing snoozeWokenAt means the owner has no outstanding reminder. Older owners omit this flag. */
+            snoozeWakeSupported?: boolean;
+            /**
+             * Format: date-time
+             * @description Original deadline of an expired reminder awaiting acknowledgement.
+             */
+            snoozeWokenAt?: string;
             /**
              * Format: date-time
              * @description UTC timestamp until which the session is snoozed (omitted when not timed-snoozed or already expired).
@@ -2082,12 +2094,12 @@ export interface components {
             confirm?: boolean;
         };
         /** @enum {string} */
-        SessionSnoozeMode: "none" | "timed" | "forever";
+        SessionSnoozeMode: "none" | "timed" | "forever" | "ack";
         SessionSnoozePatch: {
             mode: components["schemas"]["SessionSnoozeMode"];
             /**
              * Format: date-time
-             * @description Required when `mode` is `timed`; must be in the future and within 10 years. Must be omitted for `none` and `forever`.
+             * @description Required for `timed` (future, within 10 years) and `ack` (must match the outstanding snoozeWokenAt). Must be omitted for `none` and `forever`.
              */
             until?: string;
         };

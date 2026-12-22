@@ -530,3 +530,79 @@ func TestSessionSnoozeClearsOnAcceptedUserActivity(t *testing.T) {
 	}
 	assertUnsnoozed("s-promote")
 }
+
+func TestSnoozeWakeAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	path := t.TempDir() + "/node.sqlite"
+	now := time.Date(2026, 12, 21, 16, 8, 31, 0, time.UTC)
+	open := func() *Store {
+		t.Helper()
+		st, err := Open(ctx, path, WithClock(func() time.Time { return now }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := open()
+	const id = "missed"
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{SessionID: id, Title: id, Harness: "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)
+	patch := func(mode domain.SessionSnoozeMode, at *time.Time) error {
+		_, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Snooze: &domain.SessionSnoozePatch{Mode: mode, Until: at}})
+		return err
+	}
+	if err := patch(domain.SessionSnoozeModeTimed, &until); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	now = until.Add(67 * time.Minute)
+	st = open()
+	defer func() { _ = st.Close() }()
+	check := func(want *time.Time) {
+		t.Helper()
+		snap, err := st.ListShellSnapshot(ctx)
+		if err != nil || len(snap.Items) != 1 {
+			t.Fatalf("snapshot: %+v, %v", snap, err)
+		}
+		item := snap.Items[0]
+		if !item.SnoozeWakeSupported || item.SnoozedUntil != nil || (want == nil) != (item.SnoozeWokenAt == nil) || (want != nil && !item.SnoozeWokenAt.Equal(*want)) {
+			t.Fatalf("want wake %v, got %+v", want, item)
+		}
+	}
+	check(&until)
+	for _, count := range []int{1, 0} {
+		events, err := st.WakeExpiredSnoozes(ctx)
+		if err != nil || len(events) != count {
+			t.Fatalf("wake events: %v, %v", events, err)
+		}
+		check(&until)
+	}
+	if next, err := st.NextSnoozeExpiry(ctx); err != nil || next != nil {
+		t.Fatalf("next timer: %v, %v", next, err)
+	}
+	if _, _, err := st.UpdateSessionRuntime(ctx, id, domain.SessionStatusWaitingInput, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(&until)
+	if err := patch(domain.SessionSnoozeModeAck, &now); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("wrong deadline: %v", err)
+	}
+	check(&until)
+	if err := patch(domain.SessionSnoozeModeAck, &until); err != nil {
+		t.Fatal(err)
+	}
+	check(nil)
+	if err := patch(domain.SessionSnoozeModeForever, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := patch(domain.SessionSnoozeModeAck, &until); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale ack: %v", err)
+	}
+	if sess, err := st.GetSession(ctx, id); err != nil || !sess.SnoozeIndefinite {
+		t.Fatalf("lost new snooze: %+v, %v", sess, err)
+	}
+}

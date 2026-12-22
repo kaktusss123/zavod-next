@@ -37,7 +37,7 @@ export interface SnoozeUndoToastState {
 }
 
 export interface SnoozePatchPayload {
-  readonly mode: "none" | "timed" | "forever";
+  readonly mode: "ack" | "none" | "timed" | "forever";
   readonly until?: string;
 }
 
@@ -66,6 +66,8 @@ export interface AutoWakeSessionSnapshot {
   readonly id: string;
   readonly status: string;
   readonly archivedAt?: string | null;
+  readonly snoozeWakeSupported?: boolean;
+  readonly snoozeWokenAt?: string | null;
   readonly snoozedUntil?: string | null;
   readonly snoozeIndefinite?: boolean | null;
   readonly pendingDialogsCount?: number;
@@ -534,7 +536,7 @@ function expiredTimedSnoozeTransitionMs(
   session: AutoWakeSessionSnapshot,
   nowMs: number,
 ): number | null {
-  if (session.archivedAt) return null;
+  if (session.archivedAt || session.snoozeWakeSupported) return null;
   if (
     prevEntry?.kind === "timed" &&
     isValidSnoozeTimestamp(prevEntry.untilMs) &&
@@ -563,6 +565,9 @@ function parseServerSnoozeEntry(
 }
 
 interface ServerSnoozeRecord {
+  readonly wokenAt: number | null;
+  readonly deadline: number | null;
+  dismissedAt?: number;
   readonly nodeEpoch: string;
   readonly seq: number;
   readonly entry: SnoozeEntry | null;
@@ -661,6 +666,20 @@ export class SnoozeStore {
   private serverSnoozeSupport(nodeId: string): boolean | undefined {
     if (!this.persistSnooze) return false;
     return this.supportsServerSnoozeFn ? this.supportsServerSnoozeFn(nodeId) : true;
+  }
+
+  private saveLocalWakes(entries: Record<string, number>): void {
+    // Server reminders must disappear on reload if acknowledged on another device.
+    const local = Object.entries(entries).filter(
+      ([key, at]) => this.lastServerStateByKey[key]?.wokenAt !== at,
+    );
+    saveWokenEntries(Object.fromEntries(local));
+  }
+
+  private restoreServerWake(key: string, state: ServerSnoozeRecord | undefined): void {
+    if (state?.wokenAt == null) return;
+    this.wokenEntries = { ...this.wokenEntries, [key]: state.wokenAt };
+    this.saveLocalWakes(this.wokenEntries);
   }
 
   private saveLocalOnlyEntries(): void {
@@ -804,6 +823,7 @@ export class SnoozeStore {
               (latest.nodeEpoch !== receipt.nodeEpoch || latest.seq >= receipt.seq)
             ) {
               delete this.committedBarrierByKey[key];
+              this.restoreServerWake(key, latest);
               if (!sameSnoozeEntry(this.entries[key], latest.entry)) {
                 this.applyEntryLocal(key, latest.entry, latest.entry !== null);
               }
@@ -836,13 +856,16 @@ export class SnoozeStore {
             this.scheduleNextExpiry();
             continue;
           }
+          this.restoreServerWake(key, this.lastServerStateByKey[key]);
           const fallback = this.lastServerStateByKey[key]?.entry ?? null;
           this.applyEntryLocal(key, fallback, fallback !== null);
           if (nextOp.toastId !== null) {
             this.undoTimer.dismiss(nextOp.toastId);
           }
           this.setErrorNotice(
-            nextOp.patch.mode === "none"
+            nextOp.patch.mode === "ack"
+              ? "Не удалось подтвердить напоминание"
+              : nextOp.patch.mode === "none"
               ? "Не удалось вернуть задачу из отложенных"
               : "Не удалось сохранить откладывание задачи",
           );
@@ -872,14 +895,52 @@ export class SnoozeStore {
     return false;
   }
 
-  private clearNodeTracking(nodeId: string): void {
+  private clearNodeBarriers(nodeId: string): void {
     const prefix = `${nodeId}\u0000`;
     for (const key of Object.keys(this.committedBarrierByKey)) {
       if (key.startsWith(prefix)) delete this.committedBarrierByKey[key];
     }
-    for (const key of Object.keys(this.lastServerStateByKey)) {
-      if (key.startsWith(prefix)) delete this.lastServerStateByKey[key];
+    // The new snapshot replaces every server record and prunes missing sessions.
+    // Keep old wake timestamps until then to remove remotely acknowledged wakes.
+  }
+
+  private reconcileServerWake(
+    key: string,
+    session: AutoWakeSessionSnapshot,
+    nodeEpoch: string,
+    seq: number,
+    entry: SnoozeEntry | null,
+    mutableWoken: () => Record<string, number>,
+  ): ServerSnoozeRecord | null {
+    const previous = this.lastServerStateByKey[key];
+    const at = session.snoozeWokenAt && !session.archivedAt && !entry
+      ? Date.parse(session.snoozeWokenAt)
+      : NaN;
+    const wokenAt = isValidSnoozeTimestamp(at) ? at : null;
+    // A replay can still carry the original deadline after the local timer expired.
+    const deadline = session.snoozedUntil ? Date.parse(session.snoozedUntil) : null;
+    const state: ServerSnoozeRecord = { nodeEpoch, seq, entry, wokenAt, deadline };
+    this.lastServerStateByKey[key] = state;
+    if (this.hasPendingLocalMutation(key) || this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
+      return null;
     }
+    if (wokenAt !== null) {
+      // A local timer can fire and be dismissed before the expiry delta arrives.
+      if (previous?.nodeEpoch === nodeEpoch && previous.dismissedAt === wokenAt) {
+        this.dispatchServerPatch(session.nodeId, session.id, { mode: "ack", until: formatIsoMs(wokenAt) }, null);
+        return null;
+      }
+      mutableWoken()[key] = wokenAt;
+    } else if (previous?.nodeEpoch === nodeEpoch && deadline === previous.dismissedAt) {
+      state.dismissedAt = deadline;
+      return null;
+    } else if (Object.hasOwn(this.wokenEntries, key) && (
+      (session.snoozeWakeSupported && !session.snoozedUntil) ||
+      previous?.wokenAt === this.wokenEntries[key]
+    )) {
+      delete mutableWoken()[key];
+    }
+    return state;
   }
 
   /**
@@ -904,7 +965,7 @@ export class SnoozeStore {
       return;
     }
     if (prevCursor && prevCursor.nodeEpoch !== nodeEpoch) {
-      this.clearNodeTracking(nodeId);
+      this.clearNodeBarriers(nodeId);
     }
     this.cursorByNode[nodeId] = { nodeEpoch, seq };
 
@@ -929,12 +990,19 @@ export class SnoozeStore {
       const key = sessionAddressKey(nodeId, session.id);
       seenKeys[key] = true;
       const serverEntry = parseServerSnoozeEntry(session, nowMs);
-      this.lastServerStateByKey[key] = { nodeEpoch, seq, entry: serverEntry };
-      if (this.hasPendingLocalMutation(key) || this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
-        continue;
-      }
+      const state = this.reconcileServerWake(key, session, nodeEpoch, seq, serverEntry, ensureMutableWoken);
+      if (!state) continue;
       const prevEntry = this.entries[key];
       const bootstrapEntry = this.localBootstrapEntries[key];
+      if (state.wokenAt !== null) {
+        if (bootstrapEntry) {
+          delete this.localBootstrapEntries[key];
+          bootstrapChanged = true;
+        }
+        delete this.serverSourcedKeys[key];
+        if (prevEntry) delete ensureMutable()[key];
+        continue;
+      }
       if (bootstrapEntry !== undefined) {
         if (confirmed) {
           const shouldMigrate =
@@ -1054,7 +1122,7 @@ export class SnoozeStore {
     }
     if (nextWoken !== null) {
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
     if (confirmed) {
       let drainedDeferred = false;
@@ -1138,12 +1206,19 @@ export class SnoozeStore {
     for (const session of upserts) {
       const key = sessionAddressKey(nodeId, session.id);
       const serverEntry = parseServerSnoozeEntry(session, nowMs);
-      this.lastServerStateByKey[key] = { nodeEpoch, seq, entry: serverEntry };
-      if (this.hasPendingLocalMutation(key) || this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
-        continue;
-      }
+      const state = this.reconcileServerWake(key, session, nodeEpoch, seq, serverEntry, ensureMutableWoken);
+      if (!state) continue;
       const prevEntry = this.entries[key];
       const bootstrapEntry = this.localBootstrapEntries[key];
+      if (state.wokenAt !== null) {
+        if (bootstrapEntry) {
+          delete this.localBootstrapEntries[key];
+          bootstrapChanged = true;
+        }
+        delete this.serverSourcedKeys[key];
+        if (prevEntry) delete ensureMutable()[key];
+        continue;
+      }
       if (bootstrapEntry !== undefined) {
         if (confirmed) {
           // Only clear an unconfirmed bootstrap backup from a delta when the server
@@ -1207,7 +1282,7 @@ export class SnoozeStore {
     }
     if (nextWoken !== null) {
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
   }
 
@@ -1260,8 +1335,17 @@ export class SnoozeStore {
       : null;
   }
 
-  clearWoken(nodeId: string, sessionId: string): void {
+  clearWoken(nodeId: string, sessionId: string, acknowledge = true): void {
     const key = sessionAddressKey(nodeId, sessionId);
+    const at = this.getWokenAt(nodeId, sessionId);
+    const server = this.lastServerStateByKey[key];
+    if (acknowledge && at !== null && server) {
+      if (server.wokenAt === at) {
+        this.dispatchServerPatch(nodeId, sessionId, { mode: "ack", until: formatIsoMs(at) }, null);
+      } else if (server.deadline === at) {
+        server.dismissedAt = at;
+      }
+    }
     const activeEntry = this.entries[key];
     if (
       activeEntry?.kind === "timed" &&
@@ -1273,7 +1357,7 @@ export class SnoozeStore {
       const nextWoken: Record<string, number> = { ...this.wokenEntries };
       delete nextWoken[key];
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
   }
 
@@ -1293,7 +1377,7 @@ export class SnoozeStore {
       const nextWoken: Record<string, number> = { ...this.wokenEntries };
       delete nextWoken[key];
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
     let toastId: number | null = null;
     if (!options?.silent) {
@@ -1331,7 +1415,7 @@ export class SnoozeStore {
       const nextWoken: Record<string, number> = { ...this.wokenEntries };
       delete nextWoken[key];
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
     let toastId: number | null = null;
     if (!options?.silent) {
@@ -1361,7 +1445,7 @@ export class SnoozeStore {
    * reconcile via shell deltas without a redundant PATCH.
    */
   wakeOnAcceptedActivity(nodeId: string, sessionId: string): void {
-    this.clearWoken(nodeId, sessionId);
+    this.clearWoken(nodeId, sessionId, false);
     if (this.serverSnoozeSupport(nodeId) !== false) return;
     this.unsnooze(nodeId, sessionId, { silent: true });
   }
@@ -1385,7 +1469,7 @@ export class SnoozeStore {
       const nextWoken: Record<string, number> = { ...this.wokenEntries };
       delete nextWoken[key];
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
     let toastId: number | null = null;
     if (!options?.silent && previous) {
@@ -1423,7 +1507,7 @@ export class SnoozeStore {
           [key]: previousWokenAt,
         };
         this.wokenEntries = nextWoken;
-        saveWokenEntries(nextWoken);
+        this.saveLocalWakes(nextWoken);
       }
     } else if (previous.kind === "forever") {
       this.snoozeForever(nodeId, sessionId, { silent: true });
@@ -1439,7 +1523,7 @@ export class SnoozeStore {
         [key]: previous.untilMs,
       };
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
   }
 
@@ -1471,7 +1555,7 @@ export class SnoozeStore {
       const prevWake = hadPrev ? this.lastKnownWakeState[key] : undefined;
       this.lastKnownWakeState[key] = wakeNow;
       if (session.archivedAt && this.getWokenAt(session.nodeId, session.id) !== null) {
-        this.clearWoken(session.nodeId, session.id);
+        this.clearWoken(session.nodeId, session.id, false);
       }
       if (
         prevWake === false &&
@@ -1518,7 +1602,7 @@ export class SnoozeStore {
     }
     if (wokenChanged) {
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
   }
 
@@ -1583,7 +1667,7 @@ export class SnoozeStore {
     }
     if (wokenChanged) {
       this.wokenEntries = nextWoken;
-      saveWokenEntries(nextWoken);
+      this.saveLocalWakes(nextWoken);
     }
     return entriesChanged;
   }

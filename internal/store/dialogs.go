@@ -100,7 +100,7 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		if err != nil {
 			return err
 		}
-		if _, err := clearSessionSnoozeTx(ctx, q, d.SessionID, nowStr); err != nil {
+		if _, err := clearActiveSessionSnoozeTx(ctx, q, d.SessionID, nowStr); err != nil {
 			return err
 		}
 

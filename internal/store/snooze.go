@@ -55,7 +55,8 @@ func attachSessionSnoozeTx(ctx context.Context, q *db.Queries, sess *domain.Sess
 	if err != nil {
 		return fmt.Errorf("parse session snoozed_until: %w", err)
 	}
-	if until != nil && !now.IsZero() && !until.After(now.UTC()) {
+	if row.Woken != 0 || (until != nil && !now.IsZero() && !until.After(now.UTC())) {
+		sess.SnoozeWokenAt = until
 		return nil
 	}
 	sess.SnoozedUntil = until
@@ -76,7 +77,7 @@ func maybeAutoWakeOnStatusTx(
 	if current.ArchivedAt != nil || !isWakeSessionStatus(nextStatus) || nextStatus == current.Status {
 		return false, nil
 	}
-	return clearSessionSnoozeTx(ctx, q, current.ID, updatedAt)
+	return clearActiveSessionSnoozeTx(ctx, q, current.ID, updatedAt)
 }
 
 func applySnoozePatch(
@@ -97,6 +98,11 @@ func applySnoozePatch(
 		return nil
 	}
 	switch cmd.Snooze.Mode {
+	case domain.SessionSnoozeModeAck:
+		if current.SnoozeWokenAt == nil || !current.SnoozeWokenAt.Equal(*cmd.Snooze.Until) {
+			return fmt.Errorf("%w: reminder deadline no longer matches", domain.ErrConflict)
+		}
+		current.SnoozeWokenAt = nil
 	case domain.SessionSnoozeModeNone:
 		current.SnoozedUntil = nil
 		current.SnoozeIndefinite = false
@@ -141,6 +147,16 @@ func syncSessionSnoozeTx(ctx context.Context, q *db.Queries, sess domain.Session
 
 func clearSessionSnoozeTx(ctx context.Context, q *db.Queries, sessionID, updatedAt string) (bool, error) {
 	affected, err := q.ClearSessionSnooze(ctx, sessionID)
+	return finishSnoozeClearTx(ctx, q, sessionID, updatedAt, affected, err)
+}
+
+// Background activity may end a snooze, but cannot acknowledge a due reminder.
+func clearActiveSessionSnoozeTx(ctx context.Context, q *db.Queries, sessionID, updatedAt string) (bool, error) {
+	affected, err := q.ClearActiveSessionSnooze(ctx, db.ClearActiveSessionSnoozeParams{SessionID: sessionID, Now: updatedAt})
+	return finishSnoozeClearTx(ctx, q, sessionID, updatedAt, affected, err)
+}
+
+func finishSnoozeClearTx(ctx context.Context, q *db.Queries, sessionID, updatedAt string, affected int64, err error) (bool, error) {
 	if isMissingSnoozeTableErr(err) {
 		return false, nil
 	}
@@ -158,7 +174,7 @@ func clearSessionSnoozeTx(ctx context.Context, q *db.Queries, sessionID, updated
 	return affected > 0, nil
 }
 
-// WakeExpiredSnoozes atomically clears timed snoozes whose deadline has elapsed
+// WakeExpiredSnoozes atomically marks timed snoozes whose deadline has elapsed
 // and appends a session.updated event for each woken session so shell subscribers
 // receive live deltas.
 func (s *Store) WakeExpiredSnoozes(ctx context.Context) ([]domain.StreamEvent, error) {
@@ -178,12 +194,13 @@ func (s *Store) WakeExpiredSnoozes(ctx context.Context) ([]domain.StreamEvent, e
 		nowStr := formatTime(now)
 		events = make([]domain.StreamEvent, 0, len(ids))
 		for _, id := range ids {
-			woken, err := clearSessionSnoozeTx(ctx, q, id, nowStr)
-			if err != nil {
-				return err
+			if err := q.MarkSessionSnoozeWoken(ctx, db.MarkSessionSnoozeWokenParams{
+				SessionID: id, UpdatedAt: nowStr,
+			}); err != nil {
+				return mapSQLiteErr(err, "mark snooze woken")
 			}
-			if !woken {
-				continue
+			if err := q.TouchSessionUpdatedAt(ctx, db.TouchSessionUpdatedAtParams{ID: id, UpdatedAt: nowStr}); err != nil {
+				return mapSQLiteErr(err, "touch session on snooze expiry")
 			}
 			sess, err := getSessionAtTx(ctx, tx, q, id, now)
 			if err != nil {
