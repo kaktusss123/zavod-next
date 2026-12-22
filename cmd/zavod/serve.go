@@ -61,6 +61,8 @@ type serveOptions struct {
 	agyBin            string
 	piBin             string
 	idleTimeout       time.Duration
+	coldArchiveAge    time.Duration
+	coldArchiveAgeSet bool
 	shareCodex        bool
 	updateRepo        string
 	execPath          string
@@ -118,6 +120,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		agyBin         = fs.String("agy-bin", "agy", "Path to Antigravity CLI binary")
 		shareCodex     = fs.Bool("share-codex-app-server", false, "Share a Codex app-server across compatible sessions of a single project")
 		idleTimeout    = fs.Duration("harness-idle-timeout", engine.DefaultHarnessIdleTimeout, "Release idle harnesses after this duration (0 disables timeout, archive still releases)")
+		coldArchiveAge = fs.Duration("cold-archive-age", store.DefaultColdArchiveAge, "Compact archived sessions' read/bash tool outputs after this duration (0 disables)")
 		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
 		updateRepo     = fs.String("update-repo", defaultUpdateRepo, "GitHub repository (owner/name) for update checks and self-updates")
 		allowedOrigins stringListFlag
@@ -136,6 +139,9 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	if *idleTimeout < 0 {
 		return fmt.Errorf("--harness-idle-timeout cannot be negative")
+	}
+	if *coldArchiveAge < 0 {
+		return fmt.Errorf("--cold-archive-age cannot be negative")
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
@@ -189,26 +195,28 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	execPath, _ := os.Executable()
 
 	opts := serveOptions{
-		peerListen:     strings.TrimSpace(*peerListen),
-		tlsListen:      strings.TrimSpace(*tlsListen),
-		tlsCert:        *tlsCert,
-		tlsKey:         *tlsKey,
-		publicURL:      strings.TrimSpace(*publicURL),
-		listen:         strings.TrimSpace(*listen),
-		dataDir:        dir,
-		name:           strings.TrimSpace(*name),
-		role:           role,
-		hubURL:         resolvedHub,
-		peerToken:      resolvedToken,
-		trustedLAN:     *trustedLAN,
-		allowedOrigins: append([]string(nil), allowedOrigins...),
-		codexBin:       strings.TrimSpace(*codexBin),
-		agyBin:         strings.TrimSpace(*agyBin),
-		piBin:          strings.TrimSpace(*piBin),
-		idleTimeout:    *idleTimeout,
-		shareCodex:     *shareCodex,
-		updateRepo:     strings.TrimSpace(*updateRepo),
-		execPath:       execPath,
+		peerListen:        strings.TrimSpace(*peerListen),
+		tlsListen:         strings.TrimSpace(*tlsListen),
+		tlsCert:           *tlsCert,
+		tlsKey:            *tlsKey,
+		publicURL:         strings.TrimSpace(*publicURL),
+		listen:            strings.TrimSpace(*listen),
+		dataDir:           dir,
+		name:              strings.TrimSpace(*name),
+		role:              role,
+		hubURL:            resolvedHub,
+		peerToken:         resolvedToken,
+		trustedLAN:        *trustedLAN,
+		allowedOrigins:    append([]string(nil), allowedOrigins...),
+		codexBin:          strings.TrimSpace(*codexBin),
+		agyBin:            strings.TrimSpace(*agyBin),
+		piBin:             strings.TrimSpace(*piBin),
+		idleTimeout:       *idleTimeout,
+		coldArchiveAge:    *coldArchiveAge,
+		coldArchiveAgeSet: true,
+		shareCodex:        *shareCodex,
+		updateRepo:        strings.TrimSpace(*updateRepo),
+		execPath:          execPath,
 	}
 	return serve(ctx, opts, stdout, stderr, nil)
 }
@@ -334,7 +342,6 @@ func serve(
 	defer func() {
 		_ = st.Close()
 	}()
-	st.StartBackgroundHistoryCompaction(ctx)
 
 	wsInspector := workspace.New(opts.dataDir)
 	forgeClient, err := forge.NewClient(opts.dataDir, forge.WithLogger(logger))
@@ -516,6 +523,18 @@ func serve(
 	}
 
 	upd.Start(runCtx)
+
+	coldAge := opts.coldArchiveAge
+	disableCold := opts.coldArchiveAgeSet && coldAge == 0
+	if !opts.coldArchiveAgeSet && coldAge == 0 {
+		coldAge = store.DefaultColdArchiveAge
+	}
+	st.StartBackgroundStorageMaintenance(runCtx, store.StorageMaintenanceConfig{
+		ColdArchiveAge:     coldAge,
+		DisableColdArchive: disableCold,
+		IdleVacuumDelay:    store.DefaultIdleVacuumDelay,
+		NodeIdleCheck:      eng.IsIdleForStorageMaintenance,
+	})
 
 	info, _ := eng.NodeActivity(ctx)
 	_, _ = fmt.Fprintf(stdout, "zavod listening on http://%s (node=%s name=%s role=%s)\n",

@@ -51,36 +51,29 @@ func (s *Store) ReadSessionMessages(
 
 		var lastSeq int64
 		if err := tx.QueryRowContext(ctx, `
-SELECT COALESCE((SELECT seq FROM stream_events WHERE session_id = ? ORDER BY seq DESC LIMIT 1), 0)`,
+SELECT MAX(
+	COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0),
+	COALESCE((SELECT MAX(seq) FROM stream_events WHERE session_id = ?1), 0)
+)`,
 			sessionID,
 		).Scan(&lastSeq); err != nil {
 			return fmt.Errorf("read session last seq: %w", err)
 		}
 
-		includeToolsInt := 0
-		if normOpts.IncludeTools {
-			includeToolsInt = 1
+		rootID := rootStreamID(sessionID)
+		proj := newRootDialogueProjector(secrets, normOpts.IncludeTools)
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, 0, normOpts.IncludeTools, func(ev domain.StreamEvent) (bool, error) {
+			if ev.StreamID != rootID {
+				return true, nil
+			}
+			if ev.Kind == domain.StreamEventKindMessage || ev.Kind == domain.StreamEventKindToolCall {
+				proj.add(ev)
+			}
+			return true, nil
+		}); err != nil {
+			return fmt.Errorf("iterate root dialogue events: %w", err)
 		}
-		rows, err := tx.QueryContext(ctx, `
-SELECT seq, stream_id, turn_id, kind,
-       CASE WHEN kind = 'message' OR ? = 1 THEN payload_json ELSE '' END AS payload_json,
-       created_at
-FROM stream_events
-WHERE session_id = ?
-  AND stream_id = ?
-  AND kind IN ('message', 'tool_call')
-ORDER BY seq ASC`,
-			includeToolsInt, sessionID, rootStreamID(sessionID),
-		)
-		if err != nil {
-			return fmt.Errorf("query root dialogue events: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-
-		entries, err := projectRootDialogueRows(rows, secrets, normOpts.IncludeTools)
-		if err != nil {
-			return err
-		}
+		entries := proj.finish()
 
 		selected, hasMore, nextAfterSeq := paginateDialogueEntries(entries, lastSeq, normOpts)
 		page = domain.SessionMessagesPage{
@@ -152,185 +145,174 @@ type dialogueToolKey struct {
 	toolCallID string
 }
 
-func projectRootDialogueRows(
-	rows *sql.Rows,
-	secrets secretProjectionState,
-	includeTools bool,
-) ([]domain.SessionDialogueEntry, error) {
-	entries := make([]domain.SessionDialogueEntry, 0, 32)
-	toolIndices := make(map[dialogueToolKey]int)
-	var open openAssistantDelta
+type rootDialogueProjector struct {
+	secrets      secretProjectionState
+	includeTools bool
+	entries      []domain.SessionDialogueEntry
+	toolIndices  map[dialogueToolKey]int
+	open         openAssistantDelta
+}
 
-	flushDelta := func() {
-		if !open.active {
+func newRootDialogueProjector(secrets secretProjectionState, includeTools bool) *rootDialogueProjector {
+	return &rootDialogueProjector{
+		secrets:      secrets,
+		includeTools: includeTools,
+		entries:      make([]domain.SessionDialogueEntry, 0, 32),
+		toolIndices:  make(map[dialogueToolKey]int),
+	}
+}
+
+func (p *rootDialogueProjector) flushDelta() {
+	if !p.open.active {
+		return
+	}
+	if text := strings.TrimSpace(p.open.buf.String()); text != "" {
+		p.entries = append(p.entries, domain.SessionDialogueEntry{
+			Seq:           p.open.seq,
+			TurnID:        p.open.turnID,
+			Kind:          domain.DialogueEntryKindMessage,
+			Role:          "assistant",
+			Phase:         p.open.phase,
+			Text:          text,
+			TextTruncated: p.open.truncated,
+			CreatedAt:     p.open.createdAt,
+		})
+	}
+	p.open.reset()
+}
+
+func (p *rootDialogueProjector) add(ev domain.StreamEvent) {
+	switch ev.Kind {
+	case domain.StreamEventKindToolCall:
+		// A tool call always terminates an open assistant streaming segment so
+		// text before and after tool invocations stays distinct.
+		p.flushDelta()
+		if !p.includeTools {
 			return
 		}
-		if text := strings.TrimSpace(open.buf.String()); text != "" {
-			entries = append(entries, domain.SessionDialogueEntry{
-				Seq:           open.seq,
-				TurnID:        open.turnID,
+		tcEntry, ok := projectDialogueToolCall(ev.Seq, ev.StreamID, ev.TurnID, ev.PayloadJSON, ev.CreatedAt, p.secrets)
+		if !ok {
+			return
+		}
+		// Coalesce repeated status updates for the same tool call while keeping
+		// entries strictly ascending by seq so afterSeq polling never misses updates.
+		if tcEntry.ToolCall != nil && tcEntry.ToolCall.ToolCallID != "" {
+			key := dialogueToolKey{turnID: ev.TurnID, toolCallID: tcEntry.ToolCall.ToolCallID}
+			if prevIdx, exists := p.toolIndices[key]; exists {
+				p.entries[prevIdx].Seq = -1
+			}
+			p.toolIndices[key] = len(p.entries)
+		}
+		p.entries = append(p.entries, tcEntry)
+
+	case domain.StreamEventKindMessage:
+		rawBytes := ev.PayloadJSON
+		if domain.HasSecretMarkerJSON(rawBytes) {
+			return
+		}
+		var payload domain.MessageEventPayload
+		if err := json.Unmarshal(rawBytes, &payload); err != nil {
+			return
+		}
+		if domain.HasSecretMarkerJSON([]byte(payload.Text)) {
+			return
+		}
+		if payload.Origin == domain.MessageOriginUpdateResume {
+			return
+		}
+
+		role := strings.ToLower(strings.TrimSpace(payload.Role))
+		switch role {
+		case "user":
+			if payload.Delta {
+				return
+			}
+			p.flushDelta()
+			text := strings.TrimSpace(payload.Text)
+			var attachNames []string
+			for _, att := range payload.Attachments {
+				if name := strings.TrimSpace(att.Name); name != "" {
+					attachNames = append(attachNames, name)
+				}
+			}
+			if text == "" && len(attachNames) == 0 {
+				return
+			}
+			boundedText, cut := truncateDialogueText(text, domain.MaxDialogueTextRunes)
+			p.entries = append(p.entries, domain.SessionDialogueEntry{
+				Seq:           ev.Seq,
+				TurnID:        ev.TurnID,
+				Kind:          domain.DialogueEntryKindMessage,
+				Role:          "user",
+				Text:          boundedText,
+				TextTruncated: cut,
+				Attachments:   attachNames,
+				CreatedAt:     ev.CreatedAt,
+			})
+
+		case "assistant":
+			if payload.Delta {
+				if p.open.active && !p.open.matches(ev.TurnID, payload.MessageID) {
+					p.flushDelta()
+				}
+				if !p.open.active {
+					p.open.active = true
+					p.open.turnID = ev.TurnID
+					p.open.messageID = payload.MessageID
+					p.open.phase = payload.Phase
+					p.open.createdAt = ev.CreatedAt
+				}
+				p.open.seq = ev.Seq
+				p.open.createdAt = ev.CreatedAt
+				if payload.Phase != "" {
+					p.open.phase = payload.Phase
+				}
+				p.open.appendText(payload.Text)
+				return
+			}
+
+			text := strings.TrimSpace(payload.Text)
+			if p.open.matches(ev.TurnID, payload.MessageID) {
+				if text == "" {
+					p.open.seq = ev.Seq
+					p.open.createdAt = ev.CreatedAt
+					if payload.Phase != "" {
+						p.open.phase = payload.Phase
+					}
+					p.flushDelta()
+					return
+				}
+				p.open.reset()
+			} else {
+				p.flushDelta()
+			}
+			if text == "" {
+				return
+			}
+			boundedText, cut := truncateDialogueText(text, domain.MaxDialogueTextRunes)
+			p.entries = append(p.entries, domain.SessionDialogueEntry{
+				Seq:           ev.Seq,
+				TurnID:        ev.TurnID,
 				Kind:          domain.DialogueEntryKindMessage,
 				Role:          "assistant",
-				Phase:         open.phase,
-				Text:          text,
-				TextTruncated: open.truncated,
-				CreatedAt:     open.createdAt,
+				Phase:         payload.Phase,
+				Text:          boundedText,
+				TextTruncated: cut,
+				CreatedAt:     ev.CreatedAt,
 			})
 		}
-		open.reset()
 	}
+}
 
-	for rows.Next() {
-		var (
-			seq       int64
-			streamID  string
-			turnID    string
-			kindRaw   string
-			rawJSON   string
-			createdAt string
-		)
-		if err := rows.Scan(&seq, &streamID, &turnID, &kindRaw, &rawJSON, &createdAt); err != nil {
-			return nil, fmt.Errorf("scan root dialogue event: %w", err)
-		}
-		ts, err := parseTime(createdAt)
-		if err != nil {
-			return nil, fmt.Errorf("parse dialogue event created_at: %w", err)
-		}
-
-		switch domain.StreamEventKind(kindRaw) {
-		case domain.StreamEventKindToolCall:
-			// A tool call always terminates an open assistant streaming segment so
-			// text before and after tool invocations stays distinct.
-			flushDelta()
-			if !includeTools {
-				continue
-			}
-			tcEntry, ok := projectDialogueToolCall(seq, streamID, turnID, []byte(rawJSON), ts, secrets)
-			if !ok {
-				continue
-			}
-			// Coalesce repeated status updates for the same tool call while keeping
-			// entries strictly ascending by seq so afterSeq polling never misses updates.
-			if tcEntry.ToolCall != nil && tcEntry.ToolCall.ToolCallID != "" {
-				key := dialogueToolKey{turnID: turnID, toolCallID: tcEntry.ToolCall.ToolCallID}
-				if prevIdx, exists := toolIndices[key]; exists {
-					entries[prevIdx].Seq = -1
-				}
-				toolIndices[key] = len(entries)
-			}
-			entries = append(entries, tcEntry)
-
-		case domain.StreamEventKindMessage:
-			rawBytes := []byte(rawJSON)
-			if domain.HasSecretMarkerJSON(rawBytes) {
-				continue
-			}
-			var payload domain.MessageEventPayload
-			if err := json.Unmarshal(rawBytes, &payload); err != nil {
-				continue
-			}
-			if domain.HasSecretMarkerJSON([]byte(payload.Text)) {
-				continue
-			}
-			if payload.Origin == domain.MessageOriginUpdateResume {
-				continue
-			}
-
-			role := strings.ToLower(strings.TrimSpace(payload.Role))
-			switch role {
-			case "user":
-				if payload.Delta {
-					continue
-				}
-				flushDelta()
-				text := strings.TrimSpace(payload.Text)
-				var attachNames []string
-				for _, att := range payload.Attachments {
-					if name := strings.TrimSpace(att.Name); name != "" {
-						attachNames = append(attachNames, name)
-					}
-				}
-				if text == "" && len(attachNames) == 0 {
-					continue
-				}
-				boundedText, cut := truncateDialogueText(text, domain.MaxDialogueTextRunes)
-				entries = append(entries, domain.SessionDialogueEntry{
-					Seq:           seq,
-					TurnID:        turnID,
-					Kind:          domain.DialogueEntryKindMessage,
-					Role:          "user",
-					Text:          boundedText,
-					TextTruncated: cut,
-					Attachments:   attachNames,
-					CreatedAt:     ts,
-				})
-
-			case "assistant":
-				if payload.Delta {
-					if open.active && !open.matches(turnID, payload.MessageID) {
-						flushDelta()
-					}
-					if !open.active {
-						open.active = true
-						open.turnID = turnID
-						open.messageID = payload.MessageID
-						open.phase = payload.Phase
-						open.createdAt = ts
-					}
-					open.seq = seq
-					open.createdAt = ts
-					if payload.Phase != "" {
-						open.phase = payload.Phase
-					}
-					open.appendText(payload.Text)
-					continue
-				}
-
-				text := strings.TrimSpace(payload.Text)
-				if open.matches(turnID, payload.MessageID) {
-					if text == "" {
-						open.seq = seq
-						open.createdAt = ts
-						if payload.Phase != "" {
-							open.phase = payload.Phase
-						}
-						flushDelta()
-						continue
-					}
-					open.reset()
-				} else {
-					flushDelta()
-				}
-				if text == "" {
-					continue
-				}
-				boundedText, cut := truncateDialogueText(text, domain.MaxDialogueTextRunes)
-				entries = append(entries, domain.SessionDialogueEntry{
-					Seq:           seq,
-					TurnID:        turnID,
-					Kind:          domain.DialogueEntryKindMessage,
-					Role:          "assistant",
-					Phase:         payload.Phase,
-					Text:          boundedText,
-					TextTruncated: cut,
-					CreatedAt:     ts,
-				})
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate root dialogue events: %w", err)
-	}
-	flushDelta()
-
-	// Compact tombstoned superseded tool-call rows in place.
-	compacted := entries[:0]
-	for _, e := range entries {
+func (p *rootDialogueProjector) finish() []domain.SessionDialogueEntry {
+	p.flushDelta()
+	compacted := p.entries[:0]
+	for _, e := range p.entries {
 		if e.Seq > 0 {
 			compacted = append(compacted, e)
 		}
 	}
-	return compacted, nil
+	return compacted
 }
 
 func projectDialogueToolCall(

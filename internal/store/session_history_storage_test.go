@@ -1,0 +1,1277 @@
+package store
+
+import (
+	"bytes"
+	"compress/flate"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/db"
+)
+
+func TestCompactSessionHistorySealsPrunesAndPreservesAllReads(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		Harness: "codex",
+		Title:   "Sealed history session",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+
+	// Open a native session so we can assert CanReplaceMissingNativeSession stays false after pruning.
+	if _, _, err := s.RecordOpenedNativeSession(ctx, id, domain.SessionStatusIdle, "native-sealed-1"); err != nil {
+		t.Fatal(err)
+	}
+
+	batch := []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: "Please inspect store.go and run tests",
+			}),
+		},
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindThinking,
+			PayloadJSON: mustJSON(domain.ThinkingEventPayload{
+				Kind: domain.StreamEventKindThinking, Delta: true, Text: "Checking store layout", Finished: false,
+			}),
+		},
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindPlan,
+			PayloadJSON: mustJSON(domain.PlanEventPayload{
+				Kind: domain.StreamEventKindPlan,
+				Entries: []domain.PlanEntry{
+					{StepID: "1", Text: "Inspect storage", Status: domain.PlanEntryStatusCompleted},
+					{StepID: "2", Text: "Run verification", Status: domain.PlanEntryStatusInProgress},
+				},
+			}),
+		},
+	}
+
+	largeReadOut := strings.Repeat("package store // line of source code\n", 400)
+	failedBashOut := "FAIL: TestStorageCheck\nexpected 0 got 1"
+	for i := range 140 {
+		tcID := fmt.Sprintf("tc-%03d", i)
+		batch = append(batch,
+			domain.NewStreamEvent{
+				StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "read_file", Category: domain.ToolCallCategoryRead,
+					Status: domain.ToolCallStatusRunning, Summary: fmt.Sprintf("read file %d", i),
+					RawArguments: fmt.Sprintf(`{"path":"internal/store/file_%d.go"}`, i),
+				}),
+			},
+			domain.NewStreamEvent{
+				StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "read_file", Category: domain.ToolCallCategoryRead,
+					Status: domain.ToolCallStatusCompleted, Summary: fmt.Sprintf("read file %d", i),
+					Output: largeReadOut,
+				}),
+			},
+		)
+	}
+	batch = append(batch,
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-fail", Name: "bash", Category: domain.ToolCallCategoryBash,
+				Status: domain.ToolCallStatusFailed, Summary: "go test ./...",
+				RawArguments: `{"command":"go test ./..."}`,
+				Output:       failedBashOut,
+			}),
+		},
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-1", Delta: true, Text: "All checks ",
+			}),
+		},
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-1", Delta: true, Text: "completed.",
+			}),
+		},
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m-1", Delta: false, Text: "All checks completed.",
+			}),
+		},
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindTurn,
+			PayloadJSON: mustJSON(domain.TurnEventPayload{
+				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+			}),
+		},
+	)
+
+	appended, err := s.AppendEvents(ctx, id, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauseEv, err := s.SetQueuePaused(ctx, id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preSealSeq := pauseEv.Seq
+
+	// Capture baseline read results BEFORE compaction.
+	msgsBeforeNoTools, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{Tail: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgsBeforeTools, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{Tail: 200, IncludeTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialogueBefore, err := s.ReadSessionDialogue(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latestPlanBefore, err := s.ReadLatestSessionPlan(ctx, id)
+	if err != nil || latestPlanBefore == nil || len(latestPlanBefore.Entries) != 2 {
+		t.Fatalf("ReadLatestSessionPlan before = (%+v, %v)", latestPlanBefore, err)
+	}
+	shellBefore, err := s.GetShellSession(ctx, "local", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var deferredBefore []domain.StreamEvent
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		deferredBefore = append(deferredBefore, page.Events...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seal & prune.
+	written, err := s.CompactSessionHistory(ctx, id)
+	if err != nil || written == 0 {
+		t.Fatalf("CompactSessionHistory = (%d, %v), want > 0", written, err)
+	}
+
+	var rawCount int
+	var compactedThrough int64
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ?`, id).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.readers.QueryRowContext(ctx, `SELECT compacted_through_seq FROM sessions WHERE id = ?`, id).Scan(&compactedThrough); err != nil {
+		t.Fatal(err)
+	}
+	if rawCount != 0 {
+		t.Fatalf("stream_events count after sealing = %d, want 0", rawCount)
+	}
+	if compactedThrough != preSealSeq {
+		t.Fatalf("compacted_through_seq = %d, want %d", compactedThrough, preSealSeq)
+	}
+
+	var bodyChunkCount int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_tool_body_chunks WHERE session_id = ? AND tier = 0`, id).Scan(&bodyChunkCount); err != nil {
+		t.Fatal(err)
+	}
+	if bodyChunkCount == 0 {
+		t.Fatal("expected at least 1 lossless tool body chunk")
+	}
+
+	// 1. ReadSessionHistory(DeferToolBodies: true) matches pre-compaction & includes PreviewEvents.
+	var (
+		deferredAfter []domain.StreamEvent
+		previewAfter  []domain.StreamEvent
+		headerAfter   domain.SessionHistoryPage
+	)
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			headerAfter = page
+			previewAfter = page.PreviewEvents
+		}
+		deferredAfter = append(deferredAfter, page.Events...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(previewAfter) == 0 {
+		t.Fatal("expected non-empty PreviewEvents from sealed chunks")
+	}
+	if len(deferredAfter) != len(deferredBefore) {
+		t.Fatalf("deferred events len = %d, want %d", len(deferredAfter), len(deferredBefore))
+	}
+	for i := range deferredBefore {
+		if deferredAfter[i].Seq != deferredBefore[i].Seq || string(deferredAfter[i].PayloadJSON) != string(deferredBefore[i].PayloadJSON) {
+			t.Fatalf("deferred event[%d] mismatch:\ngot  %s\nwant %s", i, deferredAfter[i].PayloadJSON, deferredBefore[i].PayloadJSON)
+		}
+	}
+
+	// 2. Reconnect cursors: afterSeq < compactedThrough resets to BaseSeq=0; afterSeq == compactedThrough resumes incrementally.
+	var staleCursorBase int64 = -1
+	if err := s.ReadSessionHistory(ctx, id, headerAfter.NodeEpoch, appended[0].Seq, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			staleCursorBase = page.BaseSeq
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if staleCursorBase != 0 {
+		t.Fatalf("stale cursor before compacted_through_seq got BaseSeq=%d, want 0", staleCursorBase)
+	}
+
+	var exactCursorBase int64 = -1
+	var exactCursorEvents int
+	if err := s.ReadSessionHistory(ctx, id, headerAfter.NodeEpoch, compactedThrough, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			exactCursorBase = page.BaseSeq
+		}
+		exactCursorEvents += len(page.Events)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if exactCursorBase != compactedThrough || exactCursorEvents != 0 {
+		t.Fatalf("exact compacted cursor got (BaseSeq=%d, events=%d), want (%d, 0)", exactCursorBase, exactCursorEvents, compactedThrough)
+	}
+
+	// 3. GetToolCallDetails returns full verbatim output from session_tool_body_chunks.
+	details, err := s.GetToolCallDetails(ctx, id, root, "t1", "tc-042")
+	if err != nil {
+		t.Fatalf("GetToolCallDetails: %v", err)
+	}
+	if details.Output != largeReadOut || details.RawArguments != `{"path":"internal/store/file_42.go"}` || details.OutputPruned {
+		t.Fatalf("GetToolCallDetails mismatch: len(out)=%d rawArgs=%q pruned=%v", len(details.Output), details.RawArguments, details.OutputPruned)
+	}
+
+	// 4. ReadSessionSnapshot returns hydrated tool outputs after pruning.
+	snap, err := s.ReadSessionSnapshot(ctx, id)
+	if err != nil {
+		t.Fatalf("ReadSessionSnapshot: %v", err)
+	}
+	foundHydrated := false
+	for _, ev := range snap.Events {
+		if ev.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var tc domain.ToolCallEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &tc) == nil && tc.ToolCallID == "tc-042" && tc.Output == largeReadOut && !tc.DetailsDeferred {
+			foundHydrated = true
+			break
+		}
+	}
+	if !foundHydrated {
+		t.Fatal("ReadSessionSnapshot did not hydrate tc-042 output from tool body chunks")
+	}
+
+	// 5. ReadEventsAfter paginates across sealed chunks.
+	var paged []domain.StreamEvent
+	cursor := int64(0)
+	for {
+		chunk, hasMore, err := s.ReadEventsAfter(ctx, id, cursor, 25)
+		if err != nil {
+			t.Fatalf("ReadEventsAfter(%d): %v", cursor, err)
+		}
+		paged = append(paged, chunk...)
+		if !hasMore || len(chunk) == 0 {
+			break
+		}
+		cursor = chunk[len(chunk)-1].Seq
+	}
+	if len(paged) != len(snap.Events) {
+		t.Fatalf("ReadEventsAfter total=%d, want %d", len(paged), len(snap.Events))
+	}
+
+	// 6. ReadToolCallEventsAfter returns hydrated tool calls.
+	tcEvents, err := s.ReadToolCallEventsAfter(ctx, id, 0)
+	if err != nil {
+		t.Fatalf("ReadToolCallEventsAfter: %v", err)
+	}
+	if len(tcEvents) != 141 {
+		t.Fatalf("ReadToolCallEventsAfter len=%d, want 141", len(tcEvents))
+	}
+
+	// 7. ReadSessionMessages (with and without tools) matches pre-compaction.
+	msgsAfterNoTools, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{Tail: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgsAfterNoTools.LastSeq != msgsBeforeNoTools.LastSeq || len(msgsAfterNoTools.Messages) != len(msgsBeforeNoTools.Messages) {
+		t.Fatalf("ReadSessionMessages(no tools) mismatch: after=(%d, %d) before=(%d, %d)",
+			msgsAfterNoTools.LastSeq, len(msgsAfterNoTools.Messages), msgsBeforeNoTools.LastSeq, len(msgsBeforeNoTools.Messages))
+	}
+	msgsAfterTools, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{Tail: 200, IncludeTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgsAfterTools.Messages) != len(msgsBeforeTools.Messages) {
+		t.Fatalf("ReadSessionMessages(tools) len=%d, want %d", len(msgsAfterTools.Messages), len(msgsBeforeTools.Messages))
+	}
+
+	// 8. ReadSessionDialogue matches pre-compaction.
+	dialogueAfter, err := s.ReadSessionDialogue(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dialogueAfter) != len(dialogueBefore) || dialogueAfter[0].Text != dialogueBefore[0].Text || dialogueAfter[1].Text != dialogueBefore[1].Text {
+		t.Fatalf("ReadSessionDialogue mismatch:\nafter=%+v\nbefore=%+v", dialogueAfter, dialogueBefore)
+	}
+
+	// 9. ReadHandoffSourceEvents preserves failed bash output and ReadLatestSessionPlan preserves plan.
+	handoffEvents, err := s.ReadHandoffSourceEvents(ctx, id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundFailedOutput := false
+	for _, ev := range handoffEvents {
+		if ev.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var tc domain.ToolCallEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &tc) == nil && tc.ToolCallID == "tc-fail" && tc.Output == failedBashOut {
+			foundFailedOutput = true
+		}
+	}
+	if !foundFailedOutput {
+		t.Fatal("ReadHandoffSourceEvents did not preserve failed bash output after sealing")
+	}
+	latestPlanAfter, err := s.ReadLatestSessionPlan(ctx, id)
+	if err != nil || latestPlanAfter == nil || len(latestPlanAfter.Entries) != 2 || latestPlanAfter.Entries[0].Text != "Inspect storage" {
+		t.Fatalf("ReadLatestSessionPlan after = (%+v, %v)", latestPlanAfter, err)
+	}
+
+	// 10. Shell archive_revision, CanReplaceMissingNativeSession, and ResumeQueueGuarded.
+	shellAfter, err := s.GetShellSession(ctx, "local", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shellAfter.Archive == nil || shellBefore.Archive == nil || shellAfter.Archive.Revision != shellBefore.Archive.Revision {
+		t.Fatalf("archive_revision changed across compaction: after=%+v before=%+v", shellAfter.Archive, shellBefore.Archive)
+	}
+
+	canReplace, err := db.New(s.readers).CanReplaceMissingNativeSession(ctx, db.CanReplaceMissingNativeSessionParams{
+		SessionID: id,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if canReplace.Bool {
+		t.Fatalf("CanReplaceMissingNativeSession = %+v, want false for compacted session", canReplace)
+	}
+
+	meta, err := s.NodeMeta(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Attempting guarded resume with seq BEFORE pauseEv.Seq must fail with ErrConflict
+	// even though pauseEv was pruned out of stream_events into sealed chunks.
+	if _, err := s.ResumeQueueGuarded(ctx, domain.ResumeQueueGuardedCmd{
+		SessionID: id,
+		NodeEpoch: meta.NodeEpoch,
+		Seq:       appended[0].Seq,
+	}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("ResumeQueueGuarded with stale pre-pause seq returned %v, want ErrConflict", err)
+	}
+	if _, err := s.ResumeQueueGuarded(ctx, domain.ResumeQueueGuardedCmd{
+		SessionID: id,
+		NodeEpoch: meta.NodeEpoch,
+		Seq:       preSealSeq,
+	}); err != nil {
+		t.Fatalf("ResumeQueueGuarded with current seq failed: %v", err)
+	}
+}
+
+func TestCompactSessionHistoryQuiescenceGuard(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	var batch []domain.NewStreamEvent
+	for i := range 270 {
+		batch = append(batch, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("q-%d", i), Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "echo ok", Output: "ok",
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, batch); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRefused := func(label string) {
+		t.Helper()
+		written, err := s.CompactSessionHistory(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: CompactSessionHistory err: %v", label, err)
+		}
+		if written != 0 {
+			t.Fatalf("%s: CompactSessionHistory wrote %d chunks while non-quiescent", label, written)
+		}
+		var compacted int64
+		if err := s.readers.QueryRowContext(ctx, `SELECT compacted_through_seq FROM sessions WHERE id = ?`, id).Scan(&compacted); err != nil {
+			t.Fatal(err)
+		}
+		if compacted != 0 {
+			t.Fatalf("%s: compacted_through_seq = %d, want 0", label, compacted)
+		}
+	}
+
+	// 1. Running session status.
+	if _, _, err := s.UpdateSessionRuntime(ctx, id, domain.SessionStatusRunning, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("running status")
+	if _, _, err := s.UpdateSessionRuntime(ctx, id, domain.SessionStatusIdle, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Running subagent stream.
+	if _, err := s.UpsertStream(ctx, domain.Stream{
+		ID: id + ":child-1", SessionID: id, ParentStreamID: root,
+		Role: domain.StreamRoleSubagent, Title: "worker", Status: domain.StreamStatusRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("running subagent")
+	now := time.Now().UTC()
+	if _, err := s.UpsertStream(ctx, domain.Stream{
+		ID: id + ":child-1", SessionID: id, ParentStreamID: root,
+		Role: domain.StreamRoleSubagent, Title: "worker", Status: domain.StreamStatusCompleted, FinishedAt: &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Pending dialog.
+	if _, err := s.OpenDialog(ctx, domain.Dialog{
+		RequestID: "dlg-q", SessionID: id, StreamID: root, Kind: "question",
+		SchemaJSON: json.RawMessage(`{}`), PayloadJSON: json.RawMessage(`{"q":"ok?"}`),
+		State: domain.DialogStatePending,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("pending dialog")
+	if _, err := s.CancelDialog(ctx, "dlg-q"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Dispatching delivery attempt.
+	if _, err := s.writer.ExecContext(ctx, `
+INSERT INTO delivery_attempts (attempt_id, session_id, source_kind, source_id, source_version, state, error_code, created_at)
+VALUES ('att-q', ?, 'input', 'cmd-q', 1, 'dispatching', '', ?)`, id, formatTime(now)); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("dispatching delivery")
+	if _, err := s.writer.ExecContext(ctx, `UPDATE delivery_attempts SET state = 'delivered' WHERE attempt_id = 'att-q'`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Once quiescent, sealing & pruning succeeds.
+	written, err := s.CompactSessionHistory(ctx, id)
+	if err != nil || written == 0 {
+		t.Fatalf("quiescent CompactSessionHistory = (%d, %v), want > 0", written, err)
+	}
+	var rawCount int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ?`, id).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if rawCount != 0 {
+		t.Fatalf("raw stream_events after quiescent seal = %d, want 0", rawCount)
+	}
+}
+
+func TestCompactSessionHistoryPreservesFTS5AndCascadeDelete(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		Harness: "codex",
+		Title:   "FTS Sealed Session",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	batch := []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Text: "Explain hyperdrivecalibration sequence",
+			}),
+		},
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Hyperdrivecalibration completed with zero drift.",
+			}),
+		},
+	}
+	for i := range 260 {
+		batch = append(batch, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("f-%d", i), Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "echo ok", Output: "ok",
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	var rawCount int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ?`, id).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if rawCount != 0 {
+		t.Fatalf("expected 0 raw stream_events after compaction, got %d", rawCount)
+	}
+
+	// FTS5 search must still match the pruned message text.
+	res, err := s.SearchSessions(ctx, "local", "hyperdrivecalibration", 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].SessionID != id {
+		t.Fatalf("SearchSessions after compaction = %+v, want hit for %s", res.Hits, id)
+	}
+
+	// Deleting the session must clean FTS5 and all sealed chunk tables.
+	if _, err := s.DeleteSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	resAfterDelete, err := s.SearchSessions(ctx, "local", "hyperdrivecalibration", 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resAfterDelete.Hits) != 0 {
+		t.Fatalf("SearchSessions after DeleteSession = %+v, want 0 hits", resAfterDelete.Hits)
+	}
+	for _, table := range []string{"session_history_chunks", "session_tool_body_chunks", "session_secret_marks", "session_secret_child_streams"} {
+		var cnt int
+		if err := s.readers.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE session_id = ?", id).Scan(&cnt); err != nil {
+			t.Fatal(err)
+		}
+		if cnt != 0 {
+			t.Fatalf("%s retained %d rows after DeleteSession", table, cnt)
+		}
+	}
+}
+
+func TestCompactSessionHistoryPreservesSecretsAndLateRedaction(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Secret Sealed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	child1 := id + ":secret-child-1"
+	child2 := id + ":late-secret-child-2"
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	if _, err := s.UpsertStream(ctx, domain.Stream{
+		ID: child1, SessionID: id, ParentStreamID: root,
+		Role: domain.StreamRoleSubagent, Title: "Early Secret Title", Status: domain.StreamStatusCompleted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpsertStream(ctx, domain.Stream{
+		ID: child2, SessionID: id, ParentStreamID: root,
+		Role: domain.StreamRoleSubagent, Title: "Late Secret Child Title", Status: domain.StreamStatusCompleted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	batch := []domain.NewStreamEvent{
+		// Pre-sealed secret tool call with child stream.
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-secret-1",
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-secret-1", Name: "subagent",
+				Category: domain.ToolCallCategorySubagent, Status: domain.ToolCallStatusCompleted,
+				Summary: "TOPSECRET_EARLY", Output: "EARLY_SECRET_OUT", ChildStreamID: child1,
+			}),
+		},
+		{
+			StreamID: child1, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "classifiedchildtokenalpha",
+			}),
+		},
+		// Initially public tool call with child stream that will receive a LATE secret mark AFTER pruning.
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-late", Name: "subagent",
+				Category: domain.ToolCallCategorySubagent, Status: domain.ToolCallStatusCompleted,
+				Summary: "LATE_SENTINEL_SUMMARY", RawArguments: `{"token":"LATE_SENTINEL_ARG"}`,
+				Output: "LATE_SENTINEL_OUTPUT", ChildStreamID: child2,
+			}),
+		},
+		{
+			StreamID: child2, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "classifiedchildtokenbeta",
+			}),
+		},
+	}
+	for i := range 260 {
+		batch = append(batch, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("pub-%d", i), Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "echo public", Output: "public-ok",
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Early secret child stream must remain hidden in SearchSessions after pruning.
+	searchEarly, err := s.SearchSessions(ctx, "local", "classifiedchildtokenalpha", 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchEarly.Hits) != 0 {
+		t.Fatalf("secret child1 leaked in SearchSessions after pruning: %+v", searchEarly.Hits)
+	}
+
+	// Apply a late secret mark on tc-late AFTER stream_events have been pruned.
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-late",
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-late", Name: "subagent",
+				Category: domain.ToolCallCategorySubagent, Status: domain.ToolCallStatusFailed,
+				Summary: "LATE_SENTINEL_SUMMARY", Output: "LATE_SENTINEL_OUTPUT",
+			}),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sealed chunks must remain intact (redacted in place, not deleted).
+	var sealedChunks int
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ?`, id).Scan(&sealedChunks); err != nil {
+		t.Fatal(err)
+	}
+	if sealedChunks == 0 {
+		t.Fatal("late secret mark deleted authoritative sealed history chunks")
+	}
+
+	// Late secret child2 must now be excluded from FTS5 search and sanitized in streams.
+	searchLate, err := s.SearchSessions(ctx, "local", "classifiedchildtokenbeta", 10, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(searchLate.Hits) != 0 {
+		t.Fatalf("late secret child2 leaked in SearchSessions: %+v", searchLate.Hits)
+	}
+
+	// Zero occurrences of LATE_SENTINEL across ReadSessionHistory, ReadSessionSnapshot,
+	// GetToolCallDetails, ReadSessionMessages, and raw decompressed chunk blobs.
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		for _, ev := range page.Events {
+			if strings.Contains(string(ev.PayloadJSON), "LATE_SENTINEL") {
+				t.Fatalf("ReadSessionHistory leaked late secret: %s", string(ev.PayloadJSON))
+			}
+		}
+		for _, st := range page.Streams {
+			if (st.ID == child1 || st.ID == child2) && st.Title != secretSubagentTitle {
+				t.Fatalf("stream %s title = %q, want %q", st.ID, st.Title, secretSubagentTitle)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	details, err := s.GetToolCallDetails(ctx, id, root, "t1", "tc-late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if details.Summary != "" || details.RawArguments != "" || details.Output != "" || details.Error != "" {
+		t.Fatalf("GetToolCallDetails leaked late secret: %+v", details)
+	}
+
+	msgs, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{Tail: 300, IncludeTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRedacted := false
+	for _, m := range msgs.Messages {
+		if m.ToolCall != nil && m.ToolCall.ToolCallID == "tc-late" {
+			if !m.ToolCall.Redacted || m.ToolCall.Summary != "" || m.ToolCall.Output != "" {
+				t.Fatalf("ReadSessionMessages leaked tc-late: %+v", m.ToolCall)
+			}
+			foundRedacted = true
+		}
+	}
+	if !foundRedacted {
+		t.Fatal("expected tc-late redacted entry in ReadSessionMessages")
+	}
+
+	// Verify raw persisted tool-body blobs themselves were scrubbed on disk.
+	rows, err := s.readers.QueryContext(ctx, `SELECT format_version, payload_zstd FROM session_tool_body_chunks WHERE session_id = ?`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var fmtVer int
+		var blob []byte
+		if err := rows.Scan(&fmtVer, &blob); err != nil {
+			t.Fatal(err)
+		}
+		recs, err := decodeToolBodyBlock(fmtVer, blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range recs {
+			if strings.Contains(r.Summary+r.RawArguments+r.Output+r.Error, "LATE_SENTINEL") {
+				t.Fatalf("persisted tool body block still contains scrubbed sentinel: %+v", r)
+			}
+		}
+	}
+}
+
+func TestColdArchiveCompactionPolicyAndSubagentInheritance(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s, err := Open(ctx, ":memory:", WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+	longRead := strings.Repeat("file content line\n", 1500)
+	longBash := "HEAD_MARKER_" + strings.Repeat("middle line\n", 1500) + "_TAIL_MARKER"
+	longArgs := `{"command":"` + strings.Repeat("echo arg && ", 600) + `true"}`
+	editDiff := "--- a/foo.go\n+++ b/foo.go\n" + strings.Repeat("+added line\n", 500)
+	writeOut := strings.Repeat("written line\n", 500)
+	failedBash := "FAIL_START\n" + strings.Repeat("stack frame\n", 500) + "FAIL_END"
+
+	seedTools := func(sessionID, turnID string) {
+		t.Helper()
+		root := rootStreamID(sessionID)
+		events := []domain.NewStreamEvent{
+			{
+				StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-read", Name: "read_file", Category: domain.ToolCallCategoryRead,
+					Status: domain.ToolCallStatusCompleted, Summary: "read store.go", RawArguments: `{"path":"store.go"}`, Output: longRead,
+				}),
+			},
+			{
+				StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-bash", Name: "bash", Category: domain.ToolCallCategoryBash,
+					Status: domain.ToolCallStatusCompleted, Summary: "go test ./...", RawArguments: longArgs, Output: longBash,
+				}),
+			},
+			{
+				StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-fail", Name: "bash", Category: domain.ToolCallCategoryBash,
+					Status: domain.ToolCallStatusFailed, Summary: "go test ./...", Output: failedBash,
+				}),
+			},
+			{
+				StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-edit", Name: "edit_file", Category: domain.ToolCallCategoryEdit,
+					Status: domain.ToolCallStatusCompleted, Summary: "edit foo.go", Output: editDiff,
+				}),
+			},
+			{
+				StreamID: root, TurnID: turnID, Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-write", Name: "write_file", Category: domain.ToolCallCategoryWrite,
+					Status: domain.ToolCallStatusCompleted, Summary: "write bar.go", Output: writeOut,
+				}),
+			},
+		}
+		if _, err := s.AppendEvents(ctx, sessionID, events); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.CompactSessionHistory(ctx, sessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Old archived session + subagent child (archived 31 days ago).
+	oldParent, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Old Parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldChild, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+		Harness: "codex", Title: "Old Subagent", Kind: domain.SessionKindSubagent, ParentSessionID: oldParent.Session.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTools(oldParent.Session.ID, "t1")
+	seedTools(oldChild.Session.ID, "t1")
+	archiveTrue := true
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{SessionID: oldParent.Session.ID, Archived: &archiveTrue}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance 26 days -> archive recentParent (will be only 5 days old when sweep runs at day 31).
+	now = now.Add(26 * 24 * time.Hour)
+	recentParent, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Recent Archived"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTools(recentParent.Session.ID, "t1")
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{SessionID: recentParent.Session.ID, Archived: &archiveTrue}); err != nil {
+		t.Fatal(err)
+	}
+	activeSess, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Unarchived"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTools(activeSess.Session.ID, "t1")
+
+	// Advance 5 more days -> oldParent is 31 days archived, recentParent is 5 days archived.
+	now = now.Add(5 * 24 * time.Hour)
+	compacted, err := s.CompactColdArchiveSessionsOlderThan(ctx, 30*24*time.Hour)
+	if err != nil {
+		t.Fatalf("CompactColdArchiveSessionsOlderThan: %v", err)
+	}
+	if compacted != 2 {
+		t.Fatalf("cold compacted sessions = %d, want 2 (oldParent + oldChild)", compacted)
+	}
+
+	// Verify policy on both oldParent and its inherited subagent oldChild.
+	for _, sid := range []string{oldParent.Session.ID, oldChild.Session.ID} {
+		root := rootStreamID(sid)
+
+		readDet, err := s.GetToolCallDetails(ctx, sid, root, "t1", "tc-read")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if readDet.Output != "" || !readDet.OutputPruned || readDet.OutputTruncated || readDet.RawArguments != `{"path":"store.go"}` {
+			t.Fatalf("session %s tc-read cold details = %+v", sid, readDet)
+		}
+
+		bashDet, err := s.GetToolCallDetails(ctx, sid, root, "t1", "tc-bash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bashDet.OutputTruncated || bashDet.OutputPruned ||
+			!strings.HasPrefix(bashDet.Output, "HEAD_MARKER_") ||
+			!strings.HasSuffix(bashDet.Output, "_TAIL_MARKER") ||
+			!strings.Contains(bashDet.Output, coldArchiveTrimMarker) ||
+			len(bashDet.Output) >= len(longBash) {
+			t.Fatalf("session %s tc-bash cold details unexpected: len=%d truncated=%v pruned=%v", sid, len(bashDet.Output), bashDet.OutputTruncated, bashDet.OutputPruned)
+		}
+		if !strings.Contains(bashDet.RawArguments, coldArchiveArgsTrimMarker) {
+			t.Fatalf("session %s tc-bash rawArgs were not trimmed: len=%d", sid, len(bashDet.RawArguments))
+		}
+
+		failDet, err := s.GetToolCallDetails(ctx, sid, root, "t1", "tc-fail")
+		if err != nil || failDet.Output != failedBash || failDet.OutputPruned {
+			t.Fatalf("session %s tc-fail was altered by cold compaction: len=%d err=%v", sid, len(failDet.Output), err)
+		}
+		editDet, err := s.GetToolCallDetails(ctx, sid, root, "t1", "tc-edit")
+		if err != nil || editDet.Output != editDiff || editDet.OutputPruned {
+			t.Fatalf("session %s tc-edit was altered by cold compaction: len=%d err=%v", sid, len(editDet.Output), err)
+		}
+		writeDet, err := s.GetToolCallDetails(ctx, sid, root, "t1", "tc-write")
+		if err != nil || writeDet.Output != writeOut || writeDet.OutputPruned {
+			t.Fatalf("session %s tc-write was altered by cold compaction: len=%d err=%v", sid, len(writeDet.Output), err)
+		}
+	}
+
+	// Verify recentArchived and unarchived remained lossless (tier=0).
+	for _, sid := range []string{recentParent.Session.ID, activeSess.Session.ID} {
+		det, err := s.GetToolCallDetails(ctx, sid, rootStreamID(sid), "t1", "tc-read")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if det.Output != longRead || det.OutputPruned {
+			t.Fatalf("session %s should remain lossless, got len=%d pruned=%v", sid, len(det.Output), det.OutputPruned)
+		}
+	}
+
+	// Unarchive oldParent and append a new turn: new tool body chunk must be lossless tier=0.
+	archiveFalse := false
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{SessionID: oldParent.Session.ID, Archived: &archiveFalse}); err != nil {
+		t.Fatal(err)
+	}
+	var newTurn []domain.NewStreamEvent
+	newTurn = append(newTurn, domain.NewStreamEvent{
+		StreamID: rootStreamID(oldParent.Session.ID), TurnID: "t2", Kind: domain.StreamEventKindToolCall,
+		PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+			Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-fresh", Name: "read_file", Category: domain.ToolCallCategoryRead,
+			Status: domain.ToolCallStatusCompleted, Summary: "read fresh.go", Output: longRead,
+		}),
+	})
+	if _, err := s.AppendEvents(ctx, oldParent.Session.ID, newTurn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompactSessionHistory(ctx, oldParent.Session.ID); err != nil {
+		t.Fatal(err)
+	}
+	freshDet, err := s.GetToolCallDetails(ctx, oldParent.Session.ID, rootStreamID(oldParent.Session.ID), "t2", "tc-fresh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freshDet.Output != longRead || freshDet.OutputPruned {
+		t.Fatalf("fresh post-unarchive tool call should be lossless, got len=%d pruned=%v", len(freshDet.Output), freshDet.OutputPruned)
+	}
+}
+
+func TestIdleWindowVacuumReclaimsDiskSpaceAndRespectsActivity(t *testing.T) {
+	ctx := context.Background()
+	var clockUnix atomic.Int64
+	baseTime := time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)
+	clockUnix.Store(baseTime.UnixNano())
+	clock := func() time.Time { return time.Unix(0, clockUnix.Load()).UTC() }
+
+	dbPath := filepath.Join(t.TempDir(), "zavod.sqlite")
+	s, err := Open(ctx, dbPath, WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	var engineIdle atomic.Bool
+	engineIdle.Store(true)
+	s.compactMu.Lock()
+	s.maintCfg = StorageMaintenanceConfig{
+		ColdArchiveAge:  DefaultColdArchiveAge,
+		IdleVacuumDelay: 5 * time.Minute,
+		NodeIdleCheck:   func(context.Context) bool { return engineIdle.Load() },
+	}
+	s.maintStartedAt = baseTime
+	s.compactMu.Unlock()
+
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	// Seed 2 bloated sessions simulating repetitive running->completed bash streaming
+	// so the SQLite file grows to several MiB before sealing.
+	var sessionIDs []string
+	chunkOutput := strings.Repeat("build step output line: compiling internal/store/session_history.go\n", 120)
+	for sIdx := range 2 {
+		created, err := s.CreateSession(ctx, domain.CreateSessionCmd{
+			Harness: "codex",
+			Title:   fmt.Sprintf("Bloated session %d", sIdx),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid := created.Session.ID
+		sessionIDs = append(sessionIDs, sid)
+		root := rootStreamID(sid)
+
+		var batch []domain.NewStreamEvent
+		for tc := range 35 {
+			tcID := fmt.Sprintf("bash-%d", tc)
+			// 8 intermediate running snapshots + 1 completed snapshot per tool call.
+			for step := 1; step <= 8; step++ {
+				batch = append(batch, domain.NewStreamEvent{
+					StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+					PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+						Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash", Category: domain.ToolCallCategoryBash,
+						Status: domain.ToolCallStatusRunning, Summary: "go test ./...",
+						Output: strings.Repeat(chunkOutput, step/2+1),
+					}),
+				})
+			}
+			batch = append(batch, domain.NewStreamEvent{
+				StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash", Category: domain.ToolCallCategoryBash,
+					Status: domain.ToolCallStatusCompleted, Summary: "go test ./...",
+					Output: strings.Repeat(chunkOutput, 5),
+				}),
+			})
+		}
+		if _, err := s.AppendEvents(ctx, sid, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.writer.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		t.Fatal(err)
+	}
+	infoBefore, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if infoBefore.Size() < 2<<20 {
+		t.Fatalf("expected seeded DB >= 2 MiB, got %d bytes", infoBefore.Size())
+	}
+
+	// Seal both sessions; freelist pages accumulate until idle VACUUM runs.
+	for _, sid := range sessionIDs {
+		if _, err := s.CompactSessionHistory(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Refuses VACUUM before IdleVacuumDelay elapses.
+	if ran, err := s.MaybeVacuumIfIdle(ctx); err != nil || ran {
+		t.Fatalf("MaybeVacuumIfIdle before idle delay = (%v, %v), want (false, nil)", ran, err)
+	}
+
+	// Advance clock past 5-minute idle delay.
+	clockUnix.Store(baseTime.Add(6 * time.Minute).UnixNano())
+
+	// 2. Refuses VACUUM when NodeIdleCheck reports engine busy.
+	engineIdle.Store(false)
+	if ran, err := s.MaybeVacuumIfIdle(ctx); err != nil || ran {
+		t.Fatalf("MaybeVacuumIfIdle while engine busy = (%v, %v), want (false, nil)", ran, err)
+	}
+	engineIdle.Store(true)
+
+	// 3. Refuses VACUUM when any session is running.
+	if _, _, err := s.UpdateSessionRuntime(ctx, sessionIDs[0], domain.SessionStatusRunning, nil); err != nil {
+		t.Fatal(err)
+	}
+	clockUnix.Store(baseTime.Add(12 * time.Minute).UnixNano())
+	if ran, err := s.MaybeVacuumIfIdle(ctx); err != nil || ran {
+		t.Fatalf("MaybeVacuumIfIdle while session running = (%v, %v), want (false, nil)", ran, err)
+	}
+	if _, _, err := s.UpdateSessionRuntime(ctx, sessionIDs[0], domain.SessionStatusIdle, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Refuses VACUUM when a snooze wake is imminent (within 30 seconds).
+	imminent := baseTime.Add(18*time.Minute + 30*time.Second)
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: sessionIDs[0],
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &imminent},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clockUnix.Store(baseTime.Add(18 * time.Minute).UnixNano())
+	if ran, err := s.MaybeVacuumIfIdle(ctx); err != nil || ran {
+		t.Fatalf("MaybeVacuumIfIdle with imminent snooze = (%v, %v), want (false, nil)", ran, err)
+	}
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: sessionIDs[0],
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeNone},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Once genuinely idle for > IdleVacuumDelay, runs one-time VACUUM and switches to auto_vacuum=INCREMENTAL.
+	clockUnix.Store(baseTime.Add(25 * time.Minute).UnixNano())
+	ran, err := s.MaybeVacuumIfIdle(ctx)
+	if err != nil || !ran {
+		t.Fatalf("MaybeVacuumIfIdle when idle = (%v, %v), want (true, nil)", ran, err)
+	}
+	statsAfter, err := s.StorageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statsAfter.AutoVacuum != 2 || statsAfter.FreelistCount != 0 {
+		t.Fatalf("StorageStats after idle VACUUM = %+v, want AutoVacuum=2 FreelistCount=0", statsAfter)
+	}
+	infoAfter, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ratio := float64(infoBefore.Size()) / float64(infoAfter.Size())
+	if ratio < 10.0 {
+		t.Fatalf("physical DB shrinkage too small: before=%d after=%d (%.2fx, want >= 10x)", infoBefore.Size(), infoAfter.Size(), ratio)
+	}
+
+	// 6. Subsequent deletions create freelist pages reclaimed non-blockingly via IncrementalVacuumStep.
+	if _, err := s.DeleteSession(ctx, sessionIDs[1]); err != nil {
+		t.Fatal(err)
+	}
+	statsBeforeInc, err := s.StorageStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statsBeforeInc.FreelistCount > 0 {
+		for range 8 {
+			more, err := s.IncrementalVacuumStep(ctx, 64)
+			if err != nil {
+				t.Fatalf("IncrementalVacuumStep: %v", err)
+			}
+			if !more {
+				break
+			}
+		}
+		statsAfterInc, err := s.StorageStats(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if statsAfterInc.FreelistCount >= statsBeforeInc.FreelistCount {
+			t.Fatalf("IncrementalVacuumStep did not reclaim pages: before=%d after=%d", statsBeforeInc.FreelistCount, statsAfterInc.FreelistCount)
+		}
+	}
+}
+
+func TestLegacyFlateChunkReadAndUpgradeToSealedZstd(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	ev, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "legacy-tc", Name: "bash", Category: domain.ToolCallCategoryBash,
+				Status: domain.ToolCallStatusCompleted, Summary: "echo legacy", Output: "legacy-full-output",
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a legacy format_version=1 (raw flate) unsealed chunk covering seq 0..ev[0].Seq.
+	legacyEvents := []domain.StreamEvent{
+		{
+			Seq:       ev[0].Seq,
+			SessionID: id,
+			StreamID:  root,
+			TurnID:    "t1",
+			Kind:      domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "legacy-tc", Name: "bash", Category: domain.ToolCallCategoryBash,
+				Status: domain.ToolCallStatusCompleted, Summary: "echo legacy", DetailsDeferred: true,
+			}),
+			CreatedAt: ev[0].CreatedAt,
+		},
+	}
+	flatePayload := encodeLegacyFlateEventsForTest(t, legacyEvents)
+	if _, err := s.writer.ExecContext(ctx, insertSessionHistoryChunkSQL,
+		id, ev[0].Seq, 0, historyChunkFormatVersionFlate, 0, 1, 2, "{}", flatePayload,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reading must decode legacy v1 flate seamlessly.
+	var v1Read []domain.StreamEvent
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		v1Read = append(v1Read, page.Events...)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory over legacy v1 flate chunk: %v", err)
+	}
+	if len(v1Read) != 1 || v1Read[0].Seq != ev[0].Seq {
+		t.Fatalf("unexpected v1 flate read: %+v", v1Read)
+	}
+
+	// CompactSessionHistory upgrades legacy v1 unsealed chunk to sealed v2 zstd + tool body chunk and prunes stream_events.
+	written, err := s.CompactSessionHistory(ctx, id)
+	if err != nil || written == 0 {
+		t.Fatalf("CompactSessionHistory upgrade = (%d, %v), want > 0", written, err)
+	}
+	var fmtVer int
+	var rawCount int
+	if err := s.readers.QueryRowContext(ctx, `SELECT format_version FROM session_history_chunks WHERE session_id = ?`, id).Scan(&fmtVer); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM stream_events WHERE session_id = ?`, id).Scan(&rawCount); err != nil {
+		t.Fatal(err)
+	}
+	if fmtVer != historyChunkFormatVersion || rawCount != 0 {
+		t.Fatalf("after v1 upgrade: format_version=%d rawCount=%d, want (%d, 0)", fmtVer, rawCount, historyChunkFormatVersion)
+	}
+	det, err := s.GetToolCallDetails(ctx, id, root, "t1", "legacy-tc")
+	if err != nil || det.Output != "legacy-full-output" {
+		t.Fatalf("GetToolCallDetails after v1 upgrade = (%+v, %v)", det, err)
+	}
+}
+
+func encodeLegacyFlateEventsForTest(t *testing.T, events []domain.StreamEvent) []byte {
+	t.Helper()
+	var raw []byte
+	raw = binary.AppendUvarint(raw, uint64(len(events)))
+	for _, ev := range events {
+		raw = binary.AppendVarint(raw, ev.Seq)
+		raw = binary.AppendVarint(raw, ev.CreatedAt.UTC().UnixNano())
+		raw = appendLengthPrefixedString(raw, ev.StreamID)
+		raw = appendLengthPrefixedString(raw, ev.TurnID)
+		raw = appendLengthPrefixedString(raw, string(ev.Kind))
+		raw = append(raw, 0)
+		raw = binary.AppendUvarint(raw, uint64(len(ev.PayloadJSON)))
+		raw = append(raw, ev.PayloadJSON...)
+	}
+	var buf bytes.Buffer
+	zw, err := flate.NewWriter(&buf, flate.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}

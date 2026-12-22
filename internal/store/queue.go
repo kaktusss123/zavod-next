@@ -411,7 +411,7 @@ func (s *Store) ResumeQueueGuarded(ctx context.Context, cmd domain.ResumeQueueGu
 	}
 
 	var ev domain.StreamEvent
-	err := s.withIntakeTx(ctx, cmd.Intake, domain.IntakeResumeQueue, func(q *db.Queries) error {
+	err := s.withIntakeTxSQL(ctx, cmd.Intake, domain.IntakeResumeQueue, func(tx *sql.Tx, q *db.Queries) error {
 		meta, err := q.GetNodeMeta(ctx)
 		if err != nil {
 			return fmt.Errorf("get node meta for guarded resume: %w", err)
@@ -435,6 +435,15 @@ func (s *Store) ResumeQueueGuarded(ctx context.Context, cmd domain.ResumeQueueGu
 		})
 		if err != nil {
 			return fmt.Errorf("check newer session or queue events: %w", err)
+		}
+		if hasNewer == 0 {
+			sealedNewer, err := hasSealedSessionOrQueueEventsAfterTx(ctx, tx, cmd.SessionID, cmd.Seq)
+			if err != nil {
+				return fmt.Errorf("check newer sealed session or queue events: %w", err)
+			}
+			if sealedNewer {
+				hasNewer = 1
+			}
 		}
 		if hasNewer != 0 {
 			return fmt.Errorf("%w: session or queue state changed after seq %d; resync required", domain.ErrConflict, cmd.Seq)

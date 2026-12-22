@@ -10,13 +10,14 @@ import (
 	"database/sql"
 )
 
-const deleteSessionHistoryChunks = `-- name: DeleteSessionHistoryChunks :exec
+const deleteUnsealedSessionHistoryChunks = `-- name: DeleteUnsealedSessionHistoryChunks :exec
 DELETE FROM session_history_chunks
-WHERE session_id = ?
+WHERE session_id = ?1
+  AND chunk_seq > COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0)
 `
 
-func (q *Queries) DeleteSessionHistoryChunks(ctx context.Context, sessionID string) error {
-	_, err := q.db.ExecContext(ctx, deleteSessionHistoryChunks, sessionID)
+func (q *Queries) DeleteUnsealedSessionHistoryChunks(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, deleteUnsealedSessionHistoryChunks, sessionID)
 	return err
 }
 
@@ -237,29 +238,36 @@ const hasSecretToolCall = `-- name: HasSecretToolCall :one
 SELECT CAST(
     CASE WHEN EXISTS (
         SELECT 1
+        FROM session_secret_marks sm
+        WHERE sm.session_id = ?1
+          AND sm.stream_id = ?2
+          AND sm.turn_id = ?3
+          AND sm.tool_call_id = ?4
+    ) OR EXISTS (
+        SELECT 1
         FROM stream_events se
         WHERE se.session_id = ?1
           AND se.secret_tool_call_id <> ''
-          AND se.secret_tool_call_id = ?2
-          AND se.stream_id = ?3
-          AND se.turn_id = ?4
+          AND se.secret_tool_call_id = ?4
+          AND se.stream_id = ?2
+          AND se.turn_id = ?3
     ) THEN 1 ELSE 0 END
 AS INTEGER) AS is_secret
 `
 
 type HasSecretToolCallParams struct {
 	SessionID  string
-	ToolCallID string
 	StreamID   string
 	TurnID     string
+	ToolCallID string
 }
 
 func (q *Queries) HasSecretToolCall(ctx context.Context, arg HasSecretToolCallParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, hasSecretToolCall,
 		arg.SessionID,
-		arg.ToolCallID,
 		arg.StreamID,
 		arg.TurnID,
+		arg.ToolCallID,
 	)
 	var is_secret int64
 	err := row.Scan(&is_secret)
@@ -339,6 +347,21 @@ func (q *Queries) InsertSecretStreamEvent(ctx context.Context, arg InsertSecretS
 		arg.CreatedAt,
 		arg.SecretToolCallID,
 	)
+	return err
+}
+
+const insertSessionSecretChildStream = `-- name: InsertSessionSecretChildStream :exec
+INSERT OR IGNORE INTO session_secret_child_streams (session_id, child_stream_id)
+VALUES (?, ?)
+`
+
+type InsertSessionSecretChildStreamParams struct {
+	SessionID     string
+	ChildStreamID string
+}
+
+func (q *Queries) InsertSessionSecretChildStream(ctx context.Context, arg InsertSessionSecretChildStreamParams) error {
+	_, err := q.db.ExecContext(ctx, insertSessionSecretChildStream, arg.SessionID, arg.ChildStreamID)
 	return err
 }
 
@@ -607,15 +630,58 @@ func (q *Queries) ListRunningExternalSubagentStreams(ctx context.Context) ([]Str
 	return items, nil
 }
 
+const listSecretChildStreamsBySession = `-- name: ListSecretChildStreamsBySession :many
+SELECT child_stream_id
+FROM session_secret_child_streams
+WHERE session_id = ?
+`
+
+func (q *Queries) ListSecretChildStreamsBySession(ctx context.Context, sessionID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listSecretChildStreamsBySession, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var child_stream_id string
+		if err := rows.Scan(&child_stream_id); err != nil {
+			return nil, err
+		}
+		items = append(items, child_stream_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSecretMarksBySession = `-- name: ListSecretMarksBySession :many
-SELECT se.stream_id AS stream_id,
-       se.turn_id AS turn_id,
-       se.secret_tool_call_id AS tool_call_id,
-       CAST(CASE WHEN MIN(se.seq) > 0 THEN MIN(se.seq) - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
-FROM stream_events se
-WHERE se.session_id = ?1
-  AND se.secret_tool_call_id <> ''
-GROUP BY se.stream_id, se.turn_id, se.secret_tool_call_id
+WITH combined AS (
+    SELECT sm.stream_id AS stream_id,
+           sm.turn_id AS turn_id,
+           sm.tool_call_id AS tool_call_id,
+           sm.invalidate_through_seq AS invalidate_through_seq
+    FROM session_secret_marks sm
+    WHERE sm.session_id = ?1
+    UNION ALL
+    SELECT se.stream_id AS stream_id,
+           se.turn_id AS turn_id,
+           se.secret_tool_call_id AS tool_call_id,
+           CAST(CASE WHEN se.seq > 0 THEN se.seq - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
+    FROM stream_events se
+    WHERE se.session_id = ?1
+      AND se.secret_tool_call_id <> ''
+)
+SELECT stream_id,
+       turn_id,
+       tool_call_id,
+       CAST(MIN(invalidate_through_seq) AS INTEGER) AS invalidate_through_seq
+FROM combined
+GROUP BY stream_id, turn_id, tool_call_id
 `
 
 type ListSecretMarksBySessionRow struct {
@@ -971,6 +1037,35 @@ func (q *Queries) UpdateSubagentStreamStatus(ctx context.Context, arg UpdateSuba
 		&i.WakeDeliveredTurnID,
 	)
 	return i, err
+}
+
+const upsertSessionSecretMark = `-- name: UpsertSessionSecretMark :exec
+INSERT INTO session_secret_marks (
+    session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq
+) VALUES (
+    ?, ?, ?, ?, ?
+)
+ON CONFLICT(session_id, stream_id, turn_id, tool_call_id) DO UPDATE SET
+    invalidate_through_seq = MIN(session_secret_marks.invalidate_through_seq, excluded.invalidate_through_seq)
+`
+
+type UpsertSessionSecretMarkParams struct {
+	SessionID            string
+	StreamID             string
+	TurnID               string
+	ToolCallID           string
+	InvalidateThroughSeq int64
+}
+
+func (q *Queries) UpsertSessionSecretMark(ctx context.Context, arg UpsertSessionSecretMarkParams) error {
+	_, err := q.db.ExecContext(ctx, upsertSessionSecretMark,
+		arg.SessionID,
+		arg.StreamID,
+		arg.TurnID,
+		arg.ToolCallID,
+		arg.InvalidateThroughSeq,
+	)
+	return err
 }
 
 const upsertStream = `-- name: UpsertStream :one

@@ -84,13 +84,16 @@ func WithClock(fn func() time.Time) Option {
 
 // Store is the SQLite WAL persistence adapter implementing domain.Store and domain.AuthPeerStore.
 type Store struct {
-	writer            *sql.DB
-	readers           *sql.DB
-	historyReaders    *sql.DB
-	historySpoolBytes atomic.Int64
-	hasCRQs           atomic.Bool
-	clock             func() time.Time
-	intakeKeyPath     string
+	writer                *sql.DB
+	readers               *sql.DB
+	historyReaders        *sql.DB
+	historySpoolBytes     atomic.Int64
+	hasCRQs               atomic.Bool
+	isMemoryDB            bool
+	lastUserWriteUnixNano atomic.Int64
+	reclaimPending        atomic.Bool
+	clock                 func() time.Time
+	intakeKeyPath         string
 
 	compactMu      sync.Mutex
 	compactQueue   []string
@@ -99,6 +102,8 @@ type Store struct {
 	compactCancel  context.CancelFunc
 	compactDone    chan struct{}
 	compactClosed  bool
+	maintCfg       StorageMaintenanceConfig
+	maintStartedAt time.Time
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,
@@ -143,6 +148,7 @@ func Open(ctx context.Context, path string, opts ...Option) (*Store, error) {
 
 	s := &Store{
 		writer:        writerDB,
+		isMemoryDB:    path == ":memory:",
 		clock:         cfg.clock,
 		intakeKeyPath: path + ".intake-key",
 	}
@@ -269,6 +275,17 @@ func (s *Store) withWriterTx(ctx context.Context, fn func(q *db.Queries) error) 
 }
 
 func (s *Store) withWriterTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error) error {
+	if err := s.withMaintenanceWriterTxSQL(ctx, fn); err != nil {
+		return err
+	}
+	s.noteUserWrite()
+	return nil
+}
+
+// withMaintenanceWriterTxSQL commits a writer transaction without updating the
+// user-write idle timestamp so background sealing/cold-archive sweeps do not
+// indefinitely postpone idle-window SQLite reclamation.
+func (s *Store) withMaintenanceWriterTxSQL(ctx context.Context, fn func(tx *sql.Tx, q *db.Queries) error) error {
 	tx, err := s.writer.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin write tx: %w", err)
@@ -312,11 +329,12 @@ func (s *Store) appendEventTx(
 	payload any,
 	createdAt time.Time,
 ) (domain.StreamEvent, error) {
-	return s.appendEventWithSecretMetaTx(ctx, q, sessionID, streamID, turnID, kind, payload, createdAt, "")
+	return s.appendEventWithSecretMetaTx(ctx, nil, q, sessionID, streamID, turnID, kind, payload, createdAt, "")
 }
 
 func (s *Store) appendEventWithSecretMetaTx(
 	ctx context.Context,
+	tx *sql.Tx,
 	q *db.Queries,
 	sessionID, streamID, turnID string,
 	kind domain.StreamEventKind,
@@ -361,8 +379,59 @@ func (s *Store) appendEventWithSecretMetaTx(
 		}); err != nil {
 			return domain.StreamEvent{}, mapSQLiteErr(err, "insert secret stream event")
 		}
-		if err := q.DeleteSessionHistoryChunks(ctx, sessionID); err != nil {
-			return domain.StreamEvent{}, mapSQLiteErr(err, "invalidate history chunks on secret mark")
+		invalidateThrough := int64(0)
+		if seq > 0 {
+			invalidateThrough = seq - 1
+		}
+		if err := q.UpsertSessionSecretMark(ctx, db.UpsertSessionSecretMarkParams{
+			SessionID:            sessionID,
+			StreamID:             resolvedStream,
+			TurnID:               turnID,
+			ToolCallID:           secretToolCallID,
+			InvalidateThroughSeq: invalidateThrough,
+		}); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "upsert session secret mark")
+		}
+		if kind == domain.StreamEventKindToolCall {
+			var tc struct {
+				ChildStreamID string `json:"childStreamId"`
+			}
+			if json.Unmarshal(raw, &tc) == nil && tc.ChildStreamID != "" {
+				if err := q.InsertSessionSecretChildStream(ctx, db.InsertSessionSecretChildStreamParams{
+					SessionID:     sessionID,
+					ChildStreamID: tc.ChildStreamID,
+				}); err != nil {
+					return domain.StreamEvent{}, mapSQLiteErr(err, "record secret child stream")
+				}
+			}
+		}
+		childIDs, err := q.ListChildStreamsByToolCallAddress(ctx, db.ListChildStreamsByToolCallAddressParams{
+			StreamID:   resolvedStream,
+			SessionID:  sessionID,
+			TurnID:     turnID,
+			ToolCallID: secretToolCallID,
+		})
+		if err != nil {
+			return domain.StreamEvent{}, fmt.Errorf("list child streams for secret mark: %w", err)
+		}
+		for _, childID := range childIDs {
+			if childID == "" {
+				continue
+			}
+			if err := q.InsertSessionSecretChildStream(ctx, db.InsertSessionSecretChildStreamParams{
+				SessionID:     sessionID,
+				ChildStreamID: childID,
+			}); err != nil {
+				return domain.StreamEvent{}, mapSQLiteErr(err, "record secret child stream")
+			}
+		}
+		if err := q.DeleteUnsealedSessionHistoryChunks(ctx, sessionID); err != nil {
+			return domain.StreamEvent{}, mapSQLiteErr(err, "invalidate unsealed history chunks on secret mark")
+		}
+		if tx != nil {
+			if err := s.redactSecretToolCallsInSealedChunksTx(ctx, tx, q, sessionID); err != nil {
+				return domain.StreamEvent{}, fmt.Errorf("redact sealed history chunks on secret mark: %w", err)
+			}
 		}
 	}
 

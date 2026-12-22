@@ -205,7 +205,8 @@ func TestSessionHistoryChunksInvalidatedOnSecretMarkAndVersionMismatch(t *testin
 		t.Fatalf("CompactSessionHistory = (%d, %v), want >0", written, err)
 	}
 
-	// Late secret mark on tc-005 must invalidate chunks in the same write transaction.
+	// Late secret mark on tc-005 must redact sealed chunks in place in the same
+	// write transaction without deleting authoritative sealed history.
 	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
 		{
 			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-005",
@@ -222,87 +223,57 @@ func TestSessionHistoryChunksInvalidatedOnSecretMarkAndVersionMismatch(t *testin
 	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ?`, id).Scan(&remainingChunks); err != nil {
 		t.Fatal(err)
 	}
-	if remainingChunks != 0 {
-		t.Fatalf("remaining chunks after secret mark = %d, want 0", remainingChunks)
+	if remainingChunks == 0 {
+		t.Fatal("late secret mark deleted authoritative sealed history chunks")
 	}
 
-	// Rebuild chunks with secret redaction active, then tamper with format_version
-	// to verify fallback and self-healing rebuild.
-	written, err = s.CompactSessionHistory(ctx, id)
-	if err != nil || written == 0 {
-		t.Fatalf("CompactSessionHistory after secret = (%d, %v)", written, err)
-	}
-	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
-		for _, ev := range page.Events {
-			if strings.Contains(string(ev.PayloadJSON), "SENSITIVE-CMD-005") {
-				t.Fatalf("redacted secret leaked from persisted chunk: %s", string(ev.PayloadJSON))
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Force stale format_version and verify ReadSessionHistory falls back safely
-	// and CompactSessionHistory replaces the stale chunks.
-	if _, err := s.writer.ExecContext(ctx, `UPDATE session_history_chunks SET format_version = 999 WHERE session_id = ?`, id); err != nil {
-		t.Fatal(err)
-	}
 	var gotEvents int
 	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
 		gotEvents += len(page.Events)
 		for _, ev := range page.Events {
 			if strings.Contains(string(ev.PayloadJSON), "SENSITIVE-CMD-005") {
-				t.Fatalf("redacted secret leaked on stale chunk fallback: %s", string(ev.PayloadJSON))
+				t.Fatalf("redacted secret leaked from sealed chunk: %s", string(ev.PayloadJSON))
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 1 initial session event + 260 distinct tool calls (tc-005 compacted with its late mark).
-	if gotEvents != 261 {
-		t.Fatalf("fallback read got %d events, want 261", gotEvents)
-	}
-	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
-		t.Fatalf("CompactSessionHistory stale rebuild: %v", err)
-	}
-	var validFmt int
-	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ? AND format_version = ?`, id, historyChunkFormatVersion).Scan(&validFmt); err != nil {
-		t.Fatal(err)
-	}
-	if validFmt == 0 {
-		t.Fatal("stale chunks were not rebuilt with current format_version")
+	// 1 initial session event + 260 distinct tool calls (sealed) + 1 late secret tail event.
+	if gotEvents != 262 {
+		t.Fatalf("read after late secret mark got %d events, want 262", gotEvents)
 	}
 
-	// Force stale secret_version (distinct from format_version) and verify safe fallback + rebuild.
+	// Force stale secret_version on a sealed chunk: read-time redaction must still
+	// protect secrets even if stored secret_version lags behind session_secret_marks.
 	if _, err := s.writer.ExecContext(ctx, `UPDATE session_history_chunks SET secret_version = 123456789 WHERE session_id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
-	var secretFallbackEvents int
+	var secretRedactedEvents int
 	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
-		secretFallbackEvents += len(page.Events)
+		secretRedactedEvents += len(page.Events)
 		for _, ev := range page.Events {
 			if strings.Contains(string(ev.PayloadJSON), "SENSITIVE-CMD-005") {
-				t.Fatalf("redacted secret leaked on secret_version mismatch fallback: %s", string(ev.PayloadJSON))
+				t.Fatalf("redacted secret leaked on secret_version mismatch: %s", string(ev.PayloadJSON))
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if secretFallbackEvents != 261 {
-		t.Fatalf("secret_version fallback got %d events, want 261", secretFallbackEvents)
+	if secretRedactedEvents != 262 {
+		t.Fatalf("secret_version mismatch read got %d events, want 262", secretRedactedEvents)
 	}
-	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
-		t.Fatalf("CompactSessionHistory secret_version rebuild: %v", err)
-	}
-	var mismatchedSec int
-	if err := s.readers.QueryRowContext(ctx, `SELECT COUNT(*) FROM session_history_chunks WHERE session_id = ? AND secret_version = 123456789`, id).Scan(&mismatchedSec); err != nil {
+
+	// Force unsupported format_version on an authoritative sealed chunk: ReadSessionHistory
+	// must surface an explicit error instead of silently skipping pruned history.
+	if _, err := s.writer.ExecContext(ctx, `UPDATE session_history_chunks SET format_version = 999 WHERE session_id = ?`, id); err != nil {
 		t.Fatal(err)
 	}
-	if mismatchedSec != 0 {
-		t.Fatalf("stale secret_version chunks remained: %d", mismatchedSec)
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(domain.SessionHistoryPage) error {
+		return nil
+	}); err == nil {
+		t.Fatal("expected error reading sealed chunk with unsupported format_version=999")
 	}
 }
 

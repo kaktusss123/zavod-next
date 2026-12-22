@@ -14,5 +14,7 @@ WHERE id = 1
 RETURNING last_seq;
 
 -- name: GetMaxStreamEventSeq :one
-SELECT CAST(COALESCE(MAX(seq), 0) AS INTEGER) AS max_seq
-FROM stream_events;
+SELECT CAST(MAX(
+    COALESCE((SELECT MAX(seq) FROM stream_events), 0),
+    COALESCE((SELECT MAX(compacted_through_seq) FROM sessions), 0)
+) AS INTEGER) AS max_seq;

@@ -199,6 +199,7 @@
     const rawArguments = loadedDetails.rawArguments ?? tool.rawArguments;
     const output = loadedDetails.output ?? tool.output;
     const outputTruncated = loadedDetails.outputTruncated ?? tool.outputTruncated;
+    const outputPruned = loadedDetails.outputPruned ?? tool.outputPruned;
     const error = loadedDetails.error ?? tool.error;
     const secretFile = loadedDetails.secretFile ?? tool.secretFile;
     return {
@@ -207,6 +208,7 @@
       rawArguments,
       output,
       outputTruncated,
+      outputPruned,
       error,
       secretFile,
       detailsDeferred: false,
@@ -280,6 +282,7 @@
     Boolean(
       tool.detailsDeferred ||
         showRawFormattedOutput ||
+        effectiveTool.outputPruned ||
         editDiff ||
         planSteps ||
         defineSubagentSpec ||
@@ -651,6 +654,13 @@
               ? 'text-[#ef6b60]'
               : 'text-[#b4b2aa]'}"
           >{formattedOutput}</pre>
+        </div>
+      {:else if effectiveTool.outputPruned && !editDiff}
+        <div
+          data-testid="tool-output-pruned"
+          class="rounded-[0.375rem] border border-[#ffffff10] bg-[#0d0e0c] px-2.5 py-2 font-mono text-[0.71875rem] text-[#8b8b85]"
+        >
+          Содержимое очищено политикой хранения архива.
         </div>
       {/if}
 

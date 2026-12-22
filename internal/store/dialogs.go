@@ -24,7 +24,7 @@ type dialogAnswerReceiptPayload struct {
 func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamEvent, error) {
 	var ev domain.StreamEvent
 
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, d.SessionID); err != nil {
 			return mapSQLiteErr(err, "open dialog session lookup")
 		}
@@ -105,7 +105,7 @@ func (s *Store) OpenDialog(ctx context.Context, d domain.Dialog) (domain.StreamE
 		}
 
 		var evErr error
-		ev, evErr = s.appendEventWithSecretMetaTx(ctx, q, d.SessionID, d.StreamID, evTurnID, domain.StreamEventKindDialog, domain.DialogEventPayload{
+		ev, evErr = s.appendEventWithSecretMetaTx(ctx, tx, q, d.SessionID, d.StreamID, evTurnID, domain.StreamEventKindDialog, domain.DialogEventPayload{
 			Kind:                domain.StreamEventKindDialog,
 			Dialog:              d,
 			RestoredFromArchive: restored,

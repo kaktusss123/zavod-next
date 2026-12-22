@@ -379,4 +379,56 @@ describe("ToolCallRow deferred details hydration", () => {
     expect(target.querySelector('[data-testid="tool-details-error"]')).toBeNull();
     expect(target.textContent).toContain("hydrated after reconnect");
   });
+
+  it("renders archived output-pruned notice while keeping technical details inspectable", async () => {
+    const cache = new SvelteMap<string, ToolCallDetails>();
+    const loader: ToolDetailsLoader = {
+      getCached: (req) => cache.get(makeCacheKey(req)),
+      load: vi.fn(async (req) => {
+        const details: ToolCallDetails = {
+          toolCallId: req.toolCallId,
+          summary: "read internal/store/store.go",
+          rawArguments: '{"path":"internal/store/store.go"}',
+          outputPruned: true,
+        };
+        cache.set(makeCacheKey(req), details);
+        return details;
+      }),
+    };
+
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    mounted.push(
+      mount(ToolCallRow, {
+        target,
+        props: {
+          tool: makeDeferredTool({
+            id: "tc-read-pruned",
+            name: "read_file",
+            category: "read",
+            summary: "internal/store/store.go",
+          }),
+          toolDetailsLoader: loader,
+        },
+      }),
+    );
+    flushSync();
+
+    target.querySelector<HTMLButtonElement>('[data-focus-id="tool-more:tc-read-pruned"]')!.click();
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    await tick();
+    flushSync();
+
+    const prunedEl = target.querySelector('[data-testid="tool-output-pruned"]');
+    expect(prunedEl).not.toBeNull();
+    expect(prunedEl?.textContent).toContain("Содержимое очищено политикой хранения архива");
+
+    const techBtn = target.querySelector<HTMLButtonElement>('[data-focus-id="tool-tech:tc-read-pruned"]');
+    expect(techBtn).not.toBeNull();
+    techBtn!.click();
+    flushSync();
+    expect(target.textContent).toContain("internal/store/store.go");
+  });
 });

@@ -2519,6 +2519,8 @@ export interface components {
             rawArguments?: string;
             output?: string;
             outputTruncated?: boolean;
+            /** @description True when raw output was removed by the archived session cold-storage retention policy. */
+            outputPruned?: boolean;
             error?: string;
             secretFile?: components["schemas"]["SecretFileRef"];
         };

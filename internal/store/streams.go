@@ -243,7 +243,7 @@ func (s *Store) AppendEvents(
 	}
 
 	out := make([]domain.StreamEvent, 0, len(events))
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		out = out[:0]
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "append events session lookup")
@@ -268,7 +268,7 @@ func (s *Store) AppendEvents(
 			if err != nil {
 				return err
 			}
-			ev, err := s.appendEventWithSecretMetaTx(ctx, q, sessionID, resolvedStream, evTurnID, ne.Kind, evPayload, createdAt, secretID)
+			ev, err := s.appendEventWithSecretMetaTx(ctx, tx, q, sessionID, resolvedStream, evTurnID, ne.Kind, evPayload, createdAt, secretID)
 			if err != nil {
 				return err
 			}
@@ -355,17 +355,12 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			streams = append(streams, secrets.sanitizeStream(st))
 		}
 
-		eventRows, err := q.ListStreamEventsBySession(ctx, sessionID)
-		if err != nil {
-			return fmt.Errorf("list stream events: %w", err)
-		}
-		events := make([]domain.StreamEvent, 0, len(eventRows))
-		for _, r := range eventRows {
-			ev, err := streamEventFromRow(r, secrets)
-			if err != nil {
-				return err
-			}
+		events := make([]domain.StreamEvent, 0, 64)
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, 0, true, func(ev domain.StreamEvent) (bool, error) {
 			events = append(events, ev)
+			return true, nil
+		}); err != nil {
+			return fmt.Errorf("list stream events: %w", err)
 		}
 
 		queueRows, err := q.ListQueuedMessagesBySession(ctx, sessionID)
@@ -440,7 +435,7 @@ func (s *Store) ReadEventsAfter(
 		hasMore bool
 	)
 
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "read events after session lookup")
 		}
@@ -456,37 +451,16 @@ func (s *Store) ReadEventsAfter(
 			return nil
 		}
 
-		var (
-			rows []db.StreamEvent
-		)
-		if limit > 0 {
-			rows, err = q.ListStreamEventsAfterLimit(ctx, db.ListStreamEventsAfterLimitParams{
-				SessionID: sessionID,
-				Seq:       afterSeq,
-				Limit:     int64(limit) + 1,
-			})
-		} else {
-			rows, err = q.ListStreamEventsAfter(ctx, db.ListStreamEventsAfterParams{
-				SessionID: sessionID,
-				Seq:       afterSeq,
-			})
-		}
-		if err != nil {
-			return fmt.Errorf("list stream events after %d: %w", afterSeq, err)
-		}
-
-		if limit > 0 && len(rows) > limit {
-			hasMore = true
-			rows = rows[:limit]
-		}
-
-		events = make([]domain.StreamEvent, 0, len(rows))
-		for _, r := range rows {
-			ev, err := streamEventFromRow(r, secrets)
-			if err != nil {
-				return err
+		events = make([]domain.StreamEvent, 0, max(limit, 16))
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+			if limit > 0 && len(events) >= limit {
+				hasMore = true
+				return false, nil
 			}
 			events = append(events, ev)
+			return true, nil
+		}); err != nil {
+			return fmt.Errorf("list stream events after %d: %w", afterSeq, err)
 		}
 		return nil
 	})
