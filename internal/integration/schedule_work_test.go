@@ -943,3 +943,237 @@ func TestReminderWakesWithoutStartingAgent(t *testing.T) {
 		t.Fatalf("reminder did not just wake its owner: %+v, %v", s, err)
 	}
 }
+
+func TestManualSnoozeSurvivesRunAgentPauseCancelAndDisable(t *testing.T) {
+	ctx := t.Context()
+	st, eng, drv, source, id := newReviewChat(t)
+	source.set(domain.SourceSnapshot{Head: "a"}, nil)
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: id, CommandID: uuid.NewString(), Text: "When reviewed, fix comments", Mode: domain.InputModeSend,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+		Action: "run_agent",
+		Spec:   &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "When reviewed, fix comments"},
+	})
+	if err != nil || len(first.Rules) != 1 {
+		t.Fatalf("register run_agent: %v %+v", err, first)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	session := func() domain.Session {
+		t.Helper()
+		s, err := st.GetSession(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if !session().SnoozeIndefinite {
+		t.Fatal("expected run_agent registration turn to snooze session")
+	}
+
+	// Manually snooze until tomorrow: pausing, cancelling, or disabling run_agent must preserve it.
+	until := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: id,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ruleID := first.Rules[0].ID
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: ruleID}); err != nil {
+		t.Fatal(err)
+	}
+	if s := session(); s.SnoozedUntil == nil || !s.SnoozedUntil.Equal(until) || s.SnoozeIndefinite {
+		t.Fatalf("pausing run_agent cleared manual timed snooze: %+v", s)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "resume", RuleID: ruleID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "cancel", RuleID: ruleID}); err != nil {
+		t.Fatal(err)
+	}
+	if s := session(); s.SnoozedUntil == nil || !s.SnoozedUntil.Equal(until) || s.SnoozeIndefinite {
+		t.Fatalf("cancelling run_agent cleared manual timed snooze: %+v", s)
+	}
+
+	// Register a second run_agent, manually snooze forever, and verify disable preserves manual snooze.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: id, CommandID: uuid.NewString(), Text: "Check tomorrow", Mode: domain.InputModeSend,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cur, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+		Action:      "run_agent",
+		ExpectedSeq: cur.Seq,
+		Spec:        &domain.ScheduleSpec{At: time.Now().UTC().Add(2 * time.Hour).Format("2006-01-02T15:04:05"), Zone: "UTC", Reason: "Check tomorrow"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	if !session().SnoozeIndefinite {
+		t.Fatal("expected second run_agent to auto-snooze")
+	}
+	// Contrast: while still auto-snoozed by run_agent (AfterTurn set), pause must wake the session.
+	var secondID string
+	for _, r := range second.Rules {
+		if r.State == domain.ScheduleActive {
+			secondID = r.ID
+		}
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: secondID}); err != nil {
+		t.Fatal(err)
+	}
+	if s := session(); s.SnoozeIndefinite {
+		t.Fatalf("pausing an auto-waiting run_agent did not wake session: %+v", s)
+	}
+
+	// Resume, apply manual forever snooze, then disable schedules -> manual snooze must remain.
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "resume", RuleID: secondID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: id,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"}); err != nil {
+		t.Fatal(err)
+	}
+	if s := session(); !s.SnoozeIndefinite {
+		t.Fatalf("disabling schedules cleared manual forever snooze: %+v", s)
+	}
+}
+
+func TestScheduleEventsPreserveWokenSnoozeReminder(t *testing.T) {
+	ctx := t.Context()
+	st, eng, drv, source, id := newReviewChat(t)
+	source.set(domain.SourceSnapshot{Head: "a"}, nil)
+
+	// Set a short manual timed snooze and let it expire into the persistent woken=1 state.
+	until := time.Now().UTC().Add(200 * time.Millisecond).Truncate(time.Millisecond)
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: id,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, err := st.WakeExpiredSnoozes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertWoken := func(step string) {
+		t.Helper()
+		s, err := st.GetSession(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.SnoozeWokenAt == nil || !s.SnoozeWokenAt.Equal(until) || s.SnoozeIndefinite || s.SnoozedUntil != nil {
+			t.Fatalf("%s altered woken reminder: %+v (want SnoozeWokenAt=%v)", step, s, until)
+		}
+		sh, err := st.GetShellSession(ctx, "", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sh.SnoozeWokenAt == nil || !sh.SnoozeWokenAt.Equal(until) {
+			t.Fatalf("%s altered shell SnoozeWokenAt: %+v", step, sh)
+		}
+	}
+	assertWoken("after expiry")
+
+	// 1. Firing a schedule reminder must not erase the unacknowledged manual woken reminder.
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "enable"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{
+		Action: "create",
+		Spec: &domain.ScheduleSpec{
+			At: time.Now().UTC().Add(1 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC", Reason: "Schedule ping",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 5*time.Second, "schedule reminder fired", func() bool {
+		sh, err := st.GetShellSession(ctx, "", id)
+		return err == nil && sh.ScheduleAlert == domain.ScheduleReminder
+	})
+	assertWoken("after schedule reminder")
+
+	// 2. Registering a run_agent wait (snoozeAfterRegistration), pausing, and disabling must keep woken=1 intact.
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: id, CommandID: uuid.NewString(), Text: "Watch PR", Mode: domain.InputModeSend,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Note: SubmitInput is explicit user activity; re-establish woken=1 to test schedule-only transitions cleanly.
+	until = time.Now().UTC().Add(200 * time.Millisecond).Truncate(time.Millisecond)
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: id,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(250 * time.Millisecond)
+	if _, err := st.WakeExpiredSnoozes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertWoken("before run_agent registration")
+
+	cur, err := eng.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+		Action:      "run_agent",
+		ExpectedSeq: cur.Seq,
+		Spec:        &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Watch PR"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.latestSession(id).completeLatestTurn(ctx, "Scheduled"); err != nil {
+		t.Fatal(err)
+	}
+	assertWoken("after snoozeAfterRegistration")
+
+	var workID string
+	for _, r := range reg.Rules {
+		if r.State == domain.ScheduleActive && r.Work != nil {
+			workID = r.ID
+		}
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: workID}); err != nil {
+		t.Fatal(err)
+	}
+	assertWoken("after pausing run_agent")
+
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "resume", RuleID: workID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "disable"}); err != nil {
+		t.Fatal(err)
+	}
+	assertWoken("after disabling schedules (pauseWorkTx)")
+
+	// 3. Explicit user acknowledgement still clears woken cleanly.
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: id,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeAck, Until: &until},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeWokenAt != nil {
+		t.Fatalf("ack did not clear woken: %+v, %v", s, err)
+	}
+}

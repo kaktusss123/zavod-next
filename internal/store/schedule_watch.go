@@ -42,7 +42,17 @@ type storedScheduleSpec struct {
 // Stop and a revoked permission must survive a later manual message, which
 // is allowed to clear an empty queue's pause.
 func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id string, seq int64) error {
+	var hadWait int
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM session_schedules
+ WHERE session_id=? AND state='active'
+   AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL OR playback<>'')
+   AND (COALESCE(json_extract(spec,'$.afterTurn'),'')<>'' OR json_extract(spec,'$.work.pending') IS NOT NULL)
+)`, id).Scan(&hadWait); err != nil {
+		return err
+	}
 	rows, err := tx.ExecContext(ctx, `UPDATE session_schedules SET state='paused',seq=?,
+ spec=json_remove(spec,'$.afterTurn'),
  due_at=CASE WHEN playback<>'' THEN 0 ELSE due_at END,
  playback=CASE WHEN playback<>'' THEN json_set(playback,'$.Grant.revoked',json('true')) ELSE playback END
  WHERE session_id=? AND state='active' AND (json_extract(spec,'$.work') IS NOT NULL OR json_extract(spec,'$.filterScope') IS NOT NULL OR playback<>'')`, seq, id)
@@ -53,8 +63,10 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
 	if err != nil || count == 0 {
 		return err
 	}
-	if _, err = clearSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
-		return err
+	if hadWait != 0 {
+		if _, err = clearActiveSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
+			return err
+		}
 	}
 	return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: id, Seq: seq})
 }

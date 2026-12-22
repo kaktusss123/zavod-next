@@ -567,7 +567,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 				r.AfterTurn = ""
 				wake = true
 			}
-			wake = wake || r.Work != nil && (stopped || r.Work.Pending != nil)
+			wake = wake || !stopped && r.Work != nil && r.Work.Pending != nil
 		} else if state.Enabled && !change.Enabled {
 			for _, rule := range state.Rules {
 				if rule.State == domain.ScheduleActive && rule.AfterTurn != "" {
@@ -577,7 +577,7 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			}
 		}
 		if wake {
-			if _, err = clearSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
+			if _, err = clearActiveSessionSnoozeTx(ctx, q, id, formatTime(s.now())); err != nil {
 				return err
 			}
 		}

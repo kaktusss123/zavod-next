@@ -1,9 +1,14 @@
 package integration_test
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 	"github.com/kaktusss123/zavod-next/internal/engine"
 	"github.com/kaktusss123/zavod-next/internal/forge"
 	"github.com/kaktusss123/zavod-next/internal/store"
@@ -265,7 +271,7 @@ func TestDiscussionOffer(t *testing.T) {
 		chatModel.name = "codex"
 		triggerModel := &discussionDriver{
 			scriptedDriver: newGuardedScheduleDriver(),
-			wantModel:      "luna",
+			wantModel:      "example/luna",
 			wantThinking:   "low",
 		}
 		triggerModel.name = "pi"
@@ -286,11 +292,11 @@ func TestDiscussionOffer(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 
-		// Configure dedicated low-cost trigger model (pi/luna/low) on the node.
+		// Configure dedicated low-cost trigger model (pi example/luna low) on the node.
 		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
 			ExpectedVersion: 0,
 			Settings: domain.NodeSettings{
-				TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "luna", ThinkingLevel: "low"},
+				TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "example/luna", ThinkingLevel: "low"},
 			},
 		}); err != nil {
 			t.Fatalf("UpdateNodeSettings: %v", err)
@@ -364,7 +370,7 @@ func TestDiscussionOffer(t *testing.T) {
 		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
 			ExpectedVersion: 1,
 			Settings: domain.NodeSettings{
-				TriggerModel: &domain.TriggerModel{Harness: "missing", ModelID: "luna"},
+				TriggerModel: &domain.TriggerModel{Harness: "missing", ModelID: "example/luna"},
 			},
 		}); err != nil {
 			t.Fatalf("UpdateNodeSettings(missing): %v", err)
@@ -382,4 +388,256 @@ func TestDiscussionOffer(t *testing.T) {
 			t.Fatalf("unavailable trigger harness fell back to chat model: chat calls=%d inputs=%d", chatModel.calls.Load(), len(chat.inputs()))
 		}
 	})
+
+	t.Run("real_pi_trigger_model", func(t *testing.T) {
+		ctx := t.Context()
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tracePath := filepath.Join(t.TempDir(), "pi-rpc-trace.jsonl")
+		st, err := store.Open(ctx, filepath.Join(t.TempDir(), "zavod.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+		client, err := forge.NewClient(t.TempDir(), forge.WithHomeDir(func() (string, error) { return t.TempDir(), nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := &mutableWatchSources{Client: client, snap: domain.SourceSnapshot{Head: "a", Published: []string{"old"}}}
+		chatModel := &discussionDriver{scriptedDriver: newGuardedScheduleDriver()}
+		chatModel.name = "codex"
+		realPi := pi.New(pi.Config{
+			BinaryPath: exe,
+			ExtraEnv: map[string]string{
+				"ZAVOD_TEST_FAKE_PI_RPC":   "1",
+				"ZAVOD_TEST_FAKE_PI_TRACE": tracePath,
+			},
+		})
+		eng, err := engine.New(engine.Config{
+			Store: st,
+			Forge: source,
+			Drivers: map[string]domain.HarnessDriver{
+				"codex": chatModel,
+				"pi":    realPi,
+			},
+			ProcessKiller: &recordingKiller{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = eng.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 0,
+			Settings: domain.NodeSettings{
+				TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "example/luna", ThinkingLevel: "low"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings: %v", err)
+		}
+
+		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Real Pi Trigger", Harness: "codex", ModelID: "gpt-5.4"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := created.Session.ID
+		if _, _, err = st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
+			Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: reviewURL,
+		}, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "ready", Mode: domain.InputModeSend}); err != nil {
+			t.Fatal(err)
+		}
+		chat := chatModel.latestSession(id)
+		proposal := domain.ScheduleChange{Action: "propose_discussion", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"}}
+		saved, err := eng.OwnSchedules(ctx, id, &proposal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
+			t.Fatal(err)
+		}
+		rule := saved.Rules[0]
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{
+			Action:      "accept_discussion",
+			ExpectedSeq: saved.Seq,
+			RuleID:      rule.ID,
+			Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Noise comment -> real pi.Driver executes isolated one-shot RPC and returns [].
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "1"},
+			Text:      map[string]string{"old": "private", "1": "later"},
+			Versions:  []domain.ScheduleVersion{{ID: "old"}, {ID: "1"}},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		if chatModel.calls.Load() != 0 || len(chat.inputs()) != 1 {
+			t.Fatalf("noise triggered owner or chat classifier: chat calls=%d inputs=%d", chatModel.calls.Load(), len(chat.inputs()))
+		}
+
+		// Substantive comment -> real pi.Driver returns [1] and wakes the codex owner chat.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "1", "2"},
+			Text:      map[string]string{"old": "private", "1": "later", "2": "fix tests"},
+			Versions:  []domain.ScheduleVersion{{ID: "old"}, {ID: "1"}, {ID: "2"}},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 4*time.Second, "owner woken by real pi trigger", func() bool { return len(chat.inputs()) == 2 })
+		if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
+			t.Fatal(err)
+		}
+
+		traces := readFakePiTraces(t, tracePath)
+		if len(traces) != 6 {
+			t.Fatalf("pi RPC trace count = %d, want 6 (2 one-shots x 3 RPCs): %+v", len(traces), traces)
+		}
+		if !slices.Contains(traces[0].Args, "--no-tools") || !slices.Contains(traces[0].Args, "--system-prompt") {
+			t.Fatalf("unexpected pi one-shot args: %v", traces[0].Args)
+		}
+		if traces[0].Type != "set_model" || traces[0].Provider != "example" || traces[0].ModelID != "luna" {
+			t.Fatalf("unexpected set_model RPC: %+v", traces[0])
+		}
+		if traces[1].Type != "set_thinking_level" || traces[1].Level != "low" {
+			t.Fatalf("unexpected set_thinking_level RPC: %+v", traces[1])
+		}
+		if traces[2].Type != "prompt" || !strings.Contains(traces[2].Message, "<trigger_data>") {
+			t.Fatalf("unexpected prompt RPC: %+v", traces[2])
+		}
+
+		// Real pi.Driver rejects modelId without provider/model and fails closed without billing codex.
+		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+			ExpectedVersion: 1,
+			Settings: domain.NodeSettings{
+				TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "luna"},
+			},
+		}); err != nil {
+			t.Fatalf("UpdateNodeSettings(no-provider): %v", err)
+		}
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "1", "2", "3"},
+			Text:      map[string]string{"old": "private", "1": "later", "2": "fix tests", "3": "fix tests"},
+			Versions:  []domain.ScheduleVersion{{ID: "old"}, {ID: "1"}, {ID: "2"}, {ID: "3"}},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFakePiTraces(t, tracePath); len(got) != 6 {
+			t.Fatalf("invalid Pi modelId without provider/ should fail before spawning process, got %d traces", len(got))
+		}
+		if chatModel.calls.Load() != 0 || len(chat.inputs()) != 2 {
+			t.Fatalf("invalid Pi modelId fell back to chat model: chat calls=%d inputs=%d", chatModel.calls.Load(), len(chat.inputs()))
+		}
+		view, err := eng.SessionSchedules(ctx, id)
+		if err != nil || len(view.Results) == 0 || view.Results[0].Reason != "Не удалось отобрать важные ответы" {
+			t.Fatalf("expected fail-closed notice on invalid Pi modelId: err=%v results=%+v", err, view.Results)
+		}
+	})
+}
+
+type fakePiTrace struct {
+	Args     []string `json:"args,omitempty"`
+	Type     string   `json:"type"`
+	Provider string   `json:"provider,omitempty"`
+	ModelID  string   `json:"modelId,omitempty"`
+	Level    string   `json:"level,omitempty"`
+	Message  string   `json:"message,omitempty"`
+}
+
+func readFakePiTraces(t *testing.T, path string) []fakePiTrace {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read pi trace: %v", err)
+	}
+	var out []fakePiTrace
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var item fakePiTrace
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			t.Fatalf("unmarshal pi trace %q: %v", line, err)
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func runFakePiOneShotRPC() {
+	tracePath := os.Getenv("ZAVOD_TEST_FAKE_PI_TRACE")
+	record := func(entry fakePiTrace) {
+		if tracePath == "" {
+			return
+		}
+		f, err := os.OpenFile(tracePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		raw, _ := json.Marshal(entry)
+		_, _ = fmt.Fprintln(f, string(raw))
+	}
+	emit := func(v any) {
+		raw, _ := json.Marshal(v)
+		_, _ = fmt.Fprintln(os.Stdout, string(raw))
+	}
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var req struct {
+			ID       string `json:"id"`
+			Type     string `json:"type"`
+			Provider string `json:"provider"`
+			ModelID  string `json:"modelId"`
+			Level    string `json:"level"`
+			Message  string `json:"message"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
+			continue
+		}
+		record(fakePiTrace{
+			Args:     os.Args[1:],
+			Type:     req.Type,
+			Provider: req.Provider,
+			ModelID:  req.ModelID,
+			Level:    req.Level,
+			Message:  req.Message,
+		})
+		emit(map[string]any{"type": "response", "id": req.ID, "command": req.Type, "success": true})
+		if req.Type == "prompt" {
+			reply := "UNKNOWN"
+			switch {
+			case strings.Contains(req.Message, `["later"]`):
+				reply = "[]"
+			case strings.Contains(req.Message, `["fix tests"]`):
+				reply = "[1]"
+			}
+			emit(map[string]any{
+				"type": "message_end",
+				"message": map[string]any{
+					"role":       "assistant",
+					"content":    []map[string]any{{"type": "text", "text": reply}},
+					"stopReason": "stop",
+				},
+			})
+			emit(map[string]any{"type": "agent_end", "messages": []any{}})
+			return
+		}
+	}
 }
