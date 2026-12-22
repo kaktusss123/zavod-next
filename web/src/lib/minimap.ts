@@ -1,4 +1,5 @@
 import { redactSecretsInSummary, type XRayTurn } from "./xray.js";
+import { scheduleTurnLabel } from "./schedulePresentation.js";
 
 export type MinimapMode = "hidden" | "reveal" | "persistent";
 
@@ -90,6 +91,7 @@ export function buildMinimapMarks(turns: readonly XRayTurn[]): readonly MinimapM
     const primaryUser =
       turn.userMessages.find((m) => m.inputMode !== "steer") ?? turn.userMessages[0];
     let question =
+      primaryUser.origin === "schedule" ? scheduleTurnLabel(primaryUser.text) :
       primaryUser.origin === "update_resume"
         ? primaryUser.text.includes("restarted the agent process")
           ? "Автопродолжение после перезапуска"

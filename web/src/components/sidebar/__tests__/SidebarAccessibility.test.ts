@@ -102,6 +102,80 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     vi.restoreAllMocks();
   });
 
+  it("uses the same neutral label in the list and header for an unfamiliar schedule signal", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    stores.shell.sessionsByNode["node-local"][0].scheduleAlert = "future_signal";
+    const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      expect(host.querySelector('[data-testid="card-schedule-alert"]')?.textContent).toContain("Сигнал поручения");
+      expect(host.querySelector('[data-testid="session-schedules"]')?.getAttribute("aria-label")).toBe("Поручения. Сигнал поручения");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("clears the error color on recovery without removing the watch shortcut", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const item = stores.shell.sessionsByNode["node-local"][0];
+    item.schedule = { count: 1, automatic: 0, waiting: false, kind: "review", target: "!125" };
+    item.scheduleAlert = "unavailable";
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const bell = document.querySelector<HTMLButtonElement>('[data-testid="card-schedule"]')!;
+      expect(bell.classList.contains("text-status-danger")).toBe(true);
+      expect(bell.getAttribute("aria-label")).toContain("Сбой проверки");
+      delete item.scheduleAlert;
+      await flushAll();
+      expect(bell.classList.contains("text-text-secondary")).toBe(true);
+      expect(bell.getAttribute("aria-label")).toContain("MR !125");
+      expect(bell.getAttribute("aria-label")).not.toContain("Сбой проверки");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("shows schedule signals across 12 sessions including snoozed ones and restores the manual list", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode["node-local"] = Array.from({ length: 12 }, (_, i) =>
+      makeSummary("node-local", "s" + i, { scheduleAlert: i === 11 ? "unavailable" : i > 9 ? "missing" : undefined }),
+    );
+    stores.snooze.snoozeForever("node-local", "s11", { silent: true });
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const drawer = document.querySelector<HTMLElement>('[data-testid="left-drawer"]')!;
+      const filter = drawer.querySelector<HTMLButtonElement>('[data-testid="sidebar-schedule-filter"]')!;
+      const items = () => [...drawer.querySelectorAll("[data-session-select-btn]")].map((el) => el.textContent);
+      const before = items();
+      expect(before).toHaveLength(11);
+      expect(filter.textContent).toContain("2");
+      expect(filter.getAttribute("aria-label")).toContain("сбой");
+      expect(filter.classList.contains("text-status-danger")).toBe(true);
+      expect(host.querySelector('[data-testid="sidebar-signal-schedules"]')?.classList.contains("bg-status-danger")).toBe(true);
+      filter.click();
+      await flushAll();
+      expect(items()).toHaveLength(2);
+      expect(items().join(" ")).toContain("Task s11");
+      filter.click();
+      await flushAll();
+      expect(items()).toEqual(before);
+      expect(stores.snooze.get("node-local", "s11")?.kind).toBe("forever");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("collapses 10 offline nodes into one summary banner, scrolls the node list, and supports keyboard navigation and Escape focus return", async () => {
     const stores = createTestStores({
       listPeers: vi.fn().mockResolvedValue({
@@ -335,7 +409,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     }
   });
 
-  it("keeps main list, archive content, expand toggle, and Nodes footer accessible with 2 nodes, 6 active tasks, and 65 archived tasks", async () => {
+  it("opens the phone archive in place of the main list and keeps the footer accessible with 2 nodes, 6 active tasks, and 65 archived tasks", async () => {
     const stores = createTestStores();
     stores.shell.nodes["node-remote-1"] = makeRemoteNode(1, "online");
     const activeItems = Array.from({ length: 6 }, (_, i) =>
@@ -374,7 +448,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
         '[data-testid="left-drawer"]',
       )!;
 
-      // Open archive without full expand
+      // The phone uses a single list at a time.
       const archiveToggle = leftDrawer.querySelector<HTMLButtonElement>(
         '[data-testid="archive-group-toggle"]',
       )!;
@@ -383,9 +457,6 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       await flushAll();
 
       const body = leftDrawer.querySelector<HTMLElement>('[data-testid="sidebar-body"]')!;
-      const mainList = leftDrawer.querySelector<HTMLElement>(
-        '[data-testid="sidebar-main-list"]',
-      )!;
       const archiveScroll = leftDrawer.querySelector<HTMLElement>(
         '[data-testid="archive-scroll-list"]',
       )!;
@@ -397,31 +468,15 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       )!;
 
       expect(body).not.toBeNull();
-      expect(mainList).not.toBeNull();
-      expect(mainList.classList.contains("zavod-sidebar-main-list")).toBe(true);
-      expect(mainList.querySelectorAll('[data-session-select-btn="true"]').length).toBe(6);
-      expect(archiveScroll).not.toBeNull();
-      expect(archiveScroll.dataset.expanded).toBe("false");
-      expect(expandBtn).not.toBeNull();
-      expect(expandBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(settingsBtn).not.toBeNull();
-
-      // Expand archive -> hides main list, expands archive, keeps Settings footer mounted
-      expandBtn.click();
-      await flushAll();
       expect(leftDrawer.querySelector('[data-testid="sidebar-main-list"]')).toBeNull();
-      expect(
-        leftDrawer.querySelector<HTMLElement>('[data-testid="archive-scroll-list"]')
-          ?.dataset.expanded,
-      ).toBe("true");
-      expect(leftDrawer.querySelector('[data-testid="sidebar-settings-btn"]')).not.toBeNull();
-
-      // Collapse archive back -> restores main list
-      expandBtn.click();
+      expect(archiveScroll.dataset.expanded).toBe("true");
+      expect(expandBtn).toBeNull();
+      expect(settingsBtn).not.toBeNull();
+      archiveToggle.click();
       await flushAll();
-      expect(
-        leftDrawer.querySelector('[data-testid="sidebar-main-list"]'),
-      ).not.toBeNull();
+      const restored = leftDrawer.querySelector('[data-testid="sidebar-main-list"]')!;
+      expect(restored.classList.contains("zavod-sidebar-main-list")).toBe(true);
+      expect(restored.querySelectorAll('[data-session-select-btn="true"]')).toHaveLength(6);
     } finally {
       unmount(component);
     }
@@ -781,6 +836,26 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     } finally {
       unmount(component);
       stores.destroy();
+    }
+  });
+
+  it("translates only the generic Pi error in failed result previews", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = {
+      "node-local": (["failed", "completed"] as const).map((status) => makeSummary("node-local", status, {
+        title: "Preview", status: "idle",
+        result: { turnId: "t-1", status, text: "Pi reported a failed turn" },
+      })),
+    };
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const preview = (id: string) => host.querySelector(`[data-testid="session-card-node-local-${id}"] p`)?.textContent;
+      expect(preview("failed")).toContain("Не удалось получить ответ модели");
+      expect(preview("completed")).toContain("Pi reported a failed turn");
+    } finally {
+      await unmount(component);
     }
   });
 

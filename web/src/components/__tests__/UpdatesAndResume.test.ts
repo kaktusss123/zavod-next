@@ -1412,4 +1412,50 @@ describe("In-app updates UI, Settings force-check, Command Palette, and Auto-Res
       unmount(palComp);
     }
   });
+
+  it("renders session task summary on UpdateResumeDivider for scheduled continuations", async () => {
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: "stream-root",
+        turnId: "turn-sched",
+        createdAt: "2026-12-19T10:00:00Z",
+        payload: {
+          kind: "message",
+          role: "user",
+          origin: "schedule",
+          text: "Session task: Проверить замечания ревью\nDue: 2026-12-19T10:00:00Z",
+          deliveryAttemptId: "att-sched",
+          deliveryState: "delivered",
+          inputMode: "send",
+        },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: "",
+        turnId: "turn-sched",
+        createdAt: "2026-12-19T10:00:01Z",
+        payload: {
+          kind: "turn",
+          status: "completed",
+          deliveryAttemptId: "att-sched",
+          deliveryState: "delivered",
+        },
+      },
+    ];
+    const turns = projectStreamTurns(events, "stream-root", { sessionId: "sess-1" });
+    const card = mount(TurnCard, {
+      target: host,
+      props: { turn: turns[0]!, streams: [], allEvents: events },
+    });
+    try {
+      await flushAll();
+      const summaryEl = host.querySelector<HTMLElement>("details summary")!;
+      expect(summaryEl.textContent?.trim()).toBe("Проверить замечания ревью");
+    } finally {
+      unmount(card);
+    }
+  });
 });

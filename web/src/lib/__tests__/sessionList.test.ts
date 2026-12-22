@@ -76,6 +76,23 @@ function makeStream(overrides: Partial<Stream> = {}): Stream {
 }
 
 describe("sessionList domain rules", () => {
+  it("counts visible schedule alerts separately from manual results and drops stale signals", () => {
+    const node: NodeInfo = { nodeId: "node-a", name: "mac", role: "local", state: "online", capabilities: [] };
+    const rows = { "node-a": [makeSummary({ scheduleSeq: 7, scheduleAlert: "missing" })] };
+    const signals = (synced: boolean, snoozed = false) => computeSidebarSignals(
+      [node], rows, "connected", { "node-a": synced }, () => snoozed,
+    );
+    expect(signals(true)).toMatchObject({ schedules: rows["node-a"], result: 0, error: 0 });
+    expect(signals(false).schedules).toBeUndefined();
+    expect(signals(true, true).schedules).toEqual(rows["node-a"]);
+    for (const scheduleAlert of ["work_running", "work_failed", "work_uncertain"]) {
+      rows["node-a"] = [makeSummary({ scheduleSeq: 8, scheduleAlert })];
+      expect(signals(true)).toMatchObject({
+        schedules: rows["node-a"], scheduleFailure: scheduleAlert !== "work_running", error: 0, uncertain: 0,
+      });
+    }
+  });
+
   it("never infers blue result from idle alone and enforces state priority", () => {
     expect(classifySessionTone(makeSummary({ status: "idle" }))).toBe("calm");
 

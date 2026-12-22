@@ -18,6 +18,7 @@
   import {
     buildSidebarSessionLists,
     filterSidebarSessions,
+    groupByWait,
     findDetachedArchiveErrors,
     projectSessionsByNode,
   } from "../../lib/sidebarListView.js";
@@ -62,7 +63,11 @@
     onOpenPeers?: (triggerEl?: HTMLElement | null) => void;
     onOpenSettings?: (triggerEl?: HTMLElement | null) => void;
     onOpenUpdates?: (triggerEl?: HTMLElement | null) => void;
-    onSelectSession: (nodeId: string, sessionId: string) => void;
+    onSelectSession: (
+      nodeId: string,
+      sessionId: string,
+      options?: { readonly preserveSnooze?: boolean },
+    ) => void;
     onArchiveSession?: (item: SessionSummary) => void;
     onRestoreSession?: (item: SessionSummary) => void;
     onRetryPendingLaunch?: (createCommandId: string) => void;
@@ -157,16 +162,12 @@
   let capturedFocusRecovery: SidebarFocusRecovery | null = null;
   let focusRecoveryNonce = $state(0);
 
-  type BottomDrawer = "" | "timed" | "keep" | "archive";
-  let activeDrawer = $state<BottomDrawer>("");
-  let drawerInitialized = false;
-  let searchCollapsedDrawers = $state<Record<"timed" | "keep" | "archive", boolean>>({
-    timed: false,
-    keep: false,
-    archive: false,
-  });
+  type BottomDrawer = SnoozeStore["openGroup"] | "archive";
+  const activeDrawer = $derived(archive.archiveOpen ? "archive" : snooze?.openGroup ?? "");
+  let searchCollapsedDrawers = $state<Partial<Record<BottomDrawer, boolean>>>({});
 
   const wsConnected = $derived(ws.status === "connected");
+  let signalsOnly = $state(false);
   const effectiveSessionsByNode = $derived(
     sessionsByNodeOverride ??
       projectSessionsByNode({
@@ -224,37 +225,13 @@
     }),
   );
 
-  const visibleActiveSessions = $derived.by(() => {
-    if (!snooze) return activeSessions;
-    return activeSessions.filter((item) => !snooze.get(item.nodeId, item.id));
-  });
-  const snoozedTimedSessions = $derived.by(() => {
-    if (!snooze) return [];
-    return activeSessions
-      .filter((item) => snooze.get(item.nodeId, item.id)?.kind === "timed")
-      .sort((a, b) => {
-        const ea = snooze.get(a.nodeId, a.id);
-        const eb = snooze.get(b.nodeId, b.id);
-        return (
-          (ea?.kind === "timed" ? ea.untilMs : Number.MAX_SAFE_INTEGER) -
-          (eb?.kind === "timed" ? eb.untilMs : Number.MAX_SAFE_INTEGER)
-        );
-      });
-  });
-  const snoozedForeverSessions = $derived.by(() => {
-    if (!snooze) return [];
-    return activeSessions.filter(
-      (item) => snooze.get(item.nodeId, item.id)?.kind === "forever",
-    );
-  });
-
   const isGlobalFiltering = $derived(
     archive.searchQuery.trim().length > 0 || archive.statusFilter !== "all",
   );
   const isArchiveFullscreen = $derived(
     !isGlobalFiltering &&
       archive.archiveOpen &&
-      archive.archiveExpanded &&
+      (isPhone || archive.archiveExpanded) &&
       archivedSessions.length > 0,
   );
   const filteredLists = $derived(
@@ -274,48 +251,21 @@
   const filteredArchivedSessions = $derived(
     filteredLists ? filteredLists.filteredArchivedSessions : archivedSessions,
   );
-  const filteredVisibleActiveSessions = $derived.by(() => {
-    if (!snooze) return filteredActiveSessions;
-    return filteredActiveSessions.filter(
-      (item) => !snooze.get(item.nodeId, item.id),
-    );
-  });
-  const filteredSnoozedTimedSessions = $derived.by(() => {
-    if (!snooze) return [];
-    return filteredActiveSessions
-      .filter((item) => snooze.get(item.nodeId, item.id)?.kind === "timed")
-      .sort((a, b) => {
-        const ea = snooze.get(a.nodeId, a.id);
-        const eb = snooze.get(b.nodeId, b.id);
-        return (
-          (ea?.kind === "timed" ? ea.untilMs : Number.MAX_SAFE_INTEGER) -
-          (eb?.kind === "timed" ? eb.untilMs : Number.MAX_SAFE_INTEGER)
-        );
-      });
-  });
-  const filteredSnoozedForeverSessions = $derived.by(() => {
-    if (!snooze) return [];
-    return filteredActiveSessions.filter(
-      (item) => snooze.get(item.nodeId, item.id)?.kind === "forever",
-    );
+  const lists = $derived(groupByWait(filteredActiveSessions, snooze));
+  const showBottomDrawers = $derived(
+    !signalsOnly && !isGlobalFiltering &&
+    (archivedSessions.length > 0 || lists.groups.length > 0),
+  );
+  const waitCount = $derived(lists.groups.reduce((sum, group) => sum + group.items.length, 0));
+  let phoneWaitOpen = $state(false);
+  const phoneWait = $derived(isPhone && showBottomDrawers && phoneWaitOpen && waitCount > 0);
+  const phoneArchive = $derived(isPhone && showBottomDrawers && isArchiveFullscreen);
+  let waitButton = $state<HTMLButtonElement>();
+  let waitBack = $state<HTMLButtonElement>();
+  $effect(() => {
+    if (!isPhone || !waitCount) phoneWaitOpen = false;
   });
 
-  const displayedTimedSessions = $derived(
-    isGlobalFiltering ? filteredSnoozedTimedSessions : snoozedTimedSessions,
-  );
-  const displayedForeverSessions = $derived(
-    isGlobalFiltering ? filteredSnoozedForeverSessions : snoozedForeverSessions,
-  );
-  const timedDrawerOpen = $derived(
-    isGlobalFiltering
-      ? displayedTimedSessions.length > 0 && !searchCollapsedDrawers.timed
-      : activeDrawer === "timed",
-  );
-  const keepDrawerOpen = $derived(
-    isGlobalFiltering
-      ? displayedForeverSessions.length > 0 && !searchCollapsedDrawers.keep
-      : activeDrawer === "keep",
-  );
   const searchArchiveOpen = $derived(
     filteredArchivedSessions.length > 0 && !searchCollapsedDrawers.archive,
   );
@@ -339,11 +289,7 @@
   });
 
   function setActiveDrawer(next: BottomDrawer): void {
-    activeDrawer = next;
-    if (snooze) {
-      snooze.timedOpen = next === "timed";
-      snooze.foreverOpen = next === "keep";
-    }
+    if (snooze) snooze.openGroup = next === "archive" ? "" : next;
     if (archive.archiveOpen !== (next === "archive")) {
       archive.archiveOpen = next === "archive";
     }
@@ -352,7 +298,7 @@
     }
   }
 
-  function toggleDrawer(key: "timed" | "keep" | "archive"): void {
+  function toggleDrawer(key: BottomDrawer): void {
     if (isGlobalFiltering) {
       searchCollapsedDrawers = {
         ...searchCollapsedDrawers,
@@ -363,29 +309,8 @@
     setActiveDrawer(activeDrawer === key ? "" : key);
   }
 
-  // Initialize activeDrawer from persisted stores and stay aligned if archive.archiveOpen changes externally.
   $effect.pre(() => {
-    const archOpen = archive.archiveOpen;
-    const timedOpen = snooze?.timedOpen ?? false;
-    const keepOpen = snooze?.foreverOpen ?? false;
-    untrack(() => {
-      if (!drawerInitialized) {
-        drawerInitialized = true;
-        activeDrawer = archOpen
-          ? "archive"
-          : timedOpen
-            ? "timed"
-            : keepOpen
-              ? "keep"
-              : "";
-        return;
-      }
-      if (archOpen && activeDrawer !== "archive") {
-        setActiveDrawer("archive");
-      } else if (!archOpen && activeDrawer === "archive") {
-        activeDrawer = "";
-      }
-    });
+    if (archive.archiveOpen && snooze) snooze.openGroup = "";
   });
 
   // Reset search-only manual drawer collapses when search clears so activeDrawer restores cleanly.
@@ -393,7 +318,7 @@
   $effect(() => {
     const filtering = isGlobalFiltering;
     if (wasGlobalFiltering && !filtering) {
-      searchCollapsedDrawers = { timed: false, keep: false, archive: false };
+      searchCollapsedDrawers = {};
     }
     wasGlobalFiltering = filtering;
   });
@@ -521,7 +446,8 @@
       signals.awaitingSyncNodeCount > 0 ||
       signals.result > 0 ||
       signals.running > 0 ||
-      signals.waiting > 0,
+      signals.waiting > 0 ||
+      lists.groups.length > 0 || lists.active.some(s => s.schedule),
   );
   $effect(() => {
     if (!needsAgeClock) {
@@ -547,14 +473,13 @@
   let prevHasArchived = false;
 
   function trackSidebarFocusDeps(): void {
+    void signalsOnly;
+    void signals.schedules;
     void activeSessions;
     void archivedSessions;
-    void visibleActiveSessions;
+    void lists;
     void filteredActiveSessions;
-    void filteredVisibleActiveSessions;
     void filteredArchivedSessions;
-    void snoozedTimedSessions;
-    void snoozedForeverSessions;
     void snooze?.entries;
     void isGlobalFiltering;
     void isArchiveFullscreen;
@@ -592,6 +517,7 @@
     ) {
       archive.archiveExpanded = false;
     }
+    if (isPhone && archiveDisappeared) archive.archiveOpen = false;
 
     if (!capturedFocusRecovery) {
       capturedFocusRecovery = captureSidebarFocusRecovery(sidebarEl);
@@ -770,12 +696,47 @@
   />
 {/snippet}
 
+{#snippet waitGroups()}
+  {#each lists.groups as group (group.key)}
+    {@const expanded = isGlobalFiltering ? !searchCollapsedDrawers[group.key] : activeDrawer === group.key}
+    <section
+      data-testid="snoozed-{group.key}-section"
+      aria-label={group.label}
+      class="flex shrink-0 flex-col bg-bg-panel"
+    >
+      <div class={isPhone ? "px-2 py-1" : "px-[0.5rem]"}>
+        <button
+          type="button"
+          data-testid="snoozed-{group.key}-toggle"
+          aria-expanded={expanded}
+          onclick={() => toggleDrawer(group.key)}
+          class="flex w-full items-center justify-between gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+            ? 'min-h-[44px] px-2'
+            : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
+        >
+          <span class="flex min-w-0 items-center gap-[0.5rem]">
+            <Icon name={expanded ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
+            <span class="truncate">{group.label}</span>
+          </span>
+          <span class="shrink-0 text-xs tabular-nums text-text-muted">{group.items.length}</span>
+        </button>
+      </div>
+      {#if expanded}
+        <div class="px-2 pb-2 {isGlobalFiltering ? '' : 'max-h-[32dvh] overflow-y-auto'}">
+          {@render cardList(group.items)}
+        </div>
+      {/if}
+    </section>
+  {/each}
+{/snippet}
+
 <aside
   bind:this={sidebarEl}
   id="zavod-sidebar"
   aria-label="Sessions sidebar"
   class="zavod-sidebar relative flex h-full w-full flex-col"
 >
+  {#if !phoneWait && !phoneArchive}
   <!-- 50px header matching desktop reference: collapse + brand on left, search + new on right -->
   <div
     class="zavod-sidebar-header relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between {isPhone
@@ -823,6 +784,7 @@
           bind:this={searchButtonEl}
           type="button"
           onclick={() => {
+            if (!onOpenCommandPalette) { signalsOnly = false; }
             if (onOpenCommandPalette) {
               onOpenCommandPalette(searchButtonEl);
             } else {
@@ -857,10 +819,61 @@
     </div>
   </div>
 
+  {#if signals.schedules || signalsOnly}
+    <div class="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-subtle px-2 py-1">
+      <button
+        type="button"
+        data-testid="sidebar-schedule-filter"
+        aria-pressed={signalsOnly}
+        aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${signals.schedules?.length}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
+        onclick={() => { signalsOnly = !signalsOnly; }}
+        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-bg-hover {signalsOnly ? 'bg-bg-active' : ''} {isPhone ? 'h-11' : 'h-8'}"
+      >
+        <Icon name={signalsOnly ? "x" : signals.scheduleFailure ? "triangle-alert" : "bell"} size={14} />
+        <span>Сигналы</span>
+        <span class="tabular-nums">{signals.schedules?.length ?? 0}</span>
+      </button>
+    </div>
+  {/if}
+
+  {/if}
   <div
     data-testid="sidebar-body"
     class="zavod-sidebar-body relative flex min-h-0 flex-1 flex-col overflow-hidden"
   >
+  {#if phoneWait}
+    <button bind:this={waitBack} type="button" class="flex h-[var(--zavod-header-height)] shrink-0 items-center gap-2 border-b border-border-subtle px-4 text-sm text-text-primary transition-colors hover:bg-bg-hover cursor-pointer"
+      data-testid="phone-waits-back" aria-label="Назад к активным чатам"
+      onclick={() => { phoneWaitOpen = false; void tick().then(() => waitButton?.focus()); }}>
+      <Icon name="arrow-left" size={16} /> Отложенные <span class="text-xs tabular-nums text-text-muted">{waitCount}</span>
+    </button>
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2" data-testid="phone-waits-list">
+      {#each lists.groups as group (group.key)}
+        <section data-testid="snoozed-{group.key}-section" aria-label={group.label}>
+          <h3 class="flex justify-between px-2 py-2 text-xs text-text-secondary">{group.label}<span>{group.items.length}</span></h3>
+          {@render cardList(group.items)}
+        </section>
+      {/each}
+    </div>
+  {:else if signalsOnly}
+    <div data-testid="sidebar-schedule-results" class="zavod-sidebar-main-list min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain">
+      {#if signals.offlineNodeCount || signals.awaitingSyncNodeCount || signals.wsDisconnected}
+        <p role="status" class="px-1 pb-2 text-xs text-status-warning">
+          Список неполный. {signals.wsDisconnected ? "Нет связи с сервером." : "Нет актуальных данных."}
+          {#each displayNodeList as node (node.nodeId)}
+            {#if node.state !== "online"}<span class="block">Нет связи с машиной «{node.name}».</span>{/if}
+          {/each}
+        </p>
+      {:else}
+        <p class="px-1 pb-2 text-xs text-text-secondary">Все машины · включая отложенные</p>
+      {/if}
+      {#if signals.schedules}
+        {@render cardList(signals.schedules)}
+      {:else}
+        <p role="status" class="px-2 py-4 text-xs text-text-secondary">На доступных машинах нет сигналов.</p>
+      {/if}
+    </div>
+  {:else if !phoneArchive}
     <!-- In-place expandable node switcher + offline node banners -->
     <NodeSwitcher
       nodes={displayNodeList}
@@ -924,10 +937,11 @@
             Ничего не найдено
           </div>
         {:else}
-          {#if filteredVisibleActiveSessions.length > 0}
-            {@render cardList(filteredVisibleActiveSessions, true)}
+          {#if lists.active.length > 0}
+            {@render cardList(lists.active, true)}
           {/if}
 
+          {@render waitGroups()}
           {#if filteredArchivedSessions.length > 0}
             <div class="zavod-sidebar-archived-group">
               <button
@@ -952,14 +966,16 @@
             </div>
           {/if}
         {/if}
-      {:else if visibleActiveSessions.length === 0}
+      {:else if lists.active.length === 0}
         <div class="px-3 py-8 text-center text-xs text-text-muted">
           Активных задач нет
         </div>
       {:else}
-        {@render cardList(visibleActiveSessions, true)}
+        {@render cardList(lists.active, true)}
       {/if}
     </div>
+  {/if}
+
   {/if}
 
   <!-- In-flow Undo notification and detached archive errors above bottom groups so they never overlap archive or footer actions -->
@@ -1063,73 +1079,20 @@
   />
 
   <!-- Collapsible Snooze & Archive drawers at bottom (mutually exclusive outside search; matching drawers auto-open during search) -->
-  {#if (!isGlobalFiltering && (archivedSessions.length > 0 || (snooze && !isArchiveFullscreen && (displayedTimedSessions.length > 0 || displayedForeverSessions.length > 0)))) || (isGlobalFiltering && snooze && (displayedTimedSessions.length > 0 || displayedForeverSessions.length > 0))}
-    <div class="flex shrink-0 flex-col border-t border-border-subtle bg-bg-panel py-[0.25rem] {isArchiveFullscreen ? 'min-h-0 flex-1 border-t-0 py-0' : ''}">
-      {#if !isArchiveFullscreen && snooze}
-        {#if displayedTimedSessions.length > 0}
-          <section
-            data-testid="snoozed-timed-section"
-            aria-label="Отложено"
-            class="flex shrink-0 flex-col bg-bg-panel"
-          >
-            <div class={isPhone ? "px-2 py-1" : "px-[0.5rem]"}>
-              <button
-                type="button"
-                data-testid="snoozed-timed-toggle"
-                aria-expanded={timedDrawerOpen}
-                onclick={() => toggleDrawer("timed")}
-                class="flex w-full items-center justify-between gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-                  ? 'min-h-[44px] px-2'
-                  : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
-              >
-                <span class="flex min-w-0 items-center gap-[0.5rem]">
-                  <Icon name={timedDrawerOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
-                  <span class="truncate">Отложено</span>
-                </span>
-                <span class="shrink-0 text-xs tabular-nums text-text-muted">{displayedTimedSessions.length}</span>
-              </button>
-            </div>
-            {#if timedDrawerOpen}
-              <div class="max-h-[30dvh] overflow-y-auto px-2 pb-2">
-                {@render cardList(displayedTimedSessions)}
-              </div>
-            {/if}
-          </section>
-        {/if}
-
-        {#if displayedForeverSessions.length > 0}
-          <section
-            data-testid="snoozed-forever-section"
-            aria-label="Без срока"
-            class="flex shrink-0 flex-col bg-bg-panel"
-          >
-            <div class={isPhone ? "px-2 py-1" : "px-[0.5rem]"}>
-              <button
-                type="button"
-                data-testid="snoozed-forever-toggle"
-                aria-expanded={keepDrawerOpen}
-                onclick={() => toggleDrawer("keep")}
-                class="flex w-full items-center justify-between gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-                  ? 'min-h-[44px] px-2'
-                  : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
-              >
-                <span class="flex min-w-0 items-center gap-[0.5rem]">
-                  <Icon name={keepDrawerOpen ? "chevron-down" : "chevron-right"} size={14} class="text-text-muted" />
-                  <span class="truncate">Без срока</span>
-                </span>
-                <span class="shrink-0 text-xs tabular-nums text-text-muted">{displayedForeverSessions.length}</span>
-              </button>
-            </div>
-            {#if keepDrawerOpen}
-              <div class="max-h-[30dvh] overflow-y-auto px-2 pb-2">
-                {@render cardList(displayedForeverSessions)}
-              </div>
-            {/if}
-          </section>
-        {/if}
+  {#if showBottomDrawers && !phoneWait}
+    <div class="flex bg-bg-panel {isArchiveFullscreen ? 'min-h-0 flex-1 flex-col' : 'shrink-0 border-t border-border-subtle py-1'} {isPhone ? 'items-stretch' : 'flex-col'}">
+      {#if isPhone && !phoneArchive && waitCount}
+        <button bind:this={waitButton} type="button" data-testid="phone-waits-toggle"
+          class="mx-1 flex h-11 flex-1 items-center justify-center gap-2 rounded-md text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+          onclick={() => { phoneWaitOpen = true; void tick().then(() => waitBack?.focus()); }}>
+          <span>Отложенные</span>
+          <span class="text-xs tabular-nums text-text-muted">{waitCount}</span>
+        </button>
+        {#if archivedSessions.length}<span class="h-4 w-px self-center bg-border-default"></span>{/if}
+      {:else if !isPhone && !isArchiveFullscreen}
+        {@render waitGroups()}
       {/if}
-
-      {#if !isGlobalFiltering}
+      {#if archivedSessions.length > 0}
         <ArchiveSection
           items={archivedSessions}
           nodesById={displayNodesById}

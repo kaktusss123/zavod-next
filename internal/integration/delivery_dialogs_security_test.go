@@ -37,6 +37,10 @@ import (
 
 func TestMain(m *testing.M) {
 	drivertransport.MaybeRunWatchdog()
+	if os.Getenv("ZAVOD_TEST_FAKE_PI_RPC") == "1" {
+		runFakePiOneShotRPC()
+		os.Exit(0)
+	}
 	// Real harnesses start this test executable as the session MCP server.
 	if len(os.Args) == 4 && os.Args[1] == "mcp" && os.Args[2] == "--session-dir" {
 		if err := zavodmcp.Serve(context.Background(), os.Args[3], os.Getenv("ZAVOD_TEST_MCP_SOCKET")); err != nil {

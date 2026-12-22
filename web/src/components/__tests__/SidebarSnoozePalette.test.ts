@@ -209,6 +209,123 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     }
   });
 
+  it("opens one phone list with all waiting groups and keeps the archive separate", async () => {
+    const stores = createTestStores();
+    const node = "node-local";
+    stores.shell.sessionsByNode = { [node]: [
+      makeSummary({ id: "normal" }),
+      makeSummary({ id: "timer" }),
+      makeSummary({ id: "manual" }),
+      makeSummary({ id: "watch", schedule: { kind: "review", count: 1, automatic: 0, waiting: true, target: "!125" } }),
+      makeSummary({ id: "old", archivedAt: new Date().toISOString() }),
+    ] };
+    stores.snooze.snoozeForever(node, "manual", { silent: true });
+    stores.snooze.snoozeForever(node, "watch", { silent: true });
+    stores.snooze.snoozeTimed(node, "timer", Date.now() + 60000, { silent: true });
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws, shell: stores.shell, session: stores.session, isPhone: true,
+        archive: stores.archive, snooze: stores.snooze,
+        onOpenCreate: vi.fn(), onSelectSession: vi.fn(),
+      },
+    });
+    const button = (id: string) => host.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]');
+    try {
+      await flushAll();
+      expect(button("phone-waits-toggle")?.textContent).toMatch(/Отложенные\s*3/);
+      expect(button("snoozed-events-toggle")).toBeNull();
+      button("phone-waits-toggle")!.click();
+      await flushAll();
+      const list = button("phone-waits-list")!;
+      expect([...list.querySelectorAll("section")].map(s => s.getAttribute("aria-label"))).toEqual(["По времени", "Ждут события", "Без срока"]);
+      expect(list.querySelectorAll("[data-session-select-btn]")).toHaveLength(3);
+      expect(button("archive-group-toggle")).toBeNull();
+      button("phone-waits-back")!.click();
+      await flushAll();
+      expect(document.activeElement).toBe(button("phone-waits-toggle"));
+      button("archive-group-toggle")!.click();
+      await flushAll();
+      expect(button("archive-panel")).not.toBeNull();
+      expect(button("phone-waits-toggle")).toBeNull();
+      expect(button("sidebar-main-list")).toBeNull();
+      button("archive-group-toggle")!.click();
+      await flushAll();
+      expect(button("sidebar-main-list")).not.toBeNull();
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
+  it("groups only hidden sessions by wait and keeps active subscriptions visible", async () => {
+    const stores = createTestStores();
+    const nextAt = new Date(Date.now() + 86_400_000).toISOString();
+    const watch = { kind: "review", target: "125", count: 2, automatic: 1, waiting: true, nextAt };
+    const check = { ...watch, kind: "review_check", count: 1, automatic: 0 };
+    const timer = { ...check, kind: "timer", dailyAt: "09:00:00", nextAt: new Date(Date.now() + 60_000).toISOString() };
+    const discussion = { ...check, kind: "review", target: "!42", nextAt: undefined };
+    const local = "node-local";
+    for (const id of ["timer", "check", "review", "discussion", "manual"]) {
+      stores.snooze.snoozeForever(local, id, { silent: true });
+    }
+    stores.shell.sessionsByNode = {
+      [local]: [
+        makeSummary({ id: "timer", schedule: timer }),
+        makeSummary({ id: "check", schedule: check }),
+        makeSummary({ id: "review", schedule: watch }),
+        makeSummary({ id: "discussion", schedule: discussion }),
+        makeSummary({ id: "manual", schedule: { ...watch, waiting: false } }),
+        makeSummary({ id: "active", schedule: { ...timer, waiting: false, automatic: 1 } }),
+      ],
+    };
+    const mounted = mount(Sidebar, {
+      target: host,
+      props: {
+        ws: stores.ws, shell: stores.shell, session: stores.session,
+        archive: stores.archive, snooze: stores.snooze,
+        onOpenCreate: vi.fn(), onSelectSession: vi.fn(),
+      },
+    });
+    const group = (key: string) => host.querySelector<HTMLElement>('[data-testid="snoozed-' + key + '-section"]');
+    const toggle = (key: string) => group(key)!.querySelector("button")!.click();
+    const label = (id: string) => host.querySelector('[data-testid="session-card-node-local-' + id + '"] [data-testid="card-schedule"]')?.textContent;
+    try {
+      await flushAll();
+      expect(label("active")).toContain("Автозапуск");
+      expect(group("timed")?.textContent).toMatch(/По времени\s*2/);
+      expect(group("events")?.textContent).toMatch(/Ждут события\s*2/);
+      expect(group("forever")?.textContent).toMatch(/Без срока\s*1/);
+      toggle("events");
+      await flushAll();
+      expect(label("discussion")).toContain("Ждёт ответа в MR !42");
+      expect(label("discussion")).not.toContain("напомнить");
+      expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*ещё 1 поручение · Поручений с автозапуском агента — 1/);
+      const wait = group("events")!.querySelector('[data-testid="session-card-node-local-review"] [data-testid="card-snooze-until"]');
+      expect(wait?.textContent).toContain("ещё 1 поручение");
+      expect(wait?.textContent).not.toContain("автозапуск");
+      toggle("timed");
+      await flushAll();
+      expect(group("timed")!.querySelector('[data-testid="card-schedule"]')?.textContent).toContain("Ежедневно в 09:00");
+      expect(label("check")).toContain("Проверка ревью PR #125");
+      expect(label("review")).toBeUndefined();
+      stores.archive.searchQuery = "#125";
+      await flushAll();
+      expect(host.querySelectorAll("[data-session-select-btn]")).toHaveLength(3);
+      expect(label("timer")).toBeUndefined();
+      expect(label("review")).toBeDefined();
+      host.querySelector<HTMLButtonElement>('[data-testid="session-unsnooze-btn-node-local-review"]')!.click();
+      expect(stores.snooze.undoToast).toBeNull();
+      await flushAll();
+      expect(group("events")).toBeNull();
+      expect(label("review")).toBeDefined();
+      expect(host.querySelectorAll("[data-session-select-btn]")).toHaveLength(3);
+    } finally {
+      unmount(mounted);
+      stores.destroy();
+    }
+  });
+
   it("enforces mutually exclusive bottom drawers, auto-opens matching drawers during search, and restores activeDrawer on clear", async () => {
     const stores = createTestStores();
     const until = Date.now() + 2 * 3_600_000;
@@ -480,6 +597,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
     vi.setSystemTime(now);
 
     const snooze = new SnoozeStore();
+    snooze.snoozeForever("node-mac", "sess-review", { silent: true });
     snooze.snoozeForever("node-mac", "sess-forever", { silent: true });
     snooze.snoozeTimed("node-mac", "sess-timed", now + 75 * 60_000, { silent: true });
 
@@ -492,6 +610,10 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       nodes,
       sessionsByNode: {
         "node-mac": [
+          makeSummary({
+            id: "sess-review", nodeId: "node-mac", title: "Review task",
+            schedule: { kind: "review", target: "125", count: 1, automatic: 0, waiting: true },
+          }),
           makeSummary({ id: "sess-forever", nodeId: "node-mac", title: "Forever task", status: "waiting_input" }),
           makeSummary({ id: "sess-timed", nodeId: "node-mac", title: "Timed task", status: "running" }),
           makeSummary({ id: "sess-live", nodeId: "node-mac", title: "Live task", status: "running" }),
@@ -528,6 +650,11 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       const foreverRow = rows.find((r) => r.textContent?.includes("Forever task"))!;
       const timedRow = rows.find((r) => r.textContent?.includes("Timed task"))!;
       const liveRow = rows.find((r) => r.textContent?.includes("Live task"))!;
+
+      const reviewRow = rows.find((r) => r.textContent?.includes("Review task"))!;
+      expect(reviewRow.querySelector('[role="option"]')?.getAttribute("aria-description")).toBe(
+        "Ждёт ревью PR #125",
+      );
 
       // Forever-snoozed: muted icon box, no colored signal, aria-description="Отложено без срока"
       expect(foreverRow.dataset.st).toBe("idle");

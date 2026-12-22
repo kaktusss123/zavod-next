@@ -72,7 +72,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "-h", "--help", "help":
 		printRootUsage(stdout)
 		return nil
-	case "version":
+	case "version", "--version":
 		return runVersion(args[1:], stdout, stderr)
 	case "mcp":
 		if len(args) != 3 || args[1] != "--session-dir" || !filepath.IsAbs(args[2]) {
@@ -102,7 +102,7 @@ Usage:
   zavod <command> [flags]
 
 Commands:
-  version       Print executable build metadata
+  version       Print executable build metadata (also --version)
   mcp           Serve session tools over stdio (started by Zavod)
   serve         Start the HTTP/WS server, embedded UI, and optional peer tunnel
   peer invite   Create a one-time pairing invite for a remote node

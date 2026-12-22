@@ -3,6 +3,7 @@
   import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import type { AttachmentRef, Schemas, SessionSummary } from "./gen/client.js";
   import AttachmentPreviewModal from "./components/feed/AttachmentPreviewModal.svelte";
+  import DiscussionOffer from "./components/feed/DiscussionOffer.svelte";
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
@@ -220,9 +221,12 @@
   let feedRegionEl = $state<HTMLDivElement | null>(null);
   let composerRegionEl = $state<HTMLDivElement | null>(null);
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
+  let header = $state<ReturnType<typeof AppHeader>>();
+  const offer = $derived(header?.discussionOffer());
   let composerRef = $state<{
     handleStopSession(): boolean;
     hasOpenOverlay(): boolean;
+    appendScheduleQuote(node: string, id: string, text: string): boolean;
   } | null>(null);
   let composerGliding = $state(false);
   let visualViewportHeight = $state<number | null>(null);
@@ -951,6 +955,14 @@
   const nodesLoaded = $derived(
     hasConfirmedNodeCatalog(app.shell.nodeList, app.shell.localNodeId),
   );
+
+  const needsAgentSetup = $derived.by(() => {
+    const id = app.firstSend.draft.nodeId;
+    if (isSessionRoute || !id || app.firstSend.attempt || app.ws.status !== "connected") return false;
+    if (app.shell.loadingNodes || app.shell.error || !app.shell.isNodeCatalogConfirmed(id)) return false;
+    const node = app.shell.getNode(id);
+    return node?.state === "online" && node.capabilities.length === 0;
+  });
 
   // Reconcile a restored first-send attempt link after catalog confirmation
   // without auto-recreating or auto-sending on reload.
@@ -1923,7 +1935,11 @@
     }
   }
 
-  function handleSelectSession(nodeId: string, sessionId: string): void {
+  function handleSelectSession(
+    nodeId: string,
+    sessionId: string,
+    options?: { readonly preserveSnooze?: boolean },
+  ): void {
     if (isPendingLaunchSessionId(sessionId)) {
       const cmdId = parsePendingLaunchCommandId(sessionId);
       if (cmdId) {
@@ -1940,7 +1956,13 @@
       handleOpenHome();
       return;
     }
-    app.snooze.clearWoken(nodeId, sessionId);
+    if (!options?.preserveSnooze) {
+      if (app.snooze.get(nodeId, sessionId)) {
+        app.snooze.unsnooze(nodeId, sessionId, { silent: true });
+      } else {
+        app.snooze.clearWoken(nodeId, sessionId);
+      }
+    }
     navigation.selectSession(nodeId, sessionId);
     if (layout.isOverlay && layout.overlayPanel === "left") {
       layout.closeLeft();
@@ -2636,6 +2658,7 @@
       : 'bg-bg-canvas'} {hasVisiblePermission ? 'permission-pane' : ''}"
   >
     <AppHeader
+      bind:this={header}
       {layout}
       session={app.session.session}
       sessionStore={app.session}
@@ -2643,6 +2666,9 @@
       snooze={app.snooze}
       firstSend={app.firstSend}
       summary={activeSessionSummary}
+      scheduleApi={app.api}
+      onQuote={(node, session, text) => composerRef?.appendScheduleQuote(node, session, text) ?? false}
+      onOpenTurn={(turnId) => !app.session.loading && !!streamFeedRef?.jumpToTurn(turnId)}
       signals={sidebarSignals}
       wsConnected={app.ws.status === "connected"}
       summarySynced={activeNodeSummarySynced}
@@ -3008,7 +3034,9 @@
           ? hasVisiblePermission
             ? 'shrink-0 max-h-[45%] mt-auto'
             : 'shrink-0 max-h-[45%]'
-          : 'shrink-0 max-h-[65dvh]'
+          : offer
+            ? 'shrink-0 max-h-[85%]'
+            : 'shrink-0 max-h-[65dvh]'
         : 'flex-1'}"
     >
       <div
@@ -3031,9 +3059,36 @@
               </Button>
             </div>
           </div>
+        {:else if needsAgentSetup}
+          <div class="zavod-column-track pt-2">
+            <div class="zavod-column-shell flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-bg-surface px-3 py-2 text-xs text-text-secondary">
+              <span role="status" class="min-w-0 flex-[1_1_16rem]">
+                На этой машине нет доступных агентов. Установите агента или укажите путь к программе.
+              </span>
+              <Button
+                variant="secondary"
+                class="max-sm:min-h-11"
+                data-testid="draft-agent-settings"
+                onclick={(event) => {
+                  shellFocus.rememberModalOpen("canvas", event.currentTarget, "settings");
+                  openSettingsModal(undefined, "agents", null, true);
+                }}
+              >
+                Настройки агентов
+              </Button>
+            </div>
+          </div>
         {/if}
 
+        {#snippet discussionOffer()}
+          {#if offer && offer.nodeId === app.session.activeNodeId && offer.sessionId === app.session.session?.id && offer.epoch === activeNode?.nodeEpoch}
+            {#key JSON.stringify([offer.nodeId, offer.epoch, offer.sessionId, offer.rule.id, offer.rule.revision])}
+              <DiscussionOffer {...offer} hidden={hasDialogSurface} />
+            {/key}
+          {/if}
+        {/snippet}
         <Composer
+          {discussionOffer}
           bind:this={composerRef}
           {questionOpen}
           mode={isSessionRoute ? "session" : "draft"}

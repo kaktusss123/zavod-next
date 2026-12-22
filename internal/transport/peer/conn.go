@@ -20,12 +20,13 @@ type rpcResult struct {
 }
 
 type peerConn struct {
-	hub    *Hub
-	peerID string
-	cred   string
-	conn   *websocket.Conn
-	ctx    context.Context
-	cancel context.CancelFunc
+	scheduleVersion int
+	hub             *Hub
+	peerID          string
+	cred            string
+	conn            *websocket.Conn
+	ctx             context.Context
+	cancel          context.CancelFunc
 
 	// Protected by hub.mu until hello.ack commits the replacement.
 	handshaking bool

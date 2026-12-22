@@ -7,6 +7,11 @@ import type { TurnStatus, XRayMessage } from "./xray.js";
 export const RESTART_PROCESS_HINT =
   "Если процесс с тех пор не перезапускали, перезапустите его перед новой отправкой.";
 export const NO_AUTO_RETRY_NOTE = "Автоматический повтор не выполняется.";
+
+// Session previews on older nodes carry only the sanitized text, without a code.
+export function piFailureLabel(message?: string): string | undefined {
+  if (message === "Pi reported a failed turn") return "Не удалось получить ответ модели";
+}
 const UNCERTAIN_RECEIPT_NOTE = "Квитанция отправки была неопределённой.";
 const ACK_NOT_APPLIED_NOTE = "Применение сообщения этим не доказано.";
 const CHECK_HISTORY_BEFORE_RETRY_NOTE =

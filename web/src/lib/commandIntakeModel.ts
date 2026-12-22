@@ -44,6 +44,7 @@ export interface CommandDescriptor {
 const statusValues: ReadonlySet<string> = new Set(["accepted", "applied", "failed", "uncertain"]);
 const deliveryStateValues: ReadonlySet<string> = new Set(["dispatching", "delivered", "not_sent", "uncertain"]);
 const sessionScopedOperations: ReadonlySet<string> = new Set([
+  "change_schedule",
   "patch_session",
   "delete_session",
   "submit_input",
@@ -254,6 +255,7 @@ export function describeIntakeRequest(
         isDirectInput: false,
         expectedResultId: request.body.secretId,
       };
+    case "change_schedule":
     case "delete_session":
     case "resume_queue":
     case "stop_session":
@@ -370,6 +372,11 @@ export function validateIntakeReceipt(
         if (descriptor.guardedArchiveAction === "hide" && !isNonEmptyString(receipt.acceptedAt)) {
           throw new Error("Unexpected command receipt");
         }
+      }
+      break;
+    case "change_schedule":
+      if (applied && alive && (typeof receipt.seq !== "number" || !Number.isSafeInteger(receipt.seq) || receipt.seq <= 0)) {
+        throw new Error("Unexpected command receipt");
       }
       break;
     case "delete_session":

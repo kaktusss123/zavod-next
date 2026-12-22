@@ -249,6 +249,7 @@ export class ShellFocusController {
       ? [
           this.ctx.getLeftCollapseBtn(),
           this.ctx.getLeftCreateBtn(),
+          getSidebarRoot()?.querySelector<HTMLElement>('[data-testid="phone-waits-back"], [data-testid="archive-group-toggle"][aria-expanded="true"]') ?? null,
           this.ctx.getLeftOpenBtn(),
         ]
       : [this.ctx.getLeftOpenBtn(), this.ctx.getLeftCollapseBtn()];

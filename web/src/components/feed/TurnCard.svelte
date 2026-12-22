@@ -26,6 +26,7 @@
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     formatMessageTime,
+    piFailureLabel,
     hasDeliveryIssueNotice,
     resolveUserMessageDeliveryView,
   } from "../../lib/deliveryPresentation.js";
@@ -1236,7 +1237,7 @@
       {@const isPrimary = segment.message.id === primaryUserMessageId}
       {@const primaryExecutionObserved =
         isPrimary && hasSinglePrimaryUserMessage && turnHasObservedExecution}
-      {#if segment.message.origin === "update_resume"}
+      {#if segment.message.origin === "update_resume" || segment.message.origin === "schedule"}
         <UpdateResumeDivider
           segmentId={segment.id}
           message={segment.message}
@@ -1674,12 +1675,12 @@
         <Badge tone="warning">Прервано</Badge>
       {:else if turn.status === "failed"}
         <Badge tone="danger">
-          Ошибка{turn.errorCode ? `: ${turn.errorCode}` : ""}
+          Ошибка{turn.errorCode && !piFailureLabel(turn.errorMessage) ? `: ${turn.errorCode}` : ""}
         </Badge>
       {/if}
 
       {#if turn.errorMessage}
-        <span class="text-status-danger">{turn.errorMessage}</span>
+        <span class="text-status-danger">{piFailureLabel(turn.errorMessage) ?? turn.errorMessage}</span>
       {/if}
     </div>
   {/if}

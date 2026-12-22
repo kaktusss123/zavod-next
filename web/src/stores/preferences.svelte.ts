@@ -143,6 +143,30 @@ function cloneNewSessionDefaults(
   return value ? { ...value } : undefined;
 }
 
+/** Returns undefined (fallback to session chat model) when harness or modelId is missing. */
+export function normalizeTriggerModel(
+  raw: Schemas["TriggerModel"] | null | undefined,
+): Schemas["TriggerModel"] | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const harness =
+    typeof raw.harness === "string" ? raw.harness.trim().toLowerCase() : "";
+  const modelId = typeof raw.modelId === "string" ? raw.modelId.trim() : "";
+  if (!harness || !modelId) return undefined;
+  const thinkingLevel =
+    typeof raw.thinkingLevel === "string" ? raw.thinkingLevel.trim() : "";
+  return {
+    harness,
+    modelId,
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
+}
+
+function cloneTriggerModel(
+  value: Schemas["TriggerModel"] | undefined,
+): Schemas["TriggerModel"] | undefined {
+  return value ? { ...value } : undefined;
+}
+
 export interface NodeSettingsSyncApi {
   readonly getNodeSettings?: (
     nodeId: string,
@@ -580,6 +604,7 @@ export class PreferencesStore {
     ...DEFAULT_NOTIFICATION_EVENTS,
   });
   newSessionDefaults = $state<Schemas["NewSessionDefaults"] | undefined>(undefined);
+  triggerModel = $state<Schemas["TriggerModel"] | undefined>(undefined);
   nodeAliases = $state<Record<string, string>>({});
   storageError = $state<string | null>(null);
 
@@ -602,6 +627,8 @@ export class PreferencesStore {
   private lastSyncedNewSessionDefaults: Schemas["NewSessionDefaults"] | undefined =
     undefined;
   private newSessionDefaultsEditSeq = 0;
+  private lastSyncedTriggerModel: Schemas["TriggerModel"] | undefined = undefined;
+  private triggerModelEditSeq = 0;
   private activeLoadPromise: Promise<boolean> | null = null;
   private activeSavePromise: Promise<void> | null = null;
   private activeSaveEpoch: number | null = null;
@@ -755,6 +782,9 @@ export class PreferencesStore {
         this.newSessionDefaultsEditSeq += 1;
         this.newSessionDefaults = undefined;
         this.lastSyncedNewSessionDefaults = undefined;
+        this.triggerModelEditSeq += 1;
+        this.triggerModel = undefined;
+        this.lastSyncedTriggerModel = undefined;
       } finally {
         this.suppressServerSave = false;
       }
@@ -809,6 +839,11 @@ export class PreferencesStore {
             this.newSessionDefaultsEditSeq += 1;
             this.newSessionDefaults = undefined;
             this.lastSyncedNewSessionDefaults = undefined;
+          }
+          if (!dirtyKeys.triggerModel) {
+            this.triggerModelEditSeq += 1;
+            this.triggerModel = undefined;
+            this.lastSyncedTriggerModel = undefined;
           }
           if (!dirtyKeys.permissionRules) {
             this.suppressServerSave = true;
@@ -914,6 +949,7 @@ export class PreferencesStore {
       ...(this.newSessionDefaults
         ? { newSessionDefaults: { ...this.newSessionDefaults } }
         : {}),
+      ...(this.triggerModel ? { triggerModel: { ...this.triggerModel } } : {}),
     };
   }
 
@@ -983,6 +1019,12 @@ export class PreferencesStore {
       if (!skipFields.newSessionDefaults) {
         this.newSessionDefaultsEditSeq += 1;
         this.newSessionDefaults = cloneNewSessionDefaults(normalizedDefaults);
+      }
+      const normalizedTriggerModel = normalizeTriggerModel(settings.triggerModel);
+      this.lastSyncedTriggerModel = normalizedTriggerModel;
+      if (!skipFields.triggerModel) {
+        this.triggerModelEditSeq += 1;
+        this.triggerModel = cloneTriggerModel(normalizedTriggerModel);
       }
     } finally {
       this.suppressServerSave = false;
@@ -1059,6 +1101,9 @@ export class PreferencesStore {
         );
         this.lastSyncedNewSessionDefaults = normalizeNewSessionDefaults(
           res.settings?.newSessionDefaults ?? settings.newSessionDefaults,
+        );
+        this.lastSyncedTriggerModel = normalizeTriggerModel(
+          res.settings?.triggerModel ?? settings.triggerModel,
         );
         this.serverSyncConflict = false;
         this.serverSyncError = null;
@@ -1202,6 +1247,22 @@ export class PreferencesStore {
         }
       };
     }, "Не удалось сохранить умолчания новой сессии.");
+  }
+
+  /** Updates the owning local node's preferred one-shot model for trigger evaluation. */
+  setTriggerModel(
+    next: Schemas["TriggerModel"] | null | undefined,
+  ): Promise<AutoRenameSaveResult> {
+    const normalized = normalizeTriggerModel(next);
+    return this.saveServerEdit(() => {
+      const editSeq = ++this.triggerModelEditSeq;
+      this.triggerModel = cloneTriggerModel(normalized);
+      return () => {
+        if (this.triggerModelEditSeq === editSeq) {
+          this.triggerModel = cloneTriggerModel(this.lastSyncedTriggerModel);
+        }
+      };
+    }, "Не удалось сохранить модель для триггеров.");
   }
 
   setNodeIdentity(next: {

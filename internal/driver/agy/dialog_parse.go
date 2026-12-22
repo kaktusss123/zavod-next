@@ -195,6 +195,12 @@ func buildPermissionDialog(pending *pendingDialog, turnID string, parsed parsedS
 		return dialog, false
 	}
 	title, _ := parsed.toolCall["title"].(string)
+	// Pending dialog titles are also used in shared session summaries.
+	// Keep the full request available to the operator deciding this action.
+	if meta.ActionKind == domain.PermissionActionKindMCP && (meta.Target == "zavod/zavod_schedule_change" || meta.Target == "zavod/zavod_schedules") {
+		title = meta.Target
+		pending.scheduleTarget = meta.Target
+	}
 	if strings.TrimSpace(title) == "" {
 		title = "Antigravity permission"
 	}

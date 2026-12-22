@@ -206,6 +206,12 @@ func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentit
 
 func (e *Engine) executeIntake(ctx context.Context, identity *domain.IntakeIdentity, r intakeEnvelope) error {
 	switch r.Operation {
+	case domain.IntakeSchedule:
+		var change domain.ScheduleChange
+		if err := decodeIntakeObject(r.Body, &change); err != nil {
+			return err
+		}
+		return e.changeSchedule(ctx, r.SessionID, change, identity)
 	case domain.IntakeCreate:
 		var payload struct {
 			Title, Harness, ModelID, ThinkingLevel, ServiceTier, PermissionMode, WorktreeBranch string

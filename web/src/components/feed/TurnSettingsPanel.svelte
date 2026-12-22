@@ -24,6 +24,7 @@
   }: Props = $props();
 
   let open = $state(false);
+  let toggle = $state<HTMLButtonElement>();
   const panelId = $props.id();
 
   interface SettingsField {
@@ -178,6 +179,7 @@
   <button
     type="button"
     data-settings-toggle="true"
+    bind:this={toggle}
     aria-expanded={open}
     aria-controls={panelId}
     aria-label={panelLabel}
@@ -196,9 +198,9 @@
       role="region"
       aria-label={panelLabel}
       data-testid="turn-settings-panel"
-      class="order-last mt-1.5 w-full max-w-full min-w-0 basis-full rounded-xl border border-border-default bg-bg-surface px-3 py-2.5 text-left font-sans text-[0.8125rem] leading-snug text-text-primary"
+      class="order-last mt-1.5 grid w-full max-w-full min-w-0 basis-full grid-cols-[minmax(0,1fr)_auto] items-start gap-x-1 rounded-xl border border-border-default bg-bg-surface py-2.5 pr-0.5 pl-3 text-left font-sans text-[0.8125rem] leading-snug text-text-primary"
     >
-      <div class="space-y-2.5">
+      <div class="min-w-0 space-y-2.5">
         {#each sections as section, index (section.key)}
           <section
             data-settings-row={section.key}
@@ -233,6 +235,17 @@
           </section>
         {/each}
       </div>
+      <button
+        type="button"
+        aria-label="Закрыть параметры"
+        class="sticky top-0.5 -mt-2 grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+        onclick={() => {
+          open = false;
+          toggle?.focus({ preventScroll: true });
+        }}
+      >
+        <Icon name="x" size={15} />
+      </button>
     </div>
   {/if}
 {/if}

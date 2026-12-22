@@ -7,6 +7,7 @@ import type {
 } from "../gen/client.js";
 import type { WSConnectionStatus } from "../stores/ws.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
+import { isScheduleFailure, scheduleCardText } from "./schedulePresentation.js";
 
 export type SessionStatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
 
@@ -61,6 +62,8 @@ export interface NodeSignalCounts {
 }
 
 export interface SidebarSignalSummary extends NodeSignalCounts {
+  readonly schedules?: readonly SessionSummary[];
+  readonly scheduleFailure?: boolean;
   readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
   readonly offlineNodeCount: number;
   readonly awaitingSyncNodeCount: number;
@@ -495,6 +498,7 @@ export function matchesSessionFilter(
     item.id.toLowerCase().includes(q) ||
     nodeName.toLowerCase().includes(q) ||
     (item.firstProjectName?.toLowerCase().includes(q) ?? false) ||
+    (!!item.schedule && scheduleCardText(item.schedule).toLowerCase().includes(q)) ||
     (item.result?.text.toLowerCase().includes(q) ?? false)
   );
 }
@@ -538,6 +542,7 @@ export function computeSidebarSignals(
   let uncertain = 0;
   let active = 0;
   let archived = 0;
+  const schedules: SessionSummary[] = [];
   let offlineNodeCount = 0;
   let awaitingSyncNodeCount = 0;
 
@@ -569,6 +574,8 @@ export function computeSidebarSignals(
         nArchived += 1;
         continue;
       }
+      // Snooze hides a manual conversation. Its explicit notification still has a deadline.
+      if (liveSignals && item.scheduleAlert) schedules.push(item);
       if (isSnoozed ? isSnoozed(node.nodeId, item.id) : isServerSnoozedSummary(item)) {
         continue;
       }
@@ -578,8 +585,9 @@ export function computeSidebarSignals(
       }
       if (item.hasUncertain) nUncertain += 1;
       const tone = classifySessionTone(item);
-      if (tone === "attention") nWaiting += 1;
-      else if (tone === "running") nRunning += 1;
+      if (tone === "attention") {
+        nWaiting += 1;
+      } else if (tone === "running") nRunning += 1;
       else if (tone === "result") nResult += 1;
       else if (tone === "error") nError += 1;
     }
@@ -604,6 +612,7 @@ export function computeSidebarSignals(
 
   return {
     byNode,
+    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => isScheduleFailure(s.scheduleAlert)) } : {}),
     waiting,
     running,
     result,

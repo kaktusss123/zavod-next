@@ -168,6 +168,46 @@ describe("Composer materials (+, @, keyboard, paste/drop, preview, session uploa
     return field;
   }
 
+  it.each([
+    ["insertFromPaste", "", "First line\nSecond line"],
+    ["deleteContentBackward", "\n", ""],
+    ["historyUndo", "First line\nSecond line", ""],
+    ["historyRedo", "First line\nSecond line", ""],
+  ])("keeps a wrapped placeholder's height through %s until the next frame", async (inputType, before, after) => {
+    await mountApp(createTestStores(), 390);
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
+    typeAt(box, before);
+    await flushAll();
+    vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 59));
+    box.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType }));
+    expect(box.style.minHeight).toBe("59px");
+    typeAt(box, after);
+    expect(box.style.minHeight).toBe("59px");
+    await new Promise(requestAnimationFrame);
+    expect(box.style.minHeight).toBe("");
+    expect(box.value).toBe(after);
+  });
+
+  it("keeps the draft height while replacing selected text, then allows shrinkage", async () => {
+    await mountApp(createTestStores(), 390);
+    const box = host.querySelector<HTMLTextAreaElement>("textarea.composer-textarea")!;
+    typeAt(box, "First line\nSecond line\nThird line");
+    await flushAll();
+    const measure = vi.spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 118));
+    const replace = () => box.dispatchEvent(new InputEvent("beforeinput", {
+      bubbles: true, inputType: "insertText", data: "Short",
+    }));
+    replace();
+    expect(measure).not.toHaveBeenCalled();
+    box.select();
+    replace();
+    expect(box.style.minHeight).toBe("118px");
+    typeAt(box, "Short");
+    await new Promise(requestAnimationFrame);
+    expect(box.style.minHeight).toBe("");
+    expect(box.value).toBe("Short");
+  });
+
   it("routes a missing Jira login to the draft node's settings without changing the message", async () => {
     const atlassian = jiraApi();
     atlassian.status.mockResolvedValue({ connections: [{ ...jira, product: "confluence" }] });

@@ -1,0 +1,157 @@
+-- name: ScheduleAccess :one
+SELECT * FROM session_schedule_access WHERE session_id = ?;
+
+-- name: RecordScheduleTurnOutcome :exec
+UPDATE session_schedule_results
+SET turn_status = sqlc.arg(turn_status), turn_error = sqlc.arg(turn_error)
+WHERE session_id = sqlc.arg(session_id)
+  AND signal = 'changed'
+  AND json_extract(result, '$.execution.turnId') IS NOT NULL
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = sqlc.arg(turn_id);
+
+-- name: SignalScheduleChange :exec
+UPDATE session_schedule_access SET seq=sqlc.arg(seq)
+WHERE session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
+ -- In the original chat, invalidate stale dismissals on the outcome only.
+ -- A start receipt can race the agent's first schedule edit.
+ SELECT 1 FROM session_schedule_results r
+ WHERE r.session_id=sqlc.arg(session_id)
+   AND r.signal='changed'
+   AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
+   AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=sqlc.arg(turn_id)
+);
+
+
+-- name: RecordScheduleChange :exec
+INSERT INTO session_schedule_access(session_id, node_id, node_epoch, enabled, seq)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET node_id=excluded.node_id, node_epoch=excluded.node_epoch,
+ enabled=excluded.enabled, seq=excluded.seq;
+
+-- name: NextSchedule :one
+WITH deferred AS (SELECT CAST(sqlc.arg(sleeping) AS TEXT) AS revisions)
+SELECT r.*, a.seq AS access_seq
+FROM session_schedules r
+JOIN session_schedule_access a ON a.session_id=r.session_id
+JOIN node_meta n ON a.node_id=n.node_id AND a.node_epoch=n.node_epoch
+JOIN sessions s ON s.id=r.session_id
+WHERE a.enabled=1 AND s.deleted_at IS NULL AND s.archived_at IS NULL
+  AND s.kind='user' AND r.state='active'
+  AND (r.id, a.seq) NOT IN (SELECT key, value FROM deferred, json_each(deferred.revisions))
+  AND CASE WHEN json_extract(r.spec, '$.reviewUrl') IS NOT NULL OR r.watch <> '' THEN 'github'
+           ELSE 'timer' END = sqlc.arg(lane)
+ORDER BY r.due_at, r.id LIMIT 1;
+
+-- name: ListSchedules :many
+SELECT main.* FROM session_schedules main
+WHERE main.session_id=sqlc.arg(session_id)
+  AND (state IN ('active','paused') OR alert<>'' OR main.id IN (
+    SELECT recent.id FROM session_schedules recent WHERE recent.session_id=sqlc.arg(session_id)
+    ORDER BY recent.seq DESC LIMIT 50
+  ))
+ORDER BY seq DESC;
+
+-- name: WriteSchedule :execrows
+INSERT INTO session_schedules(id, session_id, spec, state, due_at, alert, seq, watch)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET spec=excluded.spec, state=excluded.state, due_at=excluded.due_at,
+ alert=excluded.alert, seq=excluded.seq, watch=excluded.watch
+WHERE session_schedules.session_id=excluded.session_id;
+
+-- name: AddScheduleResult :exec
+INSERT INTO session_schedule_results(seq,session_id,result,watch_id,signal) VALUES (?, ?, ?, ?, ?);
+
+-- name: ListScheduleResults :many
+SELECT seq, result, turn_status, turn_error FROM session_schedule_results WHERE session_id=sqlc.arg(session_id)
+ AND (CAST(sqlc.arg(before_seq) AS INTEGER)=0 OR seq<sqlc.arg(before_seq)) ORDER BY seq DESC LIMIT 100;
+
+-- name: ScheduleWatchResult :one
+SELECT result, turn_status, turn_error FROM session_schedule_results WHERE session_id=? AND watch_id=? AND seq=?;
+
+-- name: SaveWatchMark :exec
+UPDATE session_schedule_results SET result=sqlc.arg(result), signal=CASE WHEN CAST(sqlc.arg(hide) AS INTEGER) THEN '' ELSE signal END
+WHERE seq=sqlc.arg(seq) AND session_id=sqlc.arg(session_id) AND watch_id=sqlc.arg(watch_id);
+
+-- name: SetWatchAlert :exec
+UPDATE session_schedules SET alert=?, seq=? WHERE session_id=? AND id=? AND (watch<>'' OR json_extract(spec,'$.work') IS NOT NULL);
+
+-- name: ClearWatchFailure :exec
+UPDATE session_schedule_results SET signal='', result=json_set(result,'$.hidden',json('true'))
+WHERE watch_id=? AND signal='unavailable';
+
+-- name: WatchAlert :one
+SELECT signal FROM session_schedule_results WHERE watch_id=? AND signal<>''
+ORDER BY (signal='unavailable') DESC, seq DESC LIMIT 1;
+
+-- name: WakeWatches :exec
+UPDATE session_schedules SET due_at=0 WHERE state='active' AND watch<>'' AND (CAST(sqlc.arg(owner) AS TEXT)='' OR session_id=sqlc.arg(owner));
+
+-- name: DeferWatchPoll :exec
+UPDATE session_schedules SET due_at=?, watch=? WHERE session_id=? AND id=?;
+
+-- name: InvalidateScheduleChecks :exec
+UPDATE session_schedule_access SET seq=? WHERE session_id=?;
+
+-- name: ForgetScheduleWait :execrows
+-- Only registrations from the latest turn can explain a wait.
+-- Manual snooze and return pass an empty turn to forget all registrations.
+UPDATE session_schedules SET spec=json_remove(spec,'$.afterTurn')
+WHERE session_id=sqlc.arg(session_id) AND state='active'
+ AND json_extract(spec,'$.afterTurn') <> CAST(sqlc.arg(keep_turn) AS TEXT);
+
+-- name: ListScheduleSignals :many
+SELECT a.session_id, a.seq,
+ -- The same indexed read serves one card or the whole sidebar.
+ -- A watch's due_at is a poll time. Only its deadline belongs on a card.
+ CAST((SELECT json_group_array(json_object(
+   'id',r.id, 'spec',json_remove(r.spec,'$.reason','$.work.pending'),
+   'watch',json_remove(NULLIF(r.watch,''),'$.Published'),
+   'timer',CASE WHEN r.watch='' THEN r.due_at END))
+   FROM session_schedules r
+   WHERE r.session_id=a.session_id AND r.state='active' AND a.enabled=1
+    AND EXISTS (SELECT 1 FROM node_meta n WHERE n.node_id=a.node_id AND n.node_epoch=a.node_epoch)
+ ) AS TEXT) AS active_rules,
+ CAST(COALESCE((
+   SELECT json_object('seq',r.seq,'result',r.result,'turnStatus',r.turn_status,'turnError',r.turn_error)
+   FROM session_schedule_results r
+   LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
+   WHERE r.session_id=a.session_id AND r.signal='changed'
+    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
+    AND (
+      r.turn_status IN ('failed','interrupted','uncertain')
+      OR d.state='uncertain'
+      OR (
+        d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
+      )
+    )
+   ORDER BY +r.seq DESC LIMIT 1),(
+   SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN ''
+     ELSE json_object('seq',seq,'result',result,'turnStatus',turn_status,'turnError',turn_error) END
+   FROM session_schedule_results
+   -- Scope ordinary results to the displayed rule and use the partial watch index.
+   WHERE watch_id=shown.id AND session_id=a.session_id AND signal<>'' AND signal='changed'
+   ORDER BY seq DESC LIMIT 1),'') AS TEXT) AS run,
+ CAST(COALESCE(shown.alert, '') AS TEXT) AS alert
+FROM session_schedule_access a
+LEFT JOIN session_schedules shown ON shown.id=(
+ SELECT r.id FROM session_schedules r
+ WHERE r.session_id=a.session_id AND r.alert<>''
+ ORDER BY (r.alert='unavailable') DESC, r.seq DESC LIMIT 1)
+WHERE a.session_id = sqlc.arg(target) OR sqlc.arg(target) = '';
+
+-- name: ScheduleTurnMessages :many
+SELECT payload_json FROM stream_events
+WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'message'
+  AND json_extract(payload_json, '$.role') = 'user'
+LIMIT 2;
+
+-- name: ScheduleToolName :one
+SELECT CAST(json_extract(payload_json, '$.name') AS TEXT) AS name
+FROM stream_events
+WHERE stream_id = sqlc.arg(stream_id) AND turn_id = sqlc.arg(turn_id)
+  AND session_id = sqlc.arg(session_id)
+  AND kind = 'tool_call' AND CASE WHEN json_valid(payload_json)
+      THEN json_extract(payload_json, '$.name') IN ('zavod_schedules', 'zavod_schedule_change')
+      ELSE 0 END
+  AND json_extract(payload_json, '$.toolCallId') = sqlc.arg(tool_call_id)
+LIMIT 1;

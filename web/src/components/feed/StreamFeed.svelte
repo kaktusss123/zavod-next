@@ -589,7 +589,7 @@
     }
   }
 
-  function handleMinimapJump(mark: MinimapMark): void {
+  function handleMinimapJump(mark: Pick<MinimapMark, "turnId">): void {
     const vl = virtualList;
     if (!vl) return;
     const rowIndex = feedRows.findIndex(
@@ -660,17 +660,17 @@
   });
 
   export function jumpToTurn(turnId: string): boolean {
-    const vl = virtualList;
-    if (nested || !vl || !turnId || feedRows.length === 0) return false;
-    const rowIndex = feedRows.findIndex(
-      (row) => row.kind === "turn" && (row.turn.turnId === turnId || row.turn.id === turnId),
+    // A cross-session jump can arrive before restoration starts. Wait for
+    // the new list's first visible rows, then use the same explicit jump as
+    // the minimap, which cancels restoration and tracks the chosen anchor.
+    if (nested || !turnId || loading || resyncing || !visibleRowsVersion ||
+        !virtualList || !scrollEl?.isConnected) return false;
+    const row = feedRows.find(
+      (entry) => entry.kind === "turn" && (entry.turn.turnId === turnId || entry.turn.id === turnId),
     );
-    if (rowIndex < 0) return false;
-    const row = feedRows[rowIndex];
-    if (row && row.kind === "turn") {
-      planJumpTurnId = row.turn.id;
-    }
-    vl.scrollToIndex(rowIndex, { align: "center" });
+    if (row?.kind !== "turn") return false;
+    planJumpTurnId = row.turn.id;
+    handleMinimapJump({ turnId: row.turn.id });
     return true;
   }
 
@@ -1311,6 +1311,15 @@
     color: #101512;
     border-radius: 2px;
     padding: 0 2px;
+  }
+
+  /* Shift the jump-to-bottom control into the left margin while a right-aligned turn settings panel is open. */
+  [data-testid="stream-feed"]
+    :global(
+      .zavod-feed-scroll:has(.zavod-msg-meta [data-settings-toggle="true"][aria-expanded="true"])
+        ~ .zavod-jump-bottom-wrap
+    ) {
+    left: 2rem;
   }
 
   .zavod-plan-return-pill {

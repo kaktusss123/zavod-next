@@ -6,7 +6,9 @@
     Session,
     SessionSummary,
   } from "../../gen/client.js";
-  import type { AtlassianApi } from "../../lib/api.js";
+  import { discussionTarget } from "../../lib/schedulePresentation.js";
+  import SessionSchedules from "../feed/SessionSchedules.svelte";
+  import type { AtlassianApi, ZavodApi } from "../../lib/api.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { SidebarSignalSummary } from "../../lib/sessionList.js";
   import { resolvePrimaryTaskRef } from "../../lib/taskBadge.js";
@@ -32,6 +34,9 @@
     snooze?: SnoozeStore;
     firstSend?: FirstSendStore;
     summary?: SessionSummary;
+    onOpenTurn?: (turnId: string) => boolean;
+    scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule" | "setSessionChangeRequestLink">;
+    onQuote?: (node: string, session: string, text: string) => boolean;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
     summarySynced: boolean;
@@ -64,6 +69,9 @@
     snooze,
     firstSend,
     summary,
+    scheduleApi,
+    onQuote,
+    onOpenTurn,
     signals,
     wsConnected,
     summarySynced,
@@ -89,6 +97,11 @@
   }: Props = $props();
 
   let taskControlWidth = $state(0);
+  let schedules = $state<ReturnType<typeof SessionSchedules>>();
+  const wait = $derived(schedules?.savedWait());
+  export function discussionOffer() {
+    return schedules?.discussionOffer();
+  }
 
   function measureTaskControl(element: HTMLElement) {
     const measure = () => {
@@ -199,6 +212,8 @@
 
   const leftToggleDetail = $derived.by(() => {
     const parts: string[] = [];
+    if (signals.schedules) parts.push(`Поручения · ${signals.schedules.length}`);
+    if (signals.scheduleFailure) parts.push("Есть сбой проверки");
     if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
     if (signals.error > 0) parts.push(`Ошибки: ${signals.error}`);
     if (signals.result > 0) parts.push(`Есть результат: ${signals.result}`);
@@ -270,12 +285,15 @@
   let effectiveRightEdge = $derived(
     layout.gutter + layout.scrollbarWidth + autoMargin + layout.floatingShiftPx,
   );
+  const largeLeftToggle = $derived(
+    layout.isPhone || hasOfflineSignal || !!signals.schedules,
+  );
   let minLeftClearance = $derived(
-    showLeftToggle ? (layout.isPhone ? 50 : 46) : 0,
+    showLeftToggle ? (largeLeftToggle ? 50 : 46) : 0,
   );
   let minRightClearance = $derived(
     (showRightToggle ? (layout.isPhone ? 50 : 42) : 0) +
-      (showDesktopHeaderTask && taskControlWidth ? taskControlWidth + 8 : 0),
+      (hasActiveSession && taskControlWidth ? taskControlWidth + 8 : 0),
   );
   let headerPadLeft = $derived(
     minLeftClearance > 0 && effectiveLeftEdge < minLeftClearance
@@ -305,7 +323,10 @@
           bind:this={leftToggleEl}
           type="button"
           onclick={onToggleLeft}
-          aria-label="Открыть список сессий"
+          aria-label={"Открыть список сессий"
+            + (signals.schedules ? `, сессий с сигналами — ${signals.schedules.length}` : "")
+            + (signals.scheduleFailure ? ", есть сбой проверки" : "")
+            + (hasOfflineSignal ? ", нет связи" : "")}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
           data-testid="sidebar-open-btn"
@@ -318,9 +339,8 @@
           onblur={() => {
             leftToggleKeyboardFocus = false;
           }}
-          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex items-center justify-center rounded-md cursor-pointer {layout.isPhone
-            ? 'is-phone h-11 w-11'
-            : 'h-7 w-7'}"
+          class:is-phone={layout.isPhone}
+          class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex flex-col items-center justify-center gap-1 rounded-md cursor-pointer {largeLeftToggle ? 'h-11 w-11' : 'h-7 w-7'}"
         >
           <span class="relative inline-flex h-4 w-4 items-center justify-center">
             <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={16} />
@@ -328,33 +348,37 @@
             {#if signals.waiting > 0}
               <span
                 data-testid="sidebar-signal-waiting"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
+                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.waiting > 99 ? "99+" : signals.waiting}
               </span>
             {:else if signals.error > 0}
               <span
                 data-testid="sidebar-signal-error"
-                class="pointer-events-none absolute -top-2 -right-2.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
+                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.error > 99 ? "99+" : signals.error}
               </span>
             {:else if signals.result > 0}
               <span
                 data-testid="sidebar-signal-result"
-                class="pointer-events-none absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-accent"
+                class="pointer-events-none absolute -top-0.5 -right-2 h-2 w-2 rounded-full bg-accent"
               ></span>
             {/if}
 
-            {#if hasOfflineSignal}
-              <span
-                data-testid="sidebar-signal-offline"
-                class="zavod-header-offline-badge pointer-events-none absolute -right-2 -bottom-1.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full"
-              >
-                <Icon name="wifi-off" size={8} />
-              </span>
-            {/if}
           </span>
+          {#if hasOfflineSignal}
+            <span data-testid="sidebar-signal-offline" class="zavod-header-offline-badge pointer-events-none absolute left-0 top-1 inline-flex h-3.5 w-3.5 items-center justify-center rounded-full">
+              <Icon name="wifi-off" size={10} />
+            </span>
+          {/if}
+          {#if signals.schedules}
+            <span class="pointer-events-none inline-flex items-center gap-1 text-[11px] leading-3 font-semibold tabular-nums">
+              <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
+                <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
+              </span>
+            </span>
+          {/if}
         </button>
       </Tooltip>
     </div>
@@ -484,52 +508,71 @@
     </div>
   </div>
 
-  {#if showRightToggle || showDesktopHeaderTask}
+  {#if showRightToggle || hasActiveSession}
     <div class="absolute top-1/2 z-[var(--zavod-z-sticky)] flex -translate-y-1/2 items-center gap-1.5 {layout.isPhone ? 'right-1' : 'right-[0.375rem]'}">
-      {#if showDesktopHeaderTask && session}
-        <div class="inline-flex" use:measureTaskControl>
-          {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
-            {#if session.task}
-              <HeaderTaskChip
-                task={session.task}
-                disabled={!writeEnabled}
-                onDetach={() => saveHeaderSessionTask(null)}
+      {#if hasActiveSession && session}
+        <div class="inline-flex items-center gap-1" use:measureTaskControl>
+          {#if scheduleApi && node && summary && summary.id === session.id && summary.nodeId === node.nodeId && session.kind !== "subagent"}
+            {#key JSON.stringify([node.nodeId, node.nodeEpoch, session.id])}
+              <SessionSchedules
+                bind:this={schedules}
+                api={scheduleApi}
+                {onQuote}
+                {onOpenTurn}
+                {summary}
+                profile={session}
+                permissionModeKinds={node.capabilities?.find(c => c.harness === summary.harness)?.permissionModeKinds}
+                owner={nodeDisplayName ?? node.name}
+                epoch={node.nodeEpoch}
+                online={node.state === "online" && wsConnected && summarySynced}
+                compact={layout.isPhone || layout.centerWidth < 760}
               />
-            {:else}
-              <SessionTaskPopover
-                task={null}
-                fallbackTaskRef={branchTaskRef}
-                nodeId={sessionStore.activeNodeId}
-                {atlassian}
-                disabled={!writeEnabled}
-                disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
-                align="end"
-                isPhone={false}
-                onSaveTask={saveHeaderSessionTask}
-                {onOpenJiraSettings}
-              >
-                {#snippet triggerSnippet(triggerProps, setRef)}
-                  <button
-                    {...triggerProps}
-                    use:attachTriggerRef={setRef}
-                    type="button"
-                    disabled={!writeEnabled}
-                    data-testid="header-task-attach"
-                    aria-label="Прикрепить задачу из Jira"
-                    class="inline-flex max-w-[10rem] min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-default px-2 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:cursor-default disabled:opacity-45"
-                  >
-                    {#if branchTaskRef && !layout.rightOpen}
-                      <span data-testid="header-task-badge" class="truncate">{branchTaskRef}</span>
-                    {:else}
-                      <AtlassianMark product="jira" size={14} class="text-accent" />
-                      <span>Задача</span>
-                    {/if}
-                    <Icon name="plus" size={14} class="shrink-0" />
-                  </button>
-                {/snippet}
-              </SessionTaskPopover>
-            {/if}
-          {/key}
+            {/key}
+          {/if}
+          {#if showDesktopHeaderTask}
+            {#key `${openGeneration}:${session.id}:${session.task?.key ?? ""}`}
+              {#if session.task}
+                <HeaderTaskChip
+                  task={session.task}
+                  disabled={!writeEnabled}
+                  onDetach={() => saveHeaderSessionTask(null)}
+                />
+              {:else}
+                <SessionTaskPopover
+                  task={null}
+                  fallbackTaskRef={branchTaskRef}
+                  nodeId={sessionStore.activeNodeId}
+                  {atlassian}
+                  disabled={!writeEnabled}
+                  disabledReason={!writeEnabled ? "Сессия сейчас недоступна для изменения" : undefined}
+                  align="end"
+                  isPhone={false}
+                  onSaveTask={saveHeaderSessionTask}
+                  {onOpenJiraSettings}
+                >
+                  {#snippet triggerSnippet(triggerProps, setRef)}
+                    <button
+                      {...triggerProps}
+                      use:attachTriggerRef={setRef}
+                      type="button"
+                      disabled={!writeEnabled}
+                      data-testid="header-task-attach"
+                      aria-label="Прикрепить задачу из Jira"
+                      class="inline-flex max-w-[10rem] min-h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border-default px-2 text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary disabled:cursor-default disabled:opacity-45"
+                    >
+                      {#if branchTaskRef && !layout.rightOpen}
+                        <span data-testid="header-task-badge" class="truncate">{branchTaskRef}</span>
+                      {:else}
+                        <AtlassianMark product="jira" size={14} class="text-accent" />
+                        <span>Задача</span>
+                      {/if}
+                      <Icon name="plus" size={14} class="shrink-0" />
+                    </button>
+                  {/snippet}
+                </SessionTaskPopover>
+              {/if}
+            {/key}
+          {/if}
         </div>
       {/if}
       {#if showRightToggle}
@@ -569,6 +612,32 @@
     </div>
   {/if}
 </header>
+
+{#if wait}
+  {@const rule = wait.rule}
+  {@const spec = rule.spec}
+  <div class="zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel py-1.5" data-testid="schedule-receipt">
+    <div class="zavod-column-shell flex items-start gap-2 text-xs">
+      <div role="status" class="min-w-0 flex-1">
+        {#if wait.total > 1}<p>Активных поручений {wait.total} · с запуском в чате {wait.here}</p>{/if}
+        <p class="text-text-secondary [overflow-wrap:anywhere]">
+          {rule.continuation ? "Запуск в этом чате" : "Только уведомление"} ·
+          {#if spec.discussion && spec.reviewUrl}
+            {@const target = discussionTarget(spec.reviewUrl)}
+            {target.label} · {target.project}
+          {:else if spec.reviewUrl}
+            {rule.watch ? "Новое ревью" : "Проверка ревью"} · {spec.reviewUrl.slice(19).replace("/pull/", "#")}
+          {:else}
+            {spec.daily ? "Ежедневно" : "По времени"}
+          {/if}
+          {rule.nextAt ? " · " + spec.at + " " + spec.zone : ""}
+        </p>
+        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.condition ?? spec.reason}</p>
+      </div>
+      <button type="button" class="min-h-11 shrink-0 cursor-pointer rounded-sm px-1.5 text-accent-text transition-colors hover:bg-bg-hover" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
+    </div>
+  </div>
+{/if}
 
 <style>
   .zavod-center-header {

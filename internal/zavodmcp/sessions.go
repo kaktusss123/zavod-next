@@ -19,22 +19,42 @@ import (
 )
 
 const (
-	defaultMCPSessionListLimit    = 20
-	defaultMCPSessionMessagesTail = 10
-	maxNodeKnownProjects          = 50
-	maxDialogSummaryRunes         = 300
-	maxSubagentDepth              = 3
-	sessionBridgeNodesPath        = "/sessions/nodes"
-	sessionBridgeListPath         = "/sessions/list"
-	sessionBridgeGetPath          = "/sessions/get"
-	sessionBridgeCreatePath       = "/sessions/create"
-	sessionBridgeSendPath         = "/sessions/send"
-	sessionBridgeCtrlPath         = "/sessions/control"
+	defaultMCPSessionListLimit      = 20
+	defaultMCPSessionMessagesTail   = 10
+	maxNodeKnownProjects            = 50
+	maxDialogSummaryRunes           = 300
+	maxSubagentDepth                = 3
+	sessionBridgeSchedulesPath      = "/sessions/schedules"
+	sessionBridgeScheduleChangePath = "/sessions/schedules/change"
+	sessionBridgeNodesPath          = "/sessions/nodes"
+	sessionBridgeListPath           = "/sessions/list"
+	sessionBridgeGetPath            = "/sessions/get"
+	sessionBridgeCreatePath         = "/sessions/create"
+	sessionBridgeSendPath           = "/sessions/send"
+	sessionBridgeCtrlPath           = "/sessions/control"
 )
 
 type sessionEnvelope[T any] struct {
 	SessionDir string `json:"sessionDir"`
 	Args       T      `json:"args"`
+}
+
+type scheduleChangeInput struct {
+	Action      string             `json:"action" jsonschema:"propose_discussion to offer one-click PR/MR watch with proactive review assessment. create for a timed missing-review check. notify_only for timers and ongoing review watches. run_agent for future work in this session. Also check, edit, pause, resume or cancel."`
+	ExpectedSeq int64              `json:"expectedSeq" jsonschema:"Use seq from the latest schedule listing."`
+	RuleID      string             `json:"ruleId,omitempty" jsonschema:"Required except for propose_discussion, run_agent, notify_only and create."`
+	Spec        *scheduleSpecInput `json:"spec,omitempty" jsonschema:"Required for propose_discussion, run_agent, notify_only, create and edit only."`
+}
+
+// MCP permits an omitted deadline. Keep the stored spec stable, including false
+// and empty timing fields.
+type scheduleSpecInput struct {
+	Condition string `json:"condition,omitempty" jsonschema:"Optional for propose_discussion. Overrides the default noise filter (human review comments/questions; ignores bots and CI), up to 1000 characters."`
+	Reason    string `json:"reason,omitempty" jsonschema:"Optional for propose_discussion (short one-line summary in the user's language of what you will assess and propose on new review comments, without editing files before confirmation). For direct tasks omit if this message is one complete task. For confirmations, edits or multiple tasks, quote the relevant instruction and constraints verbatim, maximum 4000 characters."`
+	At        string `json:"at,omitempty" jsonschema:"Only for a requested time or deadline. Local YYYY-MM-DDTHH:MM:SS or daily HH:MM:SS. Seconds are optional."`
+	Zone      string `json:"zone,omitempty" jsonschema:"IANA time zone. Required with at."`
+	Daily     bool   `json:"daily,omitempty"`
+	ReviewURL string `json:"reviewUrl,omitempty" jsonschema:"For propose_discussion use discussionTargets. Otherwise exact URL from reviewTargets. create + at + zone checks once for a missing review. notify_only watches for new reviews, optionally with a one-time deadline. Never use daily for PRs."`
 }
 
 type listNodesInput struct {
@@ -298,6 +318,24 @@ func registerSessionTools(server *mcp.Server, client bridgeClient) {
 		OpenWorldHint:   new(false),
 	}
 
+	addSessionTool[struct{}](server, client, "zavod_schedules",
+		"Read this session's tasks, results, seq and targets. For GitHub review-only rules use confirmed PRs from reviewTargets. For reviewCandidates, ask the user to confirm the matching PR in «Поручения» and re-read. Never guess between multiple matches. "+
+			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. Use discussionTargets for manually linked PR/MR discussions, including comments and replies. "+
+			"Use zavod_schedule_change even at seq=0. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
+		sessionBridgeSchedulesPath, readOnly)
+	addSessionTool[scheduleChangeInput](server, client, "zavod_schedule_change",
+		"Read zavod_schedules first. To offer watching comments or reviews on a linked PR or MR, use action=propose_discussion with spec.reviewUrl from discussionTargets and optionally a short one-line spec.reason in the user's language describing what you will assess and propose (evaluate whether findings are valid and suggest fixes/replies without editing files until confirmed); spec.condition is optional (bots and noise are filtered by default). "+
+			"This only shows a one-click prompt above the composer. Do not activate, repeat a declined offer or ask separately. Never schedule work or snooze on your own initiative. Use other actions only on explicit user instruction. "+
+			"For direct timers and review tasks only, if this message is one complete task, omit spec.reason. The server saves it exactly and keeps chat history. "+
+			"After a confirmation or clarification, set spec.reason to the original instruction with all constraints, or ask for it if unclear. "+
+			"Use action=run_agent for timed work or a GitHub review with this chat's tools and permissions. Verify continuation=here in the saved rule. "+
+			"For review-only tasks use the exact GitHub URL from reviewTargets. 'Remind me at T if the PR lacks review': action=create with spec.reviewUrl, spec.at and spec.zone. Check ONCE at T. Any qualifying review on the current commit, even a pre-existing one, suppresses the notice. "+
+			"'Notify me of new reviews': action=notify_only with spec.reviewUrl. Watch until cancelled, ignoring existing reviews. Omit time unless also asked to remind if nothing new arrives by T: add spec.at and spec.zone to that same watch. This fallback fires at most once. "+
+			"Use notify_only without a source for a simple reminder. "+
+			"Direct tasks snooze this chat after your reply. Of the direct actions only run_agent resumes you. Quote the saved spec.reason verbatim and confirm which mode was saved. "+
+			"For a timer use spec.at and spec.zone, optionally spec.daily. Preserve requested seconds. If the complete request cannot fit in 4000 characters, say it was not saved and ask the user to shorten it. "+
+			"Check, edit, pause, resume or cancel by ruleId. Missed daily checks run once. No permission changes, acknowledgement or dismissal.",
+		sessionBridgeScheduleChangePath, mutating)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)
 	addSessionTool[listSessionsInput](server, client, "zavod_list_sessions", "List ZAVOD sessions across the local node and online peers (or a specific nodeId) with optional status, archived, includeSubagents, parentSessionId, query, includePreview, and limit filters (default limit 20).", sessionBridgeListPath, readOnly)
 	addSessionTool[getSessionInput](server, client, "zavod_get_session", "Read a ZAVOD session's metadata, attached projects, redacted pending dialog summaries, queue count, and projected root-stream dialogue messages (default tail 10; use tail or afterSeq for pagination, includeTools for compact tool summaries, and includeToolOutputs to also include tool outputs).", sessionBridgeGetPath, readOnly)
@@ -360,6 +398,25 @@ func serveSessionEndpoint[Req, Resp any](
 	writeBridgeJSON(w, resp)
 }
 
+func ownSchedules(ctx context.Context, d sessionDeps, c *domain.ScheduleChange) (domain.SessionSchedules, error) {
+	svc, ok := d.router.(domain.OwnScheduleService)
+	if !ok {
+		return domain.SessionSchedules{}, domain.ErrUnsupportedCapability
+	}
+	// A source on notify_only means a subscription, even with a deadline.
+	// A timed presence check arrives as create and stays a timer.
+	if c != nil && c.Action == "notify_only" {
+		if c.Spec == nil {
+			return domain.SessionSchedules{}, domain.ErrBadRequest
+		}
+		c.Action = "create"
+		if c.Spec.ReviewURL != "" {
+			c.Action = "watch"
+		}
+	}
+	return svc.OwnSchedules(ctx, d.caller.ID, c)
+}
+
 func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 	router := b.getRouter()
 	if router == nil {
@@ -369,6 +426,14 @@ func (b *Bridge) serveSessionRoute(w http.ResponseWriter, r *http.Request) {
 	subagents := b.getSubagentCoordinator()
 
 	switch r.URL.Path {
+	case sessionBridgeSchedulesPath:
+		serveSessionEndpoint(b, w, r, router, subagents, actionSchedules, true, nil, func(ctx context.Context, d sessionDeps, _ struct{}) (domain.SessionSchedules, error) {
+			return ownSchedules(ctx, d, nil)
+		})
+	case sessionBridgeScheduleChangePath:
+		serveSessionEndpoint(b, w, r, router, subagents, actionSchedules, true, nil, func(ctx context.Context, d sessionDeps, c domain.ScheduleChange) (domain.SessionSchedules, error) {
+			return ownSchedules(ctx, d, &c)
+		})
 	case sessionBridgeNodesPath:
 		serveSessionEndpoint(b, w, r, router, subagents, actionListNodes, true, nil, handleListNodes)
 	case sessionBridgeListPath:

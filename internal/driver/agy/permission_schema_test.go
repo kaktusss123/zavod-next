@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -628,6 +629,31 @@ func TestMCPToolPermissionAndHistory(t *testing.T) {
 	argsOnly.apply(update, nil)
 	if argsOnly.payload.Name != target {
 		t.Errorf("args-only target = %q, want %q", argsOnly.payload.Name, target)
+	}
+}
+
+func TestSchedulePermissionKeepsArgumentsOutOfTitle(t *testing.T) {
+	raw := json.RawMessage(`{
+		"sessionId":"native-1",
+		"toolCall":{
+			"toolCallId":"tc-mcp","name":"call_mcp_tool","kind":"execute","title":"Change private-note",
+			"rawInput":{"ServerName":"zavod","ToolName":"zavod_schedule_change","Arguments":{"reason":"private-note"}}
+		},
+		"options":[{"optionId":"deny","name":"Deny","kind":"reject_once"}]
+	}`)
+	dialog, ok := buildPermissionDialog(&pendingDialog{}, "turn", parseServerRequest(permissionMethod, raw))
+	if !ok {
+		t.Fatal("expected permission dialog")
+	}
+	var payload struct {
+		Title    string          `json:"title"`
+		ToolCall json.RawMessage `json:"toolCall"`
+	}
+	if err := json.Unmarshal(dialog.PayloadJSON, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Title != "zavod/zavod_schedule_change" || !strings.Contains(string(payload.ToolCall), "private-note") {
+		t.Fatalf("unexpected operator request: %s", dialog.PayloadJSON)
 	}
 }
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack, type Snippet } from "svelte";
   import type { AtlassianApi } from "../../lib/api.js";
   import { getJiraConnected } from "../../lib/atlassianStatusCache.svelte.js";
   import type { AttachmentRef, Capabilities, NodeInfo, Session } from "../../gen/client.js";
@@ -125,6 +125,7 @@
     wsConnected: boolean;
     centered?: boolean;
     questionOpen?: boolean;
+    discussionOffer?: Snippet;
     animateFirstSendGlide?: boolean;
     isPhone?: boolean;
     textareaEl?: HTMLTextAreaElement | null;
@@ -168,6 +169,7 @@
     wsConnected,
     centered = false,
     questionOpen = false,
+    discussionOffer,
     animateFirstSendGlide = false,
     isPhone = false,
     textareaEl = $bindable(null),
@@ -965,6 +967,16 @@
     setMenuOpen(menu, true);
   }
 
+  export function appendScheduleQuote(node: string, id: string, text: string): boolean {
+    if (!canWriteSession || node !== nodeId || id !== session?.id ||
+        node !== sessionStore.activeNodeId || id !== sessionStore.activeSessionId ||
+        sessionDraft.submitting || pending || sessionDraft.pendingHandoff) return false;
+    const next = sessionDraft.text ? sessionDraft.text + "\n\n" + text : text;
+    setActiveDraftText(next);
+    restoreTextareaCursor(next.length, true);
+    return true;
+  }
+
   export function hasOpenOverlay(): boolean {
     return (
       activeMenu !== null ||
@@ -1552,6 +1564,7 @@
         ? 'is-dragging'
         : ''}"
     >
+      {@render discussionOffer?.()}
       {#if showComposerRunline}
         <div class="zavod-composer-runline" aria-hidden="true"></div>
       {/if}
@@ -1694,6 +1707,15 @@
         }}
         oncompositionend={() => {
           isComposing = false;
+        }}
+        onbeforeinput={(e) => {
+          const box = e.currentTarget;
+          if (box.value && box.selectionStart === box.selectionEnd && e.inputType?.startsWith("insert")) return;
+          // Undo, deletion or replacement can briefly shrink the field when
+          // a wrapped placeholder reappears, clamping the feed offset.
+          // Hold through rapid edits in this frame, even if input is cancelled.
+          box.style.minHeight = box.getBoundingClientRect().height + "px";
+          requestAnimationFrame(() => { box.style.minHeight = ""; });
         }}
         oninput={(e) => {
           if (textareaReadonly) return;

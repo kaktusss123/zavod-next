@@ -17,22 +17,12 @@ const (
 )
 
 func (h *Hub) AcceptCommand(ctx context.Context, submission domain.IntakeSubmission) (domain.IntakeReceipt, error) {
-	needsSnooze := intakePatchContainsSnooze(submission.Request)
-	needsTask := intakeContainsSessionTask(submission.Request)
-	if needsSnooze || needsTask {
-		conn, ok := h.getPeer(submission.Address.NodeID)
-		if !ok {
-			return domain.IntakeReceipt{}, domain.ErrNodeOffline
-		}
-		info := conn.nodeInfoSnapshot()
-		if needsSnooze && !info.SupportsServerSnooze {
-			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
-		}
-		if needsTask && !info.SupportsSessionTask {
-			return domain.IntakeReceipt{}, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
-		}
-	}
 	return h.commandRPC(ctx, submission.Address, methodAcceptCommand, submission, nil)
+}
+
+func scheduleCommand(raw json.RawMessage) bool {
+	var env struct{ Operation domain.IntakeOperation }
+	return json.Unmarshal(raw, &env) == nil && env.Operation == domain.IntakeSchedule
 }
 
 func intakePreparesProjects(raw json.RawMessage) bool {
@@ -135,6 +125,18 @@ func (h *Hub) commandRPC(ctx context.Context, address domain.IntakeAddress, meth
 	if !info.SupportsCommandIntake || (data != nil && !conn.binaryFrames) {
 		return receipt, domain.ErrUnsupportedCapability
 	}
+	// Check the connection that will carry the command, even on reconnect.
+	if submission, ok := request.(domain.IntakeSubmission); ok {
+		if conn.scheduleVersion != scheduleVersion && scheduleCommand(submission.Request) {
+			return receipt, domain.ErrUnsupportedCapability
+		}
+		if !info.SupportsServerSnooze && intakePatchContainsSnooze(submission.Request) {
+			return receipt, fmt.Errorf("%w: peer does not support server snooze", domain.ErrUnsupportedCapability)
+		}
+		if !info.SupportsSessionTask && intakeContainsSessionTask(submission.Request) {
+			return receipt, fmt.Errorf("%w: peer does not support session task", domain.ErrUnsupportedCapability)
+		}
+	}
 	if address.NodeEpoch == "" {
 		return receipt, fmt.Errorf("%w: nodeEpoch is required", domain.ErrBadRequest)
 	}
@@ -160,6 +162,9 @@ func (s *localResponder) dispatchCommandRPC(ctx context.Context, method string, 
 		var req domain.IntakeSubmission
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return domain.IntakeReceipt{}, domain.ErrBadRequest
+		}
+		if s.scheduleVersion != scheduleVersion && scheduleCommand(req.Request) {
+			return domain.IntakeReceipt{}, domain.ErrUnsupportedCapability
 		}
 		return eng.AcceptCommand(ctx, req)
 	case methodGetCommandReceipt:

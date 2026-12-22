@@ -212,13 +212,11 @@
       </time>
     {/if}
 
-    <div class="sr-only focus-within:not-sr-only has-[[aria-expanded=true]]:not-sr-only">
-      <TurnSettingsPanel
-        runtimeSettings={effectiveTurnSettings}
-        savedSettings={message.savedSettings}
-        isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
-      />
-    </div>
+    <TurnSettingsPanel
+      runtimeSettings={effectiveTurnSettings}
+      savedSettings={message.savedSettings}
+      isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
+    />
 
     {#if canFork && onForkMessage}
       <button

@@ -1,0 +1,655 @@
+import { mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
+import { expect, it, vi } from "vitest";
+import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
+import { ApiError } from "../../lib/api.js";
+import SessionSchedules from "../feed/SessionSchedules.svelte";
+import { flushAll, makeSession } from "./shellFixtures.js";
+
+const summary: SessionSummary = {
+  ...makeSession(), nodeId: "work", scheduleSeq: 7, queuedCount: 0, pendingDialogsCount: 0,
+};
+
+async function open(
+  online = true,
+  seq: number | null = 7,
+  epoch = "v1",
+  extra?: {
+    onQuote?: (node: string, session: string, text: string) => boolean;
+    onOpenTurn?: (turnId: string) => boolean;
+  },
+) {
+  const view: Schemas["SessionSchedules"] = {
+    nodeId: "work", sessionId: summary.id, nodeEpoch: epoch, seq: 7, enabled: false,
+    archived: false, rules: [], results: [], reviewTargets: [],
+  };
+  const source = writable({ ...summary, scheduleSeq: seq ?? undefined });
+  const current = fromStore(source);
+  const profileSource = writable<Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">>({
+    modelId: "local/model", thinkingLevel: "off", permissionMode: "default", nativeSessionId: "hist-1",
+  });
+  const currentProfile = fromStore(profileSource);
+  const onlineStore = writable(online);
+  const currentOnline = fromStore(onlineStore);
+  const api = {
+    getSessionSchedules: vi.fn(async () => structuredClone(view)),
+    setSessionChangeRequestLink: vi.fn(async (_nodeId: string, _sessionId: string, body: { url: string; linked: boolean }) => {
+      view.reviewCandidates = view.reviewCandidates?.filter(url => url !== body.url);
+      view.reviewTargets.push(body.url);
+      return { changeRequests: [] };
+    }),
+    changeSchedule: vi.fn(async (_nodeId: string, _sessionId: string, _body: Schemas["ScheduleChange"]) => { view.enabled = true; }),
+  };
+  const component = mount(SessionSchedules, {
+    target: document.body,
+    props: {
+      api,
+      get summary() { return current.current; },
+      get profile() { return currentProfile.current; },
+      epoch: "v1",
+      owner: "Work",
+      get online() { return currentOnline.current; },
+      compact: true,
+      onQuote: extra?.onQuote,
+      onOpenTurn: extra?.onOpenTurn,
+    },
+  });
+  await flushAll();
+  expect(api.getSessionSchedules).toHaveBeenCalledTimes(online && seq ? 1 : 0);
+  document.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]')!.click();
+  await flushAll();
+  const dialog = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
+  const refresh = async (harness = summary.harness) => {
+    view.seq++;
+    source.set({ ...summary, harness, scheduleSeq: view.seq });
+    await flushAll();
+  };
+  const setSummary = async (patch: Partial<SessionSummary>) => {
+    source.update((prev) => ({ ...prev, ...patch }));
+    await flushAll();
+  };
+  const setProfile = async (patch: Partial<Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">>) => {
+    profileSource.update((prev) => ({ ...prev, ...patch }));
+    await flushAll();
+  };
+  const setOnline = async (next: boolean) => {
+    onlineStore.set(next);
+    await flushAll();
+  };
+  const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+  return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, button };
+}
+
+it("offers branch PRs before setup and confirms only the chosen one without starting a watch", async () => {
+  const { component, api, button, view, refresh } = await open();
+  try {
+    const first = "https://github.com/acme/app/pull/24";
+    const second = "https://github.com/acme/app/pull/42";
+    view.reviewCandidates = [first];
+    await refresh();
+    expect(button("Подтвердить acme/app/pull/24")).toBeDefined();
+    view.reviewCandidates.push(second);
+    await refresh();
+    expect(api.setSessionChangeRequestLink).not.toHaveBeenCalled();
+    button("Подтвердить acme/app/pull/42").click();
+    await flushAll();
+    expect(api.setSessionChangeRequestLink).toHaveBeenCalledExactlyOnceWith("work", summary.id, { url: second, linked: true });
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    expect(button("Подтвердить acme/app/pull/24")).toBeDefined();
+    expect(button("Подтвердить acme/app/pull/42")).toBeUndefined();
+  } finally { await unmount(component); }
+});
+
+it("requires explicit operator consent and uses the schedule revision from the owner", async () => {
+  const { component, api, dialog } = await open();
+  try {
+    expect(api.getSessionSchedules).toHaveBeenCalledWith("work", summary.id);
+    expect(dialog.textContent).not.toContain("Новое поручение");
+    const grant = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Включить поручения"));
+    grant!.click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, { action: "enable", expectedSeq: 7 });
+    expect(dialog.textContent).toContain("Новое поручение");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it.each([
+  [false, 7, "Нет связи"],
+  [true, null, "поручения недоступны"],
+] as const)("does not read offline or unsupported sessions (%s, %s)", async (online, seq, message) => {
+  const { component, api, dialog } = await open(online, seq);
+  try {
+    expect(dialog.textContent).toContain(message);
+    expect(api.getSessionSchedules).not.toHaveBeenCalled();
+  } finally {
+    await unmount(component);
+  }
+});
+
+it.each([false, true])("keeps input across a check and guards concurrent edits (editing = %s)", async (editing) => {
+  const { component, dialog, api, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    const spec = { reason: "initial", zone: "UTC", at: "08:00", daily: true };
+    view.rules.push({ id: "daily", sessionId: summary.id, revision: 7, state: "active", spec });
+    await refresh();
+    button(editing ? "Изменить" : "Новое поручение").click();
+    await flushAll();
+    const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
+    reason.value = "local";
+    reason.dispatchEvent(new Event("input", { bubbles: true }));
+    await refresh();
+    expect(reason.value).toBe("local");
+    expect(button("Сохранить").disabled).toBe(false);
+    if (editing) {
+      spec.reason = "remote";
+      view.rules[0].revision++;
+      await refresh();
+      expect(button("Сохранить").disabled).toBe(true);
+      expect(dialog.textContent).toContain("remote");
+      expect(reason.value).toBe("local");
+      expect(api.changeSchedule).not.toHaveBeenCalled();
+      button("Оставить мои правки").click();
+      await flushAll();
+    }
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, expect.objectContaining({
+      expectedSeq: view.seq, action: editing ? "edit" : "create", spec: expect.objectContaining({ reason: "local" }),
+    }));
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("waits for the edit receipt before treating a revision change as a conflict", async () => {
+  const { api, component, view, refresh, dialog, button } = await open();
+  try {
+    view.enabled = true;
+    view.rules = [{
+      id: "daily", sessionId: summary.id, revision: 7, state: "active",
+      spec: { reason: "Before", zone: "UTC", at: "08:00", daily: true },
+    }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    let reject!: (err: Error) => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    view.rules[0].revision++;
+    await refresh();
+    expect(dialog.textContent).not.toContain("Поручение изменилось");
+    reject(new ApiError(409, "conflict", "Stale revision"));
+    await flushAll();
+    expect(button("Оставить мои правки").disabled).toBe(false);
+    expect(button("Сохранить").disabled).toBe(true);
+  } finally { await unmount(component); }
+});
+
+it("shows active rules before alerts and renders a single history card for a quiet success", async () => {
+  const { component, dialog, view, refresh } = await open();
+  try {
+    view.enabled = true;
+    const spec = { reason: "source failed", at: "2099-01-01T11:00", zone: "UTC", daily: false };
+    view.rules = [
+      { id: "failed", revision: 6, sessionId: summary.id, state: "completed", spec, alert: "unavailable" },
+      { id: "quiet", revision: 5, sessionId: summary.id, state: "completed", spec: { ...spec, reason: "quiet" } },
+      { id: "active", revision: 4, sessionId: summary.id, state: "active", spec: { ...spec, reason: "pending" } },
+    ];
+    const stamp = "2026-01-01T10:00:00Z";
+    view.results = [{ ruleId: "quiet", reason: "quiet", outcome: "reviewed", dueAt: stamp, checkedAt: stamp }];
+    await refresh();
+    const cards = dialog.querySelectorAll("section[id^=schedule-]");
+    expect(cards).toHaveLength(3);
+    expect(cards[0].textContent).toContain("pending");
+    expect(cards[1].textContent).toContain("Не удалось проверить ревью");
+    expect(cards[1].textContent).not.toContain("Выполнено");
+    expect(cards[2].textContent).toContain("Ревью получено");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("displays only the current owner's saved wait in a snoozed chat with the drawer closed", async () => {
+  const { api, component, dialog, view, setOnline, setSummary } = await open();
+  try {
+    view.enabled = true;
+    view.rules = [{ id: "w", sessionId: summary.id, revision: view.seq, state: "active",
+      spec: { reason: "Only notify me", at: "09:00", daily: true, zone: "UTC" } }];
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Закрыть"]')!.click();
+    await flushAll();
+    expect(component.savedWait()).toBeUndefined();
+    api.getSessionSchedules.mockClear();
+    await setSummary({ snoozeIndefinite: true });
+    expect(component.savedWait()?.rule.spec.reason).toBe("Only notify me");
+    expect(component.savedWait()?.rule.continuation).toBeUndefined();
+    await setSummary({ title: "Renamed" });
+    expect(api.getSessionSchedules).toHaveBeenCalledTimes(1);
+    await setOnline(false);
+    expect(component.savedWait()).toBeUndefined();
+    view.rules[0].continuation = "here";
+    await setOnline(true);
+    expect(component.savedWait()?.rule.continuation).toBe("here");
+    // Completing the previous turn advances the page without editing the new wait.
+    await setSummary({ scheduleSeq: ++view.seq });
+    expect(component.savedWait()?.rule.id).toBe("w");
+    view.rules.push({ ...view.rules[0], id: "notice", revision: ++view.seq, continuation: undefined });
+    await setSummary({ scheduleSeq: view.seq });
+    expect(component.savedWait()).toMatchObject({ total: 2, here: 1, rule: { id: "notice" } });
+    // Event watch wins over a more recently edited timer in both summary.ruleId and fallback ordering.
+    view.rules = [
+      { ...view.rules[0], id: "review-rule", revision: 7, watch: { initialHead: "a", head: "a", unavailable: false } },
+      { ...view.rules[0], id: "timer-newer", revision: ++view.seq, watch: undefined, nextAt: "2027-01-01T10:00:00Z" },
+    ];
+    await setSummary({
+      scheduleSeq: view.seq,
+      schedule: { ruleId: "review-rule", count: 2, automatic: 1, waiting: true, kind: "review", target: "#42" },
+    });
+    expect(component.savedWait()?.rule.id).toBe("review-rule");
+    await setSummary({
+      scheduleSeq: view.seq,
+      schedule: { count: 2, automatic: 1, waiting: true, kind: "review", target: "#42" },
+    });
+    expect(component.savedWait()?.rule.id).toBe("review-rule");
+    await setSummary({ scheduleSeq: view.seq + 1 });
+    expect(component.savedWait()).toBeUndefined();
+    view.seq += 2;
+    view.rules[0].revision = view.seq;
+    view.nodeEpoch = "other";
+    await setSummary({ scheduleSeq: view.seq });
+    expect(component.savedWait()).toBeUndefined();
+  } finally { await unmount(component); }
+});
+
+it("saves a notification without a deadline or a time zone", async () => {
+  const { api, component, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    const reviewUrl = "https://github.com/example/project/pull/11";
+    view.reviewTargets = [reviewUrl];
+    await refresh();
+    button("Следить за изменениями").click();
+    await flushAll();
+    const target = dialog.querySelector("select")!;
+    target.value = reviewUrl;
+    target.dispatchEvent(new Event("change", { bubbles: true }));
+    const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
+    reason.value = "Notify";
+    reason.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")).toMatchObject({ value: "", required: false });
+    expect(button("Сохранить").disabled).toBe(false);
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      action: "watch", expectedSeq: 8, spec: { reviewUrl, reason: "Notify", at: "", zone: "", daily: false },
+    });
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("shows a pending continuation in this session and links directly to its turn", async () => {
+  const onOpenTurn = vi.fn(() => true);
+  const { component, dialog, view, refresh, setSummary, button } = await open(true, 7, "v1", { onOpenTurn, onQuote: vi.fn() });
+  try {
+    view.enabled = true;
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "waiting",
+      spec: { reviewUrl: "https://github.com/acme/app/pull/42", reason: "Run tests", zone: "", at: "", daily: false },
+      watch: { initialHead: "A", head: "B", unavailable: false } }];
+    await refresh("codex");
+    expect(dialog.textContent).toContain("Исполнитель · codex");
+    expect(dialog.textContent).toContain("Событие получено");
+    expect(button("Отменить")).toBeDefined();
+    view.rules[0].continuation = "here";
+    view.results = [{ seq: 9, ruleId: "w", reason: "Run tests", outcome: "changed", checkedAt: "2027-01-01", dueAt: "2027-01-01",
+      reviewUrl: "https://github.com/acme/app/pull/42", head: "B",
+      execution: { status: "failed", turnId: "t", reason: "history_missing" } }];
+    // An earlier completed turn may have reported that the agent could not do the work.
+    view.results.push({ ...view.results[0], seq: 8, head: "A", execution: { status: "completed", turnId: "earlier" } });
+    await setSummary({ scheduleAlert: "work_failed" });
+    expect(dialog.textContent).toContain("Ошибка поручения");
+    expect(dialog.textContent).toContain("Агент завершил ход");
+    button("Открыть ход").click();
+    expect(onOpenTurn).toHaveBeenCalledWith("t");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it.each(["keep", "load", "spent", "renew", "cancelled"])("recovers a working watch draft after a conflict (%s)", async (mode) => {
+  const onQuote = vi.fn(() => true);
+  const { component, dialog, view, refresh, button, api } = await open(true, 7, "v1", { onQuote });
+  try {
+    view.enabled = true;
+    const reviewUrl = "https://github.com/acme/app/pull/42";
+    view.reviewTargets = [reviewUrl];
+    const at = mode === "spent" || mode === "renew" ? "2099-07-15T12:00" : "";
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
+      spec: { reviewUrl, reason: "Fix the review", zone: at ? "UTC" : "", at, daily: false },
+      watch: { initialHead: "A", head: "A", unavailable: false }, nextAt: at ? at + ":00Z" : undefined }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    const text = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
+    text.value = "Fix and test. Do not push.";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const deadline = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
+    const next = mode === "renew" ? "2099-08-16T17:00" : "";
+    if (next) {
+      deadline.value = next;
+      deadline.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const saved = view.rules[0];
+    saved.revision++;
+    saved.spec.reason = "Explain only";
+    delete saved.nextAt;
+    if (mode === "cancelled") saved.state = "cancelled";
+    await refresh();
+    expect(button("Сохранить").disabled).toBe(true);
+    expect(dialog.textContent?.includes("Контрольный срок уже снят")).toBe(!!at);
+    if (mode === "cancelled") {
+      expect(button("Создать как новое")).toBeUndefined();
+      button("Вернуть текст в чат").click();
+      expect(onQuote).toHaveBeenCalledWith("work", summary.id, expect.stringContaining("Fix and test. Do not push."));
+      expect(api.changeSchedule).not.toHaveBeenCalled();
+      return;
+    }
+    button(mode === "load" ? "Загрузить с машины" : "Оставить мои правки").click();
+    await flushAll();
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    expect(deadline.value).toBe(next);
+    if (mode === "load") {
+      expect(text.value).toBe("Explain only");
+      return;
+    }
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[0][2]).toMatchObject({
+      action: "edit", ruleId: "w", expectedSeq: view.seq,
+      spec: { reason: "Fix and test. Do not push.", reviewUrl, at: next, zone: next ? "UTC" : "" },
+    });
+  } finally { await unmount(component); }
+});
+
+it("preserves a read-only watch reason when rescheduling a notification", async () => {
+  const { api, component, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    const reviewUrl = "https://github.com/example/project/pull/33";
+    view.reviewTargets = [reviewUrl];
+    const reason = "  Await approval\n";
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active",
+      spec: { reviewUrl, reason, zone: "UTC", at: "2099-07-15T12:00", daily: false },
+      watch: { initialHead: "A", head: "A", unavailable: false }, nextAt: "2099-07-15T12:00:00Z" }];
+    await refresh();
+    expect(dialog.textContent).toContain("Только уведомление");
+    button("Изменить").click();
+    await flushAll();
+    const deadline = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
+    deadline.value = "2099-08-15T12:00";
+    deadline.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[0][2].spec).toMatchObject({ reason, at: deadline.value });
+  } finally { await unmount(component); }
+});
+
+it("retains multiline instructions and rejects excess text instead of silently clipping it", async () => {
+  const { component, dialog, view, refresh, button, api } = await open();
+  try {
+    view.enabled = true;
+    const suffix = "\nDo not commit or publish.";
+    const reason = "🎯".repeat(4000 - suffix.length) + suffix;
+    view.rules = [{ id: "t", revision: 7, sessionId: summary.id, state: "active", continuation: "here",
+      spec: { reason, zone: "UTC", daily: true, at: "09:00" } }];
+    await refresh();
+    expect(dialog.textContent).toContain(reason);
+    button("Изменить").click();
+    await flushAll();
+    const field = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
+    expect(field.value).toBe(reason);
+    expect(field.maxLength).toBe(-1);
+    field.value += "!";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    expect(dialog.textContent).toContain("4000");
+    expect(button("Сохранить").disabled).toBe(true);
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+    field.value = reason;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(400, "bad_request", "expected a reason of 1 to 300 characters"));
+    button("Сохранить").click();
+    await flushAll();
+    expect(api.changeSchedule.mock.calls[0][2].spec?.reason).toBe(reason);
+    expect(dialog.textContent).toContain("300 символов");
+    expect(field.value).toBe(reason);
+  } finally { await unmount(component); }
+});
+
+it("does not re-arm a spent deadline when editing a continuation", async () => {
+  const { component, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    view.reviewTargets = ["https://github.com/acme/app/pull/42"];
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
+      spec: { reviewUrl: "https://github.com/acme/app/pull/42", reason: "Run tests", zone: "UTC", at: "2099-07-15T12:00", daily: false },
+      watch: { initialHead: "A", head: "B", unavailable: false } }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe("");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("explains a stopped conversation and a missing history on a timer card", async () => {
+  const { component, dialog, view, refresh, setSummary } = await open();
+  try {
+    view.enabled = true;
+    view.rules = [{ id: "timer", sessionId: summary.id, revision: 7, state: "paused", continuation: "here",
+      spec: { reason: "Run tests", zone: "UTC", at: "10:00", daily: true }, alert: "changed" }];
+    view.results = [{ seq: 9, ruleId: "timer", reason: "Run tests", outcome: "reminder", checkedAt: "2027-01-01", dueAt: "2027-01-01",
+      execution: { status: "blocked", reason: "history_missing" } }];
+    await refresh();
+    await setSummary({ status: "interrupted" });
+    const card = dialog.querySelector("#schedule-rule-timer")!;
+    expect(card.textContent).toContain("прежнюю историю");
+    expect(card.textContent).not.toContain("Новая версия");
+    expect(card.textContent).toContain("ручной ход");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("explains a lost review target while editing a watch", async () => {
+  const { component, dialog, api, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    const reviewUrl = "https://github.com/example/project/pull/11";
+    view.reviewTargets = [reviewUrl];
+    const nextAt = "2099-01-01T11:00:00Z";
+    const spec = {
+      reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false, reviewUrl,
+    };
+    const watch = { initialHead: "A", head: "A", unavailable: false };
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "active", spec, watch, nextAt }];
+    await refresh();
+    button("Изменить").click();
+    await flushAll();
+    const target = dialog.querySelector("select")!;
+    expect(target.value).toBe(reviewUrl);
+    expect(dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!.value).toBe(spec.at);
+    view.reviewTargets = [];
+    await refresh();
+    expect(target.disabled).toBe(true);
+    expect(target.selectedOptions[0]?.textContent).toContain("project/pull/11");
+    expect(target.selectedOptions[0]?.disabled).toBe(true);
+    expect(button("Сохранить").disabled).toBe(true);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("новое наблюдение");
+    expect(dialog.textContent).not.toContain("Выберите другой объект");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("addresses a hidden version after cancellation independently of a newer signal", async () => {
+  const { component, dialog, api, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    const reviewUrl = "https://github.com/example/project/pull/11";
+    const spec = { reason: "release", at: "2099-01-01T11:00", zone: "UTC", daily: false, reviewUrl };
+    const watch = { initialHead: "A", head: "C", unavailable: false };
+    view.rules = [{ id: "w", sessionId: summary.id, revision: 7, state: "cancelled", spec, watch, alert: "changed" }];
+    const stamp = "2026-01-01T10:00:00Z";
+    const result = { ruleId: "w", reason: "release", reviewUrl, dueAt: stamp, startedAt: stamp, checkedAt: stamp, outcome: "changed" } as const;
+    view.results = [
+      { ...result, seq: 6, versions: [{ id: "C" }] },
+      { ...result, seq: 5, versions: [{ id: "B" }], hidden: true },
+    ];
+    await refresh();
+    expect(button("Проверить сейчас")).toBeUndefined();
+    const actions = [...dialog.querySelectorAll("button")];
+    expect(actions.filter((b) => b.textContent?.trim() === "Скрыть сигнал")).toHaveLength(1);
+    actions.filter((b) => b.textContent?.trim() === "Отметить проверенной")[1].click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "ack", expectedSeq: view.seq, ruleId: "w", resultSeq: 5, versionId: "B",
+    });
+    button("Скрыть сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
+      action: "dismiss", expectedSeq: view.seq, ruleId: "w", resultSeq: 6,
+    });
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("rejects a stale owner even when the session ID matches", async () => {
+  const { component, dialog } = await open(true, 7, "old-epoch");
+  try {
+    expect(dialog.textContent).toContain("Не удалось получить состояние");
+    expect(dialog.textContent).not.toContain("Включить поручения");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("keeps the previous problem reachable past the latest success", async () => {
+  const { api, component, view, refresh, button } = await open();
+  try {
+    view.problem = { ruleId:"old", reason:"Previous", seq:3, dueAt:"2027-01-01",checkedAt:"2027-01-01",outcome:"changed",execution:{turnId:"bad",status:"failed"} };
+    view.results = [{ ...view.problem,seq:5,execution:{turnId:"new",status:"completed"} }];
+    await refresh();
+    expect(button("К проблемному ходу")).toBeTruthy();
+    button("Скрыть этот сигнал").click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work",summary.id,{action:"dismiss",ruleId:"old",resultSeq:3,expectedSeq:8});
+  } finally { await unmount(component); }
+});
+
+it("locks schedule form fields while a submission is in flight and restores editing on conflict or limit", async () => {
+  const { api, component, view, refresh, button, dialog } = await open();
+  try {
+    view.enabled = true;
+    await refresh();
+
+    button("Новое поручение").click();
+    await flushAll();
+    const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
+    reason.value = "Проверить релиз";
+    reason.dispatchEvent(new Event("input", { bubbles: true }));
+    const at = dialog.querySelector<HTMLInputElement>("input[type='datetime-local']")!;
+    at.value = "2099-01-01T10:00";
+    at.dispatchEvent(new Event("input", { bubbles: true }));
+    await flushAll();
+
+    let rejectRule!: (err: unknown) => void;
+    api.changeSchedule.mockImplementationOnce(() => new Promise<void>((_res, rej) => { rejectRule = rej; }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(true);
+    expect(reason.matches(":disabled")).toBe(true);
+    expect(dialog.querySelector<HTMLSelectElement>("select")?.matches(":disabled")).toBe(true);
+
+    rejectRule(new ApiError(409, "conflict", "Stale seq"));
+    await flushAll();
+    expect(dialog.textContent).toContain("Данные изменились");
+    expect(dialog.textContent).not.toContain("32 поручения");
+    expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(false);
+    expect(reason.matches(":disabled")).toBe(false);
+    expect(reason.value).toBe("Проверить релиз");
+
+    api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "Full", { reason: "schedule_limit" }));
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await flushAll();
+    expect(dialog.textContent).toContain("32 поручения");
+    expect(dialog.textContent).not.toContain("Данные изменились");
+    expect(reason.value).toBe("Проверить релиз");
+  } finally { await unmount(component); }
+});
+
+it("refreshes open dialog only when owner work starts or clears", async () => {
+  const { component, api, setSummary } = await open();
+  try {
+    for (const field of ["queuedCount", "pendingDialogsCount", "runningSubagentCount"] as const) {
+      const before = api.getSessionSchedules.mock.calls.length;
+      await setSummary({ [field]: 1 });
+      await setSummary({ [field]: 2 });
+      expect(api.getSessionSchedules).toHaveBeenCalledTimes(before + 1);
+      await setSummary({ [field]: 0 });
+      expect(api.getSessionSchedules).toHaveBeenCalledTimes(before + 2);
+    }
+  } finally { await unmount(component); }
+});
+
+it("refreshes open dialog on first turn and profile change without timers, unrelated fetches, or draft loss", async () => {
+  const { api, component, view, setSummary, setProfile, button, dialog } = await open();
+  try {
+    view.enabled = true;
+    await setProfile({ nativeSessionId: undefined, modelId: "lab/fixture" });
+
+    // Unrelated summary updates must not re-fetch schedules.
+    const readsBeforeNoise = api.getSessionSchedules.mock.calls.length;
+    await setSummary({ title: "Renamed", updatedAt: "2027-01-02T00:00:00Z" });
+    expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise);
+
+    await setProfile({ nativeSessionId: "/tmp/s1.jsonl" });
+    expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise + 1);
+    // Open schedule draft survives a live profile/readiness refresh.
+    button("Новое поручение").click();
+    await flushAll();
+    const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
+    textArea.value = "Несброшенный черновик";
+    textArea.dispatchEvent(new Event("input", { bubbles: true }));
+    await setProfile({ thinkingLevel: "high" });
+    expect(dialog.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("Несброшенный черновик");
+  } finally { await unmount(component); }
+});
+
+it("keeps a working delivery visible until the user can acknowledge the outcome", async () => {
+  const { api, component, view, refresh, dialog } = await open();
+  try {
+    view.results = [{ ruleId: "r", reason: "Run checks", seq: 10, outcome: "reminder",
+      checkedAt: "2027-01-01", dueAt: "2027-01-01", execution: { status: "delivered" } }];
+    await refresh();
+    const card = () => dialog.querySelector("#schedule-result-10")!;
+    expect(card().textContent).not.toContain("Скрыть сигнал");
+    view.results[0].execution = { status: "failed", reason: "pi_turn_failed" };
+    await refresh();
+    expect(card().textContent).toContain("Ошибка поручения");
+    [...card().querySelectorAll("button")].find(b => b.textContent?.trim() === "Скрыть сигнал")!.click();
+    await flushAll();
+    expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
+      action: "dismiss", ruleId: "r", resultSeq: 10, expectedSeq: 9,
+    });
+  } finally { await unmount(component); }
+});

@@ -64,6 +64,10 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 		}
 
+		signals, err := scheduleSignals(ctx, q, "")
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		items = make([]domain.SessionSummary, 0, min(len(rows), f.Limit))
 		for _, r := range rows {
@@ -95,6 +99,9 @@ func (s *Store) ListSessions(ctx context.Context, filter domain.SessionListFilte
 			}
 			if len(projNames) > 0 {
 				summary.ProjectNames = projNames
+			}
+			if signal, ok := signals[r.ID]; ok {
+				applyScheduleSignal(&summary, signal)
 			}
 			items = append(items, summary)
 			if len(items) >= f.Limit {

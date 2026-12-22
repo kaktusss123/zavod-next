@@ -90,7 +90,12 @@ export function collectSegmentBlocks(segmentEl: HTMLElement): HTMLElement[] {
   }
 
   const messageBody = segmentEl.querySelector<HTMLElement>("[data-message-body]");
-  return messageBody ? [messageBody] : [segmentEl];
+  if (!messageBody) return [segmentEl];
+  if (segmentEl.dataset.segmentKind === "user_message") {
+    const metaRow = segmentEl.querySelector<HTMLElement>(".zavod-msg-meta");
+    if (metaRow) return [messageBody, metaRow];
+  }
+  return [messageBody];
 }
 
 export function findTurnElement(

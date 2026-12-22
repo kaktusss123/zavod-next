@@ -411,7 +411,19 @@ func (e *Engine) submitDirectSend(ctx context.Context, cmd domain.SubmitInputCmd
 	return e.runDirectSend(ctx, work)
 }
 
+func launchFailureCode(err error, fallback string) string {
+	switch {
+	case errors.Is(err, domain.ErrNativeSessionNotFound):
+		return "history_missing"
+	case errors.Is(err, domain.ErrPayloadTooLarge):
+		return domain.DeliveryErrorPayloadTooLarge
+	default:
+		return fallback
+	}
+}
+
 type directSendWork struct {
+	scheduleRule *domain.Schedule
 	cmd          domain.SubmitInputCmd
 	session      domain.Session
 	rt           *sessionRuntime
@@ -445,8 +457,8 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			finCtx, cancelFin := newFinalizationContext()
 			defer cancelFin()
 			e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
-			e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
-			return domain.SubmitInputResult{}, err
+			state := e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
+			return domain.SubmitInputResult{DeliveryState: state}, err
 		}
 		baseDriverText := formatDriverInputText(cmd.Text, initialSecrets)
 		ds, launchID, err = e.ensureDriverSessionWithHandoffFallback(
@@ -454,17 +466,14 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			&work.handoffPath, &work.handoffBrief, baseDriverText, cmd.Attachments,
 		)
 		if err != nil {
-			code := "launch_unavailable"
-			if errors.Is(err, domain.ErrPayloadTooLarge) {
-				code = domain.DeliveryErrorPayloadTooLarge
-			}
+			code := launchFailureCode(err, "launch_unavailable")
 			finCtx, cancelFin := newFinalizationContext()
 			defer cancelFin()
 			if !errors.Is(err, domain.ErrLaunchSuperseded) && !errors.Is(err, domain.ErrNotFound) {
 				e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 			}
-			e.finishUnsentIntake(work.attemptID, code)
-			return domain.SubmitInputResult{}, err
+			state := e.finishUnsentIntake(work.attemptID, code)
+			return domain.SubmitInputResult{DeliveryState: state}, err
 		}
 	}
 
@@ -481,18 +490,19 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
 		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, true)
-		e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
-		return domain.SubmitInputResult{}, err
+		state := e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
+		return domain.SubmitInputResult{DeliveryState: state}, err
 	}
 
-	if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
-		finCtx, cancelFin := newFinalizationContext()
-		defer cancelFin()
-		e.finishUnsentIntake(work.attemptID, "write_not_authorized")
-		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, !errors.Is(err, domain.ErrLaunchSuperseded))
-		return domain.SubmitInputResult{}, err
+	if work.scheduleRule == nil {
+		if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+			finCtx, cancelFin := newFinalizationContext()
+			defer cancelFin()
+			state := e.finishUnsentIntake(work.attemptID, "write_not_authorized")
+			e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, !errors.Is(err, domain.ErrLaunchSuperseded))
+			return domain.SubmitInputResult{DeliveryState: state}, err
+		}
 	}
-
 	guard := e.deliveryGuard(rt, launchID, work.attemptID, func() error {
 		if !rt.isCurrentTurnLocked(launchID, stopGen, turnID) {
 			return domain.ErrLaunchSuperseded
@@ -506,6 +516,24 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		return nil
 	})
 
+	if work.scheduleRule != nil {
+		marked := false
+		attempt := guard.WithWriteAttempt
+		guard.WithWriteAttempt = func(write func()) error {
+			e.commitPublishMu.Lock()
+			defer e.commitPublishMu.Unlock()
+			if err := e.checkScheduleWrite(ctx, work); err != nil {
+				return err
+			}
+			if !marked {
+				if err := e.markIntakeWritePossible(ctx, cmd.Intake); err != nil {
+					return err
+				}
+				marked = true
+			}
+			return attempt(write)
+		}
+	}
 	turnSess := work.session
 	if freshSess, gErr := e.store.GetSession(ctx, cmd.SessionID); gErr == nil {
 		turnSess = freshSess
@@ -524,6 +552,9 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		},
 	}, guard)
 
+	if errors.Is(outcome.Err, errScheduleRevoked) {
+		outcome.ErrorCode = "revoked"
+	}
 	state := normalizeDeliveryState(outcome.State)
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
@@ -544,7 +575,13 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		e.commitPublishMu.Unlock()
 		return domain.SubmitInputResult{}, err
 	}
-	seq := e.publishSessionAndShell(finEvents...)
+	e.publishSessionAndShell(finEvents...)
+	var seq int64
+	for _, ev := range finEvents {
+		if ev.SessionID == cmd.SessionID {
+			seq = ev.Seq
+		}
+	}
 	e.commitPublishMu.Unlock()
 
 	return domain.SubmitInputResult{

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -260,6 +261,52 @@ func connectPeerForMCPTest(t *testing.T, ctx context.Context, hubNode, peerNode 
 	}
 }
 
+func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
+	t.Helper()
+	raw, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Properties map[string]json.RawMessage
+			Required   []string
+		}
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	fields := schema.Properties
+	if len(fields) != 4 {
+		t.Errorf("unexpected schedule input: %s", raw)
+	}
+	for _, key := range []string{"action", "expectedSeq", "ruleId", "spec"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("missing schedule argument %s", key)
+		}
+	}
+	if required := fields["spec"].Required; len(required) != 0 {
+		t.Errorf("a linked review watch may use the current message with just a URL, required fields: %v", required)
+	}
+	specKeys := []string{"condition", "reason", "reviewUrl", "daily", "at", "zone"}
+	if len(fields["spec"].Properties) != len(specKeys) {
+		t.Errorf("unexpected schedule spec: %s", raw)
+	}
+	for _, key := range specKeys {
+		if _, ok := fields["spec"].Properties[key]; !ok || !strings.Contains(tool.Description, "spec."+key) {
+			t.Errorf("missing or undocumented spec.%s", key)
+		}
+	}
+	if !strings.Contains(string(fields["spec"].Properties["at"]), ":SS") {
+		t.Error("missing seconds in schedule time format")
+	}
+	for _, term := range []string{"action=propose_discussion", "discussionTargets", "action=notify_only", "action=create", "action=run_agent", "action=create with spec.reviewUrl", "action=notify_only with spec.reviewUrl"} {
+		if !strings.Contains(tool.Description, term) {
+			t.Errorf("missing schedule guidance: %s", term)
+		}
+	}
+}
+
 func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -304,7 +351,14 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	}
 	defer func() { _ = client.Close() }()
 
-	// 1. Verify exact 8 registered tools (2 viz + 6 orthogonal session tools; strictly no delete or respond_dialog).
+	firstLine, _, _ := strings.Cut(client.InitializeResult().Instructions, "\n")
+	for _, name := range []string{"MR/PR", "action=propose_discussion", "zavod_schedules", "zavod_schedule_change", "action=run_agent", "action=notify_only", "action=create", "zavod_visualize_guide"} {
+		if !strings.Contains(firstLine, name) {
+			t.Errorf("missing initial session tool hint for %s", name)
+		}
+	}
+
+	// 1. Verify registered tools (including two scoped schedule operations; strictly no delete or respond_dialog).
 	toolList, err := client.ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +366,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	toolNames := make([]string, 0, len(toolList.Tools))
 	for _, tl := range toolList.Tools {
 		toolNames = append(toolNames, tl.Name)
+		if tl.Name == "zavod_schedule_change" {
+			checkScheduleTool(t, tl)
+		}
 	}
 	slices.Sort(toolNames)
 	wantTools := []string{
@@ -320,6 +377,8 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		"zavod_get_session",
 		"zavod_list_nodes",
 		"zavod_list_sessions",
+		"zavod_schedule_change",
+		"zavod_schedules",
 		"zavod_send_message",
 		"zavod_visualize",
 		"zavod_visualize_guide",
@@ -347,6 +406,14 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		}
 		return res.Content[0].(*mcp.TextContent).Text
 	}
+
+	disabledMsg := callErr("zavod_schedules", map[string]any{})
+	if strings.Contains(disabledMsg, "enable notifications") ||
+		!strings.Contains(disabledMsg, "«Поручения» → «Включить поручения»") ||
+		strings.Contains(disabledMsg, "archived") {
+		t.Fatalf("unexpected disabled zavod_schedules refusal: %q", disabledMsg)
+	}
+	callErr("zavod_schedule_change", map[string]any{"action": "enable", "expectedSeq": 0})
 
 	// 2. zavod_list_nodes lists local + remote peer with compact harnesses (models omitted by default), modelCount, and knownProjects.
 	nodesRaw := callOK("zavod_list_nodes", map[string]any{})
@@ -460,8 +527,96 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	waitIdle("local-hub", localCreated.Session.ID)
 	waitIdle("remote-worker", remoteCreated.Session.ID)
 
+	// Keep ordinary cross-node access, while private tool data never appears
+	// in the generic list or the targeted dialogue (including tool outputs).
+	const privateReason = "private-schedule-marker"
+	grantSchedules := func(node *mcpTestNode, id string) int64 {
+		t.Helper()
+		state, err := node.engine.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := json.Marshal(map[string]any{"operation": "change_schedule", "sessionId": id, "body": domain.ScheduleChange{Action: "enable", ExpectedSeq: state.Seq}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt, err := node.engine.AcceptCommand(ctx, domain.IntakeSubmission{
+			Address: domain.IntakeAddress{NodeID: state.NodeID, NodeEpoch: state.NodeEpoch, CommandID: uuid.NewString()}, Request: body,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return receipt.Seq
+	}
+	seq := grantSchedules(hubNode, callerSess.ID)
+	spec := domain.ScheduleSpec{Reason: privateReason, Zone: "UTC", At: "2099-02-01T12:00:22"}
+	// Unknown fields or removed actions must be rejected instead of falling back to an ordinary reminder.
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "create", "expectedSeq": seq, "spec": spec, "playbookId": "book", "playbookVersion": 1,
+	})
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "rerun_inbox", "expectedSeq": seq, "ruleId": "r", "resultSeq": 1, "versionId": "2", "plan": "p",
+	})
+	callErr("zavod_schedule_change", map[string]any{
+		"action": "save_playbook", "expectedSeq": seq, "playbook": map[string]any{"name": "book", "text": "body"},
+	})
+	receipt := callOK("zavod_schedule_change", map[string]any{"action": "notify_only", "expectedSeq": seq, "spec": spec})
+	var reminders domain.SessionSchedules
+	if err := json.Unmarshal([]byte(receipt), &reminders); err != nil || len(reminders.Rules) != 1 ||
+		reminders.Rules[0].Continuation != "" || reminders.Rules[0].Watch != nil || reminders.Rules[0].NextAt == nil {
+		t.Fatalf("expected one notification without a model turn, got %s (%v)", receipt, err)
+	}
+	if raw := callOK("zavod_schedules", map[string]any{}); !strings.Contains(raw, privateReason) || !strings.Contains(raw, spec.At) {
+		t.Fatalf("missing own rule: %s", raw)
+	}
+	// Archived caller gets archived-specific refusal without disclosing private rules.
+	archTrue := true
+	if _, err := hubNode.engine.PatchSession(ctx, domain.PatchSessionCmd{SessionID: callerSess.ID, Archived: &archTrue}); err != nil {
+		t.Fatal(err)
+	}
+	archivedMsg := callErr("zavod_schedules", map[string]any{})
+	if !strings.Contains(archivedMsg, "archived") ||
+		!strings.Contains(archivedMsg, "«Поручения» → «Включить поручения»") ||
+		strings.Contains(archivedMsg, privateReason) {
+		t.Fatalf("unexpected archived zavod_schedules refusal: %q", archivedMsg)
+	}
+	archFalse := false
+	if _, err := hubNode.engine.PatchSession(ctx, domain.PatchSessionCmd{SessionID: callerSess.ID, Archived: &archFalse}); err != nil {
+		t.Fatal(err)
+	}
+	remoteID := remoteCreated.Session.ID
+	seq = grantSchedules(remoteNode, remoteID)
+	spec.Reason += "-remote"
+	remoteState, err := remoteNode.engine.OwnSchedules(ctx, remoteID, &domain.ScheduleChange{Action: "create", ExpectedSeq: seq, Spec: &spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := json.Marshal(remoteState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(domain.ToolCallEventPayload{
+		Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-schedule", Name: "mcp__zavod__zavod_schedules",
+		Status: domain.ToolCallStatusCompleted, Output: string(output),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remoteNode.store.AppendEvents(ctx, remoteID, []domain.NewStreamEvent{{
+		StreamID: "root", TurnID: "schedule", Kind: domain.StreamEventKindToolCall, PayloadJSON: payload,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	remoteDialogue := callOK("zavod_get_session", map[string]any{"nodeId": "remote-worker", "sessionId": remoteID, "includeToolOutputs": true})
+	if strings.Contains(remoteDialogue, privateReason) || !strings.Contains(remoteDialogue, "echo:") {
+		t.Fatalf("remote dialogue lost manual context or disclosed a private schedule: %s", remoteDialogue)
+	}
+
 	// 4. zavod_list_sessions without nodeId returns sessions from BOTH local and remote peer.
-	allListRaw := callOK("zavod_list_sessions", map[string]any{})
+	allListRaw := callOK("zavod_list_sessions", map[string]any{"includePreview": true})
+	if strings.Contains(allListRaw, privateReason) {
+		t.Fatalf("schedule disclosed by list: %s", allListRaw)
+	}
 	if !strings.Contains(allListRaw, localCreated.Session.ID) || !strings.Contains(allListRaw, remoteCreated.Session.ID) {
 		t.Fatalf("cross-node zavod_list_sessions missing local or remote session: %s", allListRaw)
 	}

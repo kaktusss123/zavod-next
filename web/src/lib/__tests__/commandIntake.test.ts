@@ -796,6 +796,11 @@ describe("Sol receipt validation — malformed receipts do not clear persisted k
       { ...address, operation: "submit_input", sessionId: "session-1", state: "applied" as const, replayed: false },
     ],
     [
+      "change_schedule missing seq",
+      { operation: "change_schedule" as const, sessionId: "session-1", body: { action: "enable" as const, expectedSeq: 0 } },
+      { ...address, operation: "change_schedule", sessionId: "session-1", state: "applied" as const, replayed: false },
+    ],
+    [
       "patch_session guardedArchive missing seq",
       {
         operation: "patch_session" as const,

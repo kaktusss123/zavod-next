@@ -100,6 +100,45 @@ func TestValidateAndNormalizeNodeSettingsAutoRename(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("validates and normalizes triggerModel", func(t *testing.T) {
+		got, err := ValidateAndNormalizeNodeSettings(NodeSettings{
+			TriggerModel: &TriggerModel{
+				Harness:       "  Pi ",
+				ModelID:       "  luna  ",
+				ThinkingLevel: "  low ",
+			},
+		})
+		if err != nil {
+			t.Fatalf("ValidateAndNormalizeNodeSettings(triggerModel): %v", err)
+		}
+		if got.TriggerModel == nil || *got.TriggerModel != (TriggerModel{Harness: "pi", ModelID: "luna", ThinkingLevel: "low"}) {
+			t.Fatalf("got TriggerModel = %+v", got.TriggerModel)
+		}
+
+		cleared, err := ValidateAndNormalizeNodeSettings(NodeSettings{
+			TriggerModel: &TriggerModel{Harness: "  ", ModelID: " "},
+		})
+		if err != nil || cleared.TriggerModel != nil {
+			t.Fatalf("cleared TriggerModel = (%+v, %v), want (nil, nil)", cleared.TriggerModel, err)
+		}
+
+		bad := []*TriggerModel{
+			{Harness: "pi", ModelID: ""},
+			{Harness: "", ModelID: "luna"},
+			{Harness: "pi\n", ModelID: "luna"},
+			{Harness: "pi", ModelID: "luna\x00"},
+			{Harness: "pi", ModelID: "luna", ThinkingLevel: "low\r"},
+			{Harness: strings.Repeat("a", 33), ModelID: "luna"},
+			{Harness: "pi", ModelID: strings.Repeat("m", 257)},
+			{Harness: "pi", ModelID: "luna", ThinkingLevel: strings.Repeat("t", 65)},
+		}
+		for _, tc := range bad {
+			if _, err := ValidateAndNormalizeNodeSettings(NodeSettings{TriggerModel: tc}); !errors.Is(err, ErrBadRequest) {
+				t.Fatalf("ValidateAndNormalizeNodeSettings(triggerModel=%+v) err = %v, want ErrBadRequest", tc, err)
+			}
+		}
+	})
 }
 
 func TestFormatDialogueForTitleAndPrompt(t *testing.T) {

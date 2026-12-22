@@ -168,12 +168,22 @@ func (s *Store) BeginDirectInput(
 	req domain.BeginDirectInputReq,
 ) (domain.DirectInputLease, error) {
 	var lease domain.DirectInputLease
+	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+		var err error
+		lease, err = s.beginDirectInputTx(ctx, q, req)
+		return err
+	})
+	return lease, err
+}
+
+func (s *Store) beginDirectInputTx(ctx context.Context, q *db.Queries, req domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
+	var lease domain.DirectInputLease
 
 	operation := domain.IntakeInput
 	if req.Mode == domain.InputModeSteer {
 		operation = domain.IntakeSteer
 	}
-	err := s.withIntakeTx(ctx, req.Intake, operation, func(q *db.Queries) error {
+	err := s.applyIntakeTx(ctx, q, req.Intake, operation, func() error {
 		savedSettings, queuePaused, err := getSessionInputSettingsTx(ctx, q, req.SessionID)
 		if err != nil {
 			return err
@@ -277,12 +287,15 @@ func (s *Store) BeginDirectInput(
 			CreatedAt:     now,
 		}
 
-		restored, err := restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
-		if err != nil {
-			return err
-		}
-		if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
-			return err
+		restored := false
+		if effectiveOrigin != domain.MessageOriginSchedule {
+			restored, err = restoreSessionFromArchiveTx(ctx, q, req.SessionID, nowStr)
+			if err != nil {
+				return err
+			}
+			if _, err := clearSessionSnoozeTx(ctx, q, req.SessionID, nowStr); err != nil {
+				return err
+			}
 		}
 		clearedEmptyPause := false
 		// StopSession always sets queue_paused=true even when the queue is empty

@@ -282,7 +282,18 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	if k := api.SessionKind(s.Kind); k.Valid() {
 		kind = &k
 	}
+	var schedule *api.ScheduleSummary
+	if r := s.Schedule; r != nil {
+		schedule = &api.ScheduleSummary{
+			RuleId: strPtr(r.RuleID),
+			Count:  r.Count, Automatic: r.Automatic, Waiting: r.Waiting, Kind: r.Kind,
+			Target: strPtr(r.Target), DailyAt: strPtr(r.DailyAt), Zone: strPtr(r.Zone), NextAt: r.NextAt,
+		}
+	}
 	return api.SessionSummary{
+		Schedule:             schedule,
+		ScheduleSeq:          s.ScheduleSeq,
+		ScheduleAlert:        strPtr(s.ScheduleAlert),
 		Id:                   s.ID,
 		NodeId:               s.NodeID,
 		Title:                s.Title,

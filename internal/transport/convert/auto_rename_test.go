@@ -86,28 +86,40 @@ func TestNodeInfoAndSettingsAppearanceAndDefaultsConversion(t *testing.T) {
 	}
 
 	events := &domain.NotificationEvents{WaitingInput: false, Error: true, TurnCompleted: true}
+	triggerModel := &domain.TriggerModel{Harness: "pi", ModelID: "luna", ThinkingLevel: "low"}
 	in := domain.NodeSettingsState{Version: 2, Settings: domain.NodeSettings{
 		NodeIcon:           "rocket",
 		NodeColor:          "amber",
 		NotificationEvents: events,
 		NewSessionDefaults: defaults,
+		TriggerModel:       triggerModel,
 	}}
 	wire := NodeSettingsStateToAPI(in)
 	if wire.Settings.NodeColor == nil || *wire.Settings.NodeColor != "amber" ||
 		wire.Settings.NotificationEvents == nil || !wire.Settings.NotificationEvents.TurnCompleted ||
-		wire.Settings.NewSessionDefaults == nil {
+		wire.Settings.NewSessionDefaults == nil || wire.Settings.TriggerModel == nil {
 		t.Fatalf("wire settings = %+v", wire.Settings)
 	}
 	roundTrip := NodeSettingsFromAPI(wire.Settings)
 	if roundTrip.NodeIcon != "rocket" || roundTrip.NodeColor != "amber" ||
 		roundTrip.NotificationEvents == nil || *roundTrip.NotificationEvents != *events ||
-		roundTrip.NewSessionDefaults == nil || *roundTrip.NewSessionDefaults != *defaults {
+		roundTrip.NewSessionDefaults == nil || *roundTrip.NewSessionDefaults != *defaults ||
+		roundTrip.TriggerModel == nil || *roundTrip.TriggerModel != *triggerModel {
 		t.Fatalf("roundTrip = %+v", roundTrip)
 	}
 
 	omitted := NodeSettingsFromAPI(NodeSettingsStateToAPI(domain.NodeSettingsState{}).Settings)
-	if omitted.NewSessionDefaults != nil || omitted.NodeColor != "" ||
+	if omitted.NewSessionDefaults != nil || omitted.TriggerModel != nil || omitted.NodeColor != "" ||
 		omitted.NotificationEvents == nil || *omitted.NotificationEvents != domain.DefaultNotificationEvents() {
 		t.Fatalf("omitted fields = %+v, want automatic defaults, neutral color, default events", omitted)
+	}
+
+	sum := SessionSummaryToAPI(domain.SessionSummary{
+		ID:       "s1",
+		NodeID:   "n1",
+		Schedule: &domain.ScheduleSummary{RuleID: "rule-review", Kind: "review", Count: 2, Automatic: 1, Waiting: true},
+	})
+	if sum.Schedule == nil || sum.Schedule.RuleId == nil || *sum.Schedule.RuleId != "rule-review" {
+		t.Fatalf("SessionSummary.Schedule = %+v, want ruleId=rule-review", sum.Schedule)
 	}
 }

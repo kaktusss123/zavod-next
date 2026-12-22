@@ -462,7 +462,7 @@
                     id={optionId(idx)}
                     aria-selected={active}
                     use:ariaDescription={itemSnooze?.mode === "forever"
-                      ? "Отложено без срока"
+                      ? item.waitLabel ?? "Отложено без срока"
                       : undefined}
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}

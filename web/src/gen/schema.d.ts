@@ -528,6 +528,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the owner's notification rules, manual GitHub links and recent results */
+        get: operations["getSessionSchedules"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/crqs/refresh": {
         parameters: {
             query?: never;
@@ -1364,6 +1381,12 @@ export interface components {
             modelId?: string;
             thinkingLevel?: string;
         };
+        /** @description Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model. */
+        TriggerModel: {
+            harness: string;
+            modelId: string;
+            thinkingLevel?: string;
+        };
         NodeSettings: {
             /** @enum {string} */
             feedColumnWidth?: "narrow" | "normal" | "wide" | "full";
@@ -1389,6 +1412,7 @@ export interface components {
             };
             autoRename?: components["schemas"]["AutoRenameSettings"];
             newSessionDefaults?: components["schemas"]["NewSessionDefaults"];
+            triggerModel?: components["schemas"]["TriggerModel"];
         };
         NodeSettingsResponse: {
             /** Format: int64 */
@@ -1519,8 +1543,39 @@ export interface components {
             /** @description Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available. */
             text: string;
         };
+        /** @description Active rules and one representative condition. No task text, results or internal poll timestamps. */
+        ScheduleSummary: {
+            /** @description Representative active rule ID matching this summary. */
+            ruleId?: string;
+            /** @description Number of active rules. */
+            count: number;
+            /** @description How many may invoke an agent. */
+            automatic: number;
+            /** @description The session is snoozed by a registration turn. */
+            waiting: boolean;
+            /** @description timer, review_check or review. */
+            kind: string;
+            /** @description PR or MR number. */
+            target?: string;
+            /**
+             * Format: date-time
+             * @description User timer or optional one-time watch reminder.
+             */
+            nextAt?: string;
+            /** @description Daily wall time in the specified zone. */
+            dailyAt?: string;
+            zone?: string;
+        };
         /** @description Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`. */
         SessionSummary: {
+            /**
+             * Format: int64
+             * @description Present only when the owner supports scoped schedules. Zero until first change.
+             */
+            scheduleSeq?: number;
+            schedule?: components["schemas"]["ScheduleSummary"];
+            /** @description Most important undismissed schedule notification. No private details. */
+            scheduleAlert?: string;
             id: string;
             nodeId: string;
             title: string;
@@ -1817,7 +1872,7 @@ export interface components {
             addedAt: string;
         };
         /** @description A typed mutation. Resolve target and guard values only at its owning node. */
-        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"] | components["schemas"]["CreatePeerInviteCommand"] | components["schemas"]["RevokePeerInviteCommand"] | components["schemas"]["ConnectPeerCommand"] | components["schemas"]["DisconnectPeerCommand"] | components["schemas"]["CreateSecretFileCommand"] | components["schemas"]["UpdateSecretFileCommand"] | components["schemas"]["DeleteSecretFileCommand"];
+        CommandRequest: components["schemas"]["CreateSessionCommand"] | components["schemas"]["PatchSessionCommand"] | components["schemas"]["DeleteSessionCommand"] | components["schemas"]["SubmitInputCommand"] | components["schemas"]["SteerSessionCommand"] | components["schemas"]["EditQueuedMessageCommand"] | components["schemas"]["DeleteQueuedMessageCommand"] | components["schemas"]["ResumeQueueCommand"] | components["schemas"]["StopSessionCommand"] | components["schemas"]["RestartSessionCommand"] | components["schemas"]["RespondDialogCommand"] | components["schemas"]["AttachProjectCommand"] | components["schemas"]["DetachProjectCommand"] | components["schemas"]["CreatePeerInviteCommand"] | components["schemas"]["RevokePeerInviteCommand"] | components["schemas"]["ConnectPeerCommand"] | components["schemas"]["DisconnectPeerCommand"] | components["schemas"]["ChangeScheduleCommand"] | components["schemas"]["CreateSecretFileCommand"] | components["schemas"]["UpdateSecretFileCommand"] | components["schemas"]["DeleteSecretFileCommand"];
         CreatePeerInviteCommand: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -1962,6 +2017,110 @@ export interface components {
             operation: "detach_project";
             sessionId: string;
             body: components["schemas"]["DetachCommandProject"];
+        };
+        ChangeScheduleCommand: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            operation: "change_schedule";
+            sessionId: string;
+            body: components["schemas"]["ScheduleChange"];
+        };
+        ScheduleChange: {
+            /** @enum {string} */
+            action: "enable" | "disable" | "create" | "edit" | "pause" | "resume" | "cancel" | "dismiss" | "watch" | "check" | "ack" | "accept_discussion";
+            /** Format: int64 */
+            resultSeq?: number;
+            versionId?: string;
+            /** Format: int64 */
+            expectedSeq: number;
+            ruleId?: string;
+            spec?: components["schemas"]["ScheduleSpec"];
+        };
+        ScheduleSpec: {
+            /** @description Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds. */
+            at: string;
+            /** @description IANA time zone */
+            zone: string;
+            daily: boolean;
+            reason: string;
+            /** @description Exact linked review or discussion URL */
+            reviewUrl?: string;
+            /** @enum {string} */
+            discussion?: "offer" | "work";
+            condition?: string;
+        };
+        SessionSchedules: {
+            nodeId: string;
+            nodeEpoch: string;
+            sessionId: string;
+            /** Format: int64 */
+            seq: number;
+            enabled: boolean;
+            archived: boolean;
+            reviewTargets: string[];
+            discussionTargets?: string[];
+            /** @description Open GitHub PRs discovered by branch. Require explicit linking before use as review targets. */
+            reviewCandidates?: string[];
+            rules: {
+                /**
+                 * @description Resume this session on the next event or wait for the current turn to finish.
+                 * @enum {string}
+                 */
+                continuation?: "here" | "waiting";
+                /**
+                 * Format: int64
+                 * @description Sequence of the last change to this rule
+                 */
+                revision: number;
+                id: string;
+                sessionId: string;
+                spec: components["schemas"]["ScheduleSpec"];
+                /** @enum {string} */
+                state: "active" | "paused" | "completed" | "cancelled";
+                /** Format: date-time */
+                nextAt?: string;
+                alert?: string;
+                watch?: {
+                    initialHead: string;
+                    head: string;
+                    unavailable: boolean;
+                };
+            }[];
+            results: components["schemas"]["ScheduleResult"][];
+            problem?: components["schemas"]["ScheduleResult"];
+        };
+        ScheduleResult: {
+            ruleId: string;
+            reason: string;
+            reviewUrl?: string;
+            head?: string;
+            /** Format: date-time */
+            dueAt: string;
+            /** Format: date-time */
+            checkedAt: string;
+            execution?: {
+                status: string;
+                reason?: string;
+                deliveryState?: string;
+                attemptId?: string;
+                turnId?: string;
+            };
+            /** @enum {string} */
+            outcome: "reminder" | "missing" | "reviewed" | "unavailable" | "changed" | "unchanged";
+            /** Format: int64 */
+            seq?: number;
+            /** Format: date-time */
+            startedAt?: string;
+            hidden?: boolean;
+            versions?: {
+                id: string;
+                state?: string;
+                /** Format: date-time */
+                submittedAt?: string;
+                acknowledged?: boolean;
+            }[];
         };
         CreateSecretFileCommand: {
             /**
@@ -2496,7 +2655,7 @@ export interface components {
          * @description Optional system origin for synthetic user-role messages generated by Zavod.
          * @enum {string}
          */
-        MessageOrigin: "update_resume" | "subagent_wake";
+        MessageOrigin: "update_resume" | "subagent_wake" | "schedule";
         MessageEventPayload: {
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -4400,6 +4559,38 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    getSessionSchedules: {
+        parameters: {
+            query?: {
+                /** @description Read the previous page of results before this sequence. */
+                before?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current rules, pending alerts and up to 100 results before the requested sequence, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSchedules"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["NodeOffline"];
         };
     };

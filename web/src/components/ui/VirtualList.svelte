@@ -71,6 +71,7 @@
   let prevItemsLength = 0;
   let restoring = false;
   let programmaticScroll = false;
+  const bottomTolerance = 64;
   let smoothScrolling = false;
   let smoothScrollVirtualizer: Virtualizer<HTMLDivElement, HTMLElement> | null = null;
   let lastScrollTop = 0;
@@ -175,7 +176,7 @@
       if (followBottom && el) {
         const contentHeight = Math.max(el.scrollHeight, totalSize);
         const distanceFromBottom = contentHeight - el.scrollTop - el.clientHeight;
-        updatePinned(distanceFromBottom <= 64);
+        updatePinned(distanceFromBottom <= bottomTolerance);
       }
       onUserScroll?.();
     };
@@ -279,6 +280,7 @@
       programmaticScroll = true;
       try {
         el.scrollTop = Math.max(el.scrollHeight, totalSize);
+        lastClientHeight = el.clientHeight;
         lastScrollTop = el.scrollTop;
       } finally {
         programmaticScroll = false;
@@ -299,11 +301,17 @@
     const heightChanged =
       lastClientHeight > 0 && el.clientHeight !== lastClientHeight;
     if (widthChanged || heightChanged) {
+      // A growing viewport and a transient content shrink can clamp the
+      // offset together. Only count motion beyond the viewport delta.
+      const clamp = Math.max(0, el.clientHeight - lastClientHeight);
+      const movedUp = !widthChanged && pinnedToBottom && lastScrollTop - currentTop > clamp + bottomTolerance;
       lastClientWidth = el.clientWidth;
       lastClientHeight = el.clientHeight;
-      lastScrollTop = currentTop;
       onLayoutChange?.();
-      return;
+      if (!movedUp) {
+        lastScrollTop = currentTop;
+        return;
+      }
     }
     // Ignore trailing native scroll events that report the exact scrollTop
     // already applied programmatically (or layout growth without user motion).
@@ -313,10 +321,14 @@
     const contentHeight = Math.max(el.scrollHeight, totalSize);
     const distanceFromBottom = contentHeight - currentTop - el.clientHeight;
     if (pinnedToBottom) {
-      if (currentTop < lastScrollTop - 1 && distanceFromBottom > 64) {
+      // A temporary clamp can arrive after both content and viewport grow.
+      // Keep the previous bottom as the anchor so small upward steps add up.
+      const up = lastScrollTop - currentTop;
+      if (up > 0 && up <= bottomTolerance) return;
+      if (up > bottomTolerance && distanceFromBottom > bottomTolerance) {
         updatePinned(false);
       }
-    } else if (distanceFromBottom <= 64) {
+    } else if (distanceFromBottom <= bottomTolerance) {
       updatePinned(true);
     }
     lastScrollTop = currentTop;
@@ -340,9 +352,11 @@
     }
   }
 
-  // Reading anchors must see the new row positions, including size changes
-  // above the viewport while scrolling back through the feed.
+  // The virtualizer has already compensated for measurements above the
+  // viewport; reading anchors must see the new row positions after render
+  // without undoing that compensation.
   $effect(() => {
+    if (!virtualizer) return;
     void virtualItems;
     void totalSize;
     untrack(() => onLayoutChange?.());
@@ -445,12 +459,12 @@
       if (!followBottom) return;
       const contentHeight = Math.max(el.scrollHeight, totalSize);
       const distanceFromBottom = contentHeight - top - el.clientHeight;
-      updatePinned(distanceFromBottom <= 64);
+      updatePinned(distanceFromBottom <= bottomTolerance);
     };
     const initialTarget = getTargetTop();
     if (followBottom) {
       const contentHeight = Math.max(el.scrollHeight, totalSize);
-      if (contentHeight - initialTarget - el.clientHeight > 64) {
+      if (contentHeight - initialTarget - el.clientHeight > bottomTolerance) {
         updatePinned(false);
       }
     }
@@ -485,7 +499,7 @@
     const initialTarget = getTargetTop();
     if (followBottom) {
       const contentHeight = Math.max(el.scrollHeight, totalSize);
-      if (contentHeight - initialTarget - el.clientHeight > 64) {
+      if (contentHeight - initialTarget - el.clientHeight > bottomTolerance) {
         updatePinned(false);
       }
     }
@@ -494,7 +508,7 @@
         if (followBottom) {
           const contentHeight = Math.max(el.scrollHeight, totalSize);
           const distanceFromBottom = contentHeight - el.scrollTop - el.clientHeight;
-          updatePinned(distanceFromBottom <= 64);
+          updatePinned(distanceFromBottom <= bottomTolerance);
         }
         options?.onDone?.();
       },
@@ -545,9 +559,18 @@
     const ro = new ResizeObserver(() => {
       const nextHeight = el.clientHeight;
       if (nextHeight !== prevHeight) {
+        // A shorter draft can expose the very end without another scroll.
+        // Retire the reading anchor only when the end is actually visible.
+        if (followBottom && !pinnedToBottom && !restoring && !smoothScrolling &&
+            prevHeight > 0 && nextHeight > prevHeight && el.scrollHeight - nextHeight - el.scrollTop <= 1) {
+          lastScrollTop = el.scrollTop;
+          updatePinned(true);
+        }
         prevHeight = nextHeight;
         if (followBottom && pinnedToBottom) {
-          scrollToBottom();
+          // The resize callback can run before the matching scroll event.
+          if (el.scrollTop < lastScrollTop - 1) handleScroll();
+          if (pinnedToBottom) scrollToBottom();
         }
       }
     });

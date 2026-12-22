@@ -305,6 +305,9 @@ describe("settings routes & search catalog", () => {
     expect(
       findSettingsMatches("модель по умолчанию").some((f) => f.id === "nodes.newSessionDefaults"),
     ).toBe(true);
+    expect(
+      findSettingsMatches("модель для триггеров").some((f) => f.id === "nodes.triggerModel"),
+    ).toBe(true);
 
     const multiProxy = expandSettingsSearchMatches("прокси", [mac, dev], (n) => n.name);
     expect(

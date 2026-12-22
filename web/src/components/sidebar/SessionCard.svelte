@@ -1,6 +1,9 @@
 <script lang="ts">
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
+  import { openSessionSchedules } from "../feed/SessionSchedules.svelte";
+  import { isScheduleFailure, scheduleLabel, scheduleWaitText, scheduleCardText } from "../../lib/schedulePresentation.js";
+  import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
     ProjectRef,
@@ -81,7 +84,11 @@
     pendingLaunchCanRetry?: boolean;
     snooze?: SnoozeStore;
     statusGroupGap?: boolean;
-    onSelect: (nodeId: string, sessionId: string) => void;
+    onSelect: (
+      nodeId: string,
+      sessionId: string,
+      options?: { readonly preserveSnooze?: boolean },
+    ) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onDismissError: (nodeId: string, sessionId: string) => void;
@@ -139,11 +146,6 @@
   const isRunningTone = $derived(tone === "running");
   const snoozeEntry = $derived(
     snooze ? snooze.get(item.nodeId, item.id) : null,
-  );
-  const snoozeUntilLabel = $derived(
-    snoozeEntry?.kind === "timed"
-      ? formatSnoozeUntil(snoozeEntry.untilMs)
-      : null,
   );
   const snoozeWokenLabel = $derived.by(() => {
     if (
@@ -268,6 +270,15 @@
     getNodeSummaryFreshness({ wsConnected, nodeOnline, summarySynced }),
   );
   const stale = $derived(freshness !== "fresh");
+  const scheduleSignal = $derived(freshness === "fresh" ? item.scheduleAlert : undefined);
+  const waitText = $derived(item.schedule ? scheduleWaitText(item.schedule, nowMs) : "");
+  const scheduleText = $derived(item.schedule ? scheduleCardText(item.schedule, waitText) : "");
+  const scheduleHint = $derived([scheduleSignal && scheduleLabel(scheduleSignal), scheduleText].filter(Boolean).join(" · "));
+  const snoozeUntilLabel = $derived(
+    snoozeEntry?.kind === "timed"
+      ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
+      : snoozeEntry && item.schedule?.waiting ? waitText : null,
+  );
   const stateLabel = $derived(describeSessionState(item, freshness));
   const project = $derived(formatProjectSummary(item));
   const tooltipProjects = $derived(
@@ -369,14 +380,11 @@
   });
   const taskHref = $derived(safeExternalHttpUrl(item.task?.url));
 
-  const sanitizedPreview = $derived(
-    item.result?.text ? sanitizeSessionPreview(item.result.text) : "",
-  );
-  const sanitizedTooltipPreview = $derived(
-    item.result?.text
-      ? sanitizeSessionPreview(item.result.text, { preserveNewlines: true })
-      : "",
-  );
+  const previewText = $derived(item.result?.status === "failed"
+    ? piFailureLabel(item.result.text) ?? item.result.text
+    : item.result?.text ?? "");
+  const sanitizedPreview = $derived(sanitizeSessionPreview(previewText));
+  const sanitizedTooltipPreview = $derived(sanitizeSessionPreview(previewText, { preserveNewlines: true }));
 
   const showPreview = $derived(
     (tone === "result" || tone === "error" || isArchived) && sanitizedPreview.length > 0,
@@ -412,6 +420,9 @@
   const actionCount = $derived(
     (showSnoozeAction ? 1 : 0) + (showArchiveAction ? 1 : 0),
   );
+
+  // Three touch targets leave too little room for the project beside a completion time.
+  const showAge = $derived(statusAge && !(isPhone && scheduleHint && actionCount === 2 && statusAgeKind === "completed"));
 
   const archiveBlock = $derived(
     getArchiveBlockReason(item, { nodeOnline, wsConnected, summarySynced }),
@@ -724,7 +735,7 @@
           >
             <!-- Line 1: eyebrow meta (status-colored executor mark, node, project, indicators, activity bars) -->
             <div
-              class="zavod-card-meta-row"
+              class="zavod-card-meta-row {scheduleHint && !isArchived ? (isPhone ? 'mr-11' : 'mr-6') : ''}"
               data-action-count={actionCount}
             >
               <div
@@ -807,7 +818,7 @@
                 >
                   <span class="zavod-card-pip zavod-card-pip-error"></span>
                 </span>
-              {:else if activityBars.kind === "active" || statusAge}
+              {:else if activityBars.kind === "active" || showAge}
                 <span class="zavod-card-meta-right">
                   {#if activityBars.kind === "active"}
                     <span
@@ -836,7 +847,7 @@
                       {/each}
                     </span>
                   {/if}
-                  {#if statusAge}
+                  {#if showAge}
                     <time
                       datetime={statusAgeTimestamp}
                       data-testid="card-status-age"
@@ -921,6 +932,42 @@
     </BitsTooltip.Root>
   </BitsTooltip.Provider>
 
+  {#if scheduleHint && !isArchived}
+    <div
+      class="zavod-card-schedule absolute right-[0.375rem] top-[0.3125rem] z-10"
+      style:right={isPhone ? `calc(0.125rem + ${actionCount} * (2.75rem + 2px))` : undefined}
+      style:top={isPhone ? "0.125rem" : undefined}
+    >
+      <Tooltip text={scheduleHint} placement="top" disabled={isPhone}>
+        <button
+          type="button"
+          data-testid="card-schedule"
+          aria-label={"Поручения · " + item.title + ". " + scheduleHint}
+          disabled={stale}
+          onclick={() => {
+            openSessionSchedules(item.nodeId, item.id);
+            onSelect(item.nodeId, item.id, { preserveSnooze: true });
+          }}
+          class="flex items-center justify-center rounded-sm transition-colors hover:bg-bg-active hover:text-text-primary enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+        >
+          {#if item.schedule?.dailyAt}
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M15.4 9.2V8.2a5 5 0 0 0-10 0c0 4.5-1.8 6-2.4 6.8h8" />
+              <path d="M8.6 18.2a2 2 0 0 0 2.9.5" />
+              <path d="M14.4 15.6a3.9 3.9 0 0 1 6.5.5" />
+              <path d="M21.2 13.7v2.6h-2.6" />
+              <path d="M20.6 19.4a3.9 3.9 0 0 1-6.5-.5" />
+              <path d="M13.8 21.3v-2.6h2.6" />
+            </svg>
+          {:else}
+            <Icon name={item.schedule?.kind === "timer" ? "alarm-clock" : "bell"} size={13} />
+          {/if}
+          <span class="sr-only" data-testid={scheduleSignal ? "card-schedule-alert" : undefined}>{scheduleHint}</span>
+        </button>
+      </Tooltip>
+    </div>
+  {/if}
+
   {#if hasLinks}
     <div class="zavod-card-links">
       {#if item.task}
@@ -1003,7 +1050,7 @@
               aria-label="Вернуть в список: {item.title || item.id}"
               onclick={(e) => {
                 e.stopPropagation();
-                snooze.unsnooze(item.nodeId, item.id);
+                snooze.unsnooze(item.nodeId, item.id, { silent: item.schedule?.waiting });
               }}
               class="zavod-card-action-btn {isPhone ? 'h-11 w-11' : 'h-[1.625rem] w-[1.6875rem]'}"
             >
@@ -1704,6 +1751,10 @@
     right: 0.375rem;
     opacity: 0;
     pointer-events: none;
+  }
+
+  .zavod-card-schedule ~ .zavod-card-action-desktop {
+    right: 2.1875rem;
   }
 
   .zavod-card-action-btn {

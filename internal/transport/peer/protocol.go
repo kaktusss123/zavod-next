@@ -90,6 +90,7 @@ const (
 	MethodUpdateForgeConfig          = "update_forge_config"
 	MethodLoginForgeHost             = "login_forge_host"
 	MethodLogoutForgeHost            = "logout_forge_host"
+	MethodSessionSchedules           = "session_schedules"
 	MethodRefreshSessionCRQs         = "refresh_session_crqs"
 	MethodSetSessionCRQLink          = "set_session_crq_link"
 	MethodSearchSessionFiles         = "search_session_files"
@@ -132,21 +133,23 @@ type RPCError struct {
 }
 
 type helloPayload struct {
-	NodeInfo      domain.NodeInfo `json:"nodeInfo"`
-	BinaryFrames  bool            `json:"binaryFrames,omitempty"`
-	HistoryPages  bool            `json:"historyPages,omitempty"`
-	FileStreams   bool            `json:"fileStreams,omitempty"`
-	Bidirectional bool            `json:"bidirectional,omitempty"`
+	ScheduleVersion int             `json:"scheduleVersion,omitempty"`
+	NodeInfo        domain.NodeInfo `json:"nodeInfo"`
+	BinaryFrames    bool            `json:"binaryFrames,omitempty"`
+	HistoryPages    bool            `json:"historyPages,omitempty"`
+	FileStreams     bool            `json:"fileStreams,omitempty"`
+	Bidirectional   bool            `json:"bidirectional,omitempty"`
 }
 
 type helloAckPayload struct {
-	PeerID        string           `json:"peerId"`
-	HubNodeID     string           `json:"hubNodeId,omitempty"`
-	NodeInfo      *domain.NodeInfo `json:"nodeInfo,omitempty"`
-	BinaryFrames  bool             `json:"binaryFrames,omitempty"`
-	HistoryPages  bool             `json:"historyPages,omitempty"`
-	FileStreams   bool             `json:"fileStreams,omitempty"`
-	Bidirectional bool             `json:"bidirectional,omitempty"`
+	ScheduleVersion int              `json:"scheduleVersion,omitempty"`
+	PeerID          string           `json:"peerId"`
+	HubNodeID       string           `json:"hubNodeId,omitempty"`
+	NodeInfo        *domain.NodeInfo `json:"nodeInfo,omitempty"`
+	BinaryFrames    bool             `json:"binaryFrames,omitempty"`
+	HistoryPages    bool             `json:"historyPages,omitempty"`
+	FileStreams     bool             `json:"fileStreams,omitempty"`
+	Bidirectional   bool             `json:"bidirectional,omitempty"`
 }
 
 type sessionIDReq struct {

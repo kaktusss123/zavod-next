@@ -323,6 +323,9 @@ type Session struct {
 }
 
 type SessionSummary struct {
+	Schedule             *ScheduleSummary `json:",omitempty"`
+	ScheduleSeq          *int64           `json:",omitempty"`
+	ScheduleAlert        string           `json:",omitempty"`
 	ID                   string
 	NodeID               string
 	Title                string

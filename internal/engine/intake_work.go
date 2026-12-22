@@ -32,7 +32,7 @@ func (e *Engine) markIntakeWritePossible(ctx context.Context, identity *domain.I
 	return nil
 }
 
-func (e *Engine) finishUnsentIntake(attemptID, reason string) {
+func (e *Engine) finishUnsentIntake(attemptID, reason string) domain.DeliveryState {
 	ctx, cancel := newFinalizationContext()
 	defer cancel()
 	e.commitPublishMu.Lock()
@@ -40,9 +40,12 @@ func (e *Engine) finishUnsentIntake(attemptID, reason string) {
 	events, err := e.store.FinishDelivery(ctx, attemptID, domain.DeliveryStateNotSent, reason)
 	if err == nil {
 		e.publishSessionAndShell(events...)
-	} else if !errors.Is(err, domain.ErrNotFound) {
+		return domain.DeliveryStateNotSent
+	}
+	if !errors.Is(err, domain.ErrNotFound) {
 		e.cfg.Logger.Warn("finish intake without a write", "attemptId", attemptID, "reason", reason, "err", err)
 	}
+	return ""
 }
 
 func (e *Engine) recoverIntakeWork(ctx context.Context) error {
@@ -103,6 +106,10 @@ func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake)
 	sess, err := e.store.GetSession(ctx, p.SessionID)
 	if err != nil {
 		e.finishUnsentIntake(p.AttemptID, "target_unavailable")
+		return
+	}
+	if input.Origin == domain.MessageOriginSchedule {
+		e.finishUnsentIntake(p.AttemptID, "schedule_interrupted")
 		return
 	}
 	secretIDs := secretFileIDsFromRefs(input.SecretFiles)

@@ -7,6 +7,9 @@ export function launchProblem(cap: Capabilities): string | undefined {
     case "auth_required":
       return "Требуется вход в учётную запись";
     case "unavailable":
+      if (cap.harness === "pi") {
+        return "Не удалось получить список моделей Pi. Проверьте запуск Pi и доступ к моделям на этой машине, затем обновите список машин";
+      }
       return "Проверка среды не удалась. Проверьте параметры запуска и обновите список машин";
   }
 }

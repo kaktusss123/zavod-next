@@ -262,6 +262,12 @@ func (s *stubTransportServer) ListSessions(context.Context, api.ListSessionsRequ
 	return api.ListSessions200JSONResponse{Sessions: []api.SessionSummary{}}, nil
 }
 
+func (s *stubTransportServer) GetSessionSchedules(_ context.Context, req api.GetSessionSchedulesRequestObject) (api.GetSessionSchedulesResponseObject, error) {
+	return api.GetSessionSchedules200JSONResponse{
+		NodeId: req.NodeId, NodeEpoch: "epoch-1", SessionId: req.Id,
+	}, nil
+}
+
 func (s *stubTransportServer) GetSessionDetail(_ context.Context, req api.GetSessionDetailRequestObject) (api.GetSessionDetailResponseObject, error) {
 	return api.GetSessionDetail200JSONResponse{
 		NodeId:         req.NodeId,

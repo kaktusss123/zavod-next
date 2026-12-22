@@ -21,12 +21,13 @@ const (
 var errAmbiguousServerRequestID = errors.New("ambiguous active JSON-RPC server request id")
 
 type pendingDialog struct {
-	requestID  string
-	toolCallID string
-	request    transport.IncomingRequest
-	turn       *activeTurn
-	decisions  map[string]string
-	payload    map[string]any
+	requestID      string
+	toolCallID     string
+	scheduleTarget string
+	request        transport.IncomingRequest
+	turn           *activeTurn
+	decisions      map[string]string
+	payload        map[string]any
 
 	// These two fields are protected by Session.mu.
 	opened    bool
@@ -128,6 +129,17 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 				dialog, ok = buildElicitationDialog(pending, parsed)
 			}
 			if ok {
+				// The permission request may be the only named frame before a
+				// status-only ACP result. Keep the target, never the arguments.
+				if id := pending.toolCallID; id != "" && pending.scheduleTarget != "" {
+					if _, seen := turn.tools[id]; !seen {
+						turn.tools[id] = toolSnapshot{
+							payload:    domain.ToolCallEventPayload{Name: pending.scheduleTarget},
+							nativeName: "call_mcp_tool",
+							spawnGen:   s.killAllGen,
+						}
+					}
+				}
 				s.dialogSeq++
 				pending.requestID = fmt.Sprintf("agy-%s-%d-%d", s.spec.SessionID, s.spec.LaunchAttemptID, s.dialogSeq)
 				pending.turn = turn

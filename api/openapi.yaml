@@ -1038,6 +1038,33 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/schedules:
+    get:
+      operationId: getSessionSchedules
+      summary: Read the owner's notification rules, manual GitHub links and recent results
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: before
+          in: query
+          description: Read the previous page of results before this sequence.
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: Current rules, pending alerts and up to 100 results before the requested sequence, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionSchedules'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/crqs/refresh:
     post:
       operationId: refreshSessionChangeRequests
@@ -3060,6 +3087,21 @@ components:
           type: string
           maxLength: 32
 
+    TriggerModel:
+      type: object
+      description: Preferred one-shot harness and model for evaluating trigger conditions on the node. Omitted means the session's chat model.
+      required: [harness, modelId]
+      properties:
+        harness:
+          type: string
+          maxLength: 32
+        modelId:
+          type: string
+          maxLength: 256
+        thinkingLevel:
+          type: string
+          maxLength: 64
+
     NodeSettings:
       type: object
       properties:
@@ -3107,6 +3149,8 @@ components:
           $ref: '#/components/schemas/AutoRenameSettings'
         newSessionDefaults:
           $ref: '#/components/schemas/NewSessionDefaults'
+        triggerModel:
+          $ref: '#/components/schemas/TriggerModel'
 
     NodeSettingsResponse:
       type: object
@@ -3334,6 +3378,20 @@ components:
           type: string
           description: Short confirmed outcome or error text for the root turn; may be an empty string when no preview text is available.
 
+    ScheduleSummary:
+      type: object
+      description: Active rules and one representative condition. No task text, results or internal poll timestamps.
+      required: [count, automatic, waiting, kind]
+      properties:
+        ruleId: { type: string, description: Representative active rule ID matching this summary. }
+        count: { type: integer, description: Number of active rules. }
+        automatic: { type: integer, description: How many may invoke an agent. }
+        waiting: { type: boolean, description: The session is snoozed by a registration turn. }
+        kind: { type: string, description: 'timer, review_check or review.' }
+        target: { type: string, description: PR or MR number. }
+        nextAt: { type: string, format: date-time, description: User timer or optional one-time watch reminder. }
+        dailyAt: { type: string, description: Daily wall time in the specified zone. }
+        zone: { type: string }
     SessionSummary:
       type: object
       description: Compact session card summary. Optional `archive`, `projectCount`, `firstProjectName`, and `result` fields may be omitted by older nodes; omitting `archive` means no conditional archive-revision guarantee, and omitting `projectCount` is distinct from `0`.
@@ -3350,6 +3408,14 @@ components:
         - createdAt
         - updatedAt
       properties:
+        scheduleSeq:
+          type: integer
+          format: int64
+          description: Present only when the owner supports scoped schedules. Zero until first change.
+        schedule: { $ref: '#/components/schemas/ScheduleSummary' }
+        scheduleAlert:
+          type: string
+          description: Most important undismissed schedule notification. No private details.
         id:
           type: string
         nodeId:
@@ -3965,6 +4031,7 @@ components:
         - $ref: '#/components/schemas/RevokePeerInviteCommand'
         - $ref: '#/components/schemas/ConnectPeerCommand'
         - $ref: '#/components/schemas/DisconnectPeerCommand'
+        - $ref: '#/components/schemas/ChangeScheduleCommand'
         - $ref: '#/components/schemas/CreateSecretFileCommand'
         - $ref: '#/components/schemas/UpdateSecretFileCommand'
         - $ref: '#/components/schemas/DeleteSecretFileCommand'
@@ -3988,6 +4055,7 @@ components:
           revoke_peer_invite: '#/components/schemas/RevokePeerInviteCommand'
           connect_peer: '#/components/schemas/ConnectPeerCommand'
           disconnect_peer: '#/components/schemas/DisconnectPeerCommand'
+          change_schedule: '#/components/schemas/ChangeScheduleCommand'
           create_secret_file: '#/components/schemas/CreateSecretFileCommand'
           update_secret_file: '#/components/schemas/UpdateSecretFileCommand'
           delete_secret_file: '#/components/schemas/DeleteSecretFileCommand'
@@ -4208,6 +4276,125 @@ components:
           minLength: 1
         body:
           $ref: '#/components/schemas/DetachCommandProject'
+
+    ChangeScheduleCommand:
+      type: object
+      additionalProperties: false
+      required: [operation, sessionId, body]
+      properties:
+        operation: { type: string, enum: [change_schedule] }
+        sessionId: { type: string, minLength: 1 }
+        body:
+          $ref: '#/components/schemas/ScheduleChange'
+
+    ScheduleChange:
+      type: object
+      additionalProperties: false
+      required: [action, expectedSeq]
+      properties:
+        action: { type: string, enum: [enable, disable, create, edit, pause, resume, cancel, dismiss, watch, check, ack, accept_discussion] }
+        resultSeq: { type: integer, format: int64, minimum: 1 }
+        versionId: { type: string }
+        expectedSeq: { type: integer, format: int64, minimum: 0 }
+        ruleId: { type: string }
+        spec:
+          $ref: '#/components/schemas/ScheduleSpec'
+
+    ScheduleSpec:
+      type: object
+      additionalProperties: false
+      required: [at, zone, daily, reason]
+      properties:
+        at:
+          type: string
+          description: Local YYYY-MM-DDTHH:mm for one occurrence or HH:mm for daily. Optional seconds.
+        zone: { type: string, description: IANA time zone }
+        daily: { type: boolean }
+        reason: { type: string, minLength: 1, maxLength: 4000 }
+        reviewUrl: { type: string, description: Exact linked review or discussion URL }
+        discussion: { type: string, enum: [offer, work] }
+        condition: { type: string, maxLength: 1000 }
+
+    SessionSchedules:
+      type: object
+      required: [nodeId, nodeEpoch, sessionId, seq, enabled, archived, reviewTargets, rules, results]
+      properties:
+        nodeId: { type: string }
+        nodeEpoch: { type: string }
+        sessionId: { type: string }
+        seq: { type: integer, format: int64 }
+        enabled: { type: boolean }
+        archived: { type: boolean }
+        reviewTargets:
+          type: array
+          items: { type: string }
+        discussionTargets:
+          type: array
+          items: { type: string }
+        reviewCandidates:
+          description: Open GitHub PRs discovered by branch. Require explicit linking before use as review targets.
+          type: array
+          items: { type: string }
+        rules:
+          type: array
+          items:
+            type: object
+            required: [id, sessionId, revision, spec, state]
+            properties:
+              continuation: { type: string, enum: [here, waiting], description: Resume this session on the next event or wait for the current turn to finish. }
+              revision: { type: integer, format: int64, description: Sequence of the last change to this rule }
+              id: { type: string }
+              sessionId: { type: string }
+              spec:
+                $ref: '#/components/schemas/ScheduleSpec'
+              state: { type: string, enum: [active, paused, completed, cancelled] }
+              nextAt: { type: string, format: date-time }
+              alert: { type: string }
+              watch:
+                type: object
+                required: [initialHead, head, unavailable]
+                properties:
+                  initialHead: { type: string }
+                  head: { type: string }
+                  unavailable: { type: boolean }
+        results:
+          type: array
+          items: { $ref: '#/components/schemas/ScheduleResult' }
+        problem: { $ref: '#/components/schemas/ScheduleResult' }
+
+    ScheduleResult:
+      type: object
+      required: [ruleId, reason, dueAt, checkedAt, outcome]
+      properties:
+        ruleId: { type: string }
+        reason: { type: string }
+        reviewUrl: { type: string }
+        head: { type: string }
+        dueAt: { type: string, format: date-time }
+        checkedAt: { type: string, format: date-time }
+        execution:
+          type: object
+          required: [status]
+          properties:
+            status: { type: string }
+            reason: { type: string }
+            deliveryState: { type: string }
+            attemptId: { type: string }
+            turnId: { type: string }
+        outcome: { type: string, enum: [reminder, missing, reviewed, unavailable, changed, unchanged] }
+        seq: { type: integer, format: int64 }
+        startedAt: { type: string, format: date-time }
+        hidden: { type: boolean }
+        versions:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
+              state: { type: string }
+              submittedAt: { type: string, format: date-time }
+              acknowledged: { type: boolean }
 
     CreateSecretFileCommand:
       type: object
@@ -5248,7 +5435,7 @@ components:
     MessageOrigin:
       type: string
       description: Optional system origin for synthetic user-role messages generated by Zavod.
-      enum: [update_resume, subagent_wake]
+      enum: [update_resume, subagent_wake, schedule]
 
     MessageEventPayload:
       type: object

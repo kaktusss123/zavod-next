@@ -154,6 +154,7 @@ func (d *Driver) Start(ctx context.Context, spec domain.LaunchSpec, onSpawned fu
 	cfg := d.transportConfig(cwd, args...)
 	cfg.SessionID = spec.SessionID
 	cfg.LaunchAttemptID = spec.LaunchAttemptID
+	s.cleanupLaunch = cleanup
 	cfg.OnSpawned = onSpawned
 	cfg.OnExit = func(err error) {
 		cleanup()

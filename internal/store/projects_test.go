@@ -11,6 +11,55 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
+func TestProjectChangesRefreshAvailableScheduleTargets(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	const id = "schedule-targets"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: id, Title: "Targets", Harness: "pi"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
+		return domain.ScheduleUpdate{Enabled: true}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertProjects := func(event domain.StreamEvent, count int) {
+		t.Helper()
+		view, err := s.SessionSchedules(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !view.Enabled || view.Seq != event.Seq || len(view.Projects) != count {
+			t.Fatalf("after project event %d, want %d projects at the same revision, got %+v", event.Seq, count, view)
+		}
+	}
+	ref, attached, err := s.AttachProject(ctx, id, domain.ProjectRef{
+		Name: "repo", CanonicalPath: "/project/repo", Kind: domain.ProjectKindRepo,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjects(attached, 1)
+	dirRef, attachedDir, err := s.AttachProject(ctx, id, domain.ProjectRef{
+		Name: "notes", CanonicalPath: "/project/notes", Kind: domain.ProjectKindDir,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjects(attachedDir, 2)
+	detachedDir, err := s.DetachProject(ctx, id, dirRef.Name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjects(detachedDir, 1)
+	detached, err := s.DetachProject(ctx, id, ref.Name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProjects(detached, 0)
+}
+
 func TestAttachProjectDisambiguationAndConcurrencyInWriteTx(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

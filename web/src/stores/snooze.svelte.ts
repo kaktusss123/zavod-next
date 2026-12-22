@@ -613,8 +613,7 @@ function saveWokenEntries(entries: Record<string, number>): void {
 export class SnoozeStore {
   entries = $state<Record<string, SnoozeEntry>>(Object.create(null));
   wokenEntries = $state<Record<string, number>>(loadWokenEntries());
-  timedOpen = $state(false);
-  foreverOpen = $state(false);
+  openGroup = $state<"" | "timed" | "events" | "forever">("");
   errorNotice = $state<string | null>(null);
   private expiryTick = $state(0);
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;

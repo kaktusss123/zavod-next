@@ -80,6 +80,7 @@ type bridgeCapabilities struct {
 type sessionAction string
 
 const (
+	actionSchedules      sessionAction = "schedules"
 	actionListNodes      sessionAction = "list_nodes"
 	actionListSessions   sessionAction = "list_sessions"
 	actionGetSession     sessionAction = "get_session"
@@ -189,6 +190,14 @@ func validateSessionAccess(caller domain.Session, action sessionAction, target s
 		return fmt.Errorf("%w: caller session unavailable", domain.ErrForbidden)
 	}
 	switch action {
+	case actionSchedules:
+		if caller.Kind != domain.SessionKindUser {
+			return domain.ErrForbidden
+		}
+		if caller.ArchivedAt != nil {
+			return fmt.Errorf("%w: session is archived; only the operator can unarchive this session and enable schedules via «Поручения» → «Включить поручения»", domain.ErrForbidden)
+		}
+		return nil
 	case actionListNodes, actionListSessions, actionCreateSession:
 		return nil
 	case actionGetSession, actionSendMessage:

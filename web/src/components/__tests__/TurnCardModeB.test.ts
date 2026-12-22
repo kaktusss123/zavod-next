@@ -180,6 +180,25 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     unmount(invalidComp);
   });
 
+  it("shows the scheduled instruction and a readable Pi failure without the internal code", async () => {
+    const events: StreamEvent[] = [
+      makeEvent(1, { kind: "message", role: "user", origin: "schedule",
+        text: "Session task: Review the change\nThis is the scheduled delivery of your user's instruction." }),
+      makeEvent(2, { kind: "turn", status: "failed", errorCode: "pi_turn_failed", errorMessage: "Pi reported a failed turn" }),
+    ];
+    const [turn] = projectStreamTurns(events, "sess-1:root", { sessionId: "sess-1" });
+    const component = mount(TurnCard, { target, props: { turn, streams: [makeStream()], allEvents: events } });
+    try {
+      flushSync();
+      expect(target.textContent).toContain("Не удалось получить ответ модели");
+      expect(target.textContent).not.toContain("pi_turn_failed");
+      expect(target.querySelector("summary")?.textContent).toContain("Review the change");
+      expect(target.textContent).toContain("Поручение в этом разговоре");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("renders all assistant messages in full primary contrast without dimming earlier messages", () => {
     const consecutiveEvents: StreamEvent[] = [
       makeEvent(1, { kind: "turn", status: "started" }),

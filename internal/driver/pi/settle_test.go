@@ -475,6 +475,8 @@ func TestStopExitAndHangDuringSettlement(t *testing.T) {
 		if err := s.Close(closeCtx); err != nil {
 			t.Fatalf("Close hung or failed while get_state was blocked: %v", err)
 		}
+		// Close waits for the process. OnProcessExit also waits for settlement.
+		_ = receive(t, sink.exits)
 		assertNeedsRestart(t, s, true)
 	})
 }

@@ -239,6 +239,8 @@
             sessionStore.subagentStreams.some((s) => s.status === "running")),
   );
   let snoozeNowMs = $state(Date.now());
+  // Undo can restore a manual snooze, but cannot recreate the registration turn.
+  const snoozeOptions = $derived({ silent: summary?.schedule?.waiting });
   const activeSnooze = $derived(
     snooze && activeNodeId ? snooze.get(activeNodeId, session.id) : null,
   );
@@ -335,7 +337,7 @@
         if (!preset) return;
         event.preventDefault();
         event.stopPropagation();
-        snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()));
+        snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()), snoozeOptions);
         choosingSnooze = false;
         customSnoozeOpen = false;
         menuOpen = false;
@@ -370,7 +372,7 @@
     if (!snooze || !activeNodeId) return;
     const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now());
     if (until === null) return;
-    snooze.snoozeTimed(activeNodeId, session.id, until);
+    snooze.snoozeTimed(activeNodeId, session.id, until, snoozeOptions);
     customSnoozeOpen = false;
     choosingSnooze = false;
     menuOpen = false;
@@ -782,7 +784,7 @@
                     type="button"
                     data-testid="session-header-unsnooze-btn"
                     onclick={() => {
-                      snooze.unsnooze(activeNodeId, session.id);
+                      snooze.unsnooze(activeNodeId, session.id, snoozeOptions);
                       choosingSnooze = false;
                       customSnoozeOpen = false;
                       menuOpen = false;
@@ -798,7 +800,7 @@
                     data-snooze-preset={preset.id}
                     aria-keyshortcuts={String(idx + 1)}
                     onclick={() => {
-                      snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()));
+                      snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()), snoozeOptions);
                       choosingSnooze = false;
                       customSnoozeOpen = false;
                       menuOpen = false;
@@ -814,7 +816,7 @@
                   type="button"
                   data-testid="session-header-snooze-forever-btn"
                   onclick={() => {
-                    snooze.snoozeForever(activeNodeId, session.id);
+                    snooze.snoozeForever(activeNodeId, session.id, snoozeOptions);
                     choosingSnooze = false;
                     customSnoozeOpen = false;
                     menuOpen = false;
@@ -1135,7 +1137,7 @@
                     type="button"
                     data-testid="session-header-unsnooze-btn"
                     onclick={() => {
-                      snooze.unsnooze(activeNodeId, session.id);
+                      snooze.unsnooze(activeNodeId, session.id, snoozeOptions);
                       menuOpen = false;
                     }}
                     class="zavod-session-menu-item {isPhone ? 'min-h-[44px]' : ''}"

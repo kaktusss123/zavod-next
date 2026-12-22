@@ -1541,7 +1541,7 @@ func (s *mockStore) ReadEventsAfter(_ context.Context, sessionID string, afterSe
 	return filtered, false, nil
 }
 
-func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.ProjectRef, _ bool) (domain.ProjectRef, domain.StreamEvent, error) {
+func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.ProjectRef, preparing bool) (domain.ProjectRef, domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.sessions[sessionID]; !ok {
@@ -1550,11 +1550,12 @@ func (s *mockStore) AttachProject(_ context.Context, sessionID string, p domain.
 	s.projects[sessionID] = append(s.projects[sessionID], p)
 	ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
 		Kind: domain.StreamEventKindSession, Action: domain.SessionMutationProjectAttached, Project: &p, ProjectName: p.Name,
+		SandboxRestartRequired: &preparing,
 	})
 	return p, ev, nil
 }
 
-func (s *mockStore) DetachProject(_ context.Context, sessionID, projectName string, _ bool) (domain.StreamEvent, error) {
+func (s *mockStore) DetachProject(_ context.Context, sessionID, projectName string, preparing bool) (domain.StreamEvent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.sessions[sessionID]; !ok {
@@ -1566,6 +1567,7 @@ func (s *mockStore) DetachProject(_ context.Context, sessionID, projectName stri
 			s.projects[sessionID] = append(projs[:i], projs[i+1:]...)
 			ev := s.appendEventLocked(sessionID, "", "", domain.StreamEventKindSession, domain.SessionEventPayload{
 				Kind: domain.StreamEventKindSession, Action: domain.SessionMutationProjectDetached, ProjectName: projectName,
+				SandboxRestartRequired: &preparing,
 			})
 			return ev, nil
 		}

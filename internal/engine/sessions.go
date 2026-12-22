@@ -333,6 +333,9 @@ func (e *Engine) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (
 	sess.SandboxRestartRequired = e.isSandboxRestartRequired(cmd.SessionID)
 	sess.TitleGenerating = e.isTitleGenerating(cmd.SessionID)
 	e.publishSessionAndShell(ev)
+	if cmd.MutatesArchive() && sess.ArchivedAt == nil {
+		e.wakeSchedules()
+	}
 	if cmd.Snooze != nil && cmd.Snooze.Mode == domain.SessionSnoozeModeTimed {
 		e.notifySnoozeSchedule()
 	}

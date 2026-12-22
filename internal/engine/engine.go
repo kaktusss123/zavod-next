@@ -51,6 +51,7 @@ type sessionRuntime struct {
 	turnActive     bool
 	turnID         string
 	recordedTurnID string // Most recently persisted turn, distinct from a reservation.
+	reservedRuleID string // Current continuation's write permission, guarded by commitPublishMu.
 	dispatching    bool
 	queuePending   bool
 
@@ -119,6 +120,8 @@ type Engine struct {
 	secretFingerprints  secretFingerprintStore
 	secretStorage       domain.SecretFileStorage
 	crqs                changeRequestStore
+	schedules           scheduleStore
+	scheduleLanes       map[string]*scheduleLane
 	snoozeWake          snoozeWakeStore
 	searchStore         domain.SessionSearchStore
 	sessionReadStore    domain.SessionReadStore
@@ -228,6 +231,7 @@ func New(cfg Config) (*Engine, error) {
 	secretFingerprints, _ := cfg.Store.(secretFingerprintStore)
 	secretStorage, _ := cfg.Workspace.(domain.SecretFileStorage)
 	crqStore, _ := cfg.Store.(changeRequestStore)
+	schedules, _ := cfg.Store.(scheduleStore)
 	snoozeWake, _ := cfg.Store.(snoozeWakeStore)
 	searchStore, _ := cfg.Store.(domain.SessionSearchStore)
 	sessionReadStore, _ := cfg.Store.(domain.SessionReadStore)
@@ -251,6 +255,8 @@ func New(cfg Config) (*Engine, error) {
 		secretFingerprints:  secretFingerprints,
 		secretStorage:       secretStorage,
 		crqs:                crqStore,
+		schedules:           schedules,
+		scheduleLanes:       newScheduleLanes(),
 		snoozeWake:          snoozeWake,
 		searchStore:         searchStore,
 		sessionReadStore:    sessionReadStore,
@@ -343,6 +349,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	e.startIdleCleanup()
 	e.startSnoozeWakeLoop()
+	e.startSchedules()
 	e.startChangeRequestPoller()
 	e.wireCapabilitiesObservers()
 	return nil

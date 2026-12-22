@@ -305,10 +305,7 @@ func (e *Engine) dispatchOneQueued(rt *sessionRuntime, recovering bool) {
 	)
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
-		code := "launch_failed"
-		if errors.Is(err, domain.ErrPayloadTooLarge) {
-			code = domain.DeliveryErrorPayloadTooLarge
-		}
+		code := launchFailureCode(err, "launch_failed")
 		if !errors.Is(err, domain.ErrLaunchSuperseded) && !errors.Is(err, domain.ErrNotFound) {
 			e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 		}

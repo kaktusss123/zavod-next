@@ -95,56 +95,9 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			sessionID = uuid.NewString()
 		}
 
-		kind := cmd.Kind
-		if kind == "" {
-			kind = domain.SessionKindUser
+		if err := insertSessionRoot(ctx, q, sessionID, cmd, nowStr); err != nil {
+			return err
 		}
-		if err := q.InsertSession(ctx, db.InsertSessionParams{
-			ID:                     sessionID,
-			Title:                  cmd.Title,
-			TitleManual:            boolToInt64(cmd.TitleManual),
-			Harness:                cmd.Harness,
-			NativeSessionID:        "",
-			WorkspaceDir:           cmd.WorkspaceDir,
-			ModelID:                cmd.ModelID,
-			ThinkingLevel:          cmd.ThinkingLevel,
-			ServiceTier:            cmd.ServiceTier,
-			PermissionMode:         cmd.PermissionMode,
-			Status:                 string(domain.SessionStatusIdle),
-			Kind:                   string(kind),
-			ParentNodeID:           cmd.ParentNodeID,
-			ParentSessionID:        cmd.ParentSessionID,
-			SubagentDepth:          int64(cmd.SubagentDepth),
-			QueuePaused:            0,
-			ActiveLaunchID:         0,
-			SandboxRestartRequired: 0,
-			CreatedAt:              nowStr,
-			UpdatedAt:              nowStr,
-			StatusChangedAt:        nowStr,
-		}); err != nil {
-			return mapSQLiteErr(err, "insert session")
-		}
-
-		// Seam 1: create initial root stream in the same transaction.
-		if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
-			ID:               rootStreamID(sessionID),
-			SessionID:        sessionID,
-			ParentStreamID:   "",
-			ParentToolCallID: "",
-			Role:             string(domain.StreamRoleRoot),
-			Title:            cmd.Title,
-			Harness:          cmd.Harness,
-			ModelID:          cmd.ModelID,
-			ThinkingLevel:    cmd.ThinkingLevel,
-			Status:           string(domain.StreamStatusRunning),
-			StartedAt:        nowStr,
-		}); err != nil {
-			return mapSQLiteErr(err, "insert root stream")
-		}
-		if err := q.InitSessionResultProjection(ctx, sessionID); err != nil {
-			return mapSQLiteErr(err, "init session result projection")
-		}
-
 		for _, p := range cmd.Projects {
 			addedAt := p.AddedAt
 			if addedAt.IsZero() {
@@ -241,11 +194,15 @@ func (s *Store) GetShellSession(ctx context.Context, nodeID, sessionID string) (
 				summary.ChangeRequests = crqs
 			}
 		}
-		task, err := getSessionTaskQuery(ctx, tx, sessionID)
+		summary.Task, err = getSessionTaskQuery(ctx, tx, sessionID)
 		if err != nil {
 			return err
 		}
-		summary.Task = task
+		signals, err := scheduleSignals(ctx, q, sessionID)
+		if err != nil {
+			return err
+		}
+		applyScheduleSignal(&summary, signals[sessionID])
 		return nil
 	})
 	return summary, err
@@ -279,6 +236,10 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			return err
 		}
 
+		signals, err := scheduleSignals(ctx, q, "")
+		if err != nil {
+			return err
+		}
 		now := s.now()
 		items := make([]domain.SessionSummary, 0, len(rows))
 		for _, r := range rows {
@@ -292,6 +253,7 @@ func (s *Store) ListShellSnapshot(ctx context.Context) (domain.ShellSnapshot, er
 			if task := tasksBySession[r.ID]; task != nil {
 				summary.Task = task
 			}
+			applyScheduleSignal(&summary, signals[r.ID])
 			items = append(items, summary)
 		}
 
@@ -387,9 +349,28 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		if err != nil {
 			return err
 		}
+		if cmd.Snooze != nil {
+			n, err := q.ForgetScheduleWait(ctx, db.ForgetScheduleWaitParams{SessionID: cmd.SessionID})
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				// An in-flight poll must not write the old registration back.
+				if err := q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: cmd.SessionID, Seq: ev.Seq}); err != nil {
+					return err
+				}
+			}
+		}
 		if cmd.MutatesArchive() {
 			rev := ev.Seq
 			sess.ArchiveRevision = &rev
+			err = q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: cmd.SessionID, Seq: ev.Seq})
+			if err != nil {
+				return err
+			}
+			if sess.ArchivedAt == nil {
+				return q.WakeWatches(ctx, cmd.SessionID)
+			}
 		}
 		return nil
 	}, func() domain.IntakeResult {
@@ -778,4 +759,58 @@ func sessionFromRow(r db.GetSessionByIDRow) (domain.Session, error) {
 		CreatedAt:              createdAt,
 		UpdatedAt:              updatedAt,
 	}, nil
+}
+
+func insertSessionRoot(ctx context.Context, q *db.Queries, sessionID string, cmd domain.CreateSessionCmd, nowStr string) error {
+	kind := cmd.Kind
+	if kind == "" {
+		kind = domain.SessionKindUser
+	}
+	if err := q.InsertSession(ctx, db.InsertSessionParams{
+		ID:                     sessionID,
+		Title:                  cmd.Title,
+		TitleManual:            boolToInt64(cmd.TitleManual),
+		Harness:                cmd.Harness,
+		NativeSessionID:        "",
+		WorkspaceDir:           cmd.WorkspaceDir,
+		ModelID:                cmd.ModelID,
+		ThinkingLevel:          cmd.ThinkingLevel,
+		ServiceTier:            cmd.ServiceTier,
+		PermissionMode:         cmd.PermissionMode,
+		Status:                 string(domain.SessionStatusIdle),
+		Kind:                   string(kind),
+		ParentNodeID:           cmd.ParentNodeID,
+		ParentSessionID:        cmd.ParentSessionID,
+		SubagentDepth:          int64(cmd.SubagentDepth),
+		QueuePaused:            0,
+		ActiveLaunchID:         0,
+		SandboxRestartRequired: 0,
+		CreatedAt:              nowStr,
+		UpdatedAt:              nowStr,
+		StatusChangedAt:        nowStr,
+	}); err != nil {
+		return mapSQLiteErr(err, "insert session")
+	}
+
+	// Seam 1: create initial root stream in the same transaction.
+	if _, err := q.UpsertStream(ctx, db.UpsertStreamParams{
+		ID:               rootStreamID(sessionID),
+		SessionID:        sessionID,
+		ParentStreamID:   "",
+		ParentToolCallID: "",
+		Role:             string(domain.StreamRoleRoot),
+		Title:            cmd.Title,
+		Harness:          cmd.Harness,
+		ModelID:          cmd.ModelID,
+		ThinkingLevel:    cmd.ThinkingLevel,
+		Status:           string(domain.StreamStatusRunning),
+		StartedAt:        nowStr,
+	}); err != nil {
+		return mapSQLiteErr(err, "insert root stream")
+	}
+	if err := q.InitSessionResultProjection(ctx, sessionID); err != nil {
+		return mapSQLiteErr(err, "init session result projection")
+	}
+
+	return nil
 }

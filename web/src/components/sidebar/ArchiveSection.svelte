@@ -70,6 +70,7 @@
     onCollapseFocusRecover,
   }: Props = $props();
 
+  const fullHeight = $derived(archive.archiveExpanded || (isPhone && archive.archiveOpen));
   let scrollEl = $state<HTMLDivElement | null>(null);
   let headerToggleEl = $state<HTMLButtonElement | null>(null);
   let archiveFilterInputEl = $state<HTMLInputElement | null>(null);
@@ -275,13 +276,13 @@
 {#if items.length > 0}
   <section
     data-testid="archive-section"
-    data-expanded={archive.archiveExpanded ? "true" : "false"}
+    data-expanded={fullHeight ? "true" : "false"}
     aria-label="Архив"
-    class="zavod-archive-section flex shrink-0 flex-col bg-bg-panel {archive.archiveExpanded
+    class="zavod-archive-section flex shrink-0 flex-col bg-bg-panel {fullHeight
       ? 'min-h-0 flex-1'
-      : ''}"
+      : isPhone ? 'flex-1' : ''}"
   >
-    <div class="zavod-archive-header flex items-center justify-between gap-1 {isPhone ? 'px-2 py-1.5' : 'h-[2.125rem] px-[0.5rem]'}">
+    <div class="zavod-archive-header flex items-center justify-between gap-1 {isPhone ? 'px-2' : 'h-[2.125rem] px-[0.5rem]'}">
       <button
         bind:this={headerToggleEl}
         type="button"
@@ -289,18 +290,23 @@
         aria-expanded={archive.archiveOpen}
         aria-controls="zavod-archive-panel"
         onclick={handleToggleOpen}
-        class="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-          ? 'min-h-[44px] px-1.5 py-1'
-          : 'h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
+        class="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+          ? archive.archiveOpen ? 'h-[var(--zavod-header-height)] px-2' : 'h-11 justify-center'
+          : 'justify-between h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
       >
-        <span class="flex min-w-0 items-center gap-[0.5rem]">
-          <Icon
-            name={archive.archiveOpen ? "chevron-down" : "chevron-right"}
-            size={14}
-            class="text-text-muted"
-          />
-          <span class="truncate">Архив</span>
-        </span>
+        {#if isPhone}
+          {#if archive.archiveOpen}<Icon name="arrow-left" size={16} />{/if}
+          <span>Архив</span>
+        {:else}
+          <span class="flex min-w-0 items-center gap-[0.5rem]">
+            <Icon
+              name={archive.archiveOpen ? "chevron-down" : "chevron-right"}
+              size={14}
+              class="text-text-muted"
+            />
+            <span class="truncate">Архив</span>
+          </span>
+        {/if}
         <span
           data-testid="archive-group-count"
           class="shrink-0 text-xs tabular-nums text-text-muted"
@@ -309,7 +315,7 @@
         </span>
       </button>
 
-      {#if archive.archiveOpen}
+      {#if archive.archiveOpen && !isPhone}
         <Tooltip
           text={archive.archiveExpanded
             ? "Свернуть архив"
@@ -395,9 +401,9 @@
         <div
           bind:this={scrollEl}
           data-testid="archive-scroll-list"
-          data-expanded={archive.archiveExpanded ? "true" : "false"}
+          data-expanded={fullHeight ? "true" : "false"}
           onscroll={handleScroll}
-          class="zavod-archive-scroll overflow-y-auto overflow-x-hidden overscroll-contain px-2 pb-2 {archive.archiveExpanded
+          class="zavod-archive-scroll overflow-y-auto overflow-x-hidden overscroll-contain px-2 pb-2 {fullHeight
             ? 'min-h-0 flex-1'
             : 'max-h-[38dvh]'}"
         >

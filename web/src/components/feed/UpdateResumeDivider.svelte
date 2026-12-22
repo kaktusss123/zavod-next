@@ -3,6 +3,7 @@
     resolveUserMessageDeliveryView,
     type DeliveryNoticeTone,
   } from "../../lib/deliveryPresentation.js";
+  import { scheduleTurnLabel } from "../../lib/schedulePresentation.js";
   import type { TurnStatus, XRayMessage } from "../../lib/xray.js";
   import Icon from "../ui/Icon.svelte";
 
@@ -20,7 +21,13 @@
     turnHasAgentActivity = false,
   }: Props = $props();
 
+  function scheduleSummary(text: string) {
+    if (text.startsWith("Session task: ")) return text.split("\n")[0]?.slice("Session task: ".length);
+    return "Поручение";
+  }
+
   const label = $derived(
+    message.origin === "schedule" ? scheduleTurnLabel(message.text) :
     message.text.includes("restarted the agent process")
       ? "Автопродолжение после перезапуска"
       : "Автопродолжение после обновления",
@@ -51,7 +58,7 @@
 <div
   data-segment-id={segmentId}
   data-segment-kind="user_message"
-  data-message-origin="update_resume"
+  data-message-origin={message.origin}
   data-message-id={message.id}
   data-delivery-attempt-id={message.deliveryAttemptId}
   data-delivery-outcome={message.delivery?.outcome}
@@ -73,6 +80,12 @@
     <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
   </div>
 
+  {#if message.origin === "schedule"}
+    <details class="max-w-full text-xs text-text-secondary">
+      <summary class="cursor-pointer [overflow-wrap:anywhere]">{scheduleSummary(message.text)}</summary>
+      <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</pre>
+    </details>
+  {/if}
   {#if showDeliveryIssue && view.headline}
     <div
       role={view.role}

@@ -49,9 +49,7 @@ func (e *Engine) attachProject(ctx context.Context, sessionID, rawPath string, i
 		e.commitPublishMu.Unlock()
 		return domain.ProjectRef{}, err
 	}
-	restartRequired := e.markSandboxRestartIfLive(sessionID)
-	ev = enrichSandboxRestartEvent(ev, restartRequired)
-	e.publishSessionAndShell(ev)
+	e.publishProjectChangeLocked(ev)
 	e.commitPublishMu.Unlock()
 
 	e.syncAgentManifest(sessionID)
@@ -84,9 +82,7 @@ func (e *Engine) detachProject(ctx context.Context, sessionID, projectName strin
 		e.commitPublishMu.Unlock()
 		return err
 	}
-	restartRequired := e.markSandboxRestartIfLive(sessionID)
-	ev = enrichSandboxRestartEvent(ev, restartRequired)
-	e.publishSessionAndShell(ev)
+	e.publishProjectChangeLocked(ev)
 	e.commitPublishMu.Unlock()
 
 	e.syncAgentManifest(sessionID)
@@ -164,32 +160,17 @@ func (e *Engine) hasReservedLaunch(sessionID string) bool {
 	return rt.activeLaunchID > 0 || rt.closingLaunchID > 0 || rt.unconfirmedExit
 }
 
-func (e *Engine) markSandboxRestartIfLive(sessionID string) bool {
-	rt := e.getOrCreateRuntime(sessionID)
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if rt.activeLaunchID > 0 || rt.closingLaunchID > 0 || rt.unconfirmedExit {
-		rt.sandboxRestartRequired = true
-	}
-	return rt.sandboxRestartRequired
-}
-
-func enrichSandboxRestartEvent(ev domain.StreamEvent, restartRequired bool) domain.StreamEvent {
-	if ev.Kind != domain.StreamEventKindSession || len(ev.PayloadJSON) == 0 {
-		return ev
-	}
+// The store decides the restart flag using the launch reservation, runtime
+// lease and session mode in the same transaction as the project change.
+func (e *Engine) publishProjectChangeLocked(ev domain.StreamEvent) {
 	var payload domain.SessionEventPayload
-	if err := json.Unmarshal(ev.PayloadJSON, &payload); err != nil {
-		return ev
+	if err := json.Unmarshal(ev.PayloadJSON, &payload); err == nil && payload.SandboxRestartRequired != nil {
+		rt := e.getOrCreateRuntime(ev.SessionID)
+		rt.mu.Lock()
+		rt.sandboxRestartRequired = *payload.SandboxRestartRequired
+		rt.mu.Unlock()
 	}
-	val := restartRequired
-	payload.SandboxRestartRequired = &val
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return ev
-	}
-	ev.PayloadJSON = encoded
-	return ev
+	e.publishSessionAndShell(ev)
 }
 
 func (e *Engine) InspectWorkspace(ctx context.Context, sessionID string) (domain.WorkspaceView, error) {

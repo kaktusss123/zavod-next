@@ -133,6 +133,8 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
 
       const t1Toggle = t1?.querySelector<HTMLButtonElement>('[data-settings-toggle="true"]');
       expect(t1Toggle).not.toBeNull();
+      // Keep the control in the actions row, reachable without keyboard focus.
+      expect(t1Toggle?.parentElement).toBe(t1Meta);
       expect(t1Toggle?.textContent).not.toContain("Расхождение");
       t1Toggle?.click();
       flushSync();
@@ -144,6 +146,13 @@ describe("StreamFeed turn execution settings disclosure and divider", () => {
       expect(t1Panel?.textContent).toContain("Запуск процесса");
       expect(t1Panel?.textContent).toContain("Подтверждено в ответе");
       expect(t1Panel?.textContent).not.toContain(";");
+      const t1Close = t1Panel!.querySelector<HTMLButtonElement>('[aria-label="Закрыть параметры"]')!;
+      const t1Content = t1Panel!.querySelector<HTMLElement>("[data-settings-row]")?.parentElement;
+      expect(Array.from(t1Panel!.children)).toEqual([t1Content, t1Close]);
+      t1Close.click();
+      flushSync();
+      expect(t1Toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(t1Toggle);
 
       const t2Toggles = host
         .querySelector('[data-turn-id="t2"]')

@@ -119,20 +119,32 @@ func inspectEventForSecret(sessionID, streamID string, ne domain.NewStreamEvent)
 	return info
 }
 
-func collectBatchSecretKeys(sessionID string, events []domain.NewStreamEvent) secretToolCallSet {
-	var keys secretToolCallSet
+type batchToolMarks struct {
+	secrets   secretToolCallSet
+	schedules map[secretToolCallKey]string
+}
+
+func collectBatchToolMarks(sessionID string, events []domain.NewStreamEvent) batchToolMarks {
+	var marks batchToolMarks
 	for _, ne := range events {
 		streamID := resolveStreamID(sessionID, ne.StreamID)
 		info := inspectEventForSecret(sessionID, streamID, ne)
-		if !info.hasKey || (!info.explicitMark && !info.directSecret) {
+		if !info.hasKey {
 			continue
 		}
-		if keys == nil {
-			keys = make(secretToolCallSet)
+		if info.explicitMark || info.directSecret {
+			if marks.secrets == nil {
+				marks.secrets = make(secretToolCallSet)
+			}
+			marks.secrets[info.key] = struct{}{}
+		} else if name := scheduleToolName(info.toolCall); name != "" {
+			if marks.schedules == nil {
+				marks.schedules = make(map[secretToolCallKey]string)
+			}
+			marks.schedules[info.key] = name
 		}
-		keys[info.key] = struct{}{}
 	}
-	return keys
+	return marks
 }
 
 func (s *Store) prepareEventForWriteTx(
@@ -140,7 +152,7 @@ func (s *Store) prepareEventForWriteTx(
 	q *db.Queries,
 	sessionID, streamID string,
 	ne domain.NewStreamEvent,
-	batchSecrets secretToolCallSet,
+	marks batchToolMarks,
 ) (turnID string, payload json.RawMessage, secretID string, newlyMarked bool, err error) {
 	turnID = ne.TurnID
 	payload = ne.PayloadJSON
@@ -175,7 +187,7 @@ func (s *Store) prepareEventForWriteTx(
 	)
 	if info.hasKey {
 		alreadyDurable, addrSecret, err = s.isToolCallAddressSecretTx(
-			ctx, q, sessionID, info.key.streamID, info.key.turnID, info.key.toolCallID, batchSecrets,
+			ctx, q, sessionID, info.key.streamID, info.key.turnID, info.key.toolCallID, marks.secrets,
 		)
 		if err != nil {
 			return "", nil, "", false, err
@@ -183,6 +195,10 @@ func (s *Store) prepareEventForWriteTx(
 	}
 
 	if !addrSecret && !info.directSecret && !info.explicitMark {
+		if info.toolCall != nil {
+			payload, err = scheduleToolHistory(ctx, q, sessionID, info, marks.schedules[info.key], payload)
+			return turnID, payload, "", false, err
+		}
 		return turnID, payload, "", false, nil
 	}
 
