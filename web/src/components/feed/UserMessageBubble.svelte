@@ -4,10 +4,12 @@
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     formatMessageTime,
+    hasDeliveryIssueNotice,
     resolveUserMessageDeliveryView,
     type DeliveryNoticeTone,
     type UserBubbleVariant,
   } from "../../lib/deliveryPresentation.js";
+  import { getLocalDayStartMs } from "../../lib/localDay.svelte.js";
   import type {
     TurnRuntimeSettingsSnapshot,
     TurnStatus,
@@ -26,6 +28,7 @@
     turnHasAgentActivity?: boolean;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
+    onForkMessage?: (message: XRayMessage, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -37,6 +40,7 @@
     turnHasAgentActivity = false,
     resolveAttachmentUrl,
     onPreviewAttachment,
+    onForkMessage,
   }: Props = $props();
 
   let brokenThumbs = $state<Record<string, true>>({});
@@ -55,7 +59,9 @@
   const view = $derived(
     resolveUserMessageDeliveryView(message, turnStatus, { turnHasAgentActivity }),
   );
-  const formattedTime = $derived(formatMessageTime(message.createdAt));
+  const formattedTime = $derived(
+    formatMessageTime(message.createdAt, getLocalDayStartMs()),
+  );
   const effectiveTurnSettings = $derived(
     isPrimaryTurnMessage ? turnRuntimeSettings : undefined,
   );
@@ -68,6 +74,16 @@
     danger: "border border-status-danger/50 bg-user-bg",
   };
   const isWaitingBubble = $derived(view.bubbleVariant === "pending_steer");
+  const canFork = $derived(
+    Boolean(
+      onForkMessage &&
+        message.seq > 0 &&
+        !message.origin &&
+        !message.streaming &&
+        !isWaitingBubble &&
+        !hasDeliveryIssueNotice(view),
+    ),
+  );
 
   const noticeClasses: Readonly<Record<DeliveryNoticeTone, string>> = {
     neutral: "border-border-default bg-bg-surface text-text-secondary",
@@ -203,6 +219,19 @@
         isSteerInput={!isPrimaryTurnMessage && message.inputMode === "steer"}
       />
     </div>
+
+    {#if canFork && onForkMessage}
+      <button
+        type="button"
+        data-testid="user-fork-btn"
+        data-fork-message="true"
+        aria-label="Создать ответвление от сообщения"
+        onclick={(e) => onForkMessage(message, e.currentTarget)}
+        class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring cursor-pointer"
+      >
+        <Icon name="git-branch" size={12} class="shrink-0" />
+      </button>
+    {/if}
 
     <button
       type="button"
