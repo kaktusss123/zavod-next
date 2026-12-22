@@ -1258,4 +1258,63 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
       prefs.destroy();
     }
   });
+
+  it("lets subsequent node.workspace syncRepos updates override an earlier DraftGitOptions toggle on the same node", async () => {
+    let serverNode = makeNode({
+      nodeId: "node-local",
+      workspace: {
+        defaultGitMode: "worktree",
+        syncReposWorktree: true,
+        syncReposCheckout: false,
+      },
+    });
+    const fakeApi = {
+      listNodes: vi.fn(async () => ({ nodes: [serverNode] })),
+    } as unknown as ZavodApi;
+    const ws = new WSStore();
+    const shell = new ShellStore(ws, fakeApi);
+    await shell.loadNodes();
+    const firstSend = new FirstSendStore({
+      api: fakeApi,
+      getNode: (id) => shell.getNode(id),
+      storage: null,
+    });
+    try {
+      firstSend.setNodeId("node-local");
+      expect(firstSend.syncWorktree).toBe(true);
+      expect(firstSend.syncCheckout).toBe(false);
+
+      // User toggles worktree sync off from DraftGitOptions (optimistic override).
+      firstSend.setSyncRepos(false, "worktree");
+      expect(firstSend.syncWorktree).toBe(false);
+
+      // Server confirms the toggle with a fresh workspace snapshot via loadNodes().
+      serverNode = makeNode({
+        nodeId: "node-local",
+        workspace: {
+          defaultGitMode: "worktree",
+          syncReposWorktree: false,
+          syncReposCheckout: false,
+        },
+      });
+      await shell.loadNodes();
+      expect(firstSend.syncWorktree).toBe(false);
+
+      // Later, user enables syncRepos in Settings on the SAME node without switching nodes.
+      serverNode = makeNode({
+        nodeId: "node-local",
+        workspace: {
+          defaultGitMode: "worktree",
+          syncReposWorktree: true,
+          syncReposCheckout: true,
+        },
+      });
+      await shell.loadNodes();
+      expect(firstSend.syncWorktree).toBe(true);
+      expect(firstSend.syncCheckout).toBe(true);
+    } finally {
+      firstSend.destroy();
+      ws.disconnect();
+    }
+  });
 });

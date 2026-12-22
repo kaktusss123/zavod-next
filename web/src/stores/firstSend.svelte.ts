@@ -342,9 +342,15 @@ export class FirstSendStore {
     worktree: readSyncPreference("worktree"),
     checkout: readSyncPreference("checkout"),
   });
-  private syncOverrides = $state<{
-    worktree?: boolean;
-    checkout?: boolean;
+  private syncOverrides = $state.raw<{
+    worktree?: {
+      readonly value: boolean;
+      readonly workspaceRef: NodeInfo["workspace"];
+    };
+    checkout?: {
+      readonly value: boolean;
+      readonly workspaceRef: NodeInfo["workspace"];
+    };
   }>({});
   private gitMode = $derived<"worktree" | "checkout">(
     this.draft.worktreeBranch.trim() ? "worktree" : "checkout",
@@ -371,22 +377,23 @@ export class FirstSendStore {
       ? "worktree"
       : "checkout",
   );
-  syncCheckout = $derived.by(
-    () =>
-      this.syncOverrides.checkout ??
-      (this.draft.nodeId
-        ? this.getNode(this.draft.nodeId)?.workspace?.syncReposCheckout
-        : undefined) ??
-      this.syncPreferences.checkout,
-  );
-  syncWorktree = $derived.by(
-    () =>
-      this.syncOverrides.worktree ??
-      (this.draft.nodeId
-        ? this.getNode(this.draft.nodeId)?.workspace?.syncReposWorktree
-        : undefined) ??
-      this.syncPreferences.worktree,
-  );
+  private resolveSyncMode(mode: "worktree" | "checkout"): boolean {
+    const workspace = this.draft.nodeId
+      ? this.getNode(this.draft.nodeId)?.workspace
+      : undefined;
+    const nodeVal =
+      mode === "worktree"
+        ? workspace?.syncReposWorktree
+        : workspace?.syncReposCheckout;
+    const override = this.syncOverrides[mode];
+    if (override !== undefined && override.workspaceRef === workspace) {
+      return override.value;
+    }
+    return nodeVal ?? this.syncPreferences[mode];
+  }
+
+  syncCheckout = $derived(this.resolveSyncMode("checkout"));
+  syncWorktree = $derived(this.resolveSyncMode("worktree"));
   syncRepos = $derived(
     this.gitMode === "worktree" ? this.syncWorktree : this.syncCheckout,
   );
@@ -674,7 +681,13 @@ export class FirstSendStore {
     if (this.isLaunchLocked) return;
     this.preparationError = null;
     this.syncPreferences[mode] = enabled;
-    this.syncOverrides = { ...this.syncOverrides, [mode]: enabled };
+    const workspaceRef = this.draft.nodeId
+      ? this.getNode(this.draft.nodeId)?.workspace
+      : undefined;
+    this.syncOverrides = {
+      ...this.syncOverrides,
+      [mode]: { value: enabled, workspaceRef },
+    };
     if (mode === "checkout" && !enabled && !this.draft.worktreeBranch.trim()) {
       this.draft = { ...this.draft, baseByProject: {} };
       this.persistDraft();
