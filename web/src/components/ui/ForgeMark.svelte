@@ -82,7 +82,7 @@
     width: 11px;
     height: 11px;
     border-radius: 50%;
-    background: #151716;
-    box-shadow: 0 0 0 1px var(--zavod-forge-badge-ring, #171817);
+    background: var(--zavod-bg-surface);
+    box-shadow: 0 0 0 1px var(--zavod-forge-badge-ring, var(--zavod-bg-surface));
   }
 </style>

@@ -237,13 +237,13 @@ export function orderChangeRequestsForSummary(
 export function crqStateColorClass(state: ChangeRequestState): string {
   switch (state) {
     case "open":
-      return "text-status-running-text";
+      return "text-status-running";
     case "draft":
-      return "text-status-warning-text";
+      return "text-status-warning";
     case "merged":
-      return "text-accent-text";
+      return "text-status-merged";
     case "closed":
-      return "text-status-danger-text";
+      return "text-status-danger";
     default:
       return "text-text-secondary";
   }
@@ -252,12 +252,12 @@ export function crqStateColorClass(state: ChangeRequestState): string {
 export function crqCIColorClass(ciState: ChangeRequestCIState): string {
   switch (ciState) {
     case "passed":
-      return "text-status-running-text";
+      return "text-status-running";
     case "failed":
-      return "text-status-danger-text";
+      return "text-status-danger";
     case "running":
     case "pending":
-      return "text-status-warning-text";
+      return "text-status-warning";
     default:
       return "text-text-secondary";
   }
