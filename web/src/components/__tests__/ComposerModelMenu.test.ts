@@ -171,6 +171,66 @@ describe("ComposerModelMenu 3-column layout and PermissionCard heading deduplica
     unmount(comp);
   });
 
+  it("keeps the phone picker inside the visual viewport as the keyboard opens and pans", async () => {
+    const viewport = Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0 });
+    vi.stubGlobal("visualViewport", viewport);
+    const cap: Capabilities = {
+      harness: "pi",
+      models: [{ id: "zai/glm", displayName: "GLM", thinkingLevels: ["high"] }],
+      permissionModes: [],
+      supportsSteer: true,
+      supportsThinking: true,
+      supportsNativeResume: true,
+      supportsSubagents: false,
+      dialogAnswerMode: "written_to_stdin",
+    };
+    const comp = mount(ComposerModelMenu, {
+      target: host,
+      props: {
+        isPhone: true,
+        mode: "draft",
+        params: {
+          capabilitiesList: [cap],
+          activeCapability: cap,
+          catalogKnown: true,
+          harness: "pi",
+          modelId: "zai/glm",
+          thinkingLevel: "high",
+          serviceTier: null,
+          permissionMode: null,
+          permissionModeMetadataChanged: false,
+        },
+        onChange: vi.fn(),
+      },
+    });
+    try {
+      flushSync();
+      const trigger = host.querySelector<HTMLButtonElement>('[data-testid="composer-model"]')!;
+      trigger.click();
+      flushSync();
+      const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-model-menu"]')!;
+      await vi.waitFor(() => expect(document.activeElement).toBe(menu));
+      expect(menu.style.bottom).toBe("8px");
+
+      menu.querySelector<HTMLInputElement>('input[type="search"]')!.focus();
+      viewport.height = 320;
+      viewport.dispatchEvent(new Event("resize"));
+      flushSync();
+      expect(menu.style.maxHeight).toBe("304px");
+      viewport.offsetTop = 42;
+      viewport.dispatchEvent(new Event("scroll"));
+      flushSync();
+      expect(menu.style.bottom).toBe(`${window.innerHeight - 320 - 42 + 8}px`);
+
+      menu.querySelector<HTMLButtonElement>('[aria-label="Закрыть выбор модели"]')!.click();
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+      expect(menu.isConnected).toBe(false);
+    } finally {
+      await unmount(comp);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows summary as PermissionCard heading without duplicating the one-time scope note", () => {
     const dialog: Dialog = {
       requestId: "perm-dedup-1",
