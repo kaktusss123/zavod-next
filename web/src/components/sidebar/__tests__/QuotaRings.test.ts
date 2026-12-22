@@ -215,7 +215,7 @@ describe("QuotaRings component", () => {
     expect(agyBtn!.querySelector('[data-quota-arc="upper-fill"]')?.getAttribute("stroke")).toBe(QUOTA_COLOR_WARNING);
     expect(agyBtn!.querySelector('[data-quota-arc="lower-fill"]')?.getAttribute("stroke")).toBe(QUOTA_COLOR_NORMAL);
     expect(agyBtn!.querySelector('[data-quota-icon="agy"]')?.getAttribute("style")).toContain(
-      "rgb(232, 231, 225)", // #e8e7e1 — NOT red even though Claude weekly is 0%!
+      "rgb(236, 235, 230)", // #ecebe6 — NOT red even though Claude weekly is 0%!
     );
     // Ensure there are zero alert-dot elements inside the ring button.
     expect(agyBtn!.querySelectorAll("circle")).toHaveLength(0);
@@ -261,10 +261,10 @@ describe("QuotaRings component", () => {
       QUOTA_TRACK_DEPLETED,
     );
     expect(codexBtn.querySelector('[data-quota-icon="codex"]')?.getAttribute("style")).toContain(
-      "rgb(217, 126, 118)", // #d97e76
+      "rgb(235, 116, 108)", // #eb746c
     );
-    expect(QUOTA_COLOR_CRITICAL).toBe("#d97e76");
-    expect(QUOTA_ICON_NORMAL).toBe("#e8e7e1");
+    expect(QUOTA_COLOR_CRITICAL).toBe("#eb746c");
+    expect(QUOTA_ICON_NORMAL).toBe("#ecebe6");
   });
 
   it("opens popover immediately with cached data, shows Claude & disabled 5h honestly, auto-refreshes with NO refresh button, and restores focus on Escape", async () => {

@@ -150,7 +150,7 @@
   function ringStrokeColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "#a8a69e";
+        return "#b0aea6";
       case "warning":
         return "var(--zavod-status-warning)";
       case "danger":

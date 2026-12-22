@@ -12,22 +12,22 @@
   --mono: var(--font-mono);
   --floor: #0b0b0a;
   --bench: #111110;
-  --plate: #171715;
+  --plate: #181816;
   --well: #080807;
-  --seam: rgba(240, 236, 224, 0.06);
-  --seam-strong: rgba(240, 236, 224, 0.11);
-  --chalk: #e8e7e1;
-  --chalk-2: #b6b6af;
-  --chalk-3: #8a8a83;
+  --seam: rgba(240, 236, 224, 0.07);
+  --seam-strong: rgba(240, 236, 224, 0.12);
+  --chalk: #ecebe6;
+  --chalk-2: #bdbeb8;
+  --chalk-3: #96968f;
   --chalk-4: #5a5852;
   --field-edge: #73716a;
 
   /* Signal lamps (dots, ticks, progress arcs) */
-  --lamp-run: #63c598;
-  --lamp-wait: #d9b474;
-  --lamp-fault: #d97e76;
+  --lamp-run: #56ce9a;
+  --lamp-wait: #eab756;
+  --lamp-fault: #eb746c;
   --lamp-done: #6f6d66;
-  --lamp-outcome: #8fb4d4;
+  --lamp-outcome: #82bbf0;
   --signal-run: var(--lamp-run);
   --signal-wait: var(--lamp-wait);
   --signal-fault: var(--lamp-fault);
@@ -38,32 +38,32 @@
   --zavod-bg-panel: var(--bench);
   --zavod-bg-field: #10100f;
   --zavod-bg-surface: var(--plate);
-  --zavod-bg-elevated: #1e1e1b;
-  --zavod-bg-elevated-hover: #272723;
-  --zavod-bg-hover: rgba(240, 236, 224, 0.04);
-  --zavod-bg-active: rgba(240, 236, 224, 0.07);
+  --zavod-bg-elevated: #20201d;
+  --zavod-bg-elevated-hover: #292926;
+  --zavod-bg-hover: rgba(240, 236, 224, 0.045);
+  --zavod-bg-active: rgba(240, 236, 224, 0.075);
   --zavod-bg-code: var(--well);
   --zavod-bg-scrim: rgba(0, 0, 0, 0.56);
 
   /* User message bubble */
-  --zavod-user-bg: #273b34;
-  --zavod-user-border: #3c544a;
-  --zavod-user-text: #eaf0ea;
+  --zavod-user-bg: #283d35;
+  --zavod-user-border: #3e574c;
+  --zavod-user-text: #edf3ed;
 
   /* Primary action button (warm chalk) */
-  --zavod-primary-bg: #e2e1d7;
-  --zavod-primary-bg-hover: #ecebe2;
-  --zavod-primary-fg: #161614;
+  --zavod-primary-bg: #ecebe3;
+  --zavod-primary-bg-hover: #f5f4ee;
+  --zavod-primary-fg: #141412;
 
   /* Switch control */
-  --zavod-switch-on: #478a6c;
-  --zavod-switch-off: #262623;
+  --zavod-switch-on: #45a279;
+  --zavod-switch-off: #282825;
 
   /* Borders */
   --zavod-border-subtle: var(--seam);
   --zavod-border-default: var(--seam-strong);
-  --zavod-border-strong: rgba(240, 236, 224, 0.16);
-  --zavod-card-active-border: rgba(240, 236, 224, 0.28);
+  --zavod-border-strong: rgba(240, 236, 224, 0.17);
+  --zavod-card-active-border: rgba(240, 236, 224, 0.32);
 
   /* Text hierarchy */
   --zavod-text-primary: var(--chalk);
@@ -73,47 +73,47 @@
 
   /* Two-tier semantic tones:
    * - base (--zavod-status-*, --zavod-accent): signal lamp for dots, ticks, rings
-   * - *-text: chalk-blended pale tone for text, badges, banners, chips
-   * - *-soft: quiet tinted fill (9-10%)
-   * - *-border: quiet tinted border (20-22%)
+   * - *-text: chalk-blended soft tone for text, badges, banners, chips
+   * - *-soft: quiet tinted fill (11-13%)
+   * - *-border: quiet tinted border (25-27%)
    */
   --zavod-accent: var(--lamp-outcome);
-  --zavod-accent-text: #c2d4e3;
-  --zavod-accent-soft: rgba(143, 180, 212, 0.09);
-  --zavod-accent-border: rgba(143, 180, 212, 0.20);
+  --zavod-accent-text: #b2d3f4;
+  --zavod-accent-soft: rgba(130, 187, 240, 0.11);
+  --zavod-accent-border: rgba(130, 187, 240, 0.25);
 
   --zavod-status-online: var(--lamp-run);
-  --zavod-status-online-text: #a7d2bd;
-  --zavod-status-online-soft: rgba(99, 197, 152, 0.09);
-  --zavod-status-online-border: rgba(99, 197, 152, 0.20);
+  --zavod-status-online-text: #8cdbb6;
+  --zavod-status-online-soft: rgba(86, 206, 154, 0.11);
+  --zavod-status-online-border: rgba(86, 206, 154, 0.25);
 
   --zavod-status-running: var(--lamp-run);
-  --zavod-status-running-text: #a7d2bd;
-  --zavod-status-running-soft: rgba(99, 197, 152, 0.09);
-  --zavod-status-running-border: rgba(99, 197, 152, 0.20);
+  --zavod-status-running-text: #8cdbb6;
+  --zavod-status-running-soft: rgba(86, 206, 154, 0.11);
+  --zavod-status-running-border: rgba(86, 206, 154, 0.25);
 
   --zavod-status-waiting: var(--lamp-wait);
-  --zavod-status-waiting-text: #dfcaa1;
-  --zavod-status-waiting-soft: rgba(217, 180, 116, 0.09);
-  --zavod-status-waiting-border: rgba(217, 180, 116, 0.22);
+  --zavod-status-waiting-text: #efd08d;
+  --zavod-status-waiting-soft: rgba(234, 183, 86, 0.11);
+  --zavod-status-waiting-border: rgba(234, 183, 86, 0.27);
 
   --zavod-status-warning: var(--lamp-wait);
-  --zavod-status-warning-text: #dfcaa1;
-  --zavod-status-warning-soft: rgba(217, 180, 116, 0.09);
-  --zavod-status-warning-border: rgba(217, 180, 116, 0.22);
+  --zavod-status-warning-text: #efd08d;
+  --zavod-status-warning-soft: rgba(234, 183, 86, 0.11);
+  --zavod-status-warning-border: rgba(234, 183, 86, 0.27);
 
-  --zavod-status-uncertain: #c9b598;
-  --zavod-status-uncertain-text: #d7c7ae;
-  --zavod-status-uncertain-soft: rgba(201, 181, 152, 0.10);
-  --zavod-status-uncertain-border: rgba(201, 181, 152, 0.22);
+  --zavod-status-uncertain: #d1ba97;
+  --zavod-status-uncertain-text: #decab0;
+  --zavod-status-uncertain-soft: rgba(209, 186, 151, 0.13);
+  --zavod-status-uncertain-border: rgba(209, 186, 151, 0.26);
 
   --zavod-status-danger: var(--lamp-fault);
-  --zavod-status-danger-text: #e6b5b0;
-  --zavod-status-danger-soft: rgba(217, 126, 118, 0.10);
-  --zavod-status-danger-border: rgba(217, 126, 118, 0.22);
+  --zavod-status-danger-text: #f1a29b;
+  --zavod-status-danger-soft: rgba(235, 116, 108, 0.12);
+  --zavod-status-danger-border: rgba(235, 116, 108, 0.27);
 
   /* Keyboard focus ring (soft muted ochre) */
-  --zavod-focus-ring: #d4b886;
+  --zavod-focus-ring: #e5c284;
 
   /* Node identity palette (NodeSettings.nodeColor; neutral uses current text color) */
   --zavod-node-blue: #6fa8f2;
@@ -134,8 +134,8 @@
   --zavod-diff-del-text: #efaaa4;
   --zavod-diff-del-inline: #5c2c2b;
   --zavod-diff-hunk-bg: #161614;
-  --zavod-diff-hunk-text: #8a8a83;
-  --zavod-diff-gutter-border: rgba(240, 236, 224, 0.06);
+  --zavod-diff-hunk-text: #96968f;
+  --zavod-diff-gutter-border: rgba(240, 236, 224, 0.07);
   --zavod-diff-expanded-bg: #131312;
 
   /* Concentric radius scale (5 rem steps) */
