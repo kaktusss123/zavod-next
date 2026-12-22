@@ -64,13 +64,15 @@ type threadResumeParams struct {
 }
 
 type threadWire struct {
-	ID             string  `json:"id"`
-	ParentThreadID *string `json:"parentThreadId,omitempty"`
-	Model          *string `json:"model,omitempty"`
-	AgentNickname  *string `json:"agentNickname,omitempty"`
-	AgentRole      *string `json:"agentRole,omitempty"`
-	Name           *string `json:"name,omitempty"`
-	Preview        string  `json:"preview,omitempty"`
+	ID              string  `json:"id"`
+	ParentThreadID  *string `json:"parentThreadId,omitempty"`
+	Model           *string `json:"model,omitempty"`
+	ReasoningEffort *string `json:"reasoningEffort,omitempty"`
+	Effort          *string `json:"effort,omitempty"`
+	AgentNickname   *string `json:"agentNickname,omitempty"`
+	AgentRole       *string `json:"agentRole,omitempty"`
+	Name            *string `json:"name,omitempty"`
+	Preview         string  `json:"preview,omitempty"`
 }
 
 type threadOpenResponse struct {
@@ -328,6 +330,8 @@ type threadItemWire struct {
 	ReceiverThreadIDs []string                        `json:"receiverThreadIds,omitempty"`
 	Prompt            *string                         `json:"prompt,omitempty"`
 	Model             *string                         `json:"model,omitempty"`
+	ReasoningEffort   *string                         `json:"reasoningEffort,omitempty"`
+	Effort            *string                         `json:"effort,omitempty"`
 	AgentsStates      map[string]collabAgentStateWire `json:"agentsStates,omitempty"`
 
 	// subAgentActivity

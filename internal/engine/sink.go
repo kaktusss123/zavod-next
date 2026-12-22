@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -82,6 +83,103 @@ func isSecretMarkEvent(event domain.NewStreamEvent) bool {
 	return strings.TrimSpace(event.SecretToolCallID) != "" && strings.TrimSpace(event.TurnID) != ""
 }
 
+func normalizeToolCallName(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	if strings.HasPrefix(lower, "mcp__") {
+		if idx := strings.Index(lower[5:], "__"); idx >= 0 {
+			lower = lower[5+idx+2:]
+		}
+	}
+	if idx := strings.LastIndexAny(lower, ":/"); idx >= 0 {
+		lower = lower[idx+1:]
+	}
+	return lower
+}
+
+func extractExternalSubagentStreamID(output string) string {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" || !strings.Contains(trimmed, "ext:") {
+		return ""
+	}
+	parseStreamID := func(raw string) string {
+		var obj struct {
+			StreamID string `json:"streamId"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(raw)), &obj) == nil {
+			id := strings.TrimSpace(obj.StreamID)
+			if strings.HasPrefix(id, "ext:") && len(id) > len("ext:") {
+				return id
+			}
+		}
+		return ""
+	}
+	if id := parseStreamID(trimmed); id != "" {
+		return id
+	}
+	var items []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal([]byte(trimmed), &items) == nil {
+		for _, item := range items {
+			if id := parseStreamID(item.Text); id != "" {
+				return id
+			}
+		}
+	}
+	var wrapped struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal([]byte(trimmed), &wrapped) == nil {
+		for _, item := range wrapped.Content {
+			if id := parseStreamID(item.Text); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func (s *driverSink) linkExternalSubagentToolCallLocked(ctx context.Context, event *domain.NewStreamEvent) *domain.Stream {
+	if s.engine.subagentWakeStore == nil ||
+		!bytes.Contains(event.PayloadJSON, []byte("zavod_create_session")) ||
+		!bytes.Contains(event.PayloadJSON, []byte("ext:")) {
+		return nil
+	}
+	var payload domain.ToolCallEventPayload
+	if json.Unmarshal(event.PayloadJSON, &payload) != nil {
+		return nil
+	}
+	if normalizeToolCallName(payload.Name) != "zavod_create_session" ||
+		payload.ChildStreamID != "" ||
+		payload.Output == "" {
+		return nil
+	}
+	extStreamID := extractExternalSubagentStreamID(payload.Output)
+	if extStreamID == "" {
+		return nil
+	}
+	st, err := s.engine.subagentWakeStore.GetSessionStream(ctx, s.sessionID, extStreamID)
+	if err != nil || st.Role != domain.StreamRoleSubagent || st.TargetSessionID == "" {
+		return nil
+	}
+	payload.ChildStreamID = extStreamID
+	payload.Category = domain.ToolCallCategorySubagent
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	event.PayloadJSON = encoded
+	if payload.ToolCallID != "" && (st.ParentToolCallID == "" || st.ParentToolCallID == st.ID) {
+		st.ParentToolCallID = payload.ToolCallID
+		return &st
+	}
+	return nil
+}
+
 func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) error {
 	s.engine.commitPublishMu.Lock()
 	defer s.engine.commitPublishMu.Unlock()
@@ -111,12 +209,21 @@ func (s *driverSink) OnEvent(ctx context.Context, event domain.NewStreamEvent) e
 	}
 
 	isSecretMark := isSecretMarkEvent(event)
+	var linkedExternalStream *domain.Stream
+	if !isSecretMark && event.Kind == domain.StreamEventKindToolCall && event.StreamID == rootStreamID(s.sessionID) {
+		linkedExternalStream = s.linkExternalSubagentToolCallLocked(ctx, &event)
+	}
 	committed, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
 	if err != nil {
 		if isSecretMark {
 			s.engine.broker.InvalidateSession(s.sessionID, domain.ResyncReasonSeqGap)
 		}
 		return err
+	}
+	if linkedExternalStream != nil {
+		if ev, upsertErr := s.engine.store.UpsertStream(ctx, *linkedExternalStream); upsertErr == nil && ev != nil {
+			committed = append(committed, *ev)
+		}
 	}
 	invalidate := (isSecretMark && len(committed) > 0) || slices.ContainsFunc(committed, func(ev domain.StreamEvent) bool {
 		return ev.SecretMarkRecorded

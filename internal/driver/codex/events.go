@@ -33,7 +33,7 @@ func (s *Session) handleNotification(method string, params json.RawMessage) {
 	case "thread/closed":
 		s.onThreadClosed(ctx, params)
 	case "thread/settings/updated":
-		s.onThreadSettingsUpdated(params)
+		s.onThreadSettingsUpdated(ctx, params)
 	case "turn/started":
 		s.onTurnStarted(ctx, params)
 	case "turn/completed":
@@ -294,11 +294,15 @@ func (s *Session) onThreadStarted(ctx context.Context, params json.RawMessage) {
 	}
 
 	childModel := derefStr(n.Thread.Model)
+	childEffort := strings.TrimSpace(derefStr(n.Thread.ReasoningEffort))
+	if childEffort == "" {
+		childEffort = strings.TrimSpace(derefStr(n.Thread.Effort))
+	}
 	parentStreamID, ok := s.streamIDForThread(*n.Thread.ParentThreadID)
 	if !ok {
 		return
 	}
-	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, "")
+	s.registerSubagentStream(ctx, n.Thread.ID, parentStreamID, "", pickThreadTitle(n.Thread), childModel, childEffort, "")
 	s.seedObservedThreadModel(n.Thread.ID, childModel)
 }
 
@@ -813,6 +817,7 @@ func (s *Session) registerSubagentStream(
 	parentToolCallID string,
 	title string,
 	modelID string,
+	thinkingLevel string,
 	status domain.StreamStatus,
 ) {
 	// Never register the root session's own native thread as a subagent stream:
@@ -827,9 +832,19 @@ func (s *Session) registerSubagentStream(
 	if s.server != nil && !s.server.claim(s, childThreadID) {
 		return
 	}
+	modelID = strings.TrimSpace(modelID)
+	thinkingLevel = strings.TrimSpace(thinkingLevel)
 	now := time.Now().UTC()
 	s.eventMu.Lock()
 	s.streamByThread[childThreadID] = childThreadID
+	if obs := s.threadObserved[childThreadID]; obs != nil {
+		if modelID == "" {
+			modelID = strings.TrimSpace(obs.ModelID)
+		}
+		if thinkingLevel == "" {
+			thinkingLevel = strings.TrimSpace(obs.ThinkingLevel)
+		}
+	}
 	stream, exists := s.subagentStreams[childThreadID]
 	if !exists {
 		if title == "" {
@@ -843,6 +858,7 @@ func (s *Session) registerSubagentStream(
 			Title:          title,
 			Harness:        HarnessName,
 			ModelID:        modelID,
+			ThinkingLevel:  thinkingLevel,
 			Status:         domain.StreamStatusRunning,
 			StartedAt:      now,
 		}
@@ -856,8 +872,11 @@ func (s *Session) registerSubagentStream(
 			stream.Title = title
 		}
 	}
-	if stream.ModelID == "" {
+	if stream.ModelID == "" && modelID != "" {
 		stream.ModelID = modelID
+	}
+	if stream.ThinkingLevel == "" && thinkingLevel != "" {
+		stream.ThinkingLevel = thinkingLevel
 	}
 	// A spawn receipt can establish the parent link after a child has finished.
 	// An absent status leaves the last observed status and finish time intact.

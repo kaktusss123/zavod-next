@@ -2,13 +2,27 @@
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
   import Sparkles from "lucide-svelte/icons/sparkles";
   import { onDestroy, untrack } from "svelte";
-  import type { AttachmentRef, Stream, StreamEvent } from "../../gen/client.js";
+  import type {
+    AttachmentRef,
+    Capabilities,
+    NodeInfo,
+    Stream,
+    StreamEvent,
+  } from "../../gen/client.js";
   import {
     ActiveSeriesLabelTracker,
+    SubagentSeriesThrottleMap,
+    extractLatestRunningToolRef,
     toolBarHeightPx,
     type ActiveSeriesToolRef,
   } from "../../lib/activeToolSeries.js";
-  import { withAncestorStreamId } from "../../lib/childVerdict.js";
+  import {
+    formatShortStreamId,
+    formatStreamActiveActivity,
+    resolveChildRunSummary,
+    withAncestorStreamId,
+  } from "../../lib/childVerdict.js";
+  import { resolveSubagentMeta } from "../../lib/subagentMeta.js";
   import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import {
     formatMessageTime,
@@ -45,6 +59,7 @@
   } from "../../stores/readingState.svelte.js";
   import Badge from "../ui/Badge.svelte";
   import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
+  import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Icon from "../ui/Icon.svelte";
   import MarkdownBody from "../ui/MarkdownBody.svelte";
   import CompactionDivider from "./CompactionDivider.svelte";
@@ -322,6 +337,10 @@
     defaultActionGroupExpanded?: boolean;
     compact?: boolean;
     forceUnfold?: boolean;
+    capabilities?: readonly Capabilities[];
+    getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
+    hideLiveSubagentAction?: boolean;
     onFoldToggle?: (expanded: boolean) => void;
     onInspectSubagent?: (streamId: string) => void;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
@@ -345,6 +364,10 @@
     defaultActionGroupExpanded = false,
     compact = false,
     forceUnfold = false,
+    capabilities,
+    getNode,
+    getNodeDisplayName,
+    hideLiveSubagentAction = false,
     onFoldToggle,
     onInspectSubagent,
     onOpenFileLink,
@@ -367,9 +390,16 @@
   let lastFoldTurnId: string | null = null;
   let prevCanFoldWork = false;
   let prevExpandedPriorBySpan: Record<string, boolean> = {};
+  let displayedFeedSubagentActions = $state<Record<string, string>>({});
+  const feedSubagentThrottle = new SubagentSeriesThrottleMap({
+    onChange: (labels) => {
+      displayedFeedSubagentActions = labels;
+    },
+  });
 
   onDestroy(() => {
     clipboard.destroy();
+    feedSubagentThrottle.destroy();
   });
 
   function toggleReadBatch(batchId: string): void {
@@ -926,7 +956,234 @@
     if (!streamId) return undefined;
     return streams.find((s) => s.id === streamId);
   }
+
+  function collectSpanSubagents(
+    span: FoldSpan,
+  ): Array<{ readonly tool: XRayToolCall; readonly groupId: string }> {
+    const out: Array<{ readonly tool: XRayToolCall; readonly groupId: string }> = [];
+    for (const seg of span.segments) {
+      if (seg.kind !== "action_group") continue;
+      for (const act of seg.actions) {
+        if (act.kind === "tool_call" && isSubagentLaunchTool(act)) {
+          out.push({ tool: act, groupId: seg.id });
+        }
+      }
+    }
+    return out;
+  }
+
+  const visibleRunningFeedSubagentIds = $derived.by<string[]>(() => {
+    if (hideLiveSubagentAction || isOffline) return [];
+    const ids: string[] = [];
+    const seen: Record<string, true> = Object.create(null);
+    const addTool = (tool: XRayToolCall) => {
+      const id = tool.childStreamId;
+      if (!id || seen[id]) return;
+      const child = findStream(id);
+      if (child?.status !== "running") return;
+      seen[id] = true;
+      ids.push(id);
+    };
+    if (foldPartition) {
+      for (const span of foldPartition.spans) {
+        if (!isSpanExpanded(span)) {
+          for (const item of collectSpanSubagents(span)) {
+            addTool(item.tool);
+          }
+          continue;
+        }
+        for (const seg of span.segments) {
+          if (seg.kind !== "action_group" || isGroupExpanded(seg.id)) continue;
+          for (const act of seg.actions) {
+            if (act.kind === "tool_call" && isSubagentLaunchTool(act)) addTool(act);
+          }
+        }
+      }
+    } else {
+      for (const seg of turn.segments) {
+        if (seg.kind !== "action_group" || isGroupExpanded(seg.id)) continue;
+        for (const act of seg.actions) {
+          if (act.kind === "tool_call" && isSubagentLaunchTool(act)) addTool(act);
+        }
+      }
+    }
+    return ids;
+  });
+
+  $effect(() => {
+    const enabled = !hideLiveSubagentAction && !isOffline && visibleRunningFeedSubagentIds.length > 0;
+    const items = enabled
+      ? visibleRunningFeedSubagentIds.map((streamId) => {
+          const child = findStream(streamId);
+          if (!child || child.status !== "running") {
+            return { id: streamId, tool: null };
+          }
+          if (child.activeActivity) {
+            const mirrored = formatStreamActiveActivity(child);
+            return {
+              id: streamId,
+              tool: mirrored
+                ? {
+                    id: mirrored.id,
+                    label: mirrored.label,
+                    ...(child.activeActivity.startedAt
+                      ? { startedAt: child.activeActivity.startedAt }
+                      : {}),
+                  }
+                : null,
+            };
+          }
+          const evs = getStreamEvents ? getStreamEvents(streamId) : allEvents;
+          const summary = resolveChildRunSummary(child, evs, streams, {
+            ...(streamAddress?.sessionId ? { sessionId: streamAddress.sessionId } : {}),
+            isStale: isOffline,
+          });
+          return {
+            id: streamId,
+            tool: extractLatestRunningToolRef(summary),
+          };
+        })
+      : [];
+    untrack(() => {
+      feedSubagentThrottle.sync(items, enabled);
+    });
+  });
 </script>
+
+{#snippet subagentFeedCard(subTool: XRayToolCall, groupId: string)}
+  {@const child = findStream(subTool.childStreamId)}
+  {@const desc = extractSubagentDescriptor(subTool, child?.title)}
+  {@const childRunning = child?.status === "running"}
+  {@const rawRunning = subTool.status === "running" || childRunning}
+  {@const subRunning =
+    !isOffline &&
+    (childRunning || (subTool.status === "running" && isActiveTurn))}
+  {@const subPendingDialog = Boolean(child?.hasPendingDialog && subRunning)}
+  {@const subFailed =
+    subTool.status === "failed" || child?.status === "failed"}
+  {@const subInterrupted = child?.status === "interrupted"}
+  {@const subUnfinished = rawRunning && !subRunning}
+  {@const meta = child
+    ? resolveSubagentMeta(child, {
+        activeNodeId: streamAddress?.nodeId,
+        capabilities,
+        getNode,
+        getNodeDisplayName,
+      })
+    : null}
+  {@const shortId =
+    meta?.shortId ??
+    (subTool.childStreamId ? formatShortStreamId(subTool.childStreamId) : null)}
+  {@const liveAction =
+    !hideLiveSubagentAction && subRunning && subTool.childStreamId
+      ? (displayedFeedSubagentActions[subTool.childStreamId] ?? null)
+      : null}
+  <button
+    type="button"
+    data-testid="feed-subagent-card"
+    data-tool-call-id={subTool.id}
+    data-stream-id={subTool.childStreamId}
+    data-pending-dialog={subPendingDialog ? "true" : undefined}
+    onclick={() => {
+      if (subTool.childStreamId && onInspectSubagent) {
+        onInspectSubagent(subTool.childStreamId);
+      } else {
+        toggleGroup(groupId);
+      }
+    }}
+    class="flex w-full items-start gap-2.5 rounded-lg border border-border-default bg-bg-panel px-3 py-2 text-left transition-colors hover:border-border-strong hover:bg-bg-surface cursor-pointer"
+  >
+    <span class="mt-[0.3125rem] flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
+      {#if subPendingDialog}
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-warning animate-pulse"></span>
+      {:else if subRunning}
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-running animate-pulse"></span>
+      {:else if subFailed}
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-danger"></span>
+      {:else if subInterrupted}
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-warning"></span>
+      {:else if subUnfinished}
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full border border-status-warning-border bg-transparent"></span>
+      {:else}
+        <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-text-muted"></span>
+      {/if}
+    </span>
+    <span class="min-w-0 flex-1">
+      <span class="flex items-center gap-2">
+        <span class="truncate text-[0.8125rem] font-medium text-text-primary">
+          {desc.role}
+        </span>
+        <span class="ml-auto shrink-0 font-mono text-[0.6875rem] {subPendingDialog
+          ? 'text-status-warning-text'
+          : subRunning
+            ? 'text-status-running-text'
+            : subFailed
+              ? 'text-status-danger-text'
+              : subInterrupted || subUnfinished
+                ? 'text-status-warning-text'
+                : 'text-text-muted'}">
+          {subPendingDialog
+            ? "ждёт подтверждения"
+            : subRunning
+              ? "в работе"
+              : subFailed
+                ? "ошибка"
+                : subInterrupted
+                  ? "прервано"
+                  : subUnfinished
+                    ? "не завершено"
+                    : "готово"}
+        </span>
+      </span>
+      {#if meta?.isExternal || meta?.modelLabel || meta?.thinkingLevel || meta?.remoteNodeLabel || shortId}
+        <span
+          data-testid="feed-subagent-meta"
+          class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.71875rem] leading-[1.0625rem] text-text-muted"
+        >
+          {#if meta?.isExternal}
+            <span class="inline-flex shrink-0 items-center" aria-label={meta.harness}>
+              <ExecutorIcon harness={meta.harness} size={12} />
+            </span>
+          {/if}
+          {#if meta?.modelLabel}
+            <span class="truncate text-text-secondary">{meta.modelLabel}</span>
+          {/if}
+          {#if meta?.thinkingLevel}
+            {#if meta.modelLabel}
+              <span aria-hidden="true" class="text-text-faint">·</span>
+            {/if}
+            <span class="shrink-0 text-text-muted">{meta.thinkingLevel}</span>
+          {/if}
+          {#if meta?.remoteNodeLabel}
+            {#if meta.modelLabel || meta.thinkingLevel}
+              <span aria-hidden="true" class="text-text-faint">·</span>
+            {/if}
+            <span class="truncate text-text-muted">{meta.remoteNodeLabel}</span>
+          {/if}
+          {#if shortId}
+            {#if meta?.modelLabel || meta?.thinkingLevel || meta?.remoteNodeLabel}
+              <span aria-hidden="true" class="text-text-faint">·</span>
+            {/if}
+            <span class="shrink-0 rounded-sm bg-bg-active px-1.5 py-[1px] font-mono text-[0.6875rem] text-text-muted">
+              {shortId}
+            </span>
+          {/if}
+        </span>
+      {/if}
+      {#if liveAction}
+        <CrossfadeCaption
+          text={liveAction}
+          testId="feed-subagent-action"
+          class="mt-0.5 block font-mono text-[0.71875rem] leading-[1.0625rem] text-status-running-text"
+        />
+      {:else if desc.task}
+        <span class="mt-0.5 block truncate text-xs text-text-muted">
+          {desc.task}
+        </span>
+      {/if}
+    </span>
+  </button>
+{/snippet}
 
 <article
   bind:this={articleEl}
@@ -950,6 +1207,7 @@
     {@const startingFoldSpan = foldPartition?.spanByStartIndex[segIndex] ?? null}
     {#if startingFoldSpan}
       {@const spanExpanded = isSpanExpanded(startingFoldSpan)}
+      {@const foldedSubagents = !spanExpanded ? collectSpanSubagents(startingFoldSpan) : []}
       <!-- Span only this work phase's rows without reparenting focused controls or answer frames. -->
       <div
         class="fold-track"
@@ -966,6 +1224,13 @@
         >
           {foldSpanLabels[startingFoldSpan.id]}
         </button>
+        {#if !spanExpanded && foldedSubagents.length > 0}
+          <div class="mt-2 space-y-1.5" data-testid="folded-subagent-cards">
+            {#each foldedSubagents as sub (sub.tool.id)}
+              {@render subagentFeedCard(sub.tool, sub.groupId)}
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
     {#if showFoldDivider && foldPartition && segIndex === foldPartition.finalAssistantIndex}
@@ -1159,89 +1424,7 @@
         {#if !expanded && collapsedSubagents.length > 0}
           <div class="mt-2 space-y-1.5" data-testid="collapsed-subagent-cards">
             {#each collapsedSubagents as subTool (subTool.id)}
-              {@const child = findStream(subTool.childStreamId)}
-              {@const desc = extractSubagentDescriptor(subTool, child?.title)}
-              {@const childRunning = child?.status === "running"}
-              {@const rawRunning = subTool.status === "running" || childRunning}
-              {@const subRunning =
-                !isOffline &&
-                (childRunning || (subTool.status === "running" && isActiveTurn))}
-              {@const subPendingDialog = Boolean(child?.hasPendingDialog && subRunning)}
-              {@const subFailed =
-                subTool.status === "failed" || child?.status === "failed"}
-              {@const subInterrupted = child?.status === "interrupted"}
-              {@const subUnfinished = rawRunning && !subRunning}
-              {@const shortId = subTool.childStreamId
-                ? subTool.childStreamId.slice(-8)
-                : null}
-              <button
-                type="button"
-                data-testid="feed-subagent-card"
-                data-tool-call-id={subTool.id}
-                data-pending-dialog={subPendingDialog ? "true" : undefined}
-                onclick={() => {
-                  if (subTool.childStreamId && onInspectSubagent) {
-                    onInspectSubagent(subTool.childStreamId);
-                  } else {
-                    toggleGroup(segment.id);
-                  }
-                }}
-                class="flex w-full items-start gap-2.5 rounded-lg border border-border-default bg-bg-panel px-3 py-2 text-left transition-colors hover:border-border-strong hover:bg-bg-surface cursor-pointer"
-              >
-                <span class="mt-[0.3125rem] flex h-2 w-2 shrink-0 items-center justify-center" aria-hidden="true">
-                  {#if subPendingDialog}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-warning animate-pulse"></span>
-                  {:else if subRunning}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-running animate-pulse"></span>
-                  {:else if subFailed}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-danger"></span>
-                  {:else if subInterrupted}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-status-warning"></span>
-                  {:else if subUnfinished}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full border border-status-warning-border bg-transparent"></span>
-                  {:else}
-                    <span class="h-[0.4375rem] w-[0.4375rem] rounded-full bg-text-muted"></span>
-                  {/if}
-                </span>
-                <span class="min-w-0 flex-1">
-                  <span class="flex items-center gap-2">
-                    <span class="truncate text-[0.8125rem] font-medium text-text-primary">
-                      {desc.role}
-                    </span>
-                    {#if shortId}
-                      <span class="shrink-0 rounded-sm bg-bg-active px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-muted">
-                        {shortId}
-                      </span>
-                    {/if}
-                    <span class="ml-auto shrink-0 font-mono text-[0.6875rem] {subPendingDialog
-                      ? 'text-status-warning-text'
-                      : subRunning
-                        ? 'text-status-running-text'
-                        : subFailed
-                          ? 'text-status-danger-text'
-                          : subInterrupted || subUnfinished
-                            ? 'text-status-warning-text'
-                            : 'text-text-muted'}">
-                      {subPendingDialog
-                        ? "ждёт подтверждения"
-                        : subRunning
-                          ? "в работе"
-                          : subFailed
-                            ? "ошибка"
-                            : subInterrupted
-                              ? "прервано"
-                              : subUnfinished
-                                ? "не завершено"
-                                : "готово"}
-                    </span>
-                  </span>
-                  {#if desc.task}
-                    <span class="mt-0.5 block truncate text-xs text-text-muted">
-                      {desc.task}
-                    </span>
-                  {/if}
-                </span>
-              </button>
+              {@render subagentFeedCard(subTool, segment.id)}
             {/each}
           </div>
         {/if}

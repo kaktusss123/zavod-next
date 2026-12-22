@@ -45,11 +45,7 @@ type SessionRouter interface {
 
 // SubagentCoordinator manages parent-child external subagent streams and wake watchers.
 type SubagentCoordinator interface {
-	RegisterExternalSubagent(
-		ctx context.Context,
-		parentSessionID, targetNodeID, targetSessionID, title, harness, parentToolCallID string,
-		hasInitialPrompt bool,
-	) (string, error)
+	RegisterExternalSubagent(ctx context.Context, spec domain.ExternalSubagentSpec) (string, error)
 	MarkSubagentLaunchFailed(ctx context.Context, parentSessionID, streamID string) error
 	RewatchSubagent(ctx context.Context, parentSessionID, targetNodeID, targetSessionID string) (bool, error)
 }

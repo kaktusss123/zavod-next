@@ -587,9 +587,13 @@ func (s *Session) emitCollabAgentToolCall(ctx context.Context, threadID, streamI
 			if regStatus == domain.StreamStatusRunning {
 				regStatus = ""
 			}
-			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), regStatus)
+			itemEffort := strings.TrimSpace(derefStr(item.ReasoningEffort))
+			if itemEffort == "" {
+				itemEffort = strings.TrimSpace(derefStr(item.Effort))
+			}
+			s.registerSubagentStream(ctx, receiverID, streamID, item.ID, title, derefStr(item.Model), itemEffort, regStatus)
 		case status != "":
-			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", status)
+			s.registerSubagentStream(ctx, receiverID, streamID, "", "", "", "", status)
 		case (item.Tool == "closeAgent" || item.Tool == "close_agent") && completed && toolStatus == domain.ToolCallStatusCompleted:
 			s.interruptRunningSubagent(ctx, receiverID)
 		}
@@ -653,7 +657,11 @@ func (s *Session) emitSubAgentActivity(ctx context.Context, parentStreamID strin
 	if title == "" {
 		title = "Subagent"
 	}
-	s.registerSubagentStream(ctx, item.AgentThreadID, parentStreamID, item.ID, title, derefStr(item.Model), status)
+	itemEffort := strings.TrimSpace(derefStr(item.ReasoningEffort))
+	if itemEffort == "" {
+		itemEffort = strings.TrimSpace(derefStr(item.Effort))
+	}
+	s.registerSubagentStream(ctx, item.AgentThreadID, parentStreamID, item.ID, title, derefStr(item.Model), itemEffort, status)
 }
 
 func classifyCommandCategory(actions []commandActionWire) domain.ToolCallCategory {

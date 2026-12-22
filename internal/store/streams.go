@@ -44,17 +44,27 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			parentID = resolveStreamID(st.SessionID, parentID)
 		}
 		title := st.Title
+		activeActivity := st.ActiveActivity
+		if status != domain.StreamStatusRunning {
+			activeActivity = nil
+		}
 		if role == domain.StreamRoleSubagent && streamID != rootStreamID(st.SessionID) {
 			sanitized, err := s.sanitizeStreamForWriteTx(ctx, q, domain.Stream{
-				ID:        streamID,
-				SessionID: st.SessionID,
-				Role:      role,
-				Title:     title,
+				ID:             streamID,
+				SessionID:      st.SessionID,
+				Role:           role,
+				Title:          title,
+				ActiveActivity: activeActivity,
 			})
 			if err != nil {
 				return err
 			}
 			title = sanitized.Title
+			activeActivity = sanitized.ActiveActivity
+		}
+		activeActivityJSON, err := marshalStreamActiveActivity(activeActivity)
+		if err != nil {
+			return fmt.Errorf("marshal stream active_activity_json: %w", err)
 		}
 		shouldWakeSnooze := false
 		if role == domain.StreamRoleSubagent && status == domain.StreamStatusRunning && st.HasPendingDialog {
@@ -81,6 +91,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			Title:               title,
 			Harness:             st.Harness,
 			ModelID:             st.ModelID,
+			ThinkingLevel:       st.ThinkingLevel,
 			Status:              string(status),
 			StartedAt:           formatTime(startedAt),
 			FinishedAt:          ptrTimeToNull(st.FinishedAt),
@@ -88,6 +99,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			TargetSessionID:     st.TargetSessionID,
 			HasPendingDialog:    boolToInt64(st.HasPendingDialog),
 			WakeDeliveredTurnID: st.WakeDeliveredTurnID,
+			ActiveActivityJson:  activeActivityJSON,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -522,6 +534,31 @@ func (s *Store) ListExternalStreamsByParentTarget(
 	return out, nil
 }
 
+func marshalStreamActiveActivity(a *domain.StreamActiveActivity) (string, error) {
+	if a == nil || a.Kind == "" || a.ID == "" {
+		return "", nil
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func unmarshalStreamActiveActivity(raw string) (*domain.StreamActiveActivity, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var a domain.StreamActiveActivity
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return nil, err
+	}
+	if a.Kind == "" || a.ID == "" {
+		return nil, nil
+	}
+	return &a, nil
+}
+
 func streamFromRow(r db.Stream) (domain.Stream, error) {
 	startedAt, err := parseTime(r.StartedAt)
 	if err != nil {
@@ -530,6 +567,10 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 	finishedAt, err := nullTimeToPtr(r.FinishedAt)
 	if err != nil {
 		return domain.Stream{}, fmt.Errorf("parse stream finished_at: %w", err)
+	}
+	activeActivity, err := unmarshalStreamActiveActivity(r.ActiveActivityJson)
+	if err != nil {
+		return domain.Stream{}, fmt.Errorf("parse stream active_activity_json: %w", err)
 	}
 	return domain.Stream{
 		ID:                  r.ID,
@@ -540,6 +581,7 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 		Title:               r.Title,
 		Harness:             r.Harness,
 		ModelID:             r.ModelID,
+		ThinkingLevel:       r.ThinkingLevel,
 		Status:              domain.StreamStatus(r.Status),
 		StartedAt:           startedAt,
 		FinishedAt:          finishedAt,
@@ -547,6 +589,7 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 		TargetSessionID:     r.TargetSessionID,
 		HasPendingDialog:    r.HasPendingDialog != 0,
 		WakeDeliveredTurnID: r.WakeDeliveredTurnID,
+		ActiveActivity:      activeActivity,
 	}, nil
 }
 
@@ -616,7 +659,7 @@ func redactStreamEventPayloadIfSecret(
 			return raw, nil
 		}
 		sanitized := secrets.sanitizeStream(payload.Stream)
-		if sanitized.Title == payload.Stream.Title {
+		if sanitized.Title == payload.Stream.Title && sanitized.ActiveActivity.Equal(payload.Stream.ActiveActivity) {
 			return raw, nil
 		}
 		payload.Stream = sanitized

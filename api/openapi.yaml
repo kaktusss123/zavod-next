@@ -3511,6 +3511,26 @@ components:
           type: integer
           format: int64
 
+    StreamActiveActivity:
+      type: object
+      required: [kind, id]
+      description: Compact live activity mirrored from a running external subagent session.
+      properties:
+        kind:
+          type: string
+          enum: [tool_call, thinking]
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          $ref: '#/components/schemas/ToolCallCategory'
+        summary:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+
     Stream:
       type: object
       required: [id, sessionId, role, title, harness, status, startedAt]
@@ -3531,6 +3551,8 @@ components:
           type: string
         modelId:
           type: string
+        thinkingLevel:
+          type: string
         status:
           $ref: '#/components/schemas/StreamStatus'
         startedAt:
@@ -3548,6 +3570,8 @@ components:
         hasPendingDialog:
           type: boolean
           description: True while the linked external subagent session has at least one open confirmation or question dialog awaiting user attention.
+        activeActivity:
+          $ref: '#/components/schemas/StreamActiveActivity'
 
     AttachmentRef:
       type: object

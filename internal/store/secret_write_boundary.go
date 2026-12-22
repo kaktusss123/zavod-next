@@ -152,7 +152,7 @@ func (s *Store) prepareEventForWriteTx(
 			if sanitizeErr != nil {
 				return "", nil, "", false, sanitizeErr
 			}
-			if sanitized.Title != sp.Stream.Title {
+			if sanitized.Title != sp.Stream.Title || !sanitized.ActiveActivity.Equal(sp.Stream.ActiveActivity) {
 				sp.Stream = sanitized
 				encoded, marshalErr := json.Marshal(sp)
 				if marshalErr != nil {

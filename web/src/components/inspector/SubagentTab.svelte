@@ -24,8 +24,9 @@
     reconcileActiveSearchMatch,
     searchSessionTurns,
   } from "../../lib/sessionSearch.js";
-  import type { NodeInfo } from "../../gen/client.js";
+  import type { Capabilities, NodeInfo } from "../../gen/client.js";
   import type { ZavodApi } from "../../lib/api.js";
+  import { resolveSubagentMeta } from "../../lib/subagentMeta.js";
   import { isAddressedQuestionDialog } from "../../lib/dialogAnswers.js";
   import {
     hasVisibleDialogSurface,
@@ -39,9 +40,9 @@
   import type { SessionStore } from "../../stores/session.svelte.js";
   import DialogsPanel from "../feed/DialogsPanel.svelte";
   import StreamFeed from "../feed/StreamFeed.svelte";
-  import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import ExecutorIcon from "../ui/ExecutorIcon.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import SubagentListRow from "./SubagentListRow.svelte";
 
   interface Props {
     session: SessionStore;
@@ -49,7 +50,9 @@
     dialogStore?: DialogStore;
     composer?: ComposerStore;
     api?: ZavodApi;
+    capabilities?: readonly Capabilities[];
     getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
     isPhone?: boolean;
     readingState?: ReadingStateStore;
     active?: boolean;
@@ -63,7 +66,9 @@
     dialogStore,
     composer,
     api,
+    capabilities,
     getNode,
+    getNodeDisplayName,
     isPhone = false,
     readingState,
     active = true,
@@ -650,6 +655,12 @@
   {:else if selectedRun}
     {@const latest = selectedRun.latestOutcome}
     {@const latestTone = outcomeTone(latest.state, latest.verdict)}
+    {@const selectedMeta = resolveSubagentMeta(selectedRun.stream, {
+      activeNodeId: session.activeNodeId,
+      capabilities,
+      getNode,
+      getNodeDisplayName,
+    })}
     <div class="flex shrink-0 flex-col gap-1.5 border-b border-border-subtle bg-bg-panel px-[0.9375rem] pb-2.5 pt-1 text-xs">
       <div class="flex items-center justify-between gap-2">
         <button
@@ -716,9 +727,17 @@
           <Tooltip text={selectedRun.stream.id} placement="bottom">
             <span class="font-mono text-text-muted">{selectedRun.shortId}</span>
           </Tooltip>
-          {#if selectedRun.stream.modelId}
+          {#if selectedMeta.modelLabel}
             <span aria-hidden="true" class="text-text-faint">·</span>
-            <span class="truncate font-mono text-text-muted">{selectedRun.stream.modelId}</span>
+            <span class="truncate text-text-secondary">{selectedMeta.modelLabel}</span>
+          {/if}
+          {#if selectedMeta.thinkingLevel}
+            <span aria-hidden="true" class="text-text-faint">·</span>
+            <span class="shrink-0 text-text-muted">{selectedMeta.thinkingLevel}</span>
+          {/if}
+          {#if selectedMeta.remoteNodeLabel}
+            <span aria-hidden="true" class="text-text-faint">·</span>
+            <span class="truncate text-text-muted">{selectedMeta.remoteNodeLabel}</span>
           {/if}
           {#if selectedRun.parentLabel && selectedRun.parentLabel !== "основной поток"}
             <span aria-hidden="true" class="text-text-faint">·</span>
@@ -966,60 +985,22 @@
           </div>
           <div>
             {#each activeRuns as run (run.stream.id)}
-              {@const taskSnippet = run.turns[0]?.userMessages[0]?.text?.trim()}
+              {@const taskSnippet = run.turns[0]?.userMessages[0]?.text?.trim() ?? null}
               {@const duration = formatRunningDuration(run.stream.startedAt)}
               {@const isDup = Boolean(run.stream.title?.trim() && (activeLabelCounts[run.stream.title.trim()] ?? 0) > 1)}
-              <button
-                type="button"
-                data-testid="agent-row"
-                data-agent-row-id={run.stream.id}
-                data-stream-id={run.stream.id}
+              <SubagentListRow
+                {run}
+                mode="active"
+                {duration}
+                activeActionLabel={displayedAgentActionLabels[run.stream.id] ?? null}
+                {taskSnippet}
+                isDuplicateTitle={isDup}
+                activeNodeId={session.activeNodeId}
+                {capabilities}
+                {getNode}
+                {getNodeDisplayName}
                 onclick={() => openRun(run.stream.id)}
-                class="zavod-who-k zavod-plain-k"
-              >
-                <div class="flex items-baseline justify-between gap-2">
-                  <Tooltip text={run.stream.id} placement="top" class="min-w-0 flex-1">
-                    <span class="flex min-w-0 items-baseline gap-1.5">
-                      <strong class="truncate font-semibold text-text-primary">
-                        {run.stream.title || run.shortId}
-                      </strong>
-                      <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
-                        {run.shortId}
-                      </code>
-                    </span>
-                  </Tooltip>
-                  {#if run.stream.hasPendingDialog}
-                    <span
-                      data-testid="agent-row-pending-dialog"
-                      class="zavod-outcome-k shrink-0"
-                      data-tone="warning"
-                    >
-                      ждёт подтверждения
-                    </span>
-                  {:else if duration}
-                    <span class="shrink-0 text-xs tabular-nums text-text-secondary">
-                      {duration}
-                    </span>
-                  {/if}
-                </div>
-                {#if run.parentLabel && run.parentLabel !== "основной поток"}
-                  <div class="zavod-sub-k truncate">
-                    родитель: {run.parentLabel}
-                  </div>
-                {/if}
-                {#if taskSnippet}
-                  <p class="mt-0.5 line-clamp-2 text-xs leading-[1.0625rem] text-text-secondary">
-                    {taskSnippet}
-                  </p>
-                {/if}
-                {#if displayedAgentActionLabels[run.stream.id]}
-                  <CrossfadeCaption
-                    text={displayedAgentActionLabels[run.stream.id]}
-                    testId="subagent-running-action"
-                    class="mt-0.5 font-mono text-xs leading-[1.125rem] text-status-running-text"
-                  />
-                {/if}
-              </button>
+              />
             {/each}
           </div>
         </section>
@@ -1039,56 +1020,23 @@
               {@const tone = outcomeTone(outcome.state, outcome.verdict)}
               {@const duration = formatFinishedDuration(run.stream.startedAt, run.stream.finishedAt)}
               {@const isDup = Boolean(run.stream.title?.trim() && (finishedLabelCounts[run.stream.title.trim()] ?? 0) > 1)}
-              <button
-                type="button"
-                data-testid="agent-row"
-                data-agent-row-id={run.stream.id}
-                data-stream-id={run.stream.id}
+              <SubagentListRow
+                {run}
+                mode="finished"
+                {duration}
+                isDuplicateTitle={isDup}
+                activeNodeId={session.activeNodeId}
+                {capabilities}
+                {getNode}
+                {getNodeDisplayName}
+                outcomeTone={tone}
+                outcomeBadgeText={outcomeBadgeText(outcome.shortLabel, outcome.verdict)}
+                outcomeTooltip={outcome.label}
+                outcomeState={outcome.state}
+                outcomeVerdict={outcome.verdict}
+                outcomeSnippet={outcome.verdictDetail ?? outcome.snippet ?? outcome.reason ?? null}
                 onclick={() => openRun(run.stream.id)}
-                class="zavod-who-k zavod-plain-k"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <strong class="min-w-0 flex-1 truncate font-semibold text-text-primary">
-                    {run.stream.title || run.shortId}
-                  </strong>
-                  {#if outcome.state !== "observed" || outcome.verdict !== null}
-                    <Tooltip text={outcome.label} placement="left">
-                      <span
-                        data-testid="agent-row-outcome"
-                        data-outcome-label={outcome.label}
-                        class="zavod-outcome-k shrink-0"
-                        data-tone={tone}
-                      >
-                        {outcomeBadgeText(outcome.shortLabel, outcome.verdict)}
-                      </span>
-                    </Tooltip>
-                  {/if}
-                </div>
-                <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[0.6875rem] leading-[1rem] text-text-muted">
-                  <Tooltip text={run.stream.id} placement="top">
-                    <code class={isDup ? "zavod-id-dup" : "zavod-id-code"}>
-                      {run.shortId}
-                    </code>
-                  </Tooltip>
-                  {#if duration}
-                    <span aria-hidden="true" class="text-text-faint">·</span>
-                    <span class="shrink-0 tabular-nums text-text-muted">
-                      {duration}
-                    </span>
-                  {/if}
-                  {#if run.parentLabel && run.parentLabel !== "основной поток"}
-                    <span aria-hidden="true" class="text-text-faint">·</span>
-                    <span class="min-w-0 truncate">
-                      родитель: {run.parentLabel}
-                    </span>
-                  {/if}
-                </div>
-                {#if outcome.snippet || outcome.reason}
-                  <p class="zavod-sub-k mt-1 line-clamp-2">
-                    {outcome.verdictDetail ?? outcome.snippet ?? outcome.reason}
-                  </p>
-                {/if}
-              </button>
+              />
             {/each}
           </div>
         </section>
@@ -1157,48 +1105,6 @@
   .zavod-agents-root button:focus-visible {
     outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
-  }
-
-  .zavod-who-k {
-    display: block;
-    width: 100%;
-    padding: 0.375rem 0;
-    font-size: 0.8125rem;
-    border-radius: 0.25rem;
-  }
-
-  .zavod-who-k + .zavod-who-k {
-    border-top: 1px solid var(--zavod-border-subtle);
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
-  }
-
-  .zavod-sub-k {
-    display: block;
-    margin: 2px 0 0;
-    font-size: 0.75rem;
-    line-height: 1.0625rem;
-    color: var(--zavod-text-secondary);
-    overflow-wrap: anywhere;
-  }
-
-  .zavod-id-code {
-    flex: none;
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    line-height: 1rem;
-    color: var(--zavod-text-muted);
-  }
-
-  .zavod-id-dup {
-    flex: none;
-    border-radius: 3px;
-    background: var(--zavod-border-default);
-    padding: 0 0.3125rem;
-    font-family: var(--font-mono);
-    font-size: 0.6875rem;
-    line-height: 1rem;
-    color: var(--zavod-text-primary);
   }
 
   .zavod-outcome-k {

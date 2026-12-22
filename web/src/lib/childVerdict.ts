@@ -427,6 +427,50 @@ function evaluateOutcome(input: {
   };
 }
 
+export function formatStreamActiveActivity(
+  stream: Stream,
+): { readonly id: string; readonly label: string } | null {
+  const act = stream.activeActivity;
+  if (!act || !act.id) return null;
+  if (act.kind === "thinking") {
+    const cap = formatActiveThinkingCaption({
+      kind: "thinking",
+      id: act.id,
+      seq: 0,
+      text: act.summary ?? "",
+      finished: false,
+      createdAt: act.startedAt ?? stream.startedAt,
+    });
+    const label = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
+    return { id: act.id, label };
+  }
+  const name = act.name?.trim() || "tool";
+  const category = act.category ?? "other";
+  const summary = act.summary?.trim();
+  const cap = formatActiveActionCaption({
+    kind: "tool_call",
+    id: act.id,
+    seq: 0,
+    name,
+    category,
+    status: "running",
+    ...(act.startedAt ? { startedAt: act.startedAt } : {}),
+    ...(summary ? { summary } : {}),
+    outputTruncated: false,
+    createdAt: act.startedAt ?? stream.startedAt,
+    canonical: {
+      kind: "tool_call",
+      toolCallId: act.id,
+      name,
+      category,
+      status: "running",
+      ...(summary ? { summary } : {}),
+    },
+  });
+  const label = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
+  return { id: act.id, label };
+}
+
 /**
  * Resolves full run summary, per-turn outcomes, parent distinction, and
  * honest PASS/FAIL verdict for a known subagent stream.
@@ -541,6 +585,13 @@ export function resolveChildRunSummary(
         const cap = formatActiveActionCaption(lastAct);
         activeActionLabel = cap.detail ? `${cap.verb} ${cap.detail}` : cap.verb;
       }
+    }
+  }
+  if (!isStale && stream.status === "running" && !activeActionLabel) {
+    const mirrored = formatStreamActiveActivity(stream);
+    if (mirrored) {
+      activeActionId = mirrored.id;
+      activeActionLabel = mirrored.label;
     }
   }
 

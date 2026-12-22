@@ -12,7 +12,7 @@
   import Unlink2 from "lucide-svelte/icons/unlink-2";
   import X from "lucide-svelte/icons/x";
   import { getContext, onDestroy, tick, untrack } from "svelte";
-  import type { Schemas, WorkspaceView } from "../../gen/client.js";
+  import type { Capabilities, NodeInfo, Schemas, WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
     extractLatestRunningToolRef,
@@ -41,8 +41,8 @@
   import ProjectCloneTriggerIndicator from "../feed/ProjectCloneTriggerIndicator.svelte";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
-  import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import SubagentListRow from "./SubagentListRow.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
     paths: Object.freeze([]),
@@ -62,6 +62,9 @@
     session: SessionStore;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
+    capabilities?: readonly Capabilities[];
+    getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
     nodeDisplayName?: string;
     isPhone?: boolean;
     floating?: boolean;
@@ -81,6 +84,9 @@
     session,
     inspector,
     projectCatalog,
+    capabilities,
+    getNode,
+    getNodeDisplayName,
     nodeDisplayName = "",
     isPhone = false,
     floating = false,
@@ -144,6 +150,15 @@
         childOutcomes: outcomes,
       }),
     );
+  });
+
+  const runningAgentTitleCounts = $derived.by<Record<string, number>>(() => {
+    const counts: Record<string, number> = Object.create(null);
+    for (const run of runningAgentSummaries) {
+      const label = run.stream.title?.trim();
+      if (label) counts[label] = (counts[label] ?? 0) + 1;
+    }
+    return counts;
   });
 
   interface ProjectDiffStats {
@@ -1387,54 +1402,27 @@
         <div>
           {#each runningAgentSummaries as item (item.stream.id)}
             {@const duration = formatRunningAgentDuration(item.stream.startedAt)}
-            {@const taskSnippet = item.turns[0]?.userMessages[0]?.text?.trim()}
-            <button
-              type="button"
-              data-testid="work-running-agent-row"
-              data-stream-id={item.stream.id}
+            {@const taskSnippet = item.turns[0]?.userMessages[0]?.text?.trim() ?? null}
+            {@const isDup = Boolean(
+              item.stream.title?.trim() &&
+                (runningAgentTitleCounts[item.stream.title.trim()] ?? 0) > 1,
+            )}
+            <SubagentListRow
+              run={item}
+              mode="active"
+              {duration}
+              activeActionLabel={displayedAgentActionLabels[item.stream.id] ?? null}
+              {taskSnippet}
+              isDuplicateTitle={isDup}
+              activeNodeId={session.activeNodeId}
+              {capabilities}
+              {getNode}
+              {getNodeDisplayName}
+              rowTestId="work-running-agent-row"
+              actionTestId="work-running-agent-action"
+              pendingDialogTestId="work-running-agent-pending-dialog"
               onclick={() => onInspectSubagent?.(item.stream.id)}
-              class="zavod-who-k zavod-plain-k"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="flex min-w-0 items-center gap-1.5">
-                  <strong class="truncate font-medium text-text-primary">
-                    {item.stream.title || item.shortId}
-                  </strong>
-                  <span class="shrink-0 rounded-sm bg-bg-elevated px-1.5 py-[1px] font-mono text-[0.6875rem] text-text-secondary">
-                    {item.shortId}
-                  </span>
-                </span>
-                {#if item.stream.hasPendingDialog}
-                  <span
-                    data-testid="work-running-agent-pending-dialog"
-                    class="shrink-0 rounded-sm bg-status-warning-soft px-1.5 py-[1px] text-[0.6875rem] font-semibold text-status-warning-text"
-                  >
-                    ждёт подтверждения
-                  </span>
-                {:else if duration}
-                  <span class="shrink-0 text-xs tabular-nums text-text-muted">
-                    {duration}
-                  </span>
-                {/if}
-              </div>
-              {#if item.parentLabel && item.parentLabel !== "основной поток"}
-                <div class="zavod-sub-k mt-0.5 truncate">
-                  родитель: {item.parentLabel}
-                </div>
-              {/if}
-              {#if taskSnippet}
-                <p class="mt-0.5 line-clamp-2 text-xs leading-[1.0625rem] text-text-muted">
-                  {taskSnippet}
-                </p>
-              {/if}
-              {#if displayedAgentActionLabels[item.stream.id]}
-                <CrossfadeCaption
-                  text={displayedAgentActionLabels[item.stream.id]}
-                  testId="work-running-agent-action"
-                  class="mt-0.5 font-mono text-xs leading-[1.125rem] text-status-running-text"
-                />
-              {/if}
-            </button>
+            />
           {/each}
         </div>
       </section>
@@ -1618,20 +1606,6 @@
   .zavod-minus-k {
     color: var(--zavod-status-danger-text);
     font-variant-numeric: tabular-nums;
-  }
-
-  .zavod-who-k {
-    display: block;
-    width: 100%;
-    padding: 0.375rem 0;
-    font-size: 0.8125rem;
-    border-radius: 0.25rem;
-  }
-
-  .zavod-who-k + .zavod-who-k {
-    border-top: 1px solid var(--zavod-border-default);
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
   }
 
   @media (pointer: coarse) {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import type { Schemas } from "../../gen/client.js";
+  import type { Capabilities, NodeInfo, Schemas } from "../../gen/client.js";
   import {
     collectChildOutcomes,
     resolveChildRunSummary,
@@ -35,6 +35,9 @@
     session: SessionStore;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
+    capabilities?: readonly Capabilities[];
+    getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
     nodeDisplayName?: string;
     writeDisabledReason: string | null;
     sessionChangeRequests?: readonly Schemas["ChangeRequest"][];
@@ -49,6 +52,9 @@
     session,
     inspector,
     projectCatalog,
+    capabilities,
+    getNode,
+    getNodeDisplayName,
     nodeDisplayName = "",
     writeDisabledReason,
     sessionChangeRequests,
@@ -331,6 +337,9 @@
       {session}
       {inspector}
       {projectCatalog}
+      {capabilities}
+      {getNode}
+      {getNodeDisplayName}
       {nodeDisplayName}
       {writeDisabledReason}
       floating={true}
@@ -499,6 +508,9 @@
       <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <SubagentTab
           {session}
+          {capabilities}
+          {getNode}
+          {getNodeDisplayName}
           active={openPopover === "agents"}
           listOnly={true}
           onSelectRun={handleSelectSubagentFromPopover}

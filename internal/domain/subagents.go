@@ -2,6 +2,20 @@ package domain
 
 import "context"
 
+// ExternalSubagentSpec describes a newly created external subagent session to
+// mirror as a subagent stream on its parent session.
+type ExternalSubagentSpec struct {
+	ParentSessionID  string
+	TargetNodeID     string
+	TargetSessionID  string
+	Title            string
+	Harness          string
+	ModelID          string
+	ThinkingLevel    string
+	ParentToolCallID string
+	HasInitialPrompt bool
+}
+
 // SubagentWakeRequest asks the owning node to wake a parent session with a
 // completed subagent summary. WakeToken uniquely identifies the subagent turn
 // (or terminal event) so duplicate wake attempts stay idempotent.

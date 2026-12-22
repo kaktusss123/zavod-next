@@ -1,6 +1,14 @@
 import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Dialog, QueuedMessage, Stream, StreamEvent } from "../../gen/client.js";
+import type {
+  Capabilities,
+  Dialog,
+  NodeInfo,
+  QueuedMessage,
+  Stream,
+  StreamEvent,
+} from "../../gen/client.js";
+import { resolveChildRunSummary } from "../../lib/childVerdict.js";
 import { buildMinimapMarks } from "../../lib/minimap.js";
 import { searchSessionTurns } from "../../lib/sessionSearch.js";
 import {
@@ -14,6 +22,7 @@ import StatusBanners from "../feed/StatusBanners.svelte";
 import ToolCallRow from "../feed/ToolCallRow.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
 import SubagentTab from "../inspector/SubagentTab.svelte";
+import WorkspaceTab from "../inspector/WorkspaceTab.svelte";
 import {
   activateSession,
   createTestStores,
@@ -608,6 +617,311 @@ describe("Hidden subagent sessions, external inspector dialogs, and subagent_wak
       expect(onInspect).toHaveBeenCalledWith("ext:sub-3");
     } finally {
       unmount(comp);
+    }
+  });
+
+  it("keeps folded turn subagent cards visible across completion, renders unified metadata, and gates feed live action by right-panel visibility", async () => {
+    const localCaps: Capabilities[] = [
+      {
+        harness: "agy",
+        supportsSteer: true,
+        supportsThinking: true,
+        supportsNativeResume: true,
+        supportsSubagents: true,
+        dialogAnswerMode: "protocol_acked",
+        models: [
+          {
+            id: "gemini-4-neon",
+            displayName: "Gemini 4 Neon",
+            thinkingLevels: ["low", "medium", "high", "xhigh"],
+          },
+        ],
+        permissionModes: ["auto"],
+      },
+    ];
+    const remoteNode: NodeInfo = {
+      nodeId: "node-remote",
+      name: "mac-mini",
+      displayName: "Mac Mini",
+      role: "node",
+      state: "online",
+      nodeEpoch: "ep-r",
+      capabilities: [
+        {
+          harness: "codex",
+          supportsSteer: true,
+          supportsThinking: true,
+          supportsNativeResume: true,
+          supportsSubagents: true,
+          dialogAnswerMode: "written_to_stdin",
+          models: [
+            {
+              id: "gpt-6.3-astra",
+              displayName: "GPT-6.3 Astra",
+              thinkingLevels: ["medium", "high", "xhigh"],
+            },
+          ],
+          permissionModes: ["auto"],
+        },
+      ],
+    };
+
+    const rootStream = makeRootStream({ id: "sess-1:root", sessionId: "sess-1" });
+    const mcpStream: Stream = {
+      id: "ext:3066abd0",
+      sessionId: "sess-1",
+      parentStreamId: rootStream.id,
+      parentToolCallId: "tc-mcp-1",
+      role: "subagent",
+      title: "Arena · Playbooks UX",
+      harness: "codex",
+      modelId: "gpt-6.3-astra",
+      thinkingLevel: "xhigh",
+      status: "running",
+      startedAt: "2026-12-22T10:00:01Z",
+      targetNodeId: "node-remote",
+      targetSessionId: "3066abd0",
+      activeActivity: {
+        kind: "tool_call",
+        id: "child-tc-1",
+        name: "read_file",
+        category: "read",
+        summary: "web/src/components/feed/TurnCard.svelte",
+        startedAt: "2026-12-22T10:00:05Z",
+      },
+    };
+    const nativeStream: Stream = {
+      id: "agy-42e464c6",
+      sessionId: "sess-1",
+      parentStreamId: rootStream.id,
+      parentToolCallId: "tc-native-1",
+      role: "subagent",
+      title: "Design System Diff Reviewer",
+      harness: "agy",
+      modelId: "gemini-4-neon",
+      thinkingLevel: "high",
+      status: "completed",
+      startedAt: "2026-12-22T10:00:02Z",
+      finishedAt: "2026-12-22T10:01:02Z",
+    };
+
+    const events: StreamEvent[] = [
+      {
+        seq: 1,
+        sessionId: "sess-1",
+        streamId: rootStream.id,
+        turnId: "turn-1",
+        createdAt: "2026-12-22T10:00:00Z",
+        payload: { kind: "turn", status: "started" },
+      },
+      {
+        seq: 2,
+        sessionId: "sess-1",
+        streamId: rootStream.id,
+        turnId: "turn-1",
+        createdAt: "2026-12-22T10:00:00Z",
+        payload: { kind: "message", role: "user", text: "Run arena" },
+      },
+      {
+        seq: 3,
+        sessionId: "sess-1",
+        streamId: rootStream.id,
+        turnId: "turn-1",
+        createdAt: "2026-12-22T10:00:01Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-mcp-1",
+          name: "zavod/zavod_create_session",
+          category: "subagent",
+          status: "completed",
+          childStreamId: mcpStream.id,
+        },
+      },
+      {
+        seq: 4,
+        sessionId: "sess-1",
+        streamId: rootStream.id,
+        turnId: "turn-1",
+        createdAt: "2026-12-22T10:00:02Z",
+        payload: {
+          kind: "tool_call",
+          toolCallId: "tc-native-1",
+          name: "invoke_subagent",
+          category: "subagent",
+          status: "completed",
+          childStreamId: nativeStream.id,
+        },
+      },
+      {
+        seq: 5,
+        sessionId: "sess-1",
+        streamId: rootStream.id,
+        turnId: "turn-1",
+        createdAt: "2026-12-22T10:00:10Z",
+        payload: {
+          kind: "message",
+          role: "assistant",
+          text: "Launched both workers.",
+          messageId: "m-1",
+        },
+      },
+      {
+        seq: 6,
+        sessionId: "sess-1",
+        streamId: rootStream.id,
+        turnId: "turn-1",
+        createdAt: "2026-12-22T10:00:10Z",
+        payload: { kind: "turn", status: "completed" },
+      },
+    ];
+    const [turn] = projectStreamTurns(events, rootStream.id, { sessionId: "sess-1" });
+
+    // 1. With hideLiveSubagentAction=false (right rail hidden): folded turn keeps BOTH
+    //    running and completed cards visible below the fold toggle, with unified meta-line
+    //    and live green action for the running MCP worker.
+    const comp = mount(TurnCard, {
+      target: host,
+      props: {
+        turn,
+        streams: [rootStream, mcpStream, nativeStream],
+        allEvents: events,
+        streamAddress: { nodeId: "node-local", sessionId: "sess-1", streamId: rootStream.id },
+        capabilities: localCaps,
+        getNode: (id) => (id === "node-remote" ? remoteNode : undefined),
+        hideLiveSubagentAction: false,
+      },
+    });
+    try {
+      await flushAll();
+      const foldBtn = host.querySelector<HTMLButtonElement>('[data-testid="turn-summary-fold"]');
+      expect(foldBtn?.getAttribute("aria-expanded")).toBe("false");
+      const foldedCards = host.querySelectorAll<HTMLElement>(
+        '[data-testid="folded-subagent-cards"] [data-testid="feed-subagent-card"]',
+      );
+      expect(foldedCards).toHaveLength(2);
+
+      // MCP card has executor icon, resolved remote model displayName, thinkingLevel, remote node, shortId, and live action.
+      const mcpCard = foldedCards[0]!;
+      expect(mcpCard.querySelector('[data-executor-icon="codex"]')).not.toBeNull();
+      const mcpMeta = mcpCard.querySelector('[data-testid="feed-subagent-meta"]')?.textContent ?? "";
+      expect(mcpMeta).toContain("GPT-6.3 Astra");
+      expect(mcpMeta).toContain("xhigh");
+      expect(mcpMeta).toContain("Mac Mini");
+      expect(mcpMeta).toContain("3066abd0");
+      expect(mcpCard.querySelector('[data-testid="feed-subagent-action"]')?.textContent).toContain(
+        "Читаю TurnCard.svelte",
+      );
+
+      // Native completed card stays visible (no jump), has NO executor icon, shows model + thinking + shortId.
+      const nativeCard = foldedCards[1]!;
+      expect(nativeCard.querySelector("[data-executor-icon]")).toBeNull();
+      const nativeMeta = nativeCard.querySelector('[data-testid="feed-subagent-meta"]')?.textContent ?? "";
+      expect(nativeMeta).toContain("Gemini 4 Neon");
+      expect(nativeMeta).toContain("high");
+      expect(nativeMeta).toContain("42e464c6");
+      expect(nativeCard.textContent).toContain("готово");
+
+      // Expanding the fold removes folded-subagent-cards so cards are not duplicated.
+      foldBtn!.click();
+      await flushAll();
+      expect(host.querySelector('[data-testid="folded-subagent-cards"]')).toBeNull();
+      expect(host.querySelectorAll('[data-testid="feed-subagent-card"]')).toHaveLength(2);
+    } finally {
+      unmount(comp);
+    }
+
+    // 2. With hideLiveSubagentAction=true (right rail visible on desktop): live action is omitted in feed.
+    const desktopComp = mount(TurnCard, {
+      target: host,
+      props: {
+        turn,
+        streams: [rootStream, mcpStream, nativeStream],
+        allEvents: events,
+        streamAddress: { nodeId: "node-local", sessionId: "sess-1", streamId: rootStream.id },
+        capabilities: localCaps,
+        getNode: (id) => (id === "node-remote" ? remoteNode : undefined),
+        hideLiveSubagentAction: true,
+      },
+    });
+    try {
+      await flushAll();
+      expect(host.querySelector('[data-testid="feed-subagent-action"]')).toBeNull();
+      expect(host.querySelectorAll('[data-testid="feed-subagent-card"]')).toHaveLength(2);
+    } finally {
+      unmount(desktopComp);
+    }
+  });
+
+  it("projects mirrored activeActivity for external MCP subagents in childVerdict and Active Agents sidebar", async () => {
+    const stores = createTestStores();
+    const rootStream = makeRootStream({ id: "sess-1:root", sessionId: "sess-1" });
+    const extStream: Stream = {
+      id: "ext:7c38c8ac",
+      sessionId: "sess-1",
+      parentStreamId: rootStream.id,
+      role: "subagent",
+      title: "Arena · Playbooks UX",
+      harness: "agy",
+      modelId: "gemini-4-neon",
+      thinkingLevel: "high",
+      status: "running",
+      startedAt: "2026-12-22T10:00:00Z",
+      targetNodeId: "node-local",
+      targetSessionId: "7c38c8ac",
+      activeActivity: {
+        kind: "tool_call",
+        id: "tc-ext-read",
+        name: "read_file",
+        category: "read",
+        summary: "playbooks-arena-rubric.md",
+      },
+    };
+    activateSession(stores, [], { id: "sess-1", status: "idle" });
+    stores.session.streams = [rootStream, extStream];
+
+    const summary = resolveChildRunSummary(extStream, [], [rootStream, extStream], {
+      sessionId: "sess-1",
+    });
+    expect(summary.activeActionId).toBe("tc-ext-read");
+    expect(summary.activeActionLabel).toBe("Читаю playbooks-arena-rubric.md");
+
+    const wsComp = mount(WorkspaceTab, {
+      target: host,
+      props: {
+        session: stores.session,
+        inspector: stores.inspector,
+        writeDisabledReason: null,
+        active: true,
+        capabilities: [
+          {
+            harness: "agy",
+            supportsSteer: true,
+            supportsThinking: true,
+            supportsNativeResume: true,
+            supportsSubagents: true,
+            dialogAnswerMode: "protocol_acked",
+            models: [{ id: "gemini-4-neon", displayName: "Gemini 4 Neon", thinkingLevels: ["high"] }],
+            permissionModes: ["auto"],
+          },
+        ],
+      },
+    });
+    try {
+      await flushAll();
+      const row = host.querySelector<HTMLElement>('[data-testid="work-running-agent-row"]');
+      expect(row).not.toBeNull();
+      expect(row!.querySelector('[data-executor-icon="agy"]')).not.toBeNull();
+      const metaText = row!.querySelector('[data-testid="subagent-meta-line"]')?.textContent ?? "";
+      expect(metaText).toContain("Gemini 4 Neon");
+      expect(metaText).toContain("high");
+      expect(metaText).toContain("7c38c8ac");
+      // Same node as activeNodeId ("node-local"): must NOT repeat local node ID in meta line.
+      expect(metaText).not.toContain("node-local");
+      expect(row!.querySelector('[data-testid="work-running-agent-action"]')?.textContent?.trim()).toBe(
+        "Читаю playbooks-arena-rubric.md",
+      );
+    } finally {
+      unmount(wsComp);
     }
   });
 });

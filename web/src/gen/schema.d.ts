@@ -1613,6 +1613,17 @@ export interface components {
             /** Format: int64 */
             nextAfterSeq: number;
         };
+        /** @description Compact live activity mirrored from a running external subagent session. */
+        StreamActiveActivity: {
+            /** @enum {string} */
+            kind: "tool_call" | "thinking";
+            id: string;
+            name?: string;
+            category?: components["schemas"]["ToolCallCategory"];
+            summary?: string;
+            /** Format: date-time */
+            startedAt?: string;
+        };
         Stream: {
             id: string;
             sessionId: string;
@@ -1622,6 +1633,7 @@ export interface components {
             title: string;
             harness: string;
             modelId?: string;
+            thinkingLevel?: string;
             status: components["schemas"]["StreamStatus"];
             /** Format: date-time */
             startedAt: string;
@@ -1633,6 +1645,7 @@ export interface components {
             targetSessionId?: string;
             /** @description True while the linked external subagent session has at least one open confirmation or question dialog awaiting user attention. */
             hasPendingDialog?: boolean;
+            activeActivity?: components["schemas"]["StreamActiveActivity"];
         };
         AttachmentRef: {
             id: string;

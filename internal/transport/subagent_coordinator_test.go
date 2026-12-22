@@ -265,7 +265,15 @@ func TestSubagentCoordinatorLocalPendingDialogWakeSteerCascadeAndRewatch(t *test
 		t.Fatal(err)
 	}
 	child1ID := child1Res.Session.ID
-	stream1ID, err := srv.Subagents.RegisterExternalSubagent(ctx, parentID, "local-node", child1ID, "Analyzer Subagent", "codex", "tc-sub-1", true)
+	stream1ID, err := srv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID:  parentID,
+		TargetNodeID:     "local-node",
+		TargetSessionID:  child1ID,
+		Title:            "Analyzer Subagent",
+		Harness:          "codex",
+		ParentToolCallID: "tc-sub-1",
+		HasInitialPrompt: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,10 +372,16 @@ func TestSubagentCoordinatorLocalPendingDialogWakeSteerCascadeAndRewatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.Subagents.RegisterExternalSubagent(ctx, parentID, "local-node", child2Res.Session.ID, "Worker A", "codex", "", true); err != nil {
+	if _, err := srv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "local-node", TargetSessionID: child2Res.Session.ID,
+		Title: "Worker A", Harness: "codex", HasInitialPrompt: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.Subagents.RegisterExternalSubagent(ctx, parentID, "local-node", child3Res.Session.ID, "Worker B", "codex", "", true); err != nil {
+	if _, err := srv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "local-node", TargetSessionID: child3Res.Session.ID,
+		Title: "Worker B", Harness: "codex", HasInitialPrompt: true,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{child2Res.Session.ID, child3Res.Session.ID} {
@@ -455,7 +469,10 @@ func TestSubagentCoordinatorLocalPendingDialogWakeSteerCascadeAndRewatch(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream4ID, err := srv.Subagents.RegisterExternalSubagent(ctx, parentID, "local-node", child4Res.Session.ID, "Long Worker", "codex", "", true)
+	stream4ID, err := srv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "local-node", TargetSessionID: child4Res.Session.ID,
+		Title: "Long Worker", Harness: "codex", HasInitialPrompt: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,7 +648,10 @@ func TestSubagentCoordinatorCrossNodeReconnectAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("remote CreateSession subagent: %v", err)
 	}
-	streamID, err := hubSrv.Subagents.RegisterExternalSubagent(ctx, parentID, "remote-node", remoteSub.Session.ID, "Remote Worker", "codex", "", true)
+	streamID, err := hubSrv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "remote-node", TargetSessionID: remoteSub.Session.ID,
+		Title: "Remote Worker", Harness: "codex", HasInitialPrompt: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -687,7 +707,10 @@ func TestSubagentCoordinatorCrossNodeReconnectAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream2ID, err := hubSrv.Subagents.RegisterExternalSubagent(ctx, parentID, "remote-node", remoteSub2.Session.ID, "Remote Long Worker", "codex", "", true)
+	stream2ID, err := hubSrv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "remote-node", TargetSessionID: remoteSub2.Session.ID,
+		Title: "Remote Long Worker", Harness: "codex", HasInitialPrompt: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -840,7 +863,10 @@ func TestSubagentCoordinatorIgnoresDeliveryTurnEventsInSnapshotAndLiveStream(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveStreamID, err := srv.Subagents.RegisterExternalSubagent(ctx, parentID, "local-deliv", liveChild.Session.ID, "Live Child", "codex", "", true)
+	liveStreamID, err := srv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "local-deliv", TargetSessionID: liveChild.Session.ID,
+		Title: "Live Child", Harness: "codex", HasInitialPrompt: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1199,7 +1225,10 @@ func TestSubagentCoordinatorQueuedFollowUpRunsAndWakesBothTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	childID := childRes.Session.ID
-	streamID, err := srv.Subagents.RegisterExternalSubagent(ctx, parentID, "local-qfu", childID, "Queued Worker", "codex", "", true)
+	streamID, err := srv.Subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID: parentID, TargetNodeID: "local-qfu", TargetSessionID: childID,
+		Title: "Queued Worker", Harness: "codex", HasInitialPrompt: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1312,7 +1341,10 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := parent.Session.ID
-			stream, err := coord.RegisterExternalSubagent(ctx, root.Session.ID, "local", id, "Worker", "codex", "", true)
+			stream, err := coord.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+				ParentSessionID: root.Session.ID, TargetNodeID: "local", TargetSessionID: id,
+				Title: "Worker", Harness: "codex", HasInitialPrompt: true,
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1406,4 +1438,155 @@ func TestSubagentWakeSettlesAfterParentTurn(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSubagentCoordinatorMirrorsModelThinkingAndLiveActivity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	drv := newCoordTestDriver("codex")
+	st, eng := newCoordNode(t, "local-act", "Local", domain.NodeRoleLocal, drv)
+
+	router := transport.NewNodeRouter(eng, nil)
+	coord := transport.NewSubagentCoordinator(eng, router, nil, nil)
+	coord.SetActivityThrottle(60 * time.Millisecond)
+	if err := coord.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = coord.Close() }()
+
+	parent, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID: "parent-act",
+		Title:     "Parent",
+		Harness:   "codex",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
+		CommandID:       "child-act",
+		Title:           "Arena Worker",
+		Harness:         "codex",
+		ModelID:         "gpt-5.4",
+		ThinkingLevel:   "high",
+		Kind:            domain.SessionKindSubagent,
+		ParentNodeID:    "local-act",
+		ParentSessionID: parent.Session.ID,
+		SubagentDepth:   1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	childTurnCh := make(chan string, 1)
+	drv.mu.Lock()
+	drv.onSend = func(sessionID string, input domain.TurnInput, _ domain.DriverEventSink) {
+		if sessionID == child.Session.ID {
+			childTurnCh <- input.TurnID
+		}
+	}
+	drv.mu.Unlock()
+
+	streamID, err := coord.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+		ParentSessionID:  parent.Session.ID,
+		TargetNodeID:     "local-act",
+		TargetSessionID:  child.Session.ID,
+		Title:            child.Session.Title,
+		Harness:          child.Session.Harness,
+		ModelID:          child.Session.ModelID,
+		ThinkingLevel:    child.Session.ThinkingLevel,
+		HasInitialPrompt: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "child-send-1",
+		SessionID: child.Session.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "inspect files",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var childTurnID string
+	select {
+	case childTurnID = <-childTurnCh:
+	case <-ctx.Done():
+		t.Fatal("child turn did not start")
+	}
+	childSink := drv.sinkFor(child.Session.ID)
+	if childSink == nil {
+		t.Fatal("child sink missing")
+	}
+
+	// Emit observed runtimeSettings update (model/thinking) + first running tool call.
+	turnRaw, _ := json.Marshal(domain.TurnEventPayload{
+		Kind:   domain.StreamEventKindTurn,
+		Status: domain.TurnStatusStarted,
+		RuntimeSettings: &domain.RuntimeSettings{
+			Observed: &domain.ExecutionSettings{ModelID: "gpt-5.4-pro", ThinkingLevel: "xhigh"},
+			Scope:    domain.RuntimeSettingsScopeThread,
+		},
+	})
+	if err := childSink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID: "root", TurnID: childTurnID, Kind: domain.StreamEventKindTurn, PayloadJSON: turnRaw,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tc1Raw, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:       domain.StreamEventKindToolCall,
+		ToolCallID: "child-tc-1",
+		Name:       "read_file",
+		Category:   domain.ToolCallCategoryRead,
+		Status:     domain.ToolCallStatusRunning,
+		Summary:    "web/src/components/feed/TurnCard.svelte",
+	})
+	if err := childSink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID: "root", TurnID: childTurnID, Kind: domain.StreamEventKindToolCall, PayloadJSON: tc1Raw,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	waitCoord(t, 2*time.Second, "first tool activity and runtime settings mirrored", func() bool {
+		got, gErr := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return gErr == nil &&
+			got.ModelID == "gpt-5.4-pro" &&
+			got.ThinkingLevel == "xhigh" &&
+			got.ActiveActivity != nil &&
+			got.ActiveActivity.Kind == "tool_call" &&
+			got.ActiveActivity.ID == "child-tc-1" &&
+			got.ActiveActivity.Summary == "web/src/components/feed/TurnCard.svelte"
+	})
+
+	// Emit a second tool call within the throttle window; verify deferred flush catches it.
+	tc2Raw, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:       domain.StreamEventKindToolCall,
+		ToolCallID: "child-tc-2",
+		Name:       "grep",
+		Category:   domain.ToolCallCategorySearch,
+		Status:     domain.ToolCallStatusRunning,
+		Summary:    "zavod_create_session",
+	})
+	if err := childSink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID: "root", TurnID: childTurnID, Kind: domain.StreamEventKindToolCall, PayloadJSON: tc2Raw,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitCoord(t, 2*time.Second, "throttled second tool activity flushed", func() bool {
+		got, gErr := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return gErr == nil &&
+			got.ActiveActivity != nil &&
+			got.ActiveActivity.ID == "child-tc-2" &&
+			got.ActiveActivity.Summary == "zavod_create_session"
+	})
+
+	// Complete child turn -> ActiveActivity must be cleared when stream becomes terminal.
+	emitCoordAssistantAndComplete(t, childSink, child.Session.ID, childTurnID, "All done")
+	waitCoord(t, 2*time.Second, "completed stream clears active activity", func() bool {
+		got, gErr := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return gErr == nil && got.Status == domain.StreamStatusCompleted && got.ActiveActivity == nil
+	})
 }

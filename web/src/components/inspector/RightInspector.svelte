@@ -6,7 +6,7 @@
     projectSessionUsage,
     type ContextBand,
   } from "../../lib/usageMetrics.js";
-  import type { NodeInfo, Schemas } from "../../gen/client.js";
+  import type { Capabilities, NodeInfo, Schemas } from "../../gen/client.js";
   import type { ZavodApi } from "../../lib/api.js";
   import type { DiffMode } from "../../lib/diffFiles.js";
   import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
@@ -33,7 +33,9 @@
     dialogStore?: DialogStore;
     composer?: ComposerStore;
     api?: ZavodApi;
+    capabilities?: readonly Capabilities[];
     getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
     nodeDisplayName?: string;
@@ -57,7 +59,9 @@
     dialogStore,
     composer,
     api,
+    capabilities,
     getNode,
+    getNodeDisplayName,
     inspector,
     projectCatalog,
     nodeDisplayName = "",
@@ -207,6 +211,9 @@
           {session}
           {inspector}
           {projectCatalog}
+          {capabilities}
+          {getNode}
+          {getNodeDisplayName}
           {nodeDisplayName}
           {isPhone}
           {writeDisabledReason}
@@ -231,7 +238,9 @@
           {dialogStore}
           {composer}
           {api}
+          {capabilities}
           {getNode}
+          {getNodeDisplayName}
           {isPhone}
           {readingState}
           active={visibleTab === "subagent"}

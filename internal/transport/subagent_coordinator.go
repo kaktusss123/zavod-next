@@ -15,12 +15,14 @@ import (
 )
 
 const (
-	subagentWatchInitialBackoff = 200 * time.Millisecond
-	subagentWatchMaxBackoff     = 5 * time.Second
-	subagentCascadeStopTimeout  = 15 * time.Second
-	subagentWakeOpTimeout       = 15 * time.Second
-	subagentSummaryTailLimit    = 4
-	maxSubagentWakeSummaryRunes = 4000
+	subagentWatchInitialBackoff    = 200 * time.Millisecond
+	subagentWatchMaxBackoff        = 5 * time.Second
+	subagentCascadeStopTimeout     = 15 * time.Second
+	subagentWakeOpTimeout          = 15 * time.Second
+	subagentSummaryTailLimit       = 4
+	maxSubagentWakeSummaryRunes    = 4000
+	defaultActivityThrottle        = 4 * time.Second
+	maxSubagentActivitySummaryRune = 160
 )
 
 type subagentWatcherKey struct {
@@ -39,10 +41,11 @@ type subagentWatcher struct {
 // mirrors pending-dialog state onto the parent's stream row, delivers idempotent wake
 // messages when a subagent completes, and cascades parent stops to active children.
 type SubagentCoordinator struct {
-	host   domain.SubagentHostService
-	router *NodeRouter
-	peers  *peer.Hub
-	logger *slog.Logger
+	host             domain.SubagentHostService
+	router           *NodeRouter
+	peers            *peer.Hub
+	logger           *slog.Logger
+	activityThrottle time.Duration
 
 	mu         sync.Mutex
 	ctx        context.Context
@@ -66,13 +69,25 @@ func NewSubagentCoordinator(
 		logger = slog.Default()
 	}
 	return &SubagentCoordinator{
-		host:       host,
-		router:     router,
-		peers:      peers,
-		logger:     logger,
-		watchers:   make(map[subagentWatcherKey]*subagentWatcher),
-		peerOnline: make(map[string]chan struct{}),
+		host:             host,
+		router:           router,
+		peers:            peers,
+		logger:           logger,
+		activityThrottle: defaultActivityThrottle,
+		watchers:         make(map[subagentWatcherKey]*subagentWatcher),
+		peerOnline:       make(map[string]chan struct{}),
 	}
+}
+
+// SetActivityThrottle overrides the minimum interval between mirrored live
+// activity updates for external subagents.
+func (c *SubagentCoordinator) SetActivityThrottle(d time.Duration) {
+	if c == nil || d <= 0 {
+		return
+	}
+	c.mu.Lock()
+	c.activityThrottle = d
+	c.mu.Unlock()
 }
 
 // Start subscribes to peer online events and recovers watchers for any running external
@@ -169,23 +184,22 @@ func (c *SubagentCoordinator) peerOnlineSignal(nodeID string) <-chan struct{} {
 }
 
 // RegisterExternalSubagent records an external subagent stream in the parent session and
-// starts watching the child session when hasInitialPrompt is true.
+// starts watching the child session when spec.HasInitialPrompt is true.
 func (c *SubagentCoordinator) RegisterExternalSubagent(
 	ctx context.Context,
-	parentSessionID, targetNodeID, targetSessionID, title, harness, parentToolCallID string,
-	hasInitialPrompt bool,
+	spec domain.ExternalSubagentSpec,
 ) (string, error) {
 	if c == nil || c.host == nil {
 		return "", fmt.Errorf("%w: subagent coordinator is not configured", domain.ErrUnsupportedCapability)
 	}
-	parentSessionID = strings.TrimSpace(parentSessionID)
-	targetNodeID = strings.TrimSpace(targetNodeID)
-	targetSessionID = strings.TrimSpace(targetSessionID)
+	parentSessionID := strings.TrimSpace(spec.ParentSessionID)
+	targetNodeID := strings.TrimSpace(spec.TargetNodeID)
+	targetSessionID := strings.TrimSpace(spec.TargetSessionID)
 	if parentSessionID == "" || targetSessionID == "" {
 		return "", fmt.Errorf("%w: parentSessionId and targetSessionId are required", domain.ErrBadRequest)
 	}
 	streamID := "ext:" + targetSessionID
-	parentToolCallID = strings.TrimSpace(parentToolCallID)
+	parentToolCallID := strings.TrimSpace(spec.ParentToolCallID)
 	if parentToolCallID == "" {
 		parentToolCallID = streamID
 	}
@@ -193,7 +207,7 @@ func (c *SubagentCoordinator) RegisterExternalSubagent(
 	now := time.Now().UTC()
 	status := domain.StreamStatusRunning
 	var finishedAt *time.Time
-	if !hasInitialPrompt {
+	if !spec.HasInitialPrompt {
 		status = domain.StreamStatusCompleted
 		finishedAt = &now
 	}
@@ -204,8 +218,10 @@ func (c *SubagentCoordinator) RegisterExternalSubagent(
 		ParentStreamID:   parentSessionID + ":root",
 		ParentToolCallID: parentToolCallID,
 		Role:             domain.StreamRoleSubagent,
-		Title:            strings.TrimSpace(title),
-		Harness:          strings.TrimSpace(harness),
+		Title:            strings.TrimSpace(spec.Title),
+		Harness:          strings.TrimSpace(spec.Harness),
+		ModelID:          strings.TrimSpace(spec.ModelID),
+		ThinkingLevel:    strings.TrimSpace(spec.ThinkingLevel),
 		Status:           status,
 		StartedAt:        now,
 		FinishedAt:       finishedAt,
@@ -215,7 +231,7 @@ func (c *SubagentCoordinator) RegisterExternalSubagent(
 	if err := c.host.UpsertExternalStream(ctx, st); err != nil {
 		return "", err
 	}
-	if hasInitialPrompt {
+	if spec.HasInitialPrompt {
 		c.startWatcher(st)
 	}
 	return streamID, nil
@@ -238,6 +254,7 @@ func (c *SubagentCoordinator) MarkSubagentLaunchFailed(ctx context.Context, pare
 	now := time.Now().UTC()
 	st.Status = domain.StreamStatusFailed
 	st.HasPendingDialog = false
+	st.ActiveActivity = nil
 	st.FinishedAt = &now
 	return c.host.UpsertExternalStream(ctx, st)
 }
@@ -375,6 +392,7 @@ func (c *SubagentCoordinator) OnParentStopped(parentSessionID string) {
 					now := time.Now().UTC()
 					cur.Status = domain.StreamStatusInterrupted
 					cur.HasPendingDialog = false
+					cur.ActiveActivity = nil
 					if cur.FinishedAt == nil {
 						cur.FinishedAt = &now
 					}
@@ -510,18 +528,179 @@ func (c *SubagentCoordinator) watchUntilTerminal(
 		return nil, true, nil
 	}
 
-	openDialogs, term := inspectSubagentSnapshot(init.Snapshot, rootStreamID, curStream.WakeDeliveredTurnID)
-	c.syncPendingDialog(watchCtx, curStream, len(openDialogs) > 0)
-	if term != nil {
-		return term, false, nil
+	snapInfo := inspectSubagentSnapshot(init.Snapshot, rootStreamID, curStream.WakeDeliveredTurnID)
+	if snapInfo.term != nil {
+		c.syncStreamMetadata(watchCtx, curStream, snapInfo.modelID, snapInfo.thinkingLevel, len(snapInfo.openDialogs) > 0, nil)
+		return snapInfo.term, false, nil
 	}
+	c.syncStreamMetadata(
+		watchCtx,
+		curStream,
+		snapInfo.modelID,
+		snapInfo.thinkingLevel,
+		len(snapInfo.openDialogs) > 0,
+		snapInfo.activity.current(),
+	)
 
 	waitingOnQueue := isTerminalChildSessionStatus(init.Snapshot.Session.Status) && hasActiveQueuedMessages(init.Snapshot.Queue)
-	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, openDialogs, waitingOnQueue)
+	term, subErr := c.consumeLiveEvents(watchCtx, sub, rootStreamID, curStream, snapInfo.openDialogs, &snapInfo.activity, waitingOnQueue)
 	if term != nil {
 		return term, false, nil
 	}
 	return nil, errors.Is(subErr, domain.ErrNodeOffline), subErr
+}
+
+type subagentActivityTracker struct {
+	runningTools []domain.StreamActiveActivity
+	lastTool     *domain.StreamActiveActivity
+	lastThinking *domain.StreamActiveActivity
+}
+
+func (t *subagentActivityTracker) reset() {
+	t.runningTools = nil
+	t.lastTool = nil
+	t.lastThinking = nil
+}
+
+func (t *subagentActivityTracker) current() *domain.StreamActiveActivity {
+	if len(t.runningTools) > 0 {
+		cp := t.runningTools[len(t.runningTools)-1]
+		return &cp
+	}
+	if t.lastThinking != nil {
+		cp := *t.lastThinking
+		return &cp
+	}
+	if t.lastTool != nil {
+		cp := *t.lastTool
+		return &cp
+	}
+	return nil
+}
+
+func (t *subagentActivityTracker) observeToolCall(ev domain.StreamEvent, p domain.ToolCallEventPayload) {
+	if p.ToolCallID == "" {
+		return
+	}
+	t.lastThinking = nil
+	startedAt := p.StartedAt
+	if startedAt == nil && !ev.CreatedAt.IsZero() {
+		ts := ev.CreatedAt
+		startedAt = &ts
+	}
+	act := domain.StreamActiveActivity{
+		Kind:      "tool_call",
+		ID:        p.ToolCallID,
+		Name:      strings.TrimSpace(p.Name),
+		Category:  p.Category,
+		Summary:   compactActivitySummary(p.Summary, maxSubagentActivitySummaryRune),
+		StartedAt: startedAt,
+	}
+	if p.Status == domain.ToolCallStatusRunning {
+		for i := range t.runningTools {
+			if t.runningTools[i].ID == act.ID {
+				if act.Summary == "" {
+					act.Summary = t.runningTools[i].Summary
+				}
+				if act.StartedAt == nil {
+					act.StartedAt = t.runningTools[i].StartedAt
+				}
+				t.runningTools[i] = act
+				cp := act
+				t.lastTool = &cp
+				return
+			}
+		}
+		t.runningTools = append(t.runningTools, act)
+		cp := act
+		t.lastTool = &cp
+		return
+	}
+	for i := range t.runningTools {
+		if t.runningTools[i].ID == act.ID {
+			if act.Summary == "" {
+				act.Summary = t.runningTools[i].Summary
+			}
+			t.runningTools = append(t.runningTools[:i], t.runningTools[i+1:]...)
+			break
+		}
+	}
+	cp := act
+	t.lastTool = &cp
+}
+
+func (t *subagentActivityTracker) observeThinking(ev domain.StreamEvent, p domain.ThinkingEventPayload) {
+	if p.Finished {
+		t.lastThinking = nil
+		return
+	}
+	line := firstThinkingSummaryLine(p.Text, maxSubagentActivitySummaryRune)
+	if t.lastThinking != nil {
+		if t.lastThinking.Summary == "" && line != "" {
+			t.lastThinking.Summary = line
+		}
+		return
+	}
+	var startedAt *time.Time
+	if !ev.CreatedAt.IsZero() {
+		ts := ev.CreatedAt
+		startedAt = &ts
+	}
+	t.lastThinking = &domain.StreamActiveActivity{
+		Kind:      "thinking",
+		ID:        fmt.Sprintf("think-%d", ev.Seq),
+		Summary:   line,
+		StartedAt: startedAt,
+	}
+}
+
+func compactActivitySummary(raw string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(raw), " ")
+	if collapsed == "" {
+		return ""
+	}
+	truncated, _ := truncateSubagentRunes(collapsed, maxRunes)
+	return truncated
+}
+
+func firstThinkingSummaryLine(raw string, maxRunes int) string {
+	for line := range strings.SplitSeq(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		trimmed = strings.TrimLeft(trimmed, "#*-•> ")
+		trimmed = strings.Trim(trimmed, "*")
+		trimmed = strings.TrimSpace(trimmed)
+		if trimmed != "" {
+			return compactActivitySummary(trimmed, maxRunes)
+		}
+	}
+	return ""
+}
+
+func extractRuntimeSettingsModelAndThinking(rs *domain.RuntimeSettings) (string, string) {
+	if rs == nil {
+		return "", ""
+	}
+	var modelID, thinking string
+	for _, src := range []*domain.ExecutionSettings{rs.Observed, rs.Sent, rs.Launch} {
+		if src == nil {
+			continue
+		}
+		if modelID == "" {
+			modelID = strings.TrimSpace(src.ModelID)
+		}
+		if thinking == "" {
+			thinking = strings.TrimSpace(src.ThinkingLevel)
+		}
+	}
+	return modelID, thinking
+}
+
+type subagentSnapshotInspection struct {
+	openDialogs   map[string]struct{}
+	term          *subagentTerminalEvent
+	modelID       string
+	thinkingLevel string
+	activity      subagentActivityTracker
 }
 
 func waitReconnectBackoff(ctx context.Context, onlineCh <-chan struct{}, backoff time.Duration) time.Duration {
@@ -545,11 +724,25 @@ func inspectSubagentSnapshot(
 	snap *domain.SessionSnapshot,
 	rootStreamID string,
 	wakeDeliveredTurnID string,
-) (map[string]struct{}, *subagentTerminalEvent) {
+) subagentSnapshotInspection {
 	openDialogs := make(map[string]struct{})
 	for _, d := range snap.Dialogs {
 		if isOpenDialogState(d.State) {
 			openDialogs[d.RequestID] = struct{}{}
+		}
+	}
+
+	modelID := strings.TrimSpace(snap.Session.ModelID)
+	thinkingLevel := strings.TrimSpace(snap.Session.ThinkingLevel)
+	for _, st := range snap.Streams {
+		if isSubagentRootStream(st.ID, rootStreamID) {
+			if modelID == "" {
+				modelID = strings.TrimSpace(st.ModelID)
+			}
+			if thinkingLevel == "" {
+				thinkingLevel = strings.TrimSpace(st.ThinkingLevel)
+			}
+			break
 		}
 	}
 
@@ -558,39 +751,73 @@ func inspectSubagentSnapshot(
 		lastTurnToken  string
 		lastTurnStatus domain.TurnStatus
 		lastTurnErr    string
+		activity       subagentActivityTracker
 	)
 	for _, ev := range snap.Events {
-		if ev.Kind != domain.StreamEventKindTurn || !isSubagentRootStream(ev.StreamID, rootStreamID) {
+		if !isSubagentRootStream(ev.StreamID, rootStreamID) {
 			continue
 		}
-		var p domain.TurnEventPayload
-		if json.Unmarshal(ev.PayloadJSON, &p) != nil || isDeliveryTurnEvent(p) {
-			continue
+		switch ev.Kind {
+		case domain.StreamEventKindToolCall:
+			var p domain.ToolCallEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+				activity.observeToolCall(ev, p)
+			}
+		case domain.StreamEventKindThinking:
+			var p domain.ThinkingEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+				activity.observeThinking(ev, p)
+			}
+		case domain.StreamEventKindTurn:
+			var p domain.TurnEventPayload
+			if json.Unmarshal(ev.PayloadJSON, &p) != nil || isDeliveryTurnEvent(p) {
+				continue
+			}
+			if m, th := extractRuntimeSettingsModelAndThinking(p.RuntimeSettings); m != "" || th != "" {
+				if m != "" {
+					modelID = m
+				}
+				if th != "" {
+					thinkingLevel = th
+				}
+			}
+			if p.Status == domain.TurnStatusStarted {
+				activity.reset()
+			} else if isTerminalTurnStatus(p.Status) {
+				activity.reset()
+			}
+			token := ev.TurnID
+			if token == "" {
+				token = fmt.Sprintf("seq:%d", ev.Seq)
+			}
+			lastTurnSeq = ev.Seq
+			lastTurnToken = token
+			lastTurnStatus = p.Status
+			lastTurnErr = firstNonEmpty(p.ErrorMessage, p.ErrorCode)
 		}
-		token := ev.TurnID
-		if token == "" {
-			token = fmt.Sprintf("seq:%d", ev.Seq)
-		}
-		lastTurnSeq = ev.Seq
-		lastTurnToken = token
-		lastTurnStatus = p.Status
-		lastTurnErr = firstNonEmpty(p.ErrorMessage, p.ErrorCode)
 	}
 
+	res := subagentSnapshotInspection{
+		openDialogs:   openDialogs,
+		modelID:       modelID,
+		thinkingLevel: thinkingLevel,
+		activity:      activity,
+	}
 	if !isTerminalTurnStatus(lastTurnStatus) ||
 		lastTurnToken == "" ||
 		!isTerminalChildSessionStatus(snap.Session.Status) {
-		return openDialogs, nil
+		return res
 	}
 	if lastTurnToken == wakeDeliveredTurnID &&
 		(hasActiveQueuedMessages(snap.Queue) || hasPendingTurnAfterSeq(snap.Events, rootStreamID, lastTurnSeq, lastTurnToken)) {
-		return openDialogs, nil
+		return res
 	}
-	return openDialogs, &subagentTerminalEvent{
+	res.term = &subagentTerminalEvent{
 		turnStatus: lastTurnStatus,
 		wakeToken:  lastTurnToken,
 		errDetail:  lastTurnErr,
 	}
+	return res
 }
 
 func (c *SubagentCoordinator) consumeLiveEvents(
@@ -599,14 +826,83 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 	rootStreamID string,
 	curStream *domain.Stream,
 	openDialogs map[string]struct{},
+	activity *subagentActivityTracker,
 	waitingOnQueue bool,
 ) (*subagentTerminalEvent, error) {
+	c.mu.Lock()
+	throttle := c.activityThrottle
+	c.mu.Unlock()
+	if throttle <= 0 {
+		throttle = defaultActivityThrottle
+	}
+	var (
+		lastActivitySync time.Time
+		pendingActivity  *domain.StreamActiveActivity
+		hasPendingAct    bool
+		flushTimer       *time.Timer
+		flushCh          <-chan time.Time
+	)
+	if curStream.ActiveActivity != nil {
+		lastActivitySync = time.Now()
+	}
+	stopFlushTimer := func() {
+		if flushTimer != nil {
+			if !flushTimer.Stop() {
+				select {
+				case <-flushTimer.C:
+				default:
+				}
+			}
+			flushTimer = nil
+			flushCh = nil
+		}
+	}
+	defer stopFlushTimer()
+
+	scheduleActivity := func(next *domain.StreamActiveActivity) {
+		if curStream.ActiveActivity.Equal(next) {
+			hasPendingAct = false
+			pendingActivity = nil
+			stopFlushTimer()
+			return
+		}
+		now := time.Now()
+		if curStream.ActiveActivity == nil || lastActivitySync.IsZero() || now.Sub(lastActivitySync) >= throttle {
+			hasPendingAct = false
+			pendingActivity = nil
+			stopFlushTimer()
+			c.syncActiveActivity(watchCtx, curStream, next)
+			lastActivitySync = now
+			return
+		}
+		pendingActivity = next
+		hasPendingAct = true
+		if flushTimer == nil {
+			wait := throttle - now.Sub(lastActivitySync)
+			if wait < time.Millisecond {
+				wait = time.Millisecond
+			}
+			flushTimer = time.NewTimer(wait)
+			flushCh = flushTimer.C
+		}
+	}
+
 	for {
 		select {
 		case <-watchCtx.Done():
 			return nil, watchCtx.Err()
 		case <-sub.Resync():
 			return nil, sub.Err()
+		case <-flushCh:
+			flushTimer = nil
+			flushCh = nil
+			if hasPendingAct {
+				next := pendingActivity
+				hasPendingAct = false
+				pendingActivity = nil
+				c.syncActiveActivity(watchCtx, curStream, next)
+				lastActivitySync = time.Now()
+			}
 		case ev, ok := <-sub.Events():
 			if !ok {
 				return nil, sub.Err()
@@ -618,6 +914,24 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 				if waitingOnQueue {
 					return nil, nil
 				}
+			case domain.StreamEventKindSession:
+				var p domain.SessionEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+					nextModel := strings.TrimSpace(p.Session.ModelID)
+					nextThinking := strings.TrimSpace(p.Session.ThinkingLevel)
+					if (nextModel != "" && nextModel != curStream.ModelID) ||
+						(nextThinking != "" && nextThinking != curStream.ThinkingLevel) {
+						act := curStream.ActiveActivity
+						if hasPendingAct {
+							act = pendingActivity
+							hasPendingAct = false
+							pendingActivity = nil
+							stopFlushTimer()
+							lastActivitySync = time.Now()
+						}
+						c.syncStreamMetadata(watchCtx, curStream, nextModel, nextThinking, len(openDialogs) > 0, act)
+					}
+				}
 			case domain.StreamEventKindDialog:
 				var p domain.DialogEventPayload
 				if json.Unmarshal(ev.PayloadJSON, &p) == nil && p.Dialog.RequestID != "" {
@@ -628,12 +942,39 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 					}
 					c.syncPendingDialog(watchCtx, curStream, len(openDialogs) > 0)
 				}
+			case domain.StreamEventKindToolCall:
+				if !isSubagentRootStream(ev.StreamID, rootStreamID) {
+					continue
+				}
+				var p domain.ToolCallEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+					activity.observeToolCall(ev, p)
+					scheduleActivity(activity.current())
+				}
+			case domain.StreamEventKindThinking:
+				if !isSubagentRootStream(ev.StreamID, rootStreamID) {
+					continue
+				}
+				var p domain.ThinkingEventPayload
+				if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+					activity.observeThinking(ev, p)
+					scheduleActivity(activity.current())
+				}
 			case domain.StreamEventKindTurn:
 				if !isSubagentRootStream(ev.StreamID, rootStreamID) {
 					continue
 				}
 				var p domain.TurnEventPayload
 				if json.Unmarshal(ev.PayloadJSON, &p) != nil || isDeliveryTurnEvent(p) {
+					continue
+				}
+				if m, th := extractRuntimeSettingsModelAndThinking(p.RuntimeSettings); m != "" || th != "" {
+					if (m != "" && m != curStream.ModelID) || (th != "" && th != curStream.ThinkingLevel) {
+						c.syncStreamMetadata(watchCtx, curStream, m, th, len(openDialogs) > 0, curStream.ActiveActivity)
+					}
+				}
+				if p.Status == domain.TurnStatusStarted {
+					activity.reset()
 					continue
 				}
 				if !isTerminalTurnStatus(p.Status) {
@@ -653,6 +994,60 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 				}, nil
 			}
 		}
+	}
+}
+
+func (c *SubagentCoordinator) syncStreamMetadata(
+	ctx context.Context,
+	curStream *domain.Stream,
+	modelID, thinkingLevel string,
+	hasPending bool,
+	activeActivity *domain.StreamActiveActivity,
+) {
+	changed := false
+	if modelID = strings.TrimSpace(modelID); modelID != "" && curStream.ModelID != modelID {
+		curStream.ModelID = modelID
+		changed = true
+	}
+	if thinkingLevel = strings.TrimSpace(thinkingLevel); thinkingLevel != "" && curStream.ThinkingLevel != thinkingLevel {
+		curStream.ThinkingLevel = thinkingLevel
+		changed = true
+	}
+	if curStream.HasPendingDialog != hasPending {
+		curStream.HasPendingDialog = hasPending
+		changed = true
+	}
+	if curStream.Status == domain.StreamStatusRunning && !curStream.ActiveActivity.Equal(activeActivity) {
+		curStream.ActiveActivity = activeActivity
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	opCtx, cancel := context.WithTimeout(ctx, subagentWakeOpTimeout)
+	defer cancel()
+	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		c.logger.Warn("sync external subagent stream state failed",
+			"parentSessionId", curStream.SessionID,
+			"streamId", curStream.ID,
+			"err", err,
+		)
+	}
+}
+
+func (c *SubagentCoordinator) syncActiveActivity(ctx context.Context, curStream *domain.Stream, activeActivity *domain.StreamActiveActivity) {
+	if curStream.Status != domain.StreamStatusRunning || curStream.ActiveActivity.Equal(activeActivity) {
+		return
+	}
+	curStream.ActiveActivity = activeActivity
+	opCtx, cancel := context.WithTimeout(ctx, subagentWakeOpTimeout)
+	defer cancel()
+	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil && !errors.Is(err, domain.ErrNotFound) {
+		c.logger.Warn("sync external subagent active activity failed",
+			"parentSessionId", curStream.SessionID,
+			"streamId", curStream.ID,
+			"err", err,
+		)
 	}
 }
 
@@ -743,6 +1138,7 @@ func (c *SubagentCoordinator) completeAndWake(
 	now := time.Now().UTC()
 	curStream.Status = streamStatus
 	curStream.HasPendingDialog = false
+	curStream.ActiveActivity = nil
 	curStream.FinishedAt = &now
 	if err := c.host.UpsertExternalStream(opCtx, *curStream); err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
