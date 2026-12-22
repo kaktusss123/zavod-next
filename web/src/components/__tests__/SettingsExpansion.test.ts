@@ -20,6 +20,8 @@ import { ArchiveStore } from "../../stores/archive.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
 import { WSStore } from "../../stores/ws.svelte.js";
 import { formatNonResumableReason } from "../../lib/updates.js";
+import { searchSettingsCatalog } from "../../lib/settingsCatalog.js";
+import { resolveSettingsEntry } from "../settings/routes.js";
 import {
   mergeNodeSettingsSlices,
   RemoteNodeSettingsController,
@@ -265,6 +267,7 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
       nodeIcon: "cloud",
       nodeColor: "green",
       harnessDefaultModes: { codex: "read-only" },
+      triggerModel: { harness: "pi", modelId: "target-trigger" },
       runtime: {
         shareCodexAppServer: false,
         harnessIdleTimeoutMinutes: 60,
@@ -279,6 +282,11 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
       nodeColor: "red",
       harnessDefaultModes: { codex: "workspace-write" },
       newSessionDefaults: { harness: "codex", modelId: "gpt-5.3-codex" },
+      triggerModel: {
+        harness: "codex",
+        modelId: "gpt-5.3-codex-mini",
+        thinkingLevel: "low",
+      },
       runtime: {
         shareCodexAppServer: true,
         harnessIdleTimeoutMinutes: 10,
@@ -296,12 +304,26 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
       harness: "codex",
       modelId: "gpt-5.3-codex",
     });
+    expect(mergedDefaults.triggerModel).toEqual({
+      harness: "pi",
+      modelId: "target-trigger",
+    });
     expect(mergedDefaults.runtime).toEqual({
       shareCodexAppServer: true,
       harnessIdleTimeoutMinutes: 60,
       coldArchiveAgeDays: 90,
     });
     expect(mergedDefaults.workspace).toEqual({ cloneTargetDir: "/target/clones" });
+
+    const mergedTrigger = mergeNodeSettingsSlices(target, source, [
+      "agents_trigger_model",
+    ]);
+    expect(mergedTrigger.triggerModel).toEqual({
+      harness: "codex",
+      modelId: "gpt-5.3-codex-mini",
+      thinkingLevel: "low",
+    });
+    expect(mergedTrigger.nodeDisplayName).toBe("Target Box");
 
     const mergedRuntime = mergeNodeSettingsSlices(target, source, ["runtime_updates"]);
     expect(mergedRuntime.nodeDisplayName).toBe("Target Box");
@@ -1164,6 +1186,76 @@ describe("Settings scope isolation, multi-node propagation, and expanded control
       expect(shareSwitch.getAttribute("aria-checked")).toBe("false");
     } finally {
       await unmount(comp);
+    }
+  });
+
+  it("clears triggerModel from CAS payload on reset and keeps TriggerModelCard accessible in Agents", async () => {
+    const prefs = new PreferencesStore({ storage: createMemoryStorage() });
+    const node = makeNode({ nodeId: "node-local", role: "local" });
+    const savedPayloads: Schemas["NodeSettings"][] = [];
+
+    await prefs.loadNodeSettings("node-local", {
+      getNodeSettings: vi.fn(async () => ({
+        version: 2,
+        settings: {
+          triggerModel: { harness: "codex", modelId: "gpt-5.3-codex" },
+          mcp: { accessMode: "read_only" },
+        },
+      })),
+      updateNodeSettings: vi.fn(async (_id, body) => {
+        savedPayloads.push(body.settings);
+        return {
+          version: body.expectedVersion + 1,
+          settings: body.settings,
+        };
+      }),
+    });
+
+    expect(prefs.triggerModel).toEqual({ harness: "codex", modelId: "gpt-5.3-codex" });
+
+    const clearRes = await prefs.setTriggerModel(null);
+    expect(clearRes.ok).toBe(true);
+    expect(prefs.triggerModel).toBeUndefined();
+    expect(savedPayloads).toHaveLength(1);
+    expect(savedPayloads[0]?.triggerModel).toBeUndefined();
+    expect(savedPayloads[0]?.mcp).toEqual({ accessMode: "read_only" });
+
+    const comp = mount(SettingsModal, {
+      target: host,
+      props: {
+        open: true,
+        preferences: prefs,
+        nodes: [node],
+        localNodeId: node.nodeId,
+        activeNode: node,
+        initialSectionId: "agents",
+        onClose: vi.fn(),
+      },
+    });
+    try {
+      await flushMicrotasks();
+      expect(
+        document.querySelector('[data-testid="trigger-model-section"]'),
+      ).not.toBeNull();
+      expect(
+        document.querySelector('[data-setting-field="nodes.triggerModel"]'),
+      ).not.toBeNull();
+      const resolved = resolveSettingsEntry({
+        fieldId: "nodes.triggerModel",
+        nodes: [node],
+        localNodeId: node.nodeId,
+      });
+      expect(resolved.kind).toBe("route");
+      if (resolved.kind === "route") {
+        expect(resolved.route.page).toBe("agents");
+        expect(resolved.highlightField).toBe("nodes.triggerModel");
+      }
+      expect(
+        searchSettingsCatalog("триггер").some((item) => item.id === "nodes.triggerModel"),
+      ).toBe(true);
+    } finally {
+      await unmount(comp);
+      prefs.destroy();
     }
   });
 });
