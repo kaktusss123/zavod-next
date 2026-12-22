@@ -294,6 +294,16 @@ func (s *Store) AppendEvents(
 	if err != nil {
 		return nil, err
 	}
+	if len(out) >= historyChunkMinRawRows {
+		s.scheduleHistoryCompaction(sessionID)
+	} else {
+		for _, ev := range out {
+			if ev.Kind == domain.StreamEventKindTurn {
+				s.scheduleHistoryCompaction(sessionID)
+				break
+			}
+		}
+	}
 	return out, nil
 }
 

@@ -44,6 +44,10 @@ type StreamEvent struct {
 	PayloadJSON        json.RawMessage
 	CreatedAt          time.Time
 	SecretMarkRecorded bool `json:"-"`
+	// NormalizedPayload marks PayloadJSON that has already been marshaled into
+	// canonical camelCase API schema form (with discriminator and valid fields),
+	// allowing transport conversion to skip redundant JSON round-tripping.
+	NormalizedPayload bool `json:"-"`
 }
 
 type ExecutionSettings struct {

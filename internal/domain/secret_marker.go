@@ -13,7 +13,44 @@ import (
 func MayContainSecretMarkerBytes(raw []byte) bool {
 	return bytes.Contains(raw, []byte("isSecret")) ||
 		bytes.Contains(raw, []byte("is_secret")) ||
-		bytes.Contains(raw, []byte(`\u`))
+		containsSecretMarkerUnicodeEscape(raw)
+}
+
+// containsSecretMarkerUnicodeEscape reports whether raw contains a \uXXXX
+// escape for any ASCII character present in "isSecret" or "is_secret"
+// (S=0053, _=005f, c=0063, e=0065, i=0069, r=0072, s=0073, t=0074).
+// This avoids false positives on Go json.Marshal HTML escapes (\u0026,
+// \u003c, \u003e) while remaining lossless for any valid JSON key obfuscation,
+// including double-escaped nested JSON string literals (\\u0069).
+func containsSecretMarkerUnicodeEscape(raw []byte) bool {
+	for i := 0; i+6 <= len(raw); {
+		rel := bytes.Index(raw[i:], []byte(`\u`))
+		if rel < 0 {
+			return false
+		}
+		pos := i + rel
+		if pos+6 > len(raw) {
+			return false
+		}
+		if raw[pos+2] == '0' && raw[pos+3] == '0' && isSecretMarkerHexByte(raw[pos+4], raw[pos+5]) {
+			return true
+		}
+		i = pos + 2
+	}
+	return false
+}
+
+func isSecretMarkerHexByte(hi, lo byte) bool {
+	switch hi {
+	case '5':
+		return lo == '3' || lo == 'f' || lo == 'F'
+	case '6':
+		return lo == '3' || lo == '5' || lo == '9'
+	case '7':
+		return lo == '2' || lo == '3' || lo == '4'
+	default:
+		return false
+	}
 }
 
 // HasSecretMarkerJSON reports whether raw is a valid JSON value containing a
