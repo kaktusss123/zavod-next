@@ -566,6 +566,7 @@ function parseServerSnoozeEntry(
 
 interface ServerSnoozeRecord {
   readonly wokenAt: number | null;
+  readonly deadline: number | null;
   dismissedAt?: number;
   readonly nodeEpoch: string;
   readonly seq: number;
@@ -916,7 +917,9 @@ export class SnoozeStore {
       ? Date.parse(session.snoozeWokenAt)
       : NaN;
     const wokenAt = isValidSnoozeTimestamp(at) ? at : null;
-    const state: ServerSnoozeRecord = { nodeEpoch, seq, entry, wokenAt };
+    // A replay can still carry the original deadline after the local timer expired.
+    const deadline = session.snoozedUntil ? Date.parse(session.snoozedUntil) : null;
+    const state: ServerSnoozeRecord = { nodeEpoch, seq, entry, wokenAt, deadline };
     this.lastServerStateByKey[key] = state;
     if (this.hasPendingLocalMutation(key) || this.isBehindCommittedBarrier(key, nodeEpoch, seq)) {
       return null;
@@ -928,10 +931,8 @@ export class SnoozeStore {
         return null;
       }
       mutableWoken()[key] = wokenAt;
-    } else if (session.snoozedUntil && previous?.nodeEpoch === nodeEpoch &&
-        Date.parse(session.snoozedUntil) === previous.dismissedAt) {
-      // The catalog may replay the last timed snapshot after local expiry.
-      state.dismissedAt = previous.dismissedAt;
+    } else if (previous?.nodeEpoch === nodeEpoch && deadline === previous.dismissedAt) {
+      state.dismissedAt = deadline;
       return null;
     } else if (Object.hasOwn(this.wokenEntries, key) && (
       (session.snoozeWakeSupported && !session.snoozedUntil) ||
@@ -1341,7 +1342,7 @@ export class SnoozeStore {
     if (acknowledge && at !== null && server) {
       if (server.wokenAt === at) {
         this.dispatchServerPatch(nodeId, sessionId, { mode: "ack", until: formatIsoMs(at) }, null);
-      } else if (server.entry?.kind === "timed" && server.entry.untilMs === at) {
+      } else if (server.deadline === at) {
         server.dismissedAt = at;
       }
     }

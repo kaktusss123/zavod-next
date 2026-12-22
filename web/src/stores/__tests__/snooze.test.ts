@@ -704,7 +704,7 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     }
   });
 
-  it("acknowledges a timer dismissed just before its server delta arrives", async () => {
+  it.each(["before", "after"])("acknowledges local expiry when the timed snapshot replays %s dismissal", async (order) => {
     vi.useFakeTimers();
     const persistSnooze = vi.fn(async () => ({ seq: 3, nodeEpoch: "ep" }));
     const store = new SnoozeStore({ persistSnooze });
@@ -713,8 +713,11 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     try {
       store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
       vi.advanceTimersByTime(1100);
+      const replay = () => store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
+      if (order === "before") replay();
+      expect(store.getWokenAt("n", "s")).toBe(Date.parse(until));
       store.clearWoken("n", "s");
-      store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
+      if (order === "after") replay();
       expect(persistSnooze).not.toHaveBeenCalled();
       store.syncNodeDelta("n", "ep", 2, [{ ...session, snoozeWokenAt: until }], []);
       await Promise.resolve();
