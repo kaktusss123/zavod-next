@@ -249,6 +249,7 @@ const (
 type TurnEventPayload struct {
 	Kind              StreamEventKind       `json:"kind"`
 	Status            TurnStatus            `json:"status"`
+	NativeTurnID      string                `json:"nativeTurnId,omitempty"`
 	OutcomeConfidence TurnOutcomeConfidence `json:"outcomeConfidence,omitempty"`
 	DeliveryAttemptID string                `json:"deliveryAttemptId,omitempty"`
 	DeliveryState     DeliveryState         `json:"deliveryState,omitempty"`

@@ -1824,6 +1824,39 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/fork:
+    post:
+      operationId: forkSession
+      summary: Create a new top-level session branching from a user message or assistant reply in an existing session
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForkSessionRequest'
+      responses:
+        '201':
+          description: Forked session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ForkSessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/dialogs/{requestId}:
     post:
       operationId: respondDialog
@@ -2693,6 +2726,9 @@ components:
         supportsSessionHandoff:
           type: boolean
           description: Explicit confirmation from the owning node that it supports in-place cross-agent session handoff via `POST /api/nodes/{nodeId}/sessions/{id}/handoff`.
+        supportsSessionFork:
+          type: boolean
+          description: Explicit confirmation from the owning node that it supports branching a new session from a message via `POST /api/nodes/{nodeId}/sessions/{id}/fork`.
         supportsSubagentSessions:
           type: boolean
           description: Explicit confirmation from the owning node that it supports hidden subagent sessions (`kind=subagent`) and external subagent stream metadata.
@@ -4565,6 +4601,63 @@ components:
         transcriptPath:
           type: string
           description: Session-relative path to the full redacted Markdown transcript written for this handoff.
+        includedMessages:
+          type: integer
+          minimum: 0
+        omittedMessages:
+          type: integer
+          minimum: 0
+
+    ForkAnchorMode:
+      type: string
+      description: Whether to branch strictly before the anchor message (default for user messages, prefilling its text) or inclusively after the anchor message (default for assistant replies).
+      enum: [before, after]
+
+    ForkStrategy:
+      type: string
+      description: Whether the forked session cloned native harness state directly, compiled a budgeted handoff brief, or started empty before the first prompt.
+      enum: [native, handoff, empty]
+
+    ForkSessionRequest:
+      type: object
+      required: [anchorSeq]
+      properties:
+        anchorSeq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Sequence number (`seq`) of the root-stream user or assistant message to fork from.
+        mode:
+          $ref: '#/components/schemas/ForkAnchorMode'
+        title:
+          type: string
+          description: Optional explicit title for the forked session.
+        harness:
+          type: string
+          description: Optional target harness override; defaults to the source session's harness.
+        modelId:
+          type: string
+        thinkingLevel:
+          type: string
+        serviceTier:
+          type: string
+        permissionMode:
+          type: string
+
+    ForkSessionResponse:
+      type: object
+      required: [session, strategy, includedMessages, omittedMessages]
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        strategy:
+          $ref: '#/components/schemas/ForkStrategy'
+        prefillText:
+          type: string
+          description: Original user message text to prefill into the new session's composer when branching before a user message.
+        transcriptPath:
+          type: string
+          description: Session-relative path to the compiled Markdown transcript when `strategy` is `handoff`.
         includedMessages:
           type: integer
           minimum: 0

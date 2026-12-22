@@ -6,6 +6,10 @@
   import Composer from "./components/feed/Composer.svelte";
   import DialogsPanel from "./components/feed/DialogsPanel.svelte";
   import FeedPlanStrip from "./components/feed/FeedPlanStrip.svelte";
+  import ForkSessionModal, {
+    type ForkModalTarget,
+  } from "./components/feed/ForkSessionModal.svelte";
+  import type { XRayMessage } from "./lib/xray.js";
   import StartupChecklist from "./components/feed/StartupChecklist.svelte";
   import StatusBanners from "./components/feed/StatusBanners.svelte";
   import StreamFeed from "./components/feed/StreamFeed.svelte";
@@ -218,15 +222,78 @@
   let rightOpenBtn = $state<HTMLButtonElement | null>(null);
   let rightCloseBtn = $state<HTMLButtonElement | null>(null);
 
+  let forkTarget = $state<ForkModalTarget | null>(null);
+  let forkTriggerEl: HTMLElement | null = null;
+  let forkSubmitting = $state(false);
+  let forkError = $state<string | null>(null);
+
   const hasOpenModal = () =>
     peersModalOpen ||
     settingsModalOpen ||
     updatesModalOpen ||
     paletteOpen ||
     feedPreviewTarget !== null ||
+    forkTarget !== null ||
     changeRequestEdit !== null ||
     app.inspector.viewer.open ||
     app.archive.pendingConfirm !== null;
+
+  function isMessageAtSessionTip(message: XRayMessage): boolean {
+    if (message.role !== "assistant" || rootTurns.length === 0) return false;
+    const lastTurn = rootTurns[rootTurns.length - 1];
+    if (!lastTurn || lastTurn.assistantMessages.length === 0) return false;
+    const lastAsst = lastTurn.assistantMessages[lastTurn.assistantMessages.length - 1];
+    return lastAsst?.seq === message.seq;
+  }
+
+  function handleOpenForkModal(
+    message: XRayMessage,
+    triggerEl: HTMLElement | null,
+  ): void {
+    if (!canForkActiveSession || message.seq <= 0) return;
+    forkTriggerEl = triggerEl;
+    forkError = null;
+    forkSubmitting = false;
+    forkTarget = {
+      message,
+      isTip: isMessageAtSessionTip(message),
+    };
+  }
+
+  async function handleConfirmFork(params: {
+    title: string;
+    harness: string;
+  }): Promise<void> {
+    const target = forkTarget;
+    const nodeId = app.session.activeNodeId;
+    const sessionId = app.session.activeSessionId;
+    const forkSession = app.api.forkSession;
+    if (!target || !nodeId || !sessionId || !forkSession || forkSubmitting) return;
+
+    forkSubmitting = true;
+    forkError = null;
+    try {
+      const res = await forkSession(nodeId, sessionId, {
+        anchorSeq: target.message.seq,
+        mode: target.message.role === "user" ? "before" : "after",
+        ...(params.title ? { title: params.title } : {}),
+        ...(params.harness ? { harness: params.harness } : {}),
+      });
+      forkTarget = null;
+      forkTriggerEl = null;
+      if (res.prefillText) {
+        app.composer.setDraftText(nodeId, res.session.id, res.prefillText);
+      }
+      navigation.selectSession(nodeId, res.session.id);
+    } catch (err) {
+      forkError =
+        err instanceof Error && err.message
+          ? err.message
+          : "Не удалось создать ответвление";
+    } finally {
+      forkSubmitting = false;
+    }
+  }
 
   function handlePreviewFeedAttachment(
     att: AttachmentRef,
@@ -951,6 +1018,18 @@
   let subscriptionError = $derived(app.session.subscriptionError);
   let activeNodeOffline = $derived(
     activeNode?.state === "offline" || subscriptionError === "node_offline",
+  );
+  const canForkActiveSession = $derived(
+    Boolean(
+      app.api.forkSession &&
+        app.session.activeNodeId &&
+        app.session.activeSessionId &&
+        app.session.session &&
+        app.session.session.kind !== "subagent" &&
+        activeNode?.supportsSessionFork === true &&
+        !activeNodeOffline &&
+        app.ws.status === "connected",
+    ),
   );
 
   $effect(() => {
@@ -2450,6 +2529,7 @@
                 onInspectSubagent={handleInspectSubagent}
                 onOpenFileLink={handleOpenMarkdownFileLink}
                 onPreviewAttachment={handlePreviewFeedAttachment}
+                onForkMessage={canForkActiveSession ? handleOpenForkModal : undefined}
                 onScrollbarWidthChange={(sb) => layout.setScrollbarWidth(sb)}
                 toolDetailsLoader={app.session.toolDetailsLoader}
               />
@@ -3156,6 +3236,29 @@
   onAfterClose={() => {
     const targetEl = feedPreviewTriggerEl;
     feedPreviewTriggerEl = null;
+    if (targetEl?.isConnected) {
+      restoreFocusWithoutTooltip(targetEl);
+    }
+  }}
+/>
+
+<ForkSessionModal
+  target={forkTarget}
+  sourceTitle={app.session.session?.title ?? ""}
+  sourceHarness={app.session.session?.harness ?? ""}
+  capabilities={activeNode?.capabilities ?? []}
+  submitting={forkSubmitting}
+  error={forkError}
+  isPhone={layout.isPhone}
+  onConfirm={(params) => void handleConfirmFork(params)}
+  onCancel={() => {
+    if (forkSubmitting) return;
+    forkTarget = null;
+    forkError = null;
+  }}
+  onAfterClose={() => {
+    const targetEl = forkTriggerEl;
+    forkTriggerEl = null;
     if (targetEl?.isConnected) {
       restoreFocusWithoutTooltip(targetEl);
     }

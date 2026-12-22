@@ -29,6 +29,7 @@
     hasDeliveryIssueNotice,
     resolveUserMessageDeliveryView,
   } from "../../lib/deliveryPresentation.js";
+  import { getLocalDayStartMs } from "../../lib/localDay.svelte.js";
   import { answerBlocks } from "../../lib/markdown.js";
   import {
     computeConfirmedElapsedMs,
@@ -347,6 +348,7 @@
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
     resolveAttachmentUrl?: (att: AttachmentRef) => string | null;
     onPreviewAttachment?: (att: AttachmentRef, triggerEl: HTMLElement | null) => void;
+    onForkMessage?: (message: XRayMessage, triggerEl: HTMLElement | null) => void;
   }
 
   let {
@@ -374,6 +376,7 @@
     onOpenFileLink,
     resolveAttachmentUrl,
     onPreviewAttachment,
+    onForkMessage,
   }: Props = $props();
 
   // Explicit per-group overrides (true = expanded, false = collapsed) so
@@ -1257,6 +1260,7 @@
           turnHasAgentActivity={primaryExecutionObserved}
           {resolveAttachmentUrl}
           {onPreviewAttachment}
+          {onForkMessage}
         />
       {/if}
     {:else if segment.kind === "action_group"}
@@ -1567,7 +1571,7 @@
       <CompactionDivider compaction={segment} />
     {:else}
       {@const msg = segment.message}
-      {@const formattedTime = formatMessageTime(msg.createdAt)}
+      {@const formattedTime = formatMessageTime(msg.createdAt, getLocalDayStartMs())}
       {@const copyState = clipboard.getStatus(msg.id)}
       <div
         data-segment-id={segment.id}
@@ -1619,10 +1623,23 @@
                 <Icon name="copy" size={12} class="shrink-0" />
               {/if}
             </button>
+            {#if onForkMessage && msg.seq > 0}
+              <button
+                type="button"
+                data-testid="assistant-fork-btn"
+                data-fork-assistant="true"
+                aria-label="Создать ответвление от ответа"
+                title="Создать ответвление"
+                onclick={(e) => onForkMessage(msg, e.currentTarget)}
+                class="msg-copy-btn"
+              >
+                <Icon name="git-branch" size={12} class="shrink-0" />
+              </button>
+            {/if}
             {#if formattedTime}
               <time
                 class="stampR"
-                datetime={formattedTime}
+                datetime={msg.createdAt}
                 aria-label="Время сообщения {formattedTime}"
               >
                 {formattedTime}
