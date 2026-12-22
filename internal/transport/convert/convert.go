@@ -294,6 +294,7 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 		PendingDialogsCount:  int32(s.PendingDialogsCount),
 		QueuedCount:          int32(s.QueuedCount),
 		ArchivedAt:           s.ArchivedAt,
+		SnoozeWakeSupported:  boolPtr(s.SnoozeWakeSupported),
 		SnoozeWokenAt:        s.SnoozeWokenAt,
 		SnoozedUntil:         s.SnoozedUntil,
 		SnoozeIndefinite:     boolPtr(s.SnoozeIndefinite),

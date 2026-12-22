@@ -569,7 +569,7 @@ func TestSnoozeWakeAfterRestart(t *testing.T) {
 			t.Fatalf("snapshot: %+v, %v", snap, err)
 		}
 		item := snap.Items[0]
-		if item.SnoozedUntil != nil || (want == nil) != (item.SnoozeWokenAt == nil) || (want != nil && !item.SnoozeWokenAt.Equal(*want)) {
+		if !item.SnoozeWakeSupported || item.SnoozedUntil != nil || (want == nil) != (item.SnoozeWokenAt == nil) || (want != nil && !item.SnoozeWokenAt.Equal(*want)) {
 			t.Fatalf("want wake %v, got %+v", want, item)
 		}
 	}

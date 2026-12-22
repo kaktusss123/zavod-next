@@ -66,6 +66,7 @@ export interface AutoWakeSessionSnapshot {
   readonly id: string;
   readonly status: string;
   readonly archivedAt?: string | null;
+  readonly snoozeWakeSupported?: boolean;
   readonly snoozeWokenAt?: string | null;
   readonly snoozedUntil?: string | null;
   readonly snoozeIndefinite?: boolean | null;
@@ -535,7 +536,7 @@ function expiredTimedSnoozeTransitionMs(
   session: AutoWakeSessionSnapshot,
   nowMs: number,
 ): number | null {
-  if (session.archivedAt) return null;
+  if (session.archivedAt || session.snoozeWakeSupported) return null;
   if (
     prevEntry?.kind === "timed" &&
     isValidSnoozeTimestamp(prevEntry.untilMs) &&
@@ -927,11 +928,16 @@ export class SnoozeStore {
         return null;
       }
       mutableWoken()[key] = wokenAt;
-    } else if (previous?.wokenAt != null && this.wokenEntries[key] === previous.wokenAt) {
-      delete mutableWoken()[key];
-    } else if (entry?.kind === "timed" && previous?.nodeEpoch === nodeEpoch && entry.untilMs === previous.dismissedAt) {
-      state.dismissedAt = entry.untilMs;
+    } else if (session.snoozedUntil && previous?.nodeEpoch === nodeEpoch &&
+        Date.parse(session.snoozedUntil) === previous.dismissedAt) {
+      // The catalog may replay the last timed snapshot after local expiry.
+      state.dismissedAt = previous.dismissedAt;
       return null;
+    } else if (Object.hasOwn(this.wokenEntries, key) && (
+      (session.snoozeWakeSupported && !session.snoozedUntil) ||
+      previous?.wokenAt === this.wokenEntries[key]
+    )) {
+      delete mutableWoken()[key];
     }
     return state;
   }

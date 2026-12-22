@@ -681,16 +681,40 @@ describe("SnoozeStore bounds, natural date parsing, auto-wake, and undo", () => 
     }
   });
 
+  it("drops a local timer after missing both the server wake and its acknowledgement", () => {
+    vi.useFakeTimers();
+    const options = { persistSnooze: async () => ({ seq: 4, nodeEpoch: "ep" }) };
+    const until = new Date(Date.now() + 1000).toISOString();
+    const session = { id: "s", nodeId: "n", status: "idle", snoozeWakeSupported: true };
+    const store = new SnoozeStore(options);
+    try {
+      store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
+      vi.advanceTimersByTime(1100);
+      expect(store.getWokenAt("n", "s")).toBe(Date.parse(until));
+      store.syncNodeSnapshot("n", "ep", 3, [session]);
+      expect(store.getWokenAt("n", "s")).toBeNull();
+    } finally {
+      store.destroy();
+    }
+    const reloaded = new SnoozeStore(options);
+    try {
+      expect(reloaded.getWokenAt("n", "s")).toBeNull();
+    } finally {
+      reloaded.destroy();
+    }
+  });
+
   it("acknowledges a timer dismissed just before its server delta arrives", async () => {
     vi.useFakeTimers();
     const persistSnooze = vi.fn(async () => ({ seq: 3, nodeEpoch: "ep" }));
     const store = new SnoozeStore({ persistSnooze });
     const until = new Date(Date.now() + 1000).toISOString();
-    const session = { id: "s", nodeId: "n", status: "idle" };
+    const session = { id: "s", nodeId: "n", status: "idle", snoozeWakeSupported: true };
     try {
       store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
       vi.advanceTimersByTime(1100);
       store.clearWoken("n", "s");
+      store.syncNodeSnapshot("n", "ep", 1, [{ ...session, snoozedUntil: until }]);
       expect(persistSnooze).not.toHaveBeenCalled();
       store.syncNodeDelta("n", "ep", 2, [{ ...session, snoozeWokenAt: until }], []);
       await Promise.resolve();

@@ -4220,6 +4220,9 @@ type SessionSummary struct {
 	// SnoozeIndefinite True when the session is snoozed indefinitely without an expiration timer.
 	SnoozeIndefinite *bool `json:"snoozeIndefinite,omitempty"`
 
+	// SnoozeWakeSupported When true, a missing snoozeWokenAt means the owner has no outstanding reminder. Older owners omit this flag.
+	SnoozeWakeSupported *bool `json:"snoozeWakeSupported,omitempty"`
+
 	// SnoozeWokenAt Original deadline of an expired reminder awaiting acknowledgement.
 	SnoozeWokenAt *time.Time `json:"snoozeWokenAt,omitempty"`
 

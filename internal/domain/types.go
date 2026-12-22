@@ -334,6 +334,7 @@ type SessionSummary struct {
 	PendingDialogsCount  int
 	QueuedCount          int
 	ArchivedAt           *time.Time
+	SnoozeWakeSupported  bool                  `json:",omitempty"`
 	SnoozeWokenAt        *time.Time            `json:"SnoozeWokenAt,omitempty"`
 	SnoozedUntil         *time.Time            `json:"SnoozedUntil,omitempty"`
 	SnoozeIndefinite     bool                  `json:"SnoozeIndefinite,omitempty"`

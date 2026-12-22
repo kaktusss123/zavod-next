@@ -113,6 +113,7 @@ func shellSummaryFromRow(nodeID string, r db.ShellSessionSummary, now time.Time)
 		PendingDialogsCount:  int(r.PendingDialogsCount),
 		QueuedCount:          int(r.QueuedCount),
 		ArchivedAt:           archivedAt,
+		SnoozeWakeSupported:  true,
 		SnoozeWokenAt:        snoozeWokenAt,
 		SnoozedUntil:         snoozedUntil,
 		SnoozeIndefinite:     snoozeIndefinite,

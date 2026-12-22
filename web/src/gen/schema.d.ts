@@ -1517,6 +1517,8 @@ export interface components {
             queuedCount: number;
             /** Format: date-time */
             archivedAt?: string;
+            /** @description When true, a missing snoozeWokenAt means the owner has no outstanding reminder. Older owners omit this flag. */
+            snoozeWakeSupported?: boolean;
             /**
              * Format: date-time
              * @description Original deadline of an expired reminder awaiting acknowledgement.
