@@ -17,9 +17,9 @@
   let { plan, isOffline = false }: Props = $props();
 
   const LABEL_TONE_CLASSES: Readonly<Record<PlanStripTone, string>> = {
-    run: "text-[#4fd69c]",
-    wait: "text-[#ffc658]",
-    idle: "text-[#a5a5a0]",
+    run: "text-status-running-text",
+    wait: "text-status-warning-text",
+    idle: "text-text-secondary",
   };
 
   const inProgressEntries = $derived(
@@ -92,20 +92,20 @@
     >
       <div class="flex shrink-0 items-baseline gap-x-1.5">
         {#if plan.explanation}
-          <span class="shrink-0 font-semibold text-[#ecebe6]">
+          <span class="shrink-0 font-semibold text-text-primary">
             {plan.explanation}
           </span>
         {/if}
         <span
           data-testid="feed-plan-counter"
-          class="shrink-0 tabular-nums text-[0.75rem] text-[#8e8e88]"
+          class="shrink-0 tabular-nums text-xs text-text-muted"
         >
           {plan.closedCount}/{plan.totalCount}
         </span>
         {#if blockedCount > 0}
           <span
             data-testid="feed-plan-blocked-count"
-            class="shrink-0 tabular-nums text-[0.75rem] text-[#e59a73]"
+            class="shrink-0 tabular-nums text-xs text-status-warning-text"
           >
             · Заблокировано {blockedCount}
           </span>
@@ -124,14 +124,14 @@
         {/if}
         <span
           data-testid="feed-plan-current"
-          class="min-w-0 truncate text-[#d6d5d0]"
+          class="min-w-0 truncate text-text-primary"
         >
           {stripState.text}
         </span>
         {#if extraInProgressCount > 0}
           <span
             data-testid="feed-plan-extra-active"
-            class="shrink-0 rounded-full border border-[#4fd69c]/30 bg-[#4fd69c]/10 px-1.5 text-[0.6875rem] font-medium tabular-nums text-[#4fd69c]"
+            class="shrink-0 rounded-full border border-status-running-border bg-status-running-soft px-1.5 text-[0.6875rem] font-medium tabular-nums text-status-running-text"
           >
             +{extraInProgressCount}
           </span>

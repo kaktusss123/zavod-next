@@ -152,12 +152,12 @@
       <div
         data-testid="session-attachment-row"
         data-upload-status={item.status}
-        class="inline-flex max-w-full flex-col overflow-hidden rounded-[0.5625rem] border text-[0.8125rem] leading-[1.125rem] {item.status === 'failed' ||
+        class="inline-flex max-w-full flex-col overflow-hidden rounded-lg border text-[0.8125rem] leading-[1.125rem] {item.status === 'failed' ||
         item.status === 'integrity_conflict'
-          ? 'border-status-danger/35 bg-status-danger-soft text-[#ecebe6]'
+          ? 'border-status-danger/35 bg-status-danger-soft text-text-primary'
           : hasProblem
-            ? 'border-status-warning/35 bg-status-warning-soft text-[#ecebe6]'
-            : 'border-[#474d41] bg-[#20241d] text-[#e2e6da]'}"
+            ? 'border-status-warning/35 bg-status-warning-soft text-text-primary'
+            : 'border-border-default bg-status-running-soft text-text-primary'}"
       >
         <div class="flex max-w-full flex-wrap items-center gap-1 pr-1.5">
           {#if inFlight}
@@ -182,7 +182,7 @@
               data-testid="session-attachment-preview-btn"
               aria-label="Просмотр файла {item.name}"
               onclick={(e) => onPreview(item, e.currentTarget)}
-              class="session-attachment-chip-btn inline-flex min-w-0 max-w-[15rem] items-center text-left transition-colors hover:text-white cursor-pointer {isPhone
+              class="session-attachment-chip-btn inline-flex min-w-0 max-w-[15rem] items-center text-left transition-colors hover:text-text-primary cursor-pointer {isPhone
                 ? 'is-compact min-h-[44px]'
                 : ''}"
             >
@@ -194,10 +194,10 @@
                   onerror={() => {
                     brokenThumbUrls = { ...brokenThumbUrls, [thumbUrl]: true };
                   }}
-                  class="h-8 w-10 shrink-0 rounded-[0.25rem] object-cover"
+                  class="h-8 w-10 shrink-0 rounded-sm object-cover"
                 />
               {:else}
-                <Icon name="paperclip" size={14} class="shrink-0 text-[#9aa092]" />
+                <Icon name="paperclip" size={14} class="shrink-0 text-text-secondary" />
               {/if}
               <span class="min-w-0 truncate">{item.name}</span>
             </button>
@@ -271,7 +271,7 @@
               type="button"
               disabled={inFlight}
               onclick={() => onRemove(item.localId)}
-              class="inline-flex shrink-0 items-center justify-center rounded-md text-[#b5b4ae] transition-colors hover:bg-[#2a2f26] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+              class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
                 ? 'h-11 w-11 -mr-1'
                 : 'h-6 w-6'}"
               aria-label="Remove attachment {item.name}"
@@ -282,7 +282,7 @@
         </div>
 
         {#if effectiveError}
-          <p role="alert" class="px-2 pb-1.5 text-[0.75rem] leading-snug text-status-danger">
+          <p role="alert" class="px-2 pb-1.5 text-xs leading-snug text-status-danger">
             {effectiveError}
           </p>
         {/if}
@@ -296,12 +296,12 @@
     min-height: 2.375rem;
     padding: 0.375rem;
     gap: 0.4375rem;
-    color: #e2e6da;
-    font: 0.8125rem system-ui;
+    color: var(--zavod-text-secondary);
+    font-family: var(--font-sans); font-size: 0.8125rem;
   }
 
   .session-attachment-chip-btn:hover {
-    color: #ffffff;
+    color: var(--zavod-text-primary);
   }
 
   .session-attachment-chip-btn.is-compact {

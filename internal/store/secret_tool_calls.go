@@ -55,6 +55,7 @@ func (st secretProjectionState) sanitizeStream(stream domain.Stream) domain.Stre
 	}
 	if _, ok := st.secretChildStreams[stream.ID]; ok {
 		stream.Title = secretSubagentTitle
+		stream.ActiveActivity = nil
 	}
 	return stream
 }
@@ -151,6 +152,19 @@ func populateSecretChildStreamsTx(
 		if hasSubagents == 0 {
 			return nil
 		}
+	}
+	durableChildren, err := q.ListSecretChildStreamsBySession(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("list durable secret child streams for session %q: %w", sessionID, err)
+	}
+	for _, childID := range durableChildren {
+		if childID == "" {
+			continue
+		}
+		if state.secretChildStreams == nil {
+			state.secretChildStreams = make(map[string]struct{})
+		}
+		state.secretChildStreams[childID] = struct{}{}
 	}
 	for k := range state.keys {
 		childIDs, err := q.ListChildStreamsByToolCallAddress(ctx, db.ListChildStreamsByToolCallAddressParams{

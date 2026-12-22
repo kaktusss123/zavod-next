@@ -322,13 +322,13 @@
 >
   <Dialog.Portal>
     <Dialog.Overlay
-      class="fixed inset-0 bg-[var(--zavod-bg-scrim)] backdrop-blur-[2px]"
+      class="fixed inset-0 bg-bg-scrim backdrop-blur-[2px]"
       style="z-index: var(--zavod-z-modal, 50);"
     />
     <Dialog.Content
       data-testid="settings-modal"
       onkeydown={handleDialogKeydown}
-      class="fixed flex overflow-hidden bg-bg-canvas text-text-primary shadow-[0_24px_70px_rgba(0,0,0,0.65)] focus:outline-none {isPhone
+      class="fixed flex overflow-hidden bg-bg-canvas text-text-primary shadow-modal focus:outline-none {isPhone
         ? 'inset-0 h-[100dvh] w-[100vw] rounded-none border-0'
         : 'top-1/2 left-1/2 h-[min(90dvh,52rem)] w-[min(96vw,68rem)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-default'}"
       style="z-index: var(--zavod-z-modal, 50);"

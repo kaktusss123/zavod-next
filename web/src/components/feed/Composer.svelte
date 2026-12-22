@@ -1399,7 +1399,7 @@
         <div
           role="status"
           data-testid="draft-restored-attachments-notice"
-          class="flex items-start justify-between gap-2 rounded-xl border border-[rgba(240,236,224,0.12)] bg-[#171816] px-3 py-2 text-xs text-[#bdbeb8]"
+          class="flex items-start justify-between gap-2 rounded-xl border border-border-default bg-bg-surface px-3 py-2 text-xs text-text-secondary"
         >
           <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
             Файлы до перезагрузки нужно прикрепить заново: {firstSend.pendingAttachmentNames.join(", ")}
@@ -1408,7 +1408,7 @@
             type="button"
             aria-label="Скрыть напоминание о файлах"
             onclick={() => firstSend.clearPendingAttachmentNames()}
-            class="shrink-0 rounded p-0.5 text-[#8e8e88] hover:bg-bg-hover hover:text-[#ecebe6] cursor-pointer"
+            class="shrink-0 rounded p-0.5 text-text-muted hover:bg-bg-hover hover:text-text-primary cursor-pointer"
           >
             <Icon name="x" size={12} />
           </button>
@@ -1544,7 +1544,7 @@
       ondragover={(e) => fileDrop.onDragOver(e, attachDisabled)}
       ondragleave={(e) => fileDrop.onDragLeave(e)}
       ondrop={(e) => fileDrop.onDrop(e, ingestFiles)}
-      class="composer-field-box relative rounded-[1.375rem] px-[0.6875rem] pt-[0.625rem] pb-[0.5625rem] transition-[box-shadow,background-color] {fileDrop.dragging
+      class="composer-field-box relative rounded-composer px-[0.6875rem] pt-[0.625rem] pb-[0.5625rem] transition-[box-shadow,background-color] {fileDrop.dragging
         ? 'is-dragging'
         : ''}"
     >
@@ -1724,7 +1724,7 @@
         placeholder={editingPreview ? "Напишите черновик…" : modeView.placeholder}
         class="composer-textarea block w-full [field-sizing:content] {centered
           ? 'min-h-[3.70875rem]'
-          : 'min-h-[2.25rem]'} max-h-[28dvh] overflow-y-auto resize-none rounded-[0.5rem] border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-[1rem] leading-[1.48] text-[#e9ebe3] placeholder:text-[#8e8e88] focus:outline-none read-only:opacity-60"
+          : 'min-h-[2.25rem]'} max-h-[28dvh] overflow-y-auto resize-none rounded-lg border-0 bg-transparent px-[0.3125rem] py-[0.375rem] text-base leading-[1.48] text-text-primary placeholder:text-text-muted focus:outline-none read-only:opacity-60"
       ></textarea>
 
       <div
@@ -1758,8 +1758,8 @@
               onclick={toggleMaterialMenu}
               onkeydown={(e) => handlePopupNavigationKey(e)}
               aria-label="Добавить материалы"
-              class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#c3c3c3] transition-colors hover:bg-[#202020] hover:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup && !isSkillPopup
-                ? 'bg-[#202020] text-white'
+              class="inline-flex shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {activePopupOpen && !isCommandPopup && !isSkillPopup
+                ? 'bg-bg-elevated text-text-primary'
                 : ''} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
             >
               <Icon name="plus" size={16} />
@@ -1814,16 +1814,16 @@
                       refreshAndPruneSecretFiles(nodeId, activeSessionId);
                     }
                   }}
-                  class="relative inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-[#202020] hover:text-white hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
+                  class="relative inline-flex shrink-0 items-center justify-center rounded-md transition-colors hover:bg-bg-hover hover:text-text-primary hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||
                   selectedSecretCount > 0
-                    ? 'bg-[#202020] text-white opacity-100'
-                    : 'text-[#8e8e88] opacity-55'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
+                    ? 'bg-bg-elevated text-text-primary opacity-100'
+                    : 'text-text-muted opacity-55'} {isPhone ? 'h-11 w-11' : 'h-8 w-8'}"
                 >
                   <Icon name="lock-keyhole" size={14} />
                   {#if selectedSecretCount > 0}
                     <span
                       data-testid="composer-secrets-count"
-                      class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-accent px-1 text-[0.625rem] font-semibold text-white"
+                      class="absolute -top-0.5 -right-0.5 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-accent px-1 text-[0.625rem] font-semibold text-text-primary"
                     >
                       {selectedSecretCount}
                     </span>
@@ -1896,7 +1896,7 @@
       >
         {#each transition.fadingLaunchLabels as label, index (index)}
           <span
-            class="inline-flex max-w-[12.5rem] items-center rounded-lg px-2 text-[0.875rem] leading-[1.26875rem] text-text-secondary truncate {isPhone
+            class="inline-flex max-w-[12.5rem] items-center rounded-lg px-2 text-sm leading-[1.26875rem] text-text-secondary truncate {isPhone
               ? 'min-h-[44px] py-2'
               : 'h-8'}"
           >
@@ -2029,12 +2029,12 @@
   }
 
   .composer-field-box {
-    --composer-bg: #101010;
-    --composer-top-radius: var(--message-top-radius, var(--zavod-composer-radius));
+    --composer-bg: var(--zavod-bg-field);
+    --composer-top-radius: var(--message-top-radius, var(--zavod-radius-composer));
     border-top-left-radius: var(--composer-top-radius);
     border-top-right-radius: var(--composer-top-radius);
     background-color: var(--composer-bg);
-    box-shadow: inset 0 0 0 1px #303030;
+    box-shadow: inset 0 0 0 1px var(--zavod-border-default);
     isolation: isolate;
     overflow: clip;
     overflow-clip-margin: 0;
@@ -2049,16 +2049,16 @@
   }
 
   .composer-field-box:focus-within {
-    box-shadow: inset 0 0 0 1px #585957;
+    box-shadow: inset 0 0 0 1px var(--zavod-border-strong);
   }
 
   .composer-field-box.is-dragging {
-    --composer-bg: #161816;
-    box-shadow: inset 0 0 0 1px var(--lamp-run, #4fd69c);
+    --composer-bg: var(--zavod-bg-surface);
+    box-shadow: inset 0 0 0 1px var(--zavod-status-running);
   }
 
   .composer-field-box :global(button:focus-visible) {
-    outline: 2px solid #f2c785;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 

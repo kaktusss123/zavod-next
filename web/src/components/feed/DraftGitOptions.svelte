@@ -391,11 +391,11 @@
   <Popover.Root {open} onOpenChange={handleOpenChange}>
     <span
       data-testid={task ? "draft-worktree-active-pill" : undefined}
-      class="inline-flex max-w-full items-center rounded-[0.4375rem] border transition-colors {isPhone
+      class="inline-flex max-w-full items-center rounded-md border transition-colors {isPhone
         ? 'min-h-[44px]'
         : 'min-h-[1.75rem]'} {task
         ? 'border-accent/30 bg-accent/[0.08]'
-        : 'border-border-subtle bg-white/[0.025] hover:border-border-default hover:bg-bg-surface'}"
+        : 'border-border-subtle bg-bg-hover hover:border-border-default hover:bg-bg-surface'}"
     >
       <Popover.Trigger {disabled}>
         {#snippet child({ props })}
@@ -409,11 +409,11 @@
               {disabled}
               data-testid="draft-bases"
               aria-label={triggerAriaLabel}
-              class="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-[0.75rem] leading-[1.125rem] transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+              class="inline-flex min-w-0 max-w-full items-center gap-1.5 text-left text-xs leading-[1.125rem] transition-colors disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
                 ? 'min-h-[44px]'
                 : 'min-h-[1.6875rem]'} {task
-                ? 'rounded-l-[0.375rem] pl-2 pr-1.5 text-text-primary hover:bg-accent/[0.09]'
-                : 'rounded-[0.375rem] px-2 text-text-secondary hover:text-text-primary data-[state=open]:text-text-primary'}"
+                ? 'rounded-l-md pl-2 pr-1.5 text-text-primary hover:bg-accent-soft'
+                : 'rounded-md px-2 text-text-secondary hover:text-text-primary data-[state=open]:text-text-primary'}"
             >
               <Icon
                 name="git-branch"
@@ -421,11 +421,11 @@
                 class="shrink-0 {task ? 'text-accent' : 'text-text-muted'}"
               />
               {#if task}
-                <span class="max-w-[10.5rem] truncate font-mono text-[0.72rem] text-accent">
+                <span class="max-w-[10.5rem] truncate font-mono text-xs text-accent">
                   {task}
                 </span>
                 {#if worktreeSummaryMeta}
-                  <span class="shrink-0 text-[0.72rem] text-text-secondary tabular-nums">
+                  <span class="shrink-0 text-xs text-text-secondary tabular-nums">
                     {worktreeSummaryMeta}
                   </span>
                 {/if}
@@ -437,7 +437,7 @@
                 {/if}
               {:else}
                 {#if singleCheckoutRow}
-                  <span class="max-w-[9rem] truncate font-mono text-[0.72rem] text-text-primary">
+                  <span class="max-w-[9rem] truncate font-mono text-xs text-text-primary">
                     {singleCheckoutRow.loading ? "…" : singleCheckoutRow.error ? "ветка" : singleCheckoutRow.current}
                   </span>
                   {#if syncCheckout && !singleCheckoutRow.skipped}
@@ -449,7 +449,7 @@
                     <span class="shrink-0 text-[0.6875rem] text-text-muted">без pull</span>
                   {/if}
                 {:else}
-                  <span class="font-mono text-[0.72rem] text-text-primary tabular-nums">
+                  <span class="font-mono text-xs text-text-primary tabular-nums">
                     {syncCheckout ? `${activePullCount}/${totalRepoCount}` : `${totalRepoCount} репо`}
                   </span>
                   {#if syncCheckout}
@@ -504,7 +504,7 @@
           }
         }}
         style="z-index: var(--zavod-z-menu);"
-        class="z-[var(--zavod-z-menu)] flex w-[min(410px,calc(100vw-24px))] max-h-[min(440px,var(--bits-popover-content-available-height,calc(100dvh-20px)))] flex-col gap-2.5 rounded-[0.875rem] border border-border-default bg-[#151513] p-2.5 text-xs text-text-primary shadow-[0_16px_42px_rgba(0,0,0,0.56),0_2px_6px_rgba(0,0,0,0.34)] focus:outline-none"
+        class="z-[var(--zavod-z-menu)] flex w-[min(410px,calc(100vw-24px))] max-h-[min(440px,var(--bits-popover-content-available-height,calc(100dvh-20px)))] flex-col gap-2.5 rounded-xl border border-border-default bg-bg-surface p-2.5 text-xs text-text-primary shadow-popover focus:outline-none"
       >
         {#if editing}
           <div class="flex items-center gap-1.5">
@@ -638,10 +638,10 @@
                 data-testid="draft-git-mode-checkout"
                 aria-pressed={activeTab === "checkout"}
                 onclick={() => switchTab("checkout")}
-                class="rounded-[0.375rem] px-2.5 text-xs transition-colors cursor-pointer {isPhone
+                class="rounded-md px-2.5 text-xs transition-colors cursor-pointer {isPhone
                   ? 'min-h-[38px]'
                   : 'py-1'} {activeTab === 'checkout'
-                  ? 'bg-[#22221f] font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
+                  ? 'bg-bg-elevated font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
                   : 'text-text-muted hover:text-text-secondary'}"
               >
                 Рабочая копия
@@ -651,10 +651,10 @@
                 data-testid="draft-git-mode-worktree"
                 aria-pressed={activeTab === "worktree"}
                 onclick={() => switchTab("worktree")}
-                class="rounded-[0.375rem] px-2.5 text-xs transition-colors cursor-pointer {isPhone
+                class="rounded-md px-2.5 text-xs transition-colors cursor-pointer {isPhone
                   ? 'min-h-[38px]'
                   : 'py-1'} {activeTab === 'worktree'
-                  ? 'bg-[#22221f] font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
+                  ? 'bg-bg-elevated font-medium text-text-primary shadow-[inset_0_0_0_1px_rgba(240,236,224,0.08)]'
                   : 'text-text-muted hover:text-text-secondary'}"
               >
                 Worktree
@@ -714,9 +714,9 @@
                   >
                     <span class="flex min-w-0 items-center gap-2">
                       <span
-                        class="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-[4px] border {row.skipped
+                        class="inline-flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-sm border {row.skipped
                           ? 'border-border-default bg-bg-code'
-                          : 'border-status-online bg-status-online text-[#101010]'}"
+                          : 'border-status-online bg-status-online text-primary-fg'}"
                       >
                         {#if !row.skipped}
                           <Icon name="check" size={10} strokeWidth={2.75} />
@@ -803,7 +803,7 @@
                 {/if}
               </div>
               {#if branchError}
-                <p role="alert" data-testid="draft-worktree-branch-error" class="text-[0.72rem] text-status-danger">
+                <p role="alert" data-testid="draft-worktree-branch-error" class="text-xs text-status-danger">
                   {branchError}
                 </p>
               {/if}
@@ -846,7 +846,7 @@
                               продолжит
                             </span>
                           {:else if row.manual}
-                            <span class="rounded bg-accent-soft px-1.5 py-0.5 text-[0.65rem] text-accent">
+                            <span class="rounded bg-accent-soft px-1.5 py-0.5 text-[0.6875rem] text-accent">
                               вручную
                             </span>
                           {/if}
@@ -1004,7 +1004,7 @@
     gap: 10px;
     width: 100%;
     padding: 7px 8px;
-    border-radius: 8px;
+    border-radius: var(--zavod-radius-md);
     overflow-wrap: anywhere;
     text-align: left;
     color: var(--zavod-text-primary);
@@ -1012,7 +1012,7 @@
     transition: background-color 120ms ease;
   }
   .git-row:hover:enabled {
-    background: rgba(240, 236, 224, 0.06);
+    background: var(--zavod-bg-hover);
   }
   .git-row.branch-option[aria-pressed="true"] {
     background: var(--zavod-accent-soft);
@@ -1041,7 +1041,7 @@
     align-items: center;
     gap: 8px;
     padding: 2px;
-    border-radius: 6px;
+    border-radius: var(--zavod-radius-sm);
     color: var(--zavod-text-secondary);
     cursor: pointer;
     transition: color 120ms ease;
@@ -1057,8 +1057,8 @@
     position: relative;
     width: 28px;
     height: 16px;
-    border-radius: 999px;
-    background: rgba(240, 236, 224, 0.17);
+    border-radius: 9999px;
+    background: var(--zavod-border-strong);
     transition: background-color 150ms ease;
     flex-shrink: 0;
   }
@@ -1071,8 +1071,8 @@
     left: 2px;
     width: 12px;
     height: 12px;
-    border-radius: 999px;
-    background: #0f0f0e;
+    border-radius: 9999px;
+    background: var(--zavod-bg-panel);
     transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .git-switch-track[data-checked="true"] .git-switch-thumb {

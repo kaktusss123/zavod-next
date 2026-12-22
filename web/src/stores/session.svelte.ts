@@ -974,12 +974,15 @@ export class SessionStore {
     const parentStream = stream.parentStreamId
       ? this.streams.find((s) => s.id === stream.parentStreamId)
       : undefined;
+    const act = stream.activeActivity;
     const cacheKey = `${resetVer}:${streamVer}:${deliveryVer}:${isStale ? 1 : 0}:${
       ownerRecord ? ownerRecord.seq : -1
-    }:${stream.status}:${stream.title ?? ""}:${stream.startedAt ?? ""}:${
-      stream.finishedAt ?? ""
-    }:${stream.hasPendingDialog ? 1 : 0}:${stream.targetNodeId ?? ""}:${
-      stream.targetSessionId ?? ""
+    }:${stream.status}:${stream.title ?? ""}:${stream.modelId ?? ""}:${
+      stream.thinkingLevel ?? ""
+    }:${stream.startedAt ?? ""}:${stream.finishedAt ?? ""}:${
+      stream.hasPendingDialog ? 1 : 0
+    }:${stream.targetNodeId ?? ""}:${stream.targetSessionId ?? ""}:${
+      act ? `${act.kind}:${act.id}:${act.name ?? ""}:${act.category ?? ""}:${act.summary ?? ""}` : ""
     }:${parentStream?.id ?? ""}:${parentStream?.role ?? ""}:${parentStream?.title ?? ""}`;
 
     const cached = this.childSummaryCache[stream.id];

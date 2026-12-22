@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/localkey"
@@ -35,10 +36,13 @@ type connection struct {
 	SelfAccountID string `json:"selfAccountId,omitempty"`
 	SelfUsername  string `json:"selfUsername,omitempty"`
 
-	fieldsMu    sync.Mutex   `json:"-"`
-	fieldsReady bool         `json:"-"`
-	fields      jiraFieldMap `json:"-"`
-	selfMu      sync.Mutex   `json:"-"`
+	fieldsMu         sync.Mutex   `json:"-"`
+	fieldsReady      bool         `json:"-"`
+	fields           jiraFieldMap `json:"-"`
+	selfMu           sync.Mutex   `json:"-"`
+	myProjects       []string     `json:"-"`
+	recentProjects   []string     `json:"-"`
+	recentProjectsAt time.Time    `json:"-"`
 }
 
 type Service struct {

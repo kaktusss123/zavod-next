@@ -2,44 +2,63 @@
 INSERT INTO streams (
     id, session_id, parent_stream_id, parent_tool_call_id, role,
     title, harness, model_id, status, started_at, finished_at,
-    target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+    target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+    thinking_level, active_activity_json
 ) VALUES (
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?, ?,
-    ?, ?, ?, ?
+    ?, ?, ?, ?,
+    ?, ?
 )
 ON CONFLICT(id) DO UPDATE SET
     parent_stream_id = excluded.parent_stream_id,
-    parent_tool_call_id = excluded.parent_tool_call_id,
+    parent_tool_call_id = CASE
+        WHEN excluded.parent_tool_call_id = '' THEN streams.parent_tool_call_id
+        WHEN excluded.parent_tool_call_id = streams.id
+            AND streams.parent_tool_call_id <> ''
+            AND streams.parent_tool_call_id <> streams.id THEN streams.parent_tool_call_id
+        ELSE excluded.parent_tool_call_id
+    END,
     role = excluded.role,
     title = excluded.title,
     harness = excluded.harness,
     model_id = excluded.model_id,
+    thinking_level = excluded.thinking_level,
     status = excluded.status,
     finished_at = excluded.finished_at,
     target_node_id = excluded.target_node_id,
     target_session_id = excluded.target_session_id,
     has_pending_dialog = excluded.has_pending_dialog,
-    wake_delivered_turn_id = excluded.wake_delivered_turn_id
+    wake_delivered_turn_id = excluded.wake_delivered_turn_id,
+    active_activity_json = excluded.active_activity_json
 WHERE streams.session_id = excluded.session_id
   AND (streams.parent_stream_id IS NOT excluded.parent_stream_id
-    OR streams.parent_tool_call_id IS NOT excluded.parent_tool_call_id
+    OR streams.parent_tool_call_id IS NOT (CASE
+        WHEN excluded.parent_tool_call_id = '' THEN streams.parent_tool_call_id
+        WHEN excluded.parent_tool_call_id = streams.id
+            AND streams.parent_tool_call_id <> ''
+            AND streams.parent_tool_call_id <> streams.id THEN streams.parent_tool_call_id
+        ELSE excluded.parent_tool_call_id
+    END)
     OR streams.role IS NOT excluded.role
     OR streams.title IS NOT excluded.title
     OR streams.harness IS NOT excluded.harness
     OR streams.model_id IS NOT excluded.model_id
+    OR streams.thinking_level IS NOT excluded.thinking_level
     OR streams.status IS NOT excluded.status
     OR streams.finished_at IS NOT excluded.finished_at
     OR streams.target_node_id IS NOT excluded.target_node_id
     OR streams.target_session_id IS NOT excluded.target_session_id
     OR streams.has_pending_dialog IS NOT excluded.has_pending_dialog
-    OR streams.wake_delivered_turn_id IS NOT excluded.wake_delivered_turn_id)
+    OR streams.wake_delivered_turn_id IS NOT excluded.wake_delivered_turn_id
+    OR streams.active_activity_json IS NOT excluded.active_activity_json)
 RETURNING *;
 
 -- name: ListStreamsBySession :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
        title, harness, model_id, status, started_at, finished_at,
-       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+       thinking_level, active_activity_json
 FROM streams
 WHERE session_id = ?
 ORDER BY started_at ASC, id ASC;
@@ -47,14 +66,16 @@ ORDER BY started_at ASC, id ASC;
 -- name: GetSessionStream :one
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
        title, harness, model_id, status, started_at, finished_at,
-       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+       thinking_level, active_activity_json
 FROM streams
 WHERE session_id = ? AND id = ?;
 
 -- name: ListRunningExternalSubagentStreams :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
        title, harness, model_id, status, started_at, finished_at,
-       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+       thinking_level, active_activity_json
 FROM streams
 WHERE role = 'subagent' AND status = 'running' AND target_session_id <> ''
 ORDER BY started_at ASC, id ASC;
@@ -62,7 +83,8 @@ ORDER BY started_at ASC, id ASC;
 -- name: ListExternalStreamsByParentTarget :many
 SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
        title, harness, model_id, status, started_at, finished_at,
-       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id
+       target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+       thinking_level, active_activity_json
 FROM streams
 WHERE session_id = ? AND role = 'subagent' AND target_node_id = ? AND target_session_id = ?
 ORDER BY started_at ASC, id ASC;
@@ -79,19 +101,20 @@ WHERE session_id = ? AND id = ? AND role = 'subagent';
 
 -- name: UpdateSubagentStreamStatus :one
 UPDATE streams
-SET status = ?, finished_at = ?
-WHERE session_id = ? AND id = ? AND role = 'subagent'
+SET status = ?1, finished_at = ?2,
+    active_activity_json = CASE WHEN ?1 = 'running' THEN active_activity_json ELSE '' END
+WHERE session_id = ?3 AND id = ?4 AND role = 'subagent'
 RETURNING *;
 
 -- name: InterruptSubagentStream :one
 UPDATE streams
-SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
+SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0, active_activity_json = ''
 WHERE session_id = ? AND id = ? AND role = 'subagent' AND status = 'running' AND target_session_id = ''
 RETURNING *;
 
 -- name: InterruptRunningSubagents :many
 UPDATE streams
-SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0
+SET status = 'interrupted', finished_at = ?, has_pending_dialog = 0, active_activity_json = ''
 WHERE role = 'subagent'
   AND status = 'running'
   AND (target_node_id = '' OR target_node_id = (SELECT node_id FROM node_meta LIMIT 1))
@@ -112,23 +135,73 @@ INSERT INTO stream_events (
     ?, ?, ?, ?, ?, ?, ?, ?
 );
 
--- name: DeleteSessionHistoryChunks :exec
+-- name: DeleteUnsealedSessionHistoryChunks :exec
 DELETE FROM session_history_chunks
+WHERE session_id = ?1
+  AND chunk_seq > COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0);
+
+-- name: ListSealedHistoryChunkPayloadsUpTo :many
+SELECT c.format_version, c.payload_flate
+FROM session_history_chunks c
+JOIN sessions s ON s.id = c.session_id
+WHERE c.session_id = ?1
+  AND s.compacted_through_seq > 0
+  AND c.chunk_seq <= s.compacted_through_seq
+  AND c.from_seq < ?2
+ORDER BY c.chunk_seq ASC;
+
+-- name: UpsertSessionSecretMark :exec
+INSERT INTO session_secret_marks (
+    session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq
+) VALUES (
+    ?, ?, ?, ?, ?
+)
+ON CONFLICT(session_id, stream_id, turn_id, tool_call_id) DO UPDATE SET
+    invalidate_through_seq = MIN(session_secret_marks.invalidate_through_seq, excluded.invalidate_through_seq);
+
+-- name: InsertSessionSecretChildStream :exec
+INSERT OR IGNORE INTO session_secret_child_streams (session_id, child_stream_id)
+VALUES (?, ?);
+
+-- name: ListSecretChildStreamsBySession :many
+SELECT child_stream_id
+FROM session_secret_child_streams
 WHERE session_id = ?;
 
 -- name: ListSecretMarksBySession :many
-SELECT se.stream_id AS stream_id,
-       se.turn_id AS turn_id,
-       se.secret_tool_call_id AS tool_call_id,
-       CAST(CASE WHEN MIN(se.seq) > 0 THEN MIN(se.seq) - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
-FROM stream_events se
-WHERE se.session_id = sqlc.arg(session_id)
-  AND se.secret_tool_call_id <> ''
-GROUP BY se.stream_id, se.turn_id, se.secret_tool_call_id;
+WITH combined AS (
+    SELECT sm.stream_id AS stream_id,
+           sm.turn_id AS turn_id,
+           sm.tool_call_id AS tool_call_id,
+           sm.invalidate_through_seq AS invalidate_through_seq
+    FROM session_secret_marks sm
+    WHERE sm.session_id = sqlc.arg(session_id)
+    UNION ALL
+    SELECT se.stream_id AS stream_id,
+           se.turn_id AS turn_id,
+           se.secret_tool_call_id AS tool_call_id,
+           CAST(CASE WHEN se.seq > 0 THEN se.seq - 1 ELSE 0 END AS INTEGER) AS invalidate_through_seq
+    FROM stream_events se
+    WHERE se.session_id = sqlc.arg(session_id)
+      AND se.secret_tool_call_id <> ''
+)
+SELECT stream_id,
+       turn_id,
+       tool_call_id,
+       CAST(MIN(invalidate_through_seq) AS INTEGER) AS invalidate_through_seq
+FROM combined
+GROUP BY stream_id, turn_id, tool_call_id;
 
 -- name: HasSecretToolCall :one
 SELECT CAST(
     CASE WHEN EXISTS (
+        SELECT 1
+        FROM session_secret_marks sm
+        WHERE sm.session_id = sqlc.arg(session_id)
+          AND sm.stream_id = sqlc.arg(stream_id)
+          AND sm.turn_id = sqlc.arg(turn_id)
+          AND sm.tool_call_id = sqlc.arg(tool_call_id)
+    ) OR EXISTS (
         SELECT 1
         FROM stream_events se
         WHERE se.session_id = sqlc.arg(session_id)

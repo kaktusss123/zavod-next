@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   classifySubagentControlTool,
+  extractSkillRead,
+  formatActionGroupSummary,
   formatActiveActionCaption,
   formatRussianFileCount,
+  formatRussianSkillCount,
   formatToolStation,
   groupExpandedActions,
   isSubagentLaunchTool,
   parseCleanPath,
   parseDefineSubagentArgs,
   parseShellCommand,
+  parseSkillPath,
   resolveToolDisplayCategory,
 } from "../toolPresentation.js";
 import type { XRayActionItem, XRayToolCall } from "../xray.js";
@@ -157,10 +161,20 @@ describe("toolPresentation", () => {
         makeTool({
           category: "read",
           name: "read",
+          summary: "File ../../../repos/zavod-next/README.md",
+        }),
+      ),
+    ).toEqual({ verb: "Читаю", detail: "README.md" });
+
+    expect(
+      formatActiveActionCaption(
+        makeTool({
+          category: "read",
+          name: "read",
           summary: "File ../../../.agents/skills/product-design/SKILL.md",
         }),
       ),
-    ).toEqual({ verb: "Читаю", detail: "SKILL.md" });
+    ).toEqual({ verb: "Читаю скилл", detail: "product-design" });
 
     expect(
       formatActiveActionCaption(
@@ -424,5 +438,371 @@ describe("toolPresentation", () => {
       rawArguments: JSON.stringify({ DurationSeconds: 30, Prompt: "check" }),
     });
     expect(resolveToolDisplayCategory(waitTool)).toBe("wait");
+  });
+
+  it("recognizes skill reads across AGY, Pi, and Codex while keeping references and repo SKILL.md as ordinary reads", () => {
+    // Standard skill paths across harnesses (including builtin and nested skill directories).
+    expect(parseSkillPath("File ../../../.agents/skills/product-design/SKILL.md")).toEqual({
+      name: "product-design",
+      rawPath: "../../../.agents/skills/product-design/SKILL.md",
+      displayPath: ".agents/skills/product-design/SKILL.md",
+    });
+    expect(
+      parseSkillPath("/Users/dev/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md"),
+    ).toEqual({
+      name: "antigravity_guide",
+      rawPath: "/Users/dev/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md",
+      displayPath: "~/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md",
+    });
+    expect(parseSkillPath("/Users/dev/.codex/skills/.system/skill-creator/SKILL.md")?.name).toBe(
+      "skill-creator",
+    );
+
+    // Non-skill files: references inside skill directories, repo-local SKILL.md without a skills/ parent, or bare skills/SKILL.md.
+    expect(parseSkillPath(".agents/skills/git-task/references/antigravity/workflow.md")).toBeNull();
+    expect(parseSkillPath("internal/zavodmcp/SKILL.md")).toBeNull();
+    expect(parseSkillPath(".agents/skills/SKILL.md")).toBeNull();
+    expect(parseSkillPath(".agents/skills/../SKILL.md")).toBeNull();
+
+    // AGY / Pi direct read_file tool call.
+    const agySkill = makeTool({
+      category: "read",
+      name: "read_file",
+      summary: "File ../../../.agents/skills/simple-design/SKILL.md",
+      rawArguments: JSON.stringify({ Path: "/Users/dev/.agents/skills/simple-design/SKILL.md" }),
+    });
+    expect(resolveToolDisplayCategory(agySkill)).toBe("skill");
+    const agyStation = formatToolStation(agySkill);
+    expect(agyStation.verb).toBe("SKILL");
+    expect(agyStation.subjectParts).toEqual([{ text: "simple-design", tone: "bright" }]);
+    expect(agyStation.fullTooltip).toBe("~/.agents/skills/simple-design/SKILL.md");
+
+    // Codex read action (category=read with actions[0].path).
+    const codexReadSkill = makeTool({
+      category: "read",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      summary: "/bin/zsh -lc \"sed -n '1,120p' /Users/dev/.codex/skills/code-review/SKILL.md\"",
+      rawArguments: JSON.stringify({
+        command: "/bin/zsh -lc \"sed -n '1,120p' /Users/dev/.codex/skills/code-review/SKILL.md\"",
+        cwd: "/Users/dev/repos/zavod-next",
+        actions: [
+          {
+            type: "read",
+            command: "sed -n '1,120p' /Users/dev/.codex/skills/code-review/SKILL.md",
+            name: "SKILL.md",
+            path: "/Users/dev/.codex/skills/code-review/SKILL.md",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexReadSkill)?.name).toBe("code-review");
+    expect(resolveToolDisplayCategory(codexReadSkill)).toBe("skill");
+    expect(formatToolStation(codexReadSkill).verb).toBe("SKILL");
+    expect(formatToolStation(codexReadSkill).subjectParts).toEqual([
+      { text: "code-review", tone: "bright" },
+    ]);
+    expect(formatActiveActionCaption(codexReadSkill)).toEqual({
+      verb: "Читаю скилл",
+      detail: "code-review",
+    });
+
+    // Codex deferred read (rawArguments omitted during history replay) unwraps shell wrapper cleanly.
+    const codexDeferredSkill = makeTool({
+      category: "read",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      detailsDeferred: true,
+      summary: "/bin/zsh -lc \"sed -n '1,120p' /Users/dev/.codex/skills/code-review/SKILL.md\"",
+    });
+    expect(extractSkillRead(codexDeferredSkill)).toEqual({
+      name: "code-review",
+      rawPath: "/Users/dev/.codex/skills/code-review/SKILL.md",
+      displayPath: "~/.codex/skills/code-review/SKILL.md",
+    });
+    const codexDeferredStation = formatToolStation(codexDeferredSkill);
+    expect(codexDeferredStation.verb).toBe("SKILL");
+    expect(codexDeferredStation.fullTooltip).toBe("~/.codex/skills/code-review/SKILL.md");
+
+    // Codex listFiles on a SKILL.md path (with or without rawArguments) stays ordinary READ.
+    const codexListFilesWithArgs = makeTool({
+      category: "read",
+      name: "bash",
+      summary: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+      rawArguments: JSON.stringify({
+        command: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+        actions: [
+          {
+            type: "listFiles",
+            command: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+            path: "/Users/dev/.codex/skills/code-review/SKILL.md",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexListFilesWithArgs)).toBeNull();
+    expect(resolveToolDisplayCategory(codexListFilesWithArgs)).toBe("read");
+
+    const codexListFilesDeferred = makeTool({
+      category: "read",
+      name: "bash",
+      detailsDeferred: true,
+      summary: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+    });
+    expect(extractSkillRead(codexListFilesDeferred)).toBeNull();
+    expect(resolveToolDisplayCategory(codexListFilesDeferred)).toBe("read");
+
+    // Codex single-action bash with type="unknown" (e.g. piped `cat | head`) keeps live/deferred parity.
+    const codexUnknownLive = makeTool({
+      category: "bash",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      summary: "/bin/zsh -lc \"cat ~/.agents/skills/simple-design/SKILL.md | head -n 120\"",
+      rawArguments: JSON.stringify({
+        command: "/bin/zsh -lc \"cat ~/.agents/skills/simple-design/SKILL.md | head -n 120\"",
+        cwd: "/Users/dev/repos/zavod-next",
+        actions: [
+          {
+            type: "unknown",
+            command: "cat ~/.agents/skills/simple-design/SKILL.md | head -n 120",
+          },
+        ],
+      }),
+    });
+    const codexUnknownDeferred = makeTool({
+      category: "bash",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      detailsDeferred: true,
+      summary: "/bin/zsh -lc \"cat ~/.agents/skills/simple-design/SKILL.md | head -n 120\"",
+    });
+    expect(extractSkillRead(codexUnknownLive)?.name).toBe("simple-design");
+    expect(extractSkillRead(codexUnknownDeferred)).toEqual(extractSkillRead(codexUnknownLive));
+    expect(resolveToolDisplayCategory(codexUnknownLive)).toBe("skill");
+    expect(resolveToolDisplayCategory(codexUnknownDeferred)).toBe("skill");
+
+    // Codex single-action read with bare relative path="SKILL.md" resolves cd target from rec.command.
+    const codexRelativeRead = makeTool({
+      category: "read",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      summary: "cd ~/.agents/skills/interface-design && cat SKILL.md",
+      rawArguments: JSON.stringify({
+        command: "cd ~/.agents/skills/interface-design && cat SKILL.md",
+        cwd: "/Users/dev/repos/zavod-next",
+        actions: [
+          {
+            type: "read",
+            command: "cat SKILL.md",
+            name: "SKILL.md",
+            path: "SKILL.md",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexRelativeRead)?.name).toBe("interface-design");
+    expect(formatToolStation(codexRelativeRead).verb).toBe("SKILL");
+
+    // Codex multi-action bash command starting with SKILL.md must NOT collapse into a single SKILL read.
+    const codexMultiActionBash = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "cat /Users/dev/.codex/skills/a/SKILL.md && rg foo src/",
+      rawArguments: JSON.stringify({
+        command: "cat /Users/dev/.codex/skills/a/SKILL.md && rg foo src/",
+        actions: [
+          {
+            type: "read",
+            command: "cat /Users/dev/.codex/skills/a/SKILL.md",
+            path: "/Users/dev/.codex/skills/a/SKILL.md",
+          },
+          {
+            type: "search",
+            command: "rg foo src/",
+            query: "foo",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexMultiActionBash)).toBeNull();
+    expect(resolveToolDisplayCategory(codexMultiActionBash)).not.toBe("skill");
+
+    // Shell bash read of SKILL.md (including cd + relative SKILL.md and pipe into head).
+    const bashSkill = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "cd ~/.agents/skills/interface-design && cat SKILL.md | head -n 120",
+      rawArguments: JSON.stringify({
+        command: "cd ~/.agents/skills/interface-design && cat SKILL.md | head -n 120",
+      }),
+      exitCode: 0,
+    });
+    expect(extractSkillRead(bashSkill)?.name).toBe("interface-design");
+    expect(resolveToolDisplayCategory(bashSkill)).toBe("skill");
+    const bashStation = formatToolStation(bashSkill);
+    expect(bashStation.verb).toBe("SKILL");
+    expect(bashStation.subjectParts).toEqual([{ text: "interface-design", tone: "bright" }]);
+    expect(bashStation.scriptLines).toHaveLength(1);
+
+    // Must NOT treat mutating/multi-file/piped-search/edit/write commands as skill reads.
+    const sedInPlace = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "sed -i 's/a/b/' ~/.agents/skills/simple-design/SKILL.md",
+    });
+    expect(extractSkillRead(sedInPlace)).toBeNull();
+    expect(resolveToolDisplayCategory(sedInPlace)).toBe("read");
+
+    const catRedirect = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "cat ~/.agents/skills/simple-design/SKILL.md > /tmp/copy.md",
+    });
+    expect(extractSkillRead(catRedirect)).toBeNull();
+
+    const catPipeWc = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "cat ~/.agents/skills/simple-design/SKILL.md | wc -l",
+    });
+    expect(extractSkillRead(catPipeWc)).toBeNull();
+
+    const editSkill = makeTool({
+      category: "edit",
+      name: "edit_file",
+      summary: "/Users/dev/.agents/skills/simple-design/SKILL.md",
+    });
+    expect(extractSkillRead(editSkill)).toBeNull();
+    expect(resolveToolDisplayCategory(editSkill)).toBe("edit");
+    expect(formatToolStation(editSkill).verb).toBe("EDIT");
+
+    // Reference file inside a skill stays ordinary READ.
+    const refRead = makeTool({
+      category: "read",
+      name: "read_file",
+      summary: ".agents/skills/git-task/references/antigravity/workflow.md",
+    });
+    expect(extractSkillRead(refRead)).toBeNull();
+    expect(resolveToolDisplayCategory(refRead)).toBe("read");
+    expect(formatToolStation(refRead).verb).toBe("READ");
+    expect(formatActiveActionCaption(refRead)).toEqual({ verb: "Читаю", detail: "workflow.md" });
+  });
+
+  it("batches consecutive skill reads separately from ordinary reads and formats inline action group summaries", () => {
+    const actions: XRayActionItem[] = [
+      makeTool({
+        id: "s1",
+        category: "read",
+        name: "read_file",
+        summary: ".agents/skills/system-understanding/SKILL.md",
+      }),
+      makeTool({
+        id: "s2",
+        category: "read",
+        name: "read_file",
+        summary: ".agents/skills/simple-design/SKILL.md",
+      }),
+      makeTool({
+        id: "s3",
+        category: "read",
+        name: "read_file",
+        summary: ".agents/skills/interface-design/SKILL.md",
+      }),
+      makeTool({
+        id: "r1",
+        category: "read",
+        name: "read_file",
+        summary: ".agents/skills/git-task/references/antigravity/workflow.md",
+      }),
+      makeTool({
+        id: "r2",
+        category: "read",
+        name: "read_file",
+        summary: "internal/zavodmcp/SKILL.md",
+      }),
+      makeTool({
+        id: "b1",
+        category: "bash",
+        name: "bash",
+        summary: "rg -n foo web/src",
+      }),
+    ];
+
+    const grouped = groupExpandedActions(actions);
+    expect(grouped).toHaveLength(3);
+    expect(grouped[0]).toMatchObject({ kind: "skill_batch" });
+    if (grouped[0].kind === "skill_batch") {
+      expect(grouped[0].tools.map((t) => t.id)).toEqual(["s1", "s2", "s3"]);
+    }
+    expect(grouped[1]).toMatchObject({ kind: "read_batch" });
+    if (grouped[1].kind === "read_batch") {
+      expect(grouped[1].tools.map((t) => t.id)).toEqual(["r1", "r2"]);
+    }
+    expect(grouped[2]).toMatchObject({ kind: "action" });
+
+    expect(formatActionGroupSummary(actions, "")).toBe(
+      "6 шагов · skill (system-understanding, simple-design, interface-design), read, search",
+    );
+
+    // 4+ skills show first 3 inline plus +N remainder, deduplicating repeated reads of the same skill.
+    const manySkills: XRayActionItem[] = [
+      ...actions.slice(0, 3),
+      makeTool({
+        id: "s2-chunk2",
+        category: "read",
+        name: "read_file",
+        summary: ".agents/skills/simple-design/SKILL.md",
+      }),
+      makeTool({
+        id: "s4",
+        category: "bash",
+        name: "bash",
+        summary: "cat ~/.agents/skills/code-review/SKILL.md",
+      }),
+    ];
+    expect(formatActionGroupSummary(manySkills, "")).toBe(
+      "5 шагов · skill (system-understanding, simple-design, interface-design +1)",
+    );
+
+    // A bash skill read appearing after bash + read + search must not be skipped by short-circuiting.
+    const lateBashSkill: XRayActionItem[] = [
+      makeTool({ id: "b1", category: "bash", name: "bash", summary: "git status" }),
+      makeTool({ id: "b2", category: "bash", name: "bash", summary: "cat README.md" }),
+      makeTool({ id: "b3", category: "bash", name: "bash", summary: "rg foo src/" }),
+      makeTool({
+        id: "b4",
+        category: "bash",
+        name: "bash",
+        summary: "cat ~/.agents/skills/simple-design/SKILL.md",
+      }),
+    ];
+    expect(formatActionGroupSummary(lateBashSkill, "")).toBe(
+      "4 шага · bash, read, search, skill (simple-design)",
+    );
+
+    // Non-zero exitCode on a completed bash skill read must not collapse into a neutral skill_batch.
+    const nonZeroSkillBatch: XRayActionItem[] = [
+      makeTool({
+        id: "ok-s1",
+        category: "bash",
+        name: "bash",
+        summary: "cat ~/.agents/skills/simple-design/SKILL.md",
+        exitCode: 0,
+      }),
+      makeTool({
+        id: "bad-s2",
+        category: "bash",
+        name: "bash",
+        summary: "cat ~/.agents/skills/code-review/SKILL.md",
+        exitCode: 2,
+      }),
+    ];
+    expect(groupExpandedActions(nonZeroSkillBatch)).toHaveLength(2);
+    expect(groupExpandedActions(nonZeroSkillBatch).every((e) => e.kind === "action")).toBe(true);
+
+    expect(formatRussianSkillCount(1)).toBe("1 скилл");
+    expect(formatRussianSkillCount(2)).toBe("2 скилла");
+    expect(formatRussianSkillCount(5)).toBe("5 скиллов");
+    expect(formatRussianSkillCount(21)).toBe("21 скилл");
   });
 });

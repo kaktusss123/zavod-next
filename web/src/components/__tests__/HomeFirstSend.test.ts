@@ -482,8 +482,8 @@ describe("Home first-send draft, single textarea continuity, and recovery UI", (
     // Inactive send button uses dark muted contrast (not bright primary bg)
     const sendBtn = sendButton(host);
     expect(sendBtn.disabled).toBe(true);
-    expect(sendBtn.className).toContain("bg-[#303030]");
-    expect(sendBtn.className).toContain("text-[#999999]");
+    expect(sendBtn.className).toContain("bg-bg-elevated");
+    expect(sendBtn.className).toContain("text-text-muted");
 
     // Default mode is on-request (never is NOT auto-selected); phone uses single-row 44x44 icon-only access button
     expect(stores.firstSend.draft.permissionMode).toBe("on-request");

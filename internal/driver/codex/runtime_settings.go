@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
@@ -97,21 +98,43 @@ func (s *Session) seedObservedThreadModel(threadID, modelID string) {
 	s.eventMu.Unlock()
 }
 
-func (s *Session) onThreadSettingsUpdated(params json.RawMessage) {
+func (s *Session) onThreadSettingsUpdated(ctx context.Context, params json.RawMessage) {
 	var n threadSettingsUpdatedNotification
 	if err := json.Unmarshal(params, &n); err != nil || n.ThreadID == "" {
 		return
 	}
 	obs := parseThreadSettings(n.ThreadSettings)
+	var updatedSubagent *domain.Stream
 	s.eventMu.Lock()
 	// Ignore notifications for unregistered thread IDs: pre-registration updates
 	// cannot be reliably attributed to a future thread and are not buffered.
-	if _, known := s.streamByThread[n.ThreadID]; known {
+	if streamID, known := s.streamByThread[n.ThreadID]; known {
 		// Storing nil keeps the key present as an explicit clear so a later seed
 		// cannot reinstate an older model.
 		s.threadObserved[n.ThreadID] = obs
+		if streamID != "root" && obs != nil {
+			if st, exists := s.subagentStreams[streamID]; exists {
+				changed := false
+				if obs.ModelID != "" && st.ModelID != obs.ModelID {
+					st.ModelID = obs.ModelID
+					changed = true
+				}
+				if obs.ThinkingLevel != "" && st.ThinkingLevel != obs.ThinkingLevel {
+					st.ThinkingLevel = obs.ThinkingLevel
+					changed = true
+				}
+				if changed {
+					s.subagentStreams[streamID] = st
+					cp := st
+					updatedSubagent = &cp
+				}
+			}
+		}
 	}
 	s.eventMu.Unlock()
+	if updatedSubagent != nil && s.sink != nil {
+		_ = s.sink.OnStreamUpsert(ctx, *updatedSubagent)
+	}
 }
 
 func (s *Session) observedThreadSettings(threadID string) *domain.ExecutionSettings {

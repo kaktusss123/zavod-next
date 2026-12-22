@@ -48,11 +48,11 @@
   function contextColor(band: ContextBand): string {
     switch (band) {
       case "normal":
-        return "#4fd69c";
+        return "var(--zavod-status-running)";
       case "warning":
-        return "#ffc658";
+        return "var(--zavod-status-warning)";
       case "danger":
-        return "#ff766e";
+        return "var(--zavod-status-danger)";
     }
   }
 
@@ -284,7 +284,7 @@
     font-family: var(--font-sans);
     font-size: 0.8125rem;
     line-height: 1.21875rem;
-    color: #ecece7;
+    color: var(--zavod-text-primary);
     font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
@@ -314,11 +314,11 @@
 
   .zavod-uk b {
     font-weight: 600;
-    color: #ecece7;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-mu {
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
     font-size: 0.75rem;
     line-height: 1.125rem;
   }
@@ -327,7 +327,7 @@
     font-size: 1.375rem;
     line-height: 1.75rem;
     font-weight: 600;
-    color: #ecece7;
+    color: var(--zavod-text-primary);
     letter-spacing: -0.01em;
   }
 
@@ -339,7 +339,7 @@
     font-size: 0.9375rem;
     font-weight: 600;
     letter-spacing: -0.01em;
-    color: #ecece7;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-seg {
@@ -353,7 +353,7 @@
     height: 0.375rem;
     border-radius: 2px;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--zavod-border-subtle);
   }
 
   .zavod-seg b {
@@ -374,18 +374,18 @@
     height: 0.375rem;
     border-radius: 3px;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--zavod-border-subtle);
   }
 
   .zavod-mix b {
-    background: #4fd69c;
+    background: var(--zavod-status-running);
   }
 
   .zavod-mix .ch,
   .zavod-sq.ch {
     background: repeating-linear-gradient(
       135deg,
-      #4fd69c 0 2px,
+      var(--zavod-status-running) 0 2px,
       transparent 2px 4px
     );
   }
@@ -395,7 +395,7 @@
     width: 0.5rem;
     height: 0.5rem;
     border-radius: 2px;
-    background: #4fd69c;
+    background: var(--zavod-status-running);
     margin-right: -3px;
     flex: none;
   }
@@ -404,7 +404,7 @@
     display: grid;
     gap: 0.5rem;
     padding-top: 0.875rem;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    border-top: 1px solid var(--zavod-border-subtle);
   }
 
   .zavod-children-list {
@@ -421,6 +421,6 @@
     font-family: var(--font-mono);
     font-size: 0.75rem;
     line-height: 1.125rem;
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
   }
 </style>

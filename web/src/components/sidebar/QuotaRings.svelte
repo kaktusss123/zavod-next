@@ -380,11 +380,11 @@
           >
             <div class="zavod-quota-popover-head">
               <div class="flex min-w-0 items-center gap-2">
-                <span class="text-[0.8125rem] font-semibold text-[#ecebe6]">
+                <span class="text-[0.8125rem] font-semibold text-text-primary">
                   Квоты
                 </span>
                 {#if !isMultiNode && selectedNode?.name}
-                  <span class="truncate text-[0.6875rem] text-[#999992]">
+                  <span class="truncate text-[0.6875rem] text-text-muted">
                     {selectedNode.name}
                   </span>
                 {/if}
@@ -396,7 +396,7 @@
                   aria-live="polite"
                   data-testid="quota-popover-refreshing"
                   data-refreshing={selectedRefreshing ? "true" : "false"}
-                  class="text-[0.6875rem] text-[#999992] transition-opacity duration-150 {selectedRefreshing
+                  class="text-[0.6875rem] text-text-muted transition-opacity duration-150 {selectedRefreshing
                     ? 'opacity-100'
                     : 'pointer-events-none opacity-0'}"
                 >
@@ -408,7 +408,7 @@
                   data-testid="quota-popover-close-btn"
                   aria-label="Закрыть квоты"
                   onclick={() => closePopover()}
-                  class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.06)] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-focus-ring"
+                  class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
                 >
                   <Icon name="x" size={14} />
                 </button>
@@ -433,8 +433,8 @@
                     <span
                       aria-hidden="true"
                       class="h-1.5 w-1.5 shrink-0 rounded-full {node.state === 'online'
-                        ? 'bg-[#4fd69c]'
-                        : 'bg-[#5a5852]'}"
+                        ? 'bg-status-running'
+                        : 'bg-text-faint'}"
                     ></span>
                     <span class="truncate">{node.name}</span>
                   </button>
@@ -446,28 +446,28 @@
               {#if !selectedNode}
                 <p
                   data-testid="quota-popover-empty"
-                  class="py-3 text-center text-xs text-[#999992]"
+                  class="py-3 text-center text-xs text-text-muted"
                 >
                   Узел не выбран.
                 </p>
               {:else if selectedNode.supportsQuotas !== true}
                 <p
                   data-testid="quota-popover-unsupported"
-                  class="py-3 text-xs leading-relaxed text-[#999992]"
+                  class="py-3 text-xs leading-relaxed text-text-muted"
                 >
                   Узел «{selectedNode.name}» не поддерживает просмотр квот. Обновите ZAVOD на этом узле.
                 </p>
               {:else if selectedNode.state !== "online" && !selectedSnapshot}
                 <p
                   data-testid="quota-popover-offline"
-                  class="py-3 text-xs leading-relaxed text-[#999992]"
+                  class="py-3 text-xs leading-relaxed text-text-muted"
                 >
                   Узел «{selectedNode.name}» сейчас не в сети.
                 </p>
               {:else if selectedLoading && !selectedSnapshot}
                 <p
                   data-testid="quota-popover-loading"
-                  class="py-3 text-xs text-[#999992]"
+                  class="py-3 text-xs text-text-muted"
                 >
                   Загрузка квот…
                 </p>
@@ -475,7 +475,7 @@
                 <p
                   data-testid="quota-popover-error"
                   role="alert"
-                  class="py-2 text-xs leading-relaxed text-[#ff766e]"
+                  class="py-2 text-xs leading-relaxed text-status-danger-text"
                 >
                   {selectedError}
                 </p>
@@ -483,7 +483,7 @@
                 {#if selectedNode.state !== "online"}
                   <div
                     data-testid="quota-popover-stale-offline"
-                    class="mb-2.5 rounded-md border border-[rgba(240,236,224,0.08)] bg-[rgba(240,236,224,0.03)] px-2.5 py-1.5 text-[0.6875rem] text-[#999992]"
+                    class="mb-2.5 rounded-md border border-border-subtle bg-bg-hover px-2.5 py-1.5 text-[0.6875rem] text-text-muted"
                   >
                     Узел не в сети — показаны последние сохранённые данные.
                   </div>
@@ -491,7 +491,7 @@
                   <div
                     data-testid="quota-popover-refresh-error"
                     role="alert"
-                    class="mb-2.5 rounded-md border border-[#ff766e]/25 bg-[#ff766e]/10 px-2.5 py-1.5 text-[0.6875rem] text-[#ff766e]"
+                    class="mb-2.5 rounded-md border border-status-danger-border bg-status-danger-soft px-2.5 py-1.5 text-[0.6875rem] text-status-danger-text"
                   >
                     Не удалось обновить: {selectedError}
                   </div>
@@ -500,12 +500,12 @@
                 {#if selectedSnapshot.harnesses.length === 0}
                   <p
                     data-testid="quota-popover-empty"
-                    class="py-3 text-xs text-[#999992]"
+                    class="py-3 text-xs text-text-muted"
                   >
                     На этом узле нет исполнителей с подписочными квотами.
                   </p>
                 {:else}
-                  <div class="flex flex-col divide-y divide-[rgba(240,236,224,0.07)]">
+                  <div class="flex flex-col divide-y divide-border-subtle">
                     {#each selectedSnapshot.harnesses as hq (hq.harness)}
                       {@const planBadge = formatPlanTypeBadge(hq.planType)}
                       <section
@@ -519,14 +519,14 @@
                               size={14}
                               variant="color"
                             />
-                            <span class="truncate text-[0.8125rem] font-semibold text-[#ecebe6]">
+                            <span class="truncate text-[0.8125rem] font-semibold text-text-primary">
                               {formatHarnessDisplayName(hq.harness)}
                             </span>
                           </div>
                           {#if planBadge}
                             <span
                               data-testid="quota-plan-{hq.harness}"
-                              class="shrink-0 rounded bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 text-[0.625rem] font-medium tracking-wide text-[#bdbeb8] uppercase"
+                              class="shrink-0 rounded bg-bg-active px-1.5 py-0.5 text-[0.625rem] font-medium tracking-wide text-text-secondary uppercase"
                             >
                               {planBadge}
                             </span>
@@ -534,19 +534,19 @@
                         </div>
 
                         {#if hq.status === "unavailable"}
-                          <p class="mt-1.5 text-[0.75rem] text-[#999992]">
+                          <p class="mt-1.5 text-xs text-text-muted">
                             CLI не найден на узле
                           </p>
                         {:else if hq.status === "unauthenticated"}
-                          <p class="mt-1.5 text-[0.75rem] text-[#999992]">
+                          <p class="mt-1.5 text-xs text-text-muted">
                             Требуется авторизация
                           </p>
                         {:else if hq.status === "error"}
-                          <p class="mt-1.5 text-[0.75rem] text-[#ff766e]">
+                          <p class="mt-1.5 text-xs text-status-danger-text">
                             {hq.error || "Не удалось получить квоту"}
                           </p>
                         {:else if hq.pools.length === 0}
-                          <p class="mt-1.5 text-[0.75rem] text-[#999992]">
+                          <p class="mt-1.5 text-xs text-text-muted">
                             Нет данных о лимитах подписки
                           </p>
                         {:else}
@@ -558,7 +558,7 @@
                                 class="flex flex-col gap-1.5"
                               >
                                 {#if shouldShowPoolTitle(hq, pool)}
-                                  <div class="text-[0.71875rem] font-medium text-[#bdbeb8]">
+                                  <div class="text-xs font-medium text-text-secondary">
                                     {pool.name}
                                   </div>
                                 {/if}
@@ -577,26 +577,26 @@
                                     class="flex flex-col gap-1"
                                   >
                                     <div class="flex items-baseline justify-between gap-2">
-                                      <span class="text-[0.71875rem] text-[#999992]">
+                                      <span class="text-xs text-text-muted">
                                         {formatQuotaWindowLabel(win)}
                                       </span>
                                       <div class="flex items-baseline gap-2">
                                         {#if disabled}
                                           <span
                                             data-testid="quota-window-disabled-label"
-                                            class="text-[0.6875rem] text-[#999992]"
+                                            class="text-[0.6875rem] text-text-muted"
                                           >
                                             не применяется
                                           </span>
                                         {:else}
                                           {#if countdown}
-                                            <span class="text-[0.6875rem] tabular-nums text-[#999992]">
+                                            <span class="text-[0.6875rem] tabular-nums text-text-muted">
                                               {countdown}
                                             </span>
                                           {/if}
                                           <span
                                             style:color={textColor}
-                                            class="text-[0.75rem] font-semibold tabular-nums"
+                                            class="text-xs font-semibold tabular-nums"
                                           >
                                             {formatQuotaPercent(win.remainingPercent)}
                                           </span>
@@ -610,7 +610,7 @@
                                         ? "transparent"
                                         : trackColor}
                                       class="h-1 w-full overflow-hidden rounded-full {disabled
-                                        ? 'border border-dashed border-[rgba(240,236,224,0.16)]'
+                                        ? 'border border-dashed border-border-strong'
                                         : ''}"
                                     >
                                       {#if !disabled && clampQuotaPercent(win.remainingPercent) > 0}
@@ -667,7 +667,7 @@
 
   .zavod-quota-ring-btn:hover,
   .zavod-quota-ring-btn.is-open {
-    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
+    background: var(--zavod-bg-hover);
   }
 
   .zavod-quota-ring-btn:active {
@@ -685,12 +685,12 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    border-radius: 12px;
-    background: #181816;
-    border: 1px solid rgba(240, 236, 224, 0.11);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
-    color: var(--chalk, #ecebe6);
-    font-family: var(--sans, system-ui, sans-serif);
+    border-radius: var(--zavod-radius-lg);
+    background: var(--zavod-bg-surface);
+    border: 1px solid var(--zavod-border-default);
+    box-shadow: var(--zavod-shadow-popover);
+    color: var(--zavod-text-primary);
+    font-family: var(--font-sans);
     transform-origin: bottom right;
   }
 
@@ -706,7 +706,7 @@
     gap: 8px;
     flex-shrink: 0;
     padding: 10px 10px 8px 14px;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+    border-bottom: 1px solid var(--zavod-border-subtle);
   }
 
   .zavod-quota-node-tabs {
@@ -717,7 +717,7 @@
     overscroll-behavior-x: contain;
     flex-shrink: 0;
     padding: 8px 12px;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+    border-bottom: 1px solid var(--zavod-border-subtle);
   }
 
   .zavod-quota-node-pill {
@@ -730,7 +730,7 @@
     border: 1px solid transparent;
     border-radius: 9999px;
     background: transparent;
-    color: #999992;
+    color: var(--zavod-text-muted);
     font-size: 0.71875rem;
     font-weight: 500;
     cursor: pointer;
@@ -742,14 +742,14 @@
   }
 
   .zavod-quota-node-pill:hover {
-    background: rgba(240, 236, 224, 0.05);
-    color: #ecebe6;
+    background: var(--zavod-bg-hover);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-quota-node-pill.is-active {
     background: rgba(240, 236, 224, 0.09);
-    border-color: rgba(240, 236, 224, 0.13);
-    color: #ecebe6;
+    border-color: var(--zavod-border-default);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-quota-node-pill:focus-visible {

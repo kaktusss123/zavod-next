@@ -164,7 +164,7 @@ func (s *Store) prepareEventForWriteTx(
 			if sanitizeErr != nil {
 				return "", nil, "", false, sanitizeErr
 			}
-			if sanitized.Title != sp.Stream.Title {
+			if sanitized.Title != sp.Stream.Title || !sanitized.ActiveActivity.Equal(sp.Stream.ActiveActivity) {
 				sp.Stream = sanitized
 				encoded, marshalErr := json.Marshal(sp)
 				if marshalErr != nil {
@@ -211,6 +211,14 @@ func (s *Store) prepareEventForWriteTx(
 		}
 		if info.toolCall != nil {
 			tc = *info.toolCall
+		}
+		if tc.ChildStreamID != "" {
+			if err := q.InsertSessionSecretChildStream(ctx, db.InsertSessionSecretChildStreamParams{
+				SessionID:     sessionID,
+				ChildStreamID: tc.ChildStreamID,
+			}); err != nil {
+				return "", nil, "", false, mapSQLiteErr(err, "record secret child stream on write")
+			}
 		}
 		payload, err = marshalRedactedToolCallPayload(tc)
 		if err != nil {

@@ -620,7 +620,7 @@
         </div>
         <div class="shrink-0">
           {#if node.capabilities.length > 0 || Boolean(currentHarness)}
-            <div class="inline-flex max-w-full items-center rounded-[0.4375rem] border border-border-default bg-bg-field p-[1px] transition-colors hover:border-border-strong">
+            <div class="inline-flex max-w-full items-center rounded-md border border-border-default bg-bg-field p-[1px] transition-colors hover:border-border-strong">
               <ComposerModelMenu
                 bind:open={modelMenuOpen}
                 mode="draft"
@@ -662,7 +662,7 @@
         <div
           role="status"
           data-testid="auto-rename-incomplete-hint"
-          class="flex items-start gap-2 bg-status-warning-soft/35 px-4 py-2.5 text-xs leading-relaxed text-[#efb17e]"
+          class="flex items-start gap-2 bg-status-warning-soft/35 px-4 py-2.5 text-xs leading-relaxed text-status-warning-text"
         >
           <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
           <span>{incompleteHint}</span>

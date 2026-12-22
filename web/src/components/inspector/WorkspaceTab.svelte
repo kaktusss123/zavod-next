@@ -12,7 +12,7 @@
   import Unlink2 from "lucide-svelte/icons/unlink-2";
   import X from "lucide-svelte/icons/x";
   import { getContext, onDestroy, tick, untrack } from "svelte";
-  import type { Schemas, WorkspaceView } from "../../gen/client.js";
+  import type { Capabilities, NodeInfo, Schemas, WorkspaceView } from "../../gen/client.js";
   import {
     SubagentSeriesThrottleMap,
     extractLatestRunningToolRef,
@@ -41,8 +41,8 @@
   import ProjectCloneTriggerIndicator from "../feed/ProjectCloneTriggerIndicator.svelte";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
-  import CrossfadeCaption from "../ui/CrossfadeCaption.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
+  import SubagentListRow from "./SubagentListRow.svelte";
 
   const EMPTY_PROJECT_CATALOG: KnownProjectsEntry = Object.freeze({
     paths: Object.freeze([]),
@@ -62,6 +62,9 @@
     session: SessionStore;
     inspector: InspectorStore;
     projectCatalog?: KnownProjectsCatalog;
+    capabilities?: readonly Capabilities[];
+    getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
     nodeDisplayName?: string;
     isPhone?: boolean;
     floating?: boolean;
@@ -81,6 +84,9 @@
     session,
     inspector,
     projectCatalog,
+    capabilities,
+    getNode,
+    getNodeDisplayName,
     nodeDisplayName = "",
     isPhone = false,
     floating = false,
@@ -144,6 +150,15 @@
         childOutcomes: outcomes,
       }),
     );
+  });
+
+  const runningAgentTitleCounts = $derived.by<Record<string, number>>(() => {
+    const counts: Record<string, number> = Object.create(null);
+    for (const run of runningAgentSummaries) {
+      const label = run.stream.title?.trim();
+      if (label) counts[label] = (counts[label] ?? 0) + 1;
+    }
+    return counts;
   });
 
   interface ProjectDiffStats {
@@ -222,11 +237,11 @@
   }
 
   function planEntryTextClass(status: string): string {
-    if (status === "cancelled") return "line-through text-[#73716a]";
-    if (isBlockedPlanStatus(status)) return "font-medium text-[#f3b6ae]";
-    if (status === "in_progress") return "font-[550] text-[#ecebe6]";
-    if (status === "completed") return "text-[#aaa9a2]";
-    return "text-[#bdbeb8]";
+    if (status === "cancelled") return "line-through text-text-muted";
+    if (isBlockedPlanStatus(status)) return "font-medium text-status-danger-text";
+    if (status === "in_progress") return "font-[550] text-text-primary";
+    if (status === "completed") return "text-text-secondary";
+    return "text-text-secondary";
   }
 
   let nowMs = $state(Date.now());
@@ -824,10 +839,10 @@
             ? `Ошибка клонирования ${primaryCloneJob.folderName}`
             : `Клонирование ${primaryCloneJob.folderName}`}
           aria-expanded={pickerOpen}
-          class="relative inline-flex h-7 items-center overflow-hidden rounded-[0.375rem] border px-2 text-text-primary transition-colors hover:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {primaryCloneJob.state === 'failed'
+          class="relative inline-flex h-7 items-center overflow-hidden rounded-md border px-2 text-text-primary transition-colors hover:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {primaryCloneJob.state === 'failed'
             ? 'border-status-danger/40 bg-status-danger-soft'
             : primaryCloneStalled || primaryCloneNodeOffline
-              ? 'border-status-warning/40 bg-[#1e1b16]'
+              ? 'border-status-warning/40 bg-status-warning-soft'
               : 'border-accent/35 bg-bg-surface'}"
         >
           <ProjectCloneTriggerIndicator
@@ -845,7 +860,7 @@
           data-testid="workspace-attach-toggle"
           aria-label="Привязать проект"
           aria-expanded={pickerOpen}
-          class="inline-flex items-center gap-1.5 rounded-[0.4375rem] px-2 py-1 text-[0.75rem] text-[#8e8e88] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {floating
+          class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {floating
             ? 'zavod-float-empty-attach'
             : ''}"
         >
@@ -865,8 +880,8 @@
           data-testid="workspace-attach-toggle"
           aria-label="Привязать проект"
           aria-expanded={pickerOpen}
-          class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {pickerOpen
-            ? 'border-[rgba(240,236,224,0.22)] bg-[#ffffff0d] text-[#ecebe6]'
+          class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {pickerOpen
+            ? 'border-border-strong bg-bg-hover text-text-primary'
             : ''}"
         >
           <FolderPlus class="h-3.5 w-3.5" />
@@ -904,7 +919,7 @@
                 disabled={crqRefreshing || isStale}
                 aria-label={refreshCRQLabel}
                 onclick={() => void refreshCRQs()}
-                class="inline-flex h-7 w-7 items-center justify-center rounded-[0.3125rem] border border-[rgba(240,236,224,0.13)] text-[#aaa9a2] transition-colors hover:border-[rgba(240,236,224,0.22)] hover:bg-[#ffffff09] hover:text-[#ecebe6] disabled:opacity-45 cursor-pointer"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default text-text-secondary transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer"
               >
                 <RefreshCw class="h-3.5 w-3.5 {crqRefreshing ? 'animate-spin' : ''}" />
               </button>
@@ -917,7 +932,7 @@
       </div>
 
       {#if error}
-        <div class="mb-2.5 rounded-[0.5rem] border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-[0.75rem] text-status-danger">
+        <div class="mb-2.5 rounded-lg border border-status-danger/30 bg-status-danger-soft px-2.5 py-2 text-xs text-status-danger">
           {error}
         </div>
       {/if}
@@ -946,7 +961,7 @@
                     class="zavod-path-k zavod-plain-k flex min-w-0 flex-1 items-center gap-1.5 px-1"
                   >
                     <span class="min-w-0 flex-1 truncate">
-                      <strong class="font-[550] text-[#ecebe6]">{item.project.name}</strong>
+                      <strong class="font-[550] text-text-primary">{item.project.name}</strong>
                       {#if item.branch}
                         <span class="zavod-sub-k ml-1">{item.branch}</span>
                       {/if}
@@ -956,7 +971,7 @@
                   <Tooltip text={item.project.canonicalPath} placement="bottom" class="min-w-0 flex-1">
                     <div class="zavod-path-k flex min-w-0 items-center gap-1.5 px-1">
                       <span class="min-w-0 flex-1 truncate">
-                        <strong class="font-[550] text-[#ecebe6]">{item.project.name}</strong>
+                        <strong class="font-[550] text-text-primary">{item.project.name}</strong>
                         {#if git && item.branch && !expandedBranch}
                           <span class="zavod-sub-k ml-1">{item.branch}</span>
                         {/if}
@@ -980,7 +995,7 @@
                         item.project.canonicalPath,
                       )}
                     aria-label="Отвязать проект {item.project.name}"
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
+                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-text-secondary opacity-0 transition-opacity hover:bg-bg-hover hover:text-text-primary focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
@@ -1003,15 +1018,15 @@
                       <span class="flex min-w-0 items-center gap-2">
                         <span
                           class="h-1.5 w-1.5 shrink-0 rounded-full {item.dirty || changedFiles > 0
-                            ? 'bg-[#4fd69c]'
-                            : 'bg-[#aaa9a2]'}"
+                            ? 'bg-status-running'
+                            : 'bg-text-secondary'}"
                         ></span>
-                        <span class="truncate text-[0.8125rem] text-[#ecebe6]">
+                        <span class="truncate text-[0.8125rem] text-text-primary">
                           {item.branch ?? "HEAD"}
                         </span>
                       </span>
                       {#if taskRef}
-                        <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#aaa9a2]">
+                        <span class="shrink-0 rounded-sm bg-bg-active px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-secondary">
                           {taskRef}
                         </span>
                       {/if}
@@ -1033,7 +1048,7 @@
                           {/if}
                         {/if}
                         {#if item.headSha}
-                          <span class="font-mono text-[0.71875rem] text-[#aaa9a2]">
+                          <span class="font-mono text-xs text-text-secondary">
                             {item.headSha.slice(0, 7)}
                           </span>
                         {/if}
@@ -1046,7 +1061,7 @@
               {#if (crqBuckets.byProject[item.project.bindingId ?? item.project.name]?.length ?? 0) > 0}
                 <div
                   data-testid="workspace-project-crqs-{item.project.name}"
-                  class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
+                  class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-xs"
                 >
                   {#each crqBuckets.byProject[item.project.bindingId ?? item.project.name] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
                     {@render linkedRequest(crq)}
@@ -1082,15 +1097,15 @@
                         <span class="flex min-w-0 items-center gap-2">
                           <span
                             class="h-1.5 w-1.5 shrink-0 rounded-full {wt.dirty || wtChangedFiles > 0
-                              ? 'bg-[#4fd69c]'
-                              : 'bg-[#aaa9a2]'}"
+                              ? 'bg-status-running'
+                              : 'bg-text-secondary'}"
                           ></span>
-                          <span class="truncate text-[0.8125rem] text-[#ecebe6]">
+                          <span class="truncate text-[0.8125rem] text-text-primary">
                             {wt.branch ?? wt.name}
                           </span>
                         </span>
                         {#if wt.agentKitTaskRef}
-                          <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#aaa9a2]">
+                          <span class="shrink-0 rounded-sm bg-bg-active px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-secondary">
                             {wt.agentKitTaskRef}
                           </span>
                         {/if}
@@ -1115,7 +1130,7 @@
                             <span>↑{wt.aheadCount}{wt.baseBranch ? ` над ${wt.baseBranch}` : ""}</span>
                           {/if}
                           {#if wt.headSha}
-                            <span class="font-mono text-[0.71875rem] text-[#aaa9a2]">
+                            <span class="font-mono text-xs text-text-secondary">
                               {wt.headSha.slice(0, 7)}
                             </span>
                           {/if}
@@ -1125,7 +1140,7 @@
                     {#if (crqBuckets.byWorktree[wt.path]?.length ?? 0) > 0}
                       <div
                         data-testid="workspace-worktree-crqs-{wt.name}"
-                        class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-[0.75rem]"
+                        class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-3.5 text-xs"
                       >
                         {#each crqBuckets.byWorktree[wt.path] ?? [] as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
                           {@render linkedRequest(crq)}
@@ -1137,7 +1152,7 @@
               {/if}
 
               {#if item.error}
-                <div class="mt-1 text-[0.6875rem] text-[#e69a90]">{item.error}</div>
+                <div class="mt-1 text-[0.6875rem] text-status-danger-text">{item.error}</div>
               {/if}
             </div>
           {/each}
@@ -1158,16 +1173,16 @@
                     onfocus={() => prefetchProjectChanges(proj.name)}
                     class="zavod-path-k zavod-plain-k flex min-w-0 flex-1 items-center gap-1.5 px-1"
                   >
-                    <strong class="truncate font-[550] text-[#ecebe6]">{proj.name}</strong>
+                    <strong class="truncate font-[550] text-text-primary">{proj.name}</strong>
                     {#if proj.agentKitTaskRef}
-                      <span class="shrink-0 rounded-[0.25rem] bg-[rgba(240,236,224,0.07)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[#aaa9a2]">
+                      <span class="shrink-0 rounded-sm bg-bg-active px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-secondary">
                         {proj.agentKitTaskRef}
                       </span>
                     {/if}
                   </button>
                 {:else}
                   <Tooltip text={proj.canonicalPath} placement="bottom" class="min-w-0 flex-1">
-                    <span class="zavod-path-k flex items-center truncate px-1 font-[550] text-[#ecebe6]">
+                    <span class="zavod-path-k flex items-center truncate px-1 font-[550] text-text-primary">
                       {proj.name}
                     </span>
                   </Tooltip>
@@ -1183,7 +1198,7 @@
                     onclick={() =>
                       handleDetach(proj.name, proj.bindingId, proj.canonicalPath)}
                     aria-label="Отвязать проект {proj.name}"
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[0.25rem] text-[#aaa9a2] opacity-0 transition-opacity hover:bg-[#ffffff09] hover:text-[#ecebe6] focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
+                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-text-secondary opacity-0 transition-opacity hover:bg-bg-hover hover:text-text-primary focus-visible:opacity-100 group-hover/proj:opacity-100 [@media(pointer:coarse)]:opacity-70 disabled:opacity-30 cursor-pointer"
                   >
                     <X class="h-3.5 w-3.5" />
                   </button>
@@ -1198,13 +1213,13 @@
         <div
           data-testid="workspace-unmatched-crqs"
           class="{(workspace && workspace.projects.length > 0) || session.projects.length > 0
-            ? 'mt-2 border-t border-[rgba(240,236,224,0.1)] pt-2'
+            ? 'mt-2 border-t border-border-default pt-2'
             : ''} space-y-1"
         >
-          <div class="text-[0.6875rem] text-[#9b9e98]">{relatedCRQHeading}</div>
+          <div class="text-[0.6875rem] text-text-muted">{relatedCRQHeading}</div>
           {#each unmatchedWorkspaceCRQs as crq (`${crq.provider}:${crq.host}:${crq.repoPath}:${crq.number}`)}
-            <div class="flex items-center justify-between gap-2 text-[0.75rem]">
-              <span class="truncate text-[#b7bab5]">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="truncate text-text-secondary">
                 {crq.projectName || crq.repoPath}
               </span>
               {@render linkedRequest(crq)}
@@ -1216,13 +1231,13 @@
       {#if workspaceForgeIssues.length > 0}
         <div
           data-testid="workspace-forge-issues"
-          class="mt-2.5 rounded-[0.5rem] border border-[rgba(255,198,88,0.22)] bg-[rgba(255,198,88,0.06)] px-2.5 py-2 text-[0.75rem] text-[#d9d5c8]"
+          class="mt-2.5 rounded-lg border border-status-warning-border bg-status-warning-soft px-2.5 py-2 text-xs text-status-warning-text"
         >
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 flex-1 space-y-1">
               {#each workspaceForgeIssues as issue (`${issue.provider}:${issue.host}`)}
                 <div class="leading-snug">
-                  <span class="font-mono text-[#f1c076]">{issue.host}</span>: {issue.message}
+                  <span class="font-mono text-status-warning-text">{issue.host}</span>: {issue.message}
                 </div>
               {/each}
             </div>
@@ -1231,7 +1246,7 @@
                 type="button"
                 data-testid="workspace-open-forge-settings-btn"
                 onclick={() => onOpenForgeSettings?.(session.activeNodeId!)}
-                class="shrink-0 rounded-[0.375rem] border border-[rgba(255,198,88,0.3)] px-2 py-1 text-[0.71875rem] font-medium text-[#f1c076] hover:bg-[rgba(255,198,88,0.12)] cursor-pointer"
+                class="shrink-0 rounded-md border border-status-warning-border px-2 py-1 text-xs font-medium text-status-warning-text hover:bg-status-warning/15 cursor-pointer"
               >
                 Настроить
               </button>
@@ -1272,7 +1287,7 @@
               {rootPlan.closedCount}/{rootPlan.totalCount}
             </span>
           </span>
-          <span class="inline-flex shrink-0 items-center text-[#999992]" aria-hidden="true">
+          <span class="inline-flex shrink-0 items-center text-text-muted" aria-hidden="true">
             {#if planCollapsed}
               <ChevronRight class="h-3.5 w-3.5" />
             {:else}
@@ -1295,14 +1310,14 @@
               aria-label="Шаг {entry.index + 1}: {entry.text}"
               onclick={() => focusPlanStep(entry.index)}
               class="zavod-rl-seg {entry.status === 'in_progress'
-                ? 'bg-[#4fd69c]'
+                ? 'bg-status-running'
                 : isBlockedPlanStatus(entry.status)
-                  ? 'bg-[#ef7a6e]'
+                  ? 'bg-status-danger'
                   : entry.status === 'completed'
-                    ? 'bg-[#bdbeb8]'
+                    ? 'bg-text-secondary'
                     : entry.status === 'cancelled'
                       ? 'zavod-work-plan-cancelled'
-                      : 'bg-[rgba(240,236,224,0.13)]'}"
+                      : 'bg-bg-active'}"
             ></button>
           {/each}
         </div>
@@ -1318,21 +1333,21 @@
               <li
                 data-work-plan-step={entry.index}
                 data-plan-entry-status={entry.status}
-                class="flex items-start gap-2 rounded-[0.25rem] py-0.5 {clickable
-                  ? 'hover:bg-[#ffffff09]'
+                class="flex items-start gap-2 rounded-sm py-0.5 {clickable
+                  ? 'hover:bg-bg-hover'
                   : ''}"
               >
                 <span class="mt-[3px] shrink-0">
                   {#if entry.status === "completed"}
-                    <Check class="h-3.5 w-3.5 text-[#aaa9a2]" />
+                    <Check class="h-3.5 w-3.5 text-text-secondary" />
                   {:else if entry.status === "in_progress"}
-                    <CircleDot class="h-3.5 w-3.5 text-[#4fd69c]" />
+                    <CircleDot class="h-3.5 w-3.5 text-status-running-text" />
                   {:else if isBlockedPlanStatus(entry.status)}
-                    <AlertTriangle class="h-3.5 w-3.5 text-[#ef7a6e]" />
+                    <AlertTriangle class="h-3.5 w-3.5 text-status-danger-text" />
                   {:else if entry.status === "cancelled"}
-                    <Minus class="h-3.5 w-3.5 text-[#73716a]" />
+                    <Minus class="h-3.5 w-3.5 text-text-muted" />
                   {:else}
-                    <Circle class="h-3.5 w-3.5 text-[#73716a]" />
+                    <Circle class="h-3.5 w-3.5 text-text-muted" />
                   {/if}
                 </span>
                 {#if clickable}
@@ -1376,7 +1391,7 @@
               type="button"
               data-testid="work-all-agents-btn"
               onclick={(e) => onOpenAllAgents(e.currentTarget)}
-              class="zavod-plain-k inline-flex shrink-0 items-center gap-0.5 rounded-[0.3125rem] px-1.5 py-0.5 text-[0.75rem] leading-[1.125rem] tabular-nums text-[#aaa9a2] hover:text-[#ecebe6]"
+              class="zavod-plain-k inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-xs leading-[1.125rem] tabular-nums text-text-secondary hover:text-text-primary"
             >
               <span>Все {totalSubagentCount}</span>
               <ChevronRight class="h-3 w-3" aria-hidden="true" />
@@ -1387,54 +1402,27 @@
         <div>
           {#each runningAgentSummaries as item (item.stream.id)}
             {@const duration = formatRunningAgentDuration(item.stream.startedAt)}
-            {@const taskSnippet = item.turns[0]?.userMessages[0]?.text?.trim()}
-            <button
-              type="button"
-              data-testid="work-running-agent-row"
-              data-stream-id={item.stream.id}
+            {@const taskSnippet = item.turns[0]?.userMessages[0]?.text?.trim() ?? null}
+            {@const isDup = Boolean(
+              item.stream.title?.trim() &&
+                (runningAgentTitleCounts[item.stream.title.trim()] ?? 0) > 1,
+            )}
+            <SubagentListRow
+              run={item}
+              mode="active"
+              {duration}
+              activeActionLabel={displayedAgentActionLabels[item.stream.id] ?? null}
+              {taskSnippet}
+              isDuplicateTitle={isDup}
+              activeNodeId={session.activeNodeId}
+              {capabilities}
+              {getNode}
+              {getNodeDisplayName}
+              rowTestId="work-running-agent-row"
+              actionTestId="work-running-agent-action"
+              pendingDialogTestId="work-running-agent-pending-dialog"
               onclick={() => onInspectSubagent?.(item.stream.id)}
-              class="zavod-who-k zavod-plain-k"
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="flex min-w-0 items-center gap-1.5">
-                  <strong class="truncate font-medium text-[#ecebe6]">
-                    {item.stream.title || item.shortId}
-                  </strong>
-                  <span class="shrink-0 rounded-[0.25rem] bg-[#222320] px-1.5 py-[1px] font-mono text-[0.6875rem] text-[#b4b2aa]">
-                    {item.shortId}
-                  </span>
-                </span>
-                {#if item.stream.hasPendingDialog}
-                  <span
-                    data-testid="work-running-agent-pending-dialog"
-                    class="shrink-0 rounded-[0.25rem] bg-[#ffc658]/16 px-1.5 py-[1px] text-[0.6875rem] font-semibold text-[#ffc658]"
-                  >
-                    ждёт подтверждения
-                  </span>
-                {:else if duration}
-                  <span class="shrink-0 text-[0.75rem] tabular-nums text-[#8e8e88]">
-                    {duration}
-                  </span>
-                {/if}
-              </div>
-              {#if item.parentLabel && item.parentLabel !== "основной поток"}
-                <div class="zavod-sub-k mt-0.5 truncate">
-                  родитель: {item.parentLabel}
-                </div>
-              {/if}
-              {#if taskSnippet}
-                <p class="mt-0.5 line-clamp-2 text-[0.75rem] leading-[1.0625rem] text-[#9c9b95]">
-                  {taskSnippet}
-                </p>
-              {/if}
-              {#if displayedAgentActionLabels[item.stream.id]}
-                <CrossfadeCaption
-                  text={displayedAgentActionLabels[item.stream.id]}
-                  testId="work-running-agent-action"
-                  class="mt-0.5 font-mono text-[0.75rem] leading-[1.125rem] text-[#4fd69c]"
-                />
-              {/if}
-            </button>
+            />
           {/each}
         </div>
       </section>
@@ -1453,33 +1441,33 @@
   }
 
   .zavod-rl-sec {
-    background: #1c1c1a;
+    background: var(--zavod-bg-surface);
     border: 0;
-    border-radius: 0.6875rem;
+    border-radius: var(--zavod-radius-lg);
     padding: 0.75rem 0.5625rem;
     margin: 0 0 0.625rem;
   }
 
   .zavod-rail.is-floating .zavod-rl-sec {
-    background: #171715;
-    border: 1px solid rgba(240, 236, 224, 0.08);
-    border-radius: 11px;
+    background: var(--zavod-bg-surface);
+    border: 1px solid var(--zavod-border-subtle);
+    border-radius: var(--zavod-radius-lg);
     padding: 0.6875rem 0.75rem;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.26);
+    box-shadow: var(--zavod-shadow-card);
   }
 
   .zavod-float-empty-attach {
     border: 1px solid transparent;
-    border-radius: 9px;
+    border-radius: var(--zavod-radius-md);
     padding: 0.375rem 0.625rem;
-    color: #999992;
+    color: var(--zavod-text-muted);
     background: transparent;
   }
 
   .zavod-float-empty-attach:hover:not(:disabled) {
-    background: #171715;
+    background: var(--zavod-bg-surface);
     border-color: rgba(240, 236, 224, 0.09);
-    color: #ecebe6;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-rl-sec:last-child {
@@ -1496,7 +1484,7 @@
   }
 
   .zavod-plan-head-btn {
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     margin: -0.1875rem -0.25rem 0.375rem;
     padding: 0.1875rem 0.25rem;
     width: calc(100% + 0.5rem);
@@ -1507,13 +1495,13 @@
     font-size: 0.8125rem;
     line-height: 1.21875rem;
     font-weight: 600;
-    color: #d8d7d1;
+    color: var(--zavod-text-primary);
   }
 
   .zavod-sub-k {
     font-size: 0.75rem;
     line-height: 1.125rem;
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
     overflow-wrap: anywhere;
   }
 
@@ -1526,12 +1514,12 @@
   }
 
   .zavod-plain-k:hover {
-    color: #ffffff;
-    background: #ffffff09;
+    color: var(--zavod-text-primary);
+    background: var(--zavod-bg-hover);
   }
 
   .zavod-rail button:focus-visible {
-    outline: 2px solid #4fd69c;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 
@@ -1553,7 +1541,7 @@
     flex: 1;
     border: 0;
     padding: 0;
-    border-radius: 62.4375rem;
+    border-radius: 9999px;
     cursor: pointer;
   }
 
@@ -1572,7 +1560,7 @@
   }
 
   .zavod-project-k + .zavod-project-k {
-    border-top: 1px solid rgba(240, 236, 224, 0.13);
+    border-top: 1px solid var(--zavod-border-default);
     margin-top: 0.4375rem;
     padding-top: 0.4375rem;
   }
@@ -1586,7 +1574,7 @@
   .zavod-branch-k {
     margin-top: 0.25rem;
     margin-left: 0.4375rem;
-    border-left: 1px solid rgba(240, 236, 224, 0.13);
+    border-left: 1px solid var(--zavod-border-default);
     padding-left: 0.5rem;
   }
 
@@ -1606,32 +1594,18 @@
     gap: 0.375rem;
     font-size: 0.75rem;
     line-height: 1.125rem;
-    color: #aaa9a2;
+    color: var(--zavod-text-secondary);
     font-variant-numeric: tabular-nums;
   }
 
   .zavod-plus-k {
-    color: #4fd69c;
+    color: var(--zavod-status-running-text);
     font-variant-numeric: tabular-nums;
   }
 
   .zavod-minus-k {
-    color: #e69a90;
+    color: var(--zavod-status-danger-text);
     font-variant-numeric: tabular-nums;
-  }
-
-  .zavod-who-k {
-    display: block;
-    width: 100%;
-    padding: 0.375rem 0;
-    font-size: 0.8125rem;
-    border-radius: 0.25rem;
-  }
-
-  .zavod-who-k + .zavod-who-k {
-    border-top: 1px solid rgba(240, 236, 224, 0.13);
-    border-top-left-radius: 0;
-    border-top-right-radius: 0;
   }
 
   @media (pointer: coarse) {

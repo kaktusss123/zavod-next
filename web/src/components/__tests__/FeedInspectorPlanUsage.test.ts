@@ -1507,10 +1507,10 @@ describe("Feed, inspector plan/usage/subagents, and SessionStore offline cache",
     expect(planSteps[0].textContent).toContain("Completed step stays visible");
     const blockedText = planSteps[1].querySelector("span.min-w-0, button.min-w-0")!;
     const cancelledText = planSteps[2].querySelector("span.min-w-0, button.min-w-0")!;
-    expect(blockedText.className).toContain("text-[#f3b6ae]");
+    expect(blockedText.className).toContain("text-status-danger-text");
     expect(blockedText.className).toContain("font-medium");
     expect(cancelledText.className).toContain("line-through");
-    expect(cancelledText.className).toContain("text-[#73716a]");
+    expect(cancelledText.className).toContain("text-text-muted");
 
     // Branch metrics keep file count, +N -M, short SHA, and taskRef, with NO redundant 2-color diff mini-bar.
     const branchCard = target.querySelector<HTMLElement>('[data-testid="work-workspace-card"]')!;

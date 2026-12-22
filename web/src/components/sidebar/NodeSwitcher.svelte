@@ -198,12 +198,12 @@
 
         <span
           data-testid="node-switcher-counters"
-          class="flex shrink-0 items-center gap-2 text-[0.75rem] leading-[1.125rem] tabular-nums text-text-muted"
+          class="flex shrink-0 items-center gap-2 text-xs leading-[1.125rem] tabular-nums text-text-muted"
         >
           {#if selectedCounts.waiting > 0}
             <Tooltip text="Ждут ответа: {selectedCounts.waiting}" placement="bottom">
               <span data-signal="waiting" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ffc658]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-warning"></span>
                 <span aria-hidden="true">{selectedCounts.waiting}</span>
               </span>
             </Tooltip>
@@ -211,7 +211,7 @@
           {#if selectedCounts.error > 0}
             <Tooltip text="Ошибки: {selectedCounts.error}" placement="bottom">
               <span data-signal="error" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ff766e]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-danger"></span>
                 <span aria-hidden="true">{selectedCounts.error}</span>
               </span>
             </Tooltip>
@@ -219,7 +219,7 @@
           {#if selectedCounts.result > 0}
             <Tooltip text="Есть результат: {selectedCounts.result}" placement="bottom">
               <span data-signal="result" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#73b7ff]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-accent"></span>
                 <span aria-hidden="true">{selectedCounts.result}</span>
               </span>
             </Tooltip>
@@ -227,7 +227,7 @@
           {#if selectedCounts.running > 0}
             <Tooltip text="В работе: {selectedCounts.running}" placement="bottom">
               <span data-signal="running" class="inline-flex items-center gap-[3px]">
-                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#70cf94]"></span>
+                <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-running"></span>
                 <span aria-hidden="true">{selectedCounts.running}</span>
               </span>
             </Tooltip>
@@ -273,7 +273,7 @@
                   data-signal="waiting"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ffc658]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-warning"></span>
                   <span class="sr-only">Ждут ответа: {signals.waiting}</span>
                   <span aria-hidden="true">{signals.waiting}</span>
                 </span>
@@ -283,7 +283,7 @@
                   data-signal="error"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ff766e]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-danger"></span>
                   <span class="sr-only">Ошибки: {signals.error}</span>
                   <span aria-hidden="true">{signals.error}</span>
                 </span>
@@ -293,7 +293,7 @@
                   data-signal="result"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#73b7ff]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-accent"></span>
                   <span class="sr-only">Есть результат: {signals.result}</span>
                   <span aria-hidden="true">{signals.result}</span>
                 </span>
@@ -303,7 +303,7 @@
                   data-signal="running"
                   class="inline-flex items-center gap-[3px] text-text-muted"
                 >
-                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#70cf94]"></span>
+                  <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-running"></span>
                   <span class="sr-only">В работе: {signals.running}</span>
                   <span aria-hidden="true">{signals.running}</span>
                 </span>
@@ -375,7 +375,7 @@
                         data-signal="waiting"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ffc658]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-warning"></span>
                         <span class="sr-only">Ждут ответа: {counts.waiting}</span>
                         <span aria-hidden="true">{counts.waiting}</span>
                       </span>
@@ -385,7 +385,7 @@
                         data-signal="error"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#ff766e]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-danger"></span>
                         <span class="sr-only">Ошибки: {counts.error}</span>
                         <span aria-hidden="true">{counts.error}</span>
                       </span>
@@ -395,7 +395,7 @@
                         data-signal="result"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#73b7ff]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-accent"></span>
                         <span class="sr-only">Есть результат: {counts.result}</span>
                         <span aria-hidden="true">{counts.result}</span>
                       </span>
@@ -405,7 +405,7 @@
                         data-signal="running"
                         class="inline-flex items-center gap-[3px] text-text-muted"
                       >
-                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-[#70cf94]"></span>
+                        <span aria-hidden="true" class="h-[0.3125rem] w-[0.3125rem] rounded-full bg-status-running"></span>
                         <span class="sr-only">В работе: {counts.running}</span>
                         <span aria-hidden="true">{counts.running}</span>
                       </span>
@@ -433,7 +433,7 @@
           type="button"
           data-testid="offline-node-banner-{offlineNode.nodeId}"
           onclick={(e) => onOpenPeers(e.currentTarget)}
-          class="mt-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-[0.75rem] text-[#e2b376] transition-colors hover:bg-bg-hover cursor-pointer {isPhone
+          class="mt-1 flex w-full items-center justify-between gap-1 rounded-md px-1.5 text-left text-xs text-status-warning-text transition-colors hover:bg-bg-hover cursor-pointer {isPhone
             ? 'min-h-[44px] py-2'
             : 'py-1'}"
         >
@@ -445,7 +445,7 @@
       {:else}
         <div
           data-testid="offline-node-banner-{offlineNode.nodeId}"
-          class="mt-1 truncate px-1.5 text-[0.75rem] text-[#e2b376] {isPhone
+          class="mt-1 truncate px-1.5 text-xs text-status-warning-text {isPhone
             ? 'py-2'
             : 'py-1'}"
         >

@@ -151,10 +151,64 @@ func (s *Session) currentKillAllGen() uint64 {
 // If the parent tool_call failed to persist (linked == false), the child stream
 // still starts with a neutral title so unlinked summary text is never exposed.
 func (s *Session) prepareChild(id, parentToolID, title string) (string, func(linked bool)) {
-	return s.prepareChildWithGen(id, parentToolID, title, s.currentKillAllGen())
+	modelID, thinkingLevel := s.resolveChildModelAndThinking("")
+	return s.prepareChildWithGen(id, parentToolID, title, modelID, thinkingLevel, s.currentKillAllGen())
 }
 
-func (s *Session) prepareChildWithGen(id, parentToolID, title string, spawnGen uint64) (string, func(linked bool)) {
+func (s *Session) resolveChildModelAndThinking(rawArguments string) (string, string) {
+	s.mu.Lock()
+	parentModel := strings.TrimSpace(s.activeModelID)
+	parentThinking := strings.TrimSpace(s.activeThinkingLevel)
+	s.mu.Unlock()
+	if parentModel == "" {
+		parentModel = strings.TrimSpace(s.spec.ModelID)
+	}
+	if parentThinking == "" {
+		parentThinking = strings.TrimSpace(s.spec.ThinkingLevel)
+	}
+	if parentThinking == "" && parentModel != "" {
+		base, effort := splitModelEffort(parentModel)
+		if effort != "" {
+			parentModel = base
+			parentThinking = effort
+		}
+	}
+
+	rawModel := strings.TrimSpace(extractJSONStringField(rawArguments, "Model", "model"))
+	if rawModel == "" || strings.EqualFold(rawModel, "inherit") {
+		return parentModel, parentThinking
+	}
+	if idx := strings.LastIndex(rawModel, "("); idx > 0 && strings.HasSuffix(rawModel, ")") {
+		effort := strings.ToLower(strings.TrimSpace(rawModel[idx+1 : len(rawModel)-1]))
+		if slices.Contains(orderedEfforts, effort) {
+			return strings.TrimSpace(rawModel[:idx]), effort
+		}
+	}
+	base, effort := splitModelEffort(rawModel)
+	if effort != "" {
+		return base, effort
+	}
+	return rawModel, ""
+}
+
+func extractJSONStringField(raw string, keys ...string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(trimmed), &obj) != nil {
+		return ""
+	}
+	for _, key := range keys {
+		if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (s *Session) prepareChildWithGen(id, parentToolID, title, modelID, thinkingLevel string, spawnGen uint64) (string, func(linked bool)) {
 	if !validChildID(id) || s.sink == nil || s.journalDir == "" || (s.cfg.EnableJournalObserver != nil && !*s.cfg.EnableJournalObserver) {
 		return "", nil
 	}
@@ -180,6 +234,7 @@ func (s *Session) prepareChildWithGen(id, parentToolID, title string, spawnGen u
 	stream := domain.Stream{
 		ID: streamID, SessionID: s.spec.SessionID, ParentStreamID: "root", ParentToolCallID: parentToolID,
 		Role: domain.StreamRoleSubagent, Title: firstText(title, "Subagent"), Harness: HarnessName,
+		ModelID: strings.TrimSpace(modelID), ThinkingLevel: strings.TrimSpace(thinkingLevel),
 		Status: domain.StreamStatusRunning, StartedAt: time.Now().UTC(),
 	}
 	return streamID, func(linked bool) {
@@ -356,7 +411,8 @@ func (s *Session) linkAndStartDiscoveredChildWithGen(turn *activeTurn, completed
 	}
 	if matchedID != "" {
 		title := firstText(subagentTitle(matchedTool.payload), child.role, "Subagent")
-		streamID, startChild := s.prepareChildWithGen(child.id, matchedID, title, matchedTool.spawnGen)
+		modelID, thinkingLevel := s.resolveChildModelAndThinking(matchedTool.payload.RawArguments)
+		streamID, startChild := s.prepareChildWithGen(child.id, matchedID, title, modelID, thinkingLevel, matchedTool.spawnGen)
 		if startChild == nil {
 			return false
 		}
@@ -377,7 +433,8 @@ func (s *Session) linkAndStartDiscoveredChildWithGen(turn *activeTurn, completed
 	if child.callID != "" && child.callID == completedToolCallID {
 		unlinkedGen = discoverySpawnGen
 	}
-	if _, startChild := s.prepareChildWithGen(child.id, "", title, unlinkedGen); startChild != nil {
+	modelID, thinkingLevel := s.resolveChildModelAndThinking("")
+	if _, startChild := s.prepareChildWithGen(child.id, "", title, modelID, thinkingLevel, unlinkedGen); startChild != nil {
 		startChild(true)
 		return true
 	}

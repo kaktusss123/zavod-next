@@ -266,7 +266,7 @@ func (s *Store) ReadHandoffSourceEvents(ctx context.Context, sessionID string, a
 		return nil, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 	var out []domain.StreamEvent
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionByID(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "read handoff source events session lookup")
 		}
@@ -274,50 +274,36 @@ func (s *Store) ReadHandoffSourceEvents(ctx context.Context, sessionID string, a
 		if err != nil {
 			return err
 		}
-		rows, err := q.ListRootStreamEventsAfter(ctx, db.ListRootStreamEventsAfterParams{
-			SessionID: sessionID,
-			StreamID:  rootStreamID(sessionID),
-			Seq:       afterSeq,
-		})
-		if err != nil {
-			return fmt.Errorf("list root stream events after %d: %w", afterSeq, err)
-		}
-
-		out = make([]domain.StreamEvent, 0, len(rows))
-		for _, r := range rows {
-			if r.SecretToolCallID != "" {
-				continue
+		rootID := rootStreamID(sessionID)
+		out = make([]domain.StreamEvent, 0, 32)
+		return s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+			if ev.StreamID != rootID {
+				return true, nil
 			}
-			raw := []byte(r.PayloadJson)
-			if domain.HasSecretMarkerJSON(raw) {
-				continue
+			if domain.HasSecretMarkerJSON(ev.PayloadJSON) {
+				return true, nil
 			}
-			kind := domain.StreamEventKind(r.Kind)
-			switch kind {
+			switch ev.Kind {
 			case domain.StreamEventKindToolCall:
 				var tc domain.ToolCallEventPayload
-				if err := json.Unmarshal(raw, &tc); err != nil {
-					continue
+				if err := json.Unmarshal(ev.PayloadJSON, &tc); err != nil {
+					return true, nil
 				}
-				if secrets.isToolCallSecret(r.StreamID, r.TurnID, tc) || tc.SecretFile != nil {
-					continue
+				if secrets.isToolCallSecret(ev.StreamID, ev.TurnID, tc) || tc.SecretFile != nil {
+					return true, nil
 				}
 			case domain.StreamEventKindDialog:
 				var dp domain.DialogEventPayload
-				if err := json.Unmarshal(raw, &dp); err != nil {
-					continue
+				if err := json.Unmarshal(ev.PayloadJSON, &dp); err != nil {
+					return true, nil
 				}
-				if secrets.isDialogSecret(r.StreamID, dp.Dialog.PayloadJSON, dp.Dialog.SchemaJSON, dp.Dialog.AnswerJSON) {
-					continue
+				if secrets.isDialogSecret(ev.StreamID, dp.Dialog.PayloadJSON, dp.Dialog.SchemaJSON, dp.Dialog.AnswerJSON) {
+					return true, nil
 				}
-			}
-			ev, err := streamEventFromRow(r, secrets)
-			if err != nil {
-				return err
 			}
 			out = append(out, ev)
-		}
-		return nil
+			return true, nil
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -331,7 +317,7 @@ func (s *Store) ReadLatestSessionPlan(ctx context.Context, sessionID string) (*d
 		return nil, fmt.Errorf("%w: sessionId is required", domain.ErrBadRequest)
 	}
 	var latest *domain.PlanEventPayload
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionByID(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "read latest session plan lookup")
 		}
@@ -356,6 +342,11 @@ func (s *Store) ReadLatestSessionPlan(ctx context.Context, sessionID string) (*d
 				return nil
 			}
 		}
+		sealedPlan, err := readLatestSealedRootPlanTx(ctx, tx, sessionID)
+		if err != nil {
+			return fmt.Errorf("read latest sealed plan: %w", err)
+		}
+		latest = sealedPlan
 		return nil
 	})
 	return latest, err

@@ -5,6 +5,7 @@
   import {
     visualizationDocument,
     visualizationReader,
+    visualizationThemeVars,
     visualizationToggle,
     type VisualizationReader,
     type VisualizationToggle,
@@ -42,6 +43,33 @@
   let panel = $state<HTMLDialogElement>();
   let expanded = $state(false);
   let toggleButton = $state<HTMLButtonElement>();
+  let lastSyncedTheme = "";
+
+  function syncTheme(force = false) {
+    const target = frame?.contentWindow;
+    if (!target) return;
+    const vars = visualizationThemeVars();
+    const signature = JSON.stringify(vars);
+    if (!force && signature === lastSyncedTheme) return;
+    lastSyncedTheme = signature;
+    target.postMessage({ type: "zavod-viz-theme", vars }, "*");
+  }
+
+  $effect(() => {
+    if (!frame || typeof document === "undefined") return;
+    lastSyncedTheme = "";
+    const observer = new MutationObserver(() => syncTheme());
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
+    const onResize = () => syncTheme();
+    window.addEventListener("resize", onResize);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  });
 
   async function load(node: string, session: string, expected: string) {
     const file = await read(node, session, expected);
@@ -153,6 +181,7 @@
               referrerpolicy="no-referrer"
               loading="lazy"
               srcdoc={source}
+              onload={() => syncTheme(true)}
             ></iframe>
           {/key}
           {#if foldable && !expanded}
@@ -251,7 +280,7 @@
     height: 44px;
     padding-inline: 1rem 0.75rem;
     border: 1px solid var(--zavod-border-default);
-    border-radius: 999px;
+    border-radius: 9999px;
     font-size: 0.8125rem;
     font-weight: 500;
     color: var(--zavod-text-secondary);
@@ -288,7 +317,7 @@
     flex: none;
     width: 2.5rem;
     height: 2.5rem;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     cursor: pointer;
   }
   button:is(:hover, :focus-visible) {

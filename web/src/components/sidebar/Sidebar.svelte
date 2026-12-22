@@ -733,7 +733,7 @@
             onclick={(e) => onOpenCreate(e.currentTarget)}
             aria-label="Новая сессия"
             data-testid="sidebar-brand-home-btn"
-            class="min-w-0 truncate rounded-md px-0 py-0.5 text-[0.6875rem] font-bold tracking-[0.24em] text-[#bdbeb8] uppercase transition-colors hover:text-text-primary cursor-pointer"
+            class="min-w-0 truncate rounded-md px-0 py-0.5 text-[0.6875rem] font-bold tracking-[0.24em] text-text-secondary uppercase transition-colors hover:text-text-primary cursor-pointer"
           >
             ZAVOD
           </button>
@@ -912,7 +912,7 @@
                 data-testid="sidebar-search-archive-toggle"
                 aria-expanded={searchArchiveOpen}
                 onclick={() => toggleDrawer("archive")}
-                class="zavod-sidebar-archived-label flex w-full items-center justify-between gap-2 rounded-[0.3125rem] text-left cursor-pointer hover:text-text-primary"
+                class="zavod-sidebar-archived-label flex w-full items-center justify-between gap-2 rounded-md text-left cursor-pointer hover:text-text-primary"
               >
                 <span class="flex min-w-0 items-center gap-1.5">
                   <Icon
@@ -966,14 +966,14 @@
     <div
       role="alert"
       data-testid="snooze-error-notice"
-      class="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-[0.5rem] border border-red-500/25 bg-[#251a1a] px-2.5 py-1.5 text-[0.75rem] text-[#f2b8b5]"
+      class="mx-2 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-status-danger-border bg-status-danger-soft px-2.5 py-1.5 text-xs text-status-danger-text"
     >
       <span class="min-w-0 truncate">{snooze.errorNotice}</span>
       <button
         type="button"
         aria-label="Скрыть уведомление"
         onclick={() => snooze.dismissError()}
-        class="shrink-0 rounded px-1 text-[#f2b8b5]/80 hover:bg-white/10 hover:text-white cursor-pointer"
+        class="shrink-0 rounded-sm px-1 text-status-danger-text/80 hover:bg-bg-hover hover:text-text-primary cursor-pointer"
       >
         ×
       </button>
@@ -1004,7 +1004,7 @@
             type="button"
             data-testid="snooze-undo-btn"
             onclick={() => snooze.undoLast()}
-            class="zavod-snooze-toast-undo shrink-0 rounded-[0.25rem] px-2 font-medium text-[#9bc6b2] transition-colors hover:bg-white/10 cursor-pointer {isPhone
+            class="zavod-snooze-toast-undo shrink-0 rounded-sm px-2 font-medium text-status-running-text transition-colors hover:bg-bg-hover cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-[1.625rem]'}"
           >
@@ -1015,7 +1015,7 @@
             data-testid="snooze-undo-dismiss-btn"
             aria-label="Закрыть уведомление"
             onclick={() => snooze.dismissUndo(snoozeToast.id)}
-            class="inline-flex shrink-0 items-center justify-center rounded-[0.25rem] text-[#9b9e9a] transition-colors hover:bg-white/10 hover:text-[#ecebe6] cursor-pointer {isPhone
+            class="inline-flex shrink-0 items-center justify-center rounded-sm text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-[1.625rem] w-[1.625rem]'}"
           >
@@ -1046,7 +1046,7 @@
     <div class="flex bg-bg-panel {isArchiveFullscreen ? 'min-h-0 flex-1 flex-col' : 'shrink-0 border-t border-border-subtle py-1'} {isPhone ? 'items-stretch' : 'flex-col'}">
       {#if isPhone && !phoneArchive && waitCount}
         <button bind:this={waitButton} type="button" data-testid="phone-waits-toggle"
-          class="mx-1 flex h-11 flex-1 items-center justify-center gap-2 rounded-[0.3125rem] text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
+          class="mx-1 flex h-11 flex-1 items-center justify-center gap-2 rounded-md text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer"
           onclick={() => { phoneWaitOpen = true; void tick().then(() => waitBack?.focus()); }}>
           <span>Отложенные</span>
           <span class="text-xs tabular-nums text-text-muted">{waitCount}</span>
@@ -1140,7 +1140,7 @@
                 <span
                   data-testid="sidebar-updates-dot"
                   aria-hidden="true"
-                  class="pointer-events-none absolute top-[6px] right-[6px] h-[6px] w-[6px] rounded-full bg-[#94c7f2]"
+                  class="pointer-events-none absolute top-[6px] right-[6px] h-[6px] w-[6px] rounded-full bg-accent"
                 ></span>
               {/if}
             </button>
@@ -1165,10 +1165,10 @@
 
 <style>
   .zavod-sidebar {
-    background: var(--bench, #111110);
-    color: var(--chalk, #ecebe6);
-    border-right: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
-    font-family: var(--sans, system-ui, sans-serif);
+    background: var(--zavod-bg-panel);
+    color: var(--zavod-text-primary);
+    border-right: 1px solid var(--zavod-border-subtle);
+    font-family: var(--font-sans);
   }
 
   :global(.drawer) .zavod-sidebar {
@@ -1182,7 +1182,7 @@
 
   .zavod-sidebar-archived-group {
     margin-top: 0.8125rem;
-    border-top: 1px solid #383938;
+    border-top: 1px solid var(--zavod-border-default);
     padding-top: 0.5rem;
   }
 
@@ -1191,7 +1191,7 @@
     font-size: 0.6875rem;
     font-weight: 500;
     letter-spacing: 0.03em;
-    color: var(--chalk-3, #999992);
+    color: var(--zavod-text-muted);
     text-transform: uppercase;
   }
 
@@ -1200,14 +1200,16 @@
     flex-shrink: 0;
     margin: 0 0.5rem 0.375rem;
     padding: 0 0.25rem 1px 0.625rem;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 0.375rem;
+    border: 1px solid var(--zavod-border-default);
+    border-radius: var(--zavod-radius-sm);
     overflow: hidden;
-    background: rgba(36, 37, 36, 0.95);
+    background: color-mix(in srgb, var(--zavod-bg-elevated) 95%, transparent);
     backdrop-filter: blur(14px);
-    color: #e3e3e1;
-    font: 0.8125rem/1.125rem system-ui;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.33);
+    color: var(--zavod-text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    line-height: 1.125rem;
+    box-shadow: var(--zavod-shadow-card);
   }
 
   .zavod-snooze-toast-progress {
@@ -1216,7 +1218,7 @@
     right: 0;
     bottom: 0;
     height: 2px;
-    background: #9bc6b2;
+    background: var(--zavod-status-running-text);
     transform-origin: left;
     transform: scaleX(var(--remaining, 1));
   }
@@ -1228,9 +1230,9 @@
     gap: 0.5rem;
     height: 3rem;
     min-height: 3rem;
-    border-top: 1px solid var(--seam, rgba(240, 236, 224, 0.07));
+    border-top: 1px solid var(--zavod-border-subtle);
     padding: 0 0.5rem;
-    color: var(--chalk, #ecebe6);
+    color: var(--zavod-text-primary);
     font-size: 0.75rem;
     line-height: 1.125rem;
   }
@@ -1248,10 +1250,10 @@
     align-items: center;
     justify-content: center;
     border: 0;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     background: transparent;
     padding: 0;
-    color: var(--chalk-3, #999992);
+    color: var(--zavod-text-muted);
     cursor: pointer;
     transition:
       background-color 150ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -1266,8 +1268,8 @@
   }
 
   .zavod-sidebar-footer-icon-btn:hover {
-    background: var(--zavod-bg-hover, rgba(240, 236, 224, 0.035));
-    color: var(--chalk, #ecebe6);
+    background: var(--zavod-bg-hover);
+    color: var(--zavod-text-primary);
   }
 
   .zavod-sidebar-footer-icon-btn:focus-visible {
@@ -1276,7 +1278,7 @@
   }
 
   .zavod-sidebar-updates-icon-btn[data-has-update="false"][data-busy="false"]:hover :global(svg) {
-    color: var(--chalk, #ecebe6);
+    color: var(--zavod-text-primary);
   }
 
   button.zavod-sidebar-collapse-btn:focus-visible {

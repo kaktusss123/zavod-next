@@ -196,7 +196,7 @@
   <Dialog.Portal>
     <Dialog.Overlay
       style="z-index: calc(var(--zavod-z-modal) - 1);"
-      class="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
+      class="fixed inset-0 bg-bg-scrim backdrop-blur-[2px]"
     />
     <Dialog.Content
       bind:ref={dialogEl}
@@ -212,7 +212,7 @@
           }
         : undefined}
       style="z-index: var(--zavod-z-modal);"
-      class="fixed top-1/2 left-1/2 flex max-h-[85dvh] w-[min(40rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-text-primary shadow-2xl"
+      class="fixed top-1/2 left-1/2 flex max-h-[85dvh] w-[min(40rem,calc(100vw-1.5rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface text-text-primary shadow-modal"
     >
       <!-- Header -->
       <div class="flex flex-wrap items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">
@@ -622,7 +622,7 @@
 
                   <!-- Local reload hint while restarting -->
                   {#if isLocal && status?.state === "restarting"}
-                    <div class="mt-2 text-[0.75rem] text-text-muted">
+                    <div class="mt-2 text-xs text-text-muted">
                       После перезапуска страница обновится автоматически.
                     </div>
                   {/if}

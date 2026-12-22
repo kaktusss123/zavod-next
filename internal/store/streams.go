@@ -44,17 +44,27 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			parentID = resolveStreamID(st.SessionID, parentID)
 		}
 		title := st.Title
+		activeActivity := st.ActiveActivity
+		if status != domain.StreamStatusRunning {
+			activeActivity = nil
+		}
 		if role == domain.StreamRoleSubagent && streamID != rootStreamID(st.SessionID) {
 			sanitized, err := s.sanitizeStreamForWriteTx(ctx, q, domain.Stream{
-				ID:        streamID,
-				SessionID: st.SessionID,
-				Role:      role,
-				Title:     title,
+				ID:             streamID,
+				SessionID:      st.SessionID,
+				Role:           role,
+				Title:          title,
+				ActiveActivity: activeActivity,
 			})
 			if err != nil {
 				return err
 			}
 			title = sanitized.Title
+			activeActivity = sanitized.ActiveActivity
+		}
+		activeActivityJSON, err := marshalStreamActiveActivity(activeActivity)
+		if err != nil {
+			return fmt.Errorf("marshal stream active_activity_json: %w", err)
 		}
 		shouldWakeSnooze := false
 		if role == domain.StreamRoleSubagent && status == domain.StreamStatusRunning && st.HasPendingDialog {
@@ -81,6 +91,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			Title:               title,
 			Harness:             st.Harness,
 			ModelID:             st.ModelID,
+			ThinkingLevel:       st.ThinkingLevel,
 			Status:              string(status),
 			StartedAt:           formatTime(startedAt),
 			FinishedAt:          ptrTimeToNull(st.FinishedAt),
@@ -88,6 +99,7 @@ func (s *Store) UpsertStream(ctx context.Context, st domain.Stream) (*domain.Str
 			TargetSessionID:     st.TargetSessionID,
 			HasPendingDialog:    boolToInt64(st.HasPendingDialog),
 			WakeDeliveredTurnID: st.WakeDeliveredTurnID,
+			ActiveActivityJson:  activeActivityJSON,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -243,7 +255,7 @@ func (s *Store) AppendEvents(
 	}
 
 	out := make([]domain.StreamEvent, 0, len(events))
-	err := s.withWriterTx(ctx, func(q *db.Queries) error {
+	err := s.withWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		out = out[:0]
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "append events session lookup")
@@ -268,7 +280,7 @@ func (s *Store) AppendEvents(
 			if err != nil {
 				return err
 			}
-			ev, err := s.appendEventWithSecretMetaTx(ctx, q, sessionID, resolvedStream, evTurnID, ne.Kind, evPayload, createdAt, secretID)
+			ev, err := s.appendEventWithSecretMetaTx(ctx, tx, q, sessionID, resolvedStream, evTurnID, ne.Kind, evPayload, createdAt, secretID)
 			if err != nil {
 				return err
 			}
@@ -355,17 +367,12 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			streams = append(streams, secrets.sanitizeStream(st))
 		}
 
-		eventRows, err := q.ListStreamEventsBySession(ctx, sessionID)
-		if err != nil {
-			return fmt.Errorf("list stream events: %w", err)
-		}
-		events := make([]domain.StreamEvent, 0, len(eventRows))
-		for _, r := range eventRows {
-			ev, err := streamEventFromRow(r, secrets)
-			if err != nil {
-				return err
-			}
+		events := make([]domain.StreamEvent, 0, 64)
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, 0, true, func(ev domain.StreamEvent) (bool, error) {
 			events = append(events, ev)
+			return true, nil
+		}); err != nil {
+			return fmt.Errorf("list stream events: %w", err)
 		}
 
 		queueRows, err := q.ListQueuedMessagesBySession(ctx, sessionID)
@@ -440,7 +447,7 @@ func (s *Store) ReadEventsAfter(
 		hasMore bool
 	)
 
-	err := s.withReaderTx(ctx, func(q *db.Queries) error {
+	err := s.withReaderTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "read events after session lookup")
 		}
@@ -449,44 +456,28 @@ func (s *Store) ReadEventsAfter(
 		if err != nil {
 			return err
 		}
-		if limit > 0 && secrets.requiresBaseline(afterSeq) {
-			// A secret mark may have retroactively redacted events at or before
-			// afterSeq, so bounded cursor replay must force an authoritative snapshot.
+		compactedThrough, err := getCompactedThroughSeqTx(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if limit > 0 && (secrets.requiresBaseline(afterSeq) || (afterSeq > 0 && afterSeq < compactedThrough)) {
+			// A secret mark or history sealing (which folds updates backwards onto
+			// first-seen seqs) may have altered events at or before afterSeq, so
+			// bounded cursor replay must force an authoritative snapshot.
 			hasMore = true
 			return nil
 		}
 
-		var (
-			rows []db.StreamEvent
-		)
-		if limit > 0 {
-			rows, err = q.ListStreamEventsAfterLimit(ctx, db.ListStreamEventsAfterLimitParams{
-				SessionID: sessionID,
-				Seq:       afterSeq,
-				Limit:     int64(limit) + 1,
-			})
-		} else {
-			rows, err = q.ListStreamEventsAfter(ctx, db.ListStreamEventsAfterParams{
-				SessionID: sessionID,
-				Seq:       afterSeq,
-			})
-		}
-		if err != nil {
-			return fmt.Errorf("list stream events after %d: %w", afterSeq, err)
-		}
-
-		if limit > 0 && len(rows) > limit {
-			hasMore = true
-			rows = rows[:limit]
-		}
-
-		events = make([]domain.StreamEvent, 0, len(rows))
-		for _, r := range rows {
-			ev, err := streamEventFromRow(r, secrets)
-			if err != nil {
-				return err
+		events = make([]domain.StreamEvent, 0, max(limit, 16))
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+			if limit > 0 && len(events) >= limit {
+				hasMore = true
+				return false, nil
 			}
 			events = append(events, ev)
+			return true, nil
+		}); err != nil {
+			return fmt.Errorf("list stream events after %d: %w", afterSeq, err)
 		}
 		return nil
 	})
@@ -543,6 +534,31 @@ func (s *Store) ListExternalStreamsByParentTarget(
 	return out, nil
 }
 
+func marshalStreamActiveActivity(a *domain.StreamActiveActivity) (string, error) {
+	if a == nil || a.Kind == "" || a.ID == "" {
+		return "", nil
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func unmarshalStreamActiveActivity(raw string) (*domain.StreamActiveActivity, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var a domain.StreamActiveActivity
+	if err := json.Unmarshal([]byte(raw), &a); err != nil {
+		return nil, err
+	}
+	if a.Kind == "" || a.ID == "" {
+		return nil, nil
+	}
+	return &a, nil
+}
+
 func streamFromRow(r db.Stream) (domain.Stream, error) {
 	startedAt, err := parseTime(r.StartedAt)
 	if err != nil {
@@ -551,6 +567,10 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 	finishedAt, err := nullTimeToPtr(r.FinishedAt)
 	if err != nil {
 		return domain.Stream{}, fmt.Errorf("parse stream finished_at: %w", err)
+	}
+	activeActivity, err := unmarshalStreamActiveActivity(r.ActiveActivityJson)
+	if err != nil {
+		return domain.Stream{}, fmt.Errorf("parse stream active_activity_json: %w", err)
 	}
 	return domain.Stream{
 		ID:                  r.ID,
@@ -561,6 +581,7 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 		Title:               r.Title,
 		Harness:             r.Harness,
 		ModelID:             r.ModelID,
+		ThinkingLevel:       r.ThinkingLevel,
 		Status:              domain.StreamStatus(r.Status),
 		StartedAt:           startedAt,
 		FinishedAt:          finishedAt,
@@ -568,6 +589,7 @@ func streamFromRow(r db.Stream) (domain.Stream, error) {
 		TargetSessionID:     r.TargetSessionID,
 		HasPendingDialog:    r.HasPendingDialog != 0,
 		WakeDeliveredTurnID: r.WakeDeliveredTurnID,
+		ActiveActivity:      activeActivity,
 	}, nil
 }
 
@@ -637,7 +659,7 @@ func redactStreamEventPayloadIfSecret(
 			return raw, nil
 		}
 		sanitized := secrets.sanitizeStream(payload.Stream)
-		if sanitized.Title == payload.Stream.Title {
+		if sanitized.Title == payload.Stream.Title && sanitized.ActiveActivity.Equal(payload.Stream.ActiveActivity) {
 			return raw, nil
 		}
 		payload.Stream = sanitized

@@ -316,3 +316,33 @@ func TestRuntimeSettingsOmittedWhenUnconfirmed(t *testing.T) {
 		assertRuntimeSettings(t, end.RuntimeSettings, spec, nil)
 	})
 }
+
+func TestResolveChildModelAndThinking(t *testing.T) {
+	s := newSession(Config{}, domain.LaunchSpec{
+		Harness:       HarnessName,
+		ModelID:       "gemini-4-neon",
+		ThinkingLevel: "high",
+	}, nil, "")
+	s.activeModelID = "gemini-4-neon"
+	s.activeThinkingLevel = "xhigh"
+
+	cases := []struct {
+		raw          string
+		wantModel    string
+		wantThinking string
+	}{
+		{raw: "", wantModel: "gemini-4-neon", wantThinking: "xhigh"},
+		{raw: `{"Model":"inherit"}`, wantModel: "gemini-4-neon", wantThinking: "xhigh"},
+		{raw: `{"Model":"Gemini Neon (High)"}`, wantModel: "Gemini Neon", wantThinking: "high"},
+		{raw: `{"Model":"Gemini Neon (XHigh)"}`, wantModel: "Gemini Neon", wantThinking: "xhigh"},
+		{raw: `{"model":"gemini-4-neon-medium"}`, wantModel: "gemini-4-neon", wantThinking: "medium"},
+		{raw: `{"Model":"flash"}`, wantModel: "flash", wantThinking: ""},
+	}
+	for _, tc := range cases {
+		gotModel, gotThinking := s.resolveChildModelAndThinking(tc.raw)
+		if gotModel != tc.wantModel || gotThinking != tc.wantThinking {
+			t.Errorf("resolveChildModelAndThinking(%q) = (%q, %q), want (%q, %q)",
+				tc.raw, gotModel, gotThinking, tc.wantModel, tc.wantThinking)
+		}
+	}
+}

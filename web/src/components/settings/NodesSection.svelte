@@ -305,7 +305,7 @@
             </span>
 
             <span class="hidden shrink-0 flex-col items-end gap-0.5 text-xs text-text-muted sm:flex">
-              <span class="inline-flex items-center gap-1.5 font-mono text-[0.75rem]">
+              <span class="inline-flex items-center gap-1.5 font-mono text-xs">
                 {status?.current
                   ? formatBuildLabel(status.current, status.channel)
                   : (node.platform ?? "—")}

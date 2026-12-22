@@ -372,7 +372,7 @@
           onpointercancel={handlePointerCancel}
           onfocusin={(e) => forwardFocusIn(e, triggerOnFocus)}
           onfocusout={(e) => forwardFocusOut(e, triggerOnBlur)}
-          class="zavod-tooltip-trigger inline-flex {className}"
+          class="zavod-tooltip-trigger {/\b(?:block|flex|grid|inline-block)\b/.test(className) ? '' : 'inline-flex'} {className}"
         >
           {@render children()}
         </span>
@@ -398,7 +398,7 @@
                 <div class="flex min-w-0 items-center gap-2">
                   <span
                     class="min-w-0 [overflow-wrap:anywhere] {tone === 'amber'
-                      ? 'text-[#ffc658]'
+                      ? 'text-status-warning-text'
                       : ''}"
                   >{text}</span>
                   {#if shortcut}

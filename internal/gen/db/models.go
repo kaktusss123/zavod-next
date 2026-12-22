@@ -185,6 +185,7 @@ type Session struct {
 	ParentNodeID           string
 	ParentSessionID        string
 	SubagentDepth          int64
+	CompactedThroughSeq    int64
 }
 
 type SessionCrq struct {
@@ -293,6 +294,19 @@ type SessionSearchFt struct {
 	Content   string
 }
 
+type SessionSecretChildStream struct {
+	SessionID     string
+	ChildStreamID string
+}
+
+type SessionSecretMark struct {
+	SessionID            string
+	StreamID             string
+	TurnID               string
+	ToolCallID           string
+	InvalidateThroughSeq int64
+}
+
 type SessionSnooze struct {
 	SessionID        string
 	SnoozedUntil     sql.NullString
@@ -308,6 +322,16 @@ type SessionTask struct {
 	TaskUrl    string
 	TaskSource string
 	UpdatedAt  string
+}
+
+type SessionToolBodyChunk struct {
+	SessionID     string
+	BlockSeq      int64
+	FromSeq       int64
+	FormatVersion int64
+	Tier          int64
+	KeyHashes     []byte
+	PayloadZstd   []byte
 }
 
 type ShellSessionSummary struct {
@@ -357,6 +381,8 @@ type Stream struct {
 	TargetSessionID     string
 	HasPendingDialog    int64
 	WakeDeliveredTurnID string
+	ThinkingLevel       string
+	ActiveActivityJson  string
 }
 
 type StreamEvent struct {

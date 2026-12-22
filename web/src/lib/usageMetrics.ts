@@ -59,9 +59,9 @@ function isNonNegFinite(v: unknown): v is number {
 /**
  * Computes context window occupancy strictly from a single `(contextUsed, contextLimit)`
  * measurement with a positive limit. Thresholds are compared BEFORE rounding:
- * - `<= 70%`: normal (Work light `#b4b2aa`, Usage green)
- * - `> 70% && <= 90%`: warning (yellow `#ffc658`)
- * - `> 90%`: danger (red `#ff766e`)
+ * - `<= 70%`: normal (Work light `#b0aea6`, Usage green)
+ * - `> 70% && <= 90%`: warning (yellow `#eab756`)
+ * - `> 90%`: danger (red `#eb746c`)
  */
 export function computeContextOccupancy(
   usage?: TokenUsage | null,

@@ -290,7 +290,7 @@
         aria-expanded={archive.archiveOpen}
         aria-controls="zavod-archive-panel"
         onclick={handleToggleOpen}
-        class="flex min-w-0 flex-1 items-center gap-2 rounded-[0.3125rem] text-left text-[0.8125rem] leading-[1.125rem] text-[#c5c8c5] transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+        class="flex min-w-0 flex-1 items-center gap-2 rounded-md text-left text-[0.8125rem] leading-[1.125rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
           ? archive.archiveOpen ? 'h-[var(--zavod-header-height)] px-2' : 'h-11 justify-center'
           : 'justify-between h-[2.125rem] pl-[0.375rem] pr-[0.5rem]'}"
       >
@@ -309,7 +309,7 @@
         {/if}
         <span
           data-testid="archive-group-count"
-          class="shrink-0 text-[0.75rem] tabular-nums text-text-muted"
+          class="shrink-0 text-xs tabular-nums text-text-muted"
         >
           {items.length}
         </span>
@@ -451,7 +451,7 @@
                   type="button"
                   data-testid="archive-load-more-btn"
                   onclick={() => void revealNextPage()}
-                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[0.6875rem] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                  class="w-full rounded-md border border-border-subtle bg-bg-surface/70 px-2 py-1.5 text-center text-[0.6875rem] text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''}"
                 >

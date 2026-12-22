@@ -137,6 +137,7 @@ export interface XRayToolCall {
   rawArguments?: string;
   output?: string;
   outputTruncated: boolean;
+  outputPruned?: boolean;
   detailsDeferred?: boolean;
   error?: string;
   childStreamId?: string;
@@ -790,6 +791,7 @@ function isSameXRayAction(a: XRayActionItem, b: XRayActionItem): boolean {
       a.rawArguments === b.rawArguments &&
       a.output === b.output &&
       a.outputTruncated === b.outputTruncated &&
+      Boolean(a.outputPruned) === Boolean(b.outputPruned) &&
       Boolean(a.detailsDeferred) === Boolean(b.detailsDeferred) &&
       a.error === b.error &&
       a.childStreamId === b.childStreamId &&

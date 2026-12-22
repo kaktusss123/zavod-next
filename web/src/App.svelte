@@ -1064,6 +1064,10 @@
   let showFloatingDetails = $derived(
     hasActiveSession && layout.canFloatDetails && layout.desktopRightOpen,
   );
+  let hideLiveSubagentAction = $derived(
+    showFloatingDetails ||
+      (!layout.canFloatDetails && layout.rightOpen && inspectorTab === "workspace"),
+  );
   let effectiveSubagentDrawerOpen = $derived(
     hasActiveSession && layout.canFloatDetails && subagentDrawerOpen,
   );
@@ -2264,7 +2268,7 @@
     data-permission-visible={hasVisiblePermission ? "true" : "false"}
     class="relative flex min-w-0 flex-1 flex-col overflow-hidden {hasActiveSession
       ? 'bg-bg-canvas'
-      : 'bg-[#0c0d0b]'} {hasVisiblePermission ? 'permission-pane' : ''}"
+      : 'bg-bg-canvas'} {hasVisiblePermission ? 'permission-pane' : ''}"
   >
     <AppHeader
       bind:this={header}
@@ -2458,6 +2462,9 @@
                 optimisticPending={activeOptimisticPending}
                 startupSteps={liveSessionStartupSteps}
                 capabilities={activeNode?.capabilities}
+                getNode={(id) => app.shell.getNode(id)}
+                getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
+                {hideLiveSubagentAction}
                 hidePlanStrip={hasDialogSurface || showFloatingDetails}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 layoutShiftPx={layout.floatingShiftPx}
@@ -2492,6 +2499,9 @@
             streams={cached.streams}
             sessionStatus={cached.session.status}
             capabilities={activeNode?.capabilities}
+            getNode={(id) => app.shell.getNode(id)}
+            getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
+            hideLiveSubagentAction={true}
             reserveScrollbarGutter={layout.scrollbarWidth > 0}
             isPhone={layout.isPhone}
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
@@ -2758,6 +2768,9 @@
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
+          capabilities={activeNode?.capabilities}
+          getNode={(id) => app.shell.getNode(id)}
+          getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
           nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
           {writeDisabledReason}
           sessionChangeRequests={activeChangeRequests}
@@ -2788,7 +2801,9 @@
           dialogStore={app.dialogs}
           composer={app.composer}
           api={app.api}
+          capabilities={activeNode?.capabilities}
           getNode={(id) => app.shell.getNode(id)}
+          getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
           nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
@@ -2836,7 +2851,7 @@
     <Dialog.Overlay
       data-testid="changes-overlay-backdrop"
       style="z-index: calc(var(--zavod-z-menu) - 1);"
-      class="zavod-changes-scrim fixed inset-0 bg-black/45"
+      class="zavod-changes-scrim fixed inset-0 bg-bg-scrim"
     />
     <Dialog.Content
       data-testid="changes-overlay"
@@ -2865,7 +2880,7 @@
         }
       }}
       style="z-index: var(--zavod-z-menu); {layout.isPhone ? '' : `--zavod-changes-w: ${changesOverlayWidth}px;`}"
-      class="zavod-changes-drawer fixed inset-0 flex flex-col bg-[#10100f] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-changes-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-[#393937]"
+      class="zavod-changes-drawer fixed inset-0 flex flex-col bg-bg-field text-text-primary shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(var(--zavod-changes-w,900px),calc(100vw-248px))] min-[961px]:border-l min-[961px]:border-border-default"
     >
       {#snippet child({ props })}
         <div
@@ -2884,7 +2899,7 @@
               onpointermove={moveChangesResize}
               onpointerup={endChangesResize}
               onpointercancel={endChangesResize}
-              class="absolute inset-y-0 left-0 z-20 hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-[#4fd69c]/30 {resizingChangesOverlay ? 'bg-[#4fd69c]/45' : ''}"
+              class="absolute inset-y-0 left-0 z-[var(--zavod-z-sticky)] hidden w-[0.4375rem] -translate-x-1/2 cursor-col-resize min-[961px]:block hover:bg-status-running/30 {resizingChangesOverlay ? 'bg-status-running/45' : ''}"
             ></div>
           {/if}
           <Dialog.Title class="sr-only">Changes</Dialog.Title>
@@ -2919,7 +2934,7 @@
     <Dialog.Overlay
       data-testid="subagent-drawer-backdrop"
       style="z-index: calc(var(--zavod-z-menu) - 1);"
-      class="zavod-changes-scrim fixed inset-0 bg-black/45"
+      class="zavod-changes-scrim fixed inset-0 bg-bg-scrim"
     />
     <Dialog.Content
       data-testid="subagent-drawer"
@@ -2971,7 +2986,7 @@
         }
       }}
       style="z-index: var(--zavod-z-menu); --zavod-float-shift: 0px;"
-      class="zavod-changes-drawer fixed inset-0 flex flex-col bg-[#111110] text-[#ecece7] shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(540px,calc(100vw-272px))] min-[961px]:border-l min-[961px]:border-[#393937]"
+      class="zavod-changes-drawer fixed inset-0 flex flex-col bg-bg-panel text-text-primary shadow-[-18px_0_45px_rgba(0,0,0,0.4)] min-[961px]:left-auto min-[961px]:w-[min(540px,calc(100vw-272px))] min-[961px]:border-l min-[961px]:border-border-default"
     >
       {#snippet child({ props })}
         <div
@@ -2980,8 +2995,8 @@
           aria-modal={effectiveSubagentDrawerOpen ? "true" : undefined}
           inert={!effectiveSubagentDrawerOpen ? true : undefined}
         >
-          <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-[rgba(240,236,224,0.07)] px-[0.9375rem]">
-            <Dialog.Title class="min-w-0 truncate text-[0.8125rem] leading-[1.21875rem] font-semibold text-[#ecebe6]">
+          <div class="flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-[0.9375rem]">
+            <Dialog.Title class="min-w-0 truncate text-[0.8125rem] leading-[1.21875rem] font-semibold text-text-primary">
               Запуски
             </Dialog.Title>
             <button
@@ -2989,7 +3004,7 @@
               data-testid="subagent-drawer-close-btn"
               aria-label="Закрыть панель запусков"
               onclick={() => closeSubagentDrawer()}
-              class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-[#999992] transition-colors hover:bg-[rgba(240,236,224,0.05)] hover:text-[#ecebe6] {layout.isPhone
+              class="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary {layout.isPhone
                 ? 'h-11 w-11'
                 : 'h-7 w-7'}"
             >
@@ -3006,7 +3021,9 @@
                   dialogStore={app.dialogs}
                   composer={app.composer}
                   api={app.api}
+                  capabilities={activeNode?.capabilities}
                   getNode={(id) => app.shell.getNode(id)}
+                  getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
                   isPhone={layout.isPhone}
                   readingState={app.readingState}
                   active={effectiveSubagentDrawerOpen}

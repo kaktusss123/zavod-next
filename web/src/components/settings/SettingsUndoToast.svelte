@@ -54,7 +54,7 @@
 
 {#if toast}
   {@const isReset = toast.kind === "section_reset"}
-  <div class="pointer-events-none absolute right-4 bottom-4 left-4 z-20 flex justify-end sm:right-5 sm:bottom-5 sm:left-auto">
+  <div class="pointer-events-none absolute right-4 bottom-4 left-4 z-[var(--zavod-z-sticky)] flex justify-end sm:right-5 sm:bottom-5 sm:left-auto">
   <div
     role="status"
     aria-live="polite"
@@ -64,7 +64,7 @@
     onpointerleave={onHoverEnd}
     onfocusin={onFocusStart}
     onfocusout={onFocusEnd}
-    class="pointer-events-auto w-full overflow-hidden rounded-lg border border-border-strong bg-bg-elevated shadow-[0_12px_32px_rgba(0,0,0,0.58)] sm:w-[23rem]"
+    class="pointer-events-auto w-full overflow-hidden rounded-xl border border-border-default bg-bg-surface shadow-popover sm:w-[23rem]"
   >
     <div class="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
       <div class="min-w-0 flex-1">

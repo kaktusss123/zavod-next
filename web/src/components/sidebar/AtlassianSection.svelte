@@ -899,7 +899,7 @@
   .atlBox {
     scroll-margin-block-start: 2.5rem;
     border: 1px solid var(--zavod-border-subtle);
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     background: var(--zavod-bg-surface);
     color: var(--zavod-text-secondary);
     font-size: 0.8125rem;
@@ -989,7 +989,7 @@
     width: 1.625rem;
     height: 1.625rem;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     color: inherit;
     opacity: 0.8;
@@ -1029,7 +1029,7 @@
     height: 1.875rem;
     flex: none;
     margin-top: 0.0625rem;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     border: 1px solid var(--zavod-border-subtle);
     background: var(--zavod-bg-surface);
     color: var(--zavod-text-muted);
@@ -1038,19 +1038,19 @@
   .atlMarkConnected {
     color: var(--zavod-accent);
     background: var(--zavod-accent-soft);
-    border-color: rgba(148, 199, 242, 0.22);
+    border-color: var(--zavod-accent-border);
   }
 
   .atlMarkWarn {
     color: var(--zavod-status-warning);
     background: var(--zavod-status-warning-soft);
-    border-color: rgba(227, 163, 59, 0.24);
+    border-color: var(--zavod-status-warning-border);
   }
 
   .atlMarkDanger {
     color: var(--zavod-status-danger);
     background: var(--zavod-status-danger-soft);
-    border-color: rgba(239, 107, 96, 0.24);
+    border-color: var(--zavod-status-danger-border);
   }
 
   .atlInfo {
@@ -1104,7 +1104,7 @@
     display: inline-flex;
     align-items: center;
     padding: 0.0625rem 0.4375rem;
-    border-radius: 0.3125rem;
+    border-radius: var(--zavod-radius-sm);
     border: 1px solid var(--zavod-border-subtle);
     background: var(--zavod-bg-surface);
     color: var(--zavod-text-muted);
@@ -1117,7 +1117,7 @@
     display: inline-flex;
     align-items: center;
     padding: 0.0625rem 0.4375rem;
-    border-radius: 0.3125rem;
+    border-radius: var(--zavod-radius-sm);
     border: 1px solid var(--zavod-border-subtle);
     background: var(--zavod-bg-surface);
     color: var(--zavod-text-muted);
@@ -1126,9 +1126,9 @@
   }
 
   .atlAccessPillWrite {
-    border-color: rgba(227, 163, 59, 0.28);
+    border-color: var(--zavod-status-warning-border);
     background: var(--zavod-status-warning-soft);
-    color: var(--zavod-status-warning);
+    color: var(--zavod-status-warning-text);
   }
 
   .atlMetaLine {
@@ -1205,7 +1205,7 @@
     align-items: flex-start;
     gap: 0.5rem;
     padding: 0.5625rem 0.75rem;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     font-size: 0.75rem;
     line-height: 1.4;
   }
@@ -1236,16 +1236,16 @@
 
   .atlInlineAlertWarn,
   .atlFormAlertWarn {
-    border: 1px solid rgba(227, 163, 59, 0.24);
+    border: 1px solid var(--zavod-status-warning-border);
     background: var(--zavod-status-warning-soft);
-    color: var(--zavod-status-warning);
+    color: var(--zavod-status-warning-text);
   }
 
   .atlInlineAlertDanger,
   .atlFormAlertDanger {
-    border: 1px solid rgba(239, 107, 96, 0.26);
+    border: 1px solid var(--zavod-status-danger-border);
     background: var(--zavod-status-danger-soft);
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .atlDangerDrawer {
@@ -1255,8 +1255,8 @@
     justify-content: space-between;
     gap: 0.75rem 1rem;
     padding: 0.75rem 1rem;
-    border-top: 1px solid rgba(239, 107, 96, 0.18);
-    background: rgba(239, 107, 96, 0.05);
+    border-top: 1px solid var(--zavod-status-danger-border);
+    background: var(--zavod-status-danger-soft);
   }
 
   .atlDangerError { flex: 1 0 100%; }
@@ -1345,7 +1345,7 @@
     min-width: 0;
     height: 2.125rem;
     padding: 0 0.6875rem;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     border: 1px solid var(--zavod-border-default);
     background: var(--zavod-bg-field);
     color: var(--zavod-text-primary);
@@ -1380,7 +1380,7 @@
     gap: 2px;
     padding: 2px;
     height: 2.125rem;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     border: 1px solid var(--zavod-border-default);
     background: var(--zavod-bg-field);
   }
@@ -1397,7 +1397,7 @@
     justify-content: center;
     padding: 0 0.625rem;
     border: 1px solid transparent;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     color: var(--zavod-text-muted);
     font: inherit;
@@ -1438,7 +1438,7 @@
     padding: 0.1875rem 0.25rem;
     margin-left: -0.25rem;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     color: var(--zavod-text-muted);
     font: inherit;
@@ -1469,7 +1469,7 @@
   }
 
   .atlFieldHintWarn {
-    color: #d6b67a;
+    color: var(--zavod-status-warning-text);
   }
 
   .atlFormFooter {
@@ -1508,7 +1508,7 @@
     gap: 0.375rem;
     height: 1.875rem;
     padding: 0 0.75rem;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     border: 1px solid var(--zavod-border-default);
     background: transparent;
     color: var(--zavod-text-primary);
@@ -1548,7 +1548,7 @@
   }
 
   .atlBtnGhostDanger:hover:enabled {
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
     background: var(--zavod-status-danger-soft);
   }
 
@@ -1559,19 +1559,19 @@
   }
 
   .atlBtnPrimary:hover:enabled {
-    background: #ffffff;
+    background: var(--zavod-primary-bg-hover);
     border-color: transparent;
   }
 
   .atlBtnDanger {
-    border-color: rgba(239, 107, 96, 0.35);
+    border-color: var(--zavod-status-danger-border);
     background: var(--zavod-status-danger-soft);
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .atlBtnDanger:hover:enabled {
-    background: rgba(239, 107, 96, 0.24);
-    border-color: rgba(239, 107, 96, 0.5);
+    background: var(--zavod-status-danger-border);
+    border-color: var(--zavod-status-danger);
   }
 
   .atlBtn:disabled {

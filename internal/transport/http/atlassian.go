@@ -53,12 +53,24 @@ func (s *Server) LookupJiraIssues(ctx context.Context, req api.LookupJiraIssuesR
 			v := i.StatusCategory
 			cat = &v
 		}
+		var assignee *string
+		if i.Assignee != "" {
+			v := i.Assignee
+			assignee = &v
+		}
+		var mine *bool
+		if i.Mine {
+			v := true
+			mine = &v
+		}
 		out.Issues = append(out.Issues, api.JiraIssue{
 			Key:            i.Key,
 			Title:          i.Title,
 			Url:            i.URL,
 			Status:         i.Status,
 			StatusCategory: cat,
+			Assignee:       assignee,
+			Mine:           mine,
 			Description:    i.Description,
 		})
 	}

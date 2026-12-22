@@ -26,9 +26,12 @@ const (
 var _ domain.SessionHistoryReader = (*Store)(nil)
 
 func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(domain.SessionHistoryPage) error) (err error) {
+	s.beginHistoryRead(sessionID)
+	defer s.endHistoryRead(sessionID)
+
 	spool := historyBaselineSpool{budget: &s.historySpoolBytes}
 	defer func() { err = errors.Join(err, spool.Close()) }()
-	header, tip, secretVer, inlineBaseline, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
+	header, tip, compactedThrough, secretVer, inlineBaseline, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
 	if err != nil {
 		return err
 	}
@@ -52,7 +55,8 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 	// of concurrent commits or acknowledgement delays.
 	openThinking := make(map[string]bool)
 	dropEmptyThinking := header.BaseSeq == 0
-	useChunks := header.BaseSeq == 0 && opts.DeferToolBodies
+	useChunks := header.BaseSeq == 0 && (opts.DeferToolBodies || compactedThrough > 0)
+	hydrateBodies := !opts.DeferToolBodies
 	next := header.BaseSeq
 	rawTailScanned := 0
 
@@ -61,11 +65,21 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			events, nextSeq, ok, err := s.readPersistedHistoryChunk(ctx, sessionID, next, tip, secretVer, openThinking)
+			chunkTip := tip
+			if hydrateBodies && compactedThrough < chunkTip {
+				chunkTip = compactedThrough
+			}
+			if next >= chunkTip {
+				break
+			}
+			events, nextSeq, ok, err := s.readPersistedHistoryChunk(ctx, sessionID, next, chunkTip, compactedThrough, secretVer, hydrateBodies, openThinking)
 			if err != nil {
 				return err
 			}
 			if !ok {
+				if next < compactedThrough {
+					return fmt.Errorf("session %q deleted during history read: %w", sessionID, domain.ErrNotFound)
+				}
 				break
 			}
 			next = nextSeq
@@ -100,35 +114,39 @@ func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch st
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if useChunks && rawTailScanned >= historyChunkMinRawRows {
+	if opts.DeferToolBodies && header.BaseSeq == 0 && rawTailScanned >= historyChunkMinRawRows {
 		s.scheduleHistoryCompaction(sessionID)
 	}
 	return nil
 }
 
-func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, spool io.Writer) (domain.SessionHistoryPage, int64, int64, bool, error) {
+func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, spool io.Writer) (domain.SessionHistoryPage, int64, int64, int64, bool, error) {
 	var header domain.SessionHistoryPage
 	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	q := db.New(tx)
 	meta, err := q.GetNodeMeta(ctx)
 	if err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	session, err := getSessionAtTx(ctx, tx, q, sessionID, s.now())
 	if err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
+	}
+	compactedThrough, err := getCompactedThroughSeqTx(ctx, tx, sessionID)
+	if err != nil {
+		return header, 0, 0, 0, false, err
 	}
 	secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
 	if err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	secretVer := secrets.fingerprint()
-	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq || secrets.requiresBaseline(afterSeq) {
+	if afterEpoch == "" || afterEpoch != meta.NodeEpoch || afterSeq < 0 || afterSeq > meta.LastSeq || secrets.requiresBaseline(afterSeq) || (afterSeq > 0 && afterSeq < compactedThrough) {
 		afterSeq = 0
 	}
 	header = domain.SessionHistoryPage{
@@ -136,12 +154,12 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	}
 	var tip int64
 	if err := tx.QueryRowContext(ctx, historyEventTipSQL, sessionID, meta.LastSeq).Scan(&tip); err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	if tip > afterSeq {
-		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, afterSeq, tip)
+		header.PreviewEvents, err = readHistoryPreview(ctx, tx, secrets, sessionID, afterSeq, tip, compactedThrough)
 		if err != nil {
-			return header, 0, 0, false, err
+			return header, 0, 0, 0, false, err
 		}
 	}
 
@@ -191,24 +209,24 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 	}, estimateStreamBytes, &inlineOK, &inlineBytes, &inlineStreams, flushInlineToSpool, func(items []domain.Stream) error {
 		return encoder.Encode(domain.SessionHistoryPage{Streams: items})
 	}); err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	if err := streamBaselineCollection(ctx, tx, historyQueueSQL, []any{sessionID}, scanHistoryQueue, estimateQueuedMessageBytes, &inlineOK, &inlineBytes, &inlineQueue, flushInlineToSpool, func(items []domain.QueuedMessage) error {
 		return encoder.Encode(domain.SessionHistoryPage{Queue: items})
 	}); err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	if err := streamBaselineCollection(ctx, tx, historyDialogsSQL, []any{sessionID}, func(rows *sql.Rows) (domain.Dialog, error) {
 		return scanHistoryDialog(rows, secrets)
 	}, estimateDialogBytes, &inlineOK, &inlineBytes, &inlineDialogs, flushInlineToSpool, func(items []domain.Dialog) error {
 		return encoder.Encode(domain.SessionHistoryPage{Dialogs: items})
 	}); err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	if err := streamBaselineCollection(ctx, tx, historyProjectsSQL, []any{sessionID}, scanHistoryProject, estimateProjectBytes, &inlineOK, &inlineBytes, &inlineProjects, flushInlineToSpool, func(items []domain.ProjectRef) error {
 		return encoder.Encode(domain.SessionHistoryPage{Projects: items})
 	}); err != nil {
-		return header, 0, 0, false, err
+		return header, 0, 0, 0, false, err
 	}
 	if inlineOK {
 		header.Streams = inlineStreams
@@ -216,7 +234,7 @@ func (s *Store) captureHistoryBaseline(ctx context.Context, sessionID, afterEpoc
 		header.Dialogs = inlineDialogs
 		header.Projects = inlineProjects
 	}
-	return header, tip, secretVer, inlineOK, tx.Commit()
+	return header, tip, compactedThrough, secretVer, inlineOK, tx.Commit()
 }
 
 func streamBaselineCollection[T any](
@@ -253,34 +271,108 @@ func streamBaselineCollection[T any](
 
 // A continuous suffix keeps boundaries between adjacent streaming messages.
 // Skip small replays. The regular page loop still delivers every event.
-func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectionState, sessionID string, afterSeq, tip int64) ([]domain.StreamEvent, error) {
+func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectionState, sessionID string, afterSeq, tip, compactedThrough int64) ([]domain.StreamEvent, error) {
 	const previewRows = 64
 	const previewBytes = 256 << 10
-	const query = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
-		FROM stream_events WHERE session_id = ?1 AND stream_id = ?2 AND seq > ?3 AND seq <= ?4
-		AND EXISTS (SELECT 1 FROM stream_events WHERE session_id = ?1 AND seq > ?3 LIMIT 1 OFFSET ?5)
-		ORDER BY seq DESC LIMIT ?5`
-	rows, err := tx.QueryContext(ctx, query, sessionID, rootStreamID(sessionID), afterSeq, tip, previewRows)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var recent []domain.StreamEvent
-	size := 0
-	for rows.Next() {
-		event, err := scanHistoryEvent(rows, secrets)
+	if compactedThrough <= afterSeq {
+		const query = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+			FROM stream_events WHERE session_id = ?1 AND stream_id = ?2 AND seq > ?3 AND seq <= ?4
+			AND EXISTS (SELECT 1 FROM stream_events WHERE session_id = ?1 AND seq > ?3 LIMIT 1 OFFSET ?5)
+			ORDER BY seq DESC LIMIT ?5`
+		rows, err := tx.QueryContext(ctx, query, sessionID, rootStreamID(sessionID), afterSeq, tip, previewRows)
 		if err != nil {
 			return nil, err
 		}
-		eventSize := estimateStreamEventBytes(event)
-		if size+eventSize > previewBytes {
-			break
+		defer func() { _ = rows.Close() }()
+		var recent []domain.StreamEvent
+		size := 0
+		for rows.Next() {
+			event, err := scanHistoryEvent(rows, secrets)
+			if err != nil {
+				return nil, err
+			}
+			eventSize := estimateStreamEventBytes(event)
+			if size+eventSize > previewBytes {
+				break
+			}
+			size += eventSize
+			recent = append(recent, event)
 		}
-		size += eventSize
-		recent = append(recent, event)
+		slices.Reverse(recent)
+		return recent, rows.Err()
+	}
+
+	var sealedCount, rawTailCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(event_count), 0)
+		FROM session_history_chunks
+		WHERE session_id = ? AND chunk_seq > ? AND chunk_seq <= ?`,
+		sessionID, afterSeq, compactedThrough,
+	).Scan(&sealedCount); err != nil {
+		return nil, err
+	}
+	if tip > compactedThrough {
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM stream_events
+			WHERE session_id = ? AND seq > ? AND seq <= ?`,
+			sessionID, compactedThrough, tip,
+		).Scan(&rawTailCount); err != nil {
+			return nil, err
+		}
+	}
+	if sealedCount+rawTailCount <= previewRows {
+		return nil, nil
+	}
+
+	var recent []domain.StreamEvent
+	size := 0
+	rawBudgetExceeded := false
+	if tip > compactedThrough {
+		rows, err := tx.QueryContext(ctx, `
+			SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
+			FROM stream_events
+			WHERE session_id = ?1 AND stream_id = ?2 AND seq > ?3 AND seq <= ?4
+			ORDER BY seq DESC LIMIT ?5`,
+			sessionID, rootStreamID(sessionID), compactedThrough, tip, previewRows,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			event, scanErr := scanHistoryEvent(rows, secrets)
+			if scanErr != nil {
+				_ = rows.Close()
+				return nil, scanErr
+			}
+			eventSize := estimateStreamEventBytes(event)
+			if size+eventSize > previewBytes {
+				rawBudgetExceeded = true
+				break
+			}
+			size += eventSize
+			recent = append(recent, event)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if !rawBudgetExceeded && len(recent) < previewRows && size < previewBytes {
+		sealedEvents, err := readSealedPreviewEventsTx(
+			ctx, tx, secrets, sessionID, afterSeq, tip, compactedThrough,
+			previewRows-len(recent), previewBytes-size,
+		)
+		if err != nil {
+			return nil, err
+		}
+		slices.Reverse(recent)
+		return append(sealedEvents, recent...), nil
 	}
 	slices.Reverse(recent)
-	return recent, rows.Err()
+	return recent, nil
 }
 
 func sendHistoryBaseline(ctx context.Context, spool *historyBaselineSpool, send func(domain.SessionHistoryPage) error) error {
@@ -407,26 +499,38 @@ func (s *Store) ReadToolCallEventsAfter(ctx context.Context, sessionID string, a
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, toolCallEventsAfterSQL, sessionID, afterSeq)
+	compactedThrough, err := getCompactedThroughSeqTx(ctx, tx, sessionID)
 	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-
-	var events []domain.StreamEvent
-	for rows.Next() {
-		event, err := scanHistoryEvent(rows, secrets)
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, event)
+	// Sealed history chunks fold tool-call updates backwards onto their first-seen
+	// seq; a mid-history cursor preceding compacted_through_seq must scan from 0
+	// so callers do not miss completions folded onto earlier slots.
+	if afterSeq > 0 && afterSeq < compactedThrough {
+		afterSeq = 0
 	}
-	return events, rows.Err()
+	var events []domain.StreamEvent
+	if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+		if ev.Kind == domain.StreamEventKindToolCall {
+			events = append(events, ev)
+		}
+		return true, nil
+	}); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return events, nil
 }
 
 // GetToolCallDetails reads and merges all secret-redacted tool_call events for a
-// single (sessionID, streamID, turnID, toolCallID) tuple so deferred history
-// rows can be hydrated on demand.
+// single (sessionID, streamID, turnID, toolCallID) tuple across sealed tool-body
+// chunks and any uncompacted stream_events tail so deferred history rows can be
+// hydrated on demand.
 func (s *Store) GetToolCallDetails(ctx context.Context, sessionID, streamID, turnID, toolCallID string) (domain.ToolCallDetails, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	streamID = strings.TrimSpace(streamID)
@@ -460,16 +564,35 @@ func (s *Store) GetToolCallDetails(ctx context.Context, sessionID, streamID, tur
 		return domain.ToolCallDetails{}, err
 	}
 
+	var (
+		merged       domain.ToolCallEventPayload
+		outputPruned bool
+		found        bool
+	)
+	if body, ok, err := lookupToolBodyInChunksTx(ctx, tx, sessionID, streamID, turnID, toolCallID); err != nil {
+		return domain.ToolCallDetails{}, err
+	} else if ok {
+		merged = domain.ToolCallEventPayload{
+			ToolCallID:      body.ToolCallID,
+			Category:        body.Category,
+			Status:          body.Status,
+			Summary:         body.Summary,
+			RawArguments:    body.RawArguments,
+			Output:          body.Output,
+			OutputTruncated: body.OutputTruncated,
+			Error:           body.Error,
+			SecretFile:      body.SecretFile,
+		}
+		outputPruned = body.OutputPruned
+		found = true
+	}
+
 	rows, err := tx.QueryContext(ctx, toolCallDetailsSQL, sessionID, streamID, turnID, toolCallID)
 	if err != nil {
 		return domain.ToolCallDetails{}, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var (
-		merged domain.ToolCallEventPayload
-		found  bool
-	)
 	for rows.Next() {
 		event, scanErr := scanHistoryEvent(rows, secrets)
 		if scanErr != nil {
@@ -486,6 +609,9 @@ func (s *Store) GetToolCallDetails(ctx context.Context, sessionID, streamID, tur
 			merged = p
 			found = true
 		} else {
+			if p.Output != "" {
+				outputPruned = false
+			}
 			mergeToolCallPayload(&merged, &p)
 		}
 	}
@@ -495,12 +621,19 @@ func (s *Store) GetToolCallDetails(ctx context.Context, sessionID, streamID, tur
 	if !found {
 		return domain.ToolCallDetails{}, fmt.Errorf("tool call %q: %w", toolCallID, domain.ErrNotFound)
 	}
+	if secrets.isToolCallSecret(streamID, turnID, merged) {
+		return domain.ToolCallDetails{
+			ToolCallID: toolCallID,
+			SecretFile: merged.SecretFile,
+		}, nil
+	}
 	return domain.ToolCallDetails{
 		ToolCallID:      toolCallID,
 		Summary:         merged.Summary,
 		RawArguments:    merged.RawArguments,
 		Output:          merged.Output,
 		OutputTruncated: merged.OutputTruncated,
+		OutputPruned:    outputPruned,
 		Error:           merged.Error,
 		SecretFile:      merged.SecretFile,
 	}, nil
@@ -562,7 +695,8 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 const (
 	historyStreamsSQL = `SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
 		title, harness, model_id, status, started_at, finished_at,
-		target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id FROM streams
+		target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+		thinking_level, active_activity_json FROM streams
 		WHERE session_id = ? ORDER BY started_at, id`
 	historyQueueSQL = `SELECT id, session_id, position, intake_command_id, version,
 		text, attachments_json, secret_files_json, origin, state, created_at, updated_at FROM queued_messages
@@ -572,13 +706,12 @@ const (
 		WHERE session_id = ? ORDER BY created_at, request_id`
 	historyProjectsSQL = `SELECT name, canonical_path, kind, agent_kit_task_ref, added_at
 		FROM session_projects WHERE session_id = ? ORDER BY added_at, name`
-	historyEventTipSQL = `SELECT COALESCE((
-		SELECT seq FROM stream_events WHERE session_id = ? AND seq <= ? ORDER BY seq DESC LIMIT 1
-	), 0)`
+	historyEventTipSQL = `SELECT MAX(
+		COALESCE((SELECT MIN(compacted_through_seq, ?2) FROM sessions WHERE id = ?1), 0),
+		COALESCE((SELECT MAX(seq) FROM stream_events WHERE session_id = ?1 AND seq <= ?2), 0)
+	)`
 	historyEventsSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 		FROM stream_events WHERE session_id = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?`
-	toolCallEventsAfterSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
-		FROM stream_events WHERE session_id = ? AND kind = 'tool_call' AND seq > ? ORDER BY seq`
 	toolCallDetailsSQL = `SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 		FROM stream_events WHERE session_id = ? AND stream_id = ? AND turn_id = ? AND kind = 'tool_call'
 		AND json_extract(payload_json, '$.toolCallId') = ? ORDER BY seq`
@@ -588,7 +721,8 @@ func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.St
 	var r db.Stream
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.ParentStreamID, &r.ParentToolCallID, &r.Role,
 		&r.Title, &r.Harness, &r.ModelID, &r.Status, &r.StartedAt, &r.FinishedAt,
-		&r.TargetNodeID, &r.TargetSessionID, &r.HasPendingDialog, &r.WakeDeliveredTurnID); err != nil {
+		&r.TargetNodeID, &r.TargetSessionID, &r.HasPendingDialog, &r.WakeDeliveredTurnID,
+		&r.ThinkingLevel, &r.ActiveActivityJson); err != nil {
 		return domain.Stream{}, err
 	}
 	st, err := streamFromRow(r)

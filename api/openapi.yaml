@@ -3577,6 +3577,26 @@ components:
           type: integer
           format: int64
 
+    StreamActiveActivity:
+      type: object
+      required: [kind, id]
+      description: Compact live activity mirrored from a running external subagent session.
+      properties:
+        kind:
+          type: string
+          enum: [tool_call, thinking]
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          $ref: '#/components/schemas/ToolCallCategory'
+        summary:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+
     Stream:
       type: object
       required: [id, sessionId, role, title, harness, status, startedAt]
@@ -3597,6 +3617,8 @@ components:
           type: string
         modelId:
           type: string
+        thinkingLevel:
+          type: string
         status:
           $ref: '#/components/schemas/StreamStatus'
         startedAt:
@@ -3614,6 +3636,8 @@ components:
         hasPendingDialog:
           type: boolean
           description: True while the linked external subagent session has at least one open confirmation or question dialog awaiting user attention.
+        activeActivity:
+          $ref: '#/components/schemas/StreamActiveActivity'
 
     AttachmentRef:
       type: object
@@ -5472,6 +5496,9 @@ components:
           type: string
         outputTruncated:
           type: boolean
+        outputPruned:
+          type: boolean
+          description: True when raw output was removed by the archived session cold-storage retention policy.
         error:
           type: string
         secretFile:
@@ -6354,6 +6381,12 @@ components:
         statusCategory:
           type: string
           description: Jira status category key such as new, indeterminate, or done
+        assignee:
+          type: string
+          description: Display name of the current assignee, when known
+        mine:
+          type: boolean
+          description: True when the issue is assigned to the authenticated Jira user
         description:
           type: string
           description: Present for a direct lookup even when the issue has no description

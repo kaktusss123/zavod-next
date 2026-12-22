@@ -2107,6 +2107,24 @@ func (e StopSessionCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for StreamActiveActivityKind.
+const (
+	StreamActiveActivityKindThinking StreamActiveActivityKind = "thinking"
+	StreamActiveActivityKindToolCall StreamActiveActivityKind = "tool_call"
+)
+
+// Valid indicates whether the value is a known member of the StreamActiveActivityKind enum.
+func (e StreamActiveActivityKind) Valid() bool {
+	switch e {
+	case StreamActiveActivityKindThinking:
+		return true
+	case StreamActiveActivityKindToolCall:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StreamLifecycleEventPayloadKind.
 const (
 	StreamLifecycleEventPayloadKindStream StreamLifecycleEventPayloadKind = "stream"
@@ -3292,10 +3310,16 @@ type InputReceipt struct {
 
 // JiraIssue defines model for JiraIssue.
 type JiraIssue struct {
+	// Assignee Display name of the current assignee, when known
+	Assignee *string `json:"assignee,omitempty"`
+
 	// Description Present for a direct lookup even when the issue has no description
 	Description *string `json:"description,omitempty"`
 	Key         string  `json:"key"`
-	Status      string  `json:"status"`
+
+	// Mine True when the issue is assigned to the authenticated Jira user
+	Mine   *bool  `json:"mine,omitempty"`
+	Status string `json:"status"`
 
 	// StatusCategory Jira status category key such as new, indeterminate, or done
 	StatusCategory *string `json:"statusCategory,omitempty"`
@@ -4669,8 +4693,10 @@ type StopSessionCommandOperation string
 
 // Stream defines model for Stream.
 type Stream struct {
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
-	Harness    string     `json:"harness"`
+	// ActiveActivity Compact live activity mirrored from a running external subagent session.
+	ActiveActivity *StreamActiveActivity `json:"activeActivity,omitempty"`
+	FinishedAt     *time.Time            `json:"finishedAt,omitempty"`
+	Harness        string                `json:"harness"`
 
 	// HasPendingDialog True while the linked external subagent session has at least one open confirmation or question dialog awaiting user attention.
 	HasPendingDialog *bool        `json:"hasPendingDialog,omitempty"`
@@ -4688,8 +4714,22 @@ type Stream struct {
 
 	// TargetSessionId Target session ID of the external subagent session linked to this stream.
 	TargetSessionId *string `json:"targetSessionId,omitempty"`
+	ThinkingLevel   *string `json:"thinkingLevel,omitempty"`
 	Title           string  `json:"title"`
 }
+
+// StreamActiveActivity Compact live activity mirrored from a running external subagent session.
+type StreamActiveActivity struct {
+	Category  *ToolCallCategory        `json:"category,omitempty"`
+	Id        string                   `json:"id"`
+	Kind      StreamActiveActivityKind `json:"kind"`
+	Name      *string                  `json:"name,omitempty"`
+	StartedAt *time.Time               `json:"startedAt,omitempty"`
+	Summary   *string                  `json:"summary,omitempty"`
+}
+
+// StreamActiveActivityKind defines model for StreamActiveActivity.Kind.
+type StreamActiveActivityKind string
 
 // StreamEvent defines model for StreamEvent.
 type StreamEvent struct {
@@ -4817,8 +4857,11 @@ type ToolCallCategory string
 
 // ToolCallDetailsResponse defines model for ToolCallDetailsResponse.
 type ToolCallDetailsResponse struct {
-	Error           *string `json:"error,omitempty"`
-	Output          *string `json:"output,omitempty"`
+	Error  *string `json:"error,omitempty"`
+	Output *string `json:"output,omitempty"`
+
+	// OutputPruned True when raw output was removed by the archived session cold-storage retention policy.
+	OutputPruned    *bool   `json:"outputPruned,omitempty"`
 	OutputTruncated *bool   `json:"outputTruncated,omitempty"`
 	RawArguments    *string `json:"rawArguments,omitempty"`
 

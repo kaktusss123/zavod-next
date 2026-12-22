@@ -120,7 +120,7 @@
         <div class="text-xs font-medium text-text-primary">
           Прямое подключение по ключу этого узла
         </div>
-        <p class="mt-0.5 text-[0.75rem] text-text-muted">
+        <p class="mt-0.5 text-xs text-text-muted">
           Включает отпечаток TLS-ключа (pin) для прямой HTTPS-связи без внешнего УЦ.
         </p>
       </div>
@@ -204,7 +204,7 @@
           <span>{copiedKind === "code" ? "Скопировано" : "Копировать"}</span>
         </Button>
       </div>
-      <div class="break-all font-mono text-[0.75rem] text-text-secondary">
+      <div class="break-all font-mono text-xs text-text-secondary">
         {generatedCode}
       </div>
       <button
@@ -218,7 +218,7 @@
       </button>
       {#if cliOpen}
         <div class="space-y-2 rounded border border-border-subtle bg-bg-field p-2.5">
-          <div class="break-all font-mono text-[0.75rem] text-text-secondary">
+          <div class="break-all font-mono text-xs text-text-secondary">
             {generatedCli}
           </div>
           <Button variant="secondary" size="xs" onclick={() => void copyInvite("cli")}>

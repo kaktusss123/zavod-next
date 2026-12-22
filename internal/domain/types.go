@@ -369,6 +369,34 @@ type RuntimeLease struct {
 	StartedAt       time.Time
 }
 
+type StreamActiveActivity struct {
+	Kind      string           `json:"kind"`
+	ID        string           `json:"id"`
+	Name      string           `json:"name,omitempty"`
+	Category  ToolCallCategory `json:"category,omitempty"`
+	Summary   string           `json:"summary,omitempty"`
+	StartedAt *time.Time       `json:"startedAt,omitempty"`
+}
+
+func (a *StreamActiveActivity) Equal(b *StreamActiveActivity) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Kind != b.Kind || a.ID != b.ID || a.Name != b.Name || a.Category != b.Category || a.Summary != b.Summary {
+		return false
+	}
+	if a.StartedAt == nil && b.StartedAt == nil {
+		return true
+	}
+	if a.StartedAt == nil || b.StartedAt == nil {
+		return false
+	}
+	return a.StartedAt.Equal(*b.StartedAt)
+}
+
 type Stream struct {
 	ID                  string
 	SessionID           string
@@ -378,13 +406,15 @@ type Stream struct {
 	Title               string
 	Harness             string
 	ModelID             string
+	ThinkingLevel       string `json:",omitempty"`
 	Status              StreamStatus
 	StartedAt           time.Time
 	FinishedAt          *time.Time
-	TargetNodeID        string `json:",omitempty"`
-	TargetSessionID     string `json:",omitempty"`
-	HasPendingDialog    bool   `json:",omitempty"`
-	WakeDeliveredTurnID string `json:"-"`
+	TargetNodeID        string                `json:",omitempty"`
+	TargetSessionID     string                `json:",omitempty"`
+	HasPendingDialog    bool                  `json:",omitempty"`
+	WakeDeliveredTurnID string                `json:"-"`
+	ActiveActivity      *StreamActiveActivity `json:",omitempty"`
 }
 
 // DefaultMaxUploadBytes bounds legacy single-frame peer upload RPCs when streaming

@@ -83,7 +83,7 @@
   bind:this={rootEl}
   tabindex="-1"
   data-testid="permission-confirm-step"
-  class="scroll-mt-2 space-y-2 rounded-[0.625rem] border border-status-warning/45 bg-bg-elevated/80 p-3 focus:outline-none"
+  class="scroll-mt-2 space-y-2 rounded-lg border border-status-warning/45 bg-bg-elevated/80 p-3 focus:outline-none"
 >
   <p class="text-xs font-medium text-text-primary break-words [overflow-wrap:anywhere]">
     {title} · {label}

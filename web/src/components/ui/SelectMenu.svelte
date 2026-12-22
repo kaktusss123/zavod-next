@@ -166,10 +166,10 @@
         }}
         onkeydown={(e) =>
           handleTriggerKeydown(e, props.onkeydown as ((ev: KeyboardEvent) => void) | undefined)}
-        class="inline-flex items-center justify-between gap-2 rounded-[0.4375rem] border px-2.5 text-[0.8125rem] leading-tight transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+        class="inline-flex items-center justify-between gap-2 rounded-md border px-2.5 text-[0.8125rem] leading-tight transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
           ? 'min-h-[44px]'
           : 'h-[2.125rem]'} {triggerIsAmber
-          ? 'border-[rgba(227,163,59,0.42)] bg-[rgba(227,163,59,0.12)] text-[#f3c169] hover:bg-[rgba(227,163,59,0.18)]'
+          ? 'border-status-warning-border bg-status-warning-soft text-status-warning-text hover:bg-status-warning/15'
           : 'border-border-default bg-bg-field text-text-primary hover:border-border-strong hover:bg-bg-surface'} {triggerClass}"
       >
         <span
@@ -214,7 +214,7 @@
               handleListKeydown(e, props.onkeydown as ((ev: KeyboardEvent) => void) | undefined)}
             data-testid={testId ? `${testId}-menu` : undefined}
             style={mergeFloatingStyle(props.style, "var(--zavod-z-popover-top, 65)")}
-            class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none {menuClass}"
+            class="max-h-[min(20rem,70vh)] min-w-[13rem] max-w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-surface p-1 text-text-primary shadow-popover focus:outline-none {menuClass}"
           >
             <div class="grid gap-[2px]">
             {#each options as opt (opt.value)}
@@ -227,32 +227,32 @@
                 data-value={opt.value}
                 data-testid={testId ? `${testId}-opt-${opt.value}` : undefined}
                 onclick={() => selectOption(opt)}
-                class="flex w-full flex-col gap-0.5 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
+                class="flex w-full flex-col gap-0.5 rounded-lg px-[0.6875rem] py-[0.5rem] text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 {isPhone
                   ? 'min-h-[44px] justify-center'
                   : ''} {selected
-                  ? 'bg-[#252525] text-[#f0f0f0]'
-                  : 'bg-transparent text-[#d8d8d8] hover:bg-[#303030] hover:text-[#f0f0f0]'}"
+                  ? 'bg-bg-elevated text-text-primary'
+                  : 'bg-transparent text-text-secondary hover:bg-bg-hover hover:text-text-primary'}"
               >
                 <span class="flex w-full items-center justify-between gap-2 text-[0.8125rem] font-medium">
                   <span
-                    class="min-w-0 truncate {opt.tone === 'amber' ? 'text-[#efb17e]' : ''}"
+                    class="min-w-0 truncate {opt.tone === 'amber' ? 'text-status-warning-text' : ''}"
                     style:font-family={opt.fontFamily}
                   >
                     {opt.label}
                   </span>
                   <span class="inline-flex shrink-0 items-center gap-1.5">
                     {#if opt.meta}
-                      <span class="font-mono text-[0.6875rem] font-normal text-[#adadad]">
+                      <span class="font-mono text-[0.6875rem] font-normal text-text-muted">
                         {opt.meta}
                       </span>
                     {/if}
                     {#if selected}
-                      <Icon name="check" size={14} class="shrink-0 text-[#eaeaea]" />
+                      <Icon name="check" size={14} class="shrink-0 text-text-primary" />
                     {/if}
                   </span>
                 </span>
                 {#if opt.description}
-                  <span class="text-[0.75rem] leading-[1.35] font-normal text-[#adadad]">
+                  <span class="text-xs leading-[1.35] font-normal text-text-muted">
                     {opt.description}
                   </span>
                 {/if}

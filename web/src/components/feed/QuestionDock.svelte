@@ -647,9 +647,9 @@
             data-testid="question-restore-btn"
             aria-expanded="false"
             onclick={reopenQuestion}
-            class="question-restore flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-[1.375rem] border border-[#e4bf82]/45 bg-[#181816] px-4 py-2 text-left text-sm font-medium text-text-primary hover:bg-[#232320] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#eabd78]"
+            class="question-restore flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-composer border border-status-warning-border bg-bg-surface px-4 py-2 text-left text-sm font-medium text-text-primary hover:bg-bg-elevated focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
           >
-            <Icon name="circle-help" size={17} class="text-[#e4bf82]" />
+            <Icon name="circle-help" size={17} class="text-status-warning-text" />
             <span class="sr-only">Развернуть вопрос</span>
             <span class="min-w-0 flex-1 truncate">
               {activeSpec?.secretBlocked ? "Требуется защищённый ввод" : activeQuestion?.question || "Вопрос агента"}
@@ -657,7 +657,7 @@
             {#if readyQuestions.length > 1}
               <span class="text-xs tabular-nums text-text-secondary">{activeIndex + 1} из {readyQuestions.length}</span>
             {/if}
-            <Icon name="chevron-up" size={18} class="text-[#e4bf82]" />
+            <Icon name="chevron-up" size={18} class="text-status-warning-text" />
           </button>
         </div>
       {:else if activeDialog && activeSpec}
@@ -676,17 +676,17 @@
           data-testid="question-dock"
           data-question-form
           data-dialog-id={activeDialog.requestId}
-          class="zavod-request-card rounded-[1.375rem] border border-[#e4bf82]/45 bg-[#181816] px-2 pt-2 pb-2 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] focus-within:border-[#e4bf82]/65 focus:outline-none"
+          class="zavod-request-card rounded-composer border border-status-warning-border bg-bg-surface px-2 pt-2 pb-2 text-text-primary shadow-card focus-within:border-status-warning/65 focus:outline-none"
         >
           <div data-testid="question-dock-body">
             <div class="relative flex min-h-11 flex-wrap items-center justify-between gap-x-2 gap-y-1 pr-12 pl-2.5 pb-1">
               <div class="flex min-w-0 flex-1 basis-[12rem] items-start gap-3 py-1.5">
-                <Icon name="circle-help" size={18} class="mx-0.5 mt-0.5 text-[#e4bf82]/85" />
+                <Icon name="circle-help" size={18} class="mx-0.5 mt-0.5 text-status-warning-text/85" />
                 <div class="min-w-0 flex-1 [overflow-wrap:anywhere]" aria-live="polite">
                   {#if !spec.secretBlocked && activeQuestion?.header && activeQuestion.header !== activeQuestion.question}
-                    <p class="text-xs font-medium text-[#e4bf82]">{activeQuestion.header}</p>
+                    <p class="text-xs font-medium text-status-warning-text">{activeQuestion.header}</p>
                   {/if}
-                  <p class="text-base leading-snug font-semibold text-[#f2f1ec]">
+                  <p class="text-base leading-snug font-semibold text-text-primary">
                     {spec.secretBlocked ? "Вопрос агента" : activeQuestion?.question || "Вопрос агента"}
                   </p>
                 </div>
@@ -699,7 +699,7 @@
                     data-testid="question-notices-jump-btn"
                     aria-label={`Перейти к уведомлениям (${noticeCount})`}
                     onclick={onJumpToNotices}
-                    class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-[0.75rem] font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {touchBtnClass}"
+                    class="inline-flex shrink-0 items-center gap-1 rounded-full border border-status-uncertain/45 bg-status-uncertain-soft px-2 py-0.5 text-xs font-medium text-status-uncertain transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {touchBtnClass}"
                   >
                     <Icon name="triangle-alert" size={12} class="shrink-0" />
                     <span>Уведомления</span>
@@ -708,19 +708,19 @@
                 {/if}
 
                 {#if showStepNav}
-                  <div class="inline-flex shrink-0 items-center gap-0.5 text-[#b8b7b0]">
+                  <div class="inline-flex shrink-0 items-center gap-0.5 text-text-secondary">
                     <button
                       type="button"
                       data-testid="question-step-prev"
                       aria-label={showDialogNav ? "Предыдущий шаг" : "Предыдущий вопрос"}
                       onclick={() => stepWithinDialog(-1, questions.length)}
-                      class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                      class="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
                     >
                       <Icon name="chevron-left" size={14} />
                     </button>
                     <span
                       data-testid="question-series-counter"
-                      class="whitespace-nowrap px-1 text-[0.75rem] tabular-nums text-[#b8b7b0]"
+                      class="whitespace-nowrap px-1 text-xs tabular-nums text-text-secondary"
                     >
                       {effectiveStep + 1} из {questions.length}
                     </span>
@@ -729,24 +729,24 @@
                       data-testid="question-step-next"
                       aria-label={showDialogNav ? "Следующий шаг" : "Следующий вопрос"}
                       onclick={() => stepWithinDialog(1, questions.length)}
-                      class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                      class="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
                     >
                       <Icon name="chevron-right" size={14} />
                     </button>
                   </div>
                   {#if showDialogNav}
-                    <div class="inline-flex shrink-0 items-center gap-0.5 border-l border-[#343531] pl-1.5">
+                    <div class="inline-flex shrink-0 items-center gap-0.5 border-l border-border-default pl-1.5">
                       <button
                         type="button"
                         aria-label="Предыдущий вопрос"
                         onclick={() => stepDialog(-1)}
-                        class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                        class="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
                       >
                         <Icon name="chevron-left" size={14} />
                       </button>
                       <span
                         data-testid="question-dialog-counter"
-                        class="whitespace-nowrap px-0.5 text-[0.6875rem] tabular-nums text-[#9e9e97]"
+                        class="whitespace-nowrap px-0.5 text-[0.6875rem] tabular-nums text-text-muted"
                       >
                         Запрос {activeIndex + 1}/{readyQuestions.length}
                       </span>
@@ -754,25 +754,25 @@
                         type="button"
                         aria-label="Следующий вопрос"
                         onclick={() => stepDialog(1)}
-                        class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                        class="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
                       >
                         <Icon name="chevron-right" size={14} />
                       </button>
                     </div>
                   {/if}
                 {:else if showDialogNav}
-                  <div class="inline-flex shrink-0 items-center gap-0.5 text-[#b8b7b0]">
+                  <div class="inline-flex shrink-0 items-center gap-0.5 text-text-secondary">
                     <button
                       type="button"
                       aria-label="Предыдущий вопрос"
                       onclick={() => stepDialog(-1)}
-                      class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                      class="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
                     >
                       <Icon name="chevron-left" size={14} />
                     </button>
                     <span
                       data-testid="question-series-counter"
-                      class="whitespace-nowrap px-1 text-[0.75rem] tabular-nums text-[#b8b7b0]"
+                      class="whitespace-nowrap px-1 text-xs tabular-nums text-text-secondary"
                     >
                       {activeIndex + 1} из {readyQuestions.length}
                     </span>
@@ -780,7 +780,7 @@
                       type="button"
                       aria-label="Следующий вопрос"
                       onclick={() => stepDialog(1)}
-                      class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] p-1 text-[#9e9e97] hover:bg-[#242521] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {arrowBtnClass}"
+                      class="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-text-muted hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {arrowBtnClass}"
                     >
                       <Icon name="chevron-right" size={14} />
                     </button>
@@ -794,7 +794,7 @@
                   aria-expanded="true"
                   aria-keyshortcuts="Escape"
                   onclick={foldQuestion}
-                  class="absolute top-0 right-0 inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] text-[#9e9e97] transition-colors hover:bg-[#242521] hover:text-[#ecebe6] focus-visible:outline-2 focus-visible:outline-[#eabd78] cursor-pointer {isPhone
+                  class="absolute top-0 right-0 inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
                     ? 'h-11 w-11 min-h-[44px] min-w-[44px]'
                     : 'h-10 w-10 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
                 >
@@ -910,7 +910,7 @@
 
 <style>
   .zavod-request-card:focus-visible {
-    outline: 2px solid #eabd78;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 </style>

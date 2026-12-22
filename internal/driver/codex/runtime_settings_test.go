@@ -77,7 +77,7 @@ func TestSessionObservedSettingsScopeAndReplacement(t *testing.T) {
 	}
 
 	// Pre-registration notifications and seeds are ignored and never picked up after registration.
-	sess.onThreadSettingsUpdated(json.RawMessage(`{"threadId":"thr-early","threadSettings":{"model":"gpt-5.4","effort":"high"}}`))
+	sess.onThreadSettingsUpdated(t.Context(), json.RawMessage(`{"threadId":"thr-early","threadSettings":{"model":"gpt-5.4","effort":"high"}}`))
 	sess.seedObservedThreadModel("thr-early", "gpt-5.4")
 	sess.streamByThread["thr-early"] = "thr-early"
 	if sess.childRuntimeSettings("thr-early") != nil {
@@ -91,7 +91,7 @@ func TestSessionObservedSettingsScopeAndReplacement(t *testing.T) {
 	}
 
 	// Thread ID matching is exact; padded or unknown IDs are ignored.
-	sess.onThreadSettingsUpdated(json.RawMessage(`{"threadId":" thr-root ","threadSettings":{"model":"gpt-5.4"}}`))
+	sess.onThreadSettingsUpdated(t.Context(), json.RawMessage(`{"threadId":" thr-root ","threadSettings":{"model":"gpt-5.4"}}`))
 	sess.seedObservedThreadModel(" thr-root ", "gpt-5.4")
 	if rs := sess.rootRuntimeSettings(nil); rs.Observed != nil || rs.Scope != "" {
 		t.Fatalf("whitespace-padded threadId matched root: %+v", rs)
@@ -102,7 +102,7 @@ func TestSessionObservedSettingsScopeAndReplacement(t *testing.T) {
 
 	// Child settings do not leak to root; child never inherits parent Launch/Sent.
 	sess.streamByThread["thr-child"] = "thr-child"
-	sess.onThreadSettingsUpdated(json.RawMessage(`{"threadId":"thr-child","threadSettings":{"model":"gpt-5.3-codex","effort":"low"}}`))
+	sess.onThreadSettingsUpdated(t.Context(), json.RawMessage(`{"threadId":"thr-child","threadSettings":{"model":"gpt-5.3-codex","effort":"low"}}`))
 	if rs := sess.rootRuntimeSettings(nil); rs.Observed != nil || rs.Scope != "" {
 		t.Fatalf("child update leaked into root: %+v", rs)
 	}
@@ -118,8 +118,8 @@ func TestSessionObservedSettingsScopeAndReplacement(t *testing.T) {
 	// Replacement drops stale fields; empty, null, or invalid threadSettings clears stale observed/scope
 	// and blocks a later seed from reinstating an older model.
 	setFull := json.RawMessage(`{"threadId":"thr-root","threadSettings":{"model":"gpt-5.4","effort":"high","approvalPolicy":"never","sandboxPolicy":{"type":"dangerFullAccess"}}}`)
-	sess.onThreadSettingsUpdated(setFull)
-	sess.onThreadSettingsUpdated(json.RawMessage(`{"threadId":"thr-root","threadSettings":{"model":"gpt-5.4-mini"}}`))
+	sess.onThreadSettingsUpdated(t.Context(), setFull)
+	sess.onThreadSettingsUpdated(t.Context(), json.RawMessage(`{"threadId":"thr-root","threadSettings":{"model":"gpt-5.4-mini"}}`))
 	if rs := sess.rootRuntimeSettings(nil); rs.Scope != domain.RuntimeSettingsScopeThread || rs.Observed == nil || *rs.Observed != (domain.ExecutionSettings{ModelID: "gpt-5.4-mini"}) {
 		t.Fatalf("replacement kept stale fields: %+v", rs)
 	}
@@ -128,11 +128,33 @@ func TestSessionObservedSettingsScopeAndReplacement(t *testing.T) {
 		`{"threadId":"thr-root","threadSettings":null}`,
 		`{"threadId":"thr-root","threadSettings":{"model":123}}`,
 	} {
-		sess.onThreadSettingsUpdated(setFull)
-		sess.onThreadSettingsUpdated(json.RawMessage(clearMsg))
+		sess.onThreadSettingsUpdated(t.Context(), setFull)
+		sess.onThreadSettingsUpdated(t.Context(), json.RawMessage(clearMsg))
 		sess.seedObservedThreadModel("thr-root", "gpt-5.4")
 		if rs := sess.rootRuntimeSettings(nil); rs.Observed != nil || rs.Scope != "" {
 			t.Fatalf("update %s failed to clear stale snapshot or allowed stale seed: %+v", clearMsg, rs)
 		}
+	}
+}
+
+func TestThreadSettingsUpdatedPropagatesToSubagentStream(t *testing.T) {
+	sink := &localEventSink{}
+	sess := newSession(Config{}, domain.LaunchSpec{
+		SessionID: "sess-1",
+		Harness:   HarnessName,
+	}, sink)
+	sess.setNativeThread("thr-root", "gpt-5.4")
+	sess.registerSubagentStream(t.Context(), "thr-sub", "root", "tc-1", "Reviewer", "gpt-5.4-mini", "", domain.StreamStatusRunning)
+	sess.onThreadSettingsUpdated(t.Context(), json.RawMessage(`{"threadId":"thr-sub","threadSettings":{"model":"gpt-5.4","effort":"xhigh"}}`))
+
+	sink.mu.Lock()
+	upserted := append([]domain.Stream(nil), sink.streams...)
+	sink.mu.Unlock()
+	if len(upserted) < 2 {
+		t.Fatalf("expected subagent stream upsert after thread settings update, got %d", len(upserted))
+	}
+	last := upserted[len(upserted)-1]
+	if last.ID != "thr-sub" || last.ModelID != "gpt-5.4" || last.ThinkingLevel != "xhigh" {
+		t.Fatalf("last subagent stream = %+v, want model=gpt-5.4 thinking=xhigh", last)
 	}
 }

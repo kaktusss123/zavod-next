@@ -499,9 +499,9 @@
       keyGesture = null;
     }}
     class="zavod-send-btn inline-flex shrink-0 items-center justify-center rounded-full cursor-pointer disabled:cursor-not-allowed {!actions.primary.disabled
-      ? 'is-enabled bg-[#f3f3f2] text-[#121212]'
-      : 'bg-[#303030] text-[#999999] opacity-100'} {isPhone
-      ? 'h-11 w-11 border-4 border-[#101010]'
+      ? 'is-enabled bg-primary-bg text-primary-fg'
+      : 'bg-bg-elevated text-text-muted opacity-100'} {isPhone
+      ? 'h-11 w-11 border-4 border-bg-field'
       : 'h-8 w-8'}"
   >
     {#if actions.primary.kind === "stop"}
@@ -548,7 +548,7 @@
       }}
       data-testid="composer-actions"
       style="z-index: var(--zavod-z-menu);"
-      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(55dvh,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.375rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+      class="z-[var(--zavod-z-menu)] flex w-[min(260px,calc(100vw-16px))] max-h-[min(55dvh,var(--bits-popover-content-available-height,calc(100dvh-24px)))] flex-col overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-surface p-[0.375rem] text-text-primary shadow-popover focus:outline-none"
     >
       <div
         bind:this={menuEl}
@@ -580,16 +580,16 @@
             aria-label={item.ariaLabel}
             aria-describedby={descriptionId}
             onclick={() => handleMenuItemClick(item.kind)}
-            class="flex w-full flex-col justify-center rounded-[0.5rem] px-3 py-2.5 text-left transition-colors hover:bg-[#303030] focus:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="flex w-full flex-col justify-center rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-bg-hover focus:bg-bg-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'min-h-[2.5rem]'}"
           >
             <span class="flex w-full items-center justify-between gap-3">
-              <span class="text-[0.875rem] leading-[1.1875rem] text-[#eeeeee]">
+              <span class="text-sm leading-[1.1875rem] text-text-primary">
                 {item.label}
               </span>
               {#if showShortcut}
-                <kbd class="shrink-0 font-sans text-[0.8125rem] text-[#aaaaaa]">
+                <kbd class="shrink-0 font-sans text-[0.8125rem] text-text-secondary">
                   {altMenuShortcut}
                 </kbd>
               {/if}
@@ -597,14 +597,14 @@
             {#if item.disabled && item.disabledReason}
               <span
                 id={descriptionId}
-                class="mt-0.5 block text-[0.75rem] leading-[1rem] text-[#efb17e]"
+                class="mt-0.5 block text-xs leading-[1rem] text-status-warning-text"
               >
                 {item.disabledReason}
               </span>
             {:else if item.detail}
               <span
                 id={descriptionId}
-                class="mt-0.5 block text-[0.75rem] leading-[1rem] text-text-secondary"
+                class="mt-0.5 block text-xs leading-[1rem] text-text-secondary"
               >
                 {item.detail}
               </span>

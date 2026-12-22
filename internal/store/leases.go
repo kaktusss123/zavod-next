@@ -216,7 +216,16 @@ func (s *Store) FinalizeRuntime(ctx context.Context, req domain.RuntimeFinalizat
 		}
 		return nil
 	})
+	if err == nil && isQuiescentSessionStatus(req.Status) {
+		s.scheduleHistoryCompaction(req.SessionID)
+	}
 	return events, err
+}
+
+func isQuiescentSessionStatus(status domain.SessionStatus) bool {
+	return status == domain.SessionStatusIdle ||
+		status == domain.SessionStatusInterrupted ||
+		status == domain.SessionStatusError
 }
 
 func (s *Store) CompleteRootTurn(
@@ -281,6 +290,9 @@ func (s *Store) CompleteRootTurn(
 	})
 	if err != nil {
 		return domain.Session{}, nil, err
+	}
+	if isQuiescentSessionStatus(nextStatus) {
+		s.scheduleHistoryCompaction(sessionID)
 	}
 	return updated, events, nil
 }

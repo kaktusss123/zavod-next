@@ -105,3 +105,47 @@ func TestIdleReleaseWaitsForWorkersAndResumesNativeSession(t *testing.T) {
 		t.Fatalf("unexpected resume: session=%+v launches=%d err=%v", got, launches.Load(), err)
 	}
 }
+
+func TestEngineIsIdleForStorageMaintenance(t *testing.T) {
+	ctx := context.Background()
+	st := newMockStore("node", "epoch")
+	var ds *mockDriverSession
+	drv := &mockDriver{name: "pi", onStart: func(_ context.Context, _ domain.LaunchSpec, spawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+		if err := spawned(domain.RuntimeLease{PID: 4201, PGID: 4201}); err != nil {
+			return nil, err
+		}
+		ds = newMockDriverSession(4201, "native-idle", sink)
+		return ds, nil
+	}}
+	eng, err := engine.New(engine.Config{
+		Store: st, Workspace: &mockWorkspace{}, ProcessKiller: &mockKiller{},
+		Drivers: map[string]domain.HarnessDriver{"pi": drv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	if !eng.IsIdleForStorageMaintenance(ctx) {
+		t.Fatal("expected idle engine before any session activity")
+	}
+	sess := createTestSession(t, eng, "pi")
+	if !eng.IsIdleForStorageMaintenance(ctx) {
+		t.Fatal("expected idle engine with idle session")
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		SessionID: sess.ID, CommandID: "cmd-1", Mode: domain.InputModeSend, Text: "work",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if eng.IsIdleForStorageMaintenance(ctx) {
+		t.Fatal("expected busy engine while root turn is active")
+	}
+	emitTurnCompleted(t, ds.sink, sess.ID)
+	waitCondition(t, 2*time.Second, "engine returns to idle after turn completion", func() bool {
+		return eng.IsIdleForStorageMaintenance(ctx)
+	})
+}

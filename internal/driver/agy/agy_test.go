@@ -1536,3 +1536,31 @@ func TestEffectiveAgyCwd(t *testing.T) {
 		t.Fatalf("missing project cwd = %q, want %q", got, wsDir)
 	}
 }
+
+func TestToolSnapshotBoundsBashRawArgumentsOnly(t *testing.T) {
+	largeInput := json.RawMessage(`{"command":"` + strings.Repeat("a", 40<<10) + `"}`)
+
+	var bashSnap toolSnapshot
+	bashSnap.apply(toolUpdate{
+		ID:       "tc-bash",
+		Name:     "run_command",
+		Kind:     "execute",
+		Status:   "completed",
+		RawInput: largeInput,
+	}, nil)
+	if len(bashSnap.payload.RawArguments) > maxBashRawArgsBytes {
+		t.Fatalf("bash RawArguments len = %d, want <= %d", len(bashSnap.payload.RawArguments), maxBashRawArgsBytes)
+	}
+
+	var editSnap toolSnapshot
+	editSnap.apply(toolUpdate{
+		ID:       "tc-edit",
+		Name:     "edit_file",
+		Kind:     "edit",
+		Status:   "completed",
+		RawInput: largeInput,
+	}, nil)
+	if len(editSnap.payload.RawArguments) != len(largeInput) {
+		t.Fatalf("edit RawArguments len = %d, want full %d", len(editSnap.payload.RawArguments), len(largeInput))
+	}
+}

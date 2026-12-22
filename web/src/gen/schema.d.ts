@@ -1668,6 +1668,17 @@ export interface components {
             /** Format: int64 */
             nextAfterSeq: number;
         };
+        /** @description Compact live activity mirrored from a running external subagent session. */
+        StreamActiveActivity: {
+            /** @enum {string} */
+            kind: "tool_call" | "thinking";
+            id: string;
+            name?: string;
+            category?: components["schemas"]["ToolCallCategory"];
+            summary?: string;
+            /** Format: date-time */
+            startedAt?: string;
+        };
         Stream: {
             id: string;
             sessionId: string;
@@ -1677,6 +1688,7 @@ export interface components {
             title: string;
             harness: string;
             modelId?: string;
+            thinkingLevel?: string;
             status: components["schemas"]["StreamStatus"];
             /** Format: date-time */
             startedAt: string;
@@ -1688,6 +1700,7 @@ export interface components {
             targetSessionId?: string;
             /** @description True while the linked external subagent session has at least one open confirmation or question dialog awaiting user attention. */
             hasPendingDialog?: boolean;
+            activeActivity?: components["schemas"]["StreamActiveActivity"];
         };
         AttachmentRef: {
             id: string;
@@ -2678,6 +2691,8 @@ export interface components {
             rawArguments?: string;
             output?: string;
             outputTruncated?: boolean;
+            /** @description True when raw output was removed by the archived session cold-storage retention policy. */
+            outputPruned?: boolean;
             error?: string;
             secretFile?: components["schemas"]["SecretFileRef"];
         };
@@ -3172,6 +3187,10 @@ export interface components {
             status: string;
             /** @description Jira status category key such as new, indeterminate, or done */
             statusCategory?: string;
+            /** @description Display name of the current assignee, when known */
+            assignee?: string;
+            /** @description True when the issue is assigned to the authenticated Jira user */
+            mine?: boolean;
             /** @description Present for a direct lookup even when the issue has no description */
             description?: string;
         };

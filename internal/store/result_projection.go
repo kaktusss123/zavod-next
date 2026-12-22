@@ -166,7 +166,31 @@ func applyResultEventTx(
 		if err != nil {
 			return false, fmt.Errorf("check earlier root turn event: %w", err)
 		}
-		return earlier != 0, nil
+		if earlier != 0 {
+			return true, nil
+		}
+		chunks, err := q.ListSealedHistoryChunkPayloadsUpTo(ctx, db.ListSealedHistoryChunkPayloadsUpToParams{
+			SessionID: ev.SessionID,
+			FromSeq:   state.ActiveTurnFirstSeq,
+		})
+		if err != nil {
+			return false, fmt.Errorf("check earlier sealed root turn event: %w", err)
+		}
+		for _, ch := range chunks {
+			events, err := decodeHistoryChunkEvents(ev.SessionID, int(ch.FormatVersion), ch.PayloadFlate)
+			if err != nil {
+				return false, err
+			}
+			for _, ce := range events {
+				if ce.Seq >= state.ActiveTurnFirstSeq {
+					break
+				}
+				if ce.StreamID == ev.StreamID && ce.TurnID == turnID {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
 	})
 }
 

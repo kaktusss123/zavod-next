@@ -178,7 +178,7 @@
             {envParsed.error}
           </div>
         {/if}
-        <p class="text-[0.75rem] text-text-muted">
+        <p class="text-xs text-text-muted">
           Применяется к новым сессиям {harness} на узле {nodeDisplayName}. Значения переменных не показываются в сводке.
         </p>
       </div>

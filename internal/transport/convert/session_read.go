@@ -100,6 +100,7 @@ func ToolCallDetailsToAPI(d domain.ToolCallDetails) api.ToolCallDetailsResponse 
 		RawArguments:    strPtr(d.RawArguments),
 		Output:          strPtr(d.Output),
 		OutputTruncated: boolPtr(d.OutputTruncated),
+		OutputPruned:    boolPtr(d.OutputPruned),
 		Error:           strPtr(d.Error),
 		SecretFile:      secretFile,
 	}

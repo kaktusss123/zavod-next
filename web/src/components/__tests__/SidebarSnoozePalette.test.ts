@@ -861,7 +861,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
         document.body.querySelectorAll<HTMLElement>('[role="tooltip"] span'),
       ).find((el) => el.textContent?.trim() === "Напоминание сработало в 19:30");
       expect(amberTooltipEl).toBeTruthy();
-      expect(amberTooltipEl?.className).toContain("text-[#ffc658]");
+      expect(amberTooltipEl?.className).toContain("text-status-warning-text");
       tooltipWrapper.dispatchEvent(new MouseEvent("pointerleave", { bubbles: true }));
       await flushFake();
 

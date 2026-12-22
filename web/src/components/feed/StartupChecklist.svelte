@@ -14,7 +14,7 @@
     role="status"
     aria-live="polite"
     data-testid="session-startup-checklist"
-    class="startup-checklist mt-3 rounded-[0.625rem] border border-[#262626] bg-[#141414]/90 px-3.5 py-2.5 text-[0.8125rem] leading-[1.35]"
+    class="startup-checklist mt-3 rounded-lg border border-border-subtle bg-bg-panel/90 px-3.5 py-2.5 text-[0.8125rem] leading-[1.35]"
   >
     <ul class="space-y-1.5">
       {#each steps as step (step.id)}
@@ -22,27 +22,27 @@
           data-testid={`startup-step-${step.id}`}
           data-status={step.status}
           class="flex items-center gap-2.5 {step.status === 'pending'
-            ? 'text-[#73736e]'
+            ? 'text-text-muted'
             : step.status === 'done'
-              ? 'text-[#a6a8a2]'
+              ? 'text-text-secondary'
               : step.status === 'error'
                 ? 'text-status-danger'
-                : 'text-[#e9ebe3]'}"
+                : 'text-text-primary'}"
         >
           <span class="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
             {#if step.status === "done"}
-              <Icon name="check" size={13} class="text-[#4fd69c]" />
+              <Icon name="check" size={13} class="text-status-running-text" />
             {:else if step.status === "active"}
-              <span class="startup-dot-active h-2 w-2 rounded-full bg-[#4fd69c]"></span>
+              <span class="startup-dot-active h-2 w-2 rounded-full bg-status-running"></span>
             {:else if step.status === "error"}
               <Icon name="circle-x" size={13} class="text-status-danger" />
             {:else}
-              <span class="h-1.5 w-1.5 rounded-full bg-[#444542]"></span>
+              <span class="h-1.5 w-1.5 rounded-full bg-bg-elevated"></span>
             {/if}
           </span>
           <span class="min-w-0 truncate">{step.label}</span>
           {#if step.detail}
-            <span class="ml-auto shrink-0 font-mono text-[0.75rem] text-[#8e8e88]">
+            <span class="ml-auto shrink-0 font-mono text-xs text-text-muted">
               {step.detail}
             </span>
           {/if}

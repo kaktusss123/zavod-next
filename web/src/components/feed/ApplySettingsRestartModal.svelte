@@ -60,7 +60,7 @@
   <Dialog.Portal>
     <Dialog.Overlay
       style="z-index: var(--zavod-z-modal);"
-      class="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
+      class="fixed inset-0 bg-bg-scrim backdrop-blur-[1px]"
     />
     <Dialog.Content
       data-testid="apply-restart-modal"
@@ -71,7 +71,7 @@
             onAfterClose();
           }
         : undefined}
-      class="zavod-apply-restart-modal fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-16px)] w-[min(440px,calc(100vw-16px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-text-primary shadow-2xl"
+      class="zavod-apply-restart-modal fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-16px)] w-[min(440px,calc(100vw-16px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface text-text-primary shadow-modal"
     >
       {#if snapshot}
         <div
@@ -107,7 +107,7 @@
           {#if !restartAvailability.allowed && restartAvailability.reason}
             <div
               role="alert"
-              class="rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-2 text-xs leading-snug text-status-danger break-words [overflow-wrap:anywhere]"
+              class="rounded-md border border-status-danger-border bg-status-danger-soft px-2.5 py-2 text-xs leading-snug text-status-danger-text break-words [overflow-wrap:anywhere]"
             >
               {restartAvailability.reason}
             </div>

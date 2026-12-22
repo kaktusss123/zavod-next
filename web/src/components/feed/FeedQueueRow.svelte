@@ -121,18 +121,18 @@
   const isSubagentWake = $derived(message.origin === "subagent_wake");
   const bubbleBorderClass = $derived.by(() => {
     if (message.state === "uncertain") {
-      return "border border-status-uncertain/50 bg-[#293f37]";
+      return "border border-status-uncertain/50 bg-user-bg";
     }
     if (message.state === "blocked" || message.state === "oversized") {
-      return "border border-status-warning/50 bg-[#293f37]";
+      return "border border-status-warning/50 bg-user-bg";
     }
     if (isSubagentWake) {
-      return "border border-dashed border-[rgba(240,236,224,0.22)] bg-[#191a19]";
+      return "border border-dashed border-border-strong bg-bg-surface";
     }
     if (presentation.dashed) {
-      return "border border-dashed border-[rgba(240,236,224,0.46)] bg-[#293f37]";
+      return "border border-dashed border-card-active-border bg-user-bg";
     }
-    return "border border-[#40594e] bg-[#293f37]";
+    return "border border-user-border bg-user-bg";
   });
   const alwaysShowActions = $derived(
     isPhone ||
@@ -248,7 +248,7 @@
   class="zavod-queue-row ml-auto flex w-full max-w-[78%] min-w-0 flex-col items-end gap-1 py-1.5"
 >
   {#if editDraft}
-    <div class="w-full max-w-full min-w-0 rounded-[1.375rem] px-3.5 py-2.5 transition-colors {bubbleBorderClass}">
+    <div class="w-full max-w-full min-w-0 rounded-composer px-3.5 py-2.5 transition-colors {bubbleBorderClass}">
       <form
         autocomplete="off"
         onsubmit={(e) => {
@@ -284,7 +284,7 @@
                 type="button"
                 data-testid="queue-edit-copy-unsaved"
                 onclick={() => void copyText(editDraft.text, editCopyKey)}
-                class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary hover:bg-bg-hover cursor-pointer {touchBtnClass}"
+                class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary hover:bg-bg-elevated cursor-pointer {touchBtnClass}"
               >
                 <Icon name={editCopyState === "copied" ? "check" : "copy"} size={13} />
                 {editCopyState === "copied"
@@ -344,7 +344,7 @@
             data-testid="queue-edit-cancel"
             disabled={editDraft.phase === "submitting"}
             onclick={() => onCancelEdit(message.id)}
-            class="inline-flex items-center justify-center rounded-lg border border-border-default bg-bg-surface text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-45 cursor-pointer {touchBtnClass}"
+            class="inline-flex items-center justify-center rounded-lg border border-border-default bg-bg-surface text-text-secondary transition-colors hover:bg-bg-elevated hover:text-text-primary disabled:opacity-45 cursor-pointer {touchBtnClass}"
           >
             {editConflict ? "Отбросить правку" : "Отмена"}
           </button>
@@ -367,7 +367,7 @@
   {:else}
     <div
       data-queue-bubble="true"
-      class="w-fit max-w-full min-w-0 rounded-[1.375rem] pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-[#f0f5ef] transition-colors {bubbleBorderClass}"
+      class="w-fit max-w-full min-w-0 rounded-composer pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-user-text transition-colors {bubbleBorderClass}"
     >
       {#if isSubagentWake || (message.state !== "queued" && message.state !== "paused")}
         <div class="mb-1 flex flex-wrap items-center gap-1.5">
@@ -399,7 +399,7 @@
       {:else if message.text}
         <p
           data-testid="queue-item-text"
-          class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.9375rem] leading-[1.55] font-normal text-[#f0f5ef]"
+          class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.9375rem] leading-[1.55] font-normal text-user-text"
         >
           {message.text}
         </p>
@@ -608,24 +608,26 @@
     border: 1px solid transparent;
     color: var(--zavod-text-muted);
     padding: 0 0.3125rem;
-    border-radius: 0.3125rem;
-    font: 0.6875rem/1.4 system-ui;
+    border-radius: var(--zavod-radius-sm);
+    font-family: var(--font-sans);
+    font-size: 0.6875rem;
+    line-height: 1.4;
     min-height: 1.375rem;
     cursor: pointer;
     transition: color 120ms ease, border-color 120ms ease;
   }
 
   .zavod-queue-action-btn:hover:not(:disabled) {
-    color: var(--zavod-text, var(--zavod-text-primary, #ecebe6));
-    border-color: var(--zavod-border, var(--zavod-border-default, rgba(240, 236, 224, 0.13)));
+    color: var(--zavod-text-primary);
+    border-color: var(--zavod-border-default);
   }
 
   .zavod-queue-action-btn--danger:hover:not(:disabled) {
-    color: var(--lamp-fault, #ef6b60);
+    color: var(--zavod-status-danger-text);
   }
 
   .zavod-queue-action-btn--uncertain {
-    color: var(--zavod-status-uncertain, #d6b996);
+    color: var(--zavod-status-uncertain-text);
   }
 
   .zavod-queue-action-btn:disabled {

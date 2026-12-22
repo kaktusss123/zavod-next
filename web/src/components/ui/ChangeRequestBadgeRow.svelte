@@ -48,12 +48,12 @@
         rel="noopener noreferrer"
         aria-label={prAria}
         onclick={(e) => e.stopPropagation()}
-        class="zavod-crq-link inline-flex min-w-0 items-center gap-1 rounded-[4px] px-1 py-0.5 -mx-1 -my-0.5 text-inherit no-underline hover:bg-[#ffffff0d] hover:underline hover:underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-[#9ac5ff] focus-visible:outline-offset-2"
+        class="zavod-crq-link inline-flex min-w-0 items-center gap-1 rounded-sm px-1 py-0.5 -mx-1 -my-0.5 text-inherit no-underline hover:bg-bg-hover hover:underline hover:underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-2"
       >
         <ForgeMark providers={[crq.provider]} state={crq.state} size={compact ? 13 : 15} />
         <span class="shrink-0 font-medium">{numberLabel}</span>
         {#if showTitle && crq.title}
-          <span class="truncate text-[#d0d2cc] font-normal">{crq.title}</span>
+          <span class="truncate text-text-secondary font-normal">{crq.title}</span>
         {/if}
       </a>
     {:else}
@@ -61,7 +61,7 @@
         <ForgeMark providers={[crq.provider]} state={crq.state} size={compact ? 13 : 15} />
         <span class="shrink-0 font-medium">{numberLabel}</span>
         {#if showTitle && crq.title}
-          <span class="truncate text-[#d0d2cc] font-normal">{crq.title}</span>
+          <span class="truncate text-text-secondary font-normal">{crq.title}</span>
         {/if}
       </span>
     {/if}
@@ -75,9 +75,9 @@
         rel="noopener noreferrer"
         aria-label={ciAria}
         onclick={(e) => e.stopPropagation()}
-        class="zavod-crq-ci-link group/ci inline-flex shrink-0 items-center justify-end text-[0.75rem] leading-none no-underline {crqCIColorClass(crq.ciState)}"
+        class="zavod-crq-ci-link group/ci inline-flex shrink-0 items-center justify-end text-xs leading-none no-underline {crqCIColorClass(crq.ciState)}"
       >
-        <span class="zavod-crq-ci-label inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 whitespace-nowrap group-hover/ci:bg-[#ffffff0d] group-hover/ci:underline group-hover/ci:underline-offset-[3px]">
+        <span class="zavod-crq-ci-label inline-flex items-center gap-1 rounded-sm px-1 py-0.5 whitespace-nowrap group-hover/ci:bg-bg-hover group-hover/ci:underline group-hover/ci:underline-offset-[3px]">
           <Icon
             name={CHANGE_REQUEST_CI_ICONS[crq.ciState]}
             size={12}
@@ -89,7 +89,7 @@
     {:else}
       <span
         aria-label={ciAria}
-        class="inline-flex shrink-0 items-center gap-1 text-[0.75rem] leading-none whitespace-nowrap {crqCIColorClass(crq.ciState)}"
+        class="inline-flex shrink-0 items-center gap-1 text-xs leading-none whitespace-nowrap {crqCIColorClass(crq.ciState)}"
       >
         <Icon
           name={CHANGE_REQUEST_CI_ICONS[crq.ciState]}
@@ -115,7 +115,7 @@
   }
 
   .zavod-crq-ci-link:focus-visible .zavod-crq-ci-label {
-    outline: 2px solid #9ac5ff;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 1px;
   }
 

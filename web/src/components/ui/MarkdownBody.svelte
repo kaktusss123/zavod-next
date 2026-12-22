@@ -49,7 +49,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   onclick={handleClick}
-  class="markdown-body break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] [font-size:var(--zavod-reading-font-size,1rem)] leading-[1.64] {className || 'text-[#ecebe6]'}"
+  class="markdown-body break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] [font-size:var(--zavod-reading-font-size,1rem)] leading-[1.64] {className || 'text-text-primary'}"
 >
   {@html html}
 </div>
@@ -73,7 +73,7 @@
   .markdown-body :global(h4),
   .markdown-body :global(h5),
   .markdown-body :global(h6) {
-    color: #ecebe6;
+    color: var(--zavod-text-primary);
   }
 
   .markdown-body :global(h1) {
@@ -111,7 +111,7 @@
 
   .markdown-body :global(strong) {
     font-weight: 800;
-    color: #ecebe6;
+    color: var(--zavod-text-primary);
   }
 
   .markdown-body :global(em) {
@@ -123,9 +123,9 @@
   }
 
   .markdown-body :global(a) {
-    color: #53d19a;
+    color: var(--zavod-status-running-text);
     text-decoration: underline;
-    text-decoration-color: rgba(83, 209, 154, 0.48);
+    text-decoration-color: color-mix(in srgb, var(--zavod-status-running-text) 45%, transparent);
     text-underline-offset: 3px;
     transition: color 120ms ease, text-decoration-color 120ms ease;
   }
@@ -136,19 +136,19 @@
   }
 
   .markdown-body :global(a:hover) {
-    color: #72e0b0;
+    color: var(--zavod-text-primary);
     text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, #72e0b0 65%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--zavod-status-running-text) 72%, transparent);
   }
 
   .markdown-body :global(:not(pre) > code) {
     font-family: var(--font-mono);
     font-size: 0.88em;
     padding: 1px 0.3125rem;
-    border-radius: 0.25rem;
-    background-color: rgba(240, 236, 224, 0.065);
+    border-radius: var(--zavod-radius-xs);
+    background-color: var(--zavod-bg-active);
     border: 0;
-    color: #dcdbd4;
+    color: var(--zavod-text-primary);
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -160,9 +160,9 @@
     border-radius: 0;
     font-family: inherit;
     font-size: inherit;
-    color: #53d19a;
+    color: var(--zavod-status-running-text);
     text-decoration: underline;
-    text-decoration-color: rgba(83, 209, 154, 0.48);
+    text-decoration-color: color-mix(in srgb, var(--zavod-status-running-text) 45%, transparent);
     text-underline-offset: 3px;
   }
 
@@ -178,15 +178,15 @@
 
   .markdown-body :global(a[data-zavod-file-href]:hover),
   .markdown-body :global(a[data-zavod-file-href]:hover > code) {
-    color: #72e0b0;
-    text-decoration-color: rgba(114, 224, 176, 0.78);
+    color: var(--zavod-text-primary);
+    text-decoration-color: color-mix(in srgb, var(--zavod-status-running-text) 72%, transparent);
   }
 
   .markdown-body :global(.zavod-code-block) {
     margin: 0 0 0.75rem;
-    border-radius: 0.5rem;
-    background-color: #0c0c0c;
-    border: 1px solid rgba(240, 236, 224, 0.08);
+    border-radius: var(--zavod-radius-md);
+    background-color: var(--zavod-bg-code);
+    border: 1px solid var(--zavod-border-subtle);
     overflow: hidden;
   }
 
@@ -197,7 +197,7 @@
     gap: 0.5rem;
     height: 2.0625rem;
     padding: 0 0.5rem 0 0.75rem;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.07);
+    border-bottom: 1px solid var(--zavod-border-subtle);
     background-color: rgba(240, 236, 224, 0.025);
   }
 
@@ -207,26 +207,26 @@
     line-height: 1.07625rem;
     letter-spacing: 0.42px;
     text-transform: lowercase;
-    color: #999992;
+    color: var(--zavod-text-muted);
   }
 
   .markdown-body :global(.zavod-code-copy) {
     border: 0;
-    border-radius: 0.3125rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     height: 1.375rem;
     padding: 0 0.4375rem;
     font-family: var(--font-sans);
     font-size: 0.6875rem;
     line-height: 1.375rem;
-    color: #999992;
+    color: var(--zavod-text-muted);
     cursor: pointer;
     transition: background-color 120ms ease, color 120ms ease;
   }
 
   .markdown-body :global(.zavod-code-copy:hover) {
-    background: rgba(255, 255, 255, 0.06);
-    color: #ecebe6;
+    background: var(--zavod-border-subtle);
+    color: var(--zavod-text-primary);
   }
 
   .markdown-body :global(.tok-comment) {
@@ -254,13 +254,13 @@
     padding: 0.625rem 0.75rem;
     max-width: 100%;
     overflow-x: auto;
-    border-radius: 0.5rem;
-    background-color: #0c0c0c;
-    border: 1px solid rgba(240, 236, 224, 0.07);
+    border-radius: var(--zavod-radius-md);
+    background-color: var(--zavod-bg-code);
+    border: 1px solid var(--zavod-border-subtle);
     font-family: var(--font-mono);
     font-size: 0.78125rem;
     line-height: 1.210938rem;
-    color: #bdbeb8;
+    color: var(--zavod-text-secondary);
   }
 
   .markdown-body :global(.zavod-code-block pre) {
@@ -325,7 +325,7 @@
   .markdown-body :global(hr) {
     margin: 0.875rem 0;
     border: 0;
-    border-top: 1px solid rgba(240, 236, 224, 0.07);
+    border-top: 1px solid var(--zavod-border-subtle);
   }
 
   .markdown-body :global(table) {
@@ -336,20 +336,20 @@
     margin: 0 0 0.75rem;
     font-size: 0.875rem;
     font-variant-numeric: tabular-nums;
-    color: #ecebe6;
+    color: var(--zavod-text-primary);
   }
 
   .markdown-body :global(th),
   .markdown-body :global(td) {
-    border: 1px solid rgba(240, 236, 224, 0.07);
+    border: 1px solid var(--zavod-border-subtle);
     padding: 0.5rem 0.75rem;
     text-align: left;
   }
 
   .markdown-body :global(th) {
-    background-color: rgba(240, 236, 224, 0.04);
+    background-color: var(--zavod-bg-hover);
     font-size: 0.875rem;
     font-weight: 650;
-    color: #ecebe6;
+    color: var(--zavod-text-primary);
   }
 </style>
