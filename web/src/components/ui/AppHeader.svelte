@@ -50,6 +50,8 @@
     restartingProcess?: boolean;
     restartDisabledReason?: string | null;
     onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
+    onArchiveSession?: (item: SessionSummary) => void;
+    onRestoreSession?: (item: SessionSummary) => void;
     leftToggleEl?: HTMLButtonElement | null;
     rightToggleEl?: HTMLButtonElement | null;
   }
@@ -80,6 +82,8 @@
     restartingProcess = false,
     restartDisabledReason = null,
     onOpenJiraSettings,
+    onArchiveSession,
+    onRestoreSession,
     leftToggleEl = $bindable(null),
     rightToggleEl = $bindable(null),
   }: Props = $props();
@@ -382,11 +386,13 @@
             {branchTaskRef}
             {atlassian}
             onSaveTask={saveHeaderSessionTask}
-            {onOpenJiraSettings}
+            onOpenJiraSettings={onOpenJiraSettings}
             {onOpenLocalSearch}
             {onRestartProcess}
             {restartingProcess}
             {restartDisabledReason}
+            {onArchiveSession}
+            {onRestoreSession}
           />
         {/key}
       {:else if isSessionRoute}

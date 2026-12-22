@@ -85,6 +85,7 @@
     defaultSessionDraft,
     matchesSubmissionContent,
     type ComposerStore,
+    type InputMode,
   } from "../../stores/composer.svelte.js";
   import type { FirstSendStore } from "../../stores/firstSend.svelte.js";
   import type { PreferencesStore } from "../../stores/preferences.svelte.js";
@@ -133,6 +134,12 @@
       shouldNavigate: boolean,
       handoff?: FirstSendHandoff,
     ) => void;
+    onSessionSubmitStarted?: (info: {
+      readonly nodeId: string;
+      readonly sessionId: string;
+      readonly mode: InputMode | "continue";
+      readonly advance: boolean;
+    }) => void;
     onOpenSession?: (nodeId: string, sessionId: string) => void;
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
     atlassian?: AtlassianApi;
@@ -166,6 +173,7 @@
     textareaEl = $bindable(null),
     onGlideStateChange,
     onFirstSendCompleted,
+    onSessionSubmitStarted,
     onOpenSession,
     onOpenPeers,
     atlassian,
@@ -1313,6 +1321,13 @@
         result.shouldNavigate,
         firstSend.lastCompletedHandoff ?? undefined,
       );
+    } else if (result.kind === "background_started") {
+      validationError = null;
+      void tick().then(() => {
+        if (textareaEl?.isConnected && isFocusableElement(textareaEl)) {
+          restoreFocusWithoutTooltip(textareaEl);
+        }
+      });
     } else if (result.kind === "invalid") {
       validationError = result.reason;
     }
@@ -1340,6 +1355,7 @@
         validationError = reason;
       },
       onFirstSendResult: handleFirstSendResult,
+      onSessionSubmitStarted,
     };
   }
 
@@ -1837,6 +1853,7 @@
           />
 
           <ComposerActionControl
+            {mode}
             bind:menuOpen={actionMenuOpen}
             actions={actionsState}
             targetKey={actionTargetKey}

@@ -305,40 +305,70 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       expect(submitInput).not.toHaveBeenCalled();
 
-      // Cmd+Enter executes one-shot guarded Steer when supportsSteer and supportsGuardedDelivery are true
+      // Cmd+Enter executes the primary Queue mode without switching to Steer and advances to home (no other inbox items)
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput.mock.calls[0][3].mode).toBe("queue");
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(stores.session.activeSessionId).toBeNull();
+
+      // Re-open sess-1 and verify desktop plain Enter executes primary Queue while staying in sess-1
+      activateSession(
+        stores,
+        [
+          {
+            seq: 1,
+            sessionId: "sess-1",
+            streamId: "stream-root",
+            turnId: "turn-1",
+            createdAt: "2026-12-06T00:00:00Z",
+            payload: { kind: "turn", status: "started" },
+          },
+        ],
+        { status: "running" },
+      );
+      await flushAll();
+      textarea.focus();
+      textarea.value = "Queued via Enter";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(submitInput.mock.calls[1][3].mode).toBe("queue");
+      expect(stores.session.activeSessionId).toBe("sess-1");
+
+      // Right-click opens compact portaled one-shot menu (alternatives only, no duplicate primary, no ⌘ shortcut badge);
+      // selecting Steer executes one-shot guarded Steer without changing Queue preference
+      textarea.value = "Follow up";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      const steerMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
+      expect(steerMenu).not.toBeNull();
+      expect(composerRegion.contains(steerMenu)).toBe(false);
+      expect(steerMenu.className).toContain("w-[min(260px");
+      const menuItems = Array.from(steerMenu.querySelectorAll<HTMLButtonElement>('[data-testid="composer-action-item"]'));
+      expect(menuItems.map((el) => el.dataset.action)).toEqual(["steer", "stop"]);
+      expect(menuItems[0].textContent).not.toContain("⌘");
+      expect(menuItems[1].textContent).not.toContain("⌘");
+      menuItems[0].click();
       await flushAll();
       expect(steerSession).toHaveBeenCalledTimes(1);
       expect(steerSession.mock.calls[0][3]).toEqual({
         expectedTurnId: "turn-1",
         text: "Follow up",
       });
-      expect(submitInput).not.toHaveBeenCalled();
 
-      // Desktop plain Enter executes primary Queue
-      textarea.value = "Queued via Enter";
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      await flushAll();
-      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-      await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(1);
-      expect(submitInput.mock.calls[0][3].mode).toBe("queue");
-
-      // Right-click opens compact portaled one-shot menu (alternatives only, no duplicate primary);
-      // selecting Stop executes stop and keeps text
+      // Selecting Stop from the one-shot menu executes stop and keeps text
       textarea.value = "Keep my draft";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
       primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       await flushAll();
       const menu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
-      expect(menu).not.toBeNull();
-      expect(composerRegion.contains(menu)).toBe(false);
-      expect(menu.className).toContain("w-[min(260px");
-      const menuItems = Array.from(menu.querySelectorAll<HTMLButtonElement>('[data-testid="composer-action-item"]'));
-      expect(menuItems.map((el) => el.dataset.action)).toEqual(["steer", "stop"]);
-      expect(menuItems[0].textContent).toContain("⌘ ↵");
-      expect(menuItems[1].textContent).not.toContain("⌘");
       menu.querySelector<HTMLButtonElement>('[data-action="stop"]')!.click();
       await flushAll();
       expect(stopSession).toHaveBeenCalledTimes(1);
@@ -359,10 +389,10 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       steerItem.click();
       await flushAll();
       expect(steerSession).toHaveBeenCalledTimes(1);
-      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput).toHaveBeenCalledTimes(2);
 
-      // When supportsSteer is false, Cmd+Enter must NOT silently redirect to queue;
-      // one-shot menu shows disabled Steer explanation without shortcut, and Stop explains queue consequences
+      // When supportsSteer is false, one-shot menu shows disabled Steer explanation without shortcut,
+      // and Stop explains queue consequences; when preference is steer, Cmd+Enter must NOT silently redirect to queue
       stores.session.session = makeSession({ id: "sess-1", status: "running" });
       stores.session.queue = [
         {
@@ -386,11 +416,14 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
           },
         ],
       };
+      stores.preferences.setBusySubmitMode("steer");
       await flushAll();
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
       await flushAll();
       expect(steerSession).toHaveBeenCalledTimes(1);
-      expect(submitInput).toHaveBeenCalledTimes(1);
+      expect(submitInput).toHaveBeenCalledTimes(2);
+      stores.preferences.setBusySubmitMode("queue");
+      await flushAll();
       primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       await flushAll();
       const noSteerMenu = document.body.querySelector<HTMLElement>('[data-testid="composer-actions"]')!;
@@ -425,14 +458,13 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       textarea.value = "Narrow desktop submit";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      expect(primaryTipDesc()).toContain("Сочетание: Enter");
-      expect(primaryTipDesc()).not.toContain("⌘↵");
+      expect(primaryTipDesc()).toContain("Сочетание: Enter · ⌘↵");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(submitInput).toHaveBeenCalledTimes(3);
 
       // Touch phone (320px, coarse pointer): plain Enter inserts newline (no submit),
-      // tooltip keeps Ctrl+Enter shortcut, and 1.6s long-press keeps menu open after release
+      // tooltip keeps Ctrl+Enter shortcut without ⌘↵, and 1.6s long-press keeps menu open after release
       layout.setViewportWidth(1365);
       await flushAll();
       setPointerMedia("touchPhone");
@@ -445,7 +477,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       expect(primaryTipDesc()).not.toContain("⌘↵");
       textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
       await flushAll();
-      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(submitInput).toHaveBeenCalledTimes(3);
 
       vi.useFakeTimers();
       dispatchPointer(primaryBtn(), "pointerdown", { pointerType: "touch", pointerId: 7 });
@@ -460,11 +492,11 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       primaryBtn().click();
       await flushAll();
       expect(document.body.querySelector('[data-testid="composer-actions"]')).not.toBeNull();
-      expect(submitInput).toHaveBeenCalledTimes(2);
+      expect(submitInput).toHaveBeenCalledTimes(3);
       expect(stopSession).toHaveBeenCalledTimes(1);
 
-      // Touch phone 320px: available alternative explains ⌘↵ in tooltip,
-      // hides ⌘ shortcut badge inside the one-shot menu, and disabled state keeps blocking reason
+      // Touch phone 320px: one-shot menu exposes Steer without ⌘ shortcut badge,
+      // and disabled state keeps blocking reason
       primaryBtn().click();
       stores.shell.nodes["node-local"] = {
         ...stores.shell.nodes["node-local"],
@@ -473,8 +505,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         ],
       };
       await flushAll();
-      expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter · ⌘↵");
-      expect(primaryTipDesc()).toContain("⌘↵ — Уточнить сейчас");
+      expect(primaryTipDesc()).toContain("Сочетание: Ctrl+Enter");
+      expect(primaryTipDesc()).not.toContain("⌘↵");
 
       primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       await flushAll();
@@ -686,11 +718,16 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       expect(primaryBtn().dataset.action).toBe("queue");
 
-      // Server rejection on Cmd+Enter steer keeps primary button as Queue
-      textarea.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
-      );
-      await flushAll();
+      // Server rejection on one-shot menu Steer keeps primary button as Queue
+      const triggerMenuSteer = async () => {
+        primaryBtn().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        await flushAll();
+        document.body
+          .querySelector<HTMLButtonElement>('[data-testid="composer-actions"] [data-action="steer"]')!
+          .click();
+        await flushAll();
+      };
+      await triggerMenuSteer();
       expect(steerSession).toHaveBeenCalledTimes(1);
       expect(steerSession.mock.calls[0][3]).toEqual({
         expectedTurnId: "turn-1",
@@ -698,12 +735,9 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       });
       expect(primaryBtn().dataset.action).toBe("queue");
 
-      // 502 uncertain on Cmd+Enter steer keeps primary as Queue, shows unchanged pending STEER alert,
+      // 502 uncertain on one-shot menu Steer keeps primary as Queue, shows unchanged pending STEER alert,
       // and explicit retry resends with the original commandId and expectedTurnId
-      textarea.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }),
-      );
-      await flushAll();
+      await triggerMenuSteer();
       expect(primaryBtn().dataset.action).toBe("queue");
       expect(primaryBtn().getAttribute("aria-disabled")).toBe("true");
       primaryBtn().click();
@@ -1249,7 +1283,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
 
       const macDesc = primaryTipDesc();
       expect(macDesc).toContain("Поставить в очередь");
-      expect(macDesc).toContain("⌘↵ — Уточнить сейчас");
+      expect(macDesc).toContain("⌘↵ — отправить и перейти дальше");
       expect(macDesc).toContain("⌘. — остановить ход");
       expect(macDesc).toContain("ПКМ");
 
@@ -1353,8 +1387,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     }
 
     // Non-Mac platform renders Ctrl+↵ and Ctrl+. in tooltip instead of ⌘,
-    // routes Ctrl+Enter to the one-shot alternative while busy, and keeps
-    // Ctrl+Enter submitting primary send on idle sessions.
+    // routes Ctrl+Enter to primary send-and-advance (keeping Queue while busy and Send when idle).
     const restoreWin = stubNavigatorPlatform(
       "Win32",
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -1369,11 +1402,11 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       await flushAll();
       const winBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
       const winDesc = document.getElementById(winBtn.getAttribute("aria-describedby")!)?.textContent ?? "";
-      expect(winDesc).toContain("Ctrl+↵ — Уточнить сейчас");
+      expect(winDesc).toContain("Ctrl+↵ — отправить и перейти дальше");
       expect(winDesc).toContain("Ctrl+. — остановить ход");
       expect(winDesc).not.toContain("⌘");
 
-      // Pressing Ctrl+Enter on Windows triggers the advertised alternative action (Steer)
+      // Pressing Ctrl+Enter on Windows triggers the primary Queue mode (without switching to Steer)
       const steerSpy = vi.spyOn(stores.api, "steerSession").mockResolvedValue({
         commandId: "cmd-win-steer",
         mode: "steer",
@@ -1384,7 +1417,7 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
       });
       const submitSpy = vi.spyOn(stores.api, "submitInput").mockResolvedValue({
         commandId: "cmd-win-idle",
-        mode: "send",
+        mode: "queue",
         accepted: true,
         replayed: false,
         deliveryState: "delivered",
@@ -1395,10 +1428,12 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
       );
       await flushAll();
-      expect(steerSpy).toHaveBeenCalledTimes(1);
+      expect(steerSpy).not.toHaveBeenCalled();
+      expect(submitSpy).toHaveBeenCalledTimes(1);
+      expect(submitSpy.mock.calls[0][3].mode).toBe("queue");
 
-      // When session becomes idle on Windows/Linux, Ctrl+Enter still submits primary send
-      stores.session.session = makeSession({ id: "sess-1", status: "idle" });
+      // When session becomes idle on Windows/Linux, Ctrl+Enter submits primary send
+      activateSession(stores, [], { status: "idle" });
       stores.composer.setDraftText("node-local", "sess-1", "Idle Windows prompt");
       await flushAll();
       winTa.focus();
@@ -1406,8 +1441,8 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
         new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }),
       );
       await flushAll();
-      expect(submitSpy).toHaveBeenCalledTimes(1);
-      expect(submitSpy.mock.calls[0][3].mode).toBe("send");
+      expect(submitSpy).toHaveBeenCalledTimes(2);
+      expect(submitSpy.mock.calls[1][3].mode).toBe("send");
     } finally {
       unmount(winComponent);
       restoreWin();

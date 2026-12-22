@@ -197,18 +197,16 @@ describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Conti
         },
       });
 
-      // One-shot Cmd+Enter sends queue via submit_input without mutating browser preference
+      // One-shot menu sends queue via submit_input without mutating browser preference
       textarea.value = "Next task";
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
       await flushAll();
-      textarea.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          metaKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+      const sendBtn = host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+      sendBtn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      await flushAll();
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="composer-actions"] [data-action="queue"]')!
+        .click();
       await flushAll();
       expect(requests[1].pathname).toMatch(/^\/api\/nodes\/node-local\/commands\/epoch-1\/.+$/);
       expect(requests[1].envelope).toEqual({

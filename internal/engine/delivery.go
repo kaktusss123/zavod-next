@@ -442,6 +442,9 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		}
 		_, initialSecrets, err := e.resolveSecretFilesForUse(ctx, cmd.SessionID, cmd.SecretFileIDs)
 		if err != nil {
+			finCtx, cancelFin := newFinalizationContext()
+			defer cancelFin()
+			e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 			e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
 			return domain.SubmitInputResult{}, err
 		}
@@ -454,6 +457,11 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 			code := "launch_unavailable"
 			if errors.Is(err, domain.ErrPayloadTooLarge) {
 				code = domain.DeliveryErrorPayloadTooLarge
+			}
+			finCtx, cancelFin := newFinalizationContext()
+			defer cancelFin()
+			if !errors.Is(err, domain.ErrLaunchSuperseded) && !errors.Is(err, domain.ErrNotFound) {
+				e.markUnsentTurnErrorIfCurrent(finCtx, rt, stopGen, turnID)
 			}
 			e.finishUnsentIntake(work.attemptID, code)
 			return domain.SubmitInputResult{}, err
@@ -472,7 +480,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	if err != nil {
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
-		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, true)
 		e.finishUnsentIntake(work.attemptID, domain.DeliveryErrorSecretFileUnavailable)
 		return domain.SubmitInputResult{}, err
 	}
@@ -481,7 +489,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 		finCtx, cancelFin := newFinalizationContext()
 		defer cancelFin()
 		e.finishUnsentIntake(work.attemptID, "write_not_authorized")
-		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, !errors.Is(err, domain.ErrLaunchSuperseded))
 		return domain.SubmitInputResult{}, err
 	}
 
@@ -520,7 +528,7 @@ func (e *Engine) runDirectSend(ctx context.Context, work directSendWork) (domain
 	finCtx, cancelFin := newFinalizationContext()
 	defer cancelFin()
 	if state == domain.DeliveryStateNotSent {
-		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID)
+		defer e.handleUnsentTurn(finCtx, rt, launchID, stopGen, turnID, isUnsentDeliveryError(outcome))
 	}
 
 	if err := e.hitFailpoint(ctx, FailpointAfterDriverSend, cmd.SessionID); err != nil {
@@ -680,7 +688,39 @@ func (e *Engine) markSessionRunningIfCurrent(ctx context.Context, rt *sessionRun
 	}
 }
 
-func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string) {
+func isUnsentDeliveryError(outcome domain.DeliveryOutcome) bool {
+	if errors.Is(outcome.Err, domain.ErrLaunchSuperseded) || errors.Is(outcome.Err, domain.ErrQueuePaused) {
+		return false
+	}
+	switch outcome.ErrorCode {
+	case "superseded", "launch_superseded", "stopped", "queue_paused", "aborted":
+		return false
+	default:
+		return true
+	}
+}
+
+func (e *Engine) markUnsentTurnErrorIfCurrent(ctx context.Context, rt *sessionRuntime, stopGen uint64, turnID string) {
+	e.commitPublishMu.Lock()
+	defer e.commitPublishMu.Unlock()
+
+	rt.lockWriteState()
+	shouldUpdate := !rt.deleted && !rt.stopping && rt.stopGen == stopGen &&
+		rt.turnActive && rt.turnID == turnID && !rt.queuePaused && !e.isShuttingDown()
+	if shouldUpdate {
+		rt.turnActive = false
+		rt.idleSince = time.Now()
+		rt.turnID = ""
+		rt.status = domain.SessionStatusError
+	}
+	rt.unlockWriteState()
+
+	if shouldUpdate {
+		_, _, _ = e.updateSessionRuntimeLocked(ctx, rt.sessionID, domain.SessionStatusError)
+	}
+}
+
+func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launchID int64, stopGen uint64, turnID string, markError bool) {
 	e.commitPublishMu.Lock()
 	defer e.commitPublishMu.Unlock()
 
@@ -694,6 +734,8 @@ func (e *Engine) handleUnsentTurn(ctx context.Context, rt *sessionRuntime, launc
 		nextStatus = domain.SessionStatusIdle
 		if rt.queuePaused {
 			nextStatus = domain.SessionStatusInterrupted
+		} else if markError {
+			nextStatus = domain.SessionStatusError
 		}
 		rt.status = nextStatus
 	}

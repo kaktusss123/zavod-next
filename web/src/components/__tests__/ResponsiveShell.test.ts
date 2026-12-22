@@ -538,7 +538,7 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
     }
   });
 
-  it("keeps textarea focused and blocks duplicate Ctrl+Enter during in-flight first submission", async () => {
+  it("keeps textarea focused and blocks duplicate Enter during in-flight first submission", async () => {
     const stores = createTestStores();
     activateSession(stores, []);
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
@@ -571,11 +571,10 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       stores.composer.setDraftText("node-local", "sess-1", "First prompt");
       await flushAll();
 
-      // Trigger first submission with Ctrl+Enter
+      // Trigger first submission with Enter
       textarea.dispatchEvent(
         new KeyboardEvent("keydown", {
           key: "Enter",
-          ctrlKey: true,
           bubbles: true,
           cancelable: true,
         }),
@@ -592,7 +591,6 @@ describe("Responsive shell, breakpoints, focus restoration, gestures, and compos
       textarea.dispatchEvent(
         new KeyboardEvent("keydown", {
           key: "Enter",
-          ctrlKey: true,
           bubbles: true,
           cancelable: true,
         }),
