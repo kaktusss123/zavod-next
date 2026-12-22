@@ -26,6 +26,9 @@ const (
 var _ domain.SessionHistoryReader = (*Store)(nil)
 
 func (s *Store) ReadSessionHistory(ctx context.Context, sessionID, afterEpoch string, afterSeq int64, opts domain.SessionHistoryOpts, send func(domain.SessionHistoryPage) error) (err error) {
+	s.beginHistoryRead(sessionID)
+	defer s.endHistoryRead(sessionID)
+
 	spool := historyBaselineSpool{budget: &s.historySpoolBytes}
 	defer func() { err = errors.Join(err, spool.Close()) }()
 	header, tip, compactedThrough, secretVer, inlineBaseline, err := s.captureHistoryBaseline(ctx, sessionID, afterEpoch, afterSeq, &spool)
@@ -323,6 +326,7 @@ func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectio
 
 	var recent []domain.StreamEvent
 	size := 0
+	rawBudgetExceeded := false
 	if tip > compactedThrough {
 		rows, err := tx.QueryContext(ctx, `
 			SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
@@ -342,6 +346,7 @@ func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectio
 			}
 			eventSize := estimateStreamEventBytes(event)
 			if size+eventSize > previewBytes {
+				rawBudgetExceeded = true
 				break
 			}
 			size += eventSize
@@ -355,7 +360,7 @@ func readHistoryPreview(ctx context.Context, tx *sql.Tx, secrets secretProjectio
 			return nil, err
 		}
 	}
-	if len(recent) < previewRows && size < previewBytes {
+	if !rawBudgetExceeded && len(recent) < previewRows && size < previewBytes {
 		sealedEvents, err := readSealedPreviewEventsTx(
 			ctx, tx, secrets, sessionID, afterSeq, tip, compactedThrough,
 			previewRows-len(recent), previewBytes-size,
@@ -493,6 +498,19 @@ func (s *Store) ReadToolCallEventsAfter(ctx context.Context, sessionID string, a
 	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
 	if err != nil {
 		return nil, err
+	}
+	compactedThrough, err := getCompactedThroughSeqTx(ctx, tx, sessionID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	// Sealed history chunks fold tool-call updates backwards onto their first-seen
+	// seq; a mid-history cursor preceding compacted_through_seq must scan from 0
+	// so callers do not miss completions folded onto earlier slots.
+	if afterSeq > 0 && afterSeq < compactedThrough {
+		afterSeq = 0
 	}
 	var events []domain.StreamEvent
 	if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {

@@ -630,6 +630,50 @@ func (q *Queries) ListRunningExternalSubagentStreams(ctx context.Context) ([]Str
 	return items, nil
 }
 
+const listSealedHistoryChunkPayloadsUpTo = `-- name: ListSealedHistoryChunkPayloadsUpTo :many
+SELECT c.format_version, c.payload_flate
+FROM session_history_chunks c
+JOIN sessions s ON s.id = c.session_id
+WHERE c.session_id = ?1
+  AND s.compacted_through_seq > 0
+  AND c.chunk_seq <= s.compacted_through_seq
+  AND c.from_seq < ?2
+ORDER BY c.chunk_seq ASC
+`
+
+type ListSealedHistoryChunkPayloadsUpToParams struct {
+	SessionID string
+	FromSeq   int64
+}
+
+type ListSealedHistoryChunkPayloadsUpToRow struct {
+	FormatVersion int64
+	PayloadFlate  []byte
+}
+
+func (q *Queries) ListSealedHistoryChunkPayloadsUpTo(ctx context.Context, arg ListSealedHistoryChunkPayloadsUpToParams) ([]ListSealedHistoryChunkPayloadsUpToRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSealedHistoryChunkPayloadsUpTo, arg.SessionID, arg.FromSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSealedHistoryChunkPayloadsUpToRow{}
+	for rows.Next() {
+		var i ListSealedHistoryChunkPayloadsUpToRow
+		if err := rows.Scan(&i.FormatVersion, &i.PayloadFlate); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSecretChildStreamsBySession = `-- name: ListSecretChildStreamsBySession :many
 SELECT child_stream_id
 FROM session_secret_child_streams

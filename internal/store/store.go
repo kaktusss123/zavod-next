@@ -104,6 +104,13 @@ type Store struct {
 	compactClosed  bool
 	maintCfg       StorageMaintenanceConfig
 	maintStartedAt time.Time
+
+	// sealCommitMu serializes ReadSessionHistory reader registration with
+	// sealing/cold-archive transaction commits so compaction never mutates
+	// chunks or prunes stream_events under an active paginated history read.
+	sealCommitMu       sync.Mutex
+	activeHistoryReads map[string]int
+	deferredCompact    map[string]struct{}
 }
 
 // Open opens a SQLite WAL database with separated 1-writer and N-reader pools,

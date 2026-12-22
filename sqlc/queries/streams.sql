@@ -117,6 +117,16 @@ DELETE FROM session_history_chunks
 WHERE session_id = ?1
   AND chunk_seq > COALESCE((SELECT compacted_through_seq FROM sessions WHERE id = ?1), 0);
 
+-- name: ListSealedHistoryChunkPayloadsUpTo :many
+SELECT c.format_version, c.payload_flate
+FROM session_history_chunks c
+JOIN sessions s ON s.id = c.session_id
+WHERE c.session_id = ?1
+  AND s.compacted_through_seq > 0
+  AND c.chunk_seq <= s.compacted_through_seq
+  AND c.from_seq < ?2
+ORDER BY c.chunk_seq ASC;
+
 -- name: UpsertSessionSecretMark :exec
 INSERT INTO session_secret_marks (
     session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq

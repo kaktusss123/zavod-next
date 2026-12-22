@@ -284,31 +284,45 @@ func TestCompactSessionHistorySealsPrunesAndPreservesAllReads(t *testing.T) {
 		t.Fatal("ReadSessionSnapshot did not hydrate tc-042 output from tool body chunks")
 	}
 
-	// 5. ReadEventsAfter paginates across sealed chunks.
-	var paged []domain.StreamEvent
-	cursor := int64(0)
-	for {
-		chunk, hasMore, err := s.ReadEventsAfter(ctx, id, cursor, 25)
-		if err != nil {
-			t.Fatalf("ReadEventsAfter(%d): %v", cursor, err)
-		}
-		paged = append(paged, chunk...)
-		if !hasMore || len(chunk) == 0 {
-			break
-		}
-		cursor = chunk[len(chunk)-1].Seq
+	// 5. ReadEventsAfter enforces stale-cursor resync for 0 < afterSeq < compactedThrough,
+	// returns all events for unbounded afterSeq=0, and resumes incrementally at compactedThrough.
+	staleEvents, staleMore, err := s.ReadEventsAfter(ctx, id, appended[0].Seq, 25)
+	if err != nil {
+		t.Fatalf("ReadEventsAfter(stale mid-compacted cursor): %v", err)
 	}
-	if len(paged) != len(snap.Events) {
-		t.Fatalf("ReadEventsAfter total=%d, want %d", len(paged), len(snap.Events))
+	if len(staleEvents) != 0 || !staleMore {
+		t.Fatalf("ReadEventsAfter(stale mid-compacted cursor) = (%d events, hasMore=%v), want (0, true)", len(staleEvents), staleMore)
+	}
+	allEvents, allMore, err := s.ReadEventsAfter(ctx, id, 0, 0)
+	if err != nil {
+		t.Fatalf("ReadEventsAfter(0, 0): %v", err)
+	}
+	if allMore || len(allEvents) != len(snap.Events) {
+		t.Fatalf("ReadEventsAfter(0, 0) = (%d events, hasMore=%v), want (%d, false)", len(allEvents), allMore, len(snap.Events))
+	}
+	atTipEvents, atTipMore, err := s.ReadEventsAfter(ctx, id, compactedThrough, 25)
+	if err != nil {
+		t.Fatalf("ReadEventsAfter(compactedThrough, 25): %v", err)
+	}
+	if len(atTipEvents) != 0 || atTipMore {
+		t.Fatalf("ReadEventsAfter(compactedThrough, 25) = (%d events, hasMore=%v), want (0, false)", len(atTipEvents), atTipMore)
 	}
 
-	// 6. ReadToolCallEventsAfter returns hydrated tool calls.
+	// 6. ReadToolCallEventsAfter resets mid-compacted cursors so folded tool-call
+	// completions are never missed after sealing.
 	tcEvents, err := s.ReadToolCallEventsAfter(ctx, id, 0)
 	if err != nil {
 		t.Fatalf("ReadToolCallEventsAfter: %v", err)
 	}
 	if len(tcEvents) != 141 {
 		t.Fatalf("ReadToolCallEventsAfter len=%d, want 141", len(tcEvents))
+	}
+	tcMidEvents, err := s.ReadToolCallEventsAfter(ctx, id, appended[10].Seq)
+	if err != nil {
+		t.Fatalf("ReadToolCallEventsAfter(mid): %v", err)
+	}
+	if len(tcMidEvents) != 141 {
+		t.Fatalf("ReadToolCallEventsAfter(mid) len=%d, want 141", len(tcMidEvents))
 	}
 
 	// 7. ReadSessionMessages (with and without tools) matches pre-compaction.
@@ -1274,4 +1288,441 @@ func encodeLegacyFlateEventsForTest(t *testing.T, events []domain.StreamEvent) [
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func TestCompactSessionHistoryCoalesceOverflowPreservesContiguity(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	// Turn 1: ~900 KiB (< historyPageTarget/2, so eligible for coalescing) ending
+	// in a merged tool_call pair so the last compacted event seq < compacted_through_seq.
+	var turn1 []domain.NewStreamEvent
+	turn1 = append(turn1, domain.NewStreamEvent{
+		StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+		PayloadJSON: mustJSON(domain.MessageEventPayload{
+			Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m1",
+			Text: strings.Repeat("a", 850<<10),
+		}),
+	})
+	for i := range 130 {
+		tcID := fmt.Sprintf("t1-tc-%d", i)
+		turn1 = append(turn1,
+			domain.NewStreamEvent{
+				StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash",
+					Status: domain.ToolCallStatusRunning, Summary: "echo ok",
+				}),
+			},
+			domain.NewStreamEvent{
+				StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+				PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+					Kind: domain.StreamEventKindToolCall, ToolCallID: tcID, Name: "bash",
+					Status: domain.ToolCallStatusCompleted, Summary: "echo ok", Output: "ok",
+				}),
+			},
+		)
+	}
+	if _, err := s.AppendEvents(ctx, id, turn1); err != nil {
+		t.Fatal(err)
+	}
+	if written, err := s.CompactSessionHistory(ctx, id); err != nil || written != 1 {
+		t.Fatalf("turn1 CompactSessionHistory = (%d, %v), want (1, nil)", written, err)
+	}
+
+	// Turn 2: first raw event is ~1.5 MiB so 900 KiB + 1.5 MiB > historyPageTarget (2 MiB),
+	// forcing the coalescing pass to flush turn 1 before accepting turn 2's first event.
+	turn2 := []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t2", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "m2",
+				Text: strings.Repeat("b", 1500<<10),
+			}),
+		},
+	}
+	if _, err := s.AppendEvents(ctx, id, turn2); err != nil {
+		t.Fatal(err)
+	}
+	if written, err := s.CompactSessionHistory(ctx, id); err != nil || written < 2 {
+		t.Fatalf("turn2 CompactSessionHistory = (%d, %v), want >= 2", written, err)
+	}
+
+	var gotDeferred, gotFull int
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		gotDeferred += len(page.Events)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory(defer=true) after coalesce overflow: %v", err)
+	}
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: false}, func(page domain.SessionHistoryPage) error {
+		gotFull += len(page.Events)
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory(defer=false) after coalesce overflow: %v", err)
+	}
+	// 1 session event + m1 + 130 merged tool calls + m2 = 133 events.
+	if gotDeferred != 133 || gotFull != 133 {
+		t.Fatalf("events after coalesce overflow = (deferred=%d, full=%d), want (133, 133)", gotDeferred, gotFull)
+	}
+}
+
+func TestCompactSessionHistoryDefersWhileReadSessionHistoryActive(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	// Subcase A: unsealed multi-page session; CompactSessionHistory called mid-read must defer.
+	sA, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idA := sA.Session.ID
+	rootA := rootStreamID(idA)
+	var batchA []domain.NewStreamEvent
+	for i := range 260 {
+		batchA = append(batchA, domain.NewStreamEvent{
+			StreamID: rootA, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant",
+				MessageID: fmt.Sprintf("m-%d", i), Text: strings.Repeat("x", 12000),
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, idA, batchA); err != nil {
+		t.Fatal(err)
+	}
+
+	var pagesA, eventsA int
+	if err := s.ReadSessionHistory(ctx, idA, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if len(page.Events) == 0 {
+			return nil
+		}
+		pagesA++
+		eventsA += len(page.Events)
+		if pagesA == 1 {
+			written, cErr := s.CompactSessionHistory(ctx, idA)
+			if cErr != nil || written != 0 {
+				t.Fatalf("CompactSessionHistory during active read = (%d, %v), want (0, nil)", written, cErr)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory subcase A failed: %v", err)
+	}
+	if pagesA < 2 || eventsA != 261 {
+		t.Fatalf("subcase A read = (pages=%d, events=%d), want (>=2, 261)", pagesA, eventsA)
+	}
+	if written, err := s.CompactSessionHistory(ctx, idA); err != nil || written < 2 {
+		t.Fatalf("post-read CompactSessionHistory subcase A = (%d, %v), want >= 2", written, err)
+	}
+
+	// Subcase B: sealed multi-chunk session where trailing chunk is underfull and a new raw
+	// tail arrives; compaction coalescing past reader's tip must defer while read is active.
+	var batchB []domain.NewStreamEvent
+	for i := range 260 {
+		batchB = append(batchB, domain.NewStreamEvent{
+			StreamID: rootA, TurnID: "t2", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("t2-%d", i), Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "echo ok", Output: "ok",
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, idA, batchB); err != nil {
+		t.Fatal(err)
+	}
+	var pagesB, eventsB int
+	if err := s.ReadSessionHistory(ctx, idA, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if len(page.Events) == 0 {
+			return nil
+		}
+		pagesB++
+		eventsB += len(page.Events)
+		if pagesB == 1 {
+			written, cErr := s.CompactSessionHistory(ctx, idA)
+			if cErr != nil || written != 0 {
+				t.Fatalf("CompactSessionHistory during chunked read = (%d, %v), want (0, nil)", written, cErr)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadSessionHistory subcase B failed: %v", err)
+	}
+	if eventsB != 261+260 {
+		t.Fatalf("subcase B events = %d, want %d", eventsB, 261+260)
+	}
+	if written, err := s.CompactSessionHistory(ctx, idA); err != nil || written == 0 {
+		t.Fatalf("post-read CompactSessionHistory subcase B = (%d, %v), want > 0", written, err)
+	}
+}
+
+func TestColdArchiveMergesSplitBlocksAndGuardsSecrets(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	s, err := Open(ctx, ":memory:", WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	archiveTrue := true
+	if _, _, err := s.PatchSession(ctx, domain.PatchSessionCmd{SessionID: id, Archived: &archiveTrue}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Manually seed two tier=0 tool-body blocks where tc-split starts as running
+	// in block 1 and ends as failed with a long error trace in block 2.
+	longFailure := "TRACE_START\n" + strings.Repeat("frame()\n", 900) + "TRACE_END"
+	blk1, err := packToolBodyChunks([]toolBodyRecord{
+		{
+			Seq: 10, StreamID: root, TurnID: "t1", ToolCallID: "tc-split",
+			Category: domain.ToolCallCategoryBash, Status: domain.ToolCallStatusRunning,
+			Summary: "go test ./...", Output: "running...",
+		},
+		{
+			Seq: 11, StreamID: root, TurnID: "t1", ToolCallID: "tc-secret-cold",
+			Category: domain.ToolCallCategoryBash, Status: domain.ToolCallStatusCompleted,
+			Summary: "SECRET_COLD_VALUE", Output: "SECRET_COLD_OUTPUT",
+		},
+	}, 0, toolBodyTierLossless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk2, err := packToolBodyChunks([]toolBodyRecord{
+		{
+			Seq: 20, StreamID: root, TurnID: "t1", ToolCallID: "tc-split",
+			Category: domain.ToolCallCategoryBash, Status: domain.ToolCallStatusFailed,
+			Summary: "go test ./...", Output: longFailure,
+		},
+	}, 11, toolBodyTierLossless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range append(blk1, blk2...) {
+		if _, err := s.writer.ExecContext(ctx, insertToolBodyChunkSQL,
+			id, b.blockSeq, b.fromSeq, b.formatVersion, b.tier, b.keyHashes, b.payloadZstd,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.writer.ExecContext(ctx, `
+INSERT INTO session_secret_marks (session_id, stream_id, turn_id, tool_call_id, invalidate_through_seq)
+VALUES (?, ?, 't1', 'tc-secret-cold', 10)`, id, root); err != nil {
+		t.Fatal(err)
+	}
+
+	now = now.Add(35 * 24 * time.Hour)
+	compacted, err := s.CompactColdArchiveSessionsOlderThan(ctx, 30*24*time.Hour)
+	if err != nil || compacted != 1 {
+		t.Fatalf("CompactColdArchiveSessionsOlderThan = (%d, %v), want (1, nil)", compacted, err)
+	}
+
+	// Split failed tool call must keep its full verbatim output.
+	splitDet, err := s.GetToolCallDetails(ctx, id, root, "t1", "tc-split")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if splitDet.Output != longFailure || splitDet.OutputTruncated || splitDet.OutputPruned {
+		t.Fatalf("split failed tool call altered: len=%d trunc=%v pruned=%v", len(splitDet.Output), splitDet.OutputTruncated, splitDet.OutputPruned)
+	}
+
+	// Secret tool call must be scrubbed inside persisted tier=1 blob on disk.
+	var payload []byte
+	if err := s.readers.QueryRowContext(ctx, `SELECT payload_zstd FROM session_tool_body_chunks WHERE session_id = ? AND tier = 1`, id).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := decodeToolBodyBlock(toolBodyChunkFormatVersion, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if strings.Contains(r.Summary+r.RawArguments+r.Output+r.Error, "SECRET_COLD") {
+			t.Fatalf("cold archive tier=1 block retained secret bytes: %+v", r)
+		}
+	}
+}
+
+func TestReadHistoryPreviewPreservesContiguityOnRawByteBudget(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	var turn1 []domain.NewStreamEvent
+	for i := range 260 {
+		turn1 = append(turn1, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant",
+				MessageID: fmt.Sprintf("sealed-%d", i), Text: fmt.Sprintf("sealed msg %d", i),
+			}),
+		})
+	}
+	if _, err := s.AppendEvents(ctx, id, turn1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Append 2 large raw tail messages (~180 KiB each). Reading backwards fits
+	// rawTail[1] (180 KiB <= 256 KiB) and breaks on rawTail[0] (360 KiB > 256 KiB).
+	// Preview must NOT skip over rawTail[0] to prepend older sealed messages.
+	rawTail, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t2", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "raw-0",
+				Text: strings.Repeat("x", 180<<10),
+			}),
+		},
+		{
+			StreamID: root, TurnID: "t2", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", MessageID: "raw-1",
+				Text: strings.Repeat("y", 180<<10),
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var preview []domain.StreamEvent
+	if err := s.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: true}, func(page domain.SessionHistoryPage) error {
+		if page.Session != nil {
+			preview = page.PreviewEvents
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(preview) != 1 || preview[0].Seq != rawTail[1].Seq {
+		t.Fatalf("PreviewEvents = %d events (firstSeq=%d), want only contiguous rawTail[1] (seq=%d)",
+			len(preview), func() int64 {
+				if len(preview) > 0 {
+					return preview[0].Seq
+				}
+				return 0
+			}(), rawTail[1].Seq)
+	}
+}
+
+func TestLateEventOnOlderSealedTurnDoesNotClearLatestTurnResult(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	root := rootStreamID(id)
+	mustJSON := func(v any) json.RawMessage {
+		raw, _ := json.Marshal(v)
+		return raw
+	}
+
+	batch := []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-old", Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "echo old", Output: "old",
+			}),
+		},
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Turn 1 done",
+			}),
+		},
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindTurn,
+			PayloadJSON: mustJSON(domain.TurnEventPayload{
+				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+			}),
+		},
+	}
+	for i := range 260 {
+		batch = append(batch, domain.NewStreamEvent{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall,
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: fmt.Sprintf("pad-%d", i), Name: "bash",
+				Status: domain.ToolCallStatusCompleted, Summary: "echo pad", Output: "pad",
+			}),
+		})
+	}
+	batch = append(batch,
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t2", Kind: domain.StreamEventKindMessage,
+			PayloadJSON: mustJSON(domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "assistant", Text: "Turn 2 final result",
+			}),
+		},
+		domain.NewStreamEvent{
+			StreamID: root, TurnID: "t2", Kind: domain.StreamEventKindTurn,
+			PayloadJSON: mustJSON(domain.TurnEventPayload{
+				Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted,
+			}),
+		},
+	)
+	if _, err := s.AppendEvents(ctx, id, batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CompactSessionHistory(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Late secret mark targeting older sealed turn t1 must NOT overwrite or clear t2's result preview.
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{
+		{
+			StreamID: root, TurnID: "t1", Kind: domain.StreamEventKindToolCall, SecretToolCallID: "tc-old",
+			PayloadJSON: mustJSON(domain.ToolCallEventPayload{
+				Kind: domain.StreamEventKindToolCall, ToolCallID: "tc-old", Name: "bash",
+				Status: domain.ToolCallStatusFailed,
+			}),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := s.GetShellSession(ctx, "local", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Result == nil || summary.Result.TurnID != "t2" || summary.Result.Text != "Turn 2 final result" {
+		t.Fatalf("summary.Result after late event on sealed t1 = %+v, want t2 'Turn 2 final result'", summary.Result)
+	}
 }

@@ -604,6 +604,104 @@ ORDER BY block_seq ASC`, sessionID, afterSeq)
 	return out, rows.Err()
 }
 
+// loadToolBodiesForKeysTx loads only the tool-body blocks whose key_hashes
+// match at least one requested tool key, avoiding O(chunks * body_blocks)
+// decompression during non-deferred chunked history reads.
+func loadToolBodiesForKeysTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	sessionID string,
+	keys []historyToolKey,
+) (map[historyToolKey]toolBodyRecord, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	want := make(map[historyToolKey]struct{}, len(keys))
+	hashes := make([]uint64, 0, len(keys))
+	for _, k := range keys {
+		if _, dup := want[k]; dup {
+			continue
+		}
+		want[k] = struct{}{}
+		hashes = append(hashes, toolBodyKeyHash(k.streamID, k.turnID, k.toolCallID))
+	}
+	slices.Sort(hashes)
+	hashes = slices.Compact(hashes)
+
+	rows, err := tx.QueryContext(ctx, `
+SELECT block_seq, format_version, key_hashes
+FROM session_tool_body_chunks
+WHERE session_id = ?
+ORDER BY block_seq ASC`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	type candidate struct {
+		blockSeq int64
+		fmtVer   int
+	}
+	var matches []candidate
+	for rows.Next() {
+		var (
+			blockSeq  int64
+			fmtVer    int
+			keyHashes []byte
+		)
+		if scanErr := rows.Scan(&blockSeq, &fmtVer, &keyHashes); scanErr != nil {
+			_ = rows.Close()
+			return nil, scanErr
+		}
+		for _, h := range hashes {
+			if keyHashesContain(keyHashes, h) {
+				matches = append(matches, candidate{blockSeq: blockSeq, fmtVer: fmtVer})
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+
+	out := make(map[historyToolKey]toolBodyRecord, len(want))
+	for _, cand := range matches {
+		var payload []byte
+		if err := tx.QueryRowContext(ctx, `
+SELECT payload_zstd FROM session_tool_body_chunks WHERE session_id = ? AND block_seq = ?`,
+			sessionID, cand.blockSeq,
+		).Scan(&payload); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return nil, err
+		}
+		records, err := decodeToolBodyBlock(cand.fmtVer, payload)
+		if err != nil {
+			return nil, err
+		}
+		for i := range records {
+			r := records[i]
+			k := r.key()
+			if _, ok := want[k]; !ok {
+				continue
+			}
+			if existing, ok := out[k]; ok {
+				mergeToolBodyRecord(&existing, &r)
+				out[k] = existing
+			} else {
+				out[k] = r
+			}
+		}
+	}
+	return out, nil
+}
+
 func hydrateToolCallEvent(ev domain.StreamEvent, bodies map[historyToolKey]toolBodyRecord, secrets secretProjectionState) (domain.StreamEvent, error) {
 	if ev.Kind != domain.StreamEventKindToolCall || len(bodies) == 0 {
 		return ev, nil

@@ -228,6 +228,33 @@ func (e *Engine) scanCRQHistory(ctx context.Context, id string, hosts crqHosts, 
 			scan.legacy[domain.ChangeRequestKey(item.Provider, item.Host, item.RepoPath, item.Number)] = item
 		}
 	}
+	finish := func() ([]crqEvidence, []domain.ChangeRequest, error) {
+		for _, link := range scan.found {
+			delete(scan.incidental, link.key())
+		}
+		var discard []domain.ChangeRequest
+		for key := range scan.incidental {
+			discard = append(discard, scan.legacy[key])
+		}
+		return scan.found, discard, nil
+	}
+
+	// Prefer paginated full-history streaming when the store supports it so
+	// compacted sessions scan every sealed chunk and raw tail in bounded pages
+	// without tripping stale-cursor resync guards.
+	if reader, ok := e.store.(domain.SessionHistoryReader); ok {
+		err := reader.ReadSessionHistory(ctx, id, "", 0, domain.SessionHistoryOpts{DeferToolBodies: false}, func(page domain.SessionHistoryPage) error {
+			for _, ev := range page.Events {
+				scan.scan(ev)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return finish()
+	}
+
 	var cursor int64
 	// Bound work even if events are being appended faster than we can read.
 	// A partial or redacted cursor must never remove an existing link.
@@ -245,14 +272,7 @@ func (e *Engine) scanCRQHistory(ctx context.Context, id string, hosts crqHosts, 
 			cursor = ev.Seq
 		}
 		if !more {
-			for _, link := range scan.found {
-				delete(scan.incidental, link.key())
-			}
-			var discard []domain.ChangeRequest
-			for key := range scan.incidental {
-				discard = append(discard, scan.legacy[key])
-			}
-			return scan.found, discard, nil
+			return finish()
 		}
 	}
 	return scan.found, nil, nil

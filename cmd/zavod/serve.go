@@ -525,15 +525,13 @@ func serve(
 	upd.Start(runCtx)
 
 	coldAge := opts.coldArchiveAge
-	disableCold := opts.coldArchiveAgeSet && coldAge == 0
 	if !opts.coldArchiveAgeSet && coldAge == 0 {
 		coldAge = store.DefaultColdArchiveAge
 	}
 	st.StartBackgroundStorageMaintenance(runCtx, store.StorageMaintenanceConfig{
-		ColdArchiveAge:     coldAge,
-		DisableColdArchive: disableCold,
-		IdleVacuumDelay:    store.DefaultIdleVacuumDelay,
-		NodeIdleCheck:      eng.IsIdleForStorageMaintenance,
+		ColdArchiveAge:  coldAge,
+		IdleVacuumDelay: store.DefaultIdleVacuumDelay,
+		NodeIdleCheck:   eng.IsIdleForStorageMaintenance,
 	})
 
 	info, _ := eng.NodeActivity(ctx)

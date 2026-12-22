@@ -271,3 +271,57 @@ func TestCRQScannerIgnoresDeliveryReceiptTurnEvents(t *testing.T) {
 		t.Fatalf("expected PR #77 after ignoring failed steer delivery receipt, got %+v", got)
 	}
 }
+
+type compactedCRQHistoryStore struct {
+	domain.Store
+	pages       [][]domain.StreamEvent
+	sawNonDefer bool
+}
+
+func (s *compactedCRQHistoryStore) ReadEventsAfter(_ context.Context, _ string, afterSeq int64, limit int) ([]domain.StreamEvent, bool, error) {
+	if limit > 0 && afterSeq > 0 {
+		return nil, true, nil
+	}
+	return nil, false, nil
+}
+
+func (s *compactedCRQHistoryStore) ReadSessionHistory(_ context.Context, _, _ string, _ int64, opts domain.SessionHistoryOpts, send func(domain.SessionHistoryPage) error) error {
+	s.sawNonDefer = !opts.DeferToolBodies
+	for _, events := range s.pages {
+		if err := send(domain.SessionHistoryPage{Events: events}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestScanCRQHistoryStreamsOverCompactedSessionBeyondBatchLimit(t *testing.T) {
+	ctx := context.Background()
+	page1 := make([]domain.StreamEvent, 0, 600)
+	for i := 1; i <= 600; i++ {
+		ev := linkEvent(t, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
+			Name: "bash", Category: domain.ToolCallCategoryBash, Status: domain.ToolCallStatusCompleted,
+			Summary: "echo ok", Output: "ok",
+		})
+		ev.Seq = int64(i)
+		page1 = append(page1, ev)
+	}
+	prEvent := linkEvent(t, domain.StreamEventKindToolCall, domain.ToolCallEventPayload{
+		Name: "bash", Category: domain.ToolCallCategoryBash, Status: domain.ToolCallStatusCompleted,
+		Summary: "gh pr create", Output: examplePR(808),
+	})
+	prEvent.Seq = 620
+
+	st := &compactedCRQHistoryStore{pages: [][]domain.StreamEvent{page1, {prEvent}}}
+	eng := &Engine{store: st}
+	found, _, err := eng.scanCRQHistory(ctx, "session", crqHosts{}, nil)
+	if err != nil {
+		t.Fatalf("scanCRQHistory: %v", err)
+	}
+	if !st.sawNonDefer {
+		t.Fatal("scanCRQHistory did not request hydrated tool bodies (DeferToolBodies=false)")
+	}
+	if len(found) != 1 || found[0].Number != 808 {
+		t.Fatalf("scanCRQHistory found %+v, want PR #808 beyond 500-event batch boundary", found)
+	}
+}

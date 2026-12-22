@@ -34,9 +34,6 @@ type StorageMaintenanceConfig struct {
 	// repacked into the cold tier. Zero disables cold compaction.
 	// Negative values fall back to DefaultColdArchiveAge.
 	ColdArchiveAge time.Duration
-	// DisableColdArchive explicitly turns off cold compaction even when
-	// ColdArchiveAge is zero.
-	DisableColdArchive bool
 	// IdleVacuumDelay is the minimum node idle period before full VACUUM.
 	// Zero uses DefaultIdleVacuumDelay.
 	IdleVacuumDelay time.Duration
@@ -103,7 +100,7 @@ func (s *Store) StartBackgroundStorageMaintenance(ctx context.Context, cfg Stora
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !cfg.DisableColdArchive && cfg.ColdArchiveAge < 0 {
+	if cfg.ColdArchiveAge < 0 {
 		cfg.ColdArchiveAge = DefaultColdArchiveAge
 	}
 	if cfg.IdleVacuumDelay <= 0 {
@@ -291,7 +288,7 @@ func (s *Store) CompactColdArchiveSessions(ctx context.Context) (int, error) {
 	cfg := s.maintCfg
 	s.compactMu.Unlock()
 
-	if cfg.DisableColdArchive || cfg.ColdArchiveAge <= 0 {
+	if cfg.ColdArchiveAge <= 0 {
 		return 0, nil
 	}
 	return s.CompactColdArchiveSessionsOlderThan(ctx, cfg.ColdArchiveAge)
@@ -403,7 +400,13 @@ LIMIT 1`, sessionID).Scan(&raw)
 }
 
 func (s *Store) compactColdArchiveSession(ctx context.Context, sessionID string, cutoff time.Time) (bool, error) {
-	// Read & repack tier=0 blocks outside the writer transaction.
+	if s.isHistoryReadActiveOrDefer(sessionID) {
+		return false, nil
+	}
+
+	// Read & repack tier=0 blocks outside the writer transaction while
+	// capturing compacted_through_seq and secret projection fingerprint to
+	// guard against concurrent sealing or late secret marks.
 	tx, err := s.historyReaders.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return false, err
@@ -417,11 +420,22 @@ func (s *Store) compactColdArchiveSession(ctx context.Context, sessionID string,
 		_ = tx.Rollback()
 		return false, nil
 	}
+	compactedThrough, err := getCompactedThroughSeqTx(ctx, tx, sessionID)
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
 	rootArchivedAt, err := s.effectiveRootArchivedAtTx(ctx, tx, sessionID)
 	if err != nil || rootArchivedAt == nil || rootArchivedAt.After(cutoff) {
 		_ = tx.Rollback()
 		return false, nil
 	}
+	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	secretVer := secrets.fingerprint()
 
 	type rawBlock struct {
 		blockSeq int64
@@ -460,11 +474,12 @@ ORDER BY block_seq ASC`, sessionID)
 		return false, nil
 	}
 
-	var (
-		repackedRecords []toolBodyRecord
-		oldSeqs         = make([]int64, 0, len(blocks))
-		firstFromSeq    = blocks[0].fromSeq
-	)
+	// Merge decoded records by key across all tier=0 blocks BEFORE applying cold
+	// compaction so a tool call that transitioned from running to failed across a
+	// block boundary keeps its failed status and verbatim output.
+	mergedByKey := make(map[historyToolKey]toolBodyRecord)
+	oldSeqs := make([]int64, 0, len(blocks))
+	firstFromSeq := blocks[0].fromSeq
 	for _, b := range blocks {
 		oldSeqs = append(oldSeqs, b.blockSeq)
 		recs, err := decodeToolBodyBlock(b.fmtVer, b.payload)
@@ -472,23 +487,51 @@ ORDER BY block_seq ASC`, sessionID)
 			return false, err
 		}
 		for _, r := range recs {
-			repackedRecords = append(repackedRecords, coldCompactToolBodyRecord(r))
+			k := r.key()
+			if existing, ok := mergedByKey[k]; ok {
+				mergeToolBodyRecord(&existing, &r)
+				mergedByKey[k] = existing
+			} else {
+				mergedByKey[k] = r
+			}
 		}
+	}
+
+	repackedRecords := make([]toolBodyRecord, 0, len(mergedByKey))
+	for _, r := range mergedByKey {
+		if secrets.keys.contains(r.StreamID, r.TurnID, r.ToolCallID) {
+			r = redactToolBodyRecord(r)
+		} else {
+			r = coldCompactToolBodyRecord(r)
+		}
+		repackedRecords = append(repackedRecords, r)
 	}
 	newBlocks, err := packToolBodyChunks(repackedRecords, firstFromSeq, toolBodyTierColdArchive)
 	if err != nil {
 		return false, err
 	}
 
-	changed := false
-	err = s.withMaintenanceWriterTxSQL(ctx, func(wtx *sql.Tx, _ *db.Queries) error {
+	changed, err := s.withSealCommitTxSQL(ctx, sessionID, func(wtx *sql.Tx, q *db.Queries) (bool, error) {
 		stillQuiescent, err := isSessionQuiescentTx(ctx, wtx, sessionID)
 		if err != nil || !stillQuiescent {
-			return err
+			return false, err
+		}
+		currentCompacted, err := getCompactedThroughSeqTx(ctx, wtx, sessionID)
+		if err != nil || currentCompacted != compactedThrough {
+			return false, err
 		}
 		stillArchived, err := s.effectiveRootArchivedAtTx(ctx, wtx, sessionID)
 		if err != nil || stillArchived == nil || stillArchived.After(cutoff) {
-			return nil
+			return false, nil
+		}
+		// Abort if any secret mark changed concurrently so a late secret redaction
+		// in tier=0 can never be overwritten with stale unredacted data.
+		currentSecrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
+		if err != nil {
+			return false, err
+		}
+		if currentSecrets.fingerprint() != secretVer {
+			return false, nil
 		}
 		// Ensure none of the target tier=0 blocks changed concurrently.
 		var currentTier0Count int
@@ -496,10 +539,10 @@ ORDER BY block_seq ASC`, sessionID)
 SELECT COUNT(*) FROM session_tool_body_chunks WHERE session_id = ? AND tier = 0 AND block_seq <= ?`,
 			sessionID, oldSeqs[len(oldSeqs)-1],
 		).Scan(&currentTier0Count); err != nil {
-			return err
+			return false, err
 		}
 		if currentTier0Count != len(oldSeqs) {
-			return nil
+			return false, nil
 		}
 
 		if _, err := wtx.ExecContext(ctx, `
@@ -507,22 +550,21 @@ DELETE FROM session_tool_body_chunks
 WHERE session_id = ? AND tier = 0 AND block_seq <= ?`,
 			sessionID, oldSeqs[len(oldSeqs)-1],
 		); err != nil {
-			return err
+			return false, err
 		}
 		stmt, err := wtx.PrepareContext(ctx, insertToolBodyChunkSQL)
 		if err != nil {
-			return err
+			return false, err
 		}
 		defer func() { _ = stmt.Close() }()
 		for _, nb := range newBlocks {
 			if _, err := stmt.ExecContext(ctx,
 				sessionID, nb.blockSeq, nb.fromSeq, nb.formatVersion, nb.tier, nb.keyHashes, nb.payloadZstd,
 			); err != nil {
-				return err
+				return false, err
 			}
 		}
-		changed = true
-		return nil
+		return true, nil
 	})
 	if err != nil {
 		return false, err

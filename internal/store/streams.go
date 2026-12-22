@@ -444,9 +444,14 @@ func (s *Store) ReadEventsAfter(
 		if err != nil {
 			return err
 		}
-		if limit > 0 && secrets.requiresBaseline(afterSeq) {
-			// A secret mark may have retroactively redacted events at or before
-			// afterSeq, so bounded cursor replay must force an authoritative snapshot.
+		compactedThrough, err := getCompactedThroughSeqTx(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if limit > 0 && (secrets.requiresBaseline(afterSeq) || (afterSeq > 0 && afterSeq < compactedThrough)) {
+			// A secret mark or history sealing (which folds updates backwards onto
+			// first-seen seqs) may have altered events at or before afterSeq, so
+			// bounded cursor replay must force an authoritative snapshot.
 			hasMore = true
 			return nil
 		}

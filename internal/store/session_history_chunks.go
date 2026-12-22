@@ -340,11 +340,101 @@ SELECT CASE WHEN EXISTS (
           SELECT 1 FROM delivery_attempts da
           WHERE da.session_id = s.id AND da.state = 'dispatching'
       )
+      AND (
+          EXISTS (SELECT 1 FROM session_result_projections rp WHERE rp.session_id = s.id)
+          OR NOT EXISTS (
+              SELECT 1 FROM stream_events se
+              WHERE se.session_id = s.id
+                AND se.stream_id = s.id || ':root'
+                AND se.kind IN ('message', 'thinking', 'tool_call', 'turn')
+          )
+      )
 ) THEN 1 ELSE 0 END`, sessionID).Scan(&quiescent)
 	if err != nil {
 		return false, err
 	}
 	return quiescent != 0, nil
+}
+
+func (s *Store) beginHistoryRead(sessionID string) {
+	s.sealCommitMu.Lock()
+	if s.activeHistoryReads == nil {
+		s.activeHistoryReads = make(map[string]int)
+	}
+	s.activeHistoryReads[sessionID]++
+	s.sealCommitMu.Unlock()
+}
+
+func (s *Store) endHistoryRead(sessionID string) {
+	s.sealCommitMu.Lock()
+	if n := s.activeHistoryReads[sessionID]; n <= 1 {
+		delete(s.activeHistoryReads, sessionID)
+	} else {
+		s.activeHistoryReads[sessionID] = n - 1
+		s.sealCommitMu.Unlock()
+		return
+	}
+	shouldReschedule := false
+	if _, ok := s.deferredCompact[sessionID]; ok {
+		delete(s.deferredCompact, sessionID)
+		shouldReschedule = true
+	}
+	s.sealCommitMu.Unlock()
+	if shouldReschedule {
+		s.scheduleHistoryCompaction(sessionID)
+	}
+}
+
+func (s *Store) isHistoryReadActiveOrDefer(sessionID string) bool {
+	s.sealCommitMu.Lock()
+	active := s.isHistoryReadActiveOrDeferLocked(sessionID)
+	s.sealCommitMu.Unlock()
+	return active
+}
+
+func (s *Store) isHistoryReadActiveOrDeferLocked(sessionID string) bool {
+	if s.activeHistoryReads[sessionID] > 0 {
+		if s.deferredCompact == nil {
+			s.deferredCompact = make(map[string]struct{})
+		}
+		s.deferredCompact[sessionID] = struct{}{}
+		return true
+	}
+	return false
+}
+
+// withSealCommitTxSQL commits a maintenance write transaction atomically with
+// respect to ReadSessionHistory reader registration, aborting and deferring
+// compaction if a paginated history reader became active for sessionID.
+func (s *Store) withSealCommitTxSQL(
+	ctx context.Context,
+	sessionID string,
+	fn func(tx *sql.Tx, q *db.Queries) (bool, error),
+) (bool, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin write tx: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	changed, err := fn(tx, db.New(tx))
+	if err != nil || !changed {
+		return false, err
+	}
+
+	s.sealCommitMu.Lock()
+	if s.isHistoryReadActiveOrDeferLocked(sessionID) {
+		s.sealCommitMu.Unlock()
+		return false, nil
+	}
+	err = tx.Commit()
+	s.sealCommitMu.Unlock()
+	if err != nil {
+		return false, fmt.Errorf("commit write tx: %w", err)
+	}
+	return true, nil
 }
 
 func getCompactedThroughSeqTx(ctx context.Context, tx *sql.Tx, sessionID string) (int64, error) {
@@ -436,20 +526,36 @@ func (s *Store) readPersistedHistoryChunk(
 		}
 	}
 	if hydrateBodies && len(decoded) > 0 {
-		bodies, err := loadToolBodiesMapTx(ctx, tx, sessionID, 0)
-		if err != nil {
-			return nil, fromSeq, false, err
+		var keys []historyToolKey
+		for i := range decoded {
+			if decoded[i].Kind != domain.StreamEventKindToolCall {
+				continue
+			}
+			var tc domain.ToolCallEventPayload
+			if json.Unmarshal(decoded[i].PayloadJSON, &tc) == nil && tc.DetailsDeferred && tc.ToolCallID != "" {
+				keys = append(keys, historyToolKey{
+					streamID:   decoded[i].StreamID,
+					turnID:     decoded[i].TurnID,
+					toolCallID: tc.ToolCallID,
+				})
+			}
 		}
-		if len(bodies) > 0 {
-			for i := range decoded {
-				if decoded[i].Kind != domain.StreamEventKindToolCall {
-					continue
+		if len(keys) > 0 {
+			bodies, err := loadToolBodiesForKeysTx(ctx, tx, sessionID, keys)
+			if err != nil {
+				return nil, fromSeq, false, err
+			}
+			if len(bodies) > 0 {
+				for i := range decoded {
+					if decoded[i].Kind != domain.StreamEventKindToolCall {
+						continue
+					}
+					hydrated, hErr := hydrateToolCallEvent(decoded[i], bodies, secrets)
+					if hErr != nil {
+						return nil, fromSeq, false, hErr
+					}
+					decoded[i] = hydrated
 				}
-				hydrated, hErr := hydrateToolCallEvent(decoded[i], bodies, secrets)
-				if hErr != nil {
-					return nil, fromSeq, false, hErr
-				}
-				decoded[i] = hydrated
 			}
 		}
 	}
@@ -989,6 +1095,9 @@ type compactionPlan struct {
 // session_tool_body_chunks and prunes the sealed rows from stream_events.
 // Returns the number of history chunks written.
 func (s *Store) CompactSessionHistory(ctx context.Context, sessionID string) (int, error) {
+	if s.isHistoryReadActiveOrDefer(sessionID) {
+		return 0, nil
+	}
 	plan, eligible, err := s.inspectHistoryCompactionState(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
@@ -1053,10 +1162,8 @@ func (s *Store) CompactSessionHistory(ctx context.Context, sessionID string) (in
 			prependRaw = 0
 		}
 		chunkSeq := nextSeq
-		if chunkSeq == next && len(events) > 0 {
+		if len(prepend) > 0 && len(events) > 0 {
 			chunkSeq = events[len(events)-1].Seq
-		}
-		if len(prepend) > 0 {
 			prependFrom = chunkSeq
 		}
 		compressed, err := encodeHistoryChunkEvents(events)
@@ -1092,12 +1199,15 @@ func (s *Store) CompactSessionHistory(ctx context.Context, sessionID string) (in
 		}
 	}
 
-	pruned, err := s.commitSealedHistoryChunks(ctx, sessionID, plan, builtHistory, builtBodies)
+	committed, pruned, err := s.commitSealedHistoryChunks(ctx, sessionID, plan, builtHistory, builtBodies)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return 0, nil
 		}
 		return 0, err
+	}
+	if !committed {
+		return 0, nil
 	}
 	if pruned {
 		s.noteRowsPruned()
@@ -1462,29 +1572,43 @@ func (s *Store) commitSealedHistoryChunks(
 	plan compactionPlan,
 	historyChunks []persistedHistoryChunk,
 	bodyChunks []persistedToolBodyChunk,
-) (bool, error) {
+) (bool, bool, error) {
+	expectedFrom := plan.afterHistoryChunkSeq
+	if plan.replaceAllChunks {
+		expectedFrom = 0
+	}
+	for _, ch := range historyChunks {
+		if ch.fromSeq != expectedFrom || ch.chunkSeq <= expectedFrom {
+			return false, false, fmt.Errorf("non-contiguous history chunk sequence for session %q: got (%d, %d], want from_seq=%d", sessionID, ch.fromSeq, ch.chunkSeq, expectedFrom)
+		}
+		expectedFrom = ch.chunkSeq
+	}
+	if expectedFrom != plan.tip {
+		return false, false, fmt.Errorf("history chunk sequence for session %q ended at %d, want tip %d", sessionID, expectedFrom, plan.tip)
+	}
+
 	pruned := false
-	err := s.withMaintenanceWriterTxSQL(ctx, func(tx *sql.Tx, q *db.Queries) error {
+	committed, err := s.withSealCommitTxSQL(ctx, sessionID, func(tx *sql.Tx, q *db.Queries) (bool, error) {
 		var currentCompacted int64
 		if err := tx.QueryRowContext(ctx, `SELECT compacted_through_seq FROM sessions WHERE id = ? AND deleted_at IS NULL`, sessionID).Scan(&currentCompacted); err != nil {
-			return mapSQLiteErr(err, "seal history session lookup")
+			return false, mapSQLiteErr(err, "seal history session lookup")
 		}
 		if currentCompacted != plan.compactedThroughSeq {
-			return nil
+			return false, nil
 		}
 		quiescent, err := isSessionQuiescentTx(ctx, tx, sessionID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !quiescent {
-			return nil
+			return false, nil
 		}
 		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if secrets.fingerprint() != plan.secretVer {
-			return nil
+			return false, nil
 		}
 
 		// Preserve any secret marks and secret child stream links from raw
@@ -1502,7 +1626,7 @@ WHERE se.session_id = ? AND se.seq <= ? AND se.secret_tool_call_id <> ''
 GROUP BY se.session_id, se.stream_id, se.turn_id, se.secret_tool_call_id`,
 			sessionID, plan.tip,
 		); err != nil {
-			return fmt.Errorf("sync secret marks before prune: %w", err)
+			return false, fmt.Errorf("sync secret marks before prune: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO session_secret_child_streams (session_id, child_stream_id)
@@ -1522,21 +1646,21 @@ WHERE sm.session_id = ?
   AND COALESCE(json_extract(te.payload_json, '$.childStreamId'), '') <> ''`,
 			sessionID, plan.tip,
 		); err != nil {
-			return fmt.Errorf("sync secret child streams before prune: %w", err)
+			return false, fmt.Errorf("sync secret child streams before prune: %w", err)
 		}
 
 		if plan.replaceAllChunks {
 			if _, err := tx.ExecContext(ctx, deleteSessionHistoryChunksSQL, sessionID); err != nil {
-				return fmt.Errorf("clear unsealed history chunks: %w", err)
+				return false, fmt.Errorf("clear unsealed history chunks: %w", err)
 			}
 		} else {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM session_history_chunks WHERE session_id = ? AND chunk_seq > ?`, sessionID, plan.afterHistoryChunkSeq); err != nil {
-				return fmt.Errorf("clear overlapping history chunks: %w", err)
+				return false, fmt.Errorf("clear overlapping history chunks: %w", err)
 			}
 		}
 		hStmt, err := tx.PrepareContext(ctx, insertSessionHistoryChunkSQL)
 		if err != nil {
-			return fmt.Errorf("prepare insert history chunk: %w", err)
+			return false, fmt.Errorf("prepare insert history chunk: %w", err)
 		}
 		defer func() { _ = hStmt.Close() }()
 		for _, ch := range historyChunks {
@@ -1551,23 +1675,23 @@ WHERE sm.session_id = ?
 				ch.openThinkingJSON,
 				ch.payload,
 			); err != nil {
-				return fmt.Errorf("insert history chunk seq=%d: %w", ch.chunkSeq, err)
+				return false, fmt.Errorf("insert history chunk seq=%d: %w", ch.chunkSeq, err)
 			}
 		}
 
 		if plan.replaceAllBodies {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM session_tool_body_chunks WHERE session_id = ?`, sessionID); err != nil {
-				return fmt.Errorf("clear tool body chunks: %w", err)
+				return false, fmt.Errorf("clear tool body chunks: %w", err)
 			}
 		} else if len(bodyChunks) > 0 {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM session_tool_body_chunks WHERE session_id = ? AND block_seq > ?`, sessionID, plan.afterBodyBlockSeq); err != nil {
-				return fmt.Errorf("clear overlapping tool body chunks: %w", err)
+				return false, fmt.Errorf("clear overlapping tool body chunks: %w", err)
 			}
 		}
 		if len(bodyChunks) > 0 {
 			bStmt, err := tx.PrepareContext(ctx, insertToolBodyChunkSQL)
 			if err != nil {
-				return fmt.Errorf("prepare insert tool body chunk: %w", err)
+				return false, fmt.Errorf("prepare insert tool body chunk: %w", err)
 			}
 			defer func() { _ = bStmt.Close() }()
 			for _, b := range bodyChunks {
@@ -1580,7 +1704,7 @@ WHERE sm.session_id = ?
 					b.keyHashes,
 					b.payloadZstd,
 				); err != nil {
-					return fmt.Errorf("insert tool body chunk seq=%d: %w", b.blockSeq, err)
+					return false, fmt.Errorf("insert tool body chunk seq=%d: %w", b.blockSeq, err)
 				}
 			}
 		}
@@ -1589,18 +1713,18 @@ WHERE sm.session_id = ?
 		// trg_stream_events_fts_delete sees OLD.seq <= compacted_through_seq
 		// and preserves session_search_fts entries intact.
 		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET compacted_through_seq = ? WHERE id = ?`, plan.tip, sessionID); err != nil {
-			return fmt.Errorf("update compacted_through_seq: %w", err)
+			return false, fmt.Errorf("update compacted_through_seq: %w", err)
 		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM stream_events WHERE session_id = ? AND seq <= ?`, sessionID, plan.tip)
 		if err != nil {
-			return fmt.Errorf("prune compacted stream_events: %w", err)
+			return false, fmt.Errorf("prune compacted stream_events: %w", err)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			pruned = true
 		}
-		return nil
+		return true, nil
 	})
-	return pruned, err
+	return committed, pruned, err
 }
 
 func (s *Store) listUncompactedSessions(ctx context.Context) ([]string, error) {
