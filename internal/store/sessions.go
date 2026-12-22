@@ -135,6 +135,7 @@ func (s *Store) CreateSession(ctx context.Context, cmd domain.CreateSessionCmd) 
 			Title:            cmd.Title,
 			Harness:          cmd.Harness,
 			ModelID:          cmd.ModelID,
+			ThinkingLevel:    cmd.ThinkingLevel,
 			Status:           string(domain.StreamStatusRunning),
 			StartedAt:        nowStr,
 		}); err != nil {

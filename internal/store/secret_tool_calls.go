@@ -55,6 +55,7 @@ func (st secretProjectionState) sanitizeStream(stream domain.Stream) domain.Stre
 	}
 	if _, ok := st.secretChildStreams[stream.ID]; ok {
 		stream.Title = secretSubagentTitle
+		stream.ActiveActivity = nil
 	}
 	return stream
 }

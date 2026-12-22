@@ -1951,6 +1951,24 @@ func (e StopSessionCommandOperation) Valid() bool {
 	}
 }
 
+// Defines values for StreamActiveActivityKind.
+const (
+	StreamActiveActivityKindThinking StreamActiveActivityKind = "thinking"
+	StreamActiveActivityKindToolCall StreamActiveActivityKind = "tool_call"
+)
+
+// Valid indicates whether the value is a known member of the StreamActiveActivityKind enum.
+func (e StreamActiveActivityKind) Valid() bool {
+	switch e {
+	case StreamActiveActivityKindThinking:
+		return true
+	case StreamActiveActivityKindToolCall:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for StreamLifecycleEventPayloadKind.
 const (
 	StreamLifecycleEventPayloadKindStream StreamLifecycleEventPayloadKind = "stream"
@@ -4365,8 +4383,10 @@ type StopSessionCommandOperation string
 
 // Stream defines model for Stream.
 type Stream struct {
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
-	Harness    string     `json:"harness"`
+	// ActiveActivity Compact live activity mirrored from a running external subagent session.
+	ActiveActivity *StreamActiveActivity `json:"activeActivity,omitempty"`
+	FinishedAt     *time.Time            `json:"finishedAt,omitempty"`
+	Harness        string                `json:"harness"`
 
 	// HasPendingDialog True while the linked external subagent session has at least one open confirmation or question dialog awaiting user attention.
 	HasPendingDialog *bool        `json:"hasPendingDialog,omitempty"`
@@ -4384,8 +4404,22 @@ type Stream struct {
 
 	// TargetSessionId Target session ID of the external subagent session linked to this stream.
 	TargetSessionId *string `json:"targetSessionId,omitempty"`
+	ThinkingLevel   *string `json:"thinkingLevel,omitempty"`
 	Title           string  `json:"title"`
 }
+
+// StreamActiveActivity Compact live activity mirrored from a running external subagent session.
+type StreamActiveActivity struct {
+	Category  *ToolCallCategory        `json:"category,omitempty"`
+	Id        string                   `json:"id"`
+	Kind      StreamActiveActivityKind `json:"kind"`
+	Name      *string                  `json:"name,omitempty"`
+	StartedAt *time.Time               `json:"startedAt,omitempty"`
+	Summary   *string                  `json:"summary,omitempty"`
+}
+
+// StreamActiveActivityKind defines model for StreamActiveActivity.Kind.
+type StreamActiveActivityKind string
 
 // StreamEvent defines model for StreamEvent.
 type StreamEvent struct {

@@ -1052,6 +1052,10 @@
   let showFloatingDetails = $derived(
     hasActiveSession && layout.canFloatDetails && layout.desktopRightOpen,
   );
+  let hideLiveSubagentAction = $derived(
+    showFloatingDetails ||
+      (!layout.canFloatDetails && layout.rightOpen && inspectorTab === "workspace"),
+  );
   let effectiveSubagentDrawerOpen = $derived(
     hasActiveSession && layout.canFloatDetails && subagentDrawerOpen,
   );
@@ -2432,6 +2436,9 @@
                 optimisticPending={activeOptimisticPending}
                 startupSteps={liveSessionStartupSteps}
                 capabilities={activeNode?.capabilities}
+                getNode={(id) => app.shell.getNode(id)}
+                getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
+                {hideLiveSubagentAction}
                 hidePlanStrip={hasDialogSurface || showFloatingDetails}
                 reserveScrollbarGutter={layout.scrollbarWidth > 0}
                 layoutShiftPx={layout.floatingShiftPx}
@@ -2466,6 +2473,9 @@
             streams={cached.streams}
             sessionStatus={cached.session.status}
             capabilities={activeNode?.capabilities}
+            getNode={(id) => app.shell.getNode(id)}
+            getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
+            hideLiveSubagentAction={true}
             reserveScrollbarGutter={layout.scrollbarWidth > 0}
             isPhone={layout.isPhone}
             defaultActionGroupExpanded={app.preferences.actionGroupDefault === "expanded"}
@@ -2703,6 +2713,9 @@
           session={app.session}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
+          capabilities={activeNode?.capabilities}
+          getNode={(id) => app.shell.getNode(id)}
+          getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
           nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
           {writeDisabledReason}
           sessionChangeRequests={activeChangeRequests}
@@ -2733,7 +2746,9 @@
           dialogStore={app.dialogs}
           composer={app.composer}
           api={app.api}
+          capabilities={activeNode?.capabilities}
           getNode={(id) => app.shell.getNode(id)}
+          getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
           inspector={app.inspector}
           projectCatalog={app.projectCatalog}
           nodeDisplayName={activeNode ? app.preferences.getNodeDisplayName(activeNode) : ""}
@@ -2951,7 +2966,9 @@
                   dialogStore={app.dialogs}
                   composer={app.composer}
                   api={app.api}
+                  capabilities={activeNode?.capabilities}
                   getNode={(id) => app.shell.getNode(id)}
+                  getNodeDisplayName={(node) => app.preferences.getNodeDisplayName(node)}
                   isPhone={layout.isPhone}
                   readingState={app.readingState}
                   active={effectiveSubagentDrawerOpen}

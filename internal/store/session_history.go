@@ -695,7 +695,8 @@ func streamHistoryRows[T any](ctx context.Context, tx *sql.Tx, query string, arg
 const (
 	historyStreamsSQL = `SELECT id, session_id, parent_stream_id, parent_tool_call_id, role,
 		title, harness, model_id, status, started_at, finished_at,
-		target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id FROM streams
+		target_node_id, target_session_id, has_pending_dialog, wake_delivered_turn_id,
+		thinking_level, active_activity_json FROM streams
 		WHERE session_id = ? ORDER BY started_at, id`
 	historyQueueSQL = `SELECT id, session_id, position, intake_command_id, version,
 		text, attachments_json, secret_files_json, origin, state, created_at, updated_at FROM queued_messages
@@ -720,7 +721,8 @@ func scanHistoryStream(rows *sql.Rows, secrets secretProjectionState) (domain.St
 	var r db.Stream
 	if err := rows.Scan(&r.ID, &r.SessionID, &r.ParentStreamID, &r.ParentToolCallID, &r.Role,
 		&r.Title, &r.Harness, &r.ModelID, &r.Status, &r.StartedAt, &r.FinishedAt,
-		&r.TargetNodeID, &r.TargetSessionID, &r.HasPendingDialog, &r.WakeDeliveredTurnID); err != nil {
+		&r.TargetNodeID, &r.TargetSessionID, &r.HasPendingDialog, &r.WakeDeliveredTurnID,
+		&r.ThinkingLevel, &r.ActiveActivityJson); err != nil {
 		return domain.Stream{}, err
 	}
 	st, err := streamFromRow(r)

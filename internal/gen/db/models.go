@@ -354,6 +354,8 @@ type Stream struct {
 	TargetSessionID     string
 	HasPendingDialog    int64
 	WakeDeliveredTurnID string
+	ThinkingLevel       string
+	ActiveActivityJson  string
 }
 
 type StreamEvent struct {

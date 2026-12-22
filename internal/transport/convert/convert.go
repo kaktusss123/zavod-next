@@ -313,6 +313,27 @@ func SessionSummaryToAPI(s domain.SessionSummary) api.SessionSummary {
 	}
 }
 
+func streamActiveActivityToAPI(a *domain.StreamActiveActivity) *api.StreamActiveActivity {
+	if a == nil || a.Kind == "" || a.ID == "" {
+		return nil
+	}
+	var cat *api.ToolCallCategory
+	if a.Category != "" {
+		c := api.ToolCallCategory(a.Category)
+		if c.Valid() {
+			cat = &c
+		}
+	}
+	return &api.StreamActiveActivity{
+		Kind:      api.StreamActiveActivityKind(a.Kind),
+		Id:        a.ID,
+		Name:      strPtr(a.Name),
+		Category:  cat,
+		Summary:   strPtr(a.Summary),
+		StartedAt: a.StartedAt,
+	}
+}
+
 func StreamToAPI(s domain.Stream) api.Stream {
 	return api.Stream{
 		Id:               s.ID,
@@ -323,12 +344,14 @@ func StreamToAPI(s domain.Stream) api.Stream {
 		Title:            s.Title,
 		Harness:          s.Harness,
 		ModelId:          strPtr(s.ModelID),
+		ThinkingLevel:    strPtr(s.ThinkingLevel),
 		Status:           api.StreamStatus(s.Status),
 		StartedAt:        s.StartedAt,
 		FinishedAt:       s.FinishedAt,
 		TargetNodeId:     strPtr(s.TargetNodeID),
 		TargetSessionId:  strPtr(s.TargetSessionID),
 		HasPendingDialog: boolPtr(s.HasPendingDialog),
+		ActiveActivity:   streamActiveActivityToAPI(s.ActiveActivity),
 	}
 }
 

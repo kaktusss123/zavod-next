@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -663,5 +664,204 @@ func TestRestartAndHandoffPreserveExternalSubagentStreams(t *testing.T) {
 	}
 	if gotExt.Status != domain.StreamStatusRunning || !gotExt.HasPendingDialog || gotExt.FinishedAt != nil {
 		t.Fatalf("external stream after handoff = %+v, want running + hasPendingDialog=true", gotExt)
+	}
+}
+
+func TestDriverSinkLinksZavodCreateSessionToolCallToExternalStream(t *testing.T) {
+	ctx := context.Background()
+	st := newMockStore("node-1", "epoch-1")
+
+	var (
+		mu       sync.Mutex
+		lastSink domain.DriverEventSink
+	)
+	drv := &mockDriver{
+		name: "agy",
+		caps: domain.Capabilities{Harness: "agy"},
+		onStart: func(_ context.Context, spec domain.LaunchSpec, spawned func(domain.RuntimeLease) error, sink domain.DriverEventSink) (domain.DriverSession, error) {
+			if err := spawned(domain.RuntimeLease{
+				SessionID:       spec.SessionID,
+				LaunchAttemptID: spec.LaunchAttemptID,
+				PID:             4100,
+				PGID:            4100,
+				StartedAt:       time.Now().UTC(),
+			}); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			lastSink = sink
+			mu.Unlock()
+			return newMockDriverSession(4100, "native-"+spec.SessionID, sink), nil
+		},
+	}
+
+	eng, err := engine.New(engine.Config{
+		Store:         st,
+		Workspace:     &mockWorkspace{},
+		ProcessKiller: &mockKiller{},
+		Drivers:       map[string]domain.HarnessDriver{"agy": drv},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = eng.Shutdown(ctx) }()
+
+	parent := createTestSession(t, eng, "agy")
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+		CommandID: "start-parent",
+		SessionID: parent.ID,
+		Mode:      domain.InputModeSend,
+		Text:      "spawn subagents",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitCondition(t, 2*time.Second, "driver sink ready", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return lastSink != nil
+	})
+	mu.Lock()
+	sink := lastSink
+	mu.Unlock()
+
+	for _, child := range []struct {
+		streamID string
+		sessID   string
+		toolID   string
+		toolName string
+		output   string
+	}{
+		{
+			streamID: "ext:child-raw",
+			sessID:   "child-raw",
+			toolID:   "tc-raw-1",
+			toolName: "zavod/zavod_create_session",
+			output:   `{"nodeId":"local","streamId":"ext:child-raw","kind":"subagent"}`,
+		},
+		{
+			streamID: "ext:child-mcp",
+			sessID:   "child-mcp",
+			toolID:   "tc-mcp-2",
+			toolName: "mcp__zavod__zavod_create_session",
+			output:   `[{"type":"text","text":"{\"nodeId\":\"local\",\"streamId\":\"ext:child-mcp\",\"kind\":\"subagent\"}"}]`,
+		},
+	} {
+		if err := eng.UpsertExternalStream(ctx, domain.Stream{
+			ID:               child.streamID,
+			SessionID:        parent.ID,
+			ParentStreamID:   parent.ID + ":root",
+			ParentToolCallID: child.streamID,
+			Role:             domain.StreamRoleSubagent,
+			Title:            "Worker " + child.sessID,
+			Harness:          "codex",
+			ModelID:          "gpt-5.4",
+			ThinkingLevel:    "high",
+			Status:           domain.StreamStatusRunning,
+			StartedAt:        time.Now().UTC(),
+			TargetNodeID:     "local",
+			TargetSessionID:  child.sessID,
+		}); err != nil {
+			t.Fatalf("UpsertExternalStream(%s): %v", child.streamID, err)
+		}
+
+		rawPayload, err := json.Marshal(domain.ToolCallEventPayload{
+			Kind:       domain.StreamEventKindToolCall,
+			ToolCallID: child.toolID,
+			Name:       child.toolName,
+			Category:   domain.ToolCallCategoryOther,
+			Status:     domain.ToolCallStatusCompleted,
+			Output:     child.output,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sink.OnEvent(ctx, domain.NewStreamEvent{
+			StreamID:    "root",
+			TurnID:      "turn-1",
+			Kind:        domain.StreamEventKindToolCall,
+			PayloadJSON: rawPayload,
+		}); err != nil {
+			t.Fatalf("OnEvent(%s): %v", child.toolID, err)
+		}
+
+		gotStream, err := st.GetSessionStream(ctx, parent.ID, child.streamID)
+		if err != nil {
+			t.Fatalf("GetSessionStream(%s): %v", child.streamID, err)
+		}
+		if gotStream.ParentToolCallID != child.toolID {
+			t.Fatalf("stream %s ParentToolCallID = %q, want %q", child.streamID, gotStream.ParentToolCallID, child.toolID)
+		}
+	}
+
+	// Verify unknown ext stream ID is not linked.
+	unknownPayload, _ := json.Marshal(domain.ToolCallEventPayload{
+		Kind:       domain.StreamEventKindToolCall,
+		ToolCallID: "tc-unknown",
+		Name:       "zavod_create_session",
+		Category:   domain.ToolCallCategoryOther,
+		Status:     domain.ToolCallStatusCompleted,
+		Output:     `{"streamId":"ext:does-not-exist"}`,
+	})
+	if err := sink.OnEvent(ctx, domain.NewStreamEvent{
+		StreamID:    "root",
+		TurnID:      "turn-1",
+		Kind:        domain.StreamEventKindToolCall,
+		PayloadJSON: unknownPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := st.ReadSessionSnapshot(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]domain.ToolCallEventPayload{}
+	for _, ev := range snap.Events {
+		if ev.Kind != domain.StreamEventKindToolCall {
+			continue
+		}
+		var p domain.ToolCallEventPayload
+		if json.Unmarshal(ev.PayloadJSON, &p) == nil {
+			found[p.ToolCallID] = p
+		}
+	}
+	if p := found["tc-raw-1"]; p.ChildStreamID != "ext:child-raw" || p.Category != domain.ToolCallCategorySubagent {
+		t.Fatalf("tc-raw-1 = %+v, want childStreamId=ext:child-raw category=subagent", p)
+	}
+	if p := found["tc-mcp-2"]; p.ChildStreamID != "ext:child-mcp" || p.Category != domain.ToolCallCategorySubagent {
+		t.Fatalf("tc-mcp-2 = %+v, want childStreamId=ext:child-mcp category=subagent", p)
+	}
+	if p := found["tc-unknown"]; p.ChildStreamID != "" {
+		t.Fatalf("tc-unknown unexpectedly linked: %+v", p)
+	}
+
+	// Linking external subagent streams must not leak entries into rt.runningSubagents:
+	// once the external children finish and the parent turn completes, the engine must
+	// become idle for storage maintenance and allow archiving the parent session.
+	doneAt := time.Now().UTC()
+	for _, id := range []string{"ext:child-raw", "ext:child-mcp"} {
+		stRow, gErr := st.GetSessionStream(ctx, parent.ID, id)
+		if gErr != nil {
+			t.Fatalf("GetSessionStream(%s): %v", id, gErr)
+		}
+		stRow.Status = domain.StreamStatusCompleted
+		stRow.FinishedAt = &doneAt
+		if err := eng.UpsertExternalStream(ctx, stRow); err != nil {
+			t.Fatalf("complete external stream %s: %v", id, err)
+		}
+	}
+	emitTurnCompleted(t, sink, parent.ID)
+	waitCondition(t, 2*time.Second, "engine idle after external subagents linked and completed", func() bool {
+		return eng.IsIdleForStorageMaintenance(ctx)
+	})
+	archived := true
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: parent.ID,
+		Archived:  &archived,
+	}); err != nil {
+		t.Fatalf("PatchSession archive parent after linked external subagents: %v", err)
 	}
 }

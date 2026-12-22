@@ -6,6 +6,7 @@
   import type {
     AttachmentRef,
     Capabilities,
+    NodeInfo,
     Session,
     Stream,
     StreamEvent,
@@ -114,6 +115,9 @@
     optimisticPending?: PendingSubmission | null;
     startupSteps?: readonly StartupStep[] | null;
     capabilities?: readonly Capabilities[];
+    getNode?: (nodeId: string) => NodeInfo | undefined;
+    getNodeDisplayName?: (node: NodeInfo) => string;
+    hideLiveSubagentAction?: boolean;
     nested?: boolean;
     compact?: boolean;
     hidePlanStrip?: boolean;
@@ -154,6 +158,9 @@
     optimisticPending = null,
     startupSteps = null,
     capabilities,
+    getNode,
+    getNodeDisplayName,
+    hideLiveSubagentAction = false,
     nested = false,
     compact = false,
     hidePlanStrip = false,
@@ -1105,6 +1112,10 @@
         {readingState}
         {streamAddress}
         {defaultActionGroupExpanded}
+        {capabilities}
+        {getNode}
+        {getNodeDisplayName}
+        {hideLiveSubagentAction}
         {onInspectSubagent}
         {onOpenFileLink}
       />
@@ -1212,6 +1223,10 @@
                 {streamAddress}
                 {defaultActionGroupExpanded}
                 {compact}
+                {capabilities}
+                {getNode}
+                {getNodeDisplayName}
+                {hideLiveSubagentAction}
                 forceUnfold={activeSearchMatch?.turnId === entry.turn.id ||
                   planJumpTurnId === entry.turn.id}
                 onFoldToggle={() => {

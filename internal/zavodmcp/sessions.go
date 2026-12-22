@@ -917,16 +917,17 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 	hasPrompt := strings.TrimSpace(args.Prompt) != ""
 	var streamID string
 	if isSubagent {
-		streamID, err = deps.subagents.RegisterExternalSubagent(
-			ctx,
-			deps.caller.ID,
-			targetNodeID,
-			created.Session.ID,
-			created.Session.Title,
-			created.Session.Harness,
-			args.ParentToolCallID,
-			hasPrompt,
-		)
+		streamID, err = deps.subagents.RegisterExternalSubagent(ctx, domain.ExternalSubagentSpec{
+			ParentSessionID:  deps.caller.ID,
+			TargetNodeID:     targetNodeID,
+			TargetSessionID:  created.Session.ID,
+			Title:            created.Session.Title,
+			Harness:          created.Session.Harness,
+			ModelID:          created.Session.ModelID,
+			ThinkingLevel:    created.Session.ThinkingLevel,
+			ParentToolCallID: args.ParentToolCallID,
+			HasInitialPrompt: hasPrompt,
+		})
 		if err != nil {
 			return mcpCreateSessionResponse{}, fmt.Errorf("created session %s, failed to register parent subagent stream: %w", created.Session.ID, err)
 		}
