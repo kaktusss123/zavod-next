@@ -507,6 +507,75 @@ describe("toolPresentation", () => {
       detail: "code-review",
     });
 
+    // Codex deferred read (rawArguments omitted during history replay) unwraps shell wrapper cleanly.
+    const codexDeferredSkill = makeTool({
+      category: "read",
+      name: "bash",
+      cwd: "/Users/dev/repos/zavod-next",
+      detailsDeferred: true,
+      summary: "/bin/zsh -lc \"sed -n '1,120p' /Users/dev/.codex/skills/code-review/SKILL.md\"",
+    });
+    expect(extractSkillRead(codexDeferredSkill)).toEqual({
+      name: "code-review",
+      rawPath: "/Users/dev/.codex/skills/code-review/SKILL.md",
+      displayPath: "~/.codex/skills/code-review/SKILL.md",
+    });
+    const codexDeferredStation = formatToolStation(codexDeferredSkill);
+    expect(codexDeferredStation.verb).toBe("SKILL");
+    expect(codexDeferredStation.fullTooltip).toBe("~/.codex/skills/code-review/SKILL.md");
+
+    // Codex listFiles on a SKILL.md path (with or without rawArguments) stays ordinary READ.
+    const codexListFilesWithArgs = makeTool({
+      category: "read",
+      name: "bash",
+      summary: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+      rawArguments: JSON.stringify({
+        command: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+        actions: [
+          {
+            type: "listFiles",
+            command: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+            path: "/Users/dev/.codex/skills/code-review/SKILL.md",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexListFilesWithArgs)).toBeNull();
+    expect(resolveToolDisplayCategory(codexListFilesWithArgs)).toBe("read");
+
+    const codexListFilesDeferred = makeTool({
+      category: "read",
+      name: "bash",
+      detailsDeferred: true,
+      summary: "ls /Users/dev/.codex/skills/code-review/SKILL.md",
+    });
+    expect(extractSkillRead(codexListFilesDeferred)).toBeNull();
+    expect(resolveToolDisplayCategory(codexListFilesDeferred)).toBe("read");
+
+    // Codex multi-action bash command starting with SKILL.md must NOT collapse into a single SKILL read.
+    const codexMultiActionBash = makeTool({
+      category: "bash",
+      name: "bash",
+      summary: "cat /Users/dev/.codex/skills/a/SKILL.md && rg foo src/",
+      rawArguments: JSON.stringify({
+        command: "cat /Users/dev/.codex/skills/a/SKILL.md && rg foo src/",
+        actions: [
+          {
+            type: "read",
+            command: "cat /Users/dev/.codex/skills/a/SKILL.md",
+            path: "/Users/dev/.codex/skills/a/SKILL.md",
+          },
+          {
+            type: "search",
+            command: "rg foo src/",
+            query: "foo",
+          },
+        ],
+      }),
+    });
+    expect(extractSkillRead(codexMultiActionBash)).toBeNull();
+    expect(resolveToolDisplayCategory(codexMultiActionBash)).not.toBe("skill");
+
     // Shell bash read of SKILL.md (including cd + relative SKILL.md and pipe into head).
     const bashSkill = makeTool({
       category: "bash",
@@ -568,7 +637,7 @@ describe("toolPresentation", () => {
     expect(formatActiveActionCaption(refRead)).toEqual({ verb: "Читаю", detail: "workflow.md" });
   });
 
-  it("batches consecutive skill reads separately from ordinary reads and formats inline O1 action group summaries", () => {
+  it("batches consecutive skill reads separately from ordinary reads and formats inline action group summaries", () => {
     const actions: XRayActionItem[] = [
       makeTool({
         id: "s1",
@@ -659,6 +728,26 @@ describe("toolPresentation", () => {
     expect(formatActionGroupSummary(lateBashSkill, "")).toBe(
       "4 шага · bash, read, search, skill (simple-design)",
     );
+
+    // Non-zero exitCode on a completed bash skill read must not collapse into a neutral skill_batch.
+    const nonZeroSkillBatch: XRayActionItem[] = [
+      makeTool({
+        id: "ok-s1",
+        category: "bash",
+        name: "bash",
+        summary: "cat ~/.agents/skills/simple-design/SKILL.md",
+        exitCode: 0,
+      }),
+      makeTool({
+        id: "bad-s2",
+        category: "bash",
+        name: "bash",
+        summary: "cat ~/.agents/skills/code-review/SKILL.md",
+        exitCode: 2,
+      }),
+    ];
+    expect(groupExpandedActions(nonZeroSkillBatch)).toHaveLength(2);
+    expect(groupExpandedActions(nonZeroSkillBatch).every((e) => e.kind === "action")).toBe(true);
 
     expect(formatRussianSkillCount(1)).toBe("1 скилл");
     expect(formatRussianSkillCount(2)).toBe("2 скилла");

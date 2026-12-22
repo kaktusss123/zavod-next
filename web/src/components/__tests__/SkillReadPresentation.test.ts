@@ -111,7 +111,7 @@ describe("Skill read presentation in TurnCard", () => {
     });
     flushSync();
 
-    // Collapsed action group shows inline skill names (O1).
+    // Collapsed action group shows loaded skill names inline.
     const stripLabel = target.querySelector<HTMLElement>(".zavod-strip-label");
     expect(stripLabel?.textContent?.trim()).toBe(
       "5 шагов · skill (system-understanding, simple-design, interface-design), read, search",

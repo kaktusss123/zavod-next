@@ -1601,6 +1601,13 @@ export function parseSkillPath(rawPath: string): SkillReadInfo | null {
   const safe = collapseWs(redactSecretsInSummary(rawPath));
   let cleaned = safe.replace(FILE_PREFIX_RE, "").trim();
   cleaned = cleaned.replace(/^["'`]+|["'`]+$/g, "").trim().replace(/\\/g, "/");
+  if (
+    SHELL_WRAPPER_RE.test(cleaned) ||
+    /[\n|;&`<>"]/.test(cleaned) ||
+    /'[^']*'/.test(cleaned)
+  ) {
+    return null;
+  }
   const match = SKILL_PATH_RE.exec(cleaned);
   if (!match) return null;
   const name = match[1]?.trim() ?? "";
@@ -1616,30 +1623,45 @@ export function parseSkillPath(rawPath: string): SkillReadInfo | null {
   };
 }
 
-function extractCodexReadActionPath(
-  rawArguments: string | undefined,
-  fallbackCwd?: string,
-): string | null {
-  if (!rawArguments || !SKILL_MD_HINT_RE.test(rawArguments)) return null;
+function parseRawArgsObject(rawArguments: string | undefined): Record<string, unknown> | null {
+  if (!rawArguments) return null;
+  const trimmed = rawArguments.trim();
+  if (!trimmed.startsWith("{")) return null;
   try {
-    const parsed: unknown = JSON.parse(rawArguments);
+    const parsed: unknown = JSON.parse(trimmed);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const rec = parsed as Record<string, unknown>;
-    const cwd = typeof rec.cwd === "string" && rec.cwd.trim() ? rec.cwd.trim() : fallbackCwd;
-    if (Array.isArray(rec.actions) && rec.actions.length === 1) {
-      const action = rec.actions[0];
-      if (action && typeof action === "object" && !Array.isArray(action)) {
-        const actionRec = action as Record<string, unknown>;
-        if (actionRec.type === "read" && typeof actionRec.path === "string" && actionRec.path.trim()) {
-          return resolveRelativePath(cwd, actionRec.path.trim());
-        }
-      }
-    }
+    return parsed as Record<string, unknown>;
   } catch {
     return null;
   }
+}
+
+function extractObjectStringOrArgv(
+  rec: Record<string, unknown> | null,
+  keys: readonly string[],
+): string | null {
+  if (!rec) return null;
+  for (const key of keys) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+    if (Array.isArray(val) && val.length > 0 && val.every((x) => typeof x === "string")) {
+      const arr = val as string[];
+      if (
+        arr.length >= 3 &&
+        /^(?:\/[^\s]+\/)?(?:ba|z|da|k|a)?sh$/.test(arr[0] ?? "") &&
+        /^-[A-Za-z]*c[A-Za-z]*$/.test(arr[1] ?? "") &&
+        (arr[2] ?? "").trim()
+      ) {
+        return arr[2]!.trim();
+      }
+      const joined = arr.join(" ").trim();
+      if (joined) return joined;
+    }
+  }
   return null;
 }
+
+const SHELL_TOOL_NAMES = new Set(["bash", "shell", "sh", "run_command"]);
 
 function extractShellSkillReadPath(rawCommand: string, cwd?: string): string | null {
   if (!rawCommand || !SKILL_MD_HINT_RE.test(rawCommand)) return null;
@@ -1740,14 +1762,52 @@ export function extractSkillRead(tool: XRayToolCall): SkillReadInfo | null {
   const cached = skillReadByTool.get(tool);
   if (cached !== undefined) return cached;
 
-  let result: SkillReadInfo | null = null;
-  const codexPath = extractCodexReadActionPath(tool.rawArguments, tool.cwd);
-  if (codexPath) {
-    result = parseSkillPath(codexPath);
+  const hasHint =
+    (tool.summary !== undefined && SKILL_MD_HINT_RE.test(tool.summary)) ||
+    (tool.rawArguments !== undefined && SKILL_MD_HINT_RE.test(tool.rawArguments));
+  if (!hasHint) {
+    skillReadByTool.set(tool, null);
+    return null;
   }
 
-  if (!result && tool.category === "read") {
-    const argPath = extractRawArgField(tool.rawArguments, [
+  let result: SkillReadInfo | null = null;
+  const rec = parseRawArgsObject(tool.rawArguments);
+  const effectiveCwd =
+    rec && typeof rec.cwd === "string" && rec.cwd.trim() ? rec.cwd.trim() : tool.cwd;
+
+  // Codex commandExecution payloads include structured `actions`. A command with
+  // multiple actions or a non-read action (e.g. `listFiles`) is never a single skill read.
+  if (rec && Array.isArray(rec.actions) && rec.actions.length > 0) {
+    if (rec.actions.length === 1) {
+      const action = rec.actions[0];
+      if (action && typeof action === "object" && !Array.isArray(action)) {
+        const actionRec = action as Record<string, unknown>;
+        if (actionRec.type === "read") {
+          if (typeof actionRec.path === "string" && actionRec.path.trim()) {
+            result = parseSkillPath(resolveRelativePath(effectiveCwd, actionRec.path.trim()));
+          } else if (typeof actionRec.command === "string" && actionRec.command.trim()) {
+            const shellPath = extractShellSkillReadPath(actionRec.command.trim(), effectiveCwd);
+            if (shellPath) result = parseSkillPath(shellPath);
+          }
+        }
+      }
+    }
+    skillReadByTool.set(tool, result);
+    return result;
+  }
+
+  if (tool.category === "bash" || SHELL_TOOL_NAMES.has(tool.name.toLowerCase())) {
+    const cmd =
+      extractObjectStringOrArgv(rec, ["command", "cmd", "CommandLine", "script", "argv"]) ??
+      (tool.summary?.trim() || null);
+    if (cmd) {
+      const shellPath = extractShellSkillReadPath(cmd, effectiveCwd);
+      if (shellPath) {
+        result = parseSkillPath(shellPath);
+      }
+    }
+  } else {
+    const argPath = extractObjectStringOrArgv(rec, [
       "path",
       "file_path",
       "filePath",
@@ -1757,7 +1817,7 @@ export function extractSkillRead(tool: XRayToolCall): SkillReadInfo | null {
     if (argPath) {
       result =
         parseSkillPath(argPath) ??
-        parseSkillPath(resolveRelativePath(tool.cwd, argPath));
+        parseSkillPath(resolveRelativePath(effectiveCwd, argPath));
     }
     if (!result && tool.summary) {
       const strippedSummary = tool.summary
@@ -1768,30 +1828,7 @@ export function extractSkillRead(tool: XRayToolCall): SkillReadInfo | null {
         .trim();
       result =
         parseSkillPath(strippedSummary) ??
-        parseSkillPath(resolveRelativePath(tool.cwd, strippedSummary));
-      if (!result) {
-        const shellPath = extractShellSkillReadPath(tool.summary, tool.cwd);
-        if (shellPath) result = parseSkillPath(shellPath);
-      }
-    }
-    if (!result && tool.rawArguments) {
-      const cmd = extractRawArgField(tool.rawArguments, [
-        "command",
-        "cmd",
-        "CommandLine",
-        "script",
-        "argv",
-      ]);
-      if (cmd) {
-        const shellPath = extractShellSkillReadPath(cmd, tool.cwd);
-        if (shellPath) result = parseSkillPath(shellPath);
-      }
-    }
-  } else if (!result) {
-    const rawCmd = resolveToolRawInput(tool);
-    const shellPath = extractShellSkillReadPath(rawCmd, tool.cwd);
-    if (shellPath) {
-      result = parseSkillPath(shellPath);
+        parseSkillPath(resolveRelativePath(effectiveCwd, strippedSummary));
     }
   }
 
@@ -2431,6 +2468,7 @@ function isGroupableToolBase(action: XRayActionItem): action is XRayToolCall {
     action.kind === "tool_call" &&
     action.status === "completed" &&
     !action.error &&
+    (action.exitCode === undefined || action.exitCode === 0) &&
     !action.childStreamId &&
     !action.secretFile
   );
