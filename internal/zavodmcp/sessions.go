@@ -848,17 +848,17 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 		requestedMode == "" &&
 		strings.TrimSpace(deps.caller.PermissionMode) == ""
 	if !sameLocalDefault {
-		if requestedMode == "" {
-			if len(targetCaps.PermissionModes) > 0 {
-				if strings.TrimSpace(targetCaps.DefaultPermissionMode) == "" ||
-					domain.PermissionModeExceeds("", targetCaps, deps.caller.PermissionMode, callerCaps) {
-					requestedMode = domain.ResolveHandoffPermissionMode("", deps.caller.PermissionMode, callerCaps, targetCaps)
+		if requestedMode == "" && len(targetCaps.PermissionModes) > 0 {
+			if strings.TrimSpace(targetCaps.DefaultPermissionMode) == "" ||
+				domain.PermissionModeExceeds("", targetCaps, deps.caller.PermissionMode, callerCaps) {
+				callerEffectiveMode := strings.TrimSpace(deps.caller.PermissionMode)
+				if callerEffectiveMode == "" {
+					callerEffectiveMode = strings.TrimSpace(callerCaps.DefaultPermissionMode)
 				}
-			} else if strings.EqualFold(targetCaps.Harness, deps.caller.Harness) {
-				requestedMode = strings.TrimSpace(deps.caller.PermissionMode)
+				requestedMode = domain.ResolveHandoffPermissionMode("", callerEffectiveMode, callerCaps, targetCaps)
 			}
 		}
-		if requestedMode != "" && len(targetCaps.PermissionModes) > 0 && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
+		if requestedMode != "" && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
 			return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported permissionMode %q for harness %q", domain.ErrBadRequest, requestedMode, harness)
 		}
 		if domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {

@@ -642,6 +642,14 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 	}); !strings.Contains(strings.ToLower(piErr), "forbidden") && !strings.Contains(strings.ToLower(piErr), "permission") {
 		t.Fatalf("read-only -> pi error = %q, want forbidden", piErr)
 	}
+	for _, fakeMode := range []string{"read-only", "plan"} {
+		if piErr := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+			"harness":        "pi",
+			"permissionMode": fakeMode,
+		}); !strings.Contains(strings.ToLower(piErr), "unsupported") && !strings.Contains(strings.ToLower(piErr), "forbidden") {
+			t.Fatalf("read-only -> pi mode=%q error = %q, want unsupported/forbidden", fakeMode, piErr)
+		}
+	}
 	var clampedResp struct {
 		Session struct {
 			ID string `json:"id"`
@@ -692,6 +700,32 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
 		t.Fatalf("empty-default caller -> pi error = %q, want forbidden", errMsg)
 	}
+	roBridge.SetRouter(&fakeRemoteRouter{
+		SessionRouter: srv.NodeRouter,
+		remoteNode: domain.NodeInfo{
+			NodeID:                   "unprobed-remote",
+			State:                    domain.NodeStateOnline,
+			SupportsSubagentSessions: true,
+			Capabilities: []domain.Capabilities{{
+				Harness:      "codex",
+				Availability: domain.HarnessUnverified,
+			}},
+		},
+	})
+	if errMsg := callMCPError(t, ctx, defaultClient, "zavod_create_session", map[string]any{
+		"nodeId":  "unprobed-remote",
+		"harness": "codex",
+	}); !strings.Contains(strings.ToLower(errMsg), "forbidden") && !strings.Contains(strings.ToLower(errMsg), "permission") {
+		t.Fatalf("empty-default caller -> unprobed remote codex error = %q, want forbidden", errMsg)
+	}
+	if errMsg := callMCPError(t, ctx, roClient, "zavod_create_session", map[string]any{
+		"nodeId":         "unprobed-remote",
+		"harness":        "codex",
+		"permissionMode": "plan",
+	}); !strings.Contains(strings.ToLower(errMsg), "unsupported") && !strings.Contains(strings.ToLower(errMsg), "forbidden") {
+		t.Fatalf("read-only caller -> unprobed remote codex plan error = %q, want unsupported/forbidden", errMsg)
+	}
+	roBridge.SetRouter(srv.NodeRouter)
 
 	// 3c. Explicit on-request caller is blocked from escaping into unprompted pi; never and pi callers may spawn pi.
 	onReqRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{

@@ -144,6 +144,10 @@ func lookupPermissionModeKind(mode string, caps Capabilities) (PermissionModeKin
 	}
 }
 
+func isReadyModeLessCaps(caps Capabilities) bool {
+	return len(caps.PermissionModes) == 0 && (caps.Availability == "" || caps.Availability == HarnessReady)
+}
+
 // PermissionModeExceeds reports whether targetMode on targetCaps represents a
 // more permissive (or unprovably safe) execution policy than sourceMode on sourceCaps.
 func PermissionModeExceeds(
@@ -160,19 +164,32 @@ func PermissionModeExceeds(
 	if effectiveSource == "" {
 		effectiveSource = strings.TrimSpace(sourceCaps.DefaultPermissionMode)
 	}
+	sameHarness := targetCaps.Harness != "" && strings.EqualFold(targetCaps.Harness, sourceCaps.Harness)
+	sourceKind, hasSource := lookupPermissionModeKind(effectiveSource, sourceCaps)
 
-	// Reject explicit modes not advertised by a harness that declares its supported modes.
-	if effectiveTarget != "" && len(targetCaps.PermissionModes) > 0 && !slices.Contains(targetCaps.PermissionModes, effectiveTarget) {
+	// Mode-less or unprobed target: cannot prove any explicit permissionMode is enforced,
+	// and omitted mode is treated as unrestricted unless both sides are ready mode-less
+	// same-harness (e.g., pi -> pi) or the caller is already proven unrestricted.
+	if len(targetCaps.PermissionModes) == 0 {
+		if effectiveTarget != "" || targetCaps.Harness == "" {
+			return true
+		}
+		if sameHarness && effectiveSource == "" && isReadyModeLessCaps(sourceCaps) && isReadyModeLessCaps(targetCaps) {
+			return false
+		}
+		return !hasSource || sourceKind != PermissionModeKindUnrestricted
+	}
+
+	// Target declares supported modes: require an explicit or default mode from its allowlist.
+	if effectiveTarget == "" || !slices.Contains(targetCaps.PermissionModes, effectiveTarget) {
 		return true
 	}
 
 	// Identical literal mode on the same harness never escalates (also covers test/custom modes).
-	sameHarness := targetCaps.Harness != "" && strings.EqualFold(targetCaps.Harness, sourceCaps.Harness)
-	if sameHarness && effectiveTarget == effectiveSource && (effectiveTarget != "" || len(targetCaps.PermissionModes) == 0) {
+	if sameHarness && effectiveTarget == effectiveSource {
 		return false
 	}
 
-	sourceKind, hasSource := lookupPermissionModeKind(effectiveSource, sourceCaps)
 	targetKind, hasTarget := lookupPermissionModeKind(effectiveTarget, targetCaps)
 	if hasSource && hasTarget {
 		if targetKind == PermissionModeKindZavodAutoApprove && sourceKind != PermissionModeKindZavodAutoApprove {
@@ -184,17 +201,11 @@ func PermissionModeExceeds(
 			return targetRank > sourceRank
 		}
 	}
-	// Downgrading to a rank-0 read-only/plan mode never escalates privileges.
+	// Downgrading to a rank-0 read-only/plan mode advertised by target never escalates privileges.
 	if hasTarget {
 		if targetRank, ok := permissionModeStrictnessRank(targetKind); ok && targetRank == 0 {
 			return false
 		}
-	}
-
-	// Target declares no permission modes (unprompted harness such as pi, or unprobed):
-	// treat as unrestricted so only callers already proven unrestricted may cross into it.
-	if len(targetCaps.PermissionModes) == 0 && effectiveTarget == "" && targetCaps.Harness != "" {
-		return !hasSource || sourceKind != PermissionModeKindUnrestricted
 	}
 
 	// Fail closed whenever the target policy cannot be proven <= source policy.

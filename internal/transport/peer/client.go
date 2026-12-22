@@ -345,6 +345,9 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 
 	var remoteInfo domain.NodeInfo
 	hasRemoteInfo := ackInfo.NodeInfo != nil
+	c.mu.Lock()
+	expectedHubID := c.expectedHubNodeID
+	c.mu.Unlock()
 	if hasRemoteInfo {
 		remoteInfo = *ackInfo.NodeInfo
 		remoteInfo.NodeID = strings.TrimSpace(remoteInfo.NodeID)
@@ -357,13 +360,10 @@ func (c *Client) connectAndServe(ctx context.Context) error {
 			_ = conn.Close(websocket.StatusPolicyViolation, "cannot connect a node to itself")
 			return fmt.Errorf("%w: cannot connect a node to itself", domain.ErrBadRequest)
 		}
-		c.mu.Lock()
-		expectedHubID := c.expectedHubNodeID
-		c.mu.Unlock()
-		if expectedHubID != "" && remoteInfo.NodeID != expectedHubID {
-			_ = conn.Close(websocket.StatusPolicyViolation, "remote node id mismatch")
-			return fmt.Errorf("%w: remote hub advertised nodeId %q, expected %q", domain.ErrForbidden, remoteInfo.NodeID, expectedHubID)
-		}
+	}
+	if expectedHubID != "" && (!hasRemoteInfo || remoteInfo.NodeID != expectedHubID) {
+		_ = conn.Close(websocket.StatusPolicyViolation, "remote node id mismatch")
+		return fmt.Errorf("%w: remote hub advertised nodeId %q, expected %q", domain.ErrForbidden, remoteInfo.NodeID, expectedHubID)
 	}
 
 	commitRemoteInfo := func() {
