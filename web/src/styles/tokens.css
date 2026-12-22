@@ -112,6 +112,9 @@
   --zavod-status-danger-soft: rgba(235, 116, 108, 0.12);
   --zavod-status-danger-border: rgba(235, 116, 108, 0.27);
 
+  /* Merged PR/MR signal lamp (distinct from open green and outcome blue) */
+  --zavod-status-merged: #a990ef;
+
   /* Keyboard focus ring (soft muted ochre) */
   --zavod-focus-ring: #e5c284;
 
@@ -242,6 +245,8 @@
   --color-status-danger-text: var(--zavod-status-danger-text);
   --color-status-danger-soft: var(--zavod-status-danger-soft);
   --color-status-danger-border: var(--zavod-status-danger-border);
+
+  --color-status-merged: var(--zavod-status-merged);
 
   --color-diff-add-bg: var(--zavod-diff-add-bg);
   --color-diff-add-text: var(--zavod-diff-add-text);

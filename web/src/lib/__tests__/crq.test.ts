@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  crqCIColorClass,
+  crqStateColorClass,
   formatChangeRequestKind,
   formatChangeRequestNumber,
   formatRefreshChangeRequestsLabel,
@@ -124,5 +126,20 @@ describe("crq helpers", () => {
     expect(formatRefreshChangeRequestsLabel([gh1])).toBe("Обновить PR и CI");
     expect(formatRefreshChangeRequestsLabel([gl1])).toBe("Обновить MR и CI");
     expect(formatRefreshChangeRequestsLabel([gh1, gl1])).toBe("Обновить CRQ и CI");
+  });
+
+  it("maps CRQ and CI states to saturated lamp tokens with distinct merged color", () => {
+    expect(crqStateColorClass("open")).toBe("text-status-running");
+    expect(crqStateColorClass("merged")).toBe("text-status-merged");
+    expect(crqStateColorClass("draft")).toBe("text-status-warning");
+    expect(crqStateColorClass("closed")).toBe("text-status-danger");
+    expect(crqStateColorClass("unknown")).toBe("text-text-secondary");
+
+    expect(crqCIColorClass("passed")).toBe("text-status-running");
+    expect(crqCIColorClass("failed")).toBe("text-status-danger");
+    expect(crqCIColorClass("running")).toBe("text-status-warning");
+    expect(crqCIColorClass("pending")).toBe("text-status-warning");
+    expect(crqCIColorClass("none")).toBe("text-text-secondary");
+    expect(crqCIColorClass("unknown")).toBe("text-text-secondary");
   });
 });
