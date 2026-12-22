@@ -3126,10 +3126,16 @@ type InputReceipt struct {
 
 // JiraIssue defines model for JiraIssue.
 type JiraIssue struct {
+	// Assignee Display name of the current assignee, when known
+	Assignee *string `json:"assignee,omitempty"`
+
 	// Description Present for a direct lookup even when the issue has no description
 	Description *string `json:"description,omitempty"`
 	Key         string  `json:"key"`
-	Status      string  `json:"status"`
+
+	// Mine True when the issue is assigned to the authenticated Jira user
+	Mine   *bool  `json:"mine,omitempty"`
+	Status string `json:"status"`
 
 	// StatusCategory Jira status category key such as new, indeterminate, or done
 	StatusCategory *string `json:"statusCategory,omitempty"`

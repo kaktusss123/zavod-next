@@ -63,6 +63,8 @@ type JiraIssue struct {
 	URL            string  `json:"url"`
 	Status         string  `json:"status"`
 	StatusCategory string  `json:"statusCategory,omitempty"`
+	Assignee       string  `json:"assignee,omitempty"`
+	Mine           bool    `json:"mine,omitempty"`
 	Description    *string `json:"description,omitempty"`
 }
 

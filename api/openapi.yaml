@@ -6170,6 +6170,12 @@ components:
         statusCategory:
           type: string
           description: Jira status category key such as new, indeterminate, or done
+        assignee:
+          type: string
+          description: Display name of the current assignee, when known
+        mine:
+          type: boolean
+          description: True when the issue is assigned to the authenticated Jira user
         description:
           type: string
           description: Present for a direct lookup even when the issue has no description

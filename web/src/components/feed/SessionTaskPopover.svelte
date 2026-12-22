@@ -146,7 +146,7 @@
           }}
           data-testid="session-task-popover"
           style="z-index: var(--zavod-z-menu);"
-          class="z-[var(--zavod-z-menu)] flex w-[min(372px,calc(100vw-16px))] max-h-[min(460px,calc(100dvh-24px))] flex-col overflow-hidden rounded-[0.8125rem] border border-border-default bg-[#151513] text-text-primary shadow-[0_12px_36px_rgba(0,0,0,0.48),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          class="z-[var(--zavod-z-menu)] flex w-[min(372px,calc(100vw-16px))] max-h-[min(460px,calc(100dvh-24px))] flex-col overflow-hidden rounded-[0.75rem] border border-border-default bg-bg-panel text-text-primary shadow-[0_12px_36px_rgba(0,0,0,0.48),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
         >
           {#if task}
             <div class="stpCurrent">
@@ -205,7 +205,6 @@
                   api={atlassian}
                   {nodeId}
                   mode="session-task"
-                  hideFooter={true}
                   currentTaskKey={task?.key ?? null}
                   onSelectTask={(next) => void commit(next)}
                   onNotConnected={() => {
@@ -219,14 +218,6 @@
                 />
               {/key}
             </div>
-            {#if onOpenJiraSettings && nodeId}
-              <div class="stpModeBar">
-                <button type="button" class="stpSettingsLink" onclick={handleOpenJiraSettings}>
-                  <Icon name="settings" size={12} />
-                  <span>Настройки Jira</span>
-                </button>
-              </div>
-            {/if}
           {:else}
             <div class="stpDisconnected">
               <p class="stpDisconnectedText">
@@ -257,8 +248,8 @@
     flex-direction: column;
     gap: 0.25rem;
     padding: 0.5625rem 0.75rem;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.08);
-    background: #10100f;
+    border-bottom: 1px solid var(--zavod-border-subtle);
+    background: var(--zavod-bg-field);
   }
 
   .stpCurrentTop {
@@ -331,11 +322,11 @@
 
   .stpDetectedNote {
     padding: 0.4375rem 0.75rem;
-    border-bottom: 1px solid rgba(240, 236, 224, 0.08);
-    background: #10100f;
+    border-bottom: 1px solid var(--zavod-border-subtle);
+    background: var(--zavod-bg-field);
     font-size: 0.71875rem;
     line-height: 1.4;
-    color: #9c9b95;
+    color: var(--zavod-text-muted);
   }
 
   .stpError {
@@ -352,36 +343,8 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    max-height: 22rem;
-    padding: 0.5rem 0.5rem 0.25rem;
-  }
-
-  .stpModeBar {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 0.5rem;
-    padding: 0.375rem 0.75rem 0.5rem;
-    border-top: 1px solid rgba(240, 236, 224, 0.08);
-  }
-
-  .stpSettingsLink {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    border: 0;
-    border-radius: 0.3125rem;
-    padding: 0.125rem 0.375rem;
-    background: transparent;
-    color: #9c9b95;
-    font: inherit;
-    font-size: 0.71875rem;
-    cursor: pointer;
-  }
-
-  .stpSettingsLink:hover {
-    background: #282828;
-    color: #eeeeee;
+    max-height: 24.5rem;
+    padding: 0.5rem 0.5rem 0.375rem;
   }
 
   .stpDisconnected {
