@@ -355,7 +355,7 @@
       disabled={taskDisabled}
       data-testid="draft-task"
       aria-label={`Задача сессии: ${draftTask.key}`}
-      class="inline-flex max-w-[12.5rem] shrink-0 items-center gap-1.5 rounded-l-[0.4375rem] bg-transparent pl-2 pr-1.5 text-[0.75rem] leading-[1.125rem] text-text-primary transition-colors hover:bg-bg-active data-[state=open]:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+      class="inline-flex max-w-[12.5rem] shrink-0 items-center gap-1.5 rounded-l-[0.4375rem] bg-transparent pl-2 pr-1.5 text-xs leading-[1.125rem] text-text-primary transition-colors hover:bg-bg-active data-[state=open]:bg-bg-active disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
         ? 'min-h-[2rem] pl-2.5'
         : 'min-h-[1.75rem]'}"
     >
@@ -364,7 +364,7 @@
       {:else}
         <Icon name="circle-dot" size={12} class="shrink-0 text-accent" />
       {/if}
-      <span class="truncate font-mono text-[0.72rem]">{draftTask.key}</span>
+      <span class="truncate font-mono text-xs">{draftTask.key}</span>
     </button>
   {:else}
     <button
@@ -374,9 +374,9 @@
       disabled={taskDisabled}
       data-testid="draft-task"
       aria-label={jiraNeedsConnect ? "Подключить Jira" : "Прикрепить задачу сессии"}
-      class="inline-flex max-w-full shrink-0 items-center justify-center rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
-        ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
-        : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
+      class="inline-flex max-w-full shrink-0 items-center justify-center rounded-md transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+        ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.8125rem] leading-[1.125rem] text-text-secondary'
+        : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.8125rem] leading-[1.125rem] text-text-secondary'}"
     >
       <Icon name="circle-dot" size={13} class="shrink-0" />
       <span class="truncate">{jiraNeedsConnect ? "Подключить Jira" : "Задача"}</span>
@@ -405,27 +405,27 @@
       : hasSelected
         ? `Проекты сессии: ${formatProjectsSummary(selectedEffectivePaths)}`
         : "Выбрать проекты сессии"}
-    class="relative inline-flex max-w-full shrink-0 items-center justify-center overflow-hidden rounded-[0.4375rem] transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {primaryCloneJob
+    class="relative inline-flex max-w-full shrink-0 items-center justify-center overflow-hidden rounded-md transition-colors hover:bg-bg-active hover:text-text-primary data-[state=open]:bg-bg-active data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {primaryCloneJob
       ? isPhone
         ? 'min-h-[44px] border px-2.5 text-text-primary ' +
           (primaryCloneJob.state === 'failed'
             ? 'border-status-danger/40 bg-status-danger-soft'
             : primaryCloneStalled || primaryCloneNodeOffline
-              ? 'border-status-warning/40 bg-[#1e1b16]'
+              ? 'border-status-warning/40 bg-status-warning-soft'
               : 'border-accent/35 bg-bg-surface')
         : 'min-h-[1.75rem] border px-2 text-text-primary ' +
           (primaryCloneJob.state === 'failed'
             ? 'border-status-danger/40 bg-status-danger-soft'
             : primaryCloneStalled || primaryCloneNodeOffline
-              ? 'border-status-warning/40 bg-[#1e1b16]'
+              ? 'border-status-warning/40 bg-status-warning-soft'
               : 'border-accent/35 bg-bg-surface')
       : hasSelected
         ? isPhone
           ? 'min-h-[44px] min-w-[44px] px-2.5 text-text-muted'
           : 'h-7 w-7 text-text-muted'
         : isPhone
-          ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.78125rem] leading-[1.125rem] text-text-secondary'
-          : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.78125rem] leading-[1.125rem] text-text-secondary'}"
+          ? 'min-h-[44px] gap-1.5 px-2.5 text-[0.8125rem] leading-[1.125rem] text-text-secondary'
+          : 'min-h-[1.75rem] gap-1.5 px-2 text-[0.8125rem] leading-[1.125rem] text-text-secondary'}"
   >
     {#if primaryCloneJob}
       <ProjectCloneTriggerIndicator
@@ -455,7 +455,7 @@
         data-project-path={item.path}
         aria-label="Добавить проект {label}"
         onclick={() => handleToggleDraftPath(item.path, true)}
-        class="relative inline-flex max-w-[11.25rem] items-center gap-1 rounded-[0.375rem] bg-transparent px-2 text-[0.72rem] leading-[1.125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+        class="relative inline-flex max-w-[11.25rem] items-center gap-1 rounded-md bg-transparent px-2 text-xs leading-[1.125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
           ? 'min-h-[2rem] before:absolute before:-inset-y-1.5 before:inset-x-0'
           : 'h-6'}"
       >
@@ -494,7 +494,7 @@
                 data-testid="draft-node"
                 aria-label={nodeAriaLabel}
                 onkeydown={(e) => handleNodeTriggerKeydown(e, triggerOnKeydown)}
-                class="inline-flex max-w-full items-center gap-1.5 rounded-[0.4375rem] px-2 text-[0.78125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-active data-[state=open]:bg-bg-active disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
+                class="inline-flex max-w-full items-center gap-1.5 rounded-md px-2 text-[0.8125rem] leading-[1.125rem] font-normal transition-colors hover:bg-bg-active data-[state=open]:bg-bg-active disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {isPhone
                   ? 'min-h-[44px]'
                   : 'min-h-[1.75rem]'} {nodeIsOffline
                   ? 'text-status-warning'
@@ -535,9 +535,9 @@
               onkeydown={handleNodeMenuKeydown}
               data-testid="draft-node-menu"
               style="z-index: var(--zavod-z-menu);"
-              class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-[0.8125rem] border border-border-default bg-[#151513] p-[0.3125rem] text-text-primary shadow-[0_12px_36px_rgba(0,0,0,0.48),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+              class="z-[var(--zavod-z-menu)] w-[min(288px,calc(100vw-16px))] max-h-[min(320px,calc(100dvh-24px))] overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-surface p-[0.3125rem] text-text-primary shadow-popover focus:outline-none"
             >
-              <div class="px-2.5 py-1.5 text-[0.75rem] font-normal text-text-muted">
+              <div class="px-2.5 py-1.5 text-xs font-normal text-text-muted">
                 Машина запуска
               </div>
               {#if !nodesLoaded && nodesLoading}
@@ -558,7 +558,7 @@
               {:else}
                 <div class="space-y-0.5">
                   {#if effectiveNodeId && !selectedNode}
-                    <div class="flex items-start gap-2 rounded-[0.5rem] bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
+                    <div class="flex items-start gap-2 rounded-lg bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning">
                       <Icon name="wifi-off" size={13} class="mt-0.5 shrink-0" />
                       <span class="min-w-0 break-all">Недоступна ({effectiveNodeId})</span>
                     </div>
@@ -577,7 +577,7 @@
                       aria-label={duplicate
                         ? `${node.name}, ID ${node.nodeId}${offline ? " (не в сети)" : ""}`
                         : `${node.name}${offline ? " (не в сети)" : ""}`}
-                      class="flex w-full items-start justify-between gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5625rem] text-left text-[0.875rem] leading-[1.1875rem] transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+                      class="flex w-full items-start justify-between gap-2 rounded-lg px-[0.6875rem] py-[0.5625rem] text-left text-sm leading-[1.1875rem] transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
                         ? 'min-h-[44px]'
                         : ''} {active
                         ? 'bg-bg-elevated text-text-primary'
@@ -620,7 +620,7 @@
                     nodeMenuOpen = false;
                     onOpenPeers(nodeTriggerEl);
                   }}
-                  class="flex w-full items-center gap-2 rounded-[0.5rem] px-[0.6875rem] py-[0.5rem] text-left text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+                  class="flex w-full items-center gap-2 rounded-lg px-[0.6875rem] py-[0.5rem] text-left text-[0.8125rem] text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
                     ? 'min-h-[44px]'
                     : ''}"
                 >
@@ -637,7 +637,7 @@
 
     <div
       class="inline-flex items-center {draftTask
-        ? 'zavod-task-chip rounded-[0.4375rem] border border-border-default bg-bg-surface pr-1'
+        ? 'zavod-task-chip rounded-md border border-border-default bg-bg-surface pr-1'
         : ''}"
       data-testid="draft-task-control"
     >
@@ -661,7 +661,7 @@
           data-testid="draft-task-remove"
           aria-label={`Отвязать задачу ${draftTask.key}`}
           onclick={() => firstSend.setTask(null)}
-          class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+          class="relative inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
             ? 'h-6 w-6 before:absolute before:-inset-2'
             : 'h-5 w-5'}"
         >
@@ -684,7 +684,7 @@
             <span
               data-testid="draft-project-selected-chip"
               data-project-path={path}
-              class="inline-flex max-w-[12.5rem] items-center gap-1.5 rounded-[0.4375rem] border border-border-default bg-bg-surface pl-2 pr-1 text-[0.75rem] leading-[1.125rem] text-text-primary {isPhone
+              class="inline-flex max-w-[12.5rem] items-center gap-1.5 rounded-md border border-border-default bg-bg-surface pl-2 pr-1 text-xs leading-[1.125rem] text-text-primary {isPhone
                 ? 'min-h-[2rem] pl-2.5'
                 : 'min-h-[1.75rem]'}"
             >
@@ -700,7 +700,7 @@
                 data-testid="draft-project-chip-remove"
                 aria-label="Убрать проект {label}"
                 onclick={() => handleRemoveDraftChip(path)}
-                class="relative inline-flex shrink-0 items-center justify-center rounded-[0.3125rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+                class="relative inline-flex shrink-0 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
                   ? 'h-6 w-6 before:absolute before:-inset-2'
                   : 'h-5 w-5'}"
               >

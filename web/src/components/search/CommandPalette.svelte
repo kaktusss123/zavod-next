@@ -173,13 +173,13 @@
     }
     switch (item.tone) {
       case "running":
-        return "#4fd69c";
+        return "var(--zavod-status-running)";
       case "result":
-        return "#73b7ff";
+        return "var(--zavod-accent)";
       case "attention":
-        return "#ffc658";
+        return "var(--zavod-status-waiting)";
       case "error":
-        return "#ff766e";
+        return "var(--zavod-status-danger)";
       case "calm":
         return null;
     }
@@ -773,25 +773,24 @@
   :global(.zavod-palette-backdrop) {
     position: fixed;
     inset: 0;
-    background: rgba(6, 7, 6, 0.62);
+    background: var(--zavod-bg-scrim);
     backdrop-filter: blur(3px);
     -webkit-backdrop-filter: blur(3px);
   }
 
   :global(.zavod-palette-dialog) {
-    --pal-bg: #141513;
-    --pal-surface: #1a1d1a;
-    --pal-hover: rgba(255, 255, 255, 0.045);
-    --pal-active: rgba(255, 255, 255, 0.085);
-    --pal-ring: #2c2d2a;
-    --pal-hair: rgba(255, 255, 255, 0.08);
-    --pal-text: #eceee9;
-    --pal-text-2: #bcc1ba;
-    --pal-text-3: #868c85;
-    --pal-text-4: #626861;
-    --pal-warn: #d9be94;
-    --good: var(--lamp-run, #4fd69c);
-    --bench: #141513;
+    --pal-bg: var(--zavod-bg-surface);
+    --pal-surface: var(--zavod-bg-elevated);
+    --pal-hover: var(--zavod-bg-hover);
+    --pal-active: var(--zavod-bg-active);
+    --pal-ring: var(--zavod-border-default);
+    --pal-hair: var(--zavod-border-subtle);
+    --pal-text: var(--zavod-text-primary);
+    --pal-text-2: var(--zavod-text-secondary);
+    --pal-text-3: var(--zavod-text-muted);
+    --pal-text-4: var(--zavod-text-faint);
+    --pal-warn: var(--zavod-status-warning-text);
+    --good: var(--zavod-status-running);
     position: fixed;
     top: min(11vh, 92px);
     left: 50%;
@@ -804,12 +803,13 @@
     flex-direction: column;
     background: var(--pal-bg);
     color: var(--pal-text);
-    border: 1px solid #2c2d2a;
-    border-radius: 0.875rem;
-    box-shadow:
-      0 24px 64px rgba(0, 0, 0, 0.62),
-      0 4px 16px rgba(0, 0, 0, 0.35);
-    font: 400 0.875rem/1.35 system-ui, -apple-system, sans-serif;
+    border: 1px solid var(--pal-ring);
+    border-radius: var(--zavod-radius-lg);
+    box-shadow: var(--zavod-shadow-modal);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-weight: 400;
+    line-height: 1.35;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
     color-scheme: dark;
@@ -829,7 +829,7 @@
 
   :global(.zavod-palette-dialog button) {
     cursor: pointer;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     transition:
       background-color 110ms ease,
       color 110ms ease,
@@ -842,7 +842,7 @@
   }
 
   :global(.zavod-palette-dialog :focus-visible) {
-    outline: 2px solid #f2c785;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: -2px;
   }
 
@@ -858,7 +858,7 @@
   }
 
   .palHeadL:focus-within {
-    border-bottom-color: color-mix(in srgb, var(--good, #4fd69c) 42%, transparent);
+    border-bottom-color: color-mix(in srgb, var(--good) 40%, transparent);
   }
 
   .palSearchIcoL {
@@ -889,9 +889,12 @@
     padding: 0;
     background: transparent;
     border: 0;
-    font: 400 0.90625rem/1.25rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-weight: 400;
+    line-height: 1.25rem;
     color: var(--pal-text);
-    caret-color: var(--good, #4fd69c);
+    caret-color: var(--good);
   }
 
   .palInputL::placeholder {
@@ -921,7 +924,7 @@
     width: 2rem;
     height: 2rem;
     padding: 0;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     color: var(--pal-text-3);
     flex: none;
   }
@@ -944,9 +947,9 @@
     max-width: 11rem;
     height: 1.625rem;
     padding: 0 0.4375rem 0 0.5rem;
-    border-radius: 0.375rem;
-    background: rgba(255, 255, 255, 0.06);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    border-radius: var(--zavod-radius-sm);
+    background: var(--zavod-bg-hover);
+    box-shadow: inset 0 0 0 1px var(--zavod-border-subtle);
     color: var(--pal-text-2);
     font-size: 0.75rem;
     line-height: 1;
@@ -954,7 +957,7 @@
   }
 
   .scopeL:hover {
-    background: rgba(255, 255, 255, 0.1);
+    background: var(--zavod-bg-active);
     color: var(--pal-text);
   }
 
@@ -983,11 +986,14 @@
     gap: 0.5rem;
     margin: 0 0.25rem 2px;
     padding: 0.5rem 0.625rem;
-    border-radius: 0.5rem;
-    font: 400 0.78125rem/1.0625rem system-ui, -apple-system, sans-serif;
+    border-radius: var(--zavod-radius-md);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.0625rem;
     color: var(--pal-warn);
-    background: rgba(217, 190, 148, 0.07);
-    box-shadow: inset 0 0 0 1px rgba(217, 190, 148, 0.16);
+    background: var(--zavod-status-warning-soft);
+    box-shadow: inset 0 0 0 1px var(--zavod-status-warning-border);
   }
 
   .noticeL :global(svg) {
@@ -998,7 +1004,7 @@
 
   .palSearchLoadingL {
     color: var(--pal-text-3);
-    background: rgba(255, 255, 255, 0.03);
+    background: var(--zavod-bg-hover);
     box-shadow: inset 0 0 0 1px var(--pal-hair);
   }
 
@@ -1009,11 +1015,14 @@
     min-height: 0;
     flex: 1;
     scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+    scrollbar-color: var(--zavod-border-strong) transparent;
   }
 
   .secHeadL {
-    font: 500 0.71875rem/1rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1rem;
     letter-spacing: 0.01em;
     color: var(--pal-text-4);
     margin: 0;
@@ -1034,7 +1043,7 @@
     padding: 0;
     border: 0;
     outline: none;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     background: transparent;
     box-shadow: none;
     color: var(--pal-text);
@@ -1047,8 +1056,8 @@
   }
 
   .rowL.activeL {
-    background: var(--pal-active);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+    background: var(--pal-surface);
+    box-shadow: inset 0 0 0 1px var(--zavod-border-default);
   }
 
   .pickL {
@@ -1059,7 +1068,7 @@
     min-width: 0;
     text-align: left;
     padding: 0.5rem 0.625rem;
-    border-radius: 0.5rem;
+    border-radius: var(--zavod-radius-md);
     background: transparent;
   }
 
@@ -1089,25 +1098,25 @@
     justify-content: center;
     width: 1.75rem;
     height: 1.75rem;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     margin-top: 2px;
     flex: none;
-    background: rgba(255, 255, 255, 0.045);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+    background: var(--zavod-bg-hover);
+    box-shadow: inset 0 0 0 1px var(--zavod-border-subtle);
   }
 
   .palIconMutedL {
-    color: #999992;
+    color: var(--zavod-text-muted);
   }
 
   .rowL.sessionZ[data-old="false"]:not([data-st="idle"]) .palIconBoxL {
-    background: color-mix(in srgb, var(--signal, #868c85) 14%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal, #868c85) 22%, transparent);
-    color: var(--signal, #868c85);
+    background: color-mix(in srgb, var(--signal, var(--zavod-text-muted)) 12%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--signal, var(--zavod-text-muted)) 22%, transparent);
+    color: var(--signal, var(--zavod-text-muted));
   }
 
   .rowL.isArchL:not(.activeL):not(:hover) .palTitleL {
-    color: #c2c6bf;
+    color: var(--zavod-text-secondary);
   }
 
   .rowL.isArchL:not(.activeL):not(:hover) .palIconBoxL {
@@ -1133,7 +1142,10 @@
   .palTitleL {
     flex: 1;
     min-width: 0;
-    font: 500 0.875rem/1.1875rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    font-weight: 500;
+    line-height: 1.1875rem;
     letter-spacing: -0.005em;
     color: var(--pal-text);
     overflow-wrap: anywhere;
@@ -1160,11 +1172,11 @@
     width: 2.5px;
     height: 0.625rem;
     border-radius: 1px;
-    background: #4fd69c;
+    background: var(--zavod-status-running);
   }
 
   .barsZ i.barFaultZ {
-    background: #ff766e;
+    background: var(--zavod-status-danger);
   }
 
   .palTagL {
@@ -1172,25 +1184,31 @@
     align-items: center;
     gap: 3px;
     padding: 2px 0.375rem;
-    border-radius: 0.3125rem;
-    font: 450 0.6875rem/0.875rem system-ui, -apple-system, sans-serif;
+    border-radius: var(--zavod-radius-xs);
+    font-family: var(--font-sans);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 0.875rem;
     font-variant-numeric: tabular-nums;
     color: var(--pal-text-3);
-    background: rgba(255, 255, 255, 0.05);
+    background: var(--zavod-bg-hover);
     white-space: nowrap;
   }
 
   .palTagL.palTagWarnL {
     color: var(--pal-warn);
-    background: rgba(217, 190, 148, 0.11);
+    background: var(--zavod-status-warning-soft);
   }
 
   .palSnoozeL {
     display: inline-flex;
     align-items: center;
     gap: 0.25rem;
-    color: #aeb3ac;
-    font: 400 0.75rem/1.0625rem system-ui;
+    color: var(--zavod-text-secondary);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.0625rem;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -1204,12 +1222,15 @@
   :global(.zavod-palette-snooze-tip) {
     z-index: calc(var(--zavod-z-modal) + 20);
     padding: 0.3125rem 0.5rem;
-    border-radius: 0.375rem;
-    border: 1px solid #3c3e3b;
-    background: #232524;
-    color: #eceee9;
-    font: 400 0.75rem/1rem system-ui;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+    border-radius: var(--zavod-radius-sm);
+    border: 1px solid var(--zavod-border-default);
+    background: var(--zavod-bg-elevated);
+    color: var(--zavod-text-primary);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1rem;
+    box-shadow: var(--zavod-shadow-card);
     pointer-events: none;
   }
 
@@ -1218,7 +1239,10 @@
     align-items: center;
     gap: 0.3125rem;
     min-width: 0;
-    font: 400 0.75rem/1rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1rem;
     font-variant-numeric: tabular-nums;
     color: var(--pal-text-3);
   }
@@ -1251,8 +1275,11 @@
     gap: 0.375rem;
     min-width: 0;
     padding: 2px 0 2px 0.5625rem;
-    border-left: 2px solid rgba(255, 255, 255, 0.14);
-    font: 400 0.78125rem/1.0625rem system-ui, -apple-system, sans-serif;
+    border-left: 2px solid var(--zavod-border-strong);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.0625rem;
     color: var(--pal-text-2);
   }
 
@@ -1263,7 +1290,10 @@
   .palKindL {
     flex: none;
     color: var(--pal-text-3);
-    font: 400 0.75rem/1.0625rem system-ui;
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.0625rem;
   }
 
   .palQuoteL {
@@ -1294,18 +1324,21 @@
     flex: none;
     padding: 0.3125rem 0.625rem;
     min-height: 1.75rem;
-    border-radius: 0.375rem;
-    font: 500 0.75rem/1rem system-ui, -apple-system, sans-serif;
-    color: #88e4ba;
-    background: rgba(79, 214, 156, 0.09);
-    box-shadow: inset 0 0 0 1px rgba(79, 214, 156, 0.22);
+    border-radius: var(--zavod-radius-sm);
+    font-family: var(--font-sans);
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1rem;
+    color: var(--zavod-status-running-text);
+    background: var(--zavod-status-running-soft);
+    box-shadow: inset 0 0 0 1px var(--zavod-status-running-border);
     white-space: nowrap;
   }
 
   .jumpL:hover {
-    background: rgba(79, 214, 156, 0.17);
-    box-shadow: inset 0 0 0 1px rgba(79, 214, 156, 0.4);
-    color: #b0f4d4;
+    background: color-mix(in srgb, var(--zavod-status-running) 16%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--zavod-status-running) 34%, transparent);
+    color: var(--zavod-text-primary);
   }
 
   .rowL.optionL {
@@ -1338,7 +1371,10 @@
   .palOptTextL {
     flex: 1;
     min-width: 0;
-    font: 400 0.84375rem/1.125rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    line-height: 1.125rem;
     overflow-wrap: anywhere;
   }
 
@@ -1351,13 +1387,13 @@
   }
 
   .palOptValL {
-    color: #dde0da;
+    color: var(--zavod-text-primary);
   }
 
   .palFilePathL {
     font-family: var(--font-mono);
     font-size: 0.8125rem;
-    color: #dde0da;
+    color: var(--zavod-text-primary);
   }
 
   .palFileOldL {
@@ -1366,9 +1402,9 @@
   }
 
   .palMarkL {
-    background: #224b3a;
-    color: #e8f8f0;
-    border-radius: 3px;
+    background: var(--zavod-diff-add-bg);
+    color: var(--zavod-diff-add-text);
+    border-radius: var(--zavod-radius-xs);
     padding: 0 2px;
   }
 
@@ -1379,14 +1415,17 @@
     gap: 0.5rem;
     padding: 0.875rem 0.75rem;
     color: var(--pal-text-3);
-    font: 400 0.8125rem/1.125rem system-ui, -apple-system, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.8125rem;
+    font-weight: 400;
+    line-height: 1.125rem;
   }
 
   :global(.zavod-palette-dialog.is-phone) {
     top: 0.5rem;
     width: calc(100vw - 16px);
     max-height: calc(100dvh - 16px);
-    border-radius: 0.875rem;
+    border-radius: var(--zavod-radius-lg);
   }
 
   :global(.zavod-palette-dialog.is-phone) .palHeadL {
@@ -1448,7 +1487,7 @@
       top: 0.5rem;
       width: calc(100vw - 16px);
       max-height: calc(100dvh - 16px);
-      border-radius: 0.875rem;
+      border-radius: var(--zavod-radius-lg);
     }
 
     .palHeadL {

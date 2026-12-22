@@ -119,7 +119,7 @@
   <Dialog.Portal>
     <Dialog.Overlay
       style="z-index: var(--zavod-z-modal);"
-      class="fixed inset-0 bg-black/60 backdrop-blur-[1px]"
+      class="fixed inset-0 bg-bg-scrim backdrop-blur-[1px]"
     />
     <Dialog.Content
       bind:ref={contentEl}
@@ -131,7 +131,7 @@
             onAfterClose();
           }
         : undefined}
-      class="zavod-archive-confirm-modal fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-16px)] w-[min(420px,calc(100vw-16px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-text-primary shadow-2xl"
+      class="zavod-archive-confirm-modal fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-16px)] w-[min(420px,calc(100vw-16px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface text-text-primary shadow-modal"
     >
       {#if pending}
         <div
@@ -178,7 +178,7 @@
               bind:this={alertEl}
               role="alert"
               data-testid="archive-confirm-stale-alert"
-              class="mb-2.5 rounded-md border border-status-danger/35 bg-status-danger-soft px-2.5 py-2 text-xs leading-snug text-status-danger [overflow-wrap:anywhere]"
+              class="mb-2.5 rounded-md border border-status-danger-border bg-status-danger-soft px-2.5 py-2 text-xs leading-snug text-status-danger-text [overflow-wrap:anywhere]"
             >
               {invalidationMessage}
             </div>

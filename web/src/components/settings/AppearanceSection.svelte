@@ -242,7 +242,7 @@
           role="group"
           aria-label="Размер шрифта ответов"
           data-testid="pref-reading-font-size"
-          class="inline-flex items-center overflow-hidden rounded-[0.4375rem] border border-border-default bg-bg-field {isPhone
+          class="inline-flex items-center overflow-hidden rounded-md border border-border-default bg-bg-field {isPhone
             ? 'min-h-[44px]'
             : 'h-[2.125rem]'}"
         >

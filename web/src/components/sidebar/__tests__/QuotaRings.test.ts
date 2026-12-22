@@ -261,9 +261,9 @@ describe("QuotaRings component", () => {
       QUOTA_TRACK_DEPLETED,
     );
     expect(codexBtn.querySelector('[data-quota-icon="codex"]')?.getAttribute("style")).toContain(
-      "rgb(255, 118, 110)", // #ff766e
+      "rgb(235, 116, 108)", // #eb746c
     );
-    expect(QUOTA_COLOR_CRITICAL).toBe("#ff766e");
+    expect(QUOTA_COLOR_CRITICAL).toBe("#eb746c");
     expect(QUOTA_ICON_NORMAL).toBe("#ecebe6");
   });
 

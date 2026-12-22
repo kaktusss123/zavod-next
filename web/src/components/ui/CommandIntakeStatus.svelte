@@ -450,7 +450,7 @@
   .intake-lamp {
     width: 0.375rem;
     height: 0.375rem;
-    border-radius: 999px;
+    border-radius: 9999px;
     flex-shrink: 0;
   }
   .intake-lamp-warn {

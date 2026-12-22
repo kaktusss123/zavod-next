@@ -57,7 +57,7 @@
   data-handoff-strategy={handoffStrategy}
   class="flex w-full min-w-0 items-center gap-3.5 py-3 text-[0.8125rem] leading-[1.35] text-text-secondary"
 >
-  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
 
   <span class="flex min-w-0 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-center">
     <span
@@ -111,5 +111,5 @@
     </span>
   </span>
 
-  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-[rgba(240,236,224,0.09)]"></span>
+  <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>
 </div>

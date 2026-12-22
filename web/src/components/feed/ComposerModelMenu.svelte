@@ -499,9 +499,9 @@
 {#snippet providerOptions(variant: "desktop" | "phone")}
   {@const itemClass =
     variant === "phone"
-      ? "rounded-[0.375rem] px-2.5 py-1.5 hover:bg-[#2a2a2a] min-h-[44px]"
-      : "rounded-[0.4375rem] px-2 py-[0.3125rem] hover:bg-[#303030] min-h-[2rem]"}
-  {@const countClass = variant === "phone" ? "text-[0.75rem]" : "text-[0.71875rem]"}
+      ? "rounded-md px-2.5 py-1.5 hover:bg-bg-hover min-h-[44px]"
+      : "rounded-md px-2 py-[0.3125rem] hover:bg-bg-hover min-h-[2rem]"}
+  {@const countClass = variant === "phone" ? "text-xs" : "text-xs"}
   <button
     type="button"
     data-testid="composer-provider-option"
@@ -509,12 +509,12 @@
     aria-pressed={effectiveSelectedProvider === null}
     onclick={() => selectProvider(null)}
     onkeydown={variant === "desktop" ? handleProviderKeydown : undefined}
-    class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {itemClass} {effectiveSelectedProvider === null
-      ? 'bg-[#252525] font-medium text-white'
-      : 'bg-transparent font-normal text-[#d8d8d4]'}"
+    class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring cursor-pointer {itemClass} {effectiveSelectedProvider === null
+      ? 'bg-bg-elevated font-medium text-text-primary'
+      : 'bg-transparent font-normal text-text-primary'}"
   >
     <span class="min-w-0 truncate">Все</span>
-    <span class="shrink-0 tabular-nums text-[#8e8e88] {countClass}">
+    <span class="shrink-0 tabular-nums text-text-muted {countClass}">
       {searchMatchedModels.length}
     </span>
   </button>
@@ -530,9 +530,9 @@
       aria-pressed={active}
       onclick={() => selectProvider(provider)}
       onkeydown={variant === "desktop" ? handleProviderKeydown : undefined}
-      class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] cursor-pointer {itemClass} {active
-        ? 'bg-[#252525] font-medium text-white'
-        : 'bg-transparent font-normal text-[#d8d8d4]'} {dimmed ? 'opacity-45' : ''}"
+      class="flex w-full items-center justify-between gap-2 text-left text-[0.8125rem] leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring cursor-pointer {itemClass} {active
+        ? 'bg-bg-elevated font-medium text-text-primary'
+        : 'bg-transparent font-normal text-text-primary'} {dimmed ? 'opacity-45' : ''}"
     >
       <span class="flex min-w-0 items-center gap-1.5">
         {#if hasActiveModel}
@@ -544,7 +544,7 @@
         {/if}
         <span class="min-w-0 truncate">{provider}</span>
       </span>
-      <span class="shrink-0 tabular-nums text-[#8e8e88] {countClass}">
+      <span class="shrink-0 tabular-nums text-text-muted {countClass}">
         {count}
       </span>
     </button>
@@ -562,19 +562,19 @@
     aria-pressed={active}
     disabled={disabled || modelSaving}
     onclick={() => void handleModelClick(model)}
-    class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors hover:bg-[#303030] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 cursor-pointer {isPhone
+    class="flex w-full items-center justify-between gap-[0.3125rem] rounded-md px-[0.5625rem] py-[0.375rem] text-left text-sm leading-[1.1875rem] font-normal transition-colors hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring disabled:opacity-45 cursor-pointer {isPhone
       ? 'min-h-[44px]'
       : 'min-h-[2.0625rem]'} {active
-      ? 'bg-[#252525] text-white'
+      ? 'bg-bg-elevated text-text-primary'
       : attempted
         ? attemptedUncertain
-          ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-[#e5e5e5]'
-          : 'border border-status-danger/35 bg-status-danger-soft/40 text-[#e5e5e5]'
-        : 'bg-transparent text-[#e5e5e5]'}"
+          ? 'border border-status-uncertain/40 bg-status-uncertain-soft/35 text-text-primary'
+          : 'border border-status-danger/35 bg-status-danger-soft/40 text-text-primary'
+        : 'bg-transparent text-text-primary'}"
   >
     <span class="min-w-0 break-words [overflow-wrap:anywhere]">{model.displayName}</span>
     {#if active}
-      <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
+      <Icon name="check" size={15} class="shrink-0 text-text-primary" />
     {:else if attempted}
       <span
         class="shrink-0 text-[0.625rem] {attemptedUncertain
@@ -611,14 +611,14 @@
             disabled={isDisabled}
             data-testid={triggerTestId}
             aria-label={triggerAriaLabel}
-            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-[0.4375rem] text-[0.875rem] leading-[1.125rem] font-medium text-[#d2d2d2] transition-colors hover:bg-[#202020] hover:text-white data-[state=open]:bg-[#202020] data-[state=open]:text-white disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+            class="inline-flex min-w-0 max-w-full items-center gap-[0.4375rem] rounded-md text-sm leading-[1.125rem] font-medium text-text-primary transition-colors hover:bg-bg-hover hover:text-text-primary data-[state=open]:bg-bg-elevated data-[state=open]:hover:bg-bg-elevated-hover data-[state=open]:text-text-primary disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
               ? 'min-h-[44px] min-w-[44px] shrink justify-end px-2 py-1'
               : activeModelProvider
                 ? 'min-h-[2rem] px-2 py-[0.1875rem]'
-                : 'min-h-[1.75rem] px-2 py-[0.3125rem]'} {hasConflict ? 'ring-1 ring-[#efb17e]/60' : ''}"
+                : 'min-h-[1.75rem] px-2 py-[0.3125rem]'} {hasConflict ? 'ring-1 ring-status-warning/60' : ''}"
           >
             {#if notice}
-              <span class="text-[#efb17e]" role="img" aria-label={notice}>!</span>
+              <span class="text-status-warning-text" role="img" aria-label={notice}>!</span>
             {/if}
             {#if harness}
               <ExecutorIcon
@@ -630,7 +630,7 @@
 
             {#if isPhone}
               <span class="flex min-w-0 flex-col items-start leading-tight">
-                <span class="max-w-full truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
+                <span class="max-w-full truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-status-warning-text' : 'text-inherit'}">
                   {modelLabel}
                 </span>
                 {#if activeModelProvider || thinkingLevel || activeSpeedBadge}
@@ -638,16 +638,16 @@
                     {#if activeModelProvider}
                       <span
                         data-testid="composer-model-provider"
-                        class="truncate text-[#8e8e88]"
+                        class="truncate text-text-muted"
                       >
                         {activeModelProvider}
                       </span>
                       {#if thinkingLevel}
-                        <span aria-hidden="true" class="shrink-0 text-[#666660]">·</span>
+                        <span aria-hidden="true" class="shrink-0 text-text-faint">·</span>
                       {/if}
                     {/if}
                     {#if thinkingLevel}
-                      <span class="truncate {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                      <span class="truncate {thinkingUnavailable ? 'text-status-warning-text' : 'text-text-secondary'}">
                         {thinkingLevel}
                       </span>
                     {/if}
@@ -655,8 +655,8 @@
                       <span
                         data-testid="composer-speed-badge"
                         class="shrink-0 rounded px-1 py-px text-[0.625rem] leading-tight font-medium {serviceTierUnavailable
-                          ? 'bg-[#efb17e]/15 text-[#efb17e]'
-                          : 'bg-[#2a2a2a] text-[#e0e0e0]'}"
+                          ? 'bg-status-warning-soft text-status-warning-text'
+                          : 'bg-bg-elevated text-text-primary'}"
                       >
                         {activeSpeedBadge}
                       </span>
@@ -667,11 +667,11 @@
             {:else if activeModelProvider}
               <span class="flex min-w-0 flex-col items-start text-left">
                 <span class="flex min-w-0 max-w-full items-baseline gap-1.5 leading-[1.1]">
-                  <span class="max-w-[11.25rem] truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
+                  <span class="max-w-[11.25rem] truncate text-[0.8125rem] font-medium {modelUnavailable || harnessUnavailable ? 'text-status-warning-text' : 'text-inherit'}">
                     {modelLabel}
                   </span>
                   {#if thinkingLevel}
-                    <span class="shrink-0 text-[0.75rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                    <span class="shrink-0 text-xs font-normal {thinkingUnavailable ? 'text-status-warning-text' : 'text-text-secondary'}">
                       {thinkingLevel}
                     </span>
                   {/if}
@@ -679,8 +679,8 @@
                     <span
                       data-testid="composer-speed-badge"
                       class="shrink-0 rounded px-1 py-px text-[0.625rem] leading-none font-medium {serviceTierUnavailable
-                        ? 'bg-[#efb17e]/15 text-[#efb17e]'
-                        : 'bg-[#2a2a2a] text-[#e0e0e0]'}"
+                        ? 'bg-status-warning-soft text-status-warning-text'
+                        : 'bg-bg-elevated text-text-primary'}"
                     >
                       {activeSpeedBadge}
                     </span>
@@ -688,17 +688,17 @@
                 </span>
                 <span
                   data-testid="composer-model-provider"
-                  class="max-w-[11.25rem] truncate text-[0.6875rem] leading-[1.15] font-normal text-[#8e8e88]"
+                  class="max-w-[11.25rem] truncate text-[0.6875rem] leading-[1.15] font-normal text-text-muted"
                 >
                   {activeModelProvider}
                 </span>
               </span>
             {:else}
-              <span class="max-w-[11.25rem] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-[#efb17e]' : 'text-inherit'}">
+              <span class="max-w-[11.25rem] truncate font-medium {modelUnavailable || harnessUnavailable ? 'text-status-warning-text' : 'text-inherit'}">
                 {modelLabel}
               </span>
               {#if thinkingLevel}
-                <span class="shrink-0 text-[0.8125rem] font-normal {thinkingUnavailable ? 'text-[#efb17e]' : 'text-[#aaaaaa]'}">
+                <span class="shrink-0 text-[0.8125rem] font-normal {thinkingUnavailable ? 'text-status-warning-text' : 'text-text-secondary'}">
                   {thinkingLevel}
                 </span>
               {/if}
@@ -706,8 +706,8 @@
                 <span
                   data-testid="composer-speed-badge"
                   class="shrink-0 rounded px-1.5 py-0.5 text-[0.6875rem] leading-none font-medium {serviceTierUnavailable
-                    ? 'bg-[#efb17e]/15 text-[#efb17e]'
-                    : 'bg-[#2a2a2a] text-[#e0e0e0]'}"
+                    ? 'bg-status-warning-soft text-status-warning-text'
+                    : 'bg-bg-elevated text-text-primary'}"
                 >
                   {activeSpeedBadge}
                 </span>
@@ -723,7 +723,7 @@
 
       {#if open}
         <Popover.Portal>
-          {@const menuClass = `flex ${popoverWidthClass} flex-col rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-0 text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none`}
+          {@const menuClass = `flex ${popoverWidthClass} flex-col rounded-xl border border-border-default bg-bg-surface p-0 text-text-primary shadow-popover focus:outline-none`}
           {#if isPhone}
             <Popover.Close
               tabindex={-1}
@@ -805,7 +805,7 @@
 
         {#snippet pickerBody()}
           {#if hasConflict}
-            <div class="shrink-0 border-b border-[#303030] p-[0.4375rem]">
+            <div class="shrink-0 border-b border-border-default p-[0.4375rem]">
               <div
                 role="alert"
                 class="space-y-1.5 rounded-md border border-status-warning/35 bg-status-warning-soft px-2.5 py-1.5 text-[0.6875rem] leading-snug text-status-warning"
@@ -844,7 +844,7 @@
                     data-testid="composer-thinking-clear"
                     disabled={disabled || thinkingSaving}
                     onclick={() => handleClear("thinkingLevel")}
-                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
@@ -857,7 +857,7 @@
                     data-testid="composer-speed-clear"
                     disabled={disabled || serviceTierSaving}
                     onclick={() => handleClear("serviceTier")}
-                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-hover disabled:opacity-45 cursor-pointer {isPhone
+                    class="inline-flex items-center rounded-md border border-status-warning/45 bg-bg-elevated px-2 py-1 text-[0.6875rem] font-medium text-status-warning transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                       ? 'min-h-[44px] px-3 text-xs'
                       : ''}"
                   >
@@ -878,7 +878,7 @@
             {#if showExecutorRail || isPhone}
               <aside
                 aria-label={showExecutorRail ? "Среда" : "Модель"}
-                class="model-picker-rail flex flex-col gap-1 border-r border-[#303030] p-[0.4375rem]"
+                class="model-picker-rail flex flex-col gap-1 border-r border-border-default p-[0.4375rem]"
               >
                 {#each showExecutorRail ? capabilitiesList : [] as cap (cap.harness)}
                   {@const active = cap.harness === harness}
@@ -890,15 +890,15 @@
                       aria-pressed={active}
                       disabled={disabled || (capabilitiesList.length <= 1 && active)}
                       onclick={() => onSelectHarness?.(cap.harness)}
-                      class="relative inline-flex items-center justify-center rounded-[0.4375rem] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:cursor-default {isPhone
+                      class="relative inline-flex items-center justify-center rounded-md transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring disabled:cursor-default {isPhone
                         ? 'min-h-[44px] min-w-[44px]'
                         : 'h-[2.375rem] w-[2.3125rem]'} {active
-                        ? 'bg-[#252525] shadow-[inset_0_0_0_1px_#414141]'
-                        : 'bg-transparent hover:bg-[#303030]'}"
+                        ? 'bg-bg-elevated shadow-[inset_0_0_0_1px_#414141]'
+                        : 'bg-transparent hover:bg-bg-hover'}"
                     >
                       <ExecutorIcon harness={cap.harness} size={20} />
                       {#if warning}
-                        <span aria-hidden="true" class="absolute right-0.5 top-0 text-xs font-bold text-[#efb17e]">!</span>
+                        <span aria-hidden="true" class="absolute right-0.5 top-0 text-xs font-bold text-status-warning-text">!</span>
                       {/if}
                       <span class="sr-only">{cap.harness}</span>
                     </button>
@@ -921,9 +921,9 @@
               <aside
                 aria-label="Провайдер"
                 data-testid="composer-provider-column"
-                class="model-picker-providers flex min-h-0 flex-col border-r border-[#303030] p-[0.4375rem]"
+                class="model-picker-providers flex min-h-0 flex-col border-r border-border-default p-[0.4375rem]"
               >
-                <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-text-secondary">
                   Провайдер
                 </div>
                 <div
@@ -940,13 +940,13 @@
               class="flex min-h-0 flex-col p-[0.4375rem] {isPhone ? 'overflow-y-auto' : 'overflow-hidden'}"
             >
               {#if notice}
-                <div role="status" class="shrink-0 px-2.5 py-2 text-xs leading-snug text-[#efb17e]">{notice}</div>
+                <div role="status" class="shrink-0 px-2.5 py-2 text-xs leading-snug text-status-warning-text">{notice}</div>
               {/if}
               {#if activeCapability && (models.length > 0 || !modelUnavailable)}
                 {#if models.length === 0}
                   <div
                     data-testid="composer-model-catalog-empty"
-                    class="flex flex-col gap-2 rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.78125rem] leading-snug text-[#aaaaaa]"
+                    class="flex flex-col gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-[0.8125rem] leading-snug text-text-secondary"
                   >
                     <div class="flex items-center gap-[0.4375rem]">
                       {#if !showExecutorRail && harness}
@@ -978,7 +978,7 @@
                               lastAutoRefreshMs = Date.now();
                               void onRefreshCapabilities({ refresh: true });
                             }}
-                            class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                            class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3 text-xs'
                               : ''}"
                           >
@@ -996,7 +996,7 @@
                             data-testid="composer-model-clear"
                             disabled={disabled || modelSaving}
                             onclick={() => handleClear("modelId")}
-                            class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                            class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3 text-xs'
                               : ''}"
                           >
@@ -1021,7 +1021,7 @@
                           role="img"
                           data-testid="composer-model-locked-executor"
                           aria-label="{harness}: Среда закреплена за сессией"
-                          class="inline-flex h-[1.9375rem] w-[1.9375rem] shrink-0 items-center justify-center rounded-[0.4375rem] bg-[#1d1d1d]"
+                          class="inline-flex h-[1.9375rem] w-[1.9375rem] shrink-0 items-center justify-center rounded-md bg-bg-elevated"
                         >
                           <ExecutorIcon {harness} size={18} variant="color" />
                         </span>
@@ -1034,7 +1034,7 @@
                       placeholder={hasMultiProviders && !isPhone ? "Поиск модели или провайдера" : "Поиск моделей"}
                       aria-label={hasMultiProviders ? "Поиск модели или провайдера" : "Поиск моделей"}
                       bind:value={modelSearch}
-                      class="h-[1.9375rem] min-w-0 flex-1 rounded-[0.4375rem] border-0 bg-[#1d1d1d] px-2 text-[0.8125rem] text-[#eeeeee] placeholder:text-[#aaaaaa] focus:outline-none"
+                      class="h-[1.9375rem] min-w-0 flex-1 rounded-md border-0 bg-bg-elevated px-2 text-[0.8125rem] text-text-primary placeholder:text-text-secondary focus:outline-none"
                     />
                     {#if onRefreshCapabilities}
                       <Tooltip
@@ -1050,7 +1050,7 @@
                             lastAutoRefreshMs = Date.now();
                             void onRefreshCapabilities({ refresh: true });
                           }}
-                          class="inline-flex shrink-0 items-center justify-center rounded-[0.4375rem] bg-[#1d1d1d] text-[#aaaaaa] transition-colors hover:bg-[#2a2a2a] hover:text-white disabled:opacity-45 cursor-pointer {isPhone
+                          class="inline-flex shrink-0 items-center justify-center rounded-md bg-bg-elevated text-text-secondary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary disabled:opacity-45 cursor-pointer {isPhone
                             ? 'h-[44px] w-[44px]'
                             : 'h-[1.9375rem] w-[1.9375rem]'}"
                         >
@@ -1070,12 +1070,12 @@
                         data-testid="composer-provider-toggle"
                         aria-expanded={phoneProviderExpanded}
                         onclick={() => (phoneProviderExpanded = !phoneProviderExpanded)}
-                        class="flex w-full items-center justify-between gap-2 rounded-[0.4375rem] border border-[#2d2d2d] bg-[#1b1b1b] px-2.5 py-1.5 text-left text-[0.8125rem] text-[#e5e5e5] transition-colors hover:bg-[#242424] cursor-pointer {isPhone
+                        class="flex w-full items-center justify-between gap-2 rounded-md border border-border-subtle bg-bg-surface px-2.5 py-1.5 text-left text-[0.8125rem] text-text-primary transition-colors hover:bg-bg-elevated cursor-pointer {isPhone
                           ? 'min-h-[44px]'
                           : 'min-h-[2rem]'}"
                       >
                         <span class="flex min-w-0 items-center gap-1.5">
-                          <span class="shrink-0 text-[#999992]">Провайдер:</span>
+                          <span class="shrink-0 text-text-muted">Провайдер:</span>
                           {#if effectiveSelectedProvider && activeModelProvider === effectiveSelectedProvider}
                             <span
                               aria-hidden="true"
@@ -1083,23 +1083,23 @@
                               class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--lamp-run)]"
                             ></span>
                           {/if}
-                          <span class="min-w-0 truncate font-medium text-white">
+                          <span class="min-w-0 truncate font-medium text-text-primary">
                             {effectiveSelectedProvider ?? "Все"}
                           </span>
-                          <span class="shrink-0 tabular-nums text-[0.75rem] text-[#8e8e88]">
+                          <span class="shrink-0 tabular-nums text-xs text-text-muted">
                             ({currentProviderMatchCount})
                           </span>
                         </span>
                         <Icon
                           name="chevron-down"
                           size={14}
-                          class="shrink-0 text-[#999992] transition-transform duration-150 {phoneProviderExpanded ? 'rotate-180' : ''}"
+                          class="shrink-0 text-text-muted transition-transform duration-150 {phoneProviderExpanded ? 'rotate-180' : ''}"
                         />
                       </button>
                       {#if phoneProviderExpanded}
                         <div
                           data-testid="composer-provider-inline-list"
-                          class="mt-1 flex max-h-[12rem] flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-[0.4375rem] border border-[#2d2d2d] bg-[#181818] p-1"
+                          class="mt-1 flex max-h-[12rem] flex-col gap-0.5 overflow-y-auto overscroll-contain rounded-md border border-border-subtle bg-bg-surface p-1"
                         >
                           {@render providerOptions("phone")}
                         </div>
@@ -1114,14 +1114,14 @@
                       {#if effectiveSelectedProvider && searchMatchedModels.length > 0}
                         <div
                           data-testid="composer-model-empty"
-                          class="flex flex-col items-start gap-2 px-2 py-2.5 text-[0.78125rem] text-[#999999]"
+                          class="flex flex-col items-start gap-2 px-2 py-2.5 text-[0.8125rem] text-text-muted"
                         >
                           <span>В «{effectiveSelectedProvider}» ничего не найдено</span>
                           <button
                             type="button"
                             data-testid="composer-provider-show-all"
                             onclick={() => selectProvider(null)}
-                            class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.75rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] cursor-pointer {isPhone
+                            class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover cursor-pointer {isPhone
                               ? 'min-h-[44px] px-3'
                               : ''}"
                           >
@@ -1129,7 +1129,7 @@
                           </button>
                         </div>
                       {:else}
-                        <div class="flex flex-col items-start gap-2 px-2 py-2 text-[0.78125rem] text-[#999999]">
+                        <div class="flex flex-col items-start gap-2 px-2 py-2 text-[0.8125rem] text-text-muted">
                           <span data-testid="composer-model-empty">Модель не найдена</span>
                           {#if modelSearch.trim().length > 0}
                             <button
@@ -1139,7 +1139,7 @@
                                 modelSearch = "";
                                 modelSearchEl?.focus();
                               }}
-                              class="inline-flex items-center rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.75rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] cursor-pointer {isPhone
+                              class="inline-flex items-center rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover cursor-pointer {isPhone
                                 ? 'min-h-[44px] px-3'
                                 : ''}"
                             >
@@ -1156,7 +1156,7 @@
                               <div
                                 data-testid="composer-provider-group-header"
                                 data-provider={group.provider}
-                                class="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-[#252525] bg-[#151515]/95 px-2 py-1 text-[0.71875rem] font-medium tracking-[0.02em] text-[#999992] backdrop-blur-xs"
+                                class="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-border-subtle bg-bg-surface/95 px-2 py-1 text-xs font-medium tracking-[0.02em] text-text-muted backdrop-blur-xs"
                               >
                                 <span class="flex min-w-0 items-center gap-1.5">
                                   {#if activeModelProvider === group.provider}
@@ -1167,7 +1167,7 @@
                                   {/if}
                                   <span class="min-w-0 truncate">{group.provider}</span>
                                 </span>
-                                <span class="shrink-0 tabular-nums text-[#787872]">
+                                <span class="shrink-0 tabular-nums text-text-muted">
                                   {group.models.length}
                                 </span>
                               </div>
@@ -1188,10 +1188,10 @@
                   </div>
                 {/if}
               {:else if mode === "session" && !activeCapability}
-                <div class="flex flex-col gap-2 rounded-[0.4375rem] bg-[#1d1d1d] px-2.5 py-2 text-[0.75rem] leading-snug text-[#cccccc] break-words [overflow-wrap:anywhere]">
+                <div class="flex flex-col gap-2 rounded-md bg-bg-elevated px-2.5 py-2 text-xs leading-snug text-text-secondary break-words [overflow-wrap:anywhere]">
                   <div>Каталог моделей недоступен на этом узле.</div>
                   {#if modelId}
-                    <div class="text-[#eeeeee]">
+                    <div class="text-text-primary">
                       Сохранено: {modelId}{thinkingLevel ? ` · ${thinkingLevel}` : ""}{serviceTier ? ` · ${formatServiceTierLabel(serviceTier)}` : ""}
                     </div>
                   {/if}
@@ -1205,7 +1205,7 @@
                           lastAutoRefreshMs = Date.now();
                           void onRefreshCapabilities({ refresh: true });
                         }}
-                        class="inline-flex items-center gap-1.5 rounded-[0.4375rem] border border-[#3a3b36] bg-[#252622] px-2.5 py-1 text-[0.71875rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#30312d] disabled:opacity-45 cursor-pointer {isPhone
+                        class="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-bg-elevated px-2.5 py-1 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover disabled:opacity-45 cursor-pointer {isPhone
                           ? 'min-h-[44px] px-3 text-xs'
                           : ''}"
                       >
@@ -1223,13 +1223,13 @@
             </section>
 
             {#if showRightColumn}
-              <div class="flex min-h-0 flex-col border-l border-[#303030]">
+              <div class="flex min-h-0 flex-col border-l border-border-default">
                 {#if showDepthColumn}
                   <section
                     aria-label="Глубина"
                     class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-[0.4375rem]"
                   >
-                    <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                    <div class="mb-1 h-[1.9375rem] shrink-0 px-2 py-[0.375rem] text-[0.8125rem] font-normal tracking-[0.52px] text-text-secondary">
                       Глубина
                     </div>
                     <div class="flex flex-col gap-0.5">
@@ -1243,19 +1243,19 @@
                           aria-pressed={active}
                           disabled={disabled || thinkingSaving}
                           onclick={() => void handleThinkingClick(level)}
-                          class="flex w-full items-center justify-between gap-[0.3125rem] rounded-[0.4375rem] border-0 px-[0.5625rem] py-[0.375rem] text-left text-[0.84375rem] leading-[1.1875rem] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#9ebce3] disabled:opacity-45 {isPhone
+                          class="flex w-full items-center justify-between gap-[0.3125rem] rounded-md border-0 px-[0.5625rem] py-[0.375rem] text-left text-sm leading-[1.1875rem] font-normal transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring disabled:opacity-45 {isPhone
                             ? 'min-h-[44px]'
                             : 'min-h-[2.0625rem]'} {active
-                            ? 'bg-[#252525] text-white'
+                            ? 'bg-bg-elevated text-text-primary'
                             : attempted
                               ? attemptedUncertain
-                                ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-[#e5e5e5]'
-                                : 'border border-status-danger/45 bg-status-danger-soft/40 text-[#e5e5e5]'
-                              : 'bg-transparent text-[#e5e5e5] hover:bg-[#303030]'}"
+                                ? 'border border-status-uncertain/45 bg-status-uncertain-soft/35 text-text-primary'
+                                : 'border border-status-danger/45 bg-status-danger-soft/40 text-text-primary'
+                              : 'bg-transparent text-text-primary hover:bg-bg-hover'}"
                         >
                           <span>{level}</span>
                           {#if active}
-                            <Icon name="check" size={15} class="shrink-0 text-[#eaeaea]" />
+                            <Icon name="check" size={15} class="shrink-0 text-text-primary" />
                           {/if}
                         </button>
                       {/each}
@@ -1267,18 +1267,18 @@
                   <section
                     aria-label="Скорость"
                     data-testid="composer-speed-section"
-                    class="mt-auto shrink-0 {showDepthColumn ? 'border-t border-[#303030]' : ''} p-[0.4375rem]"
+                    class="mt-auto shrink-0 {showDepthColumn ? 'border-t border-border-default' : ''} p-[0.4375rem]"
                   >
                     <div class="mb-1.5 flex items-baseline justify-between gap-1.5 px-1">
-                      <span class="text-[0.75rem] font-normal tracking-[0.52px] text-[#b7b7b7]">
+                      <span class="text-xs font-normal tracking-[0.52px] text-text-secondary">
                         Скорость
                       </span>
                       {#if activeServiceTierName}
                         <span
                           data-testid="composer-speed-active-label"
-                          class="truncate text-[0.75rem] font-medium {isActiveSpeedElevated
-                            ? 'text-[#e3a33b]'
-                            : 'text-[#ecebe6]'}"
+                          class="truncate text-xs font-medium {isActiveSpeedElevated
+                            ? 'text-status-warning-text'
+                            : 'text-text-primary'}"
                         >
                           {activeServiceTierName}
                         </span>
@@ -1329,7 +1329,7 @@
           </div>
 
           {#if hasRuntimeSection && runtimeComparison && restartAvailability && onRequestApplyRestart}
-            <div class="shrink-0 border-t border-[#303030] bg-[#151515] p-[0.4375rem] [&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0">
+            <div class="shrink-0 border-t border-border-default bg-bg-surface p-[0.4375rem] [&>[data-testid=session-runtime-settings-section]]:mt-0 [&>[data-testid=session-runtime-settings-section]]:border-t-0 [&>[data-testid=session-runtime-settings-section]]:pt-0">
               <SessionRuntimeSettingsSection
                 comparison={runtimeComparison}
                 {restartAvailability}
@@ -1394,7 +1394,7 @@
     flex-direction: row;
     flex-wrap: wrap;
     border-right: 0;
-    border-bottom: 1px solid #303030;
+    border-bottom: 1px solid var(--zavod-border-subtle);
   }
 
   @media (max-width: 620px) {
@@ -1411,14 +1411,14 @@
       flex-direction: row;
       flex-wrap: wrap;
       border-right: 0;
-      border-bottom: 1px solid #303030;
+      border-bottom: 1px solid var(--zavod-border-subtle);
     }
 
     .model-picker-grid > .model-picker-providers {
       grid-column: 1 / -1;
       max-height: 8.5rem;
       border-right: 0;
-      border-bottom: 1px solid #303030;
+      border-bottom: 1px solid var(--zavod-border-subtle);
     }
   }
 </style>

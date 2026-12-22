@@ -148,7 +148,7 @@
       style="z-index: calc(var(--zavod-z-modal) - 1);"
       class={isImageFullscreen
         ? "fixed inset-0 bg-transparent"
-        : "fixed inset-0 bg-black/70 backdrop-blur-[1px]"}
+        : "fixed inset-0 bg-bg-scrim backdrop-blur-[1px]"}
     />
     <Dialog.Content
       bind:ref={dialogEl}
@@ -166,13 +166,13 @@
         : undefined}
       style="z-index: var(--zavod-z-modal);"
       class={isImageFullscreen
-        ? "fixed inset-0 flex flex-col bg-black/80 text-[#ecebe6] focus:outline-none"
+        ? "fixed inset-0 flex flex-col bg-bg-scrim text-text-primary focus:outline-none"
         : "fixed top-1/2 left-1/2 flex max-h-[min(82dvh,calc(100dvh_-_24px))] w-[min(52rem,calc(100vw_-_24px))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-border-default bg-bg-panel shadow-2xl"}
     >
       {#if isImageFullscreen}
         <div class="flex h-[2.53125rem] shrink-0 items-center justify-between gap-3 px-[0.75rem] py-[0.5rem]">
           <Dialog.Title class="sr-only">{target?.name ?? "Просмотр файла"}</Dialog.Title>
-          <span class="truncate text-[0.6875rem] text-[#999992]">
+          <span class="truncate text-[0.6875rem] text-text-muted">
             scroll to zoom · drag to pan · double-click to reset
           </span>
           <div class="flex shrink-0 items-center gap-2">
@@ -180,13 +180,13 @@
               type="button"
               data-testid="attachment-preview-reset-btn"
               onclick={resetTransform}
-              class="inline-flex h-[1.53125rem] items-center justify-center rounded-md border border-[rgba(240,236,224,0.07)] bg-[rgba(240,236,224,0.03)] px-[0.5625rem] py-[3px] text-[0.6875rem] text-[#bdbeb8] hover:bg-white/10 hover:text-white cursor-pointer"
+              class="inline-flex h-[1.53125rem] items-center justify-center rounded-md border border-border-subtle bg-bg-surface px-[0.5625rem] py-[3px] text-[0.6875rem] text-text-secondary hover:bg-bg-elevated hover:text-text-primary cursor-pointer"
             >
               Reset
             </button>
             <Dialog.Close
               bind:ref={closeButtonEl}
-              class="inline-flex h-[1.53125rem] shrink-0 items-center justify-center gap-1 rounded-md border border-[rgba(240,236,224,0.07)] bg-[rgba(240,236,224,0.03)] px-[0.5625rem] py-[3px] text-[0.6875rem] text-[#bdbeb8] hover:bg-white/10 hover:text-white cursor-pointer"
+              class="inline-flex h-[1.53125rem] shrink-0 items-center justify-center gap-1 rounded-md border border-border-subtle bg-bg-surface px-[0.5625rem] py-[3px] text-[0.6875rem] text-text-secondary hover:bg-bg-elevated hover:text-text-primary cursor-pointer"
               aria-label="Закрыть просмотр файла"
             >
               <span>× Close</span>

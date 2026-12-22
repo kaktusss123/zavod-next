@@ -622,9 +622,9 @@
             role="status"
             data-testid="permission-inflight-status"
             data-dialog-id={dialog.requestId}
-            class="mb-[0.4375rem] flex items-center gap-2 rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3 text-[0.8125rem] text-[#c6c4ba] shadow-[0_8px_28px_rgba(0,0,0,0.34)]"
+            class="mb-[0.4375rem] flex items-center gap-2 rounded-composer border border-status-warning-border bg-bg-surface px-4 py-3 text-[0.8125rem] text-text-secondary shadow-card"
           >
-            <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin text-[#e4bf82]/80" />
+            <Icon name="loader-circle" size={13} class="shrink-0 motion-safe:animate-spin text-status-warning-text/80" />
             <span class="min-w-0 break-words [overflow-wrap:anywhere]">
               {op?.kind === "dispatching" || dialog.state === "answering"
                 ? `Решение передаётся исполнителю · ${previewForGate(dialog)}`
@@ -641,10 +641,10 @@
             tabindex="-1"
             aria-label="Ожидающие запросы разрешений"
             data-testid="permission-gate-bar"
-            class="permission-gate-bar mb-[0.4375rem] rounded-[1.125rem] border border-[#e4bf82]/28 bg-[#181816] px-4 py-3.5 text-[#ecebe6] shadow-[0_8px_28px_rgba(0,0,0,0.34)] transition-colors focus-within:border-[#e4bf82]/45 focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#eabd78]"
+            class="permission-gate-bar mb-[0.4375rem] rounded-composer border border-status-warning-border bg-bg-surface px-4 py-3.5 text-text-primary shadow-card transition-colors focus-within:border-status-warning-border focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
-            <div class="flex min-w-0 items-center gap-2 text-[0.8125rem] font-medium text-[#b8b7b0]">
-              <Icon name="shield" size={15} class="shrink-0 text-[#e4bf82]/80" />
+            <div class="flex min-w-0 items-center gap-2 text-[0.8125rem] font-medium text-text-secondary">
+              <Icon name="shield" size={15} class="shrink-0 text-status-warning-text/80" />
               <span data-testid="permission-waiting-count">
                 {readyPermissions.length === 1
                   ? "Ожидает запрос разрешения"
@@ -658,9 +658,9 @@
                 <li
                   data-testid="permission-gate-item"
                   data-dialog-id={dialog.requestId}
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-[0.625rem] bg-[#21221f] px-3 py-2"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bg-elevated px-3 py-2"
                 >
-                  <span class="min-w-0 flex-1 font-mono text-[0.8125rem] text-[#ecebe6] whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
+                  <span class="min-w-0 flex-1 font-mono text-[0.8125rem] text-text-primary whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{preview}</span>
                   <Button
                     variant="secondary"
                     size="sm"
@@ -668,7 +668,7 @@
                     aria-label={readyPermissions.length > 1
                       ? `Открыть запрос ${idx + 1} · ${preview}`
                       : undefined}
-                    class="shrink-0 !rounded-full !border-[#3a3b36] !bg-[#2b2c28] !px-3.5 !text-[#ecebe6] hover:!bg-[#353631] hover:!text-white {touchBtnClass}"
+                    class="shrink-0 !rounded-full !border-border-default !bg-bg-elevated !px-3.5 !text-text-primary hover:!bg-bg-elevated hover:!text-text-primary {touchBtnClass}"
                     onclick={(e) => handleOpenWaiting(dialog, e)}
                   >
                     Открыть

@@ -58,12 +58,12 @@
   data-segment-id={series.id}
   data-segment-kind="dialog_series"
   data-testid="dialog-history-card"
-  class="overflow-hidden rounded-[0.5rem] border border-[rgba(240,236,224,0.09)] bg-[#141413] text-xs"
+  class="overflow-hidden rounded-lg border border-border-default bg-bg-panel text-xs"
 >
   {#if isSeries}
     <div
       data-testid="dialog-series-summary"
-      class="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(240,236,224,0.06)] px-3.5 py-2 font-mono text-[0.6875rem] tabular-nums text-text-muted"
+      class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2 font-mono text-[0.6875rem] tabular-nums text-text-muted"
     >
       <span class="inline-flex items-center gap-1.5">
         <Icon name="list-checks" size={13} class="shrink-0 text-text-muted" />
@@ -72,7 +72,7 @@
     </div>
   {/if}
 
-  <div class="divide-y divide-[rgba(240,236,224,0.08)]">
+  <div class="divide-y divide-border-subtle">
     {#each series.entries as entry (entry.requestId)}
       {@const status = formatDialogDeliveryStatus(entry.state)}
       {@const visibleLines = entry.secretRedacted ? [] : getVisibleAnswerLines(entry)}
@@ -84,7 +84,7 @@
         {#if entry.secretRedacted}
           <div class="px-3.5 py-2.5">
             <div class="flex flex-wrap items-start justify-between gap-2">
-              <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[0.75rem] font-normal leading-snug text-text-muted text-pretty">
+              <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-text-muted text-pretty">
                 {entry.prompt}
               </p>
               {#if status}
@@ -103,7 +103,7 @@
           {@const line = visibleLines[0]}
           <div class="px-3.5 py-2.5">
             <div class="flex flex-wrap items-start justify-between gap-2">
-              <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[0.75rem] font-normal leading-snug text-text-muted text-pretty">
+              <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-text-muted text-pretty">
                 {genericPrompt ? line.label : entry.prompt}
               </p>
               {#if status}
@@ -116,15 +116,15 @@
                 <span>{SECRET_ANSWER_REDACTED_LABEL}</span>
               </div>
             {:else}
-              <div class="mt-1.5 border-l-2 border-user-border pl-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.875rem] font-medium leading-snug text-text-primary">
+              <div class="mt-1.5 border-l-2 border-user-border pl-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm font-medium leading-snug text-text-primary">
                 {line.value ?? ""}
               </div>
             {/if}
           </div>
         {:else if visibleLines.length > 1}
           {#if !genericPrompt || status}
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(240,236,224,0.06)] px-3.5 py-2">
-              <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[0.75rem] font-medium leading-snug text-text-secondary">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-3.5 py-2">
+              <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-xs font-medium leading-snug text-text-secondary">
                 {genericPrompt ? "Ответы на вопросы" : entry.prompt}
               </p>
               {#if status}
@@ -132,10 +132,10 @@
               {/if}
             </div>
           {/if}
-          <dl class="divide-y divide-[rgba(240,236,224,0.06)]">
+          <dl class="divide-y divide-border-subtle">
             {#each visibleLines as line, idx (line.id)}
               <div class="grid grid-cols-[1.125rem_minmax(0,1fr)] gap-x-2 px-3.5 py-2.5">
-                <dt class="col-span-2 grid grid-cols-subgrid items-baseline text-[0.75rem] font-normal leading-snug text-text-muted">
+                <dt class="col-span-2 grid grid-cols-subgrid items-baseline text-xs font-normal leading-snug text-text-muted">
                   <span
                     aria-hidden="true"
                     class="font-mono text-[0.6875rem] tabular-nums text-text-faint select-none"
@@ -153,7 +153,7 @@
                       <span>{SECRET_ANSWER_REDACTED_LABEL}</span>
                     </span>
                   {:else}
-                    <div class="border-l-2 border-user-border pl-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[0.875rem] font-medium leading-snug text-text-primary">
+                    <div class="border-l-2 border-user-border pl-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-sm font-medium leading-snug text-text-primary">
                       {line.value}
                     </div>
                   {/if}
@@ -163,7 +163,7 @@
           </dl>
         {:else}
           <div class="flex flex-wrap items-start justify-between gap-2 px-3.5 py-2.5">
-            <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-[0.75rem] font-normal leading-snug text-text-muted text-pretty">
+            <p class="min-w-0 flex-1 break-words [overflow-wrap:anywhere] text-xs font-normal leading-snug text-text-muted text-pretty">
               {genericPrompt ? "Ответы на вопросы" : entry.prompt}
             </p>
             {#if status}

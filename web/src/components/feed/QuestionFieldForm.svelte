@@ -65,10 +65,10 @@
   }
 
   const secondaryPillClass = $derived(
-    `rounded-full border border-[#3a3b36] bg-[#21221f] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[#ecebe6] transition-colors hover:bg-[#2b2c28] hover:text-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
+    `rounded-full border border-border-default bg-bg-elevated px-3.5 py-1.5 text-[0.8125rem] font-medium text-text-primary transition-colors hover:bg-bg-elevated-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer ${touchBtnClass}`,
   );
   const primaryPillClass = $derived(
-    `rounded-full bg-[#e6e5da] px-4 py-1.5 text-[0.8125rem] font-medium text-[#171715] transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:bg-[#52524d] disabled:text-[#1a1a18] disabled:opacity-70 cursor-pointer ${touchBtnClass}`,
+    `rounded-full bg-primary-bg px-4 py-1.5 text-[0.8125rem] font-medium text-primary-fg transition-colors hover:bg-primary-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:bg-bg-elevated disabled:text-text-muted disabled:opacity-70 cursor-pointer ${touchBtnClass}`,
   );
 
   const selectedValues = $derived(draft.selectedValues ?? []);
@@ -130,27 +130,27 @@
             disabled={!canWrite}
             onkeydown={handleOptionKeydown}
             onclick={(e) => onChooseSingleOption(opt.label, e)}
-            class="flex min-w-0 flex-1 items-start gap-2.5 rounded-[0.625rem] px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
-              ? 'bg-[#25241f] text-white'
-              : 'bg-transparent hover:bg-[#242521] hover:text-white'} {isPhone
+            class="flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer {selected
+              ? 'bg-status-warning-soft text-text-primary'
+              : 'bg-transparent hover:bg-bg-hover hover:text-text-primary'} {isPhone
               ? 'min-h-[44px]'
               : ''}"
           >
             <span
               aria-hidden="true"
               data-question-keycap={idx + 1}
-              class="mt-[1px] inline-flex h-[1.375rem] w-[1.375rem] shrink-0 items-center justify-center rounded-[0.375rem] border text-[0.75rem] font-medium tabular-nums {selected
-                ? 'border-[#e4bf82]/45 bg-[#2a271f] text-[#e4bf82]'
-                : 'border-[#3a3b36] bg-[#21221f] text-[#9e9e97]'}"
+              class="mt-[1px] inline-flex h-[1.375rem] w-[1.375rem] shrink-0 items-center justify-center rounded-md border text-xs font-medium tabular-nums {selected
+                ? 'border-status-warning-border bg-status-warning-soft text-status-warning-text'
+                : 'border-border-default bg-bg-elevated text-text-muted'}"
             >
               {idx + 1}
             </span>
             <span class="min-w-0 flex-1">
-              <span class="block text-[0.875rem] font-medium leading-[1.375rem] text-[#ecebe6]">
+              <span class="block text-sm font-medium leading-[1.375rem] text-text-primary">
                 {opt.label}
               </span>
               {#if opt.description}
-                <span class="mt-0.5 block text-[0.8125rem] leading-snug text-[#9e9e97]">
+                <span class="mt-0.5 block text-[0.8125rem] leading-snug text-text-muted">
                   {opt.description}
                 </span>
               {/if}
@@ -164,7 +164,7 @@
               class:invisible={!!draft.otherText}
               disabled={!canWrite || !!draft.otherText}
               onclick={() => editOption(opt.label)}
-              class="inline-flex min-h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-muted hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-[#eabd78] disabled:opacity-50 {isPhone
+              class="inline-flex min-h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-text-muted hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50 {isPhone
                 ? 'min-h-[44px] min-w-[44px]'
                 : '[@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]'}"
             >
@@ -183,9 +183,9 @@
           : undefined}
         <label
           data-question-option={opt.label}
-          class="flex w-full items-start gap-2.5 rounded-[0.625rem] px-2.5 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#eabd78] {checked
-            ? 'bg-[#25241f]'
-            : 'bg-transparent hover:bg-[#242521]'} {isPhone
+          class="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-focus-ring {checked
+            ? 'bg-status-warning-soft'
+            : 'bg-transparent hover:bg-bg-hover'} {isPhone
             ? 'min-h-[44px]'
             : ''} {!canWrite ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'}"
         >
@@ -201,13 +201,13 @@
             class="mt-1 h-3.5 w-3.5 shrink-0 accent-[var(--color-focus-ring)] cursor-pointer disabled:cursor-not-allowed"
           />
           <span class="min-w-0 flex-1">
-            <span class="block text-[0.875rem] font-medium leading-[1.375rem] text-[#ecebe6]">
+            <span class="block text-sm font-medium leading-[1.375rem] text-text-primary">
               {opt.label}
             </span>
             {#if opt.description}
               <span
                 id={descId}
-                class="mt-0.5 block text-[0.8125rem] leading-snug text-[#9e9e97]"
+                class="mt-0.5 block text-[0.8125rem] leading-snug text-text-muted"
               >
                 {opt.description}
               </span>
@@ -220,7 +220,7 @@
 
   {#if showInput || !quick || skipKind}
     <div
-      class="mt-2 flex flex-wrap items-end gap-2 border-t border-[#e4bf82]/15 px-1 pt-2"
+      class="mt-2 flex flex-wrap items-end gap-2 border-t border-status-warning-border px-1 pt-2"
     >
       {#if showInput}
         <label for={fieldId} class="sr-only">{hasOptions ? "Свой ответ" : question.question}</label>

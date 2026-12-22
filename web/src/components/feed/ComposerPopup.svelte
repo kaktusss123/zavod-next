@@ -255,15 +255,15 @@
         ? 'w-[min(480px,calc(100vw-16px))]'
         : wideMode
           ? 'w-[min(440px,calc(100vw-16px))]'
-          : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(380px,var(--bits-popover-content-available-height,calc(100dvh-72px)))] flex-col overflow-hidden rounded-[0.8125rem] border border-[#383838] bg-[#151515] p-[0.3125rem] text-[#eeeeee] shadow-[0_12px_36px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.31)] focus:outline-none"
+          : 'w-[min(300px,calc(100vw-16px))]'} max-h-[min(380px,var(--bits-popover-content-available-height,calc(100dvh-72px)))] flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface p-[0.3125rem] text-text-primary shadow-popover focus:outline-none"
     >
       {#if subview === "projects"}
         <div class="flex min-h-0 flex-1 flex-col gap-1">
-          <div class="flex items-center gap-1.5 border-b border-[#303030] pb-1.5">
+          <div class="flex items-center gap-1.5 border-b border-border-default pb-1.5">
             <button
               type="button"
               onclick={() => exitProjectsSubview(false)}
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#aaa9a2] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-[0.8125rem] text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             >
               <Icon name="arrow-left" size={14} class="shrink-0" />
               <span>Файлы</span>
@@ -303,12 +303,12 @@
                   }
                 }}
                 placeholder="Поиск файла по имени или пути…"
-                class="h-[1.875rem] min-w-0 flex-1 rounded-[0.4375rem] border border-[#3d3d3d] bg-[#1e1e1e] px-2.5 text-[0.78125rem] text-[#eeeeee] placeholder:text-[#8e8e8e] focus:border-[#6e6d68] focus:outline-none"
+                class="h-[1.875rem] min-w-0 flex-1 rounded-md border border-border-default bg-bg-elevated px-2.5 text-[0.8125rem] text-text-primary placeholder:text-text-muted focus:border-focus-ring focus:outline-none"
               />
             {/if}
           </div>
           {#if projectPaths.length === 0}
-            <div class="px-2.5 py-2 text-[0.8125rem] text-[#aaaaaa]">
+            <div class="px-2.5 py-2 text-[0.8125rem] text-text-secondary">
               Сначала выберите проект
             </div>
           {:else}
@@ -335,20 +335,20 @@
                       onSelect(entry);
                       exitProjectsSubview(true);
                     }}
-                    class="flex w-full items-center gap-2.5 rounded-[0.5rem] px-[0.625rem] py-[0.375rem] text-left text-[#eeeeee] cursor-pointer {isSelected
-                      ? 'bg-[#282828]'
-                      : 'hover:bg-[#313131]'}"
+                    class="flex w-full items-center gap-2.5 rounded-lg px-[0.625rem] py-[0.375rem] text-left text-text-primary cursor-pointer {isSelected
+                      ? 'bg-bg-elevated'
+                      : 'hover:bg-bg-hover'}"
                   >
                     <Icon
                       name={entry.icon}
                       size={15}
                       class="shrink-0 {entry.kind === 'project-file'
-                        ? 'text-[#9cb8d8]'
-                        : 'text-[#cccccc]'}"
+                        ? 'text-accent-text'
+                        : 'text-text-secondary'}"
                     />
                     <span class="min-w-0 flex-1">
                       <span
-                        class="block truncate text-[0.8125rem] text-[#ededed] {entry.kind ===
+                        class="block truncate text-[0.8125rem] text-text-primary {entry.kind ===
                         'project-file'
                           ? 'font-mono'
                           : ''}"
@@ -356,29 +356,29 @@
                         {entry.label}
                       </span>
                       {#if entry.detail}
-                        <span class="block truncate font-mono text-[0.71875rem] text-[#9c9b95]">
+                        <span class="block truncate font-mono text-xs text-text-muted">
                           {entry.detail}
                         </span>
                       {/if}
                     </span>
                     {#if entry.badge}
-                      <span class="shrink-0 rounded-[0.25rem] bg-[#242423] px-1.5 py-[1px] text-[0.65625rem] text-[#a5a49c]">
+                      <span class="shrink-0 rounded-sm bg-bg-elevated px-1.5 py-[1px] text-[0.6875rem] text-text-secondary">
                         {entry.badge}
                       </span>
                     {/if}
                   </button>
                 {/each}
               {:else if projectFilesLoading}
-                <div class="px-2.5 py-2 text-[0.78125rem] text-[#9c9b95]">
+                <div class="px-2.5 py-2 text-[0.8125rem] text-text-muted">
                   Поиск файлов…
                 </div>
               {:else}
-                <div class="px-2.5 py-2 text-[0.78125rem] text-[#9c9b95]">
+                <div class="px-2.5 py-2 text-[0.8125rem] text-text-muted">
                   Файлы по запросу не найдены
                 </div>
               {/if}
             </div>
-            <div class="mt-0.5 shrink-0 border-t border-[#2c2c2c] px-2 pt-1 pb-0.5 text-[0.71875rem] text-[#8e8e88]">
+            <div class="mt-0.5 shrink-0 border-t border-border-subtle px-2 pt-1 pb-0.5 text-xs text-text-muted">
               ↑↓ выбор · Enter вставить · Esc закрыть
             </div>
           {/if}
@@ -400,11 +400,11 @@
         {/key}
       {:else if subview === "mr"}
         <div class="flex flex-col gap-1.5 p-1">
-          <div class="flex items-center justify-between gap-2 border-b border-[#303030] pb-1.5">
+          <div class="flex items-center justify-between gap-2 border-b border-border-default pb-1.5">
             <button
               type="button"
               onclick={() => (subview = null)}
-              class="inline-flex items-center gap-1.5 rounded-[0.375rem] px-1.5 py-1 text-[0.8125rem] text-[#cccccc] hover:bg-[#313131] hover:text-[#eeeeee] cursor-pointer"
+              class="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[0.8125rem] text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
             >
               <Icon name="chevron-left" size={14} class="shrink-0" />
               <span>MR и PR</span>
@@ -416,19 +416,19 @@
               subview = null;
               onClose();
             }}
-            class="flex w-full items-center justify-between gap-3 rounded-[0.5rem] px-[0.625rem] py-[0.5rem] text-left text-[#eeeeee] hover:bg-[#313131] cursor-pointer"
+            class="flex w-full items-center justify-between gap-3 rounded-lg px-[0.625rem] py-[0.5rem] text-left text-text-primary hover:bg-bg-hover cursor-pointer"
           >
             <span class="min-w-0 flex-1">
-              <span class="block text-[0.84375rem] text-[#ededed]">Вставьте адрес в сообщение</span>
-              <span class="block text-[0.75rem] leading-[1.0625rem] text-[#aaaaaa]">
+              <span class="block text-sm text-text-primary">Вставьте адрес в сообщение</span>
+              <span class="block text-xs leading-[1.0625rem] text-text-secondary">
                 Содержимое запроса не загружается. Отдельный синтаксис пока не выбран.
               </span>
             </span>
-            <span class="shrink-0 text-[0.71875rem] text-[#aaaaaa]">К тексту</span>
+            <span class="shrink-0 text-xs text-text-secondary">К тексту</span>
           </button>
         </div>
       {:else if items.length === 0}
-        <div class="px-2.5 py-2 text-[0.8125rem] text-[#aaaaaa]">
+        <div class="px-2.5 py-2 text-[0.8125rem] text-text-secondary">
           {emptyText}
         </div>
       {:else}
@@ -482,23 +482,23 @@
                 }
                 onSelect(item);
               }}
-              class="flex w-full items-center gap-2.5 rounded-[0.5rem] px-[0.625rem] {wideMode
+              class="flex w-full items-center gap-2.5 rounded-lg px-[0.625rem] {wideMode
                 ? item.kind === 'command' && !item.disabled
                   ? 'py-[0.3125rem]'
                   : 'py-[0.375rem]'
                 : 'py-[0.5rem]'} text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 {isPhone
                 ? 'min-h-[44px]'
-                : ''} {active ? 'bg-[#282828] text-[#eeeeee]' : 'text-[#eeeeee] hover:bg-[#313131]'}"
+                : ''} {active ? 'bg-bg-elevated text-text-primary' : 'text-text-primary hover:bg-bg-hover'}"
             >
               <Icon
                 name={item.icon}
                 size={wideMode ? 15 : 17}
-                class="shrink-0 text-[#cccccc]"
+                class="shrink-0 text-text-secondary"
               />
               <span class="min-w-0 flex-1">
                 <span class="flex items-center justify-between gap-2">
                   <span
-                    class="min-w-0 truncate text-[0.84375rem] leading-[1.15rem] font-[450] text-[#ededed] {item.kind ===
+                    class="min-w-0 truncate text-sm leading-[1.15rem] font-[450] text-text-primary {item.kind ===
                       'project-file' || item.kind === 'harness-command' || item.kind === 'harness-skill'
                       ? 'font-mono text-[0.8125rem]'
                       : ''}"
@@ -508,7 +508,7 @@
                   {#if item.badge}
                     <span
                       data-testid="composer-popup-item-badge"
-                      class="shrink-0 rounded-[0.25rem] bg-[#242423] px-1.5 py-[1px] text-[0.65625rem] leading-[0.95rem] text-[#a5a49c]"
+                      class="shrink-0 rounded-sm bg-bg-elevated px-1.5 py-[1px] text-[0.6875rem] leading-[0.95rem] text-text-secondary"
                     >
                       {item.badge}
                     </span>
@@ -517,13 +517,13 @@
                 {#if item.disabled && item.disabledReason}
                   <span
                     id={reasonId}
-                    class="block truncate text-[0.71875rem] leading-[1rem] text-[#efb17e]"
+                    class="block truncate text-xs leading-[1rem] text-status-warning-text"
                   >
                     {item.disabledReason}
                   </span>
                 {:else if item.detail && (item.kind !== "command" || !wideMode)}
                   <span
-                    class="block {wideMode ? 'truncate' : 'break-words'} text-[0.71875rem] leading-[1rem] text-[#9c9b95]"
+                    class="block {wideMode ? 'truncate' : 'break-words'} text-xs leading-[1rem] text-text-muted"
                   >
                     {item.detail}
                   </span>
@@ -534,7 +534,7 @@
               {#if (item.kind === "project-submenu" || (item.kind === "jira-link" && jiraConnected !== false) || item.kind === "mr-link") && !item.disabled}
                 <span
                   aria-hidden="true"
-                  class="shrink-0 self-center text-[1.125rem] leading-none text-[#aaaaaa]"
+                  class="shrink-0 self-center text-[1.125rem] leading-none text-text-secondary"
                 >›</span>
               {/if}
             </button>
@@ -543,7 +543,7 @@
       {/if}
 
       {#if footerNote}
-        <div class="mt-1 shrink-0 border-t border-[#333333] px-2.5 pt-1.5 pb-1 text-[0.75rem] leading-snug text-[#bfbfbf]">
+        <div class="mt-1 shrink-0 border-t border-border-default px-2.5 pt-1.5 pb-1 text-xs leading-snug text-text-secondary">
           {footerNote}
         </div>
       {/if}

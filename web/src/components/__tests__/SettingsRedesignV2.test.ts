@@ -419,7 +419,7 @@ describe("Settings redesign v2 contracts", () => {
     try {
       await flushMicrotasks();
 
-      // All 48 icons rendered without visible text labels (accessible via title & aria-label).
+      // All 48 icons rendered without visible text labels (accessible via Tooltip & aria-label, no native title).
       for (const opt of NODE_ICON_OPTIONS) {
         const btn = document.querySelector<HTMLButtonElement>(
           `[data-testid="settings-node-icon-${opt.id}"]`,
@@ -427,7 +427,7 @@ describe("Settings redesign v2 contracts", () => {
         expect(btn).not.toBeNull();
         expect(btn!.textContent?.trim()).toBe("");
         expect(btn!.getAttribute("aria-label")).toBe(`Иконка: ${opt.label}`);
-        expect(btn!.getAttribute("title")).toBe(opt.label);
+        expect(btn!.getAttribute("title")).toBeNull();
       }
 
       // Neutral + all 9 palette swatches present.

@@ -120,7 +120,7 @@
                 <div
                   {...props}
                   style={mergeFloatingStyle(props.style, "var(--zavod-z-popover-top, 65)")}
-                  class="w-[16rem] rounded-lg border border-border-strong bg-bg-elevated p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+                  class="w-[16rem] rounded-xl border border-border-default bg-bg-surface p-1 shadow-popover"
                 >
                   <input
                     type="text"
@@ -228,9 +228,9 @@
             {#if node.state !== "online"}
               <span
                 aria-hidden="true"
-                title="Не в сети"
                 class="h-1.5 w-1.5 shrink-0 rounded-full bg-text-faint"
               ></span>
+              <span class="sr-only">Не в сети</span>
             {/if}
           </button>
         {/each}

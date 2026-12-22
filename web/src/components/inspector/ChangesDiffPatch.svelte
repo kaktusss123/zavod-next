@@ -35,6 +35,7 @@
   } from "../../lib/syntaxHighlight.js";
   import type { ChangesDiffStore } from "../../stores/changesDiff.svelte.js";
   import Badge from "../ui/Badge.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   const CONTEXT_EXPAND_STEP = 20;
   const VIRTUALIZE_THRESHOLD = 250;
@@ -1043,7 +1044,7 @@
   )}
   <div
     data-testid="diff-expanded-context-line"
-    class="flex items-start border-l-2 border-l-transparent bg-[var(--zavod-diff-expanded-bg)] leading-[1.375rem] text-[var(--chalk-2)]"
+    class="flex items-start border-l-2 border-l-transparent bg-[var(--zavod-diff-expanded-bg)] leading-[1.375rem] text-text-secondary"
   >
     <div class="mr-2 flex shrink-0 select-none border-r border-[var(--zavod-diff-gutter-border)] pl-1.5 pr-1">
       {#if canOpenOld}
@@ -1061,13 +1062,13 @@
               );
             }
           }}
-          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)] hover:text-[var(--lamp-run)] hover:underline cursor-pointer"
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums text-text-muted hover:text-status-running-text hover:underline cursor-pointer"
         >
           {row.oldLine}
         </button>
       {:else}
         <span
-          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)]"
+          class="w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums text-text-muted"
           data-old-line={row.oldLine ?? ""}
         >
           {row.oldLine ?? ""}
@@ -1096,13 +1097,13 @@
               );
             }
           }}
-          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)] hover:text-[var(--lamp-run)] hover:underline cursor-pointer"
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums text-text-muted hover:text-status-running-text hover:underline cursor-pointer"
         >
           {row.newLine}
         </button>
       {:else}
         <span
-          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums text-[var(--chalk-3)]"
+          class="w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums text-text-muted"
           data-new-line={row.newLine ?? ""}
         >
           {row.newLine ?? ""}
@@ -1117,7 +1118,7 @@
   <div
     data-testid={gap ? "diff-expand-bar" : "diff-hunk-divider"}
     data-gap-id={gap ? gap.gapId : undefined}
-    class="border-y border-[var(--seam)] bg-[var(--zavod-diff-hunk-bg)] font-sans text-[0.71875rem] leading-[1.125rem] text-[var(--zavod-diff-hunk-text)]"
+    class="border-y border-border-subtle bg-[var(--zavod-diff-hunk-bg)] font-sans text-xs leading-[1.125rem] text-[var(--zavod-diff-hunk-text)]"
   >
     <div
       data-testid="diff-hunk-divider-inner"
@@ -1141,7 +1142,7 @@
                   gap.totalSize,
                   event.currentTarget,
                 )}
-              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-text-secondary transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary disabled:opacity-50 cursor-pointer"
             >
               <ChevronsUpDown class="h-3.5 w-3.5" strokeWidth={1.8} />
               Показать {formatRussianLineCount(gap.remaining)}
@@ -1160,13 +1161,13 @@
                   gap.totalSize,
                   event.currentTarget,
                 )}
-              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-text-secondary transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary disabled:opacity-50 cursor-pointer"
             >
               <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
               +{CONTEXT_EXPAND_STEP} строк выше
             </button>
             {#if gap.remaining !== null}
-              <span class="text-[var(--chalk-3)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+              <span class="text-text-muted">скрыто {formatRussianLineCount(gap.remaining)}</span>
             {/if}
           {:else if gap.barKind === "tail"}
             <button
@@ -1182,13 +1183,13 @@
                   gap.totalSize,
                   event.currentTarget,
                 )}
-              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-text-secondary transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary disabled:opacity-50 cursor-pointer"
             >
               <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
               +{CONTEXT_EXPAND_STEP} строк ниже
             </button>
             {#if gap.remaining !== null}
-              <span class="text-[var(--chalk-3)]">осталось {formatRussianLineCount(gap.remaining)}</span>
+              <span class="text-text-muted">осталось {formatRussianLineCount(gap.remaining)}</span>
             {/if}
           {:else}
             <button
@@ -1204,7 +1205,7 @@
                   gap.totalSize,
                   event.currentTarget,
                 )}
-              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-text-secondary transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary disabled:opacity-50 cursor-pointer"
             >
               <ChevronsDown class="h-3.5 w-3.5" strokeWidth={1.8} />
               +{CONTEXT_EXPAND_STEP} ниже
@@ -1222,20 +1223,20 @@
                   gap.totalSize,
                   event.currentTarget,
                 )}
-              class="scroll-mt-12 inline-flex items-center gap-1 rounded-[0.25rem] px-1.5 py-0.5 text-[var(--chalk-2)] transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-[var(--chalk)] disabled:opacity-50 cursor-pointer"
+              class="scroll-mt-12 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-text-secondary transition-colors hover:bg-[var(--zavod-bg-hover)] hover:text-text-primary disabled:opacity-50 cursor-pointer"
             >
               <ChevronsUp class="h-3.5 w-3.5" strokeWidth={1.8} />
               +{CONTEXT_EXPAND_STEP} выше
             </button>
             {#if gap.remaining !== null}
-              <span class="text-[var(--chalk-3)]">скрыто {formatRussianLineCount(gap.remaining)}</span>
+              <span class="text-text-muted">скрыто {formatRussianLineCount(gap.remaining)}</span>
             {/if}
           {/if}
         </div>
       {/if}
 
       {#if hunkHeader}
-        <span class="min-w-0 truncate font-mono text-[0.71875rem] text-[var(--chalk-3)]">
+        <span class="min-w-0 truncate font-mono text-xs text-text-muted">
           {hunkHeader}
         </span>
       {/if}
@@ -1251,18 +1252,18 @@
   )}
   {@const rowClass =
     line.kind === "add"
-      ? "border-l-[var(--lamp-run)] bg-[var(--zavod-diff-add-bg)] text-[var(--chalk)]"
+      ? "border-l-[var(--lamp-run)] bg-[var(--zavod-diff-add-bg)] text-text-primary"
       : line.kind === "del"
-        ? "border-l-[var(--lamp-fault)] bg-[var(--zavod-diff-del-bg)] text-[var(--chalk)]"
-        : "border-l-transparent text-[var(--chalk-2)]"}
+        ? "border-l-[var(--lamp-fault)] bg-[var(--zavod-diff-del-bg)] text-text-primary"
+        : "border-l-transparent text-text-secondary"}
   {@const oldNumClass =
     line.kind === "del"
       ? "text-[var(--zavod-diff-del-text)] opacity-80"
-      : "text-[var(--chalk-3)] opacity-70"}
+      : "text-text-muted opacity-70"}
   {@const newNumClass =
     line.kind === "add"
       ? "text-[var(--zavod-diff-add-text)] opacity-80"
-      : "text-[var(--chalk-3)] opacity-70"}
+      : "text-text-muted opacity-70"}
   {@const inlineBgClass =
     line.kind === "add"
       ? "bg-[var(--zavod-diff-add-inline)]"
@@ -1287,13 +1288,13 @@
               });
             }
           }}
-          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums hover:text-[var(--lamp-run)] hover:underline cursor-pointer {oldNumClass}"
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums hover:text-status-running-text hover:underline cursor-pointer {oldNumClass}"
         >
           {line.oldLine}
         </button>
       {:else}
         <span
-          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums {oldNumClass}"
+          class="w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums {oldNumClass}"
           data-old-line={line.oldLine ?? ""}
         >
           {line.oldLine ?? ""}
@@ -1312,13 +1313,13 @@
               });
             }
           }}
-          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums hover:text-[var(--lamp-run)] hover:underline cursor-pointer {newNumClass}"
+          class="scroll-mt-12 w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums hover:text-status-running-text hover:underline cursor-pointer {newNumClass}"
         >
           {line.newLine}
         </button>
       {:else}
         <span
-          class="w-9 shrink-0 pr-2 text-right text-[0.75rem] leading-[1.375rem] tabular-nums {newNumClass}"
+          class="w-9 shrink-0 pr-2 text-right text-xs leading-[1.375rem] tabular-nums {newNumClass}"
           data-new-line={line.newLine ?? ""}
         >
           {line.newLine ?? ""}
@@ -1338,7 +1339,7 @@
     {@render diffLineRow(item.hunkIndex, item.lineIdxInHunk, item.line, item.inlineRanges)}
   {:else}
     <div
-      class="px-3.5 py-0.5 text-[0.6875rem] leading-[1.375rem] text-[var(--chalk-3)] {item.italic
+      class="px-3.5 py-0.5 text-[0.6875rem] leading-[1.375rem] text-text-muted {item.italic
         ? 'italic'
         : ''}"
     >
@@ -1347,18 +1348,20 @@
   {/if}
 {/snippet}
 
-<div class="border-t border-[var(--seam)] bg-[var(--well)]">
+<div class="border-t border-border-subtle bg-bg-code">
   {#if showMetaBar}
     <div
       data-testid="changes-patch-meta-bar"
-      class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--seam)] bg-[var(--bench)] px-3 py-1.5 text-[0.6875rem] text-[var(--chalk-3)]"
+      class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-bg-panel px-3 py-1.5 text-[0.6875rem] text-text-muted"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         {#if file.staged}
-          <Badge tone="accent" title={sideLabel}>Индекс ({sideLabel})</Badge>
+          <Tooltip text={sideLabel} placement="bottom">
+            <Badge tone="accent">Индекс ({sideLabel})</Badge>
+          </Tooltip>
         {/if}
         {#if file.oldPath && file.oldPath !== file.path}
-          <span class="truncate font-mono text-[var(--chalk-3)]" data-testid="changes-old-path">
+          <span class="truncate font-mono text-text-muted" data-testid="changes-old-path">
             {file.oldPath} → {file.path}
           </span>
         {/if}
@@ -1373,13 +1376,13 @@
   {/if}
 
   {#if contextError}
-    <div class="border-b border-[var(--seam)] bg-[var(--zavod-status-danger-soft)] px-3.5 py-1.5 text-[0.71875rem] text-[var(--zavod-status-danger)]">
+    <div class="border-b border-border-subtle bg-[var(--zavod-status-danger-soft)] px-3.5 py-1.5 text-xs text-[var(--zavod-status-danger)]">
       {contextError}
     </div>
   {/if}
 
   {#if file.binary}
-    <div class="px-4 py-3 text-[0.75rem] text-[var(--chalk-3)]">Бинарный файл изменён.</div>
+    <div class="px-4 py-3 text-xs text-text-muted">Бинарный файл изменён.</div>
   {:else if file.patch && patchRows.length > 0}
     <div
       bind:this={preEl}
@@ -1387,7 +1390,7 @@
       data-testid="changes-patch-pre"
       data-wrap-lines={wrapLines ? "true" : "false"}
       onscroll={handleScroll}
-      class="zavod-diff-code zavod-diff-scroll overflow-x-auto overflow-y-visible bg-[var(--floor)] pb-1.5 font-mono text-[0.8125rem] leading-[1.375rem]"
+      class="zavod-diff-code zavod-diff-scroll overflow-x-auto overflow-y-visible bg-bg-canvas pb-1.5 font-mono text-[0.8125rem] leading-[1.375rem]"
     >
       <div
         bind:this={patchBodyEl}
@@ -1432,9 +1435,9 @@
       </div>
     </div>
   {:else if file.patch && (gitMetaBadges.length > 0 || (file.oldPath && file.oldPath !== file.path))}
-    <div class="px-4 py-2.5 text-[0.75rem] text-[var(--chalk-3)]">Содержимое файла не изменилось.</div>
+    <div class="px-4 py-2.5 text-xs text-text-muted">Содержимое файла не изменилось.</div>
   {:else}
-    <div class="px-4 py-3 text-[0.75rem] text-[var(--chalk-3)]">Тело патча недоступно.</div>
+    <div class="px-4 py-3 text-xs text-text-muted">Тело патча недоступно.</div>
   {/if}
 </div>
 
@@ -1445,6 +1448,6 @@
 
   .zavod-diff-scroll {
     scrollbar-width: thin;
-    scrollbar-color: var(--seam-strong) transparent;
+    scrollbar-color: var(--zavod-border-default) transparent;
   }
 </style>

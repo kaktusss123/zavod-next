@@ -61,11 +61,11 @@
   );
 
   const bubbleClasses: Readonly<Record<UserBubbleVariant, string>> = {
-    normal: "border border-[#40594e] bg-[#293f37]",
-    pending_steer: "border border-dashed border-[rgba(240,236,224,0.46)] bg-[#293f37]",
-    warning: "border border-status-warning/50 bg-[#293f37]",
-    uncertain: "border border-status-uncertain/50 bg-[#293f37]",
-    danger: "border border-status-danger/50 bg-[#293f37]",
+    normal: "border border-user-border bg-user-bg",
+    pending_steer: "border border-dashed border-card-active-border bg-user-bg",
+    warning: "border border-status-warning/50 bg-user-bg",
+    uncertain: "border border-status-uncertain/50 bg-user-bg",
+    danger: "border border-status-danger/50 bg-user-bg",
   };
   const isWaitingBubble = $derived(view.bubbleVariant === "pending_steer");
 
@@ -101,7 +101,7 @@
   <div
     data-user-bubble="true"
     data-delivery-waiting={isWaitingBubble ? "true" : undefined}
-    class="w-fit max-w-full min-w-0 rounded-[1.375rem] pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-[#f0f5ef] {bubbleClasses[view.bubbleVariant]}"
+    class="w-fit max-w-full min-w-0 rounded-composer pt-[0.625rem] pr-[0.875rem] pb-[0.625rem] pl-[0.8125rem] text-user-text {bubbleClasses[view.bubbleVariant]}"
   >
     {#if isWaitingBubble}
       <span class="sr-only">{view.headline ?? "Ожидает подтверждения"}</span>
@@ -109,7 +109,7 @@
     {#if message.text || (message.attachments.length === 0 && (message.secretFiles?.length ?? 0) === 0)}
       <div
         data-message-body="true"
-        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] [font-size:var(--zavod-reading-font-size,0.9375rem)] leading-[1.55] font-normal text-[#f0f5ef]"
+        class="whitespace-pre-wrap break-words [overflow-wrap:anywhere] [font-family:var(--zavod-reading-font,var(--font-sans))] [font-size:var(--zavod-reading-font-size,0.9375rem)] leading-[1.55] font-normal text-user-text"
       >
         {message.text}
       </div>
@@ -130,7 +130,7 @@
                 data-attachment-id={att.id}
                 aria-label="Открыть изображение {att.name}"
                 onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
-                class="group/thumb relative overflow-hidden rounded-[0.625rem] border border-[rgba(240,236,224,0.16)] bg-[#1a2924] transition-colors hover:border-[#ffffff48] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer"
+                class="group/thumb relative overflow-hidden rounded-lg border border-border-strong bg-user-bg/70 transition-colors hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring cursor-pointer"
               >
                 <img
                   src={thumbUrl}
@@ -148,7 +148,7 @@
                 data-testid="user-message-attachment-btn"
                 data-attachment-id={att.id}
                 onclick={(e) => onPreviewAttachment(att, e.currentTarget)}
-                class="inline-flex max-w-full items-center gap-1.5 rounded-[0.4375rem] border border-[#ffffff20] bg-[#ffffff0d] px-2 py-0.5 font-mono text-[0.6875rem] leading-[1.45] text-[#e4ece5] transition-colors hover:border-[#ffffff38] hover:bg-[#ffffff1a] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent cursor-pointer whitespace-normal break-all text-left"
+                class="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border-strong bg-bg-hover px-2 py-0.5 font-mono text-[0.6875rem] leading-[1.45] text-user-text transition-colors hover:border-border-strong hover:bg-bg-active focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring cursor-pointer whitespace-normal break-all text-left"
               >
                 <Icon name="paperclip" size={11} class="shrink-0 opacity-80" />
                 <span>{att.name}</span>
@@ -175,7 +175,7 @@
     <div
       role="status"
       data-testid="user-bubble-sending-label"
-      class="flex w-full items-center justify-end px-1 text-[0.75rem] leading-[1.125rem] text-[#999a95]"
+      class="flex w-full items-center justify-end px-1 text-xs leading-[1.125rem] text-text-muted"
     >
       <span>Отправка…</span>
     </div>
@@ -190,7 +190,7 @@
     {#if formattedTime}
       <time
         datetime={message.createdAt}
-        class="text-[0.8125rem] leading-[1.25rem] tabular-nums text-[#999a95]"
+        class="text-[0.8125rem] leading-[1.25rem] tabular-nums text-text-muted"
       >
         {formattedTime}
       </time>
@@ -213,7 +213,7 @@
           ? "Не удалось скопировать сообщение"
           : "Скопировать сообщение"}
       onclick={() => void handleCopy()}
-      class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent cursor-pointer"
+      class="zavod-copy-btn inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-0.5 text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary active:bg-bg-hover active:text-text-primary focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-focus-ring cursor-pointer"
     >
       {#if copyState === "copied"}
         <Icon name="check" size={12} class="shrink-0 text-status-online" />

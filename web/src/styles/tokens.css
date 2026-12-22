@@ -1,12 +1,13 @@
 /*
  * ZAVOD Design Tokens (Tailwind CSS v4 @theme)
- * Core dark surface, typography, status signal, and diff palette.
+ * Soft warm dark surface hierarchy, two-tier ("lamp" + "chalk") semantic palette,
+ * concentric radius scale, elevation shadows, and diff colors.
  */
 
 :root {
   color-scheme: dark;
 
-  /* Core dark palette and typography aliases */
+  /* Core warm dark palette and typography aliases */
   --sans: var(--font-sans);
   --mono: var(--font-mono);
   --floor: #0b0b0a;
@@ -14,17 +15,19 @@
   --plate: #181816;
   --well: #080807;
   --seam: rgba(240, 236, 224, 0.07);
-  --seam-strong: rgba(240, 236, 224, 0.13);
+  --seam-strong: rgba(240, 236, 224, 0.12);
   --chalk: #ecebe6;
   --chalk-2: #bdbeb8;
-  --chalk-3: #999992;
+  --chalk-3: #96968f;
   --chalk-4: #5a5852;
   --field-edge: #73716a;
-  --lamp-run: #4fd69c;
-  --lamp-wait: #e3a33b;
-  --lamp-fault: #ef6b60;
+
+  /* Signal lamps (dots, ticks, progress arcs) */
+  --lamp-run: #56ce9a;
+  --lamp-wait: #eab756;
+  --lamp-fault: #eb746c;
   --lamp-done: #6f6d66;
-  --lamp-outcome: #94c7f2;
+  --lamp-outcome: #82bbf0;
   --signal-run: var(--lamp-run);
   --signal-wait: var(--lamp-wait);
   --signal-fault: var(--lamp-fault);
@@ -33,28 +36,34 @@
   /* Surfaces */
   --zavod-bg-canvas: var(--floor);
   --zavod-bg-panel: var(--bench);
-  --zavod-bg-field: #101010;
+  --zavod-bg-field: #10100f;
   --zavod-bg-surface: var(--plate);
-  --zavod-bg-elevated: #1c1c1a;
-  --zavod-bg-hover: rgba(240, 236, 224, 0.035);
-  --zavod-bg-active: rgba(240, 236, 224, 0.05);
+  --zavod-bg-elevated: #20201d;
+  --zavod-bg-elevated-hover: #292926;
+  --zavod-bg-hover: rgba(240, 236, 224, 0.045);
+  --zavod-bg-active: rgba(240, 236, 224, 0.075);
   --zavod-bg-code: var(--well);
   --zavod-bg-scrim: rgba(0, 0, 0, 0.56);
 
   /* User message bubble */
-  --zavod-user-bg: #293f37;
-  --zavod-user-border: #40594e;
-  --zavod-user-text: #f0f5ef;
+  --zavod-user-bg: #283d35;
+  --zavod-user-border: #3e574c;
+  --zavod-user-text: #edf3ed;
 
-  /* Primary action button */
-  --zavod-primary-bg: #f3f3f2;
-  --zavod-primary-fg: #121212;
+  /* Primary action button (warm chalk) */
+  --zavod-primary-bg: #ecebe3;
+  --zavod-primary-bg-hover: #f5f4ee;
+  --zavod-primary-fg: #141412;
+
+  /* Switch control */
+  --zavod-switch-on: #45a279;
+  --zavod-switch-off: #282825;
 
   /* Borders */
   --zavod-border-subtle: var(--seam);
   --zavod-border-default: var(--seam-strong);
   --zavod-border-strong: rgba(240, 236, 224, 0.17);
-  --zavod-card-active-border: #b8bab6;
+  --zavod-card-active-border: rgba(240, 236, 224, 0.32);
 
   /* Text hierarchy */
   --zavod-text-primary: var(--chalk);
@@ -62,30 +71,49 @@
   --zavod-text-muted: var(--chalk-3);
   --zavod-text-faint: var(--chalk-4);
 
-  /* Accent & semantic tones */
+  /* Two-tier semantic tones:
+   * - base (--zavod-status-*, --zavod-accent): signal lamp for dots, ticks, rings
+   * - *-text: chalk-blended soft tone for text, badges, banners, chips
+   * - *-soft: quiet tinted fill (11-13%)
+   * - *-border: quiet tinted border (25-27%)
+   */
   --zavod-accent: var(--lamp-outcome);
-  --zavod-accent-soft: rgba(148, 199, 242, 0.14);
+  --zavod-accent-text: #b2d3f4;
+  --zavod-accent-soft: rgba(130, 187, 240, 0.11);
+  --zavod-accent-border: rgba(130, 187, 240, 0.25);
 
   --zavod-status-online: var(--lamp-run);
-  --zavod-status-online-soft: rgba(79, 214, 156, 0.14);
+  --zavod-status-online-text: #8cdbb6;
+  --zavod-status-online-soft: rgba(86, 206, 154, 0.11);
+  --zavod-status-online-border: rgba(86, 206, 154, 0.25);
 
   --zavod-status-running: var(--lamp-run);
-  --zavod-status-running-soft: rgba(79, 214, 156, 0.14);
+  --zavod-status-running-text: #8cdbb6;
+  --zavod-status-running-soft: rgba(86, 206, 154, 0.11);
+  --zavod-status-running-border: rgba(86, 206, 154, 0.25);
 
   --zavod-status-waiting: var(--lamp-wait);
-  --zavod-status-waiting-soft: rgba(227, 163, 59, 0.14);
+  --zavod-status-waiting-text: #efd08d;
+  --zavod-status-waiting-soft: rgba(234, 183, 86, 0.11);
+  --zavod-status-waiting-border: rgba(234, 183, 86, 0.27);
 
   --zavod-status-warning: var(--lamp-wait);
-  --zavod-status-warning-soft: rgba(227, 163, 59, 0.14);
+  --zavod-status-warning-text: #efd08d;
+  --zavod-status-warning-soft: rgba(234, 183, 86, 0.11);
+  --zavod-status-warning-border: rgba(234, 183, 86, 0.27);
 
-  --zavod-status-uncertain: #d6b996;
-  --zavod-status-uncertain-soft: rgba(214, 185, 150, 0.16);
+  --zavod-status-uncertain: #d1ba97;
+  --zavod-status-uncertain-text: #decab0;
+  --zavod-status-uncertain-soft: rgba(209, 186, 151, 0.13);
+  --zavod-status-uncertain-border: rgba(209, 186, 151, 0.26);
 
   --zavod-status-danger: var(--lamp-fault);
-  --zavod-status-danger-soft: rgba(239, 107, 96, 0.14);
+  --zavod-status-danger-text: #f1a29b;
+  --zavod-status-danger-soft: rgba(235, 116, 108, 0.12);
+  --zavod-status-danger-border: rgba(235, 116, 108, 0.27);
 
-  /* Keyboard focus ring */
-  --zavod-focus-ring: var(--lamp-run);
+  /* Keyboard focus ring (soft muted ochre) */
+  --zavod-focus-ring: #e5c284;
 
   /* Node identity palette (NodeSettings.nodeColor; neutral uses current text color) */
   --zavod-node-blue: #6fa8f2;
@@ -106,21 +134,34 @@
   --zavod-diff-del-text: #efaaa4;
   --zavod-diff-del-inline: #5c2c2b;
   --zavod-diff-hunk-bg: #161614;
-  --zavod-diff-hunk-text: #999992;
-  --zavod-diff-gutter-border: rgba(240, 236, 224, 0.06);
+  --zavod-diff-hunk-text: #96968f;
+  --zavod-diff-gutter-border: rgba(240, 236, 224, 0.07);
   --zavod-diff-expanded-bg: #131312;
+
+  /* Concentric radius scale (5 rem steps) */
+  --zavod-radius-xs: 0.25rem;
+  --zavod-radius-sm: 0.375rem;
+  --zavod-radius-md: 0.5rem;
+  --zavod-radius-lg: 0.75rem;
+  --zavod-radius-composer: 1.375rem;
+  --zavod-composer-radius: var(--zavod-radius-composer);
+
+  /* Elevation shadows */
+  --zavod-shadow-card: 0 4px 16px rgba(0, 0, 0, 0.26);
+  --zavod-shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --zavod-shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.60), 0 4px 16px rgba(0, 0, 0, 0.32);
 
   /* Shell geometry & motion */
   --zavod-header-height: 3.125rem;
   --zavod-column-max: 46.25rem;
   --zavod-column-gutter: 1.5rem;
-  --zavod-composer-radius: 1.375rem;
   --zavod-scrollbar-width: 6px;
   --zavod-panel-duration: 230ms;
   --zavod-panel-ease: cubic-bezier(0.32, 0.05, 0.2, 1);
 
-  /* Layer stack: base(0) < pinned(10) < overlay(30) < menu(40) < modal(50) < tooltip(60) < popover-top(65) */
+  /* Layer stack: base(0) < pinned(10) < sticky(20) < scrim(25) < overlay(30) < menu(40) < modal(50) < tooltip(60) < popover-top(65) */
   --zavod-z-pinned: 10;
+  --zavod-z-sticky: 20;
   --zavod-z-scrim: 25;
   --zavod-z-overlay: 30;
   --zavod-z-menu: 40;
@@ -141,15 +182,20 @@
   --color-bg-field: var(--zavod-bg-field);
   --color-bg-surface: var(--zavod-bg-surface);
   --color-bg-elevated: var(--zavod-bg-elevated);
+  --color-bg-elevated-hover: var(--zavod-bg-elevated-hover);
   --color-bg-hover: var(--zavod-bg-hover);
   --color-bg-active: var(--zavod-bg-active);
   --color-bg-code: var(--zavod-bg-code);
+  --color-bg-scrim: var(--zavod-bg-scrim);
 
   --color-user-bg: var(--zavod-user-bg);
   --color-user-border: var(--zavod-user-border);
   --color-user-text: var(--zavod-user-text);
   --color-primary-bg: var(--zavod-primary-bg);
+  --color-primary-bg-hover: var(--zavod-primary-bg-hover);
   --color-primary-fg: var(--zavod-primary-fg);
+  --color-switch-on: var(--zavod-switch-on);
+  --color-switch-off: var(--zavod-switch-off);
   --color-focus-ring: var(--zavod-focus-ring);
 
   --color-border-subtle: var(--zavod-border-subtle);
@@ -163,20 +209,39 @@
   --color-text-faint: var(--zavod-text-faint);
 
   --color-accent: var(--zavod-accent);
+  --color-accent-text: var(--zavod-accent-text);
   --color-accent-soft: var(--zavod-accent-soft);
+  --color-accent-border: var(--zavod-accent-border);
 
   --color-status-online: var(--zavod-status-online);
+  --color-status-online-text: var(--zavod-status-online-text);
   --color-status-online-soft: var(--zavod-status-online-soft);
+  --color-status-online-border: var(--zavod-status-online-border);
+
   --color-status-running: var(--zavod-status-running);
+  --color-status-running-text: var(--zavod-status-running-text);
   --color-status-running-soft: var(--zavod-status-running-soft);
+  --color-status-running-border: var(--zavod-status-running-border);
+
   --color-status-waiting: var(--zavod-status-waiting);
+  --color-status-waiting-text: var(--zavod-status-waiting-text);
   --color-status-waiting-soft: var(--zavod-status-waiting-soft);
+  --color-status-waiting-border: var(--zavod-status-waiting-border);
+
   --color-status-warning: var(--zavod-status-warning);
+  --color-status-warning-text: var(--zavod-status-warning-text);
   --color-status-warning-soft: var(--zavod-status-warning-soft);
+  --color-status-warning-border: var(--zavod-status-warning-border);
+
   --color-status-uncertain: var(--zavod-status-uncertain);
+  --color-status-uncertain-text: var(--zavod-status-uncertain-text);
   --color-status-uncertain-soft: var(--zavod-status-uncertain-soft);
+  --color-status-uncertain-border: var(--zavod-status-uncertain-border);
+
   --color-status-danger: var(--zavod-status-danger);
+  --color-status-danger-text: var(--zavod-status-danger-text);
   --color-status-danger-soft: var(--zavod-status-danger-soft);
+  --color-status-danger-border: var(--zavod-status-danger-border);
 
   --color-diff-add-bg: var(--zavod-diff-add-bg);
   --color-diff-add-text: var(--zavod-diff-add-text);
@@ -186,6 +251,12 @@
   --color-diff-del-inline: var(--zavod-diff-del-inline);
   --color-diff-hunk-bg: var(--zavod-diff-hunk-bg);
   --color-diff-hunk-text: var(--zavod-diff-hunk-text);
+
+  --radius-composer: var(--zavod-radius-composer);
+
+  --shadow-card: var(--zavod-shadow-card);
+  --shadow-popover: var(--zavod-shadow-popover);
+  --shadow-modal: var(--zavod-shadow-modal);
 
   --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono:

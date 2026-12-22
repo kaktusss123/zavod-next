@@ -8,6 +8,7 @@
   } from "../../lib/cloneUrl.js";
   import { formatCompactProjectPath } from "../../lib/projectPaths.js";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     job: ProjectCloneJob;
@@ -78,9 +79,9 @@
     isFailed
       ? "border-status-danger/35 bg-status-danger-soft"
       : isCompleted
-        ? "border-status-running/30 bg-[#181d1a]"
+        ? "border-status-running/30 bg-status-running-soft"
         : nodeOffline || stalled
-          ? "border-status-warning/35 bg-[#1e1b16]"
+          ? "border-status-warning/35 bg-status-warning-soft"
           : "border-border-default bg-bg-elevated",
   );
 </script>
@@ -90,7 +91,7 @@
   data-clone-job-id={job.id}
   data-clone-state={job.state}
   aria-live="polite"
-  class="space-y-1.5 rounded-[0.5rem] border px-2.5 py-2 transition-colors {cardToneClass}"
+  class="space-y-1.5 rounded-lg border px-2.5 py-2 transition-colors {cardToneClass}"
 >
   <div class="flex items-start justify-between gap-2">
     <div class="min-w-0 flex-1">
@@ -111,9 +112,11 @@
           {job.folderName}
         </span>
       </div>
-      <div class="truncate font-mono text-[0.6875rem] text-text-muted" title={job.destination}>
-        {compactDest}
-      </div>
+      <Tooltip text={job.destination} placement="bottom" class="block min-w-0">
+        <div class="truncate font-mono text-[0.6875rem] text-text-muted">
+          {compactDest}
+        </div>
+      </Tooltip>
     </div>
 
     <div class="flex shrink-0 items-center gap-1">
@@ -124,7 +127,7 @@
           data-testid="project-clone-stop"
           aria-label="Остановить клонирование {job.folderName}"
           onclick={() => onStop?.(job)}
-          class="inline-flex items-center gap-1 rounded-[0.375rem] border border-border-default bg-transparent px-2 text-[0.6875rem] font-medium text-text-secondary transition-colors hover:border-status-danger/40 hover:bg-status-danger-soft hover:text-status-danger focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
+          class="inline-flex items-center gap-1 rounded-md border border-border-default bg-transparent px-2 text-[0.6875rem] font-medium text-text-secondary transition-colors hover:border-status-danger/40 hover:bg-status-danger-soft hover:text-status-danger focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer {isPhone
             ? 'min-h-[44px] px-2.5'
             : 'h-6'}"
         >
@@ -140,7 +143,7 @@
             disabled={isPending}
             data-testid="project-clone-attach"
             onclick={() => onAttach?.(attachedPath, job)}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] bg-primary-bg px-2 text-[0.6875rem] font-semibold text-primary-fg transition-colors hover:bg-white focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md bg-primary-bg px-2 text-[0.6875rem] font-semibold text-primary-fg transition-colors hover:bg-primary-bg-hover focus-visible:outline-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-55 cursor-pointer {isPhone
               ? 'min-h-[44px] px-3'
               : 'h-6'}"
           >
@@ -156,7 +159,7 @@
             data-testid="project-clone-dismiss"
             aria-label="Скрыть статус клонирования {job.folderName}"
             onclick={() => onDismiss?.(job)}
-            class="inline-flex items-center justify-center rounded-[0.375rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+            class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
               ? 'h-11 w-11'
               : 'h-6 w-6'}"
           >
@@ -169,7 +172,7 @@
           data-testid="project-clone-dismiss"
           aria-label="Скрыть ошибку клонирования {job.folderName}"
           onclick={() => onDismiss?.(job)}
-          class="inline-flex items-center justify-center rounded-[0.375rem] text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
+          class="inline-flex items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-active hover:text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring cursor-pointer {isPhone
             ? 'h-11 w-11'
             : 'h-6 w-6'}"
         >
@@ -207,7 +210,7 @@
       {/if}
     </div>
 
-    <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-[0.71875rem]">
+    <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs">
       <span
         data-testid="project-clone-phase"
         class="font-medium {isCompleted ? 'text-status-running' : 'text-text-secondary'}"
@@ -238,7 +241,7 @@
       </div>
     {/if}
   {:else if isFailed && formattedError}
-    <div data-testid="project-clone-failed-msg" class="space-y-1 text-[0.75rem] leading-snug">
+    <div data-testid="project-clone-failed-msg" class="space-y-1 text-xs leading-snug">
       <div class="break-words text-status-danger">{formattedError.message}</div>
       {#if formattedError.hint}
         <div class="text-[0.6875rem] text-text-secondary">{formattedError.hint}</div>
@@ -249,7 +252,7 @@
             type="button"
             data-testid="project-clone-use-existing"
             onclick={() => onAttach?.(formattedError.conflictPath!, job)}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] bg-primary-bg px-2.5 text-[0.71875rem] font-medium text-primary-fg transition-colors hover:bg-white cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md bg-primary-bg px-2.5 text-xs font-medium text-primary-fg transition-colors hover:bg-primary-bg-hover cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-6'}"
           >
@@ -262,7 +265,7 @@
             type="button"
             data-testid="project-clone-retry"
             onclick={() => onRetry?.(job)}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] bg-bg-surface px-2.5 text-[0.71875rem] font-medium text-text-primary transition-colors hover:bg-bg-active cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md bg-bg-surface px-2.5 text-xs font-medium text-text-primary transition-colors hover:bg-bg-elevated cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-6'}"
           >
@@ -274,7 +277,7 @@
             type="button"
             data-testid="project-clone-edit"
             onclick={() => onEdit?.(job)}
-            class="inline-flex items-center gap-1 rounded-[0.375rem] border border-border-default px-2 text-[0.71875rem] font-medium text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
+            class="inline-flex items-center gap-1 rounded-md border border-border-default px-2 text-xs font-medium text-text-secondary transition-colors hover:bg-bg-active hover:text-text-primary cursor-pointer {isPhone
               ? 'min-h-[44px]'
               : 'h-6'}"
           >

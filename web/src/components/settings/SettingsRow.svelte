@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Icon from "../ui/Icon.svelte";
+  import Tooltip from "../ui/Tooltip.svelte";
 
   interface Props {
     title: string;
@@ -51,18 +52,19 @@
           {@render badge()}
         {/if}
         {#if modified && onReset}
-          <button
-            type="button"
-            data-testid={resetTestId}
-            aria-label={resetLabel ?? `Сбросить «${title}» по умолчанию`}
-            title="Вернуть по умолчанию"
-            onclick={onReset}
-            class="inline-flex items-center justify-center rounded text-accent transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
-              ? 'h-11 w-11'
-              : 'h-5 w-5'}"
-          >
-            <Icon name="rotate-ccw" size={12} />
-          </button>
+          <Tooltip text="Вернуть по умолчанию" placement="top">
+            <button
+              type="button"
+              data-testid={resetTestId}
+              aria-label={resetLabel ?? `Сбросить «${title}» по умолчанию`}
+              onclick={onReset}
+              class="inline-flex items-center justify-center rounded-sm text-accent-text transition-colors hover:bg-bg-hover hover:text-text-primary cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-5 w-5'}"
+            >
+              <Icon name="rotate-ccw" size={12} />
+            </button>
+          </Tooltip>
         {/if}
       </div>
       {#if description}

@@ -1117,7 +1117,7 @@
         <div
           role="status"
           data-testid="offline-snapshot-banner"
-          class="zavod-column-shell flex items-center gap-2 rounded-[0.5rem] border border-[#ffdf9f]/20 bg-[#433720] px-3 py-1.5 text-[0.8125rem] leading-[1.125rem] text-[#ffdf9f]"
+          class="zavod-column-shell flex items-center gap-2 rounded-lg border border-status-warning-border bg-status-warning-soft px-3 py-1.5 text-[0.8125rem] leading-[1.125rem] text-status-warning-text"
         >
           <AlertCircle class="h-3.5 w-3.5 shrink-0" />
           <span>
@@ -1299,24 +1299,25 @@
     bottom: 3.5rem;
     left: calc(50% - var(--zavod-float-shift, 0px));
     transform: translateX(-50%);
-    background: #292927;
-    color: #ffffff;
+    background: var(--zavod-bg-elevated);
+    color: var(--zavod-text-primary);
     padding: 0.5625rem 0.875rem;
-    border-radius: 1.25rem;
-    z-index: 34;
+    border-radius: 9999px;
+    z-index: var(--zavod-z-overlay);
     font-size: 0.8125rem;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid var(--zavod-border-default);
     cursor: pointer;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--zavod-shadow-card);
     white-space: nowrap;
   }
 
   .zavod-plan-return-pill:hover {
-    background: #333330;
+    background: var(--zavod-bg-surface);
+    border-color: var(--zavod-border-strong);
   }
 
   .zavod-plan-return-pill:focus-visible {
-    outline: 2px solid #4fd69c;
+    outline: 2px solid var(--zavod-focus-ring);
     outline-offset: 2px;
   }
 </style>

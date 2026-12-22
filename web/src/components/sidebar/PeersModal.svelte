@@ -351,7 +351,10 @@
   }}
 >
   <Dialog.Portal>
-    <Dialog.Overlay class="fixed inset-0 z-40 bg-black/65 backdrop-blur-[1px]" />
+    <Dialog.Overlay
+      style="z-index: calc(var(--zavod-z-modal) - 1);"
+      class="fixed inset-0 bg-bg-scrim backdrop-blur-[1px]"
+    />
     <Dialog.Content
       bind:ref={dialogEl}
       onOpenAutoFocus={(event) => {
@@ -364,7 +367,8 @@
             onAfterClose();
           }
         : undefined}
-      class="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border-default bg-bg-panel shadow-2xl"
+      style="z-index: var(--zavod-z-modal);"
+      class="fixed top-1/2 left-1/2 flex max-h-[85vh] w-full max-w-xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-surface shadow-modal"
     >
       <!-- Header -->
       <div class="flex items-start justify-between gap-3 border-b border-border-subtle px-5 py-4">

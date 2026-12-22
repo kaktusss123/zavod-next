@@ -330,7 +330,7 @@ export function highlightLiteralMatchesInElement(
       const isActive = activeOccurrence !== null && range.occurrence === activeOccurrence;
       if (isActive) {
         mark.setAttribute(ACTIVE_MARK_ATTR, "true");
-        mark.className = "rounded-xs bg-status-warning px-0.5 text-[#121212]";
+        mark.className = "rounded-sm bg-status-warning px-0.5 text-primary-fg";
         activeEl = mark;
       } else {
         mark.className = "rounded-xs bg-accent/30 px-0.5 text-text-primary";

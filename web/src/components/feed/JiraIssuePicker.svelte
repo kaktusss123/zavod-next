@@ -798,9 +798,9 @@
     height: 2rem;
     padding: 0 0.4375rem;
     border: 0;
-    border-radius: 0.375rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
-    color: var(--zavod-text-muted);
+    color: var(--zavod-text-secondary);
     font: inherit;
     font-size: 0.8125rem;
     cursor: pointer;
@@ -809,7 +809,7 @@
   }
 
   .jpBack:hover {
-    background: var(--zavod-bg-surface);
+    background: var(--zavod-bg-hover);
     color: var(--zavod-text-primary);
   }
 
@@ -835,22 +835,22 @@
     min-width: 0;
     height: 2rem;
     padding: 0 1.75rem 0 1.75rem;
-    border-radius: 0.4375rem;
-    border: 1px solid var(--zavod-border-subtle);
-    background: var(--zavod-bg-code);
+    border-radius: var(--zavod-radius-sm);
+    border: 1px solid var(--zavod-border-default);
+    background: var(--zavod-bg-field);
     color: var(--zavod-text-primary);
     font: inherit;
-    font-size: 0.78125rem;
+    font-size: 0.8125rem;
     transition: border-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
   .jpSearchInput::placeholder {
-    color: var(--zavod-text-faint);
+    color: var(--zavod-text-muted);
   }
 
   .jpSearchInput:focus {
     outline: none;
-    border-color: rgba(148, 199, 242, 0.42);
+    border-color: var(--zavod-focus-ring);
   }
 
   .jpSearchInput:disabled {
@@ -866,14 +866,14 @@
     width: 1.375rem;
     height: 1.375rem;
     border: 0;
-    border-radius: 0.3125rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     color: var(--zavod-text-muted);
     cursor: pointer;
   }
 
   .jpClear:hover {
-    background: var(--zavod-bg-surface);
+    background: var(--zavod-bg-hover);
     color: var(--zavod-text-primary);
   }
 
@@ -947,7 +947,7 @@
     width: 100%;
     padding: 0.4375rem 0.625rem 0.4375rem 0.6875rem;
     border: 0;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-md);
     background: transparent;
     color: var(--zavod-text-primary);
     text-align: left;
@@ -956,11 +956,11 @@
   }
 
   .jpRow:hover {
-    background: var(--zavod-bg-surface);
+    background: var(--zavod-bg-hover);
   }
 
   .jpRowSelected {
-    background: rgba(148, 199, 242, 0.08);
+    background: var(--zavod-accent-soft);
   }
 
   .jpRowSelected::before {
@@ -975,7 +975,7 @@
   }
 
   .jpRowActive {
-    background: rgba(79, 214, 156, 0.08);
+    background: var(--zavod-status-online-soft);
   }
 
   .jpRow:focus-visible {
@@ -1039,30 +1039,30 @@
     display: inline-flex;
     align-items: center;
     padding: 0.0625rem 0.3125rem;
-    border-radius: 0.25rem;
+    border-radius: var(--zavod-radius-xs);
     font-size: 0.65625rem;
     font-weight: 500;
     line-height: 1.25;
   }
 
   .jpStatus-neutral {
-    background: rgba(240, 236, 224, 0.06);
+    background: var(--zavod-bg-elevated);
     color: var(--zavod-text-secondary);
   }
 
   .jpStatus-progress {
-    background: rgba(148, 199, 242, 0.12);
-    color: #a9d1f4;
+    background: var(--zavod-accent-soft);
+    color: var(--zavod-accent-text);
   }
 
   .jpStatus-done {
-    background: rgba(79, 214, 156, 0.12);
-    color: #8adbb0;
+    background: var(--zavod-status-running-soft);
+    color: var(--zavod-status-running-text);
   }
 
   .jpStatus-waiting {
-    background: rgba(227, 163, 59, 0.13);
-    color: #efc06e;
+    background: var(--zavod-status-warning-soft);
+    color: var(--zavod-status-warning-text);
   }
 
   .jpAssignee {
@@ -1077,7 +1077,7 @@
 
   .jpCurrentTag {
     font-size: 0.65625rem;
-    color: var(--zavod-status-online);
+    color: var(--zavod-status-running-text);
   }
 
   .jpRowTitle {
@@ -1098,13 +1098,13 @@
   .jpMatch {
     border-radius: 2px;
     padding: 0 1px;
-    background: rgba(227, 163, 59, 0.22);
-    color: #f6e7c1;
+    background: var(--zavod-status-warning-soft);
+    color: var(--zavod-status-warning-text);
   }
 
   .jpMatchKey {
-    background: rgba(148, 199, 242, 0.24);
-    color: #dceeff;
+    background: var(--zavod-accent-soft);
+    color: var(--zavod-accent-text);
   }
 
   .jpRowAction {
@@ -1128,7 +1128,7 @@
     align-items: center;
     justify-content: center;
     padding: 0.0625rem 0.3125rem;
-    border-radius: 0.25rem;
+    border-radius: var(--zavod-radius-xs);
     border: 1px solid var(--zavod-border-default);
     background: var(--zavod-bg-code);
     color: var(--zavod-text-secondary);
@@ -1175,9 +1175,9 @@
     display: flex;
     align-items: flex-start;
     gap: 0.4375rem;
-    font-size: 0.78125rem;
+    font-size: 0.8125rem;
     line-height: 1.4;
-    color: var(--zavod-status-danger);
+    color: var(--zavod-status-danger-text);
   }
 
   .jpErrorRow p {
@@ -1235,9 +1235,9 @@
     flex-direction: column;
     gap: 0.3125rem;
     padding: 0.5rem 0.625rem;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-md);
     border: 1px solid var(--zavod-border-subtle);
-    background: var(--zavod-bg-code);
+    background: var(--zavod-bg-field);
   }
 
   .jpDesc {
@@ -1254,7 +1254,7 @@
   }
 
   .jpDescEmpty {
-    color: var(--zavod-text-faint);
+    color: var(--zavod-text-muted);
     font-style: normal;
   }
 
@@ -1280,12 +1280,12 @@
     gap: 0.3125rem;
     height: 1.9375rem;
     padding: 0 0.75rem;
-    border-radius: 0.4375rem;
+    border-radius: var(--zavod-radius-sm);
     border: 1px solid var(--zavod-border-default);
-    background: var(--zavod-bg-surface);
+    background: var(--zavod-bg-elevated);
     color: var(--zavod-text-primary);
     font: inherit;
-    font-size: 0.78125rem;
+    font-size: 0.8125rem;
     font-weight: 500;
     cursor: pointer;
     transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
@@ -1293,7 +1293,7 @@
   }
 
   .jpBtn:hover:enabled {
-    background: var(--zavod-bg-elevated);
+    background: var(--zavod-bg-elevated-hover);
   }
 
   .jpBtn:active:enabled {
@@ -1307,7 +1307,7 @@
   }
 
   .jpBtnPrimary:hover:enabled {
-    background: #ffffff;
+    background: var(--zavod-primary-bg-hover);
   }
 
   .jpBtnGhost {
@@ -1317,7 +1317,7 @@
   }
 
   .jpBtnGhost:hover:enabled {
-    background: var(--zavod-bg-surface);
+    background: var(--zavod-bg-hover);
     color: var(--zavod-text-primary);
   }
 
@@ -1347,7 +1347,7 @@
     gap: 0.25rem;
     padding: 0.125rem 0.375rem;
     border: 0;
-    border-radius: 0.3125rem;
+    border-radius: var(--zavod-radius-sm);
     background: transparent;
     color: var(--zavod-text-muted);
     font: inherit;
@@ -1356,7 +1356,7 @@
   }
 
   .jpSettingsBtn:hover {
-    background: var(--zavod-bg-surface);
+    background: var(--zavod-bg-hover);
     color: var(--zavod-text-primary);
   }
 
