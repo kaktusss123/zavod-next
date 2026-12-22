@@ -170,7 +170,7 @@ func TestPlanForkCutoff(t *testing.T) {
 		}
 	})
 
-	t.Run("not_sent turn and subagent wake disable non-tip native rollback and Pi slicing", func(t *testing.T) {
+	t.Run("not_sent, uncertain, update_resume, subagent_wake, and unclosed tail turn disable non-tip native fork", func(t *testing.T) {
 		withNotSent := append([]domain.StreamEvent(nil), events...)
 		withNotSent = append(withNotSent, mustForkEvent(t, 12, "t3", domain.StreamEventKindTurn, domain.TurnEventPayload{
 			Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusFailed, DeliveryState: domain.DeliveryStateNotSent,
@@ -179,20 +179,44 @@ func TestPlanForkCutoff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("planForkCutoff(not_sent): %v", err)
 		}
-		if plan.canNativeTurnFork {
-			t.Fatalf("expected canNativeTurnFork=false when not_sent turn exists")
+		if plan.canNativeTurnFork || plan.piCutBeforeUserIndex != -1 {
+			t.Fatalf("expected Codex rollback and Pi slicing disabled on not_sent turn, got %+v", plan)
 		}
 
-		withWake := append([]domain.StreamEvent(nil), events...)
-		withWake = append(withWake, mustForkEvent(t, 12, "t3", domain.StreamEventKindMessage, domain.MessageEventPayload{
-			Kind: domain.StreamEventKindMessage, Role: "user", Origin: domain.MessageOriginSubagentWake, Text: "Child finished",
+		withUncertain := append([]domain.StreamEvent(nil), events...)
+		withUncertain = append(withUncertain, mustForkEvent(t, 12, "t3", domain.StreamEventKindTurn, domain.TurnEventPayload{
+			Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusUncertain, DeliveryState: domain.DeliveryStateUncertain,
 		}))
-		planWake, err := planForkCutoff(withWake, 6, "")
+		planUncertain, err := planForkCutoff(withUncertain, 6, "")
 		if err != nil {
-			t.Fatalf("planForkCutoff(wake): %v", err)
+			t.Fatalf("planForkCutoff(uncertain): %v", err)
 		}
-		if planWake.piCutBeforeUserIndex != -1 {
-			t.Fatalf("expected Pi non-tip slicing disabled when subagent_wake exists, got %d", planWake.piCutBeforeUserIndex)
+		if planUncertain.canNativeTurnFork || planUncertain.piCutBeforeUserIndex != -1 {
+			t.Fatalf("expected Codex rollback and Pi slicing disabled on uncertain turn, got %+v", planUncertain)
+		}
+
+		for _, origin := range []domain.MessageOrigin{domain.MessageOriginSubagentWake, domain.MessageOriginUpdateResume} {
+			withSynthetic := append([]domain.StreamEvent(nil), events...)
+			withSynthetic = append(withSynthetic, mustForkEvent(t, 12, "t3", domain.StreamEventKindMessage, domain.MessageEventPayload{
+				Kind: domain.StreamEventKindMessage, Role: "user", Origin: origin, Text: "Synthetic",
+			}))
+			planSyn, err := planForkCutoff(withSynthetic, 6, "")
+			if err != nil {
+				t.Fatalf("planForkCutoff(%s): %v", origin, err)
+			}
+			if planSyn.canNativeTurnFork || planSyn.piCutBeforeUserIndex != -1 {
+				t.Fatalf("expected non-tip native fork disabled for origin %s, got %+v", origin, planSyn)
+			}
+		}
+
+		// Unclosed tail turn after cutoffSeq: turn 1 completed (seq 1..5), turn 2 started (seq 6..7) without terminal turn event.
+		unclosedTail := append([]domain.StreamEvent(nil), events[:7]...)
+		planUnclosed, err := planForkCutoff(unclosedTail, 6, "")
+		if err != nil {
+			t.Fatalf("planForkCutoff(unclosed tail): %v", err)
+		}
+		if planUnclosed.canNativeTurnFork {
+			t.Fatalf("expected canNativeTurnFork=false when an unclosed turn follows cutoffSeq, got %+v", planUnclosed)
 		}
 	})
 

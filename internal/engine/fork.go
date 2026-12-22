@@ -356,10 +356,7 @@ func planForkCutoff(
 	turnTerminalSeq := make(map[string]int64)
 	var completedTurnOrder []string
 	completedTurnSeen := make(map[string]bool)
-	hasPriorHandoff := false
-	hasNotSentTurn := false
-	hasNotSentUserMsg := false
-	hasSubagentWake := false
+	hasNonTipNativeDrift := false
 	for _, ev := range events {
 		if ev.TurnID != "" {
 			if _, ok := turnFirstSeq[ev.TurnID]; !ok {
@@ -368,22 +365,23 @@ func planForkCutoff(
 		}
 		switch ev.Kind {
 		case domain.StreamEventKindHandoff:
-			hasPriorHandoff = true
+			hasNonTipNativeDrift = true
 		case domain.StreamEventKindMessage:
 			var mp domain.MessageEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &mp) == nil && strings.EqualFold(mp.Role, "user") {
-				if mp.DeliveryState == domain.DeliveryStateNotSent {
-					hasNotSentUserMsg = true
-				}
-				if mp.Origin == domain.MessageOriginSubagentWake {
-					hasSubagentWake = true
+				if mp.Origin != "" ||
+					mp.DeliveryState == domain.DeliveryStateNotSent ||
+					mp.DeliveryState == domain.DeliveryStateUncertain {
+					hasNonTipNativeDrift = true
 				}
 			}
 		case domain.StreamEventKindTurn:
 			var tp domain.TurnEventPayload
 			if json.Unmarshal(ev.PayloadJSON, &tp) == nil {
-				if tp.DeliveryState == domain.DeliveryStateNotSent {
-					hasNotSentTurn = true
+				if tp.DeliveryState == domain.DeliveryStateNotSent ||
+					tp.DeliveryState == domain.DeliveryStateUncertain ||
+					tp.Status == domain.TurnStatusUncertain {
+					hasNonTipNativeDrift = true
 				}
 				if ev.TurnID != "" && isTerminalForkTurnStatus(tp.Status) {
 					turnTerminalSeq[ev.TurnID] = ev.Seq
@@ -506,9 +504,27 @@ func planForkCutoff(
 	}
 	plan.includedDialogueCount = includedDialogue
 
+	// Detect any unclosed turn starting or active after cutoffSeq so Codex
+	// non-tip rollback never skips rolling back an unclosed tail turn.
+	hasUnclosedTurnAfterCutoff := false
+	for _, ev := range events {
+		if ev.Seq <= plan.cutoffSeq || ev.TurnID == "" {
+			continue
+		}
+		switch ev.Kind {
+		case domain.StreamEventKindMessage, domain.StreamEventKindToolCall, domain.StreamEventKindThinking, domain.StreamEventKindTurn:
+			if _, closed := turnTerminalSeq[ev.TurnID]; !closed {
+				hasUnclosedTurnAfterCutoff = true
+			}
+		}
+		if hasUnclosedTurnAfterCutoff {
+			break
+		}
+	}
+
 	// Compute turn-boundary alignment for Codex native fork/rollback.
 	// Only permit non-tip rollback when the root stream maps 1:1 to a single
-	// harness without prior handoffs or not_sent failed deliveries.
+	// harness without handoff/delivery/origin drift or unclosed tail turns.
 	includedCompleted := 0
 	for _, tid := range completedTurnOrder {
 		if turnTerminalSeq[tid] <= plan.cutoffSeq {
@@ -518,15 +534,15 @@ func planForkCutoff(
 	if plan.isTip {
 		plan.canNativeTurnFork = true
 		plan.dropTurnsFromEnd = 0
-	} else if !hasPriorHandoff && !hasNotSentTurn && !hasNotSentUserMsg && openTurn == "" && includedCompleted > 0 && len(completedTurnOrder) >= includedCompleted {
+	} else if !hasNonTipNativeDrift && !hasUnclosedTurnAfterCutoff && openTurn == "" && includedCompleted > 0 && len(completedTurnOrder) > includedCompleted {
 		plan.canNativeTurnFork = true
 		plan.dropTurnsFromEnd = len(completedTurnOrder) - includedCompleted
 	}
 
 	// Compute Pi message indices for non-tip JSONL slicing only when root
-	// messages map 1:1 to Pi JSONL entries without handoff, not_sent, or
-	// synthetic subagent-wake drift.
-	if !plan.isTip && !hasPriorHandoff && !hasNotSentUserMsg && !hasSubagentWake {
+	// messages map 1:1 to Pi JSONL entries without handoff, delivery, or
+	// synthetic-origin drift.
+	if !plan.isTip && !hasNonTipNativeDrift {
 		if mode == domain.ForkAnchorModeBefore && anchor.role == "user" {
 			userIdx := 0
 			for i := 0; i < anchorIdx; i++ {

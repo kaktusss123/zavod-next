@@ -283,6 +283,7 @@
         ...(params.harness ? { harness: params.harness } : {}),
       });
       if (forkTarget !== target) return;
+      forkSubmitting = false;
       forkTarget = null;
       forkTriggerEl = null;
       if (res.prefillText) {
@@ -291,12 +292,11 @@
       navigation.selectSession(nodeId, res.session.id);
     } catch (err) {
       if (forkTarget !== target) return;
+      forkSubmitting = false;
       forkError =
         err instanceof Error && err.message
           ? err.message
           : "Не удалось создать ответвление";
-    } finally {
-      forkSubmitting = false;
     }
   }
 
