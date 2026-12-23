@@ -587,11 +587,22 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 			},
 		},
 	}
+	agyDrv := &mcpFakeDriver{name: "agy", caps: &domain.Capabilities{
+		Harness: "agy", Availability: domain.HarnessReady,
+		DefaultPermissionMode: "auto",
+		PermissionModes:       []string{"auto", domain.PermissionModeZavodAutoApprove},
+		PermissionModeKinds: map[string]domain.PermissionModeKind{
+			"auto":                                domain.PermissionModeKindAutomatic,
+			domain.PermissionModeZavodAutoApprove: domain.PermissionModeKindZavodAutoApprove,
+		},
+	}}
+	const piModel = "opencode-go/deepseek-v4.1-flash"
 	piDrv := &mcpFakeDriver{
 		name: "pi",
 		caps: &domain.Capabilities{
 			Harness:      "pi",
 			Availability: domain.HarnessReady,
+			Models:       []domain.ModelInfo{{ID: piModel}},
 		},
 	}
 	eng, err := engine.New(engine.Config{
@@ -600,7 +611,7 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 		NodeRole:  domain.NodeRoleLocal,
 		Store:     st,
 		Workspace: workspace.New(dataDir),
-		Drivers:   map[string]domain.HarnessDriver{"codex": codexDrv, "pi": piDrv},
+		Drivers:   map[string]domain.HarnessDriver{"codex": codexDrv, "pi": piDrv, "agy": agyDrv},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -732,7 +743,7 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 	}
 	roBridge.SetRouter(srv.NodeRouter)
 
-	// 3c. Explicit on-request caller is blocked from escaping into unprompted pi; never and pi callers may spawn pi.
+	// 3c. Restricted callers cannot delegate to unprompted Pi.
 	onReqRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{
 		Title:          "On-Request Caller",
 		Harness:        "codex",
@@ -751,6 +762,66 @@ func TestMCPSessionPrivilegeEscalationAndDepthBypassBlocked(t *testing.T) {
 		"harness": "missing-harness",
 	}); !strings.Contains(strings.ToLower(errMsg), "not available") {
 		t.Fatalf("missing harness error = %q, want not available", errMsg)
+	}
+
+	implicit, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Harness: "agy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	implicitClient := connectMCPClientForSession(t, ctx, implicit.Session.WorkspaceDir, roBridge.Path)
+	for _, restricted := range []*mcp.ClientSession{roClient, defaultClient, onReqClient, implicitClient} {
+		if msg := callMCPError(t, ctx, restricted, "zavod_create_session", map[string]any{
+			"harness": "pi", "kind": "subagent",
+		}); !strings.Contains(msg, "forbidden") {
+			t.Fatalf("restricted caller -> Pi subagent error = %q", msg)
+		}
+	}
+
+	// Automatic callers can delegate only to a ready Pi subagent.
+	for _, tc := range []struct{ harness, mode string }{
+		{"agy", "auto"}, {"agy", domain.PermissionModeZavodAutoApprove}, {"codex", "auto"},
+	} {
+		t.Run(tc.harness+"/"+tc.mode, func(t *testing.T) {
+			parent, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Harness: tc.harness, PermissionMode: tc.mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := connectMCPClientForSession(t, ctx, parent.Session.WorkspaceDir, roBridge.Path)
+			args := map[string]any{"harness": "pi", "kind": "subagent", "modelId": piModel}
+			var resp struct {
+				Session struct{ ID string }
+			}
+			callMCPJSON(t, ctx, c, "zavod_create_session", args, &resp)
+			child, err := st.GetSession(ctx, resp.Session.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if child.Kind != domain.SessionKindSubagent || child.Harness != "pi" || child.PermissionMode != "" || child.ModelID != piModel {
+				t.Fatalf("unexpected child: %s %s %q %q", child.Kind, child.Harness, child.PermissionMode, child.ModelID)
+			}
+			if msg := callMCPError(t, ctx, c, "zavod_create_session", map[string]any{
+				"harness": "pi", "kind": "subagent", "permissionMode": "auto",
+			}); !strings.Contains(msg, "unsupported permissionMode") {
+				t.Fatalf("explicit mode error = %q", msg)
+			}
+			roBridge.SetRouter(&fakeRemoteRouter{SessionRouter: srv.NodeRouter, remoteNode: domain.NodeInfo{
+				NodeID: "remote", State: domain.NodeStateOnline, SupportsSubagentSessions: true,
+				Capabilities: []domain.Capabilities{
+					{Harness: "pi", Availability: domain.HarnessUnverified},
+					{Harness: "other", Availability: domain.HarnessReady},
+				},
+			}})
+			defer roBridge.SetRouter(srv.NodeRouter)
+			for _, denied := range []map[string]any{
+				{"harness": "pi", "kind": "standard"},
+				{"harness": "pi", "kind": "subagent", "nodeId": "remote"},
+				{"harness": "other", "kind": "subagent", "nodeId": "remote"},
+			} {
+				if msg := callMCPError(t, ctx, c, "zavod_create_session", denied); !strings.Contains(msg, "forbidden") {
+					t.Fatalf("expected forbidden for %v, got %q", denied, msg)
+				}
+			}
+		})
 	}
 
 	neverRes, err := eng.CreateSession(ctx, domain.CreateSessionCmd{

@@ -95,7 +95,7 @@ type createSessionInput struct {
 	ModelID          string              `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness (exact id from zavod_list_nodes, e.g. 'provider/model' for Pi)."`
 	ThinkingLevel    string              `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking level supported by the model."`
 	ServiceTier      string              `json:"serviceTier,omitempty" jsonschema:"Optional service tier supported by the model."`
-	PermissionMode   string              `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness."`
+	PermissionMode   string              `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness. Omit for pi, which runs without permission prompts."`
 	ProjectPaths     []string            `json:"projectPaths,omitempty" jsonschema:"Optional absolute directory paths on the target node to attach."`
 	InheritProjects  *bool               `json:"inheritProjects,omitempty" jsonschema:"For kind='subagent', inherit the caller session's projects when projectPaths is empty (default true on local node, false on remote nodes)."`
 	ParentToolCallID string              `json:"parentToolCallId,omitempty" jsonschema:"Optional parent tool call ID linking a subagent stream card in the parent feed."`
@@ -867,6 +867,28 @@ func truncateRunes(s string, maxRunes int) string {
 	return s
 }
 
+// Pi runs without permission prompts. Allow this delegation only for a verified
+// Pi subagent, never for arbitrary harnesses with missing capability data.
+func allowsPiSubagent(source domain.Capabilities, mode string, target domain.Capabilities) bool {
+	if target.Harness != "pi" || target.Availability != domain.HarnessReady ||
+		len(target.PermissionModes) != 0 || target.DefaultPermissionMode != "" {
+		return false
+	}
+	if (source.Harness != "agy" && source.Harness != "codex") || source.Availability != domain.HarnessReady {
+		return false
+	}
+	// A catalog default does not establish the mode of an existing session.
+	mode = strings.TrimSpace(mode)
+	if mode == "" || !slices.Contains(source.PermissionModes, mode) {
+		return false
+	}
+	switch source.PermissionModeKinds[mode] {
+	case domain.PermissionModeKindAutomatic, domain.PermissionModeKindZavodAutoApprove, domain.PermissionModeKindUnrestricted:
+		return true
+	}
+	return false
+}
+
 func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessionInput) (mcpCreateSessionResponse, error) {
 	router := deps.router
 	harness := strings.TrimSpace(args.Harness)
@@ -949,7 +971,8 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 		if requestedMode != "" && !slices.Contains(targetCaps.PermissionModes, requestedMode) {
 			return mcpCreateSessionResponse{}, fmt.Errorf("%w: unsupported permissionMode %q for harness %q", domain.ErrBadRequest, requestedMode, harness)
 		}
-		if domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {
+		piDelegation := isSubagent && allowsPiSubagent(callerCaps, deps.caller.PermissionMode, targetCaps)
+		if !piDelegation && domain.PermissionModeExceeds(requestedMode, targetCaps, deps.caller.PermissionMode, callerCaps) {
 			return mcpCreateSessionResponse{}, fmt.Errorf("%w: permissionMode %q exceeds caller session permission level", domain.ErrForbidden, requestedMode)
 		}
 	}
