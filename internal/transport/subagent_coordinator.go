@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/transport/peer"
@@ -22,6 +23,7 @@ const (
 	subagentSummaryTailLimit       = 4
 	maxSubagentWakeSummaryRunes    = 4000
 	defaultActivityThrottle        = 4 * time.Second
+	thinkingUpdateInterval         = 250 * time.Millisecond
 	maxSubagentActivitySummaryRune = 160
 )
 
@@ -553,7 +555,7 @@ func (c *SubagentCoordinator) watchUntilTerminal(
 type subagentActivityTracker struct {
 	runningTools []domain.StreamActiveActivity
 	lastTool     *domain.StreamActiveActivity
-	lastThinking *domain.StreamActiveActivity
+	lastThinking *thinkingActivity
 }
 
 func (t *subagentActivityTracker) reset() {
@@ -568,7 +570,7 @@ func (t *subagentActivityTracker) current() *domain.StreamActiveActivity {
 		return &cp
 	}
 	if t.lastThinking != nil {
-		cp := *t.lastThinking
+		cp := t.lastThinking.StreamActiveActivity
 		return &cp
 	}
 	if t.lastTool != nil {
@@ -634,24 +636,17 @@ func (t *subagentActivityTracker) observeThinking(ev domain.StreamEvent, p domai
 		t.lastThinking = nil
 		return
 	}
-	line := firstThinkingSummaryLine(p.Text, maxSubagentActivitySummaryRune)
-	if t.lastThinking != nil {
-		if t.lastThinking.Summary == "" && line != "" {
-			t.lastThinking.Summary = line
+	if t.lastThinking == nil {
+		a := &thinkingActivity{}
+		a.Kind = "thinking"
+		a.ID = fmt.Sprintf("think-%d", ev.Seq)
+		if !ev.CreatedAt.IsZero() {
+			ts := ev.CreatedAt
+			a.StartedAt = &ts
 		}
-		return
+		t.lastThinking = a
 	}
-	var startedAt *time.Time
-	if !ev.CreatedAt.IsZero() {
-		ts := ev.CreatedAt
-		startedAt = &ts
-	}
-	t.lastThinking = &domain.StreamActiveActivity{
-		Kind:      "thinking",
-		ID:        fmt.Sprintf("think-%d", ev.Seq),
-		Summary:   line,
-		StartedAt: startedAt,
-	}
+	t.lastThinking.update(p)
 }
 
 func compactActivitySummary(raw string, maxRunes int) string {
@@ -663,17 +658,43 @@ func compactActivitySummary(raw string, maxRunes int) string {
 	return truncated
 }
 
-func firstThinkingSummaryLine(raw string, maxRunes int) string {
-	for line := range strings.SplitSeq(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		trimmed = strings.TrimLeft(trimmed, "#*-•> ")
-		trimmed = strings.Trim(trimmed, "*")
-		trimmed = strings.TrimSpace(trimmed)
-		if trimmed != "" {
-			return compactActivitySummary(trimmed, maxRunes)
+// Keep only the first useful line. Preserve whitespace across delta boundaries
+// so a split word and a split sentence both render like a single update.
+type thinkingActivity struct {
+	domain.StreamActiveActivity
+	line     []rune
+	complete bool
+}
+
+func (a *thinkingActivity) update(p domain.ThinkingEventPayload) {
+	if !p.Delta && p.Text != "" {
+		a.line = a.line[:0]
+		a.complete = false
+	}
+	if a.complete {
+		return
+	}
+	for _, r := range p.Text {
+		if r == '\n' && len(a.line) > 0 {
+			a.complete = true
+			break
+		}
+		if unicode.IsSpace(r) {
+			if len(a.line) == 0 || a.line[len(a.line)-1] == ' ' {
+				continue
+			}
+			r = ' '
+		}
+		if len(a.line) == 0 && strings.ContainsRune("#*-•>", r) {
+			continue
+		}
+		a.line = append(a.line, r)
+		if len(a.line) > maxSubagentActivitySummaryRune {
+			a.complete = true
+			break
 		}
 	}
-	return ""
+	a.Summary = compactActivitySummary(strings.TrimRight(string(a.line), " *"), maxSubagentActivitySummaryRune)
 }
 
 func extractRuntimeSettingsModelAndThinking(rs *domain.RuntimeSettings) (string, string) {
@@ -867,7 +888,23 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 			return
 		}
 		now := time.Now()
-		if curStream.ActiveActivity == nil || lastActivitySync.IsZero() || now.Sub(lastActivitySync) >= throttle {
+		current := curStream.ActiveActivity
+		wait := throttle - now.Sub(lastActivitySync)
+		// Coalesce initial tokens and refresh the same thought promptly.
+		// Switching between actions still uses the normal hold interval.
+		switch {
+		case current == nil && next != nil && next.Kind == "thinking":
+			if hasPendingAct {
+				pendingActivity = next
+				return
+			}
+			wait = min(throttle, thinkingUpdateInterval)
+		case current == nil:
+			wait = 0
+		case next != nil && next.Kind == "thinking" && next.ID == current.ID:
+			wait = min(throttle, thinkingUpdateInterval) - now.Sub(lastActivitySync)
+		}
+		if wait <= 0 {
 			hasPendingAct = false
 			pendingActivity = nil
 			stopFlushTimer()
@@ -878,12 +915,10 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 		pendingActivity = next
 		hasPendingAct = true
 		if flushTimer == nil {
-			wait := throttle - now.Sub(lastActivitySync)
-			if wait < time.Millisecond {
-				wait = time.Millisecond
-			}
 			flushTimer = time.NewTimer(wait)
 			flushCh = flushTimer.C
+		} else {
+			flushTimer.Reset(wait)
 		}
 	}
 

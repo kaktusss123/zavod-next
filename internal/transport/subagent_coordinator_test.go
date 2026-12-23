@@ -1536,6 +1536,47 @@ func TestSubagentCoordinatorMirrorsModelThinkingAndLiveActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Mirror an evolving first line without restarting the displayed activity.
+	emitThinking := func(text string, delta bool) {
+		t.Helper()
+		raw, _ := json.Marshal(domain.ThinkingEventPayload{
+			Kind: domain.StreamEventKindThinking, Text: text, Delta: delta,
+		})
+		if err := childSink.OnEvent(ctx, domain.NewStreamEvent{
+			StreamID: "root", TurnID: childTurnID, Kind: domain.StreamEventKindThinking, PayloadJSON: raw,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emitThinking("Now", true)
+	var thinkingID string
+	waitCoord(t, 2*time.Second, "initial thinking activity", func() bool {
+		got, err := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		if err != nil || got.ActiveActivity == nil || got.ActiveActivity.Summary != "Now" {
+			return false
+		}
+		thinkingID = got.ActiveActivity.ID
+		return true
+	})
+	emitThinking(" ", true)
+	emitThinking("check", true)
+	emitThinking("ing configs\nignored", true)
+	emitThinking(" again", true)
+	waitCoord(t, 2*time.Second, "continued thinking activity", func() bool {
+		got, err := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return err == nil && got.ActiveActivity != nil &&
+			got.ActiveActivity.ID == thinkingID && got.ActiveActivity.Summary == "Now checking configs"
+	})
+
+	// A snapshot replaces the prefix, even when the previous line was complete.
+	emitThinking("\n**"+strings.Repeat("я", 159), false)
+	emitThinking("зык", true)
+	waitCoord(t, 2*time.Second, "replacement thinking bounded by runes", func() bool {
+		got, err := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return err == nil && got.ActiveActivity != nil &&
+			got.ActiveActivity.ID == thinkingID && got.ActiveActivity.Summary == strings.Repeat("я", 159)+"з…"
+	})
+
 	tc1Raw, _ := json.Marshal(domain.ToolCallEventPayload{
 		Kind:       domain.StreamEventKindToolCall,
 		ToolCallID: "child-tc-1",
