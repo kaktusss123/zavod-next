@@ -493,22 +493,36 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		t.Fatalf("local create+prompt = %s", localCreateRaw)
 	}
 
+	task := &domain.SessionTask{Key: "ENG-42", Source: domain.SessionTaskSourceJira, Title: "Remote task", URL: "https://jira.example.com/browse/ENG-42"}
 	remoteCreateRaw := callOK("zavod_create_session", map[string]any{
 		"nodeId":  "remote-worker",
 		"harness": "codex",
+		"task":    task,
 		"title":   "Remote Worker Task",
 		"prompt":  "Start remote task",
 	})
 	var remoteCreated struct {
-		NodeID      string                     `json:"nodeId"`
-		Session     struct{ ID, Title string } `json:"session"`
-		InitialTurn *struct{ Accepted bool }   `json:"initialTurn"`
+		NodeID  string `json:"nodeId"`
+		Session struct {
+			ID   string              `json:"id"`
+			Task *domain.SessionTask `json:"task"`
+		} `json:"session"`
+		InitialTurn *struct{ Accepted bool } `json:"initialTurn"`
 	}
 	if err := json.Unmarshal([]byte(remoteCreateRaw), &remoteCreated); err != nil {
 		t.Fatal(err)
 	}
 	if remoteCreated.NodeID != "remote-worker" || remoteCreated.Session.ID == "" || remoteCreated.InitialTurn == nil || !remoteCreated.InitialTurn.Accepted {
 		t.Fatalf("remote create+prompt = %s", remoteCreateRaw)
+	}
+
+	if !remoteCreated.Session.Task.Equal(task) {
+		t.Fatalf("remote create task = %+v, want %+v", remoteCreated.Session.Task, task)
+	}
+	if msg := callErr("zavod_create_session", map[string]any{
+		"harness": "codex", "task": map[string]any{"key": "bad key"},
+	}); !strings.Contains(msg, "task.key") {
+		t.Fatalf("invalid task error = %q", msg)
 	}
 
 	// Wait briefly for fake driver async completions to settle.

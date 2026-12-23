@@ -183,6 +183,7 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 		"kind":    "subagent",
 		"harness": "codex",
 		"prompt":  "inspect repo",
+		"task":    map[string]any{"key": " ENG-17 ", "source": "jira"},
 	}, &createResp)
 	if createResp.Kind != "subagent" || createResp.StreamID != "ext:"+createResp.Session.ID || createResp.ParentSessionID != caller.ID {
 		t.Fatalf("unexpected create subagent response: %+v", createResp)
@@ -194,10 +195,11 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 	// Verify inherited project + metadata via zavod_get_session.
 	var getResp struct {
 		Session struct {
-			Kind            string `json:"kind"`
-			ParentNodeID    string `json:"parentNodeId"`
-			ParentSessionID string `json:"parentSessionId"`
-			SubagentDepth   int    `json:"subagentDepth"`
+			Task            *domain.SessionTask `json:"task"`
+			Kind            string              `json:"kind"`
+			ParentNodeID    string              `json:"parentNodeId"`
+			ParentSessionID string              `json:"parentSessionId"`
+			SubagentDepth   int                 `json:"subagentDepth"`
 		} `json:"session"`
 		Projects []struct {
 			Name string `json:"name"`
@@ -210,6 +212,9 @@ func TestSubagentMCPToolsLifecycleLimitsAndFollowUpWake(t *testing.T) {
 	}, &getResp)
 	if getResp.Session.Kind != "subagent" || getResp.Session.ParentSessionID != caller.ID || getResp.Session.SubagentDepth != 1 {
 		t.Fatalf("zavod_get_session subagent meta = %+v", getResp.Session)
+	}
+	if !getResp.Session.Task.Equal(&domain.SessionTask{Key: "ENG-17", Source: domain.SessionTaskSourceJira}) {
+		t.Fatalf("subagent task = %+v", getResp.Session.Task)
 	}
 	if len(getResp.Projects) != 1 || getResp.Projects[0].Path == "" || getResp.Projects[0].Name == "" {
 		t.Fatalf("expected subagent to inherit 1 project locally, got %+v", getResp.Projects)
