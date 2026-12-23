@@ -1449,7 +1449,7 @@ func TestSubagentCoordinatorMirrorsModelThinkingAndLiveActivity(t *testing.T) {
 
 	router := transport.NewNodeRouter(eng, nil)
 	coord := transport.NewSubagentCoordinator(eng, router, nil, nil)
-	coord.SetActivityThrottle(60 * time.Millisecond)
+	coord.SetActivityThrottle(750 * time.Millisecond)
 	if err := coord.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -1535,6 +1535,48 @@ func TestSubagentCoordinatorMirrorsModelThinkingAndLiveActivity(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
+	// Mirror an evolving first line without restarting the displayed activity.
+	emitThinking := func(p domain.ThinkingEventPayload) {
+		t.Helper()
+		p.Kind = domain.StreamEventKindThinking
+		raw, _ := json.Marshal(p)
+		if err := childSink.OnEvent(ctx, domain.NewStreamEvent{
+			StreamID: "root", TurnID: childTurnID, Kind: domain.StreamEventKindThinking, PayloadJSON: raw,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emitThinking(domain.ThinkingEventPayload{Text: "Now", Delta: true})
+	var thinkingID string
+	waitCoord(t, 2*time.Second, "initial thinking activity", func() bool {
+		got, err := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		if err != nil || got.ActiveActivity == nil || got.ActiveActivity.Summary != "Now" {
+			return false
+		}
+		thinkingID = got.ActiveActivity.ID
+		return true
+	})
+	emitThinking(domain.ThinkingEventPayload{Text: " ", Delta: true})
+	emitThinking(domain.ThinkingEventPayload{Text: "check", Delta: true})
+	emitThinking(domain.ThinkingEventPayload{Text: "ing configs\nignored", Delta: true})
+	emitThinking(domain.ThinkingEventPayload{Text: " again", Delta: true})
+	waitCoord(t, 2*time.Second, "continued thinking activity", func() bool {
+		got, err := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return err == nil && got.ActiveActivity != nil &&
+			got.ActiveActivity.ID == thinkingID && got.ActiveActivity.Summary == "Now checking configs"
+	})
+
+	// A snapshot replaces the prefix, even when the previous line was complete.
+	emitThinking(domain.ThinkingEventPayload{Text: "\n**" + strings.Repeat("я", 159)})
+	emitThinking(domain.ThinkingEventPayload{Text: "зык", Delta: true})
+	// Finishing before the next refresh must not discard the pending summary.
+	emitThinking(domain.ThinkingEventPayload{Finished: true})
+	waitCoord(t, 2*time.Second, "replacement thinking bounded by runes", func() bool {
+		got, err := st.GetSessionStream(ctx, parent.Session.ID, streamID)
+		return err == nil && got.ActiveActivity != nil &&
+			got.ActiveActivity.ID == thinkingID && got.ActiveActivity.Summary == strings.Repeat("я", 159)+"з…"
+	})
 
 	tc1Raw, _ := json.Marshal(domain.ToolCallEventPayload{
 		Kind:       domain.StreamEventKindToolCall,
