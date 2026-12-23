@@ -1812,10 +1812,14 @@
   }
 
   function getOrderedVisibleActiveSessions(
-    anchorSession?: { readonly nodeId: string; readonly sessionId: string },
+    anchorSession?: {
+      readonly nodeId: string;
+      readonly sessionId: string;
+      readonly action: "send" | "snooze";
+    },
   ): readonly SessionSummary[] {
     let sourceByNode = projectedSessionsByNode;
-    if (anchorSession) {
+    if (anchorSession?.action === "send") {
       const rawAnchor = app.shell.getSessionSummary(
         anchorSession.nodeId,
         anchorSession.sessionId,
@@ -1836,7 +1840,11 @@
       app.archive.selectedNodeFilter,
     );
     return activeSessions.filter(
-      (item) => app.snooze.get(item.nodeId, item.id) === null,
+      (item) =>
+        (anchorSession?.action === "snooze" &&
+          item.nodeId === anchorSession.nodeId &&
+          item.id === anchorSession.sessionId) ||
+        app.snooze.get(item.nodeId, item.id) === null,
     );
   }
 
@@ -1864,6 +1872,7 @@
       getOrderedVisibleActiveSessions({
         nodeId: excludeNodeId,
         sessionId: excludeSessionId,
+        action: "send",
       });
     const next = pickNextInboxSession(
       ordered,
@@ -1880,6 +1889,17 @@
       return;
     }
     handleOpenHome();
+  }
+
+  function handleSnoozed(nodeId: string, sessionId: string): void {
+    if (
+      app.preferences.archiveAutoAdvance &&
+      app.session.activeNodeId === nodeId &&
+      app.session.activeSessionId === sessionId
+    ) {
+      const anchorList = getOrderedVisibleActiveSessions({ nodeId, sessionId, action: "snooze" });
+      advanceInbox(nodeId, sessionId, anchorList);
+    }
   }
 
   function handleArchiveSession(item: SessionSummary): void {
@@ -2646,6 +2666,7 @@
       onOpenUpdates={(triggerEl) => openUpdatesModal("sidebar", triggerEl)}
       onSelectSession={handleSelectSession}
       onArchiveSession={handleArchiveSession}
+      onSnoozed={handleSnoozed}
       onRestoreSession={handleRestoreSession}
       onRetryPendingLaunch={(cmdId) => app.firstSend.retryBackgroundLaunch(cmdId)}
       onDismissPendingLaunch={(cmdId) => app.firstSend.dismissBackgroundLaunch(cmdId)}
@@ -2708,6 +2729,7 @@
         openSettingsModal(undefined, "nodes", "nodes.atlassian");
       }}
       onArchiveSession={handleArchiveSession}
+      onSnoozed={handleSnoozed}
       onRestoreSession={handleRestoreSession}
       snoozeMorningHour={app.preferences.snoozeMorningHour}
       snoozeEveningHour={app.preferences.snoozeEveningHour}

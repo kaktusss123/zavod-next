@@ -125,7 +125,7 @@
     preferences.setArchiveAutoAdvance(next);
     onNotifySingleChange(
       "Сохранено",
-      `Автопереход после архивации: ${next ? "включён" : "выключен"}`,
+      `Автопереход после архивации или откладывания: ${next ? "включён" : "выключен"}`,
       { field: "archiveAutoAdvance", previousValue: prev, expectedValue: next },
     );
   }
@@ -250,8 +250,8 @@
     </SettingsRow>
 
     <SettingsRow
-      title="Автопереход после архивации"
-      description="После архивации текущей задачи сразу открывать следующую задачу из инбокса."
+      title="Автопереход после архивации или откладывания"
+      description="Когда вы архивируете или откладываете текущую задачу, открывать следующую из инбокса."
       fieldId="archiveAutoAdvance"
       highlighted={highlightedField === "archiveAutoAdvance"}
       modified={modifiedArchiveAdvance}
@@ -263,7 +263,7 @@
       {#snippet control()}
         <Switch
           checked={preferences.archiveAutoAdvance}
-          ariaLabel="Автопереход после архивации"
+          ariaLabel="Автопереход после архивации или откладывания"
           testId="pref-archive-auto-advance"
           {isPhone}
           onChange={handleArchiveAdvanceChange}

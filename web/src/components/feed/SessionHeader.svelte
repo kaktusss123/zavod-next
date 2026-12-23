@@ -58,6 +58,7 @@
     restartingProcess?: boolean;
     restartDisabledReason?: string | null;
     onArchiveSession?: (item: SessionSummary) => void;
+    onSnoozed?: (nodeId: string, sessionId: string) => void;
     onRestoreSession?: (item: SessionSummary) => void;
     snoozeMorningHour?: number;
     snoozeEveningHour?: number;
@@ -84,6 +85,7 @@
     restartingProcess = false,
     restartDisabledReason = null,
     onArchiveSession,
+    onSnoozed,
     onRestoreSession,
     snoozeMorningHour,
     snoozeEveningHour,
@@ -348,10 +350,7 @@
         if (!preset) return;
         event.preventDefault();
         event.stopPropagation();
-        snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()), snoozeOptions);
-        choosingSnooze = false;
-        customSnoozeOpen = false;
-        menuOpen = false;
+        applySnooze(preset.resolveUntilMs(Date.now()));
       }
     };
     window.addEventListener("keydown", handleDigitShortcut);
@@ -379,16 +378,26 @@
     }
   }
 
+  function applySnooze(until: number | null): void {
+    if (!snooze || !activeNodeId) return;
+    if (until === null) {
+      snooze.snoozeForever(activeNodeId, session.id, snoozeOptions);
+    } else {
+      snooze.snoozeTimed(activeNodeId, session.id, until, snoozeOptions);
+    }
+    choosingSnooze = false;
+    customSnoozeOpen = false;
+    menuOpen = false;
+    onSnoozed?.(activeNodeId, session.id);
+  }
+
   function submitCustomSnooze(): void {
     if (!snooze || !activeNodeId) return;
     const until = parseCustomSnoozeDuration(customSnoozeDraft, Date.now(), {
       morningHour: snoozeMorningHour,
     });
     if (until === null) return;
-    snooze.snoozeTimed(activeNodeId, session.id, until, snoozeOptions);
-    customSnoozeOpen = false;
-    choosingSnooze = false;
-    menuOpen = false;
+    applySnooze(until);
   }
   const isArchived = $derived(Boolean(summary?.archivedAt ?? session.archivedAt));
   const archiveInFlight = $derived(
@@ -813,10 +822,7 @@
                     data-snooze-preset={preset.id}
                     aria-keyshortcuts={String(idx + 1)}
                     onclick={() => {
-                      snooze.snoozeTimed(activeNodeId, session.id, preset.resolveUntilMs(Date.now()), snoozeOptions);
-                      choosingSnooze = false;
-                      customSnoozeOpen = false;
-                      menuOpen = false;
+                      applySnooze(preset.resolveUntilMs(Date.now()));
                     }}
                     class="zavod-session-menu-item justify-between"
                   >
@@ -829,10 +835,7 @@
                   type="button"
                   data-testid="session-header-snooze-forever-btn"
                   onclick={() => {
-                    snooze.snoozeForever(activeNodeId, session.id, snoozeOptions);
-                    choosingSnooze = false;
-                    customSnoozeOpen = false;
-                    menuOpen = false;
+                    applySnooze(null);
                   }}
                   class="zavod-session-menu-item"
                 >

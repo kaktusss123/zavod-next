@@ -56,6 +56,7 @@
     restartDisabledReason?: string | null;
     onOpenJiraSettings?: (nodeId: string, triggerEl: HTMLElement | null) => void;
     onArchiveSession?: (item: SessionSummary) => void;
+    onSnoozed?: (nodeId: string, sessionId: string) => void;
     onRestoreSession?: (item: SessionSummary) => void;
     snoozeMorningHour?: number;
     snoozeEveningHour?: number;
@@ -93,6 +94,7 @@
     restartDisabledReason = null,
     onOpenJiraSettings,
     onArchiveSession,
+    onSnoozed,
     onRestoreSession,
     snoozeMorningHour,
     snoozeEveningHour,
@@ -420,6 +422,7 @@
             {restartingProcess}
             {restartDisabledReason}
             {onArchiveSession}
+            {onSnoozed}
             {onRestoreSession}
             {snoozeMorningHour}
             {snoozeEveningHour}
