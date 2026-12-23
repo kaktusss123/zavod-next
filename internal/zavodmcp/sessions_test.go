@@ -307,6 +307,16 @@ func checkScheduleTool(t *testing.T, tool *mcp.Tool) {
 	}
 }
 
+type trackingCreateRouter struct {
+	*transport.NodeRouter
+	syncRepos atomic.Bool
+}
+
+func (r *trackingCreateRouter) CreateSession(ctx context.Context, nodeID string, cmd domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
+	r.syncRepos.Store(cmd.SyncRepos)
+	return r.NodeRouter.CreateSession(ctx, nodeID, cmd)
+}
+
 func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -335,7 +345,8 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridge.SetRouter(hubNode.server.NodeRouter)
+	router := &trackingCreateRouter{NodeRouter: hubNode.server.NodeRouter}
+	bridge.SetRouter(router)
 	t.Cleanup(bridge.Close)
 
 	// Connect MCP client to SessionServer backed by the real Unix socket bridge.
@@ -474,11 +485,16 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	localCreateRaw := callOK("zavod_create_session", map[string]any{
 		"harness":        "codex",
 		"title":          "Local Worker",
+		"syncRepos":      true,
+		"projectPaths":   []string{projDir},
 		"modelId":        "gpt-5.4",
 		"thinkingLevel":  "high",
 		"permissionMode": "workspace",
 		"prompt":         "Start local task",
 	})
+	if !router.syncRepos.Load() {
+		t.Fatal("local create did not forward syncRepos=true")
+	}
 	var localCreated struct {
 		NodeID      string                     `json:"nodeId"`
 		Session     struct{ ID, Title string } `json:"session"`
@@ -501,6 +517,9 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 		"title":   "Remote Worker Task",
 		"prompt":  "Start remote task",
 	})
+	if router.syncRepos.Load() {
+		t.Fatal("remote create enabled syncRepos by default")
+	}
 	var remoteCreated struct {
 		NodeID  string `json:"nodeId"`
 		Session struct {
