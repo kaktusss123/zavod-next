@@ -100,6 +100,7 @@ type createSessionInput struct {
 	InheritProjects  *bool               `json:"inheritProjects,omitempty" jsonschema:"For kind='subagent', inherit the caller session's projects when projectPaths is empty (default true on local node, false on remote nodes)."`
 	ParentToolCallID string              `json:"parentToolCallId,omitempty" jsonschema:"Optional parent tool call ID linking a subagent stream card in the parent feed."`
 	WorktreeBranch   string              `json:"worktreeBranch,omitempty" jsonschema:"Optional git branch name for creating session worktrees."`
+	SyncRepos        bool                `json:"syncRepos,omitempty" jsonschema:"Fetch bases for new worktrees or fast-forward clean primary checkouts before launch. Off by default."`
 	Prompt           string              `json:"prompt,omitempty" jsonschema:"Optional initial user prompt sent immediately after session creation."`
 }
 
@@ -966,6 +967,9 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 		PermissionMode: requestedMode,
 		ProjectPaths:   projectPaths,
 		WorktreeBranch: strings.TrimSpace(args.WorktreeBranch),
+		SessionGitOptions: domain.SessionGitOptions{
+			SyncRepos: args.SyncRepos,
+		},
 	}
 
 	if isSubagent {
