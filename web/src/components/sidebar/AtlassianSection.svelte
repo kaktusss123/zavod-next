@@ -101,9 +101,9 @@
         const root = u.origin + u.pathname.replace(/\/+$/, "");
         const suffix =
           product === "jira"
-            ? "/secure/ViewProfile.jspa"
+            ? "/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens"
             : "/plugins/personalaccesstokens/usertokens.action";
-        return { href: root + suffix, label: `Открыть профиль ${u.hostname}` };
+        return { href: root + suffix, label: `Управление токенами на ${u.hostname}` };
       }
     } catch {
       // Fall through to official Data Center PAT documentation.

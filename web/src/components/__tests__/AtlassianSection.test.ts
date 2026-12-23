@@ -59,6 +59,22 @@ afterEach(async () => {
 });
 
 describe("Atlassian connections", () => {
+  it("links directly to Jira Data Center tokens once the site URL is known", async () => {
+    await setup({ status: async () => ({ connections: [] }), connect: vi.fn(), disconnect: vi.fn() });
+    click("Подключить");
+    const tokenLink = () => document.querySelector<HTMLAnchorElement>("form a.atlHelpLink")!;
+    expect(tokenLink().href).toBe("https://id.atlassian.com/manage-profile/security/api-tokens");
+
+    field('input[type="radio"][value="datacenter"]').click();
+    await settle();
+    expect(tokenLink().textContent).toContain("Как создать токен");
+    fill("#atl-url-jira", "https://tools.example.org/jira/");
+    expect(tokenLink().href).toBe(
+      "https://tools.example.org/jira/secure/ViewProfile.jspa?selectedTab=com.atlassian.pats.pats-plugin:jira-user-personal-access-tokens",
+    );
+    expect(tokenLink().textContent).toContain("Управление токенами на tools.example.org");
+  });
+
   it("sends credentials only on explicit connect, preserves token on failure, and clears it on success", async () => {
     const connect = vi.fn().mockRejectedValueOnce(new Error("server rejected the credentials"))
       .mockResolvedValueOnce(configured);
