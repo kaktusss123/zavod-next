@@ -69,6 +69,7 @@
       options?: { readonly preserveSnooze?: boolean },
     ) => void;
     onArchiveSession?: (item: SessionSummary) => void;
+    onSnoozed?: (nodeId: string, sessionId: string) => void;
     onRestoreSession?: (item: SessionSummary) => void;
     onRetryPendingLaunch?: (createCommandId: string) => void;
     onDismissPendingLaunch?: (createCommandId: string) => void;
@@ -102,6 +103,7 @@
     onOpenUpdates,
     onSelectSession,
     onArchiveSession,
+    onSnoozed,
     onRestoreSession,
     onRetryPendingLaunch,
     onDismissPendingLaunch,
@@ -684,6 +686,7 @@
     {isPhone}
     {archive}
     {snooze}
+    {onSnoozed}
     {pendingLaunches}
     showCardPreview={preferences?.showCardPreview ?? true}
     showCardStatusAge={preferences?.showCardStatusAge ?? true}

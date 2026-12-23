@@ -94,6 +94,7 @@
       options?: { readonly preserveSnooze?: boolean },
     ) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
+    onSnoozed?: (nodeId: string, sessionId: string) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onDismissError: (nodeId: string, sessionId: string) => void;
     onRetryPendingLaunch?: (createCommandId: string) => void;
@@ -127,6 +128,7 @@
     statusGroupGap = false,
     onSelect,
     onArchive,
+    onSnoozed,
     onRestore,
     onDismissError,
     onRetryPendingLaunch,
@@ -260,13 +262,25 @@
         if (!preset) return;
         event.preventDefault();
         event.stopPropagation();
-        snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
-        snoozeMenuOpen = false;
+        applySnooze(preset.resolveUntilMs(Date.now()));
       }
     };
     window.addEventListener("keydown", handleDigitShortcut);
     return () => window.removeEventListener("keydown", handleDigitShortcut);
   });
+
+  function applySnooze(until: number | null): void {
+    if (!snooze) return;
+    if (until === null) {
+      snooze.snoozeForever(item.nodeId, item.id);
+    } else {
+      snooze.snoozeTimed(item.nodeId, item.id, until);
+    }
+    customSnoozeOpen = false;
+    customSnoozeDraft = "";
+    snoozeMenuOpen = false;
+    onSnoozed?.(item.nodeId, item.id);
+  }
 
   async function openCustomSnooze(): Promise<void> {
     snoozeMenuNowMs = Date.now();
@@ -1157,10 +1171,7 @@
                       { morningHour: snoozeMorningHour },
                     );
                     if (until !== null) {
-                      snooze.snoozeTimed(item.nodeId, item.id, until);
-                      customSnoozeOpen = false;
-                      customSnoozeDraft = "";
-                      snoozeMenuOpen = false;
+                      applySnooze(until);
                     }
                   }}
                 >
@@ -1243,8 +1254,7 @@
                       aria-keyshortcuts={String(idx + 1)}
                       onclick={(e) => {
                         e.stopPropagation();
-                        snooze.snoozeTimed(item.nodeId, item.id, preset.resolveUntilMs(Date.now()));
-                        snoozeMenuOpen = false;
+                        applySnooze(preset.resolveUntilMs(Date.now()));
                       }}
                       class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-sm text-text-primary hover:bg-bg-hover cursor-pointer"
                     >
@@ -1258,8 +1268,7 @@
                     data-testid="session-card-snooze-forever-btn"
                     onclick={(e) => {
                       e.stopPropagation();
-                      snooze.snoozeForever(item.nodeId, item.id);
-                      snoozeMenuOpen = false;
+                      applySnooze(null);
                     }}
                     class="flex w-full items-center justify-between gap-2 rounded-md px-2.5 {isPhone ? 'min-h-[44px] py-2' : 'py-1.5'} text-left text-sm text-text-primary hover:bg-bg-hover cursor-pointer"
                   >

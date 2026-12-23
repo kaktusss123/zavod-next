@@ -87,6 +87,7 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
     host.remove();
     restorePlatform();
     vi.restoreAllMocks();
+    window.localStorage?.clear();
   });
 
   it("turns a ready session green immediately on Cmd+Enter, advances across inbox order with wrap-around to home, and paints failed sends red", async () => {
@@ -226,6 +227,61 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
       expect(stores.session.activeSessionId).toBe("run-1");
     } finally {
       unmount(component);
+    }
+  });
+
+  it("advances from the current inbox position when snoozing from the header", async () => {
+    const stores = createTestStores();
+    stores.shell.sessionsByNode = {
+      "node-local": [
+        makeResultSummary("first", "2026-12-06T03:00:00Z"),
+        makeResultSummary("current", "2026-12-06T02:00:00Z"),
+        makeResultSummary("next", "2026-12-06T01:00:00Z"),
+      ],
+    };
+    activateSession(stores, [], { id: "current", status: "idle" });
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>('[data-testid="session-title-menu-trigger"]')!.click();
+      await flushAll();
+      document.body.querySelector<HTMLButtonElement>('[data-testid="session-header-snooze-btn"]')!.click();
+      await flushAll();
+      document.body.querySelector<HTMLButtonElement>('[data-testid="session-header-snooze-forever-btn"]')!.click();
+      await flushAll();
+      expect(stores.snooze.get("node-local", "current")).toEqual({ kind: "forever" });
+      expect(stores.session.activeSessionId).toBe("next");
+    } finally {
+      unmount(component);
+      stores.destroy();
+    }
+  });
+
+  it.each([
+    { target: "background", advance: true, expected: "current" },
+    { target: "current", advance: false, expected: "current" },
+    { target: "current", advance: true, expected: null },
+  ])("snoozes the $target card with auto-advance $advance", async ({ target, advance, expected }) => {
+    const stores = createTestStores();
+    stores.preferences.setArchiveAutoAdvance(advance);
+    stores.shell.sessionsByNode = {
+      "node-local": [makeSummary({ id: "current" }), makeSummary({ id: "background" })],
+    };
+    activateSession(stores, [], { id: "current", status: "idle" });
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      host.querySelector<HTMLButtonElement>(`[data-testid="session-snooze-btn-node-local-${target}"]`)!.click();
+      await flushAll();
+      document.body.querySelector<HTMLButtonElement>('[data-testid="session-snooze-menu"] button[data-snooze-preset]')!.click();
+      await flushAll();
+      expect(stores.snooze.get("node-local", target)?.kind).toBe("timed");
+      expect(stores.session.activeSessionId).toBe(expected);
+    } finally {
+      unmount(component);
+      stores.destroy();
     }
   });
 

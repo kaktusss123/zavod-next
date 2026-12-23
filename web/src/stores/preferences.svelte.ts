@@ -2293,7 +2293,7 @@ export class PreferencesStore {
       if (this.archiveAutoAdvance !== DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE) {
         changes.push({
           field: "archiveAutoAdvance",
-          label: "Автопереход после архивации",
+          label: "Автопереход после архивации или откладывания",
           previousValue: String(this.archiveAutoAdvance),
           nextValue: String(DEFAULT_ARCHIVE_AUTO_ADVANCE_PREFERENCE),
         });

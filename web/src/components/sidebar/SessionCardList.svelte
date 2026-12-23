@@ -41,6 +41,7 @@
     showStatusGaps?: boolean;
     onSelect: (nodeId: string, sessionId: string) => void;
     onArchive: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
+    onSnoozed?: (nodeId: string, sessionId: string) => void;
     onRestore: (item: SessionSummary, triggerEl: HTMLElement | null) => void;
     onRetryPendingLaunch?: (createCommandId: string) => void;
     onDismissPendingLaunch?: (createCommandId: string) => void;
@@ -71,6 +72,7 @@
     showStatusGaps = false,
     onSelect,
     onArchive,
+    onSnoozed,
     onRestore,
     onRetryPendingLaunch,
     onDismissPendingLaunch,
@@ -169,6 +171,7 @@
       pendingLaunchCommandId={bgError?.createCommandId ?? null}
       pendingLaunchCanRetry={bgError?.canRetry ?? false}
       {snooze}
+      {onSnoozed}
       {showCardPreview}
       {showCardStatusAge}
       {snoozeMorningHour}
