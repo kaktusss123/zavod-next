@@ -87,19 +87,20 @@ type getSessionInput struct {
 }
 
 type createSessionInput struct {
-	NodeID           string   `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
-	Kind             string   `json:"kind,omitempty" jsonschema:"Session kind: 'standard' (default, visible in sidebar) or 'subagent' (hidden child session that automatically wakes this parent session on completion)."`
-	Harness          string   `json:"harness" jsonschema:"Harness name (e.g. codex, agy, pi). Call zavod_list_nodes to see available harnesses."`
-	Title            string   `json:"title,omitempty" jsonschema:"Optional session title."`
-	ModelID          string   `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness (exact id from zavod_list_nodes, e.g. 'provider/model' for Pi)."`
-	ThinkingLevel    string   `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking level supported by the model."`
-	ServiceTier      string   `json:"serviceTier,omitempty" jsonschema:"Optional service tier supported by the model."`
-	PermissionMode   string   `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness."`
-	ProjectPaths     []string `json:"projectPaths,omitempty" jsonschema:"Optional absolute directory paths on the target node to attach."`
-	InheritProjects  *bool    `json:"inheritProjects,omitempty" jsonschema:"For kind='subagent', inherit the caller session's projects when projectPaths is empty (default true on local node, false on remote nodes)."`
-	ParentToolCallID string   `json:"parentToolCallId,omitempty" jsonschema:"Optional parent tool call ID linking a subagent stream card in the parent feed."`
-	WorktreeBranch   string   `json:"worktreeBranch,omitempty" jsonschema:"Optional git branch name for creating session worktrees."`
-	Prompt           string   `json:"prompt,omitempty" jsonschema:"Optional initial user prompt sent immediately after session creation."`
+	NodeID           string              `json:"nodeId,omitempty" jsonschema:"Target node ID (defaults to local)."`
+	Kind             string              `json:"kind,omitempty" jsonschema:"Session kind: 'standard' (default, visible in sidebar) or 'subagent' (hidden child session that automatically wakes this parent session on completion)."`
+	Harness          string              `json:"harness" jsonschema:"Harness name (e.g. codex, agy, pi). Call zavod_list_nodes to see available harnesses."`
+	Title            string              `json:"title,omitempty" jsonschema:"Optional session title."`
+	Task             *domain.SessionTask `json:"task,omitempty" jsonschema:"Optional primary task to bind in ZAVOD. Set key (e.g. ENG-42) and source='jira' for a Jira issue or omit source for a manual task. Title and URL are optional. Does not modify Jira."`
+	ModelID          string              `json:"modelId,omitempty" jsonschema:"Optional model ID supported by the harness (exact id from zavod_list_nodes, e.g. 'provider/model' for Pi)."`
+	ThinkingLevel    string              `json:"thinkingLevel,omitempty" jsonschema:"Optional thinking level supported by the model."`
+	ServiceTier      string              `json:"serviceTier,omitempty" jsonschema:"Optional service tier supported by the model."`
+	PermissionMode   string              `json:"permissionMode,omitempty" jsonschema:"Optional permission mode supported by the harness."`
+	ProjectPaths     []string            `json:"projectPaths,omitempty" jsonschema:"Optional absolute directory paths on the target node to attach."`
+	InheritProjects  *bool               `json:"inheritProjects,omitempty" jsonschema:"For kind='subagent', inherit the caller session's projects when projectPaths is empty (default true on local node, false on remote nodes)."`
+	ParentToolCallID string              `json:"parentToolCallId,omitempty" jsonschema:"Optional parent tool call ID linking a subagent stream card in the parent feed."`
+	WorktreeBranch   string              `json:"worktreeBranch,omitempty" jsonschema:"Optional git branch name for creating session worktrees."`
+	Prompt           string              `json:"prompt,omitempty" jsonschema:"Optional initial user prompt sent immediately after session creation."`
 }
 
 type sendMessageInput struct {
@@ -205,6 +206,7 @@ type mcpListSessionsResponse struct {
 type mcpSessionMeta struct {
 	ID                     string               `json:"id"`
 	Title                  string               `json:"title"`
+	Task                   *domain.SessionTask  `json:"task,omitempty"`
 	Harness                string               `json:"harness"`
 	Kind                   domain.SessionKind   `json:"kind,omitempty"`
 	ParentNodeID           string               `json:"parentNodeId,omitempty"`
@@ -956,6 +958,7 @@ func handleCreateSession(ctx context.Context, deps sessionDeps, args createSessi
 		CommandID:      uuid.NewString(),
 		Title:          title,
 		TitleManual:    title != "",
+		Task:           args.Task,
 		Harness:        harness,
 		ModelID:        strings.TrimSpace(args.ModelID),
 		ThinkingLevel:  strings.TrimSpace(args.ThinkingLevel),
@@ -1247,6 +1250,7 @@ func toMCPSessionMeta(s domain.Session) mcpSessionMeta {
 	return mcpSessionMeta{
 		ID:                     s.ID,
 		Title:                  s.Title,
+		Task:                   s.Task,
 		Harness:                s.Harness,
 		Kind:                   s.Kind,
 		ParentNodeID:           s.ParentNodeID,
