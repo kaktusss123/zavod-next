@@ -631,10 +631,15 @@ func (t *subagentActivityTracker) observeToolCall(ev domain.StreamEvent, p domai
 	t.lastTool = &cp
 }
 
-func (t *subagentActivityTracker) observeThinking(ev domain.StreamEvent, p domain.ThinkingEventPayload) {
+func (t *subagentActivityTracker) observeThinking(ev domain.StreamEvent, p domain.ThinkingEventPayload) *domain.StreamActiveActivity {
 	if p.Finished {
+		finished := t.lastThinking
 		t.lastThinking = nil
-		return
+		if finished == nil {
+			return nil
+		}
+		finished.update(p)
+		return &finished.StreamActiveActivity
 	}
 	if t.lastThinking == nil {
 		a := &thinkingActivity{}
@@ -647,6 +652,7 @@ func (t *subagentActivityTracker) observeThinking(ev domain.StreamEvent, p domai
 		t.lastThinking = a
 	}
 	t.lastThinking.update(p)
+	return nil
 }
 
 func compactActivitySummary(raw string, maxRunes int) string {
@@ -992,7 +998,12 @@ func (c *SubagentCoordinator) consumeLiveEvents(
 				}
 				var p domain.ThinkingEventPayload
 				if json.Unmarshal(ev.PayloadJSON, &p) == nil {
-					activity.observeThinking(ev, p)
+					finished := activity.observeThinking(ev, p)
+					// A fast finish can overtake the refresh timer. Complete the
+					// visible caption before scheduling its removal or replacement.
+					if finished != nil && curStream.ActiveActivity != nil && curStream.ActiveActivity.ID == finished.ID {
+						c.syncActiveActivity(watchCtx, curStream, finished)
+					}
 					scheduleActivity(activity.current())
 				}
 			case domain.StreamEventKindTurn:
