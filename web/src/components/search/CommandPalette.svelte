@@ -73,9 +73,13 @@
   let inputEl = $state<HTMLInputElement | null>(null);
   let listEl = $state<HTMLDivElement | null>(null);
   let nowMs = $state(Date.now());
+  let keyboardNav = $state(true);
+  let lastPointer: { x: number; y: number } | null = null;
 
   $effect(() => {
     if (!open) return;
+    keyboardNav = true;
+    lastPointer = null;
     nowMs = Date.now();
     const timer = setInterval(() => {
       nowMs = Date.now();
@@ -237,10 +241,35 @@
 
   $effect(() => {
     const idx = clampedIndex;
-    if (!open || !listEl || idx < 0) return;
+    if (!open || !listEl || idx < 0 || !keyboardNav) return;
     const row = listEl.querySelector<HTMLElement>(`[data-palette-index="${idx}"]`);
     row?.scrollIntoView?.({ block: "nearest" });
   });
+
+  function handleDialogPointerMove(event: PointerEvent): void {
+    if (event.pointerType === "touch") return;
+    if (lastPointer === null) {
+      lastPointer = { x: event.clientX, y: event.clientY };
+      return;
+    }
+    if (
+      Math.abs(event.clientX - lastPointer.x) < 1 &&
+      Math.abs(event.clientY - lastPointer.y) < 1
+    ) {
+      return;
+    }
+    lastPointer = { x: event.clientX, y: event.clientY };
+    keyboardNav = false;
+
+    if (!(event.target instanceof Element)) return;
+    const option = event.target.closest<HTMLElement>('[role="option"]');
+    const row = option?.closest<HTMLElement>("[data-palette-index]");
+    if (!row || !listEl?.contains(row)) return;
+    const idx = Number(row.dataset.paletteIndex);
+    if (Number.isInteger(idx) && idx >= 0 && idx < result.items.length && idx !== clampedIndex) {
+      onSelectedIndexChange(idx);
+    }
+  }
 
   function handleKeydown(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
@@ -248,6 +277,7 @@
     if (event.key === "ArrowDown") {
       event.preventDefault();
       if (total > 0) {
+        keyboardNav = true;
         onSelectedIndexChange((clampedIndex + 1) % total);
       }
       return;
@@ -255,6 +285,7 @@
     if (event.key === "ArrowUp") {
       event.preventDefault();
       if (total > 0) {
+        keyboardNav = true;
         onSelectedIndexChange((clampedIndex - 1 + total) % total);
       }
       return;
@@ -293,6 +324,7 @@
     <Dialog.Content
       aria-describedby={undefined}
       data-testid="command-palette"
+      onpointermove={handleDialogPointerMove}
       onOpenAutoFocus={(event) => {
         event.preventDefault();
         void focusSearchInput();
@@ -324,6 +356,7 @@
           aria-label="Поиск задач, сообщений, файлов и настроек"
           value={query}
           oninput={(event) => {
+            keyboardNav = true;
             onQueryChange(event.currentTarget.value);
             onSelectedIndexChange(0);
           }}
@@ -355,6 +388,7 @@
               data-testid="command-palette-clear-btn"
               aria-label="Очистить запрос"
               onclick={() => {
+                keyboardNav = true;
                 onQueryChange("");
                 onSelectedIndexChange(0);
                 inputEl?.focus();
@@ -405,7 +439,7 @@
         onscroll={() => {
           if (listEl) onScrollTopChange?.(listEl.scrollTop);
         }}
-        class="resultsL"
+        class="resultsL {keyboardNav ? 'isKeyboardNav' : ''}"
       >
         {#if result.items.length === 0}
           <div data-testid="command-palette-empty" class="emptyL">
@@ -466,7 +500,6 @@
                       : undefined}
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
-                    onmouseenter={() => onSelectedIndexChange(idx)}
                     class="pickL"
                   >
                     <div class="palMainL">
@@ -637,7 +670,6 @@
                     aria-selected={active}
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
-                    onmouseenter={() => onSelectedIndexChange(idx)}
                     class="pickL"
                   >
                     <span class="palOptIconL" aria-hidden="true">
@@ -689,7 +721,6 @@
                     aria-selected={active}
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
-                    onmouseenter={() => onSelectedIndexChange(idx)}
                     class="pickL"
                   >
                     <span class="palOptIconL" aria-hidden="true">
@@ -737,7 +768,6 @@
                     aria-selected={active}
                     tabindex="-1"
                     onclick={() => onSelectItem(item)}
-                    onmouseenter={() => onSelectedIndexChange(idx)}
                     class="pickL"
                   >
                     <span class="palOptIconL" aria-hidden="true">
@@ -1051,8 +1081,12 @@
     transition: none;
   }
 
-  .rowL:hover {
+  .rowL:not(.activeL):hover {
     background: var(--pal-hover);
+  }
+
+  .resultsL.isKeyboardNav .rowL:not(.activeL):hover {
+    background: transparent;
   }
 
   .rowL.activeL {
@@ -1115,11 +1149,13 @@
     color: var(--signal, var(--zavod-text-muted));
   }
 
-  .rowL.isArchL:not(.activeL):not(:hover) .palTitleL {
+  .rowL.isArchL:not(.activeL):not(:hover) .palTitleL,
+  .resultsL.isKeyboardNav .rowL.isArchL:not(.activeL) .palTitleL {
     color: var(--zavod-text-secondary);
   }
 
-  .rowL.isArchL:not(.activeL):not(:hover) .palIconBoxL {
+  .rowL.isArchL:not(.activeL):not(:hover) .palIconBoxL,
+  .resultsL.isKeyboardNav .rowL.isArchL:not(.activeL) .palIconBoxL {
     opacity: 0.75;
   }
 
@@ -1363,7 +1399,7 @@
     flex: none;
   }
 
-  .rowL.optionL:hover .palOptIconL,
+  .resultsL:not(.isKeyboardNav) .rowL.optionL:hover .palOptIconL,
   .rowL.optionL.activeL .palOptIconL {
     color: var(--pal-text-2);
   }
