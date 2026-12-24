@@ -9,7 +9,6 @@
   import Minus from "lucide-svelte/icons/minus";
   import Plus from "lucide-svelte/icons/plus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
-  import Unlink2 from "lucide-svelte/icons/unlink-2";
   import X from "lucide-svelte/icons/x";
   import { getContext, onDestroy, tick, untrack } from "svelte";
   import type { Capabilities, NodeInfo, Schemas, WorkspaceView } from "../../gen/client.js";
@@ -22,9 +21,7 @@
     resolveChildRunSummary,
   } from "../../lib/childVerdict.js";
   import {
-    CHANGE_REQUEST_SOURCE_LABELS,
     changeRequestEditor,
-    formatChangeRequestNumber,
     formatRefreshChangeRequestsLabel,
     formatRelatedChangeRequestsHeading,
     type ChangeRequestEditor,
@@ -41,6 +38,7 @@
   import ProjectCloneTriggerIndicator from "../feed/ProjectCloneTriggerIndicator.svelte";
   import ProjectPickerPopover from "../feed/ProjectPickerPopover.svelte";
   import ChangeRequestBadgeRow from "../ui/ChangeRequestBadgeRow.svelte";
+  import ChangeRequestUnlinkPopover from "./ChangeRequestUnlinkPopover.svelte";
   import Tooltip from "../ui/Tooltip.svelte";
   import SubagentListRow from "./SubagentListRow.svelte";
 
@@ -774,18 +772,7 @@
   <span class="group/crq inline-flex shrink-0 items-center gap-1">
     <ChangeRequestBadgeRow {crq} compact />
     {#if editor}
-      {@const label = `Отвязать ${crq.repoPath} ${formatChangeRequestNumber(crq)} от сессии`}
-      <Tooltip text={label} detail={editor.disabledReason ?? CHANGE_REQUEST_SOURCE_LABELS[crq.source]} placement="left">
-        <button
-          type="button"
-          aria-label={label}
-          disabled={!!editor.disabledReason}
-          onclick={(e) => editor.open({ trigger: e.currentTarget, unlink: crq })}
-          class="inline-flex size-6 cursor-pointer items-center justify-center rounded text-text-muted opacity-70 transition-opacity group-hover/crq:opacity-100 hover:bg-bg-hover hover:text-text-primary focus-visible:opacity-100 active:bg-bg-active disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:size-11 pointer-coarse:opacity-100"
-        >
-          <Unlink2 size={13} />
-        </button>
-      </Tooltip>
+      <ChangeRequestUnlinkPopover {crq} {editor} />
     {/if}
   </span>
 {/snippet}

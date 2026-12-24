@@ -62,6 +62,69 @@ const openLink = async (url: string) => {
 };
 
 describe("session change request links", () => {
+  it("anchors unlink confirmation to its button and keeps cancellation local", async () => {
+    const setSessionChangeRequestLink = vi.fn().mockRejectedValueOnce(new Error("Нет доступа"))
+      .mockResolvedValueOnce({ changeRequests: [] });
+    const view = render({ setSessionChangeRequestLink });
+    try {
+      await flushAll();
+      view.updateSummary({ ...view.summary, changeRequests: [pr] });
+      await flushAll();
+      const trigger = button("Отвязать org/repo #42 от сессии");
+      trigger.click();
+      await flushAll();
+      const panel = document.getElementById(trigger.getAttribute("aria-controls")!)!;
+      expect(panel.matches('[data-popover-content][role="dialog"]')).toBe(true);
+      expect(document.querySelector("[data-dialog-overlay]")).toBeNull();
+      expect(panel.textContent).toContain("Сам запрос останется без изменений");
+      panel.querySelector<HTMLButtonElement>('button[type="button"]')!.click();
+      await flushAll();
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(setSessionChangeRequestLink).not.toHaveBeenCalled();
+
+      trigger.click();
+      await flushAll();
+      submit();
+      await flushAll();
+      expect(document.querySelector('[data-popover-content] [role="alert"]')?.textContent).toBe("Нет доступа");
+      submit();
+      await flushAll();
+      expect(setSessionChangeRequestLink).toHaveBeenCalledTimes(2);
+      expect(trigger.isConnected).toBe(false);
+    } finally {
+      await view.destroy();
+    }
+  });
+
+  it("ignores a delayed unlink after another request was unlinked", async () => {
+    let resolve!: (value: { changeRequests: ChangeRequest[] }) => void;
+    const setSessionChangeRequestLink = vi.fn()
+      .mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
+      .mockResolvedValueOnce({ changeRequests: [] });
+    const view = render({ setSessionChangeRequestLink });
+    try {
+      await flushAll();
+      const other = { ...pr, number: 43, url: pr.url.replace("42", "43") };
+      view.updateSummary({ ...view.summary, changeRequests: [pr, other] });
+      await flushAll();
+      button("Отвязать org/repo #42 от сессии").click();
+      await flushAll();
+      submit();
+      await flushAll();
+      document.querySelector<HTMLButtonElement>('[data-popover-content] button[type="button"]')!.click();
+      await flushAll();
+      button("Отвязать org/repo #43 от сессии").click();
+      await flushAll();
+      submit();
+      await flushAll();
+      resolve({ changeRequests: [other] });
+      await flushAll();
+      expect(sidebar()).toBeNull();
+    } finally {
+      await view.destroy();
+    }
+  });
+
   it("unlinks the stored identity even if the navigation URL was redirected or normalized", async () => {
     const setSessionChangeRequestLink = vi.fn().mockResolvedValue({ changeRequests: [] });
     const view = render({ setSessionChangeRequestLink });

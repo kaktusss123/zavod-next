@@ -7,13 +7,9 @@ export type ChangeRequestState = Schemas["ChangeRequestState"];
 export type ChangeRequestCIState = Schemas["ChangeRequestCIState"];
 
 export const changeRequestEditor = Symbol("changeRequestEditor");
-export type ChangeRequestEdit = {
-  trigger: HTMLElement | null;
-  unlink?: ChangeRequest;
-};
 export interface ChangeRequestEditor {
   readonly disabledReason: string | null;
-  open(edit: ChangeRequestEdit): void;
+  unlink(crq: ChangeRequest): Promise<void>;
 }
 
 export const CHANGE_REQUEST_SOURCE_LABELS: Record<ChangeRequest["source"], string> = {
