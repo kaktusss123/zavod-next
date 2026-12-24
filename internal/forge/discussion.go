@@ -13,8 +13,9 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-// Read all three feeds together, including replies on outdated lines. The
-// metadata-only review query remains separate from these opt-in watches.
+// Read all three feeds together, including replies on outdated lines and head
+// commit CI status checks. The metadata-only review query remains separate from
+// these opt-in watches.
 const ghDiscussionQuery = `query($owner:String!, $repo:String!, $number:Int!) {
  viewer { login }
  repo: repository(owner:$owner,name:$repo) {
@@ -36,6 +37,23 @@ const ghDiscussionQuery = `query($owner:String!, $repo:String!, $number:Int!) {
      nodes { id author { login } state body createdAt path }
     } }
    }
+   commits(last: 1) {
+    nodes {
+     commit {
+      oid
+      statusCheckRollup {
+       contexts(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+         __typename
+         ... on CheckRun { id databaseId name status conclusion completedAt }
+         ... on StatusContext { id context state createdAt }
+        }
+       }
+      }
+     }
+    }
+   }
   }
  }
 }`
@@ -47,6 +65,7 @@ const glDiscussionQuery = `query($repo:ID!, $number:String!) {
   path: fullPath
   item: mergeRequest(iid:$number) {
    iid head: diffHeadSha state
+   headPipeline { id status finishedAt }
    comments: notes(first:100) {
     pageInfo { hasNextPage }
     nodes {
@@ -79,6 +98,34 @@ type discussionNote struct {
 	CreatedAt          *time.Time
 }
 
+type ghStatusContextNode struct {
+	TypeName    string     `json:"__typename"`
+	ID          string     `json:"id"`
+	DatabaseID  int64      `json:"databaseId"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	CompletedAt *time.Time `json:"completedAt"`
+	Context     string     `json:"context"`
+	State       string     `json:"state"`
+	CreatedAt   *time.Time `json:"createdAt"`
+}
+
+type ghCommitNode struct {
+	Commit struct {
+		OID               string `json:"oid"`
+		StatusCheckRollup *struct {
+			Contexts discussionPage[ghStatusContextNode] `json:"contexts"`
+		} `json:"statusCheckRollup"`
+	} `json:"commit"`
+}
+
+type glPipeline struct {
+	ID         string     `json:"id"`
+	Status     string     `json:"status"`
+	FinishedAt *time.Time `json:"finishedAt"`
+}
+
 type discussionResponse struct {
 	Errors []json.RawMessage
 	Data   struct {
@@ -92,6 +139,10 @@ type discussionResponse struct {
 				ReviewThreads     discussionPage[struct {
 					Comments discussionPage[discussionNote]
 				}]
+				Commits struct {
+					Nodes []ghCommitNode
+				}
+				HeadPipeline *glPipeline
 			}
 		}
 	}
@@ -220,6 +271,122 @@ func (r discussionResponse) snapshot(target domain.ChangeRequest) (domain.Source
 		out.Versions = append(out.Versions, domain.ScheduleVersion{ID: n.ID, State: n.State, SubmittedAt: n.CreatedAt})
 		out.Text[n.ID] = strings.TrimSpace(strings.Join([]string{n.Author.Login, n.State, n.Path}, " ")) + "\n" + *n.Body
 	}
-	slices.SortStableFunc(out.Versions, func(a, b domain.ScheduleVersion) int { return a.SubmittedAt.Compare(*b.SubmittedAt) })
+	if target.Provider == domain.ForgeProviderGitHub && len(item.Commits.Nodes) > 0 {
+		headCommit := item.Commits.Nodes[0].Commit
+		if strings.EqualFold(headCommit.OID, item.Head) && headCommit.StatusCheckRollup != nil {
+			if !headCommit.StatusCheckRollup.Contexts.complete() {
+				return empty, errDiscussion
+			}
+			for _, ctxNode := range headCommit.StatusCheckRollup.Contexts.Nodes {
+				switch ctxNode.TypeName {
+				case "CheckRun":
+					if !strings.EqualFold(ctxNode.Status, "COMPLETED") {
+						continue
+					}
+					conclusion := strings.ToUpper(ctxNode.Conclusion)
+					switch conclusion {
+					case "FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED":
+					default:
+						continue
+					}
+					var id string
+					switch {
+					case ctxNode.DatabaseID > 0:
+						id = fmt.Sprintf("ci:gh:check:%d", ctxNode.DatabaseID)
+					case ctxNode.ID != "":
+						id = "ci:gh:check:" + ctxNode.ID
+					default:
+						return empty, errDiscussion
+					}
+					if len(id) > 256 {
+						return empty, errDiscussion
+					}
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					out.Published = append(out.Published, id)
+					out.Versions = append(out.Versions, domain.ScheduleVersion{
+						ID:          id,
+						State:       domain.ScheduleVersionCIFailed,
+						SubmittedAt: ctxNode.CompletedAt,
+					})
+					name := strings.TrimSpace(ctxNode.Name)
+					if name == "" {
+						name = id
+					}
+					out.Text[id] = fmt.Sprintf("CI_FAILED GitHub check %s (%s)", name, conclusion)
+				case "StatusContext":
+					state := strings.ToUpper(ctxNode.State)
+					switch state {
+					case "FAILURE", "ERROR":
+					default:
+						continue
+					}
+					if ctxNode.ID == "" {
+						return empty, errDiscussion
+					}
+					id := "ci:gh:status:" + ctxNode.ID
+					if len(id) > 256 {
+						return empty, errDiscussion
+					}
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
+					out.Published = append(out.Published, id)
+					out.Versions = append(out.Versions, domain.ScheduleVersion{
+						ID:          id,
+						State:       domain.ScheduleVersionCIFailed,
+						SubmittedAt: ctxNode.CreatedAt,
+					})
+					name := strings.TrimSpace(ctxNode.Context)
+					if name == "" {
+						name = id
+					}
+					out.Text[id] = fmt.Sprintf("CI_FAILED GitHub status %s (%s)", name, state)
+				}
+			}
+		}
+	}
+	if target.Provider == domain.ForgeProviderGitLab {
+		// MergeRequest.headPipeline is already scoped by GitLab to the current MR
+		// (including Merged Results Pipelines / Merge Trains whose merge-commit SHA
+		// differs from diffHeadSha). Seen deduplicates already-observed failures.
+		if p := item.HeadPipeline; p != nil && strings.EqualFold(p.Status, "FAILED") {
+			if p.ID == "" {
+				return empty, errDiscussion
+			}
+			id := "ci:gl:" + p.ID
+			if p.FinishedAt != nil {
+				id += ":" + p.FinishedAt.UTC().Format(time.RFC3339)
+			}
+			if len(id) > 256 {
+				return empty, errDiscussion
+			}
+			if !seen[id] {
+				seen[id] = true
+				out.Published = append(out.Published, id)
+				out.Versions = append(out.Versions, domain.ScheduleVersion{
+					ID:          id,
+					State:       domain.ScheduleVersionCIFailed,
+					SubmittedAt: p.FinishedAt,
+				})
+				out.Text[id] = "CI_FAILED GitLab pipeline " + p.ID + " (FAILED)"
+			}
+		}
+	}
+	slices.SortStableFunc(out.Versions, func(a, b domain.ScheduleVersion) int {
+		switch {
+		case a.SubmittedAt == nil && b.SubmittedAt == nil:
+			return 0
+		case a.SubmittedAt == nil:
+			return 1
+		case b.SubmittedAt == nil:
+			return -1
+		default:
+			return a.SubmittedAt.Compare(*b.SubmittedAt)
+		}
+	})
 	return out, nil
 }

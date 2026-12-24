@@ -1,4 +1,121 @@
-import type { Schemas } from "../gen/client.js";
+import type { Capabilities, NodeInfo, Schemas, Session } from "../gen/client.js";
+import { formatExecutorLabel } from "./executionSettings.js";
+import { launchProblem } from "./harnessAvailability.js";
+
+const LEGACY_DEFAULT_DISCUSSION_CONDITION =
+  "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later.";
+
+export const DEFAULT_DISCUSSION_CONDITION =
+  "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later.";
+
+export function isDefaultDiscussionCondition(raw?: string | null): boolean {
+  const trimmed = raw?.trim() ?? "";
+  return (
+    trimmed === "" ||
+    trimmed === LEGACY_DEFAULT_DISCUSSION_CONDITION ||
+    trimmed === DEFAULT_DISCUSSION_CONDITION
+  );
+}
+
+export function resolveSessionModelLabel(
+  capabilities: readonly Capabilities[] | undefined,
+  harness?: string | null,
+  modelId?: string | null,
+): string {
+  const cleanHarness = harness?.trim() ?? "";
+  const cleanModel = modelId?.trim() ?? "";
+  const cap = cleanHarness
+    ? capabilities?.find((entry) => entry.harness === cleanHarness)
+    : undefined;
+  if (cleanModel) {
+    const found = cap?.models.find((entry) => entry.id === cleanModel);
+    if (found?.displayName?.trim()) return found.displayName.trim();
+    return cleanModel;
+  }
+  if (cap?.defaultModelId) {
+    const def = cap.models.find((entry) => entry.id === cap.defaultModelId);
+    if (def?.displayName?.trim()) return def.displayName.trim();
+    return cap.defaultModelId;
+  }
+  return cleanHarness ? formatExecutorLabel(cleanHarness) : "";
+}
+
+export type DiscussionFilterModel =
+  | { readonly kind: "custom"; readonly label: string; readonly available: true }
+  | {
+      readonly kind: "custom_unavailable";
+      readonly label: string;
+      readonly available: false;
+      readonly reason?: string;
+    }
+  | { readonly kind: "chat"; readonly label: string; readonly available: true }
+  | { readonly kind: "unknown" };
+
+export interface ResolveDiscussionFilterModelInput {
+  readonly node?: Pick<NodeInfo, "capabilities" | "state" | "supportsNodeSettings"> | null;
+  readonly triggerModel?: Schemas["TriggerModel"] | null;
+  readonly settingsLoaded?: boolean;
+  readonly sessionHarness?: Session["harness"] | null;
+  readonly sessionModelId?: Session["modelId"] | null;
+}
+
+export function resolveDiscussionFilterModel(
+  input: ResolveDiscussionFilterModelInput,
+): DiscussionFilterModel {
+  const { node, triggerModel, settingsLoaded = true, sessionHarness, sessionModelId } = input;
+  if (node && node.supportsNodeSettings === false) {
+    return { kind: "unknown" };
+  }
+  if (!settingsLoaded) {
+    return { kind: "unknown" };
+  }
+  const tmHarness = triggerModel?.harness?.trim() ?? "";
+  const tmModelId = triggerModel?.modelId?.trim() ?? "";
+  if (tmHarness && tmModelId) {
+    const cap = node?.capabilities?.find((entry) => entry.harness === tmHarness);
+    const model = cap?.models.find((entry) => entry.id === tmModelId);
+    const baseLabel = model?.displayName?.trim() || tmModelId;
+    const thinking = triggerModel?.thinkingLevel?.trim() ?? "";
+    const label = thinking ? `${baseLabel} ${thinking}` : baseLabel;
+    if (node && node.state !== "offline") {
+      if (!cap) {
+        return {
+          kind: "custom_unavailable",
+          label,
+          available: false,
+          reason: `Среда «${formatExecutorLabel(tmHarness)}» не найдена на узле`,
+        };
+      }
+      const problem = launchProblem(cap);
+      if (problem) {
+        return {
+          kind: "custom_unavailable",
+          label,
+          available: false,
+          reason: problem,
+        };
+      }
+      if (cap.models.length > 0 && !model) {
+        return {
+          kind: "custom_unavailable",
+          label,
+          available: false,
+          reason: `Модель «${tmModelId}» отсутствует в каталоге «${formatExecutorLabel(tmHarness)}»`,
+        };
+      }
+    }
+    return { kind: "custom", label, available: true };
+  }
+  const chatLabel = resolveSessionModelLabel(
+    node?.capabilities,
+    sessionHarness,
+    sessionModelId,
+  );
+  if (!chatLabel) {
+    return { kind: "unknown" };
+  }
+  return { kind: "chat", label: chatLabel, available: true };
+}
 
 type CardSchedule = Schemas["ScheduleSummary"];
 
@@ -69,7 +186,7 @@ export function scheduleCardText(rule: CardSchedule, wait = scheduleWaitText(rul
   return rule.count > 1 && rule.automatic ? wait + " · Поручений с автозапуском агента — " + rule.automatic : wait;
 }
 
-export const scheduleStates = { active: "Включено", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
+export const scheduleStates = { active: "Активно", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
 
 export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number]) {
   return rule.state === "active" || rule.state === "paused";

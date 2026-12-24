@@ -1572,7 +1572,10 @@ describe("Settings redesign v2 contracts", () => {
         thinkingLevel: "low",
       });
 
-      const resetBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-model-chat-btn"]');
+      expect(
+        document.querySelector('[data-testid="trigger-model-chat-btn"]'),
+      ).toBeNull();
+      const resetBtn = document.querySelector<HTMLButtonElement>('[data-testid="trigger-model-reset-btn"]');
       expect(resetBtn).not.toBeNull();
       resetBtn!.click();
       await flushMicrotasks();

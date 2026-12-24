@@ -127,3 +127,176 @@ func TestDiscussionSnapshotClosureAndIncompleteSources(t *testing.T) {
 		t.Fatal("unconfirmed link queried")
 	}
 }
+
+func TestDiscussionSnapshotGitHubCI(t *testing.T) {
+	target := domain.ChangeRequest{
+		Source: domain.ChangeRequestSourceManual, Provider: domain.ForgeProviderGitHub,
+		Host: "github.com", RepoPath: "org/app", Number: 17,
+	}
+	const head = "0123456789012345678901234567890123456789"
+	const response = `{"data":{"viewer":{"login":"me"},"repo":{"path":"org/app","item":{
+ "number":17,"head":"` + head + `","state":"OPEN",
+ "comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+  {"id":"c1","author":{"login":"sam"},"body":"check this","createdAt":"2026-01-01T00:00:05Z"}
+ ]},
+ "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+ "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+ "commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{
+  "pageInfo":{"hasNextPage":false},
+  "nodes":[
+   {"__typename":"CheckRun","id":"CR_1","databaseId":101,"name":"unit-tests","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-01T00:00:03Z"},
+   {"__typename":"CheckRun","id":"CR_2","databaseId":0,"name":"e2e","status":"COMPLETED","conclusion":"TIMED_OUT","completedAt":null},
+   {"__typename":"CheckRun","id":"CR_8","databaseId":108,"name":"startup","status":"COMPLETED","conclusion":"STARTUP_FAILURE","completedAt":"2026-01-01T00:00:03Z"},
+   {"__typename":"CheckRun","id":"CR_9","databaseId":109,"name":"policy","status":"COMPLETED","conclusion":"ACTION_REQUIRED","completedAt":"2026-01-01T00:00:03Z"},
+   {"__typename":"CheckRun","id":"CR_3","databaseId":103,"name":"lint","status":"COMPLETED","conclusion":"SUCCESS","completedAt":"2026-01-01T00:00:01Z"},
+   {"__typename":"CheckRun","id":"CR_4","databaseId":104,"name":"cancelled-job","status":"COMPLETED","conclusion":"CANCELLED","completedAt":"2026-01-01T00:00:02Z"},
+   {"__typename":"CheckRun","id":"CR_5","databaseId":105,"name":"skipped-job","status":"COMPLETED","conclusion":"SKIPPED","completedAt":"2026-01-01T00:00:02Z"},
+   {"__typename":"CheckRun","id":"CR_6","databaseId":106,"name":"neutral-job","status":"COMPLETED","conclusion":"NEUTRAL","completedAt":"2026-01-01T00:00:02Z"},
+   {"__typename":"CheckRun","id":"CR_7","databaseId":107,"name":"running-job","status":"IN_PROGRESS","conclusion":"FAILURE","completedAt":null},
+   {"__typename":"StatusContext","id":"SC_1","context":"ci/build","state":"FAILURE","createdAt":"2026-01-01T00:00:04Z"},
+   {"__typename":"StatusContext","id":"SC_2","context":"ci/deploy","state":"ERROR","createdAt":"2026-01-01T00:00:06Z"},
+   {"__typename":"StatusContext","id":"SC_3","context":"ci/ok","state":"SUCCESS","createdAt":"2026-01-01T00:00:01Z"}
+  ]
+ }}}}]}
+}}}}`
+	var reply string
+	runner := &fakeRunner{bins: map[string]string{"gh": "gh"}, handler: func(req ExecRequest) ExecResult {
+		if !strings.Contains(strings.Join(req.Args, " "), "statusCheckRollup") {
+			t.Fatalf("missing statusCheckRollup in query: %v", req.Args)
+		}
+		return ExecResult{Stdout: []byte(reply)}
+	}}
+	c, err := NewClient(t.TempDir(), WithRunner(runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reply = response
+	snap, err := c.DiscussionSnapshot(t.Context(), target)
+	if err != nil {
+		t.Fatalf("DiscussionSnapshot failed: %v", err)
+	}
+	wantIDs := []string{
+		"ci:gh:check:101",
+		"ci:gh:check:108",
+		"ci:gh:check:109",
+		"ci:gh:status:SC_1",
+		"c1",
+		"ci:gh:status:SC_2",
+		"ci:gh:check:CR_2",
+	}
+	if len(snap.Versions) != len(wantIDs) {
+		t.Fatalf("versions = %+v, want %v", snap.Versions, wantIDs)
+	}
+	for i, wantID := range wantIDs {
+		if snap.Versions[i].ID != wantID {
+			t.Fatalf("version[%d] = %+v, want ID %s", i, snap.Versions[i], wantID)
+		}
+		if !slices.Contains(snap.Published, wantID) {
+			t.Fatalf("Published missing %s: %v", wantID, snap.Published)
+		}
+		if strings.HasPrefix(wantID, "ci:") && snap.Versions[i].State != domain.ScheduleVersionCIFailed {
+			t.Fatalf("version[%d].State = %q, want %q", i, snap.Versions[i].State, domain.ScheduleVersionCIFailed)
+		}
+	}
+	if !strings.Contains(snap.Text["ci:gh:check:101"], "unit-tests") || !strings.Contains(snap.Text["ci:gh:check:101"], "FAILURE") {
+		t.Fatalf("unexpected check text: %q", snap.Text["ci:gh:check:101"])
+	}
+	if !strings.Contains(snap.Text["ci:gh:status:SC_1"], "ci/build") || !strings.Contains(snap.Text["ci:gh:status:SC_1"], "FAILURE") {
+		t.Fatalf("unexpected status text: %q", snap.Text["ci:gh:status:SC_1"])
+	}
+
+	// statusCheckRollup: null is valid and emits no CI failures.
+	reply = `{"data":{"viewer":{"login":"me"},"repo":{"path":"org/app","item":{
+ "number":17,"head":"` + head + `","state":"OPEN",
+ "comments":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+ "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+ "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+ "commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":null}}]}
+}}}}`
+	snap, err = c.DiscussionSnapshot(t.Context(), target)
+	if err != nil || len(snap.Versions) != 0 || len(snap.Published) != 0 {
+		t.Fatalf("null rollup got %+v %v", snap, err)
+	}
+
+	// Mismatched commit.oid ignores statusCheckRollup completely.
+	reply = strings.Replace(response, `"oid":"`+head+`"`, `"oid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, 1)
+	snap, err = c.DiscussionSnapshot(t.Context(), target)
+	if err != nil || len(snap.Versions) != 1 || snap.Versions[0].ID != "c1" {
+		t.Fatalf("mismatched oid got %+v %v", snap, err)
+	}
+
+	// Incomplete contexts page fails closed when oid matches head.
+	reply = strings.Replace(response, `"statusCheckRollup":{"contexts":{`+"\n"+`  "pageInfo":{"hasNextPage":false}`, `"statusCheckRollup":{"contexts":{`+"\n"+`  "pageInfo":{"hasNextPage":true}`, 1)
+	if _, err := c.DiscussionSnapshot(t.Context(), target); err == nil {
+		t.Fatal("expected error for incomplete statusCheckRollup contexts")
+	}
+}
+
+func TestDiscussionSnapshotGitLabCI(t *testing.T) {
+	target := domain.ChangeRequest{
+		Source: domain.ChangeRequestSourceMessage, Provider: domain.ForgeProviderGitLab,
+		Host: "git.example", RepoPath: "org/core/app", Number: 17,
+	}
+	const head = "0123456789012345678901234567890123456789"
+	makeResp := func(pipelineJSON string) string {
+		return `{"data":{"viewer":{"login":"me"},"repo":{"path":"org/core/app","item":{
+ "iid":"17","head":"` + head + `","state":"opened",
+ "headPipeline":` + pipelineJSON + `,
+ "comments":{"pageInfo":{"hasNextPage":false},"nodes":[]}
+}}}}`
+	}
+	var reply string
+	runner := &fakeRunner{bins: map[string]string{"glab": "glab"}, handler: func(req ExecRequest) ExecResult {
+		if !strings.Contains(strings.Join(req.Args, " "), "headPipeline") {
+			t.Fatalf("missing headPipeline in query: %v", req.Args)
+		}
+		return ExecResult{Stdout: []byte(reply)}
+	}}
+	c, err := NewClient(t.TempDir(), WithRunner(runner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.knownGitLab["git.example"] = struct{}{}
+
+	// RUNNING, SUCCESS, and null emit nothing.
+	for _, pipeline := range []string{
+		`null`,
+		`{"id":"gid://gitlab/Ci::Pipeline/10","status":"RUNNING","finishedAt":null}`,
+		`{"id":"gid://gitlab/Ci::Pipeline/10","status":"SUCCESS","finishedAt":"2026-01-01T00:01:00Z"}`,
+	} {
+		reply = makeResp(pipeline)
+		snap, err := c.DiscussionSnapshot(t.Context(), target)
+		if err != nil || len(snap.Versions) != 0 || len(snap.Published) != 0 {
+			t.Fatalf("pipeline %s got %+v %v", pipeline, snap, err)
+		}
+	}
+
+	// FAILED pipeline (including Merged Results Pipelines / Merge Trains whose merge commit SHA differs from diffHeadSha)
+	// emits a stable ID including finishedAt, and a retry updating finishedAt produces a new ID.
+	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/10","status":"FAILED","finishedAt":"2026-01-01T00:05:00Z"}`)
+	snap1, err := c.DiscussionSnapshot(t.Context(), target)
+	if err != nil || len(snap1.Versions) != 1 || len(snap1.Published) != 1 {
+		t.Fatalf("failed pipeline got %+v %v", snap1, err)
+	}
+	want1 := "ci:gl:gid://gitlab/Ci::Pipeline/10:2026-01-01T00:05:00Z"
+	if snap1.Versions[0].ID != want1 || snap1.Versions[0].State != domain.ScheduleVersionCIFailed || snap1.Published[0] != want1 {
+		t.Fatalf("unexpected failed pipeline version: %+v published=%v", snap1.Versions[0], snap1.Published)
+	}
+	if snap1.Text[want1] != "CI_FAILED GitLab pipeline gid://gitlab/Ci::Pipeline/10 (FAILED)" {
+		t.Fatalf("unexpected text: %q", snap1.Text[want1])
+	}
+
+	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/10","status":"FAILED","finishedAt":"2026-01-01T00:12:00Z"}`)
+	snap2, err := c.DiscussionSnapshot(t.Context(), target)
+	if err != nil || len(snap2.Versions) != 1 || snap2.Versions[0].ID == want1 {
+		t.Fatalf("retry pipeline should produce new ID: %+v %v", snap2, err)
+	}
+
+	// Nil finishedAt is still accepted safely (and extra sha fields on merged-result pipelines are ignored).
+	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/11","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"FAILED","finishedAt":null}`)
+	snap3, err := c.DiscussionSnapshot(t.Context(), target)
+	if err != nil || len(snap3.Versions) != 1 || snap3.Versions[0].ID != "ci:gl:gid://gitlab/Ci::Pipeline/11" || snap3.Versions[0].SubmittedAt != nil {
+		t.Fatalf("merged-result / nil finishedAt got %+v %v", snap3, err)
+	}
+}

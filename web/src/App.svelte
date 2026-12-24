@@ -107,6 +107,14 @@
     reconcileActiveSearchMatch,
     searchSessionTurns,
   } from "./lib/sessionSearch.js";
+  import {
+    isLocalNode,
+    resolveLocalNodeId,
+  } from "./lib/nodeIcons.js";
+  import {
+    resolveDiscussionFilterModel,
+    resolveSessionModelLabel,
+  } from "./lib/schedulePresentation.js";
   import { findLastTurnLaunchSettings } from "./lib/sessionRuntimeSettings.js";
   import { canOfferProcessRestart } from "./lib/queuePresentation.js";
   import type { SettingsSectionId } from "./lib/settingsCatalog.js";
@@ -121,6 +129,7 @@
   import type { InputMode } from "./stores/composer.svelte.js";
   import {
     applyNodeAliasesToList,
+    normalizeTriggerModel,
   } from "./stores/preferences.svelte.js";
   import { createAppStores, type AppStores } from "./stores/app.svelte.js";
   import {
@@ -223,6 +232,77 @@
   let composerTextareaEl = $state<HTMLTextAreaElement | null>(null);
   let header = $state<ReturnType<typeof AppHeader>>();
   const offer = $derived(header?.discussionOffer());
+  let remoteTriggerSettings = $state<
+    Record<
+      string,
+      {
+        readonly nodeEpoch?: string;
+        readonly loaded: boolean;
+        readonly loading: boolean;
+        readonly triggerModel?: Schemas["TriggerModel"];
+      }
+    >
+  >({});
+  let remoteTriggerSettingsGen = 0;
+
+  function invalidateRemoteTriggerSettings(): void {
+    remoteTriggerSettingsGen += 1;
+    remoteTriggerSettings = {};
+  }
+
+  async function ensureRemoteTriggerSettings(nodeId: string): Promise<void> {
+    const target = untrack(() => {
+      const localId = resolveLocalNodeId(app.shell.nodeList, app.shell.localNodeId);
+      if (!nodeId || nodeId === localId) return null;
+      const node = app.shell.getNode(nodeId);
+      if (
+        !node ||
+        node.state !== "online" ||
+        node.supportsNodeSettings !== true ||
+        !app.api.getNodeSettings
+      ) {
+        return null;
+      }
+      const existing = remoteTriggerSettings[nodeId];
+      if (
+        existing &&
+        existing.nodeEpoch === node.nodeEpoch &&
+        (existing.loaded || existing.loading)
+      ) {
+        return null;
+      }
+      return node;
+    });
+    if (!target) return;
+    const gen = remoteTriggerSettingsGen;
+    const epoch = target.nodeEpoch;
+    remoteTriggerSettings = {
+      ...remoteTriggerSettings,
+      [nodeId]: { nodeEpoch: epoch, loaded: false, loading: true },
+    };
+    try {
+      const res = await app.api.getNodeSettings!(nodeId);
+      if (gen !== remoteTriggerSettingsGen) return;
+      if (remoteTriggerSettings[nodeId]?.nodeEpoch !== epoch) return;
+      remoteTriggerSettings = {
+        ...remoteTriggerSettings,
+        [nodeId]: {
+          nodeEpoch: epoch,
+          loaded: true,
+          loading: false,
+          triggerModel: normalizeTriggerModel(res.settings?.triggerModel),
+        },
+      };
+    } catch {
+      if (gen !== remoteTriggerSettingsGen) return;
+      const current = remoteTriggerSettings[nodeId];
+      if (current?.loading && current.nodeEpoch === epoch) {
+        const next = { ...remoteTriggerSettings };
+        delete next[nodeId];
+        remoteTriggerSettings = next;
+      }
+    }
+  }
   let composerRef = $state<{
     handleStopSession(): boolean;
     hasOpenOverlay(): boolean;
@@ -440,6 +520,11 @@
     }
     settingsModalOpen = true;
     layout.closeOverlay();
+  }
+
+  function openTriggerModelSettings(triggerEl?: HTMLElement | null): void {
+    shellFocus.rememberModalOpen("canvas", triggerEl ?? null, "settings");
+    openSettingsModal(undefined, "agents", "nodes.triggerModel", true);
   }
 
   function openCommandPalette(initialQuery?: string, selectQuery = false): void {
@@ -1083,6 +1168,62 @@
     activeNode
       ? app.preferences.getNodeDisplayName(activeNode)
       : app.session.activeNodeId,
+  );
+  const activeChatModelLabel = $derived(
+    resolveSessionModelLabel(
+      activeNode?.capabilities,
+      app.session.session?.harness,
+      app.session.session?.modelId,
+    ),
+  );
+  const activeDiscussionFilterModel = $derived.by(() => {
+    const node = activeNode;
+    if (!node) {
+      return resolveDiscussionFilterModel({
+        node: null,
+        settingsLoaded: false,
+        sessionHarness: app.session.session?.harness,
+        sessionModelId: app.session.session?.modelId,
+      });
+    }
+    const localId = resolveLocalNodeId(app.shell.nodeList, app.shell.localNodeId);
+    const isLocal = isLocalNode(node, localId);
+    if (isLocal) {
+      const settingsLoaded =
+        node.supportsNodeSettings !== false &&
+        (Boolean(app.preferences.triggerModel) ||
+          !app.api.getNodeSettings ||
+          node.supportsNodeSettings !== true ||
+          (app.preferences.serverSyncLoaded &&
+            app.preferences.serverSyncNodeId === node.nodeId));
+      return resolveDiscussionFilterModel({
+        node,
+        triggerModel: app.preferences.triggerModel,
+        settingsLoaded,
+        sessionHarness: app.session.session?.harness,
+        sessionModelId: app.session.session?.modelId,
+      });
+    }
+    if (node.supportsNodeSettings !== true || !app.api.getNodeSettings) {
+      return resolveDiscussionFilterModel({
+        node,
+        settingsLoaded: false,
+        sessionHarness: app.session.session?.harness,
+        sessionModelId: app.session.session?.modelId,
+      });
+    }
+    const entry = remoteTriggerSettings[node.nodeId];
+    const loaded = entry?.loaded === true && entry.nodeEpoch === node.nodeEpoch;
+    return resolveDiscussionFilterModel({
+      node,
+      triggerModel: loaded ? entry.triggerModel : undefined,
+      settingsLoaded: loaded,
+      sessionHarness: app.session.session?.harness,
+      sessionModelId: app.session.session?.modelId,
+    });
+  });
+  const canOpenTriggerModelSettings = $derived(
+    activeNode?.supportsNodeSettings !== false,
   );
   let activeSessionCursor = $derived(
     app.session.activeNodeId &&
@@ -2711,6 +2852,14 @@
       firstSend={app.firstSend}
       summary={activeSessionSummary}
       scheduleApi={app.api}
+      discussionFilterModel={activeDiscussionFilterModel}
+      chatModelLabel={activeChatModelLabel}
+      onEnsureTriggerSettings={() => {
+        if (activeNode?.nodeId) void ensureRemoteTriggerSettings(activeNode.nodeId);
+      }}
+      onOpenTriggerModelSettings={canOpenTriggerModelSettings
+        ? openTriggerModelSettings
+        : undefined}
       onQuote={(node, session, text) => composerRef?.appendScheduleQuote(node, session, text) ?? false}
       onOpenTurn={(turnId) => !app.session.loading && !!streamFeedRef?.jumpToTurn(turnId)}
       signals={sidebarSignals}
@@ -3134,7 +3283,18 @@
         {#snippet discussionOffer()}
           {#if offer && offer.nodeId === app.session.activeNodeId && offer.sessionId === app.session.session?.id && offer.epoch === activeNode?.nodeEpoch}
             {#key JSON.stringify([offer.nodeId, offer.epoch, offer.sessionId, offer.rule.id, offer.rule.revision])}
-              <DiscussionOffer {...offer} hidden={hasDialogSurface} />
+              <DiscussionOffer
+                {...offer}
+                hidden={hasDialogSurface}
+                filterModel={activeDiscussionFilterModel}
+                chatModelLabel={activeChatModelLabel}
+                onEnsureTriggerSettings={() => {
+                  if (offer.nodeId) void ensureRemoteTriggerSettings(offer.nodeId);
+                }}
+                onOpenTriggerModelSettings={canOpenTriggerModelSettings
+                  ? openTriggerModelSettings
+                  : undefined}
+              />
             {/key}
           {/if}
         {/snippet}
@@ -3549,6 +3709,7 @@
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => {
     jiraLoginNodeId = null;
+    invalidateRemoteTriggerSettings();
     shellFocus.handleModalAfterClose();
   }}
 />

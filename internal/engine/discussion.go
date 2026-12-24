@@ -17,7 +17,7 @@ type discussionReader interface {
 }
 
 const (
-	defaultDiscussionCondition = "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later."
+	defaultDiscussionCondition = "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later."
 	defaultDiscussionReason    = "Разберу новые замечания"
 )
 
@@ -173,24 +173,73 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 	})
 }
 
-// Only a positive classification can trigger work. When the model fails,
-// deliver an ordinary notice instead of silently losing the discussion.
+// Terminal CI failures always pass deterministically without invoking the
+// classifier model. Only comments are classified, and a positive match triggers
+// work. When classification fails in a mixed batch with CI failures, remove the
+// unclassified comments from Watch.Seen so the next poll retries them while
+// waking immediately for the CI failures; with no CI failure present, deliver
+// an ordinary notice instead of silently losing the discussion.
 func (e *Engine) filterDiscussion(ctx context.Context, state domain.SessionSchedules, u *domain.ScheduleUpdate, snap domain.SourceSnapshot) bool {
 	r := u.Rule
 	result := u.Result
-	answer := e.classifyReplies(ctx, state, *r, result.Versions, snap.Text)
-	selected, ok := selectedReplies(answer, result.Versions)
+	var ciFailures, comments []domain.ScheduleVersion
+	for _, v := range result.Versions {
+		if v.State == domain.ScheduleVersionCIFailed {
+			ciFailures = append(ciFailures, v)
+		} else {
+			comments = append(comments, v)
+		}
+	}
+	if len(comments) == 0 {
+		result.Versions = ciFailures
+		return len(ciFailures) > 0
+	}
+	answer := e.classifyReplies(ctx, state, *r, comments, snap.Text)
+	selectedComments, ok := selectedReplies(answer, comments)
 	if !ok {
+		if len(ciFailures) > 0 {
+			if r.Watch != nil {
+				unclassified := make(map[string]struct{}, len(comments))
+				for _, v := range comments {
+					unclassified[v.ID] = struct{}{}
+				}
+				seen := make([]string, 0, len(r.Watch.Seen))
+				for _, id := range r.Watch.Seen {
+					if _, drop := unclassified[id]; !drop {
+						seen = append(seen, id)
+					}
+				}
+				r.Watch.Seen = seen
+			}
+			result.Versions = ciFailures
+			return true
+		}
 		result.Reason = "Не удалось отобрать важные ответы"
 		return false
 	}
-	if len(selected) == 0 {
+	if len(ciFailures) == 0 && len(selectedComments) == 0 {
 		u.Result = nil
 		previous, _ := state.Rule(r.ID)
 		u.Quiet = !previous.Watch.Unavailable
 		return false
 	}
-	result.Versions = selected
+	if len(ciFailures) == 0 {
+		result.Versions = selectedComments
+		return true
+	}
+	combined := make([]domain.ScheduleVersion, 0, len(ciFailures)+len(selectedComments))
+	k := 0
+	for _, v := range result.Versions {
+		if v.State == domain.ScheduleVersionCIFailed {
+			combined = append(combined, v)
+			continue
+		}
+		if k < len(selectedComments) && selectedComments[k].ID == v.ID {
+			combined = append(combined, v)
+			k++
+		}
+	}
+	result.Versions = combined
 	return true
 }
 
