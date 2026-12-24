@@ -548,6 +548,178 @@ func TestDiscussionOffer(t *testing.T) {
 			t.Fatalf("expected fail-closed notice on invalid Pi modelId: err=%v results=%+v", err, view.Results)
 		}
 	})
+
+	t.Run("ci_failures", func(t *testing.T) {
+		ctx := t.Context()
+		model := &discussionDriver{scriptedDriver: newGuardedScheduleDriver()}
+		st, e, d, source, id := reviewChat(t, model.scriptedDriver, model)
+		if _, err := e.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "ready", Mode: domain.InputModeSend}); err != nil {
+			t.Fatal(err)
+		}
+		chat := d.latestSession(id)
+		session := func() domain.Session {
+			s, err := st.GetSession(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		// Baseline already has a pre-existing red CI check; accepting must record it in Seen and NOT wake.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "ci:gh:check:1"},
+			Text:      map[string]string{"ci:gh:check:1": "CI_FAILED GitHub check old-check (FAILURE)"},
+			Versions:  []domain.ScheduleVersion{{ID: "ci:gh:check:1", State: domain.ScheduleVersionCIFailed}},
+		}, nil)
+		proposal := domain.ScheduleChange{Action: "propose_discussion", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Разберу замечания и CI", Condition: "code feedback"}}
+		saved, err := e.OwnSchedules(ctx, id, &proposal)
+		if err != nil || len(saved.Rules) != 1 {
+			t.Fatalf("proposal: %v %+v", err, saved)
+		}
+		if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
+			t.Fatal(err)
+		}
+		rule := saved.Rules[0]
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{
+			Action:      "accept_discussion",
+			ExpectedSeq: saved.Seq,
+			RuleID:      rule.ID,
+			Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL, Reason: "Разберу замечания и CI", Condition: "code feedback"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 3*time.Second, "baseline accepted", func() bool { return source.reads.Load() >= 2 && session().SnoozeIndefinite })
+		if model.calls.Load() != 0 || len(chat.inputs()) != 1 {
+			t.Fatalf("pre-existing CI failure triggered: calls=%d inputs=%d", model.calls.Load(), len(chat.inputs()))
+		}
+
+		// Transition RUNNING -> FAILED wakes the agent ONCE with 0 calls to TriggerModel.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "ci:gh:check:1", "ci:gl:p1:2026-01-01T00:05:00Z"},
+			Text: map[string]string{
+				"ci:gh:check:1":                 "CI_FAILED GitHub check old-check (FAILURE)",
+				"ci:gl:p1:2026-01-01T00:05:00Z": "CI_FAILED GitLab pipeline p1 (FAILED)",
+			},
+			Versions: []domain.ScheduleVersion{
+				{ID: "ci:gh:check:1", State: domain.ScheduleVersionCIFailed},
+				{ID: "ci:gl:p1:2026-01-01T00:05:00Z", State: domain.ScheduleVersionCIFailed},
+			},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 4*time.Second, "woken on CI failure", func() bool { return len(chat.inputs()) == 2 })
+		if model.calls.Load() != 0 {
+			t.Fatalf("CI-only wake called TriggerModel %d times, want 0", model.calls.Load())
+		}
+		gotCITurn := chat.inputs()[1].Text
+		if !strings.Contains(gotCITurn, "CI failure event") ||
+			!strings.Contains(gotCITurn, "Do not edit files, commit, push, or reply in the PR/MR") {
+			t.Fatalf("unexpected CI wake message: %s", gotCITurn)
+		}
+		if err := chat.completeLatestTurn(ctx, "Analyzed CI"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Subsequent poll with unchanged FAILED pipeline must NOT re-trigger.
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		if len(chat.inputs()) != 2 || model.calls.Load() != 0 {
+			t.Fatalf("unchanged FAILED pipeline re-triggered: inputs=%d calls=%d", len(chat.inputs()), model.calls.Load())
+		}
+
+		// Mixed batch (CI_FAILED + noisy comment) sends ONLY the comment to TriggerModel and still wakes with CI_FAILED.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "ci:gh:check:1", "ci:gl:p1:2026-01-01T00:05:00Z", "ci:gh:check:2", "c-noise"},
+			Text: map[string]string{
+				"ci:gh:check:2": "CI_FAILED GitHub check lint (FAILURE)",
+				"c-noise":       "later",
+			},
+			Versions: []domain.ScheduleVersion{
+				{ID: "ci:gh:check:2", State: domain.ScheduleVersionCIFailed},
+				{ID: "c-noise", State: "COMMENTED"},
+			},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 4*time.Second, "woken on mixed CI + noise", func() bool { return len(chat.inputs()) == 3 })
+		if model.calls.Load() != 1 {
+			t.Fatalf("mixed batch TriggerModel calls = %d, want 1", model.calls.Load())
+		}
+		view, err := e.SessionSchedules(ctx, id)
+		if err != nil || len(view.Results) == 0 {
+			t.Fatalf("SessionSchedules: %v %+v", err, view)
+		}
+		if got := view.Results[0].Versions; len(got) != 1 || got[0].ID != "ci:gh:check:2" {
+			t.Fatalf("mixed batch kept wrong versions: %+v", got)
+		}
+		if err := chat.completeLatestTurn(ctx, "Analyzed lint"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Mixed batch where TriggerModel fails (returns ambiguous) must STILL wake with CI_FAILED.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "ci:gh:check:1", "ci:gl:p1:2026-01-01T00:05:00Z", "ci:gh:check:2", "c-noise", "ci:gh:check:3", "c-ambig"},
+			Text: map[string]string{
+				"ci:gh:check:3": "CI_FAILED GitHub check integration (TIMED_OUT)",
+				"c-ambig":       "ambiguous",
+			},
+			Versions: []domain.ScheduleVersion{
+				{ID: "ci:gh:check:3", State: domain.ScheduleVersionCIFailed},
+				{ID: "c-ambig", State: "COMMENTED"},
+			},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 4*time.Second, "woken on CI despite classifier failure", func() bool { return len(chat.inputs()) == 4 })
+		if model.calls.Load() != 2 {
+			t.Fatalf("expected 2 TriggerModel calls total, got %d", model.calls.Load())
+		}
+		if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Mixed batch (substantive comment + CI_FAILED) delivers both in original order with mixed prompt.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "ci:gh:check:1", "ci:gl:p1:2026-01-01T00:05:00Z", "ci:gh:check:2", "c-noise", "ci:gh:check:3", "c-ambig", "c-sub", "ci:gh:check:4"},
+			Text: map[string]string{
+				"c-sub":         "fix tests",
+				"ci:gh:check:4": "CI_FAILED GitHub check build (FAILURE)",
+			},
+			Versions: []domain.ScheduleVersion{
+				{ID: "c-sub", State: "COMMENTED"},
+				{ID: "ci:gh:check:4", State: domain.ScheduleVersionCIFailed},
+			},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 4*time.Second, "woken on substantive comment + CI", func() bool { return len(chat.inputs()) == 5 })
+		if model.calls.Load() != 3 {
+			t.Fatalf("expected 3 TriggerModel calls total, got %d", model.calls.Load())
+		}
+		view, err = e.SessionSchedules(ctx, id)
+		if err != nil || len(view.Results) == 0 {
+			t.Fatalf("SessionSchedules: %v %+v", err, view)
+		}
+		if got := view.Results[0].Versions; len(got) != 2 || got[0].ID != "c-sub" || got[1].ID != "ci:gh:check:4" {
+			t.Fatalf("mixed substantive+CI wrong order/items: %+v", got)
+		}
+		gotMixedTurn := chat.inputs()[4].Text
+		if !strings.Contains(gotMixedTurn, "Review discussion and CI failure event") {
+			t.Fatalf("expected mixed guidance, got: %s", gotMixedTurn)
+		}
+		if err := chat.completeLatestTurn(ctx, "Done mixed"); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 type fakePiTrace struct {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
@@ -18,5 +19,61 @@ func TestSelectedReplies(t *testing.T) {
 	}
 	if got, ok := selectedReplies("[1, 3]", versions); !ok || len(got) != 2 || got[0].ID != "first" || got[1].ID != "third" {
 		t.Fatalf("selected %v", got)
+	}
+}
+
+func TestDefaultDiscussionConditionIncludesReviewBots(t *testing.T) {
+	if !strings.Contains(defaultDiscussionCondition, "humans or review bots") {
+		t.Fatalf("expected bot-inclusive condition, got %q", defaultDiscussionCondition)
+	}
+	if strings.Contains(defaultDiscussionCondition, "Ignore bots") {
+		t.Fatalf("condition still blindly ignores bots: %q", defaultDiscussionCondition)
+	}
+}
+
+func TestWorkMessageForDiscussionCI(t *testing.T) {
+	spec := domain.ScheduleSpec{
+		Discussion: "work",
+		ReviewURL:  "https://github.com/acme/app/pull/42",
+		Reason:     "Разберу новые замечания",
+		Condition:  defaultDiscussionCondition,
+	}
+
+	ciOnly := workMessage(domain.ScheduleResult{
+		Reason:    spec.Reason,
+		ReviewURL: spec.ReviewURL,
+		Head:      "abc123",
+		Versions:  []domain.ScheduleVersion{{ID: "ci:gh:check:101", State: domain.ScheduleVersionCIFailed}},
+	}, spec)
+	for _, want := range []string{
+		"CI failure event",
+		"failed CI checks/pipeline logs",
+		"flaky tests or infrastructure issues",
+		"Do not edit files, commit, push, or reply in the PR/MR",
+		"ci:gh:check:101",
+	} {
+		if !strings.Contains(ciOnly, want) {
+			t.Fatalf("ciOnly missing %q:\n%s", want, ciOnly)
+		}
+	}
+
+	mixed := workMessage(domain.ScheduleResult{
+		Reason:    spec.Reason,
+		ReviewURL: spec.ReviewURL,
+		Head:      "abc123",
+		Versions: []domain.ScheduleVersion{
+			{ID: "ci:gh:check:101", State: domain.ScheduleVersionCIFailed},
+			{ID: "c1", State: "COMMENTED"},
+		},
+	}, spec)
+	for _, want := range []string{
+		"Review discussion and CI failure event",
+		"failed CI checks/pipeline logs",
+		"Critically evaluate each review finding",
+		"Do not edit files, commit, push, or reply in the PR/MR",
+	} {
+		if !strings.Contains(mixed, want) {
+			t.Fatalf("mixed missing %q:\n%s", want, mixed)
+		}
 	}
 }

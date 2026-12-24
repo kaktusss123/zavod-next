@@ -44,16 +44,17 @@ type Schedule struct {
 }
 
 const (
-	ScheduleActive      = "active"
-	SchedulePaused      = "paused"
-	ScheduleCancelled   = "cancelled"
-	ScheduleCompleted   = "completed"
-	ScheduleReminder    = "reminder"
-	ScheduleMissing     = "missing"
-	ScheduleReviewed    = "reviewed"
-	ScheduleUnavailable = "unavailable"
-	ScheduleChanged     = "changed"
-	ScheduleUnchanged   = "unchanged"
+	ScheduleActive          = "active"
+	SchedulePaused          = "paused"
+	ScheduleCancelled       = "cancelled"
+	ScheduleCompleted       = "completed"
+	ScheduleReminder        = "reminder"
+	ScheduleMissing         = "missing"
+	ScheduleReviewed        = "reviewed"
+	ScheduleUnavailable     = "unavailable"
+	ScheduleChanged         = "changed"
+	ScheduleUnchanged       = "unchanged"
+	ScheduleVersionCIFailed = "CI_FAILED"
 )
 
 // The owner manages this position. Clients can change timing, never the cursor.

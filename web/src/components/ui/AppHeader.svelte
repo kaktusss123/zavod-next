@@ -6,7 +6,11 @@
     Session,
     SessionSummary,
   } from "../../gen/client.js";
-  import { discussionTarget } from "../../lib/schedulePresentation.js";
+  import {
+    discussionTarget,
+    isDefaultDiscussionCondition,
+    type DiscussionFilterModel,
+  } from "../../lib/schedulePresentation.js";
   import SessionSchedules from "../feed/SessionSchedules.svelte";
   import type { AtlassianApi, ZavodApi } from "../../lib/api.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
@@ -36,6 +40,10 @@
     summary?: SessionSummary;
     onOpenTurn?: (turnId: string) => boolean;
     scheduleApi?: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule" | "setSessionChangeRequestLink">;
+    discussionFilterModel?: DiscussionFilterModel;
+    chatModelLabel?: string;
+    onEnsureTriggerSettings?: () => void;
+    onOpenTriggerModelSettings?: (triggerEl?: HTMLElement | null) => void;
     onQuote?: (node: string, session: string, text: string) => boolean;
     signals: SidebarSignalSummary;
     wsConnected: boolean;
@@ -73,6 +81,10 @@
     firstSend,
     summary,
     scheduleApi,
+    discussionFilterModel,
+    chatModelLabel,
+    onEnsureTriggerSettings,
+    onOpenTriggerModelSettings,
     onQuote,
     onOpenTurn,
     signals,
@@ -529,8 +541,13 @@
                 {onQuote}
                 {onOpenTurn}
                 {summary}
+                {node}
                 profile={session}
                 permissionModeKinds={node.capabilities?.find(c => c.harness === summary.harness)?.permissionModeKinds}
+                filterModel={discussionFilterModel}
+                {chatModelLabel}
+                {onEnsureTriggerSettings}
+                {onOpenTriggerModelSettings}
                 owner={nodeDisplayName ?? node.name}
                 epoch={node.nodeEpoch}
                 online={node.state === "online" && wsConnected && summarySynced}
@@ -641,7 +658,7 @@
           {/if}
           {rule.nextAt ? " · " + spec.at + " " + spec.zone : ""}
         </p>
-        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.condition ?? spec.reason}</p>
+        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.condition && !isDefaultDiscussionCondition(spec.condition) ? spec.condition : spec.reason}</p>
       </div>
       <button type="button" class="min-h-11 shrink-0 cursor-pointer rounded-sm px-1.5 text-accent-text transition-colors hover:bg-bg-hover" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
     </div>

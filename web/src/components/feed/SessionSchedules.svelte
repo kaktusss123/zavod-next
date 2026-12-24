@@ -8,37 +8,69 @@
 
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import ScheduleEditor, { scheduleDraft, type ScheduleDraft } from "./ScheduleEditor.svelte";
   import { tick, untrack } from "svelte";
-  import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
+  import type { NodeInfo, Schemas, Session, SessionSummary } from "../../gen/client.js";
   import { ApiError, type ZavodApi } from "../../lib/api.js";
+  import { safeExternalHttpUrl } from "../../lib/crq.js";
+  import { formatExecutorLabel } from "../../lib/executionSettings.js";
+  import { getPermissionModeMeta, type PermissionModeKindsMap } from "../../lib/permissionModes.js";
   import {
+    discussionTarget,
     executionText,
     formatTime,
+    isDefaultDiscussionCondition,
     isOpenSchedule,
-    scheduleStates,
     isScheduleFailure,
     pendingExecution,
+    resolveDiscussionFilterModel,
+    resolveSessionModelLabel,
     scheduleLabel,
+    scheduleStates,
+    type DiscussionFilterModel,
   } from "../../lib/schedulePresentation.js";
-  import { getPermissionModeMeta, type PermissionModeKindsMap } from "../../lib/permissionModes.js";
+  import Badge from "../ui/Badge.svelte";
+  import Button from "../ui/Button.svelte";
+  import ForgeMark from "../ui/ForgeMark.svelte";
   import Icon from "../ui/Icon.svelte";
+  import ScheduleEditor, { scheduleDraft, type ScheduleDraft } from "./ScheduleEditor.svelte";
 
   type ScheduleView = Schemas["SessionSchedules"];
   type Rule = ScheduleView["rules"][number];
   type Result = ScheduleView["results"][number];
   type Change = Schemas["ScheduleChange"];
-  let { api, summary, profile, permissionModeKinds, epoch, owner, online, compact, onOpenTurn, onQuote }: {
+
+  let {
+    api,
+    summary,
+    profile,
+    node,
+    permissionModeKinds,
+    filterModel,
+    chatModelLabel,
+    epoch,
+    owner,
+    online,
+    compact,
+    onOpenTurn,
+    onQuote,
+    onEnsureTriggerSettings,
+    onOpenTriggerModelSettings,
+  }: {
     api: Pick<ZavodApi, "getSessionSchedules" | "changeSchedule" | "setSessionChangeRequestLink">;
     summary: SessionSummary;
+    node?: NodeInfo;
     permissionModeKinds?: PermissionModeKindsMap;
     profile?: Pick<Session, "modelId" | "thinkingLevel" | "serviceTier" | "permissionMode" | "nativeSessionId">;
+    filterModel?: DiscussionFilterModel;
+    chatModelLabel?: string;
     epoch?: string;
     owner: string;
     online: boolean;
     compact: boolean;
     onOpenTurn?: (turnId: string) => boolean;
     onQuote?: (node: string, session: string, text: string) => boolean;
+    onEnsureTriggerSettings?: () => void;
+    onOpenTriggerModelSettings?: (triggerEl?: HTMLElement | null) => void;
   } = $props();
 
   function openTurn(id?: string) {
@@ -55,15 +87,20 @@
 
   let open = $state(false);
   let quoted = false;
+  let openingSettings = false;
   let view = $state<ScheduleView>();
   let busy = $state(false);
   let error = $state("");
   let before = $state<number>();
   let checked = $state("");
   let draft = $state<ScheduleDraft>();
+  let historyOpen = $state(false);
+  let focusResult = $state<number>();
   let readVersion = 0;
+  let triggerBtnEl = $state<HTMLButtonElement | null>(null);
   let historyTitle = $state<HTMLHeadingElement>();
   let errorNotice = $state<HTMLDivElement>();
+
   const supported = $derived(summary.scheduleSeq !== undefined && !!epoch);
   const insert = $derived(onQuote && !view?.archived && !busy ? insertQuote : undefined);
   const alert = $derived(online ? summary.scheduleAlert : undefined);
@@ -71,7 +108,43 @@
   const sessionRules = $derived(view?.rules.filter(r => r.spec.discussion !== "offer") ?? []);
   const openRules = $derived(sessionRules.filter(isOpenSchedule));
   const alerts = $derived(sessionRules.filter(rule => !isOpenSchedule(rule) && rule.alert));
-  const cancelled = $derived(view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert && rule.spec.discussion !== "offer") ?? []);
+  const cancelled = $derived(
+    view?.rules.filter((rule) => rule.state === "cancelled" && !rule.alert && rule.spec.discussion !== "offer") ?? [],
+  );
+  const historyCount = $derived((view?.results.length ?? 0) + cancelled.length);
+  const hasHistory = $derived(historyCount > 0 || before !== undefined);
+  const showHistory = $derived(historyOpen || before !== undefined || focusResult !== undefined);
+
+  const effectivePermissionKinds = $derived(
+    permissionModeKinds ??
+      node?.capabilities?.find((cap) => cap.harness === summary.harness)?.permissionModeKinds,
+  );
+  const elevatedPermission = $derived.by(() => {
+    if (!profile?.permissionMode) return undefined;
+    const meta = getPermissionModeMeta(profile.permissionMode, effectivePermissionKinds);
+    return meta.elevated ? meta.label : undefined;
+  });
+  const resolvedChatModel = $derived(
+    chatModelLabel?.trim() ||
+      resolveSessionModelLabel(node?.capabilities, summary.harness, profile?.modelId) ||
+      formatExecutorLabel(summary.harness),
+  );
+  const effectiveFilterModel = $derived<DiscussionFilterModel>(
+    filterModel ??
+      resolveDiscussionFilterModel({
+        node,
+        triggerModel: undefined,
+        settingsLoaded: false,
+        sessionHarness: summary.harness,
+        sessionModelId: profile?.modelId,
+      }),
+  );
+
+  function handleOpenTriggerSettings(): void {
+    openingSettings = true;
+    open = false;
+    onOpenTriggerModelSettings?.(triggerBtnEl ?? null);
+  }
 
   async function insertQuote(text: string) {
     if (onQuote?.(summary.nodeId, summary.id, text)) {
@@ -92,14 +165,11 @@
     if (!offerSeq || !view || view.archived || !api.changeSchedule) return;
     const rule = view.rules.find(r => r.state === "paused" && r.spec.discussion === "offer");
     if (!rule?.spec.reviewUrl) return;
-    const permissionMeta = profile?.permissionMode
-      ? getPermissionModeMeta(profile.permissionMode, permissionModeKinds)
-      : undefined;
     return {
       nodeId: view.nodeId, sessionId: view.sessionId, epoch, rule, seq: view.seq,
       busy: busy || view.seq < offerSeq,
       available: view.enabled && !!view.discussionTargets?.includes(rule.spec.reviewUrl),
-      elevatedPermission: permissionMeta?.elevated ? permissionMeta.label : undefined,
+      elevatedPermission,
       send: async (body: Change) => await submit(body) ? "" : error || "Сверьте состояние поручений.",
     };
   }
@@ -121,9 +191,16 @@
       })[0];
     if (rule) return { rule, total: active.length, here: active.filter(r => r.continuation).length };
   }
+
   let focusWait = "";
   export function showWait(id: string) {
     focusWait = id;
+    open = true;
+  }
+
+  export function showResult(seq: number) {
+    focusResult = seq;
+    historyOpen = true;
     open = true;
   }
 
@@ -170,6 +247,7 @@
     profile?.permissionMode,
     profile?.nativeSessionId,
   ]));
+
   $effect(() => {
     if (!readKey || !open) {
       readVersion++;
@@ -179,14 +257,24 @@
         draft = undefined;
         before = undefined;
         checked = "";
+        historyOpen = false;
+        focusResult = undefined;
       }
     }
     if (readKey) untrack(() => { void load(); });
   });
 
+  $effect(() => {
+    if (open) {
+      untrack(() => { onEnsureTriggerSettings?.(); });
+    }
+  });
+
   async function historyPage(cursor?: number) {
     before = cursor;
+    historyOpen = true;
     await load();
+    await tick();
     historyTitle?.focus();
   }
 
@@ -267,284 +355,549 @@
 {#snippet executionActions(result: Result)}
   {@const turn = result.execution?.turnId}
   {#if turn && onOpenTurn}
-    <button onclick={() => openTurn(turn)}>Открыть ход</button>
+    <Button variant="secondary" size="xs" onclick={() => openTurn(turn)}>Открыть ход</Button>
   {/if}
 {/snippet}
 
 <Dialog.Root bind:open>
-  <Dialog.Trigger
-    aria-label={alert ? `Поручения. ${scheduleLabel(alert)}` : "Поручения"}
-    data-testid="session-schedules"
-    class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs transition-colors hover:bg-bg-hover hover:text-text-primary {compact ? 'h-11 w-11' : 'h-7 px-2'} {isScheduleFailure(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
-  >
-    <Icon name="bell" size={16} />
-    {#if !compact}Поручения{/if}
-    {#if alert}<span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current"></span>{/if}
+  <Dialog.Trigger>
+    {#snippet child({ props })}
+      <button
+        {...props}
+        bind:this={triggerBtnEl}
+        type="button"
+        aria-label={alert ? `Поручения. ${scheduleLabel(alert)}` : "Поручения"}
+        data-testid="session-schedules"
+        class="relative inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-xs transition-colors hover:bg-bg-hover hover:text-text-primary {compact ? 'h-11 w-11' : 'h-7 px-2'} {isScheduleFailure(alert) ? 'text-status-danger' : alert ? 'text-accent' : 'text-text-secondary'}"
+      >
+        <Icon name="bell" size={16} />
+        {#if !compact}Поручения{/if}
+        {#if alert}<span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-current"></span>{/if}
+      </button>
+    {/snippet}
   </Dialog.Trigger>
   <Dialog.Portal>
     <Dialog.Overlay class="fixed inset-0 bg-bg-scrim backdrop-blur-[1px]" style="z-index: var(--zavod-z-modal)" />
     <Dialog.Content
       data-testid="schedule-dialog"
       onOpenAutoFocus={(event) => {
-        if (!focusWait) return;
-        const el = document.getElementById("schedule-rule-" + focusWait);
-        focusWait = "";
-        if (el) {
-          event.preventDefault();
-          el.focus();
+        if (focusWait) {
+          const el = document.getElementById("schedule-rule-" + focusWait);
+          focusWait = "";
+          if (el) {
+            event.preventDefault();
+            el.focus();
+          }
+          return;
+        }
+        if (focusResult !== undefined) {
+          const el = document.getElementById("schedule-result-" + focusResult);
+          focusResult = undefined;
+          if (el) {
+            event.preventDefault();
+            el.focus();
+          }
         }
       }}
       onCloseAutoFocus={(event) => {
-        if (quoted) event.preventDefault();
+        if (quoted || openingSettings) event.preventDefault();
         quoted = false;
+        openingSettings = false;
       }}
-      class="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-24px)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-[13px] text-text-primary shadow-modal"
+      class="fixed top-1/2 left-1/2 flex max-h-[calc(100dvh-24px)] w-[min(540px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border-default bg-bg-panel text-[13px] text-text-primary shadow-modal"
       style="z-index: var(--zavod-z-modal)"
     >
-      <div class="flex shrink-0 items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
-        <div class="min-w-0">
-          <Dialog.Title class="text-base font-semibold">Поручения</Dialog.Title>
-          <Dialog.Description class="truncate text-xs text-text-secondary">{owner} · {summary.title || summary.id}</Dialog.Description>
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
+        <div class="min-w-0 flex-1">
+          <Dialog.Title class="text-base font-semibold leading-tight text-text-primary">Поручения</Dialog.Title>
+          <Dialog.Description class="mt-0.5 truncate text-xs text-text-muted">{owner} · {summary.title || summary.id}</Dialog.Description>
         </div>
-        <Dialog.Close class="grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary" aria-label="Закрыть"><Icon name="x" size={16} /></Dialog.Close>
+        <div class="flex shrink-0 items-center gap-1.5">
+          {#if online && supported && canSchedule && !draft}
+            <Button
+              variant="primary"
+              size="sm"
+              data-testid="schedule-new-btn"
+              disabled={busy}
+              onclick={() => replaceDraft(scheduleDraft())}
+            >
+              <Icon name="plus" size={14} />
+              <span>Новое</span>
+            </Button>
+          {/if}
+          <Dialog.Close class="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-md text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary" aria-label="Закрыть">
+            <Icon name="x" size={16} />
+          </Dialog.Close>
+        </div>
       </div>
-      <div class="schedule-body min-h-0 space-y-4 overflow-y-auto p-4 [overflow-wrap:anywhere]">
+
+      <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4 [overflow-wrap:anywhere]">
         {#if !online}
-          <p role="status">Нет связи с машиной. Состояние поручений неизвестно.</p>
+          <p role="status" class="text-xs leading-relaxed text-text-secondary">Нет связи с машиной. Состояние поручений неизвестно.</p>
         {:else if !supported}
-          <p>На этой машине поручения недоступны. Обновите Завод.</p>
+          <p class="text-xs leading-relaxed text-text-secondary">На этой машине поручения недоступны. Обновите Завод.</p>
         {:else}
           {#if error}
-            <div bind:this={errorNotice} role="alert" class="rounded-md border border-status-danger-border bg-status-danger-soft px-3 py-2 text-xs text-status-danger-text">{error}</div>
-            {#if !view}<button onclick={() => { error = ""; void load(); }}>Обновить список</button>{/if}
+            <div bind:this={errorNotice} role="alert" class="flex items-start gap-2 rounded-lg border border-status-danger-border bg-status-danger-soft px-3 py-2 text-xs text-status-danger-text">
+              <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {#if !view}
+              <Button variant="secondary" size="sm" onclick={() => { error = ""; void load(); }}>Обновить список</Button>
+            {/if}
           {/if}
+
           {#if view}
-            {#if view.archived}<p>Сессия в архиве. Проверки приостановлены.</p>{/if}
+            {#if view.archived}
+              <div class="rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-xs text-text-secondary">
+                Сессия в архиве. Проверки приостановлены.
+              </div>
+            {/if}
+
             {#if draft && canSchedule}
               <ScheduleEditor {view} bind:draft {busy} {insert} replace={replaceDraft} send={submit} />
             {:else}
               {#if view.problem}
                 {@const problem = view.problem}
-                <section class="space-y-2 rounded-lg border border-status-danger-border bg-status-danger-soft p-3">
-                  <h3 class="font-medium text-status-danger-text">Требует внимания · {problem.reason}</h3>
-                  {#if problem.execution}{executionText(problem.execution)} · {formatTime(problem.checkedAt)}{/if}
-                  <div class="flex flex-wrap gap-1">
-                    {#if problem.execution?.turnId}<button onclick={() => openTurn(problem.execution?.turnId)}>К проблемному ходу</button>{/if}
-                    <button disabled={busy} onclick={() => change("dismiss",undefined,problem)}>Скрыть этот сигнал</button>
+                <section class="space-y-2 rounded-lg border border-status-danger-border bg-status-danger-soft p-3 text-xs">
+                  <div class="flex items-start gap-2">
+                    <Icon name="triangle-alert" size={14} class="mt-0.5 shrink-0 text-status-danger-text" />
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <h3 class="font-medium text-status-danger-text">Требует внимания · {problem.reason}</h3>
+                      {#if problem.execution}
+                        <p class="text-text-secondary">{executionText(problem.execution)} · {formatTime(problem.checkedAt)}</p>
+                      {/if}
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    {#if problem.execution?.turnId}
+                      <Button variant="secondary" size="xs" onclick={() => openTurn(problem.execution?.turnId)}>К проблемному ходу</Button>
+                    {/if}
+                    <Button variant="ghost" size="xs" disabled={busy} onclick={() => change("dismiss", undefined, problem)}>Скрыть этот сигнал</Button>
                   </div>
                 </section>
               {/if}
-              <p>Попросите агента продолжить работу после ревью GitHub или в нужное время. Он вернётся в этот разговор с прежними инструментами и правами.</p>
-              <p>«Просто напомни» возвращает разговор в список без вызова модели.</p>
+
               {#if !view.archived && view.reviewCandidates?.length && api.setSessionChangeRequestLink}
-                <div class="space-y-1">
-                  <p>Завод нашёл PR по ветке. Подтвердите нужный для этого разговора, затем попросите агента следить за ревью.</p>
-                  {#each view.reviewCandidates as url (url)}
-                    <button disabled={busy} onclick={() => confirmReview(url)}>Подтвердить {url.slice(19)}</button>
-                  {/each}
+                <section class="space-y-2 rounded-lg border border-border-default bg-bg-surface p-3 text-xs">
+                  <p class="text-text-secondary">Завод нашёл PR по ветке. Подтвердите нужный для этого разговора:</p>
+                  <div class="flex flex-wrap gap-1.5">
+                    {#each view.reviewCandidates as url (url)}
+                      <Button variant="secondary" size="sm" disabled={busy} onclick={() => confirmReview(url)}>
+                        Подтвердить {url.slice(19)}
+                      </Button>
+                    {/each}
+                  </div>
+                </section>
+              {/if}
+
+              {#if !view.enabled && openRules.length}
+                <div class="rounded-lg border border-status-warning-border bg-status-warning-soft px-3 py-2 text-xs text-status-warning-text">
+                  Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.
+                </div>
+              {:else if !view.enabled && view.seq > 0 && !openRules.length && !alerts.length}
+                <div class="rounded-lg border border-border-subtle bg-bg-surface px-3 py-2.5 text-xs text-text-muted">
+                  Поручения выключены для этого разговора. Включите их внизу, чтобы создавать напоминания и наблюдения.
+                </div>
+              {:else if openRules.length === 0 && alerts.length === 0 && !view.problem && !view.reviewCandidates?.length}
+                <div class="rounded-lg border border-border-subtle bg-bg-surface px-3 py-4 text-center text-xs text-text-muted">
+                  Нет активных поручений.
                 </div>
               {/if}
-              {#if view.reviewTargets.length || view.reviewCandidates?.length}
-                <p>Проверка ревью GitHub учитывает опубликованные ревью другого автора на текущем коммите. В PR должно быть не больше 100 ревью.</p>
-              {/if}
-              {#if view.discussionTargets?.length}
-                <p>Для комментариев и ответов в GitHub или GitLab попросите агента предложить наблюдение за обсуждением. Выберите, о чём сообщать, над полем сообщения.</p>
-              {/if}
-              {#if !view.enabled && view.seq > 0}
-                <p>Включите поручения, чтобы агент мог назначать работу и создавать напоминания в этом разговоре.</p>
-              {/if}
-              <div class="flex flex-wrap gap-2">
-                {#if view.seq === 0 && !view.archived}
-                  <button disabled={busy} onclick={() => change("disable")}>Запретить поручения в чате</button>
-                {/if}
-                {#if canSchedule}<button class="primary" disabled={busy} onclick={() => replaceDraft(scheduleDraft())}>Новое поручение</button>{/if}
-                {#if canSchedule}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(undefined, true))}>Следить за изменениями</button>{/if}
-                <button disabled={busy || (!view.enabled && view.archived)} onclick={() => change(view?.enabled ? "disable" : "enable")}>
-                  {view.enabled ? "Выключить поручения" : view.seq === 0 ? "Настроить вручную" : "Включить поручения"}
-                </button>
-                {#if view.results.length || cancelled.length || before}
-                  <button onclick={() => before ? historyPage() : historyTitle?.focus()}>К истории</button>
-                {/if}
-              </div>
-              {#if !view.enabled && openRules.length}<p>Проверки выключены. Поручения с запуском агента останутся на паузе и после включения.</p>{/if}
+
               {#each [...openRules, ...alerts] as rule (rule.id)}
                 {@const last = (rule.watch || rule.continuation) && !before ? view.results.find((item) => item.ruleId === rule.id && !item.hidden) : undefined}
-                <section id={"schedule-rule-"+rule.id} tabindex="-1" class="space-y-1.5 rounded-lg border border-border-default p-3">
+                {@const target = rule.spec.reviewUrl ? discussionTarget(rule.spec.reviewUrl) : null}
+                {@const targetHref = rule.spec.reviewUrl ? safeExternalHttpUrl(rule.spec.reviewUrl) : null}
+                {@const customCondition = rule.spec.condition && !isDefaultDiscussionCondition(rule.spec.condition) ? rule.spec.condition.trim() : ""}
+                {@const hasFooterActions = Boolean((rule.alert && !rule.watch && !rule.continuation) || isOpenSchedule(rule))}
+                <section
+                  id={"schedule-rule-" + rule.id}
+                  tabindex="-1"
+                  class="space-y-2.5 rounded-lg border border-border-default bg-bg-surface p-3 focus-visible:outline-2 focus-visible:outline-focus-ring"
+                >
                   <div class="flex items-start justify-between gap-2">
-                    <h3 class="font-medium whitespace-pre-wrap">{rule.spec.reason}</h3>
-                    {#if rule.state !== "completed"}
-                      <span class="shrink-0 text-xs text-text-secondary">{rule.state === "active" && !canSchedule ? "Приостановлено" : scheduleStates[rule.state]}</span>
-                    {/if}
-                  </div>
-                  {#if rule.spec.reviewUrl}<p>{rule.spec.reviewUrl}</p>{/if}
-                  {#if rule.spec.condition}<p class="whitespace-pre-wrap">Условие отбора · {rule.spec.condition}</p>{/if}
-                  {#if rule.continuation}
-                    <p>Исполнитель · {summary.harness} · в этом разговоре с его обычными правами</p>
-                    {#if isOpenSchedule(rule) && (summary.status === "interrupted" || summary.status === "error")}
-                      <p role="status">Чтобы продолжить после остановки или ошибки, завершите ручной ход в этом разговоре.</p>
-                    {:else if isOpenSchedule(rule) && summary.queuePaused}
-                      <p role="status">Очередь на паузе. Поручение дождётся её возобновления.</p>
-                    {:else if rule.continuation === "waiting" && rule.state === "active"}
-                      <p role="status">Событие получено. Ждём завершения текущей работы и очереди.</p>
-                    {/if}
-                  {:else if isOpenSchedule(rule)}
-                    <p>Только уведомление · агент не запустится</p>
-                  {/if}
-                  {#if last?.execution}
-                    <div role="status" class={["failed","uncertain","interrupted","blocked"].includes(last.execution.status) ? "text-status-danger-text" : "text-accent-text"}>
-                      {executionText(last.execution)}{last.head ? " · " + last.head.slice(0, 8) : ""}
-                    </div>
-                    {@render executionActions(last)}
-                  {/if}
-                  {#if rule.watch}
-                    {#if rule.spec.discussion}
-                      <p>Комментарии и ревью до слияния или закрытия{rule.spec.condition ? " · отбор моделью чата" : ""}</p>
-                    {:else}
-                      <p>Новые ревью · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</p>
-                    {/if}
-                    {#if rule.watch.unavailable}
-                      <div class="text-status-danger-text">Источник недоступен или данные неполны. Проверьте доступ и привязку.</div>
-                    {/if}
-                    {#if isOpenSchedule(rule)}
-                      {#if !rule.spec.discussion}<p>{rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : rule.spec.at ? "Контрольный срок снят. Наблюдение до отмены." : "Без срока · до отмены"}</p>{/if}
-                      {#if checked === rule.id && !rule.watch.unavailable}<p role="status">Сверка завершена</p>{/if}
-                    {/if}
-                  {:else}
-                    <p>{rule.spec.daily ? "Ежедневно" : "Разово"} · {rule.spec.at.replace("T", " ")} · {rule.spec.zone}</p>
-                    {#if rule.nextAt}<p>Следующая проверка · {formatTime(rule.nextAt, rule.spec.zone)}</p>{/if}
-                  {/if}
-                  {#if rule.state === "paused"}
-                    <p>При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}</p>
-                  {/if}
-                  {#if rule.alert && !(rule.watch && rule.alert === "unavailable") && !((rule.continuation || last?.execution) && rule.alert === "changed")}
-                    <div class={isScheduleFailure(rule.alert) ? "text-status-danger-text" : "text-accent-text"}>{rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}</div>
-                  {/if}
-                  <div class="flex flex-wrap gap-1.5 pt-1">
-                    {#if rule.alert && !rule.watch && !rule.continuation}<button disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</button>{/if}
-                    {#if isOpenSchedule(rule)}
-                      {#if canSchedule}
-                        {#if rule.watch && rule.state === "active"}<button disabled={busy} onclick={() => change("check", rule)}>Проверить сейчас</button>{/if}
-                        {#if !rule.spec.discussion && (!rule.watch || rule.nextAt || rule.continuation === "here")}<button disabled={busy} onclick={() => replaceDraft(scheduleDraft(rule))}>Изменить</button>{/if}
-                        <button disabled={busy} onclick={() => change(rule.state === "active" ? "pause" : "resume", rule)}>{rule.state === "active" ? "Пауза" : "Возобновить"}</button>
-                      {/if}
-                      <button disabled={busy} onclick={() => change("cancel", rule)}>Отменить</button>
-                    {/if}
-                  </div>
-                </section>
-              {/each}
-              {#if view.results.length || cancelled.length || before}
-                <h3 class="font-medium" bind:this={historyTitle} tabindex="-1">История · время на этом устройстве</h3>
-                {#if before}<button onclick={() => historyPage()}>К последним</button>{/if}
-                {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}` )}
-                  <section id={"schedule-result-"+result.seq} tabindex="-1" class="space-y-1 border-t border-border-subtle pt-2 focus-visible:outline-2 focus-visible:outline-focus-ring">
-                    <h4 class={result.outcome === "unavailable" ? "text-status-danger-text" : "font-medium"}>
-                      {result.reason} ·
-                      {#if result.outcome === "changed"}{view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью"}
-                      {:else if result.outcome === "unavailable" && !result.startedAt}Не удалось проверить ревью
-                      {:else}{scheduleLabel(result.outcome)}{/if}
-                    </h4>
-                    <p>{formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}</p>
-                    {#if result.reviewUrl}<p>{result.reviewUrl} {result.head?.slice(0, 8) ?? ""}</p>{/if}
-                    {#if result.execution}
-                      <div class={["failed","uncertain","interrupted","blocked"].includes(result.execution.status) ? "text-status-danger-text" : "text-accent-text"}>
-                        {executionText(result.execution)}
-                      </div>
-                      {@render executionActions(result)}
-                      {#if !result.execution.turnId || !onOpenTurn}
-                        <button onclick={() => { open = false; }}>Продолжить вручную</button>
-                      {/if}
-                    {/if}
-                    {#each result.versions ?? [] as version (version.id)}
-                      <div class="flex flex-wrap items-center gap-1">
-                        <code class="select-all">{version.id}</code>
-                        {#if version.submittedAt}<p>{version.state} · {formatTime(version.submittedAt)}</p>{/if}
-                        {#if version.acknowledged}
-                          <span>Проверено</span>
+                    <div class="min-w-0 flex-1">
+                      {#if target}
+                        {#if targetHref}
+                          <a
+                            href={targetHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="schedule-rule-target-link"
+                            class="group inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs leading-snug text-text-primary transition-colors hover:text-accent-text"
+                          >
+                            <ForgeMark providers={target.provider ? [target.provider] : []} state="open" size={13} />
+                            <span class="shrink-0 font-semibold group-hover:underline">{target.label}</span>
+                            {#if target.project}
+                              <span class="min-w-0 truncate text-text-muted">{target.project}</span>
+                            {/if}
+                            <Icon name="external-link" size={11} class="shrink-0 text-text-faint group-hover:text-accent-text" />
+                          </a>
                         {:else}
-                          <button disabled={busy} onclick={() => change("ack", undefined, result, version.id)}>Отметить проверенной</button>
+                          <div class="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs leading-snug text-text-primary">
+                            <ForgeMark providers={target.provider ? [target.provider] : []} state="open" size={13} />
+                            <span class="shrink-0 font-semibold">{target.label}</span>
+                            {#if target.project}
+                              <span class="min-w-0 truncate text-text-muted">{target.project}</span>
+                            {/if}
+                          </div>
+                        {/if}
+                      {:else}
+                        <div class="inline-flex items-center gap-1.5 text-xs text-text-muted">
+                          <Icon name={rule.spec.daily ? "bell" : "alarm-clock"} size={13} />
+                          <span>{rule.spec.daily ? "Ежедневное поручение" : "По времени"}</span>
+                        </div>
+                      {/if}
+                    </div>
+                    <div class="shrink-0">
+                      {#if rule.state !== "completed"}
+                        {#if rule.state === "active" && !canSchedule}
+                          <Badge tone="neutral">Приостановлено</Badge>
+                        {:else if rule.state === "active"}
+                          <Badge tone="online">{scheduleStates.active}</Badge>
+                        {:else if rule.state === "paused"}
+                          <Badge tone="warning">{scheduleStates.paused}</Badge>
+                        {:else}
+                          <Badge tone="neutral">{scheduleStates[rule.state]}</Badge>
+                        {/if}
+                      {:else if rule.alert}
+                        <Badge tone={isScheduleFailure(rule.alert) ? "danger" : "accent"}>
+                          {rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}
+                        </Badge>
+                      {/if}
+                    </div>
+                  </div>
+
+                  <h3 class="text-[0.8125rem] font-medium leading-snug text-text-primary whitespace-pre-wrap">{rule.spec.reason}</h3>
+
+                  <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs leading-relaxed">
+                    <dt class="text-text-faint">Событие</dt>
+                    <dd class="min-w-0 text-text-secondary">
+                      {#if rule.watch}
+                        {#if rule.spec.discussion}
+                          <div>Комментарии, ревью и падения CI · до слияния или закрытия</div>
+                        {:else}
+                          <div>Новые ревью · от {rule.watch.initialHead.slice(0, 10)} · последняя вершина {rule.watch.head.slice(0, 10)}</div>
+                          {#if isOpenSchedule(rule)}
+                            <div class="text-text-muted">
+                              {rule.nextAt ? "Контрольный срок · " + formatTime(rule.nextAt, rule.spec.zone) + " · " + rule.spec.zone : rule.spec.at ? "Контрольный срок снят. Наблюдение до отмены." : "Без срока · до отмены"}
+                            </div>
+                          {/if}
+                        {/if}
+                      {:else}
+                        <div>{rule.spec.daily ? "Ежедневно" : "Разово"} · {rule.spec.at.replace("T", " ")} · {rule.spec.zone}</div>
+                        {#if rule.nextAt}
+                          <div class="text-text-muted">Следующая проверка · {formatTime(rule.nextAt, rule.spec.zone)}</div>
+                        {/if}
+                      {/if}
+                    </dd>
+
+                    {#if rule.spec.discussion}
+                      <dt class="text-text-faint">Отбор</dt>
+                      <dd class="min-w-0">
+                        {#if effectiveFilterModel.kind === "custom"}
+                          <span data-testid="schedule-filter-model" class="font-medium text-text-primary">{effectiveFilterModel.label}</span>
+                          {#if onOpenTriggerModelSettings}
+                            <button
+                              type="button"
+                              data-testid="schedule-trigger-settings-btn"
+                              class="ml-1.5 cursor-pointer text-accent-text hover:underline"
+                              onclick={handleOpenTriggerSettings}
+                            >
+                              Изменить →
+                            </button>
+                          {/if}
+                        {:else if effectiveFilterModel.kind === "chat"}
+                          <span data-testid="schedule-filter-model" class="text-text-primary">
+                            <span class="font-medium">{effectiveFilterModel.label}</span>
+                            <span class="text-text-muted"> (модель чата)</span>
+                          </span>
+                          {#if onOpenTriggerModelSettings}
+                            <button
+                              type="button"
+                              data-testid="schedule-trigger-settings-btn"
+                              class="ml-1.5 cursor-pointer text-accent-text hover:underline"
+                              onclick={handleOpenTriggerSettings}
+                            >
+                              Задать отдельную →
+                            </button>
+                          {/if}
+                        {:else if effectiveFilterModel.kind === "custom_unavailable"}
+                          <span data-testid="schedule-filter-model" class="font-medium text-status-warning-text">{effectiveFilterModel.label} · недоступна</span>
+                          {#if onOpenTriggerModelSettings}
+                            <button
+                              type="button"
+                              data-testid="schedule-trigger-settings-btn"
+                              class="ml-1.5 cursor-pointer text-status-warning-text underline underline-offset-2 hover:opacity-80"
+                              onclick={handleOpenTriggerSettings}
+                            >
+                              Исправить →
+                            </button>
+                          {/if}
+                        {:else}
+                          <span data-testid="schedule-filter-model" class="text-text-muted">Модель триггеров узла</span>
+                        {/if}
+                      </dd>
+                    {/if}
+
+                    {#if customCondition}
+                      <dt class="text-text-faint">Условие</dt>
+                      <dd data-testid="schedule-custom-condition" class="min-w-0 text-text-secondary whitespace-pre-wrap">{customCondition}</dd>
+                    {/if}
+
+                    {#if rule.continuation}
+                      <dt class="text-text-faint">Запуск</dt>
+                      <dd class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span data-testid="schedule-run-model" class="text-text-primary">
+                            <span class="font-medium">{resolvedChatModel}</span> · в этом чате
+                          </span>
+                          {#if elevatedPermission}
+                            <Badge tone="warning">
+                              <Icon name="shield" size={10} />
+                              <span>{elevatedPermission}</span>
+                            </Badge>
+                          {/if}
+                        </div>
+                      </dd>
+                    {:else if isOpenSchedule(rule)}
+                      <dt class="text-text-faint">Режим</dt>
+                      <dd class="min-w-0 text-text-muted">Только уведомление · агент не запустится</dd>
+                    {/if}
+                  </dl>
+
+                  {#if rule.continuation && isOpenSchedule(rule)}
+                    {#if summary.status === "interrupted" || summary.status === "error"}
+                      <p role="status" class="rounded-md border border-status-warning-border bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning-text">
+                        Чтобы продолжить после остановки или ошибки, завершите ручной ход в этом разговоре.
+                      </p>
+                    {:else if summary.queuePaused}
+                      <p role="status" class="rounded-md border border-status-warning-border bg-status-warning-soft px-2.5 py-1.5 text-xs text-status-warning-text">
+                        Очередь на паузе. Поручение дождётся её возобновления.
+                      </p>
+                    {:else if rule.continuation === "waiting" && rule.state === "active"}
+                      <p role="status" class="rounded-md border border-accent-border bg-accent-soft px-2.5 py-1.5 text-xs text-accent-text">
+                        Событие получено. Ждём завершения текущей работы и очереди.
+                      </p>
+                    {/if}
+                  {/if}
+
+                  {#if last?.execution}
+                    <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-subtle bg-bg-panel px-2.5 py-1.5 text-xs">
+                      <div role="status" class={["failed", "uncertain", "interrupted", "blocked"].includes(last.execution.status) ? "text-status-danger-text" : "text-accent-text"}>
+                        {executionText(last.execution)}{last.head ? " · " + last.head.slice(0, 8) : ""}
+                      </div>
+                      {@render executionActions(last)}
+                    </div>
+                  {/if}
+
+                  {#if rule.watch?.unavailable}
+                    <div class="rounded-md border border-status-danger-border bg-status-danger-soft px-2.5 py-1.5 text-xs text-status-danger-text">
+                      Источник недоступен или данные неполны. Проверьте доступ и привязку.
+                    </div>
+                  {/if}
+
+                  {#if isOpenSchedule(rule) && checked === rule.id && !rule.watch?.unavailable}
+                    <p role="status" class="text-xs text-status-online-text">Сверка завершена</p>
+                  {/if}
+
+                  {#if rule.state === "paused"}
+                    <p class="text-xs text-text-muted">
+                      При возобновлении {rule.watch ? "сразу сверим текущую версию" : "пропущенный срок проверим сразу, один раз"}.{rule.watch && rule.nextAt ? " Если срок прошёл, учтём его один раз." : ""}
+                    </p>
+                  {/if}
+
+                  {#if rule.alert && rule.state !== "completed" && !(rule.watch && rule.alert === "unavailable") && !((rule.continuation || last?.execution) && rule.alert === "changed")}
+                    <div class="text-xs {isScheduleFailure(rule.alert) ? 'text-status-danger-text' : 'text-accent-text'}">
+                      {rule.alert === "unavailable" && !rule.watch ? "Не удалось проверить ревью" : scheduleLabel(rule.alert)}
+                    </div>
+                  {/if}
+
+                  {#if hasFooterActions}
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        {#if rule.alert && !rule.watch && !rule.continuation}
+                          <Button variant="ghost" size="xs" disabled={busy} onclick={() => change("dismiss", rule)}>Скрыть сигнал</Button>
+                        {/if}
+                        {#if isOpenSchedule(rule) && canSchedule}
+                          {#if rule.watch && rule.state === "active"}
+                            <Button variant="secondary" size="xs" disabled={busy} onclick={() => change("check", rule)}>Проверить сейчас</Button>
+                          {/if}
+                          {#if !rule.spec.discussion && (!rule.watch || rule.nextAt || rule.continuation === "here")}
+                            <Button variant="ghost" size="xs" disabled={busy} onclick={() => replaceDraft(scheduleDraft(rule))}>Изменить</Button>
+                          {/if}
+                          <Button variant="ghost" size="xs" disabled={busy} onclick={() => change(rule.state === "active" ? "pause" : "resume", rule)}>
+                            {rule.state === "active" ? "Пауза" : "Возобновить"}
+                          </Button>
                         {/if}
                       </div>
-                    {/each}
-                    {#if !result.hidden && !pendingExecution(result) && (result.startedAt || result.execution)}
-                      <button disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</button>
+                      {#if isOpenSchedule(rule)}
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          class="text-text-muted hover:bg-status-danger-soft hover:text-status-danger-text"
+                          disabled={busy}
+                          onclick={() => change("cancel", rule)}
+                        >
+                          Отменить
+                        </Button>
+                      {/if}
+                    </div>
+                  {/if}
+                </section>
+              {/each}
+
+              {#if hasHistory && showHistory}
+                <div data-testid="schedule-history-section" class="space-y-2.5 border-t border-border-subtle pt-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-xs font-semibold text-text-secondary focus-visible:outline-2 focus-visible:outline-focus-ring" bind:this={historyTitle} tabindex="-1">
+                      История · время на этом устройстве
+                    </h3>
+                    {#if before}
+                      <Button variant="secondary" size="xs" onclick={() => historyPage()}>К последним</Button>
                     {/if}
-                  </section>
-                {/each}
-                {#if view.results.length === 100}
-                  <button onclick={() => historyPage(view?.results.at(-1)?.seq)}>Ещё</button>
-                {/if}
-                {#if cancelled.length}
-                  <details>
-                    <summary class="cursor-pointer">Отменены · {cancelled.length}</summary>
-                    {#each cancelled as rule (rule.id)}
-                      <p>{rule.spec.reason} · {rule.spec.at} · {rule.spec.zone}</p>
-                    {/each}
-                  </details>
-                {/if}
+                  </div>
+                  {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}`)}
+                    {@const resTarget = result.reviewUrl ? discussionTarget(result.reviewUrl) : null}
+                    {@const resHref = result.reviewUrl ? safeExternalHttpUrl(result.reviewUrl) : null}
+                    <section
+                      id={"schedule-result-" + result.seq}
+                      tabindex="-1"
+                      class="space-y-1.5 rounded-lg border border-border-subtle bg-bg-surface/60 p-2.5 text-xs focus-visible:outline-2 focus-visible:outline-focus-ring"
+                    >
+                      <div class="flex items-start justify-between gap-2">
+                        <h4 class="min-w-0 font-medium {result.outcome === 'unavailable' ? 'text-status-danger-text' : 'text-text-primary'}">
+                          {result.reason}
+                        </h4>
+                        <Badge tone={isScheduleFailure(result.outcome) ? "danger" : "neutral"}>
+                          {#if result.outcome === "changed"}
+                            {view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью"}
+                          {:else if result.outcome === "unavailable" && !result.startedAt}
+                            Не удалось проверить ревью
+                          {:else}
+                            {scheduleLabel(result.outcome)}
+                          {/if}
+                        </Badge>
+                      </div>
+                      <p class="text-text-muted">
+                        {formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}
+                      </p>
+                      {#if resTarget}
+                        <div class="flex flex-wrap items-center gap-1.5 text-text-secondary">
+                          {#if resHref}
+                            <a href={resHref} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 hover:text-accent-text hover:underline">
+                              <ForgeMark providers={resTarget.provider ? [resTarget.provider] : []} state="open" size={12} />
+                              <span>{resTarget.label}</span>
+                            </a>
+                          {:else}
+                            <span>{resTarget.label}</span>
+                          {/if}
+                          {#if result.head}
+                            <code class="font-mono text-[0.6875rem] text-text-muted">{result.head.slice(0, 8)}</code>
+                          {/if}
+                        </div>
+                      {/if}
+                      {#if result.execution}
+                        <div class="flex flex-wrap items-center gap-2">
+                          <div class={["failed", "uncertain", "interrupted", "blocked"].includes(result.execution.status) ? "text-status-danger-text" : "text-accent-text"}>
+                            {executionText(result.execution)}
+                          </div>
+                          {@render executionActions(result)}
+                          {#if !result.execution.turnId || !onOpenTurn}
+                            <Button variant="ghost" size="xs" onclick={() => { open = false; }}>Продолжить вручную</Button>
+                          {/if}
+                        </div>
+                      {/if}
+                      {#each result.versions ?? [] as version (version.id)}
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <code class="rounded bg-bg-panel px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-secondary select-all">{version.id}</code>
+                          {#if version.state === "CI_FAILED"}
+                            <Badge tone="danger">CI</Badge>
+                          {/if}
+                          {#if version.submittedAt}
+                            <span class="text-text-muted">{version.state} · {formatTime(version.submittedAt)}</span>
+                          {/if}
+                          {#if version.acknowledged}
+                            <Badge tone="online">Проверено</Badge>
+                          {:else}
+                            <Button variant="ghost" size="xs" disabled={busy} onclick={() => change("ack", undefined, result, version.id)}>Отметить проверенной</Button>
+                          {/if}
+                        </div>
+                      {/each}
+                      {#if !result.hidden && !pendingExecution(result) && (result.startedAt || result.execution)}
+                        <div class="pt-0.5">
+                          <Button variant="ghost" size="xs" disabled={busy} onclick={() => change("dismiss", undefined, result)}>Скрыть сигнал</Button>
+                        </div>
+                      {/if}
+                    </section>
+                  {/each}
+                  {#if view.results.length === 100}
+                    <Button variant="secondary" size="xs" onclick={() => historyPage(view?.results.at(-1)?.seq)}>Ещё</Button>
+                  {/if}
+                  {#if cancelled.length}
+                    <details class="rounded-lg border border-border-subtle bg-bg-surface/40 px-2.5 py-2 text-xs text-text-secondary">
+                      <summary class="cursor-pointer font-medium text-text-muted">Отменены · {cancelled.length}</summary>
+                      <div class="mt-1.5 space-y-1">
+                        {#each cancelled as rule (rule.id)}
+                          <p class="text-text-muted">{rule.spec.reason}{#if rule.spec.at} · {rule.spec.at} · {rule.spec.zone}{/if}</p>
+                        {/each}
+                      </div>
+                    </details>
+                  {/if}
+                </div>
               {/if}
             {/if}
           {:else if !error}
-            <p role="status">Сверяем поручения…</p>
+            <p role="status" class="text-xs text-text-muted">Сверяем поручения…</p>
           {/if}
         {/if}
       </div>
+
+      {#if online && supported && view && !draft}
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-bg-panel px-4 py-2.5">
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#if hasHistory}
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="schedule-history-toggle"
+                aria-expanded={showHistory}
+                onclick={() => {
+                  if (before && showHistory) {
+                    void historyPage();
+                    return;
+                  }
+                  historyOpen = !historyOpen;
+                }}
+              >
+                <Icon name={showHistory ? "chevron-up" : "chevron-down"} size={13} />
+                <span>История ({historyCount})</span>
+              </Button>
+            {/if}
+            {#if canSchedule}
+              <Button variant="ghost" size="xs" disabled={busy} onclick={() => replaceDraft(scheduleDraft(undefined, true))}>
+                Следить за изменениями
+              </Button>
+            {/if}
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#if view.seq === 0 && !view.archived}
+              <Button variant="ghost" size="xs" disabled={busy} onclick={() => change("disable")}>
+                Запретить поручения в чате
+              </Button>
+            {/if}
+            <Button
+              variant={view.enabled ? "ghost" : "secondary"}
+              size="xs"
+              disabled={busy || (!view.enabled && view.archived)}
+              onclick={() => change(view?.enabled ? "disable" : "enable")}
+            >
+              {view.enabled ? "Выключить поручения" : view.seq === 0 ? "Настроить вручную" : "Включить поручения"}
+            </Button>
+          </div>
+        </div>
+      {/if}
     </Dialog.Content>
   </Dialog.Portal>
 </Dialog.Root>
-
-<style>
-  .schedule-body :global(textarea) {
-    min-width: 0;
-    width: 100%;
-    border: 1px solid var(--zavod-border-default);
-    border-radius: var(--zavod-radius-md);
-    background-color: var(--zavod-bg-field);
-    color: var(--zavod-text-primary);
-    padding: 8px;
-  }
-  .schedule-body :global(p) { color: var(--zavod-text-secondary); font-size: 0.8rem; line-height: 1.45; }
-  .schedule-body :global(label) { display: grid; gap: 5px; }
-  .schedule-body :global(button), .schedule-body :global(input), .schedule-body :global(select) {
-    min-height: 34px;
-    border: 1px solid var(--zavod-border-default);
-    border-radius: var(--zavod-radius-md);
-    background-color: var(--zavod-bg-panel);
-    color: var(--zavod-text-primary);
-    padding: 6px 10px;
-    font-size: 0.8125rem;
-  }
-  .schedule-body :global(input), .schedule-body :global(select) {
-    min-width: 0;
-    width: 100%;
-    background-color: var(--zavod-bg-field);
-    color-scheme: dark;
-  }
-  .schedule-body :global(input:focus-visible),
-  .schedule-body :global(textarea:focus-visible),
-  .schedule-body :global(select:focus-visible) {
-    border-color: var(--zavod-accent);
-    outline: 2px solid var(--zavod-focus-ring);
-    outline-offset: 1px;
-  }
-  .schedule-body :global(button) {
-    cursor: pointer;
-    transition: background-color 150ms cubic-bezier(0.23, 1, 0.32, 1), border-color 150ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  .schedule-body :global(button):disabled { cursor: default; opacity: 0.45; }
-  .schedule-body :global(button):hover:not(:disabled) { background-color: var(--zavod-bg-hover); }
-  .schedule-body :global(.primary) {
-    border-color: var(--zavod-accent-border);
-    background-color: var(--zavod-accent-soft);
-    color: var(--zavod-accent-text);
-  }
-  .schedule-body :global(.primary):hover:not(:disabled) {
-    border-color: var(--zavod-accent);
-    background-color: color-mix(in srgb, var(--zavod-accent) 18%, transparent);
-  }
-  @media (pointer: coarse) {
-    .schedule-body :global(button), .schedule-body :global(input), .schedule-body :global(select) { min-height: 44px; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .schedule-body :global(button) { transition: none; }
-  }
-</style>

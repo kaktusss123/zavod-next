@@ -12,7 +12,6 @@
   } from "../../stores/preferences.svelte.js";
   import ComposerModelMenu from "../feed/ComposerModelMenu.svelte";
   import type { ComposerParamsView } from "../feed/composerViewModel.js";
-  import Button from "../ui/Button.svelte";
   import Icon from "../ui/Icon.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import SettingsSection from "./SettingsSection.svelte";
@@ -265,16 +264,6 @@
           </div>
         {:else}
           <span class="text-xs text-text-muted">Модель чата</span>
-        {/if}
-        {#if currentModel && canEdit}
-          <Button
-            variant="ghost"
-            size="xs"
-            data-testid="trigger-model-chat-btn"
-            onclick={() => void persist(null)}
-          >
-            Модель чата
-          </Button>
         {/if}
       </div>
     {/snippet}

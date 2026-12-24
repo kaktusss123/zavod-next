@@ -1,8 +1,13 @@
 import { mount, unmount } from "svelte";
 import { fromStore, writable } from "svelte/store";
 import { expect, it, vi } from "vitest";
-import type { Schemas, Session, SessionSummary } from "../../gen/client.js";
+import type { NodeInfo, Schemas, Session, SessionSummary } from "../../gen/client.js";
 import { ApiError } from "../../lib/api.js";
+import {
+  DEFAULT_DISCUSSION_CONDITION,
+  resolveDiscussionFilterModel,
+  type DiscussionFilterModel,
+} from "../../lib/schedulePresentation.js";
 import SessionSchedules from "../feed/SessionSchedules.svelte";
 import { flushAll, makeSession } from "./shellFixtures.js";
 
@@ -17,6 +22,11 @@ async function open(
   extra?: {
     onQuote?: (node: string, session: string, text: string) => boolean;
     onOpenTurn?: (turnId: string) => boolean;
+    node?: NodeInfo;
+    filterModel?: DiscussionFilterModel;
+    chatModelLabel?: string;
+    onEnsureTriggerSettings?: () => void;
+    onOpenTriggerModelSettings?: (triggerEl?: HTMLElement | null) => void;
   },
 ) {
   const view: Schemas["SessionSchedules"] = {
@@ -46,12 +56,17 @@ async function open(
       api,
       get summary() { return current.current; },
       get profile() { return currentProfile.current; },
+      node: extra?.node,
+      filterModel: extra?.filterModel,
+      chatModelLabel: extra?.chatModelLabel,
       epoch: "v1",
       owner: "Work",
       get online() { return currentOnline.current; },
       compact: true,
       onQuote: extra?.onQuote,
       onOpenTurn: extra?.onOpenTurn,
+      onEnsureTriggerSettings: extra?.onEnsureTriggerSettings,
+      onOpenTriggerModelSettings: extra?.onOpenTriggerModelSettings,
     },
   });
   await flushAll();
@@ -104,12 +119,12 @@ it("requires explicit operator consent and uses the schedule revision from the o
   const { component, api, dialog } = await open();
   try {
     expect(api.getSessionSchedules).toHaveBeenCalledWith("work", summary.id);
-    expect(dialog.textContent).not.toContain("Новое поручение");
+    expect(dialog.querySelector('[data-testid="schedule-new-btn"]')).toBeNull();
     const grant = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Включить поручения"));
     grant!.click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, { action: "enable", expectedSeq: 7 });
-    expect(dialog.textContent).toContain("Новое поручение");
+    expect(dialog.querySelector('[data-testid="schedule-new-btn"]')?.textContent?.trim()).toBe("Новое");
   } finally {
     await unmount(component);
   }
@@ -135,7 +150,7 @@ it.each([false, true])("keeps input across a check and guards concurrent edits (
     const spec = { reason: "initial", zone: "UTC", at: "08:00", daily: true };
     view.rules.push({ id: "daily", sessionId: summary.id, revision: 7, state: "active", spec });
     await refresh();
-    button(editing ? "Изменить" : "Новое поручение").click();
+    button(editing ? "Изменить" : "Новое").click();
     await flushAll();
     const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "local";
@@ -202,6 +217,12 @@ it("shows active rules before alerts and renders a single history card for a qui
     const stamp = "2026-01-01T10:00:00Z";
     view.results = [{ ruleId: "quiet", reason: "quiet", outcome: "reviewed", dueAt: stamp, checkedAt: stamp }];
     await refresh();
+    // History starts collapsed in the modal footer; open rules and alerts are visible immediately.
+    expect(dialog.querySelector('[data-testid="schedule-history-section"]')).toBeNull();
+    const historyBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]');
+    expect(historyBtn?.textContent?.trim()).toBe("История (1)");
+    historyBtn!.click();
+    await flushAll();
     const cards = dialog.querySelectorAll("section[id^=schedule-]");
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain("pending");
@@ -301,7 +322,8 @@ it("shows a pending continuation in this session and links directly to its turn"
       spec: { reviewUrl: "https://github.com/acme/app/pull/42", reason: "Run tests", zone: "", at: "", daily: false },
       watch: { initialHead: "A", head: "B", unavailable: false } }];
     await refresh("codex");
-    expect(dialog.textContent).toContain("Исполнитель · codex");
+    expect(dialog.textContent).toContain("local/model · в этом чате");
+    expect(dialog.textContent).not.toContain("Исполнитель · codex");
     expect(dialog.textContent).toContain("Событие получено");
     expect(button("Отменить")).toBeDefined();
     view.rules[0].continuation = "here";
@@ -312,6 +334,8 @@ it("shows a pending continuation in this session and links directly to its turn"
     view.results.push({ ...view.results[0], seq: 8, head: "A", execution: { status: "completed", turnId: "earlier" } });
     await setSummary({ scheduleAlert: "work_failed" });
     expect(dialog.textContent).toContain("Ошибка поручения");
+    dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
+    await flushAll();
     expect(dialog.textContent).toContain("Агент завершил ход");
     button("Открыть ход").click();
     expect(onOpenTurn).toHaveBeenCalledWith("t");
@@ -516,6 +540,8 @@ it("addresses a hidden version after cancellation independently of a newer signa
     ];
     await refresh();
     expect(button("Проверить сейчас")).toBeUndefined();
+    dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
+    await flushAll();
     const actions = [...dialog.querySelectorAll("button")];
     expect(actions.filter((b) => b.textContent?.trim() === "Скрыть сигнал")).toHaveLength(1);
     actions.filter((b) => b.textContent?.trim() === "Отметить проверенной")[1].click();
@@ -562,7 +588,7 @@ it("locks schedule form fields while a submission is in flight and restores edit
     view.enabled = true;
     await refresh();
 
-    button("Новое поручение").click();
+    button("Новое").click();
     await flushAll();
     const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "Проверить релиз";
@@ -625,7 +651,7 @@ it("refreshes open dialog on first turn and profile change without timers, unrel
     await setProfile({ nativeSessionId: "/tmp/s1.jsonl" });
     expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise + 1);
     // Open schedule draft survives a live profile/readiness refresh.
-    button("Новое поручение").click();
+    button("Новое").click();
     await flushAll();
     const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
     textArea.value = "Несброшенный черновик";
@@ -641,6 +667,8 @@ it("keeps a working delivery visible until the user can acknowledge the outcome"
     view.results = [{ ruleId: "r", reason: "Run checks", seq: 10, outcome: "reminder",
       checkedAt: "2027-01-01", dueAt: "2027-01-01", execution: { status: "delivered" } }];
     await refresh();
+    dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
+    await flushAll();
     const card = () => dialog.querySelector("#schedule-result-10")!;
     expect(card().textContent).not.toContain("Скрыть сигнал");
     view.results[0].execution = { status: "failed", reason: "pi_turn_failed" };
@@ -652,4 +680,206 @@ it("keeps a working delivery visible until the user can acknowledge the outcome"
       action: "dismiss", ruleId: "r", resultSeq: 10, expectedSeq: 9,
     });
   } finally { await unmount(component); }
+});
+
+it("renders redesigned discussion watch card with clickable MR link, exact trigger model, hidden default condition, and settings deep-link", async () => {
+  const onEnsureTriggerSettings = vi.fn();
+  const onOpenTriggerModelSettings = vi.fn();
+  const node: NodeInfo = {
+    nodeId: "work",
+    name: "Work",
+    role: "local",
+    state: "online",
+    nodeEpoch: "v1",
+    supportsNodeSettings: true,
+    capabilities: [
+      {
+        harness: "codex",
+        models: [{ id: "gpt-6.3-astra", displayName: "GPT-6.3-Astra", thinkingLevels: ["high"] }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: false,
+        supportsSubagents: true,
+        dialogAnswerMode: "protocol_acked",
+        permissionModes: ["default", "full-access"],
+        permissionModeKinds: { default: "workspace_on_request", "full-access": "unrestricted" },
+      },
+      {
+        harness: "pi",
+        models: [{ id: "example/luna", displayName: "GPT-6-Luna", thinkingLevels: ["low", "medium"] }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: true,
+        supportsSubagents: false,
+        dialogAnswerMode: "protocol_acked",
+        permissionModes: [],
+      },
+    ],
+  };
+  const filterModel = resolveDiscussionFilterModel({
+    node,
+    triggerModel: { harness: "pi", modelId: "example/luna", thinkingLevel: "medium" },
+    settingsLoaded: true,
+    sessionHarness: "codex",
+    sessionModelId: "gpt-6.3-astra",
+  });
+  expect(filterModel).toEqual({ kind: "custom", label: "GPT-6-Luna medium", available: true });
+
+  const { component, dialog, view, refresh, setProfile } = await open(true, 7, "v1", {
+    node,
+    filterModel,
+    chatModelLabel: "GPT-6.3-Astra",
+    onEnsureTriggerSettings,
+    onOpenTriggerModelSettings,
+  });
+  try {
+    expect(onEnsureTriggerSettings).toHaveBeenCalledTimes(1);
+    const mrUrl = "https://git.example.test/team/platform/api/-/merge_requests/531";
+    view.enabled = true;
+    view.discussionTargets = [mrUrl];
+    view.rules = [
+      {
+        id: "disc-default",
+        sessionId: summary.id,
+        revision: 7,
+        state: "active",
+        continuation: "here",
+        watch: { initialHead: "aaaa", head: "aaaa", unavailable: false },
+        spec: {
+          reviewUrl: mrUrl,
+          discussion: "work",
+          reason: "Разберу замечания и падения CI",
+          condition: DEFAULT_DISCUSSION_CONDITION,
+          at: "",
+          zone: "",
+          daily: false,
+        },
+      },
+      {
+        id: "disc-custom",
+        sessionId: summary.id,
+        revision: 7,
+        state: "paused",
+        continuation: "here",
+        watch: { initialHead: "bbbb", head: "bbbb", unavailable: false },
+        spec: {
+          reviewUrl: mrUrl,
+          discussion: "work",
+          reason: "Только вопросы безопасности",
+          condition: "Security findings only",
+          at: "",
+          zone: "",
+          daily: false,
+        },
+      },
+    ];
+    await setProfile({ modelId: "gpt-6.3-astra", permissionMode: "full-access" });
+    await refresh("codex");
+
+    const defaultCard = dialog.querySelector("#schedule-rule-disc-default")!;
+    const link = defaultCard.querySelector<HTMLAnchorElement>('[data-testid="schedule-rule-target-link"]');
+    expect(link?.getAttribute("href")).toBe(mrUrl);
+    expect(link?.getAttribute("target")).toBe("_blank");
+    expect(link?.getAttribute("rel")).toContain("noopener");
+    expect(link?.textContent).toContain("MR !531");
+    expect(link?.textContent).toContain("git.example.test/team/platform/api");
+    expect(defaultCard.textContent).toContain("Активно");
+    expect(defaultCard.textContent).toContain("Комментарии, ревью и падения CI");
+    expect(defaultCard.textContent).not.toContain("отбор моделью чата");
+    expect(defaultCard.querySelector('[data-testid="schedule-filter-model"]')?.textContent?.trim()).toBe("GPT-6-Luna medium");
+    expect(defaultCard.querySelector('[data-testid="schedule-custom-condition"]')).toBeNull();
+    expect(defaultCard.querySelector('[data-testid="schedule-run-model"]')?.textContent).toContain("GPT-6.3-Astra · в этом чате");
+    expect(defaultCard.textContent).toContain("Полный доступ");
+
+    const customCard = dialog.querySelector("#schedule-rule-disc-custom")!;
+    expect(customCard.textContent).toContain("На паузе");
+    expect(customCard.querySelector('[data-testid="schedule-custom-condition"]')?.textContent?.trim()).toBe("Security findings only");
+
+    // Clicking settings link closes the schedules modal and triggers settings deep-link.
+    defaultCard.querySelector<HTMLButtonElement>('[data-testid="schedule-trigger-settings-btn"]')!.click();
+    await flushAll();
+    expect(onOpenTriggerModelSettings).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-testid="schedule-dialog"]')).toBeNull();
+
+    // showResult auto-expands collapsible history and focuses the targeted result.
+    view.results = [{
+      seq: 42,
+      ruleId: "disc-default",
+      reason: "Разберу замечания и падения CI",
+      outcome: "changed",
+      checkedAt: "2027-01-01T10:00:00Z",
+      dueAt: "2027-01-01T10:00:00Z",
+      reviewUrl: mrUrl,
+      versions: [{ id: "ci:gl:p1", state: "CI_FAILED" }],
+    }];
+    component.showResult(42);
+    await flushAll();
+    const reopened = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
+    expect(reopened.querySelector('[data-testid="schedule-history-section"]')).not.toBeNull();
+    expect(reopened.querySelector("#schedule-result-42")?.textContent).toContain("ci:gl:p1");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("resolveDiscussionFilterModel handles custom, unavailable, chat, and unknown states", () => {
+  const baseNode: Pick<NodeInfo, "capabilities" | "state" | "supportsNodeSettings"> = {
+    state: "online",
+    supportsNodeSettings: true,
+    capabilities: [
+      {
+        harness: "codex",
+        models: [{ id: "gpt-6.3-astra", displayName: "GPT-6.3-Astra" }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: false,
+        supportsSubagents: true,
+        dialogAnswerMode: "protocol_acked",
+        permissionModes: [],
+      },
+      {
+        harness: "pi",
+        availability: "auth_required",
+        models: [{ id: "example/luna", displayName: "GPT-6-Luna" }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: true,
+        supportsSubagents: false,
+        dialogAnswerMode: "protocol_acked",
+        permissionModes: [],
+      },
+    ],
+  };
+
+  expect(resolveDiscussionFilterModel({
+    node: baseNode,
+    triggerModel: null,
+    settingsLoaded: true,
+    sessionHarness: "codex",
+    sessionModelId: "gpt-6.3-astra",
+  })).toEqual({ kind: "chat", label: "GPT-6.3-Astra", available: true });
+
+  expect(resolveDiscussionFilterModel({
+    node: baseNode,
+    triggerModel: { harness: "pi", modelId: "example/luna", thinkingLevel: "medium" },
+    settingsLoaded: true,
+    sessionHarness: "codex",
+    sessionModelId: "gpt-6.3-astra",
+  })).toMatchObject({ kind: "custom_unavailable", label: "GPT-6-Luna medium", available: false });
+
+  expect(resolveDiscussionFilterModel({
+    node: baseNode,
+    triggerModel: null,
+    settingsLoaded: false,
+    sessionHarness: "codex",
+    sessionModelId: "gpt-6.3-astra",
+  })).toEqual({ kind: "unknown" });
+
+  expect(resolveDiscussionFilterModel({
+    node: { ...baseNode, supportsNodeSettings: false },
+    triggerModel: null,
+    settingsLoaded: true,
+    sessionHarness: "codex",
+    sessionModelId: "gpt-6.3-astra",
+  })).toEqual({ kind: "unknown" });
 });
