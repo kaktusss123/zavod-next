@@ -323,7 +323,7 @@ func registerSessionTools(server *mcp.Server, client bridgeClient, allowWrite bo
 
 	addSessionTool[struct{}](server, client, "zavod_schedules",
 		"Read this session's tasks, results, seq and targets. For GitHub review-only rules use confirmed PRs from reviewTargets. For reviewCandidates, ask the user to confirm the matching PR in «Поручения» and re-read. Never guess between multiple matches. "+
-			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. Use discussionTargets for manually linked PR/MR discussions, including comments and replies. "+
+			"Watches count published reviews by someone other than the PR author on the current commit, up to 100 reviews per PR. Use discussionTargets for comments and replies on PRs or MRs linked manually or in user messages. "+
 			"Use zavod_schedule_change even at seq=0. If disabled, ask the operator to select «Поручения» → «Включить поручения». Keep results in this session.",
 		sessionBridgeSchedulesPath, readOnly)
 	addSessionTool[listNodesInput](server, client, "zavod_list_nodes", "List reachable ZAVOD nodes (local and paired peers), online/offline state, available harnesses (with defaults, permission modes, and modelCount), subagent support, and known project paths. Full model lists (with provider, thinking levels, and service tiers) are omitted by default to keep responses compact; pass harness (optionally with nodeId) or includeModels=true to inspect available models.", sessionBridgeNodesPath, readOnly)

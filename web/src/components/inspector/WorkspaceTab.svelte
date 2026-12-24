@@ -398,10 +398,8 @@
         for (const c of workspaceCRQs) {
           const k = crqKey(c);
           if (matchedKeys[k]) continue;
-          const directMatch = c.projectName === wt.name && (!wt.branch || !c.branch || c.branch === wt.branch);
-          const parentBranchMatch =
-            c.projectName === item.project.name && Boolean(wt.branch) && c.branch === wt.branch;
-          if (directMatch || parentBranchMatch) {
+          const sameProject = c.projectName === wt.name || c.projectName === item.project.name;
+          if (sameProject && wt.branch && c.branch === wt.branch) {
             wtList.push(c);
             matchedKeys[k] = true;
           }
@@ -415,7 +413,7 @@
       for (const c of workspaceCRQs) {
         const k = crqKey(c);
         if (matchedKeys[k]) continue;
-        if (c.projectName === item.project.name && (!item.branch || !c.branch || c.branch === item.branch)) {
+        if (c.projectName === item.project.name && item.branch && c.branch === item.branch) {
           projList.push(c);
           matchedKeys[k] = true;
         }

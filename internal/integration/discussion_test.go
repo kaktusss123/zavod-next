@@ -23,7 +23,7 @@ import (
 )
 
 func (m *mutableWatchSources) DiscussionSnapshot(ctx context.Context, link domain.ChangeRequest) (domain.SourceSnapshot, error) {
-	if link.Source != domain.ChangeRequestSourceManual {
+	if !link.Source.AllowsDiscussion() {
 		return domain.SourceSnapshot{}, domain.ErrForbidden
 	}
 	return m.ReviewSnapshot(ctx, link.URL)
@@ -639,5 +639,35 @@ func runFakePiOneShotRPC() {
 			emit(map[string]any{"type": "agent_end", "messages": []any{}})
 			return
 		}
+	}
+}
+
+func TestDiscussionFromUserMessage(t *testing.T) {
+	ctx := t.Context()
+	model := &discussionDriver{scriptedDriver: newGuardedScheduleDriver()}
+	st, e, _, source, id := reviewChat(t, model.scriptedDriver, model)
+	const target = "https://gitlab.com/org/app/-/merge_requests/531"
+	if _, err := e.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Watch comments", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	links := []domain.ChangeRequest{
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 530, Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateClosed},
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 531, Source: domain.ChangeRequestSourceMessage, State: domain.ChangeRequestStateOpen},
+	}
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, id, links); err != nil {
+		t.Fatal(err)
+	}
+	view, err := e.OwnSchedules(ctx, id, nil)
+	if err != nil || !slices.Equal(view.DiscussionTargets, []string{reviewURL, target}) || !slices.Equal(view.ReviewTargets, []string{reviewURL}) {
+		t.Fatalf("discussion targets %v, review targets %v, err %v", view.DiscussionTargets, view.ReviewTargets, err)
+	}
+	proposal := domain.ScheduleChange{Action: "propose_discussion", ExpectedSeq: view.Seq, Spec: &domain.ScheduleSpec{ReviewURL: target}}
+	saved, err := e.OwnSchedules(ctx, id, &proposal)
+	if err != nil || len(saved.Rules) != 1 || saved.Rules[0].State != domain.SchedulePaused || source.reads.Load() != 0 {
+		t.Fatalf("proposal: %v %+v", err, saved.Rules)
+	}
+	accept := domain.ScheduleChange{Action: "accept_discussion", ExpectedSeq: saved.Seq, RuleID: saved.Rules[0].ID, Spec: &domain.ScheduleSpec{Discussion: "work", ReviewURL: target}}
+	if err := acceptScheduleChangeErr(ctx, e, id, accept); err != nil || source.reads.Load() == 0 {
+		t.Fatalf("accept discussion: %v, reads %d", err, source.reads.Load())
 	}
 }

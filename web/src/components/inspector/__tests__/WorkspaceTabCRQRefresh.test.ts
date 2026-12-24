@@ -72,9 +72,9 @@ describe("WorkspaceTab manual change-request refresh error handling", () => {
 
   it("shows an error on failed manual refresh, still reloads partial updates, and clears on retry or session switch", async () => {
     const repo = makeRepo("demo-kit");
-    const initialCRQ = makeCRQ({ title: "Old MR title" });
-    const partialCRQ = makeCRQ({ title: "New MR title" });
-    const recoveredCRQ = makeCRQ({ title: "New MR title", updatedAt: "2026-12-17T11:05:00Z" });
+    const initialCRQ = makeCRQ({ source: "manual", branch: undefined, state: "unknown", ciState: "unknown" });
+    const partialCRQ = makeCRQ({ source: "manual", title: "New MR title" });
+    const recoveredCRQ = makeCRQ({ source: "manual", title: "New MR title", updatedAt: "2026-12-17T11:05:00Z" });
 
     const makeView = (crq: Schemas["ChangeRequest"]): WorkspaceView => ({
       sessionDir: "/tmp/sess-1",
@@ -126,6 +126,8 @@ describe("WorkspaceTab manual change-request refresh error handling", () => {
         expect(host.querySelector('[data-testid="workspace-crq-refresh-btn"]')).not.toBeNull();
       });
 
+      expect(host.querySelector('[data-testid="workspace-unmatched-crqs"]')?.textContent).toContain("!93");
+
       const refreshBtn = host.querySelector(
         '[data-testid="workspace-crq-refresh-btn"]',
       ) as HTMLButtonElement;
@@ -139,7 +141,7 @@ describe("WorkspaceTab manual change-request refresh error handling", () => {
       });
       expect(inspectWorkspace).toHaveBeenCalledTimes(2);
       const mrLink = host.querySelector(
-        '[data-testid="crq-badge-gitlab-93"] a',
+        '[data-testid="workspace-project-crqs-demo-kit"] [data-testid="crq-badge-gitlab-93"] a',
       ) as HTMLAnchorElement | null;
       expect(mrLink?.getAttribute("aria-label")).toContain("New MR title");
       expect(refreshBtn.disabled).toBe(false);

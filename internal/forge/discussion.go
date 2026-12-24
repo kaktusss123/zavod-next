@@ -100,7 +100,7 @@ type discussionResponse struct {
 func (c *Client) DiscussionSnapshot(ctx context.Context, target domain.ChangeRequest) (domain.SourceSnapshot, error) {
 	var empty domain.SourceSnapshot
 	cfg, gen := c.snapshotConfig()
-	if target.Source != domain.ChangeRequestSourceManual || target.Number <= 0 || !c.IsTrustedHost(target.Provider, target.Host) {
+	if !target.Source.AllowsDiscussion() || target.Number <= 0 || !c.IsTrustedHost(target.Provider, target.Host) {
 		return empty, errDiscussion
 	}
 	host, err := domain.NormalizeForgeHost(target.Provider, target.Host)
