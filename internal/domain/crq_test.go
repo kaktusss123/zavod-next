@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -102,6 +103,29 @@ func TestValidateAndNormalizeForgeConfigRejectsDangerousEnvOverrides(t *testing.
 		})
 		if err == nil {
 			t.Fatalf("expected disallowed env override %q to be rejected", key)
+		}
+	}
+}
+
+func TestChangeRequestPeerCompatibility(t *testing.T) {
+	for _, state := range []ChangeRequestCIState{ChangeRequestCIStateManual, ChangeRequestCIStateManualClean, ChangeRequestCIStateManualWarning} {
+		request := ChangeRequest{CIState: state, Number: 42, CIRunID: "123"}
+		data, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var old struct {
+			CIState string `json:"ciState"`
+		}
+		if err := json.Unmarshal(data, &old); err != nil || old.CIState != "pending" {
+			t.Fatalf("legacy hub: %s, %v", data, err)
+		}
+		var current ChangeRequest
+		if err := json.Unmarshal(data, &current); err != nil || current != request {
+			t.Fatalf("current hub: %+v, %v", current, err)
+		}
+		if err := json.Unmarshal([]byte(`{"ciState":"pending"}`), &current); err != nil || current.CIState != ChangeRequestCIStatePending {
+			t.Fatalf("legacy node: %+v, %v", current, err)
 		}
 	}
 }

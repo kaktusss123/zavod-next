@@ -51,9 +51,11 @@ type gitlabMRPayload struct {
 }
 
 type gitlabPipelinePayload struct {
-	ID     int64  `json:"id"`
-	Status string `json:"status"`
-	WebURL string `json:"web_url"`
+	ProjectID   int64  `json:"project_id"`
+	ID          int64  `json:"id"`
+	Status      string `json:"status"`
+	WebURL      string `json:"web_url"`
+	manualState domain.ChangeRequestCIState
 }
 
 func (c *Client) QueryByBranch(
@@ -426,7 +428,33 @@ func (c *Client) fetchGitLabMRDetail(
 	if err := json.Unmarshal(res.Stdout, &mr); err != nil {
 		return nil, fmt.Errorf("decode glab mr view: %w", err)
 	}
+	if p := mr.HeadPipeline; p != nil && p.ID > 0 && normalizeGitLabPipelineStatus(p.Status) == domain.ChangeRequestCIStateManual {
+		project := url.PathEscape(repoPath)
+		if p.ProjectID > 0 {
+			project = strconv.FormatInt(p.ProjectID, 10)
+		}
+		// A blocked pipeline can still contain failed jobs with allow_failure.
+		endpoint := fmt.Sprintf("projects/%s/pipelines/%d/jobs?scope%%5B%%5D=failed&per_page=1", project, p.ID)
+		jobs := c.runner.Run(runCtx, ExecRequest{Binary: resolvedBin, Args: []string{"api", "--hostname", host, endpoint}, Env: env})
+		p.manualState = manualPipelineState(jobs)
+	}
 	return &mr, nil
+}
+
+func manualPipelineState(res ExecResult) domain.ChangeRequestCIState {
+	var jobs []struct {
+		Status string `json:"status"`
+	}
+	if res.Err != nil || json.Unmarshal(res.Stdout, &jobs) != nil || jobs == nil {
+		return domain.ChangeRequestCIStateManual
+	}
+	if len(jobs) == 0 {
+		return domain.ChangeRequestCIStateManualClean
+	}
+	if jobs[0].Status == "failed" {
+		return domain.ChangeRequestCIStateManualWarning
+	}
+	return domain.ChangeRequestCIStateManual
 }
 
 func ghRepoArg(host, repoPath string) string {
@@ -615,6 +643,9 @@ func gitlabMRToDomain(
 	ciRunID := ""
 	if mr.HeadPipeline != nil {
 		ciState = normalizeGitLabPipelineStatus(mr.HeadPipeline.Status)
+		if mr.HeadPipeline.manualState != "" {
+			ciState = mr.HeadPipeline.manualState
+		}
 		ciURL = strings.TrimSpace(mr.HeadPipeline.WebURL)
 		if mr.HeadPipeline.ID > 0 {
 			ciRunID = strconv.FormatInt(mr.HeadPipeline.ID, 10)
@@ -666,8 +697,10 @@ func normalizeGitLabPipelineStatus(raw string) domain.ChangeRequestCIState {
 		return domain.ChangeRequestCIStateFailed
 	case "running":
 		return domain.ChangeRequestCIStateRunning
-	case "pending", "created", "waiting_for_resource", "preparing", "scheduled", "manual":
+	case "pending", "created", "waiting_for_resource", "preparing", "scheduled":
 		return domain.ChangeRequestCIStatePending
+	case "manual":
+		return domain.ChangeRequestCIStateManual
 	case "canceled", "canceling":
 		return domain.ChangeRequestCIStateCancelled
 	case "skipped":
@@ -683,7 +716,7 @@ func ttlForChangeRequests(items []domain.ChangeRequest) time.Duration {
 	}
 	allSettledClosed := true
 	for _, item := range items {
-		if item.CIState == domain.ChangeRequestCIStateRunning || item.CIState == domain.ChangeRequestCIStatePending {
+		if item.CIState.IsActive() {
 			return activeQueryTTL
 		}
 		if item.State != domain.ChangeRequestStateMerged && item.State != domain.ChangeRequestStateClosed {

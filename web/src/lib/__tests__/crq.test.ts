@@ -28,6 +28,14 @@ function makeCRQ(overrides: Partial<ChangeRequest> = {}): ChangeRequest {
 }
 
 describe("crq helpers", () => {
+  it("keeps manual waits distinct from queued checks without masking failures", () => {
+    const clean = makeCRQ({ ciState: "pending", ciManualState: "manual_clean" });
+    const warning = makeCRQ({ ciState: "pending", ciManualState: "manual_warning" });
+    expect(summarizeChangeRequests([clean, makeCRQ({ ciState: "pending" })])?.ciState).toBe("pending");
+    expect(summarizeChangeRequests([clean, warning])?.ciState).toBe("manual_warning");
+    expect(summarizeChangeRequests([warning, makeCRQ({ ciState: "failed" })])?.ciState).toBe("failed");
+  });
+
   it("applies exact 4Zh state and CI priority across mixed providers", () => {
     const summary = summarizeChangeRequests([
       makeCRQ({ provider: "github", state: "merged", ciState: "passed", number: 47 }),

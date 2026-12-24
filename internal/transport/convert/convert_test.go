@@ -678,3 +678,18 @@ func TestDialogToAPIExactNumericSidecar(t *testing.T) {
 		t.Fatalf("marshal overflow dialog failed: err=%v raw=%s", err, rawOverflow)
 	}
 }
+
+func TestManualPipelineRefinesPending(t *testing.T) {
+	for _, state := range []domain.ChangeRequestCIState{
+		domain.ChangeRequestCIStateManual, domain.ChangeRequestCIStateManualClean, domain.ChangeRequestCIStateManualWarning,
+	} {
+		got := convert.ChangeRequestToAPI(domain.ChangeRequest{CIState: state})
+		if got.CiState != "pending" || got.CiManualState == nil || string(*got.CiManualState) != string(state) {
+			t.Fatalf("manual pipeline %s: %+v", state, got)
+		}
+	}
+	got := convert.ChangeRequestToAPI(domain.ChangeRequest{CIState: domain.ChangeRequestCIStatePending})
+	if got.CiState != "pending" || got.CiManualState != nil {
+		t.Fatalf("queued pipeline: %+v", got)
+	}
+}

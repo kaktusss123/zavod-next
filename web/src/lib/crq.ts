@@ -4,7 +4,11 @@ import type { IconName } from "./icons.js";
 export type ChangeRequest = Schemas["ChangeRequest"];
 export type ForgeProvider = Schemas["ForgeProvider"];
 export type ChangeRequestState = Schemas["ChangeRequestState"];
-export type ChangeRequestCIState = Schemas["ChangeRequestCIState"];
+export type ChangeRequestCIState = ChangeRequest["ciState"] | NonNullable<ChangeRequest["ciManualState"]>;
+
+export function displayCIState(crq: ChangeRequest): ChangeRequestCIState {
+  return crq.ciState === "pending" && crq.ciManualState ? crq.ciManualState : crq.ciState;
+}
 
 export const changeRequestEditor = Symbol("changeRequestEditor");
 export interface ChangeRequestEditor {
@@ -41,6 +45,9 @@ export const CHANGE_REQUEST_CI_LABELS: Readonly<Record<ChangeRequestCIState, str
   failed: "Ошибка",
   running: "Выполняются",
   pending: "В очереди",
+  manual: "Ожидает ручного запуска · результаты проверок недоступны",
+  manual_clean: "Ожидает ручного запуска · ошибок нет",
+  manual_warning: "Ожидает ручного запуска · есть ошибки",
   cancelled: "Отменены",
   skipped: "Пропущены",
   none: "Не настроены",
@@ -52,6 +59,9 @@ export const CHANGE_REQUEST_CI_ICONS: Readonly<Record<ChangeRequestCIState, Icon
   failed: "x",
   running: "loader-circle",
   pending: "clock",
+  manual: "settings",
+  manual_clean: "settings",
+  manual_warning: "settings",
   cancelled: "ban",
   skipped: "minus",
   none: "minus",
@@ -151,7 +161,7 @@ export function formatRefreshChangeRequestsLabel(
 /**
  * Aggregates a session's change requests for the compact sidebar badge:
  * - State color: open > draft > closed > merged > unknown
- * - CI badge: first present in [failed, running, pending, cancelled]; otherwise
+ * - CI badge: prioritize failures and active checks over clean manual waits; otherwise
  *   passed when at least one CRQ passed and every remaining CRQ is passed, none,
  *   or skipped (never when any CRQ is unknown); null otherwise.
  */
@@ -176,8 +186,8 @@ export function summarizeChangeRequests(
   }
 
   let ciState: ChangeRequestCIState | null = null;
-  for (const candidate of ["failed", "running", "pending", "cancelled"] as const) {
-    if (items.some((item) => item.ciState === candidate)) {
+  for (const candidate of ["failed", "manual_warning", "running", "pending", "cancelled", "manual", "manual_clean"] as const) {
+    if (items.some((item) => displayCIState(item) === candidate)) {
       ciState = candidate;
       break;
     }
@@ -247,11 +257,13 @@ export function crqStateColorClass(state: ChangeRequestState): string {
 
 export function crqCIColorClass(ciState: ChangeRequestCIState): string {
   switch (ciState) {
+    case "manual_clean":
     case "passed":
       return "text-status-running";
     case "failed":
       return "text-status-danger";
     case "running":
+    case "manual_warning":
     case "pending":
       return "text-status-warning";
     default:

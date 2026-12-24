@@ -1330,3 +1330,44 @@ func TestProbeStatusDoesNotProbeUnconfiguredRepoHostsAndScrubsEnv(t *testing.T) 
 		}
 	}
 }
+
+func TestGitLabManualPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		jobs string
+		want domain.ChangeRequestCIState
+	}{
+		{"clean", "[]", "manual_clean"},
+		{"allowed failure", `[{"status":"failed","allow_failure":true}]`, "manual_warning"},
+		{"unavailable", "", "manual"},
+		{"null", "null", "manual"},
+		{"unexpected", "[{}]", "manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{
+				bins: map[string]string{"glab": "/bin/glab"},
+				handler: func(req ExecRequest) ExecResult {
+					switch req.Args[len(req.Args)-1] {
+					case "projects/org%2Frepo/merge_requests/10":
+						return ExecResult{Stdout: []byte(`{"iid":10,"state":"opened","head_pipeline":{"id":42,"project_id":73,"status":"manual","web_url":"https://git.example/org/repo/-/pipelines/42"}}`)}
+					case "projects/73/pipelines/42/jobs?scope%5B%5D=failed&per_page=1":
+						if tc.jobs == "" {
+							return ExecResult{Err: errors.New("unavailable")}
+						}
+						return ExecResult{Stdout: []byte(tc.jobs)}
+					}
+					return ExecResult{Err: errors.New("unexpected request")}
+				},
+			}
+			client, err := NewClient(t.TempDir(), WithRunner(runner))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.knownGitLab["git.example"] = struct{}{}
+			got, err := client.QueryByNumber(context.Background(), domain.ForgeProviderGitLab, "git.example", "org/repo", 10, false)
+			if err != nil || got == nil || got.CIState != tc.want || got.CIRunID != "42" || got.CIURL != "https://git.example/org/repo/-/pipelines/42" {
+				t.Fatalf("want %s with pipeline link, got %+v, %v", tc.want, got, err)
+			}
+		})
+	}
+}
