@@ -658,6 +658,24 @@ func FileContentToAPI(f domain.FileContent) api.FileContent {
 	}
 }
 
+func ResolveSessionFileResultToAPI(r domain.ResolveSessionFileResult) api.ResolveSessionFileResponse {
+	candidates := make([]api.ResolvedFileCandidate, 0, len(r.Candidates))
+	for _, c := range r.Candidates {
+		candidates = append(candidates, api.ResolvedFileCandidate{
+			RootKind:      api.ResolvedFileRootKind(c.RootKind),
+			ProjectName:   strPtr(c.ProjectName),
+			BindingId:     strPtr(c.BindingID),
+			CanonicalPath: c.CanonicalPath,
+			FullPath:      c.FullPath,
+			RelativePath:  c.RelativePath,
+		})
+	}
+	return api.ResolveSessionFileResponse{
+		Path:       r.Path,
+		Candidates: candidates,
+	}
+}
+
 func SessionSnapshotStateToAPI(s domain.SessionSnapshot) (api.SessionSnapshotState, error) {
 	streams := make([]api.Stream, 0, len(s.Streams))
 	for _, st := range s.Streams {

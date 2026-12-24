@@ -213,6 +213,12 @@ type GitRefFileService interface {
 	ReadFileAtRef(ctx context.Context, sessionID, reqPath, ref string) (FileContent, error)
 }
 
+// RelativeFileResolverService optionally resolves a session-relative file path
+// against existing regular files across attached projects and the session workspace directory.
+type RelativeFileResolverService interface {
+	ResolveSessionFile(ctx context.Context, sessionID, reqPath string) (ResolveSessionFileResult, error)
+}
+
 // DeliveryGuard protects CLI stdin writes against races with Stop or Delete.
 type DeliveryGuard struct {
 	LaunchAttemptID   int64

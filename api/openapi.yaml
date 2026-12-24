@@ -2153,6 +2153,46 @@ paths:
         '503':
           $ref: '#/components/responses/NodeOffline'
 
+  /api/nodes/{nodeId}/sessions/{id}/file/resolve:
+    get:
+      operationId: resolveSessionFile
+      summary: Resolve a session-relative file path against existing files in authorized session roots
+      parameters:
+        - $ref: '#/components/parameters/NodeId'
+        - $ref: '#/components/parameters/SessionId'
+        - name: path
+          in: query
+          required: true
+          description: Relative file path (without line anchor) to resolve against attached session projects and the session workspace directory.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Existing regular file matches across authorized session roots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResolveSessionFileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          description: Target node does not support relative file path resolution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          $ref: '#/components/responses/PeerOutcomeUncertain'
+        '503':
+          $ref: '#/components/responses/NodeOffline'
+
   /api/nodes/{nodeId}/sessions/{id}/secrets:
     get:
       operationId: listSecretFiles
@@ -5327,6 +5367,40 @@ components:
           type: boolean
         content:
           type: string
+
+    ResolvedFileRootKind:
+      type: string
+      enum: [project, session]
+
+    ResolvedFileCandidate:
+      type: object
+      additionalProperties: false
+      required: [rootKind, canonicalPath, fullPath, relativePath]
+      properties:
+        rootKind:
+          $ref: '#/components/schemas/ResolvedFileRootKind'
+        projectName:
+          type: string
+        bindingId:
+          type: string
+        canonicalPath:
+          type: string
+        fullPath:
+          type: string
+        relativePath:
+          type: string
+
+    ResolveSessionFileResponse:
+      type: object
+      additionalProperties: false
+      required: [path, candidates]
+      properties:
+        path:
+          type: string
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResolvedFileCandidate'
 
     ProjectFileMatch:
       type: object

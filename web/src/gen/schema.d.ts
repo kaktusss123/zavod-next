@@ -1014,6 +1014,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/nodes/{nodeId}/sessions/{id}/file/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Resolve a session-relative file path against existing files in authorized session roots */
+        get: operations["resolveSessionFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nodes/{nodeId}/sessions/{id}/secrets": {
         parameters: {
             query?: never;
@@ -2609,6 +2626,20 @@ export interface components {
             binary: boolean;
             truncated: boolean;
             content?: string;
+        };
+        /** @enum {string} */
+        ResolvedFileRootKind: "project" | "session";
+        ResolvedFileCandidate: {
+            rootKind: components["schemas"]["ResolvedFileRootKind"];
+            projectName?: string;
+            bindingId?: string;
+            canonicalPath: string;
+            fullPath: string;
+            relativePath: string;
+        };
+        ResolveSessionFileResponse: {
+            path: string;
+            candidates: components["schemas"]["ResolvedFileCandidate"][];
         };
         ProjectFileMatch: {
             projectName: string;
@@ -5729,6 +5760,49 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            502: components["responses"]["PeerOutcomeUncertain"];
+            503: components["responses"]["NodeOffline"];
+        };
+    };
+    resolveSessionFile: {
+        parameters: {
+            query: {
+                /** @description Relative file path (without line anchor) to resolve against attached session projects and the session workspace directory. */
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description Target node ID or alias `local` */
+                nodeId: components["parameters"]["NodeId"];
+                /** @description Session ID */
+                id: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Existing regular file matches across authorized session roots */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolveSessionFileResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Target node does not support relative file path resolution */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             502: components["responses"]["PeerOutcomeUncertain"];
             503: components["responses"]["NodeOffline"];
         };

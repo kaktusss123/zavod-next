@@ -79,6 +79,7 @@ const (
 	MethodReadFile                   = "read_file"
 	MethodReadFileAtRef              = "read_file_at_ref"
 	MethodReadFileContent            = "read_file_content"
+	MethodResolveSessionFile         = "resolve_session_file"
 	MethodSaveUpload                 = "save_upload"
 	MethodGetUpload                  = "get_upload"
 	MethodReadUploadContent          = "read_upload_content"
@@ -208,6 +209,11 @@ type readFileReq struct {
 	SessionID string `json:"sessionId"`
 	ReqPath   string `json:"reqPath"`
 	Ref       string `json:"ref,omitempty"`
+}
+
+type resolveSessionFileReq struct {
+	SessionID string `json:"sessionId"`
+	ReqPath   string `json:"reqPath"`
 }
 
 type searchSessionFilesReq struct {

@@ -12,6 +12,7 @@ import type {
   WSClientFrame,
 } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import { classifyMarkdownHref, resolveMarkdownFileTarget, type FileLinkCandidate } from "../../lib/markdown.js";
 import {
   buildProjectRootIdentity,
   diffFileKey,
@@ -1725,6 +1726,193 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(inspector.viewer.loading).toBe(false);
     expect(inspector.viewer.file?.content).toBe("# AGENTS after reconnect");
     expect(readSessionFile).toHaveBeenCalledTimes(1);
+
+    inspector.destroy();
+  });
+
+  it("resolves relative files on the server: auto-opens single match, shows only existing matches on ambiguity, reports missing, falls back on 501, and ignores stale responses", async () => {
+    const projA: ProjectRef = {
+      name: "trino-instance",
+      canonicalPath: "/repos/trino-instance",
+      kind: "repo",
+      bindingId: "bind-a",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+    const projB: ProjectRef = {
+      name: "trino-lib",
+      canonicalPath: "/repos/trino-lib",
+      kind: "repo",
+      bindingId: "bind-b",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+
+    const resolveSessionFile = vi.fn<NonNullable<ZavodApi["resolveSessionFile"]>>();
+    const api = createMockApi({ resolveSessionFile });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [projA, projB]);
+
+    const fallbackFor = (href: string) => {
+      const parsed = classifyMarkdownHref(href);
+      if (parsed.kind !== "file") throw new Error("expected file href");
+      return resolveMarkdownFileTarget(parsed, session.projects, session.session?.workspaceDir);
+    };
+
+    // 1. Single match -> calls onSelectCandidate directly with preserved line and no picker.
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "tfvalidator-531.md",
+      candidates: [
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/tfvalidator-531.md",
+          relativePath: "tfvalidator-531.md",
+        },
+      ],
+    });
+    const selected: FileLinkCandidate[] = [];
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "tfvalidator-531.md",
+      42,
+      fallbackFor("tfvalidator-531.md:42"),
+      (cand) => selected.push(cand),
+    );
+    expect(selected).toHaveLength(1);
+    expect(selected[0]).toMatchObject({
+      rootKind: "session",
+      fullPath: "/tmp/session/tfvalidator-531.md",
+      line: 42,
+    });
+    expect(inspector.viewer.ambiguousCandidates).toBeNull();
+
+    // 2. Multiple existing matches -> shows only returned candidates with ambiguousFallback = false.
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "README.md",
+      candidates: [
+        {
+          rootKind: "project",
+          projectName: "trino-instance",
+          bindingId: "bind-a",
+          canonicalPath: "/repos/trino-instance",
+          fullPath: "/repos/trino-instance/README.md",
+          relativePath: "README.md",
+        },
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/README.md",
+          relativePath: "README.md",
+        },
+      ],
+    });
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "README.md",
+      null,
+      fallbackFor("README.md"),
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.root).toBeNull();
+    expect(inspector.viewer.ambiguousFallback).toBe(false);
+    expect(inspector.viewer.ambiguousCandidates?.map((c) => c.fullPath)).toEqual([
+      "/repos/trino-instance/README.md",
+      "/tmp/session/README.md",
+    ]);
+
+    // 3. Zero matches -> shows honest not-found error instead of ambiguous picker.
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "missing.md",
+      candidates: [],
+    });
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "missing.md",
+      null,
+      fallbackFor("missing.md"),
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.ambiguousCandidates).toBeNull();
+    expect(inspector.viewer.error).toContain("missing.md");
+
+    // 4. Legacy remote peer returning 501 -> falls back to client-side candidates with ambiguousFallback = true.
+    resolveSessionFile.mockRejectedValueOnce(
+      new ApiError(501, "bad_request", "unsupported capability: legacy peer"),
+    );
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "legacy.md",
+      null,
+      fallbackFor("legacy.md"),
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.error).toBeNull();
+    expect(inspector.viewer.ambiguousFallback).toBe(true);
+    expect(inspector.viewer.ambiguousCandidates?.map((c) => c.fullPath)).toEqual([
+      "/repos/trino-instance/legacy.md",
+      "/repos/trino-lib/legacy.md",
+      "/tmp/session/legacy.md",
+    ]);
+
+    // 5. Real transport error (503) -> surfaces error without falling back to picker.
+    resolveSessionFile.mockRejectedValueOnce(
+      new ApiError(503, "node_offline", "node offline"),
+    );
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "offline.md",
+      null,
+      fallbackFor("offline.md"),
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.ambiguousCandidates).toBeNull();
+    expect(inspector.viewer.error).toBe("node offline");
+
+    // 6. Closing viewer while resolve is in flight aborts signal and ignores late response.
+    let resolveDeferred!: (value: Schemas["ResolveSessionFileResponse"]) => void;
+    let capturedSignal: AbortSignal | undefined;
+    resolveSessionFile.mockImplementationOnce((_n, _s, _p, signal) => {
+      capturedSignal = signal;
+      return new Promise((resolve) => {
+        resolveDeferred = resolve;
+      });
+    });
+    const pending = inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "slow.md",
+      null,
+      fallbackFor("slow.md"),
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(true);
+    inspector.closeFile();
+    expect(capturedSignal?.aborted).toBe(true);
+    resolveDeferred({
+      path: "slow.md",
+      candidates: [
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/slow.md",
+          relativePath: "slow.md",
+        },
+      ],
+    });
+    await pending;
+    expect(inspector.viewer.open).toBe(false);
+    expect(selected).toHaveLength(1);
 
     inspector.destroy();
   });

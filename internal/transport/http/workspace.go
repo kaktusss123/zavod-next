@@ -201,6 +201,55 @@ func (s *Server) ReadSessionFile(ctx context.Context, req api.ReadSessionFileReq
 	return api.ReadSessionFile200JSONResponse(convert.FileContentToAPI(fc)), nil
 }
 
+type peerRelativeFileResolverRouter interface {
+	ResolveSessionFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.ResolveSessionFileResult, error)
+}
+
+func (s *Server) ResolveSessionFile(ctx context.Context, req api.ResolveSessionFileRequestObject) (api.ResolveSessionFileResponseObject, error) {
+	if strings.TrimSpace(req.Params.Path) == "" {
+		return nil, fmt.Errorf("%w: path is required", domain.ErrBadRequest)
+	}
+	isLocal, err := s.isLocalNode(ctx, req.NodeId)
+	if err != nil {
+		return nil, err
+	}
+
+	var res domain.ResolveSessionFileResult
+	if isLocal {
+		svc, ok := s.engine.(domain.RelativeFileResolverService)
+		if !ok {
+			return api.ResolveSessionFile501JSONResponse{
+				Code:    api.ErrorCodeBadRequest,
+				Message: domain.ErrUnsupportedCapability.Error(),
+			}, nil
+		}
+		res, err = svc.ResolveSessionFile(ctx, req.Id, req.Params.Path)
+	} else {
+		peers, pErr := s.requirePeers()
+		if pErr != nil {
+			return nil, pErr
+		}
+		resolverPeers, ok := peers.(peerRelativeFileResolverRouter)
+		if !ok {
+			return api.ResolveSessionFile501JSONResponse{
+				Code:    api.ErrorCodeBadRequest,
+				Message: domain.ErrUnsupportedCapability.Error(),
+			}, nil
+		}
+		res, err = resolverPeers.ResolveSessionFile(ctx, req.NodeId, req.Id, req.Params.Path)
+	}
+	if err != nil {
+		if errors.Is(err, domain.ErrUnsupportedCapability) {
+			return api.ResolveSessionFile501JSONResponse{
+				Code:    api.ErrorCodeBadRequest,
+				Message: err.Error(),
+			}, nil
+		}
+		return nil, err
+	}
+	return api.ResolveSessionFile200JSONResponse(convert.ResolveSessionFileResultToAPI(res)), nil
+}
+
 type uploadedFileStream struct {
 	filename string
 	mimeType string

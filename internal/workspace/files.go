@@ -92,6 +92,137 @@ func (i *Inspector) readAuthorizedRel(
 	return i.readLocalFile(ctx, filepath.Join(sessionDir, filepath.FromSlash(cleanRel)), cleanRel, i.maxFileReadBytes)
 }
 
+// ResolveRelativeFile resolves a session-relative file path against existing
+// regular files across attached projects and sessionDir. Protected secret
+// storage paths and non-regular files (directories, FIFOs, sockets) are never
+// returned. When multiple roots map to the exact same full path, the narrowest
+// root (longest canonical path) wins.
+func (i *Inspector) ResolveRelativeFile(
+	ctx context.Context,
+	sessionDir string,
+	projects []domain.ProjectRef,
+	reqPath string,
+) (domain.ResolveSessionFileResult, error) {
+	if err := ctx.Err(); err != nil {
+		return domain.ResolveSessionFileResult{}, err
+	}
+	if strings.TrimSpace(reqPath) == "" {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: path is required", domain.ErrBadRequest)
+	}
+	if strings.ContainsRune(reqPath, '\x00') {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: path contains NUL byte", domain.ErrForbidden)
+	}
+	normalized := strings.ReplaceAll(reqPath, "\\", "/")
+	if filepath.IsAbs(reqPath) || strings.HasPrefix(normalized, "/") {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: relative path is required", domain.ErrBadRequest)
+	}
+	if hasTraversalSegment(reqPath) {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: path traversal is not allowed", domain.ErrForbidden)
+	}
+	cleanRel := path.Clean(normalized)
+	if cleanRel == "" || cleanRel == "." || cleanRel == ".." ||
+		strings.HasPrefix(cleanRel, "../") || strings.HasPrefix(cleanRel, "/") {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: invalid relative path", domain.ErrForbidden)
+	}
+
+	raw := make([]domain.ResolvedFileCandidate, 0, len(projects)+2)
+	addIfExists := func(rootKind domain.ResolvedFileRootKind, proj domain.ProjectRef, rootDir, rel string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cleanRoot := filepath.Clean(strings.TrimSpace(rootDir))
+		if cleanRoot == "" || !filepath.IsAbs(cleanRoot) {
+			return nil
+		}
+		fullPath := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
+		if !i.isExistingReadableRegularFile(fullPath) {
+			return nil
+		}
+		raw = append(raw, domain.ResolvedFileCandidate{
+			RootKind:      rootKind,
+			ProjectName:   proj.Name,
+			BindingID:     proj.BindingID,
+			CanonicalPath: cleanRoot,
+			FullPath:      fullPath,
+			RelativePath:  rel,
+		})
+		return nil
+	}
+
+	firstSeg, rest, hasSlash := strings.Cut(cleanRel, "/")
+	if hasSlash && rest != "" {
+		for _, p := range projects {
+			if p.Name == "" || p.CanonicalPath == "" || p.Name != firstSeg {
+				continue
+			}
+			if err := addIfExists(domain.ResolvedFileRootProject, p, p.CanonicalPath, rest); err != nil {
+				return domain.ResolveSessionFileResult{}, err
+			}
+		}
+	}
+
+	for _, p := range projects {
+		if p.CanonicalPath == "" {
+			continue
+		}
+		if err := addIfExists(domain.ResolvedFileRootProject, p, p.CanonicalPath, cleanRel); err != nil {
+			return domain.ResolveSessionFileResult{}, err
+		}
+	}
+
+	if strings.TrimSpace(sessionDir) != "" {
+		if err := addIfExists(domain.ResolvedFileRootSession, domain.ProjectRef{}, sessionDir, cleanRel); err != nil {
+			return domain.ResolveSessionFileResult{}, err
+		}
+	}
+
+	candidates := make([]domain.ResolvedFileCandidate, 0, len(raw))
+	byFullPath := make(map[string]int, len(raw))
+	for _, cand := range raw {
+		if idx, exists := byFullPath[cand.FullPath]; exists {
+			if len(cand.CanonicalPath) > len(candidates[idx].CanonicalPath) {
+				candidates[idx] = cand
+			}
+			continue
+		}
+		byFullPath[cand.FullPath] = len(candidates)
+		candidates = append(candidates, cand)
+	}
+
+	return domain.ResolveSessionFileResult{
+		Path:       cleanRel,
+		Candidates: candidates,
+	}, nil
+}
+
+func (i *Inspector) isExistingReadableRegularFile(absPath string) bool {
+	cleanPath := filepath.Clean(absPath)
+	if !filepath.IsAbs(cleanPath) || i.isProtectedSecretPath(cleanPath) {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return false
+	}
+	resolved = filepath.Clean(resolved)
+	if i.isProtectedSecretPath(resolved) {
+		return false
+	}
+	lstatInfo, err := os.Lstat(resolved)
+	if err != nil || lstatInfo.IsDir() || !lstatInfo.Mode().IsRegular() {
+		return false
+	}
+	parentDir := filepath.Dir(resolved)
+	baseName := filepath.Base(resolved)
+	if resolved == parentDir || baseName == "" || baseName == "." || baseName == string(filepath.Separator) {
+		return false
+	}
+	if i.isProtectedRootRel(parentDir, baseName) {
+		return false
+	}
+	return true
+}
+
 func hasTraversalSegment(p string) bool {
 	normalized := strings.ReplaceAll(p, "\\", "/")
 	for _, seg := range strings.Split(normalized, "/") {

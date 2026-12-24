@@ -1,6 +1,6 @@
 import type { FileContent, ProjectRef, Schemas } from "../gen/client.js";
 type ProjectKind = Schemas["ProjectKind"];
-import type { ZavodApi } from "../lib/api.js";
+import { ApiError, type ZavodApi } from "../lib/api.js";
 import {
   resolveTargetLine,
   type DiffMode,
@@ -8,7 +8,7 @@ import {
   type LineResolution,
 } from "../lib/diffFiles.js";
 import { isUsableFocusTarget } from "../lib/focus.js";
-import type { FileLinkCandidate } from "../lib/markdown.js";
+import type { FileLinkCandidate, FileLinkResolution } from "../lib/markdown.js";
 import {
   buildChangesScope,
   ChangesDiffStore,
@@ -93,6 +93,7 @@ export interface FileViewerState {
   readonly targetLine: FileLineTarget | null;
   readonly lineResolution: LineResolution | null;
   readonly ambiguousCandidates: readonly FileLinkCandidate[] | null;
+  readonly ambiguousFallback: boolean;
   readonly inFileQuery: string;
   readonly inFileMatchIndex: number;
   readonly preferCode: boolean;
@@ -134,6 +135,7 @@ const CLOSED_VIEWER_STATE: FileViewerState = Object.freeze({
   targetLine: null,
   lineResolution: null,
   ambiguousCandidates: null,
+  ambiguousFallback: false,
   inFileQuery: "",
   inFileMatchIndex: 0,
   preferCode: false,
@@ -401,6 +403,7 @@ export class InspectorStore {
 
   private readonly session: SessionStore;
   private readonly api: ZavodApi;
+  private resolveAbortController: AbortController | null = null;
   private readonly onProjectAttached?: (
     nodeId: string,
     canonicalPath: string,
@@ -735,16 +738,24 @@ export class InspectorStore {
     );
   }
 
+  private cancelResolveRequest(): void {
+    if (this.resolveAbortController) {
+      this.resolveAbortController.abort();
+      this.resolveAbortController = null;
+    }
+  }
+
   openAmbiguousFilePicker(
     nodeId: string,
     sessionId: string,
     requestedPath: string,
     candidates: readonly FileLinkCandidate[],
     triggerEl?: HTMLElement | null,
+    options?: { readonly fallback?: boolean },
   ): void {
+    this.cancelResolveRequest();
     this.viewerRequestSeq += 1;
     const generation = this.session.openGeneration;
-    const liveEpoch = this.getActiveNodeEpoch(nodeId, sessionId, generation);
 
     this.viewerTriggerEl = isUsableFocusTarget(triggerEl ?? null)
       ? (triggerEl ?? null)
@@ -758,12 +769,7 @@ export class InspectorStore {
       nodeId,
       sessionId,
       openGeneration: generation,
-      root: buildSessionRootIdentity(
-        nodeId,
-        liveEpoch,
-        sessionId,
-        this.session.session?.workspaceDir,
-      ),
+      root: null,
       fileKey: null,
       requestedPath,
       requestedRef: null,
@@ -775,10 +781,193 @@ export class InspectorStore {
       targetLine: null,
       lineResolution: null,
       ambiguousCandidates: [...candidates],
+      ambiguousFallback: Boolean(options?.fallback),
       inFileQuery: "",
       inFileMatchIndex: 0,
       preferCode: false,
     };
+  }
+
+  async resolveRelativeFile(
+    nodeId: string,
+    sessionId: string,
+    requestedPath: string,
+    line: number | null,
+    fallback: FileLinkResolution,
+    onSelectCandidate: (candidate: FileLinkCandidate, triggerEl: HTMLElement | null) => void,
+    triggerEl?: HTMLElement | null,
+  ): Promise<void> {
+    if (!this.api.resolveSessionFile) {
+      if (fallback.status === "resolved") {
+        onSelectCandidate(fallback.candidate, triggerEl ?? null);
+      } else if (fallback.status === "ambiguous") {
+        this.openAmbiguousFilePicker(
+          nodeId,
+          sessionId,
+          requestedPath,
+          fallback.candidates,
+          triggerEl,
+          { fallback: true },
+        );
+      }
+      return;
+    }
+
+    this.cancelResolveRequest();
+    const request = ++this.viewerRequestSeq;
+    const generation = this.session.openGeneration;
+    const controller = new AbortController();
+    this.resolveAbortController = controller;
+
+    this.viewerTriggerEl = isUsableFocusTarget(triggerEl ?? null)
+      ? (triggerEl ?? null)
+      : null;
+    this.viewerTriggerFileKey = null;
+    this.viewerTriggerFilePath = requestedPath;
+    this.viewerScrollTop = 0;
+
+    this.viewer = {
+      open: true,
+      nodeId,
+      sessionId,
+      openGeneration: generation,
+      root: null,
+      fileKey: null,
+      requestedPath,
+      requestedRef: null,
+      filePath: requestedPath,
+      loading: true,
+      error: null,
+      stale: false,
+      file: null,
+      targetLine: line ? { line } : null,
+      lineResolution: null,
+      ambiguousCandidates: null,
+      ambiguousFallback: false,
+      inFileQuery: "",
+      inFileMatchIndex: 0,
+      preferCode: false,
+    };
+
+    const isSameSessionAndViewer = (): boolean =>
+      request === this.viewerRequestSeq &&
+      this.viewer.open &&
+      this.viewer.nodeId === nodeId &&
+      this.viewer.sessionId === sessionId &&
+      this.viewer.openGeneration === generation &&
+      this.session.activeNodeId === nodeId &&
+      this.session.activeSessionId === sessionId &&
+      this.session.openGeneration === generation &&
+      this.session.session !== null;
+
+    try {
+      const res = await this.api.resolveSessionFile(
+        nodeId,
+        sessionId,
+        requestedPath,
+        controller.signal,
+      );
+      if (this.resolveAbortController === controller) {
+        this.resolveAbortController = null;
+      }
+      if (!isSameSessionAndViewer()) return;
+
+      const candidates: FileLinkCandidate[] = [];
+      for (const item of res.candidates) {
+        if (item.rootKind === "project") {
+          const itemCanonical = trimTrailingSlash(item.canonicalPath);
+          const proj = this.session.projects.find(
+            (p) =>
+              p.name === item.projectName &&
+              trimTrailingSlash(p.canonicalPath) === itemCanonical &&
+              (!item.bindingId || (p.bindingId ?? null) === item.bindingId),
+          );
+          if (!proj) continue;
+          candidates.push({
+            rootKind: "project",
+            projectName: proj.name,
+            bindingId: proj.bindingId ?? item.bindingId ?? null,
+            canonicalPath: trimTrailingSlash(item.canonicalPath),
+            addedAt: proj.addedAt ?? null,
+            fullPath: item.fullPath,
+            relativePath: item.relativePath,
+            line,
+          });
+        } else if (item.rootKind === "session") {
+          if (!this.session.session?.workspaceDir) continue;
+          candidates.push({
+            rootKind: "session",
+            projectName: null,
+            bindingId: null,
+            canonicalPath: trimTrailingSlash(item.canonicalPath),
+            addedAt: null,
+            fullPath: item.fullPath,
+            relativePath: item.relativePath,
+            line,
+          });
+        }
+      }
+
+      if (candidates.length === 1) {
+        onSelectCandidate(candidates[0]!, this.viewerTriggerEl);
+        return;
+      }
+      if (candidates.length > 1) {
+        this.viewer = {
+          ...this.viewer,
+          loading: false,
+          error: null,
+          ambiguousCandidates: candidates,
+          ambiguousFallback: false,
+        };
+        return;
+      }
+      this.viewer = {
+        ...this.viewer,
+        loading: false,
+        ambiguousCandidates: null,
+        ambiguousFallback: false,
+        error: `Файл «${requestedPath}» не найден в подключённых проектах и каталоге сессии.`,
+      };
+    } catch (err) {
+      if (this.resolveAbortController === controller) {
+        this.resolveAbortController = null;
+      }
+      if (controller.signal.aborted || !isSameSessionAndViewer()) return;
+
+      if (err instanceof ApiError && err.status === 501) {
+        if (fallback.status === "resolved") {
+          onSelectCandidate(fallback.candidate, this.viewerTriggerEl);
+          return;
+        }
+        if (fallback.status === "ambiguous") {
+          this.viewer = {
+            ...this.viewer,
+            loading: false,
+            error: null,
+            ambiguousCandidates: [...fallback.candidates],
+            ambiguousFallback: true,
+          };
+          return;
+        }
+        this.viewer = {
+          ...this.viewer,
+          loading: false,
+          ambiguousCandidates: null,
+          ambiguousFallback: false,
+          error: fallback.reason,
+        };
+        return;
+      }
+
+      this.viewer = {
+        ...this.viewer,
+        loading: false,
+        ambiguousCandidates: null,
+        ambiguousFallback: false,
+        error: err instanceof Error ? err.message : "Не удалось найти файл",
+      };
+    }
   }
 
   async openFile(
@@ -790,6 +979,7 @@ export class InspectorStore {
     filePath?: string,
     options?: OpenFileOptions,
   ): Promise<void> {
+    this.cancelResolveRequest();
     const request = ++this.viewerRequestSeq;
     const generation = this.session.openGeneration;
     const root = this.resolveRootIdentity(nodeId, sessionId, requestedPath, options?.root);
@@ -835,6 +1025,7 @@ export class InspectorStore {
       targetLine,
       lineResolution: null,
       ambiguousCandidates: null,
+      ambiguousFallback: false,
       inFileQuery: options?.inFileQuery ?? "",
       inFileMatchIndex: options?.inFileMatchIndex ?? 0,
       preferCode: Boolean(options?.preferCode),
@@ -915,7 +1106,14 @@ export class InspectorStore {
 
   async refreshOpenFile(): Promise<void> {
     const current = this.viewer;
-    if (!current.open || !current.nodeId || !current.sessionId || !current.root || current.ambiguousCandidates) {
+    if (
+      !current.open ||
+      !current.nodeId ||
+      !current.sessionId ||
+      !current.root ||
+      !current.fileKey ||
+      current.ambiguousCandidates
+    ) {
       return;
     }
     const activeNodeEpoch = this.getActiveNodeEpoch(
@@ -969,6 +1167,7 @@ export class InspectorStore {
   }
 
   closeFile(options?: { clearFocusTarget?: boolean }): void {
+    this.cancelResolveRequest();
     this.viewerRequestSeq += 1;
     this.viewerScrollTop = 0;
     if (options?.clearFocusTarget) {
@@ -1058,6 +1257,7 @@ export class InspectorStore {
     if (options?.nodeOnline === false) {
       // Cancel any in-flight read when disconnected and mark open file content stale.
       if (this.viewer.loading) {
+        this.cancelResolveRequest();
         this.viewerRequestSeq += 1;
         this.viewer = {
           ...this.viewer,

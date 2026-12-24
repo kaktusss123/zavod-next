@@ -2,6 +2,7 @@ import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import type { FileContent, NodeInfo, StreamEvent } from "../../gen/client.js";
+import { ApiError } from "../../lib/api.js";
 import { CommandIntake, type IntakeAddress } from "../../lib/commandIntake.svelte.js";
 import { resolveTargetLine } from "../../lib/diffFiles.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
@@ -580,6 +581,174 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       expect(readSessionFile).toHaveBeenLastCalledWith("node-local", "sess-1", "/tmp/session/demo.html");
     } finally {
       unmount(component);
+      geometry.restore();
+    }
+  });
+
+  it("resolves relative markdown links via server: opens unique match directly, filters picker to existing files, handles missing files, works with 1 project + sessionDir, and falls back on 501", async () => {
+    const geometry = installReadingGeometryMock();
+    const resolveSessionFile = vi.fn().mockImplementation(
+      async (_nodeId: string, _sessionId: string, path: string) => {
+        if (path === "tfvalidator-531.md") {
+          return {
+            path,
+            candidates: [
+              {
+                rootKind: "session" as const,
+                canonicalPath: "/tmp/session",
+                fullPath: "/tmp/session/tfvalidator-531.md",
+                relativePath: "tfvalidator-531.md",
+              },
+            ],
+          };
+        }
+        if (path === "README.md") {
+          return {
+            path,
+            candidates: [
+              {
+                rootKind: "project" as const,
+                projectName: "trino-instance",
+                bindingId: "bind-a",
+                canonicalPath: "/repos/trino-instance",
+                fullPath: "/repos/trino-instance/README.md",
+                relativePath: "README.md",
+              },
+              {
+                rootKind: "session" as const,
+                canonicalPath: "/tmp/session",
+                fullPath: "/tmp/session/README.md",
+                relativePath: "README.md",
+              },
+            ],
+          };
+        }
+        if (path === "legacy.md") {
+          throw new ApiError(501, "bad_request", "unsupported capability: legacy peer");
+        }
+        return { path, candidates: [] };
+      },
+    );
+    const readSessionFile = vi.fn().mockImplementation((_nodeId, _sessionId, path: string) =>
+      Promise.resolve({
+        path,
+        content: `content of ${path}`,
+        binary: false,
+        sizeBytes: 32,
+        truncated: false,
+      }),
+    );
+    const stores = createTestStores({ readSessionFile, resolveSessionFile });
+    activateSession(stores, [{
+      seq: 1,
+      sessionId: "sess-1",
+      streamId: "stream-root",
+      turnId: "t1",
+      createdAt: "2026-04-10T10:00:00Z",
+      payload: {
+        kind: "message",
+        role: "assistant",
+        text: "[Report](tfvalidator-531.md) · [Readme](README.md) · [Missing](missing.md) · [Legacy](legacy.md)",
+      },
+    }]);
+    stores.session.projects = [
+      {
+        name: "trino-instance",
+        canonicalPath: "/repos/trino-instance",
+        kind: "repo",
+        bindingId: "bind-a",
+        addedAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        name: "trino-lib",
+        canonicalPath: "/repos/trino-lib",
+        kind: "repo",
+        bindingId: "bind-b",
+        addedAt: "2026-01-01T00:00:00Z",
+      },
+    ];
+    const component = mount(App, {
+      target: host,
+      props: { stores, autoStart: false },
+    });
+    try {
+      await flushAll();
+      await settleFrames();
+      const links = host.querySelectorAll<HTMLAnchorElement>(".markdown-body a");
+      expect(links).toHaveLength(4);
+
+      // 1. Unique match in sessionDir -> opens directly without picker.
+      links[0].click();
+      await flushAll();
+      expect(resolveSessionFile).toHaveBeenCalledWith(
+        "node-local",
+        "sess-1",
+        "tfvalidator-531.md",
+        expect.any(AbortSignal),
+      );
+      expect(document.querySelector('[data-testid="file-viewer-ambiguous-picker"]')).toBeNull();
+      expect(stores.inspector.viewer.open).toBe(true);
+      expect(stores.inspector.viewer.requestedPath).toBe("/tmp/session/tfvalidator-531.md");
+      expect(stores.inspector.viewer.root?.rootKind).toBe("session");
+      expect(readSessionFile).toHaveBeenCalledWith(
+        "node-local",
+        "sess-1",
+        "/tmp/session/tfvalidator-531.md",
+      );
+
+      // 2. Multiple existing matches -> picker lists ONLY the 2 existing roots (not trino-lib).
+      stores.inspector.closeFile();
+      await flushAll();
+      links[1].click();
+      await flushAll();
+      const picker = document.querySelector('[data-testid="file-viewer-ambiguous-picker"]');
+      expect(picker).not.toBeNull();
+      expect(picker?.textContent).toContain("найден в нескольких корнях");
+      const candidateButtons = picker!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="file-viewer-candidate-btn"]',
+      );
+      expect(candidateButtons).toHaveLength(2);
+      expect(candidateButtons[0].textContent).toContain("/repos/trino-instance/README.md");
+      expect(candidateButtons[1].textContent).toContain("/tmp/session/README.md");
+      candidateButtons[0].click();
+      await flushAll();
+      expect(readSessionFile).toHaveBeenLastCalledWith(
+        "node-local",
+        "sess-1",
+        "/repos/trino-instance/README.md",
+      );
+
+      // 3. Missing file -> shows honest error instead of picker.
+      stores.inspector.closeFile();
+      await flushAll();
+      links[2].click();
+      await flushAll();
+      expect(document.querySelector('[data-testid="file-viewer-ambiguous-picker"]')).toBeNull();
+      expect(stores.inspector.viewer.error).toContain("missing.md");
+
+      // 4. Legacy 501 -> falls back to client picker with all 3 roots and legacy wording.
+      stores.inspector.closeFile();
+      await flushAll();
+      links[3].click();
+      await flushAll();
+      const legacyPicker = document.querySelector('[data-testid="file-viewer-ambiguous-picker"]');
+      expect(legacyPicker).not.toBeNull();
+      expect(legacyPicker?.textContent).toContain("соответствует нескольким разрешённым корням");
+      expect(
+        legacyPicker!.querySelectorAll('[data-testid="file-viewer-candidate-btn"]'),
+      ).toHaveLength(3);
+
+      // 5. Single project + sessionDir still resolves on the server so session-only files work.
+      stores.inspector.closeFile();
+      stores.session.projects = [stores.session.projects[0]!];
+      await flushAll();
+      links[0].click();
+      await flushAll();
+      expect(stores.inspector.viewer.requestedPath).toBe("/tmp/session/tfvalidator-531.md");
+      expect(stores.inspector.viewer.root?.rootKind).toBe("session");
+    } finally {
+      await unmount(component);
+      stores.destroy();
       geometry.restore();
     }
   });
