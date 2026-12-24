@@ -50,7 +50,7 @@
     installNotificationAudioUnlock,
     isPageInBackground,
   } from "./lib/backgroundNotifications.js";
-  import { changeRequestEditor, type ChangeRequestEdit, type ChangeRequestEditor } from "./lib/crq.js";
+  import { changeRequestEditor, storedChangeRequestUrl, type ChangeRequestEditor } from "./lib/crq.js";
   import {
     hasActiveDialogPopup,
     hasActivePermissionSurface,
@@ -159,7 +159,7 @@
   let settingsModalOpen = $state(false);
   let updatesModalOpen = $state(false);
   let feedPreviewTarget = $state<AttachmentPreviewTarget | null>(null);
-  let changeRequestEdit = $state.raw<ChangeRequestEdit | null>(null);
+  let changeRequestEdit = $state<symbol | null>(null);
   let feedPreviewTriggerEl: HTMLElement | null = null;
   let settingsInitialSection = $state<SettingsSectionId>("agents");
   let settingsInitialField = $state<string | null>(null);
@@ -1275,24 +1275,25 @@
   );
   setContext<ChangeRequestEditor>(changeRequestEditor, {
     get disabledReason() { return linkDisabledReason; },
-    open(edit) {
-      if (!linkDisabledReason) changeRequestEdit = edit;
-    },
+    unlink: (crq) => saveChangeRequestLink(storedChangeRequestUrl(crq), false),
   });
 
+  let latestLinkSave = 0;
   async function saveChangeRequestLink(url: string, linked: boolean): Promise<void> {
     const { activeNodeId, activeSessionId, openGeneration } = app.session;
     const edit = changeRequestEdit;
     const summary = activeSessionSummary;
-    if (!edit || linkDisabledReason || !activeNodeId || !activeSessionId || !app.api.setSessionChangeRequestLink) return;
+    if ((linked && !edit) || linkDisabledReason || !activeNodeId || !activeSessionId || !app.api.setSessionChangeRequestLink) return;
+    const save = ++latestLinkSave;
     const result = await app.api.setSessionChangeRequestLink(activeNodeId, activeSessionId, { url, linked });
-    if (changeRequestEdit !== edit || app.session.openGeneration !== openGeneration) return;
+    if (save !== latestLinkSave || app.session.openGeneration !== openGeneration) return;
+    if (linked && changeRequestEdit !== edit) return;
     // A new shell frame may have already published a newer complete list.
     if (summary === activeSessionSummary) {
       if (summary) summary.changeRequests = result.changeRequests;
       else activeChangeRequests = result.changeRequests;
     }
-    changeRequestEdit = null;
+    if (linked) changeRequestEdit = null;
   }
   let optimisticDispatchedByKey = $state<Record<string, OptimisticDispatchedEntry>>({});
   const optimisticDispatchedTimers: Record<string, ReturnType<typeof setTimeout>> =
@@ -2545,7 +2546,7 @@
         openUpdatesModal("canvas", null);
       } else if (item.commandId === "link_change_request") {
         if (!linkDisabledReason) {
-          changeRequestEdit = { trigger: null };
+          changeRequestEdit = Symbol();
         }
       }
       return;
@@ -3262,9 +3263,8 @@
 
 {#if changeRequestEdit}
   <ChangeRequestLinkDialog
-    edit={changeRequestEdit}
     disabledReason={linkDisabledReason}
-    onSave={saveChangeRequestLink}
+    onSave={(url) => saveChangeRequestLink(url, true)}
     onCancel={() => (changeRequestEdit = null)}
   />
 {/if}

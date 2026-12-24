@@ -1,27 +1,24 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
-  import { untrack } from "svelte";
-  import { changeRequestUrl, formatChangeRequestNumber, storedChangeRequestUrl, type ChangeRequestEdit } from "../../lib/crq.js";
+  import { changeRequestUrl } from "../../lib/crq.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import Button from "./Button.svelte";
 
   interface Props {
-    edit: ChangeRequestEdit;
     disabledReason: string | null;
-    onSave: (url: string, linked: boolean) => Promise<void>;
+    onSave: (url: string) => Promise<void>;
     onCancel: () => void;
   }
 
-  let { edit, disabledReason, onSave, onCancel }: Props = $props();
-  const unlink = $derived(edit.unlink ?? null);
-  let url = $state(untrack(() => unlink?.url ?? ""));
+  let { disabledReason, onSave, onCancel }: Props = $props();
+  let url = $state("");
   let pending = $state(false);
   let error = $state("");
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (pending || disabledReason) return;
-    const href = unlink ? storedChangeRequestUrl(unlink) : changeRequestUrl(url);
+    const href = changeRequestUrl(url);
     if (!href) {
       error = "Укажите ссылку на PR в GitHub или MR в GitLab.";
       return;
@@ -29,7 +26,7 @@
     error = "";
     pending = true;
     try {
-      await onSave(href, !unlink);
+      await onSave(href);
     } catch (err) {
       error = err instanceof Error ? err.message : "Не удалось сохранить связь. Попробуйте ещё раз.";
     } finally {
@@ -47,42 +44,30 @@
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         restoreFocusWithoutTooltip(
-          edit.trigger?.isConnected
-            ? edit.trigger
-            : document.querySelector<HTMLElement>(
-                '[data-testid="workspace-attach-toggle"], [data-testid="details-toggle-btn"]',
-              ),
+          document.querySelector<HTMLElement>(
+            '[data-testid="workspace-attach-toggle"], [data-testid="details-toggle-btn"]',
+          ),
         );
       }}
     >
       <form class="space-y-3" onsubmit={submit} novalidate>
         <Dialog.Title class="text-sm font-semibold [overflow-wrap:anywhere]">
-          {#if unlink}
-            Отвязать {unlink.repoPath} {formatChangeRequestNumber(unlink)} от сессии?
-          {:else}
-            Связать PR или MR с сессией
-          {/if}
+          Связать PR или MR с сессией
         </Dialog.Title>
-        {#if unlink}
-          <Dialog.Description class="text-sm text-text-secondary">
-            Связь исчезнет только в этой сессии. Сам запрос останется без изменений.
-          </Dialog.Description>
-        {:else}
-          <label class="block space-y-1.5 text-xs text-text-secondary">
-            <span>Ссылка на PR в GitHub или MR в GitLab</span>
-            <input
-              type="url"
-              required
-              bind:value={url}
-              oninput={() => (error = "")}
-              disabled={pending}
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="https://…"
-              class="block w-full rounded-md border border-border-default bg-bg-field px-2.5 py-2 text-sm text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
-            />
-          </label>
-        {/if}
+        <label class="block space-y-1.5 text-xs text-text-secondary">
+          <span>Ссылка на PR в GitHub или MR в GitLab</span>
+          <input
+            type="url"
+            required
+            bind:value={url}
+            oninput={() => (error = "")}
+            disabled={pending}
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://…"
+            class="block w-full rounded-md border border-border-default bg-bg-field px-2.5 py-2 text-sm text-text-primary focus-visible:outline-2 focus-visible:outline-focus-ring"
+          />
+        </label>
         {#if error || disabledReason}
           <div role="alert" class="text-xs text-status-danger-text [overflow-wrap:anywhere]">{disabledReason ?? error}</div>
         {/if}
@@ -91,7 +76,7 @@
             {pending ? "Закрыть" : "Отмена"}
           </Button>
           <Button type="submit" variant="primary" size="md" class="pointer-coarse:min-h-11" disabled={pending || !!disabledReason || !url.trim()}>
-            {pending ? "Сохранение…" : unlink ? "Отвязать" : "Связать"}
+            {pending ? "Сохранение…" : "Связать"}
           </Button>
         </div>
       </form>
