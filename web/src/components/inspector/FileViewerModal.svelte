@@ -129,6 +129,8 @@
   let dialogEl = $state<HTMLElement | null>(null);
   let closeButtonEl = $state<HTMLElement | null>(null);
   let expandButtonEl = $state<HTMLButtonElement | null>(null);
+  let copyPathButtonEl = $state<HTMLButtonElement | null>(null);
+  let copyPathErrorEl = $state<HTMLDivElement | null>(null);
   let desktopWidth = $state(900);
   let expanded = $state(false);
   let resizingOverlay = $state(false);
@@ -635,14 +637,30 @@
     expanded = !expanded;
   }
 
+  function restoreFocusAfterCopyErrorBanner(): void {
+    void tick().then(() => {
+      if (!open || !dialogEl?.isConnected) return;
+      restoreFocusWithoutTooltip(copyPathButtonEl ?? closeButtonEl ?? dialogEl);
+    });
+  }
+
   async function handleCopyPath(): Promise<void> {
     if (!canCopyPath) return;
     const targetPath = copyablePath;
+    const wasInErrorBanner = Boolean(
+      copyPathErrorEl &&
+        document.activeElement instanceof Node &&
+        copyPathErrorEl.contains(document.activeElement),
+    );
     const ok = await pathClipboard.copy(targetPath, PATH_COPY_KEY, {
       fallbackContainer: dialogEl,
     });
     if (ok) {
+      const hadError = pathCopyError;
       pathCopyError = false;
+      if (hadError && wasInErrorBanner) {
+        restoreFocusAfterCopyErrorBanner();
+      }
     } else if (
       open &&
       copyablePath === targetPath &&
@@ -653,8 +671,16 @@
   }
 
   function dismissPathCopyError(): void {
+    const wasInErrorBanner = Boolean(
+      copyPathErrorEl &&
+        document.activeElement instanceof Node &&
+        copyPathErrorEl.contains(document.activeElement),
+    );
     pathCopyError = false;
     pathClipboard.reset(PATH_COPY_KEY);
+    if (wasInErrorBanner) {
+      restoreFocusAfterCopyErrorBanner();
+    }
   }
 
   const inFileMatches = $derived.by<readonly InFileMatch[]>(() => {
@@ -1011,6 +1037,7 @@
             <Dialog.Title class="min-w-0 flex-1 font-mono text-[0.8125rem] [overflow-wrap:anywhere]">{#if displayPath.dir}<span class="text-text-muted">{displayPath.dir}</span>{/if}<strong class="font-semibold text-text-primary">{displayPath.name}</strong></Dialog.Title>
             {#if canCopyPath}
               <button
+                bind:this={copyPathButtonEl}
                 type="button"
                 data-testid="file-viewer-copy-path-btn"
                 data-copy-state={pathCopyStatus}
@@ -1218,6 +1245,7 @@
                   class="shrink-0"
                 >
                   <button
+                    bind:this={copyPathButtonEl}
                     type="button"
                     data-testid="file-viewer-copy-path-btn"
                     data-copy-state={pathCopyStatus}
@@ -1564,6 +1592,7 @@
 
       {#if pathCopyError && canCopyPath}
         <div
+          bind:this={copyPathErrorEl}
           role="alert"
           data-testid="file-viewer-copy-path-error"
           class="flex flex-wrap items-center justify-between gap-2 border-b border-status-danger/30 bg-status-danger-soft px-4 py-2 text-xs text-status-danger"

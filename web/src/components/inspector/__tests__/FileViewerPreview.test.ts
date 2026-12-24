@@ -718,114 +718,119 @@ describe("FileViewerModal preview, fullscreen, and download", () => {
     vi.useFakeTimers();
     const originalClipboard = navigator.clipboard;
     const originalExecCommand = document.execCommand;
-    const writeText = vi
-      .fn<(text: string) => Promise<void>>()
-      .mockRejectedValueOnce(new Error("Permission denied"))
-      .mockResolvedValueOnce(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
-    document.execCommand = vi.fn().mockReturnValue(false);
-
-    const fullPath = "/Users/dev/.zavod-next/sessions/s1/recording.mp4";
-    const mounted = mount(FileViewerModal, {
-      target: host,
-      props: {
-        open: true,
-        loading: false,
-        error: "Файл недоступен",
-        file: null,
-        requestedPath: fullPath,
-        isPhone: true,
-        onClose: vi.fn(),
-      },
-    });
-
     try {
-      await flushAll();
-      // Even on load error and phone layout, copy button stays available with 44x44 touch target.
-      const copyBtn = document.querySelector<HTMLButtonElement>(
-        '[data-testid="file-viewer-copy-path-btn"]',
-      )!;
-      expect(copyBtn).not.toBeNull();
-      expect(copyBtn.className).toContain("h-11");
-      expect(copyBtn.className).toContain("w-11");
+      const writeText = vi
+        .fn<(text: string) => Promise<void>>()
+        .mockRejectedValueOnce(new Error("Permission denied"))
+        .mockResolvedValueOnce(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+      document.execCommand = vi.fn().mockReturnValue(false);
 
-      copyBtn.click();
-      await flushAll();
+      const fullPath = "/Users/dev/.zavod-next/sessions/s1/recording.mp4";
+      const mounted = mount(FileViewerModal, {
+        target: host,
+        props: {
+          open: true,
+          loading: false,
+          error: "Файл недоступен",
+          file: null,
+          requestedPath: fullPath,
+          isPhone: true,
+          onClose: vi.fn(),
+        },
+      });
 
-      expect(copyBtn.dataset.copyState).toBe("error");
-      const errBanner = document.querySelector<HTMLElement>(
-        '[data-testid="file-viewer-copy-path-error"]',
-      );
-      expect(errBanner).not.toBeNull();
-      expect(
-        errBanner?.querySelector('[data-testid="file-viewer-copy-path-fallback"]')?.textContent,
-      ).toBe(fullPath);
+      try {
+        await flushAll();
+        // Even on load error and phone layout, copy button stays available with 44x44 touch target.
+        const copyBtn = document.querySelector<HTMLButtonElement>(
+          '[data-testid="file-viewer-copy-path-btn"]',
+        )!;
+        expect(copyBtn).not.toBeNull();
+        expect(copyBtn.className).toContain("h-11");
+        expect(copyBtn.className).toContain("w-11");
 
-      // Recovery banner remains visible after the 2000ms button-icon reset so user can select manually.
-      vi.advanceTimersByTime(2500);
-      await flushAll();
-      expect(copyBtn.dataset.copyState).toBe("idle");
-      expect(
-        document.querySelector('[data-testid="file-viewer-copy-path-error"]'),
-      ).not.toBeNull();
+        copyBtn.click();
+        await flushAll();
 
-      // Retry succeeds and clears the error banner.
-      const retryBtn = errBanner?.querySelector<HTMLButtonElement>("button");
-      retryBtn?.click();
-      await flushAll();
-      expect(copyBtn.dataset.copyState).toBe("copied");
-      expect(
-        document.querySelector('[data-testid="file-viewer-copy-path-error"]'),
-      ).toBeNull();
+        expect(copyBtn.dataset.copyState).toBe("error");
+        const errBanner = document.querySelector<HTMLElement>(
+          '[data-testid="file-viewer-copy-path-error"]',
+        );
+        expect(errBanner).not.toBeNull();
+        expect(
+          errBanner?.querySelector('[data-testid="file-viewer-copy-path-fallback"]')?.textContent,
+        ).toBe(fullPath);
+
+        // Recovery banner remains visible after the 2000ms button-icon reset so user can select manually.
+        vi.advanceTimersByTime(2500);
+        await flushAll();
+        expect(copyBtn.dataset.copyState).toBe("idle");
+        expect(
+          document.querySelector('[data-testid="file-viewer-copy-path-error"]'),
+        ).not.toBeNull();
+
+        // Retry succeeds, clears the error banner, and restores focus to the copy button.
+        const retryBtn = errBanner?.querySelector<HTMLButtonElement>("button");
+        retryBtn?.focus();
+        retryBtn?.click();
+        await flushAll();
+        expect(copyBtn.dataset.copyState).toBe("copied");
+        expect(
+          document.querySelector('[data-testid="file-viewer-copy-path-error"]'),
+        ).toBeNull();
+        expect(document.activeElement).toBe(copyBtn);
+      } finally {
+        await unmount(mounted);
+      }
+
+      // Ambiguous candidates state hides the copy button until a concrete root is chosen.
+      const mountedAmbiguous = mount(FileViewerModal, {
+        target: host,
+        props: {
+          open: true,
+          loading: false,
+          error: null,
+          file: null,
+          requestedPath: "README.md",
+          ambiguousCandidates: [
+            {
+              fullPath: "/repos/a/README.md",
+              relativePath: "README.md",
+              rootKind: "project",
+              projectName: "a",
+              bindingId: "bind-a",
+              canonicalPath: "/repos/a",
+              addedAt: "2026-01-01T00:00:00Z",
+              line: null,
+            },
+            {
+              fullPath: "/repos/b/README.md",
+              relativePath: "README.md",
+              rootKind: "project",
+              projectName: "b",
+              bindingId: "bind-b",
+              canonicalPath: "/repos/b",
+              addedAt: "2026-01-01T00:00:00Z",
+              line: null,
+            },
+          ],
+          onClose: vi.fn(),
+        },
+      });
+
+      try {
+        await flushAll();
+        expect(
+          document.querySelector('[data-testid="file-viewer-copy-path-btn"]'),
+        ).toBeNull();
+      } finally {
+        await unmount(mountedAmbiguous);
+      }
     } finally {
-      await unmount(mounted);
-    }
-
-    // Ambiguous candidates state hides the copy button until a concrete root is chosen.
-    const mountedAmbiguous = mount(FileViewerModal, {
-      target: host,
-      props: {
-        open: true,
-        loading: false,
-        error: null,
-        file: null,
-        requestedPath: "README.md",
-        ambiguousCandidates: [
-          {
-            fullPath: "/repos/a/README.md",
-            relativePath: "README.md",
-            rootKind: "project",
-            projectName: "a",
-            bindingId: "bind-a",
-            canonicalPath: "/repos/a",
-            addedAt: "2026-01-01T00:00:00Z",
-            line: null,
-          },
-          {
-            fullPath: "/repos/b/README.md",
-            relativePath: "README.md",
-            rootKind: "project",
-            projectName: "b",
-            bindingId: "bind-b",
-            canonicalPath: "/repos/b",
-            addedAt: "2026-01-01T00:00:00Z",
-            line: null,
-          },
-        ],
-        onClose: vi.fn(),
-      },
-    });
-
-    try {
-      await flushAll();
-      expect(
-        document.querySelector('[data-testid="file-viewer-copy-path-btn"]'),
-      ).toBeNull();
-    } finally {
-      await unmount(mountedAmbiguous);
       Object.defineProperty(navigator, "clipboard", {
         value: originalClipboard,
         configurable: true,
