@@ -308,6 +308,12 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 		}
 
 		nowStr := formatTime(now)
+		updatedAt := nowStr
+		if cmd.IsSnoozeAckOnly() {
+			// Acknowledging a due snooze reminder on session open must not
+			// bump updated_at and re-sort the session to the top of the list.
+			updatedAt = formatTime(current.UpdatedAt)
+		}
 		affected, err := q.UpdateSessionMeta(ctx, db.UpdateSessionMetaParams{
 			Title:          current.Title,
 			TitleManual:    boolToInt64(current.TitleManual),
@@ -316,7 +322,7 @@ func (s *Store) PatchSession(ctx context.Context, cmd domain.PatchSessionCmd) (d
 			ServiceTier:    current.ServiceTier,
 			PermissionMode: current.PermissionMode,
 			ArchivedAt:     ptrTimeToNull(current.ArchivedAt),
-			UpdatedAt:      nowStr,
+			UpdatedAt:      updatedAt,
 			ID:             cmd.SessionID,
 		})
 		if err != nil {

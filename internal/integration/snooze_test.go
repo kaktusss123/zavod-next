@@ -55,6 +55,7 @@ func TestEngineSnoozeWakeLoopPublishesShellDelta(t *testing.T) {
 		t.Fatalf("PatchSession(timed snooze): %v", err)
 	}
 
+	var wokenUpdatedAt time.Time
 	sawSnoozed := false
 	sawWoken := false
 	deadline := time.After(3 * time.Second)
@@ -69,6 +70,7 @@ func TestEngineSnoozeWakeLoopPublishesShellDelta(t *testing.T) {
 					sawSnoozed = true
 				} else if sawSnoozed && u.SnoozeWokenAt != nil && u.SnoozeWokenAt.UnixMilli() == until.UnixMilli() {
 					sawWoken = true
+					wokenUpdatedAt = u.UpdatedAt
 				}
 			}
 		case <-deadline:
@@ -82,6 +84,34 @@ func TestEngineSnoozeWakeLoopPublishesShellDelta(t *testing.T) {
 	}
 	if sess.SnoozedUntil != nil || sess.SnoozeIndefinite {
 		t.Fatalf("expected persisted session to be woken, got %+v", sess)
+	}
+
+	// Acknowledging the wake reminder publishes a shell.delta that clears
+	// SnoozeWokenAt while keeping UpdatedAt unchanged.
+	time.Sleep(15 * time.Millisecond)
+	ackUntil := until.Truncate(time.Millisecond)
+	if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: sid,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeAck, Until: &ackUntil},
+	}); err != nil {
+		t.Fatalf("PatchSession(ack): %v", err)
+	}
+	sawAck := false
+	ackDeadline := time.After(3 * time.Second)
+	for !sawAck {
+		select {
+		case delta := <-sub.Events():
+			for _, u := range delta.Upserts {
+				if u.ID == sid && u.SnoozeWokenAt == nil {
+					if !u.UpdatedAt.Equal(wokenUpdatedAt) {
+						t.Fatalf("ack shell.delta UpdatedAt = %v, want preserved %v", u.UpdatedAt, wokenUpdatedAt)
+					}
+					sawAck = true
+				}
+			}
+		case <-ackDeadline:
+			t.Fatalf("timed out waiting for shell.delta acknowledging snooze wake")
+		}
 	}
 
 	// Verify IntakePatch command applies indefinite snooze and unsnooze via AcceptCommand.
