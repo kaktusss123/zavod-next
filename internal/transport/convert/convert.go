@@ -794,21 +794,29 @@ func HarnessLaunchConfigFromAPI(req api.UpdateHarnessLaunchConfigRequest) domain
 }
 
 func ChangeRequestToAPI(c domain.ChangeRequest) api.ChangeRequest {
+	// Older clients know only pending and have no icon for manual states.
+	state := api.ChangeRequestCIState(c.CIState)
+	var manual *api.ChangeRequestCiManualState
+	if m := api.ChangeRequestCiManualState(c.CIState); m.Valid() {
+		manual = &m
+		state = api.ChangeRequestCIState(domain.ChangeRequestCIStatePending)
+	}
 	return api.ChangeRequest{
-		Provider:    api.ForgeProvider(c.Provider),
-		Host:        c.Host,
-		RepoPath:    c.RepoPath,
-		Number:      int32(c.Number),
-		ProjectName: strPtr(c.ProjectName),
-		Branch:      strPtr(c.Branch),
-		Title:       strPtr(c.Title),
-		Url:         c.URL,
-		State:       api.ChangeRequestState(c.State),
-		CiState:     api.ChangeRequestCIState(c.CIState),
-		CiUrl:       strPtr(c.CIURL),
-		CiRunId:     strPtr(c.CIRunID),
-		Source:      api.ChangeRequestSource(c.Source),
-		UpdatedAt:   c.UpdatedAt,
+		Provider:      api.ForgeProvider(c.Provider),
+		Host:          c.Host,
+		RepoPath:      c.RepoPath,
+		Number:        int32(c.Number),
+		ProjectName:   strPtr(c.ProjectName),
+		Branch:        strPtr(c.Branch),
+		Title:         strPtr(c.Title),
+		Url:           c.URL,
+		State:         api.ChangeRequestState(c.State),
+		CiState:       state,
+		CiManualState: manual,
+		CiUrl:         strPtr(c.CIURL),
+		CiRunId:       strPtr(c.CIRunID),
+		Source:        api.ChangeRequestSource(c.Source),
+		UpdatedAt:     c.UpdatedAt,
 	}
 }
 

@@ -3248,6 +3248,11 @@ export interface components {
             url: string;
             state: components["schemas"]["ChangeRequestState"];
             ciState: components["schemas"]["ChangeRequestCIState"];
+            /**
+             * @description Refines pending for pipelines waiting for manual action. Plain manual means job results are unavailable.
+             * @enum {string}
+             */
+            ciManualState?: "manual" | "manual_clean" | "manual_warning";
             ciUrl?: string;
             ciRunId?: string;
             source: components["schemas"]["ChangeRequestSource"];

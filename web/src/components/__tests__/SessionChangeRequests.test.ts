@@ -62,6 +62,32 @@ const openLink = async (url: string) => {
 };
 
 describe("session change request links", () => {
+  it.each([
+    ["manual_clean", "text-status-running", "ошибок нет"],
+    ["manual_warning", "text-status-warning", "есть ошибки"],
+    ["manual", "text-text-secondary", "результаты проверок недоступны"],
+  ] as const)("shows a static gear for %s in the sidebar and pipeline link", async (ciManualState, color, detail) => {
+    const view = render();
+    try {
+      await flushAll();
+      const ciUrl = "https://git.example/org/repo/-/pipelines/42";
+      view.updateSummary({ ...view.summary, changeRequests: [{
+        ...pr, provider: "gitlab", host: "git.example", ciState: "pending", ciManualState, ciUrl,
+      }] });
+      await flushAll();
+      const link = document.querySelector('a.zavod-crq-ci-link');
+      expect(link?.getAttribute("href")).toBe(ciUrl);
+      for (const target of [sidebar(), link]) {
+        expect(target?.getAttribute("aria-label")).toContain("Ожидает ручного запуска · " + detail);
+        const gear = target?.querySelector('[data-icon="settings"]');
+        expect(gear?.closest("." + color)).toBeTruthy();
+        expect(gear?.closest(".animate-spin")).toBeNull();
+      }
+    } finally {
+      await view.destroy();
+    }
+  });
+
   it("anchors unlink confirmation to its button and keeps cancellation local", async () => {
     const setSessionChangeRequestLink = vi.fn().mockRejectedValueOnce(new Error("Нет доступа"))
       .mockResolvedValueOnce({ changeRequests: [] });

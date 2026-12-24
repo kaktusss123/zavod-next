@@ -308,8 +308,7 @@ func hasActiveChangeRequest(items []domain.ChangeRequest) bool {
 		if c.State == domain.ChangeRequestStateOpen ||
 			c.State == domain.ChangeRequestStateDraft ||
 			c.State == domain.ChangeRequestStateUnknown ||
-			c.CIState == domain.ChangeRequestCIStateRunning ||
-			c.CIState == domain.ChangeRequestCIStatePending {
+			c.CIState.IsActive() {
 			return true
 		}
 	}

@@ -6493,6 +6493,10 @@ components:
           $ref: '#/components/schemas/ChangeRequestState'
         ciState:
           $ref: '#/components/schemas/ChangeRequestCIState'
+        ciManualState:
+          description: Refines pending for pipelines waiting for manual action. Plain manual means job results are unavailable.
+          type: string
+          enum: [manual, manual_clean, manual_warning]
         ciUrl:
           type: string
         ciRunId:

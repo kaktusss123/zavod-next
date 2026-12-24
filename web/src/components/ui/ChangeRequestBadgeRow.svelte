@@ -4,6 +4,7 @@
     CHANGE_REQUEST_CI_LABELS,
     CHANGE_REQUEST_STATE_LABELS,
     crqCIColorClass,
+    displayCIState,
     crqStateColorClass,
     formatChangeRequestNumber,
     formatProviderDisplayName,
@@ -12,6 +13,7 @@
   } from "../../lib/crq.js";
   import ForgeMark from "./ForgeMark.svelte";
   import Icon from "./Icon.svelte";
+  import Tooltip from "./Tooltip.svelte";
 
   interface Props {
     crq: ChangeRequest;
@@ -26,14 +28,15 @@
   const numberLabel = $derived(formatChangeRequestNumber(crq));
   const providerName = $derived(formatProviderDisplayName(crq.provider));
   const stateLabel = $derived(CHANGE_REQUEST_STATE_LABELS[crq.state]);
-  const ciLabel = $derived(CHANGE_REQUEST_CI_LABELS[crq.ciState]);
+  const ciState = $derived(displayCIState(crq));
+  const ciLabel = $derived(CHANGE_REQUEST_CI_LABELS[ciState]);
   const prAria = $derived(
     `${providerName} ${crq.repoPath} ${numberLabel} · ${stateLabel}${crq.title ? ` · ${crq.title}` : ""} · новая вкладка`,
   );
   const ciAria = $derived(
     `${providerName} ${numberLabel} · CI · ${ciLabel}${ciHref ? ` · Открыть запуск${crq.ciRunId ? ` #${crq.ciRunId}` : ""} в новой вкладке` : ""}`,
   );
-  const showCI = $derived((crq.ciState !== "unknown" && crq.ciState !== "none") || Boolean(ciHref));
+  const showCI = $derived((ciState !== "unknown" && ciState !== "none") || Boolean(ciHref));
 </script>
 
 <span
@@ -68,37 +71,39 @@
   </span>
 
   {#if showCI}
-    {#if ciHref}
-      <a
-        href={ciHref}
-        target="_blank"
-        rel="noopener noreferrer"
-        aria-label={ciAria}
-        onclick={(e) => e.stopPropagation()}
-        class="zavod-crq-ci-link group/ci inline-flex shrink-0 items-center justify-end text-xs leading-none no-underline {crqCIColorClass(crq.ciState)}"
-      >
-        <span class="zavod-crq-ci-label inline-flex items-center gap-1 rounded-sm px-1 py-0.5 whitespace-nowrap group-hover/ci:bg-bg-hover group-hover/ci:underline group-hover/ci:underline-offset-[3px]">
+    <Tooltip text={ciLabel} placement="top">
+      {#if ciHref}
+        <a
+          href={ciHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={ciAria}
+          onclick={(e) => e.stopPropagation()}
+          class="zavod-crq-ci-link group/ci inline-flex shrink-0 items-center justify-end text-xs leading-none no-underline {crqCIColorClass(ciState)}"
+        >
+          <span class="zavod-crq-ci-label inline-flex items-center gap-1 rounded-sm px-1 py-0.5 whitespace-nowrap group-hover/ci:bg-bg-hover group-hover/ci:underline group-hover/ci:underline-offset-[3px]">
+            <Icon
+              name={CHANGE_REQUEST_CI_ICONS[ciState]}
+              size={12}
+              class={ciState === "running" ? "animate-spin" : ""}
+            />
+            <span>CI</span>
+          </span>
+        </a>
+      {:else}
+        <span
+          aria-label={ciAria}
+          class="inline-flex shrink-0 items-center gap-1 text-xs leading-none whitespace-nowrap {crqCIColorClass(ciState)}"
+        >
           <Icon
-            name={CHANGE_REQUEST_CI_ICONS[crq.ciState]}
+            name={CHANGE_REQUEST_CI_ICONS[ciState]}
             size={12}
-            class={crq.ciState === "running" ? "animate-spin" : ""}
+            class={ciState === "running" ? "animate-spin" : ""}
           />
           <span>CI</span>
         </span>
-      </a>
-    {:else}
-      <span
-        aria-label={ciAria}
-        class="inline-flex shrink-0 items-center gap-1 text-xs leading-none whitespace-nowrap {crqCIColorClass(crq.ciState)}"
-      >
-        <Icon
-          name={CHANGE_REQUEST_CI_ICONS[crq.ciState]}
-          size={12}
-          class={crq.ciState === "running" ? "animate-spin" : ""}
-        />
-        <span>CI</span>
-      </span>
-    {/if}
+      {/if}
+    </Tooltip>
   {/if}
 </span>
 

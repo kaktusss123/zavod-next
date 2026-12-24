@@ -160,6 +160,27 @@ func (e CapabilitiesAvailability) Valid() bool {
 	}
 }
 
+// Defines values for ChangeRequestCiManualState.
+const (
+	ChangeRequestCiManualStateManual        ChangeRequestCiManualState = "manual"
+	ChangeRequestCiManualStateManualClean   ChangeRequestCiManualState = "manual_clean"
+	ChangeRequestCiManualStateManualWarning ChangeRequestCiManualState = "manual_warning"
+)
+
+// Valid indicates whether the value is a known member of the ChangeRequestCiManualState enum.
+func (e ChangeRequestCiManualState) Valid() bool {
+	switch e {
+	case ChangeRequestCiManualStateManual:
+		return true
+	case ChangeRequestCiManualStateManualClean:
+		return true
+	case ChangeRequestCiManualStateManualWarning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ChangeRequestCIState.
 const (
 	ChangeRequestCIStateCancelled ChangeRequestCIState = "cancelled"
@@ -2786,21 +2807,27 @@ type CapabilitiesAvailability string
 
 // ChangeRequest defines model for ChangeRequest.
 type ChangeRequest struct {
-	Branch      *string              `json:"branch,omitempty"`
-	CiRunId     *string              `json:"ciRunId,omitempty"`
-	CiState     ChangeRequestCIState `json:"ciState"`
-	CiUrl       *string              `json:"ciUrl,omitempty"`
-	Host        string               `json:"host"`
-	Number      int32                `json:"number"`
-	ProjectName *string              `json:"projectName,omitempty"`
-	Provider    ForgeProvider        `json:"provider"`
-	RepoPath    string               `json:"repoPath"`
-	Source      ChangeRequestSource  `json:"source"`
-	State       ChangeRequestState   `json:"state"`
-	Title       *string              `json:"title,omitempty"`
-	UpdatedAt   time.Time            `json:"updatedAt"`
-	Url         string               `json:"url"`
+	Branch *string `json:"branch,omitempty"`
+
+	// CiManualState Refines pending for pipelines waiting for manual action. Plain manual means job results are unavailable.
+	CiManualState *ChangeRequestCiManualState `json:"ciManualState,omitempty"`
+	CiRunId       *string                     `json:"ciRunId,omitempty"`
+	CiState       ChangeRequestCIState        `json:"ciState"`
+	CiUrl         *string                     `json:"ciUrl,omitempty"`
+	Host          string                      `json:"host"`
+	Number        int32                       `json:"number"`
+	ProjectName   *string                     `json:"projectName,omitempty"`
+	Provider      ForgeProvider               `json:"provider"`
+	RepoPath      string                      `json:"repoPath"`
+	Source        ChangeRequestSource         `json:"source"`
+	State         ChangeRequestState          `json:"state"`
+	Title         *string                     `json:"title,omitempty"`
+	UpdatedAt     time.Time                   `json:"updatedAt"`
+	Url           string                      `json:"url"`
 }
+
+// ChangeRequestCiManualState Refines pending for pipelines waiting for manual action. Plain manual means job results are unavailable.
+type ChangeRequestCiManualState string
 
 // ChangeRequestCIState defines model for ChangeRequestCIState.
 type ChangeRequestCIState string

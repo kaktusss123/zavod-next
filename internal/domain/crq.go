@@ -41,15 +41,28 @@ const (
 type ChangeRequestCIState string
 
 const (
-	ChangeRequestCIStatePassed    ChangeRequestCIState = "passed"
-	ChangeRequestCIStateFailed    ChangeRequestCIState = "failed"
-	ChangeRequestCIStateRunning   ChangeRequestCIState = "running"
-	ChangeRequestCIStatePending   ChangeRequestCIState = "pending"
-	ChangeRequestCIStateCancelled ChangeRequestCIState = "cancelled"
-	ChangeRequestCIStateSkipped   ChangeRequestCIState = "skipped"
-	ChangeRequestCIStateNone      ChangeRequestCIState = "none"
-	ChangeRequestCIStateUnknown   ChangeRequestCIState = "unknown"
+	ChangeRequestCIStatePassed        ChangeRequestCIState = "passed"
+	ChangeRequestCIStateFailed        ChangeRequestCIState = "failed"
+	ChangeRequestCIStateRunning       ChangeRequestCIState = "running"
+	ChangeRequestCIStatePending       ChangeRequestCIState = "pending"
+	ChangeRequestCIStateManual        ChangeRequestCIState = "manual"
+	ChangeRequestCIStateManualClean   ChangeRequestCIState = "manual_clean"
+	ChangeRequestCIStateManualWarning ChangeRequestCIState = "manual_warning"
+	ChangeRequestCIStateCancelled     ChangeRequestCIState = "cancelled"
+	ChangeRequestCIStateSkipped       ChangeRequestCIState = "skipped"
+	ChangeRequestCIStateNone          ChangeRequestCIState = "none"
+	ChangeRequestCIStateUnknown       ChangeRequestCIState = "unknown"
 )
+
+func (s ChangeRequestCIState) IsActive() bool {
+	switch s {
+	case ChangeRequestCIStatePending, ChangeRequestCIStateRunning,
+		ChangeRequestCIStateManual, ChangeRequestCIStateManualClean, ChangeRequestCIStateManualWarning:
+		return true
+	default:
+		return false
+	}
+}
 
 type ChangeRequestSource string
 
