@@ -843,6 +843,16 @@ it("renders redesigned discussion watch card with clickable MR link, exact trigg
         reviewUrl: mrUrl,
         versions: [{ id: "c2", state: "COMMENTED" }],
       },
+      {
+        seq: 39,
+        ruleId: "evicted-discussion",
+        reason: "Архивное правило с CI",
+        outcome: "changed",
+        checkedAt: "2027-01-01T07:00:00Z",
+        dueAt: "2027-01-01T07:00:00Z",
+        reviewUrl: mrUrl,
+        versions: [{ id: "ci:gl:p0", state: "CI_FAILED" }],
+      },
     ];
     component.showResult(42);
     await flushAll();
@@ -865,6 +875,10 @@ it("renders redesigned discussion watch card with clickable MR link, exact trigg
     const commentsOnlyBadge = commentsOnlyCard.querySelector("h4")?.nextElementSibling;
     expect(commentsOnlyBadge?.textContent?.trim()).toBe("Обсуждение");
     expect(commentsOnlyBadge?.className).toContain("text-text-secondary");
+    const evictedCiCard = reopened.querySelector("#schedule-result-39")!;
+    const evictedCiBadge = evictedCiCard.querySelector("h4")?.nextElementSibling;
+    expect(evictedCiBadge?.textContent?.trim()).toBe("Сбой CI");
+    expect(evictedCiBadge?.className).toContain("text-status-danger-text");
   } finally {
     await unmount(component);
   }

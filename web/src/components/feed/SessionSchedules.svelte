@@ -288,14 +288,12 @@
     isDiscussion: boolean,
   ): { label: string; tone: "danger" | "warning" | "neutral" } {
     if (result.outcome === "changed") {
-      if (isDiscussion) {
-        const versions = result.versions ?? [];
-        const hasCI = versions.some((v) => v.state === "CI_FAILED");
-        const hasComments = versions.some((v) => v.state !== "CI_FAILED");
-        if (hasCI && !hasComments) return { label: "Сбой CI", tone: "danger" };
-        if (hasCI && hasComments) return { label: "Обсуждение и CI", tone: "warning" };
-        return { label: "Обсуждение", tone: "neutral" };
-      }
+      const versions = result.versions ?? [];
+      const hasCI = versions.some((v) => v.state === "CI_FAILED");
+      const hasComments = versions.some((v) => v.state !== "CI_FAILED");
+      if (hasCI && !hasComments) return { label: "Сбой CI", tone: "danger" };
+      if (hasCI && hasComments) return { label: "Обсуждение и CI", tone: "warning" };
+      if (isDiscussion) return { label: "Обсуждение", tone: "neutral" };
       return { label: "Новое ревью", tone: "neutral" };
     }
     if (result.outcome === "unavailable" && !result.startedAt) {

@@ -283,6 +283,7 @@
     try {
       const res = await app.api.getNodeSettings!(nodeId);
       if (gen !== remoteTriggerSettingsGen) return;
+      if (remoteTriggerSettings[nodeId]?.nodeEpoch !== epoch) return;
       remoteTriggerSettings = {
         ...remoteTriggerSettings,
         [nodeId]: {

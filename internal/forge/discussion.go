@@ -65,7 +65,7 @@ const glDiscussionQuery = `query($repo:ID!, $number:String!) {
   path: fullPath
   item: mergeRequest(iid:$number) {
    iid head: diffHeadSha state
-   headPipeline { id sha status finishedAt }
+   headPipeline { id status finishedAt }
    comments: notes(first:100) {
     pageInfo { hasNextPage }
     nodes {
@@ -122,7 +122,6 @@ type ghCommitNode struct {
 
 type glPipeline struct {
 	ID         string     `json:"id"`
-	SHA        string     `json:"sha"`
 	Status     string     `json:"status"`
 	FinishedAt *time.Time `json:"finishedAt"`
 }
@@ -351,8 +350,10 @@ func (r discussionResponse) snapshot(target domain.ChangeRequest) (domain.Source
 		}
 	}
 	if target.Provider == domain.ForgeProviderGitLab {
-		if p := item.HeadPipeline; p != nil && strings.EqualFold(p.Status, "FAILED") &&
-			(p.SHA == "" || strings.EqualFold(p.SHA, item.Head)) {
+		// MergeRequest.headPipeline is already scoped by GitLab to the current MR
+		// (including Merged Results Pipelines / Merge Trains whose merge-commit SHA
+		// differs from diffHeadSha). Seen deduplicates already-observed failures.
+		if p := item.HeadPipeline; p != nil && strings.EqualFold(p.Status, "FAILED") {
 			if p.ID == "" {
 				return empty, errDiscussion
 			}

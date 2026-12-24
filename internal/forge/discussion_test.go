@@ -259,12 +259,11 @@ func TestDiscussionSnapshotGitLabCI(t *testing.T) {
 	}
 	c.knownGitLab["git.example"] = struct{}{}
 
-	// RUNNING, SUCCESS, null, and mismatched SHA emit nothing.
+	// RUNNING, SUCCESS, and null emit nothing.
 	for _, pipeline := range []string{
 		`null`,
-		`{"id":"gid://gitlab/Ci::Pipeline/10","sha":"` + head + `","status":"RUNNING","finishedAt":null}`,
-		`{"id":"gid://gitlab/Ci::Pipeline/10","sha":"` + head + `","status":"SUCCESS","finishedAt":"2026-01-01T00:01:00Z"}`,
-		`{"id":"gid://gitlab/Ci::Pipeline/10","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"FAILED","finishedAt":"2026-01-01T00:01:00Z"}`,
+		`{"id":"gid://gitlab/Ci::Pipeline/10","status":"RUNNING","finishedAt":null}`,
+		`{"id":"gid://gitlab/Ci::Pipeline/10","status":"SUCCESS","finishedAt":"2026-01-01T00:01:00Z"}`,
 	} {
 		reply = makeResp(pipeline)
 		snap, err := c.DiscussionSnapshot(t.Context(), target)
@@ -273,8 +272,9 @@ func TestDiscussionSnapshotGitLabCI(t *testing.T) {
 		}
 	}
 
-	// FAILED pipeline emits stable ID including finishedAt, and a retry updating finishedAt produces a new ID.
-	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/10","sha":"` + head + `","status":"FAILED","finishedAt":"2026-01-01T00:05:00Z"}`)
+	// FAILED pipeline (including Merged Results Pipelines / Merge Trains whose merge commit SHA differs from diffHeadSha)
+	// emits a stable ID including finishedAt, and a retry updating finishedAt produces a new ID.
+	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/10","status":"FAILED","finishedAt":"2026-01-01T00:05:00Z"}`)
 	snap1, err := c.DiscussionSnapshot(t.Context(), target)
 	if err != nil || len(snap1.Versions) != 1 || len(snap1.Published) != 1 {
 		t.Fatalf("failed pipeline got %+v %v", snap1, err)
@@ -287,16 +287,16 @@ func TestDiscussionSnapshotGitLabCI(t *testing.T) {
 		t.Fatalf("unexpected text: %q", snap1.Text[want1])
 	}
 
-	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/10","sha":"` + head + `","status":"FAILED","finishedAt":"2026-01-01T00:12:00Z"}`)
+	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/10","status":"FAILED","finishedAt":"2026-01-01T00:12:00Z"}`)
 	snap2, err := c.DiscussionSnapshot(t.Context(), target)
 	if err != nil || len(snap2.Versions) != 1 || snap2.Versions[0].ID == want1 {
 		t.Fatalf("retry pipeline should produce new ID: %+v %v", snap2, err)
 	}
 
-	// Empty SHA and nil finishedAt are still accepted safely.
-	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/11","sha":"","status":"FAILED","finishedAt":null}`)
+	// Nil finishedAt is still accepted safely (and extra sha fields on merged-result pipelines are ignored).
+	reply = makeResp(`{"id":"gid://gitlab/Ci::Pipeline/11","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","status":"FAILED","finishedAt":null}`)
 	snap3, err := c.DiscussionSnapshot(t.Context(), target)
 	if err != nil || len(snap3.Versions) != 1 || snap3.Versions[0].ID != "ci:gl:gid://gitlab/Ci::Pipeline/11" || snap3.Versions[0].SubmittedAt != nil {
-		t.Fatalf("nil finishedAt got %+v %v", snap3, err)
+		t.Fatalf("merged-result / nil finishedAt got %+v %v", snap3, err)
 	}
 }
