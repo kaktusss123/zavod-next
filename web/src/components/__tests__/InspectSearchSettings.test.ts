@@ -1390,4 +1390,192 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       prefs.destroy();
     }
   });
+
+  it("keeps CommandPalette keyboard navigation from snapping back to a stationary pointer on scroll", async () => {
+    const geometry = installReadingGeometryMock();
+    const stores = createTestStores();
+    const nodeA: NodeInfo = {
+      nodeId: "node-a",
+      name: "Mac",
+      role: "local",
+      state: "online",
+      capabilities: [],
+    };
+    stores.shell.localNodeId = "node-a";
+    stores.shell.nodes = { "node-a": nodeA };
+    stores.shell.sessionsByNode = {
+      "node-a": [
+        {
+          id: "sess-1",
+          nodeId: "node-a",
+          title: "First Session",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:05:00Z",
+        },
+        {
+          id: "sess-2",
+          nodeId: "node-a",
+          title: "Second Session",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:04:00Z",
+        },
+        {
+          id: "sess-3",
+          nodeId: "node-a",
+          title: "Third Session",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:03:00Z",
+        },
+        {
+          id: "sess-4",
+          nodeId: "node-a",
+          title: "Fourth Session",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:02:00Z",
+        },
+        {
+          id: "sess-5",
+          nodeId: "node-a",
+          title: "Fifth Session",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:01:00Z",
+        },
+      ],
+    };
+    vi.spyOn(stores.ws, "send").mockReturnValue(true);
+
+    const scrolledIndices: string[] = [];
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+      if (this.dataset?.paletteIndex !== undefined) {
+        scrolledIndices.push(this.dataset.paletteIndex);
+      }
+    };
+
+    const component = mount(App, {
+      target: host,
+      props: { stores, autoStart: false },
+    });
+
+    try {
+      await flushAll();
+      await settleFrames();
+
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", metaKey: true, cancelable: true }),
+      );
+      await flushAll();
+
+      const palette = document.querySelector<HTMLElement>('[data-testid="command-palette"]')!;
+      const input = palette.querySelector<HTMLInputElement>('[data-testid="command-palette-input"]')!;
+      const listbox = palette.querySelector<HTMLElement>('[data-testid="command-palette-list"]')!;
+      const options = Array.from(palette.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+      expect(options.length).toBeGreaterThanOrEqual(5);
+      expect(listbox.classList.contains("isKeyboardNav")).toBe(true);
+      expect(options[0]?.getAttribute("aria-selected")).toBe("true");
+
+      // Arrow down past several rows while the browser fires mouseenter and synthetic
+      // stationary pointermove events on rows sliding under the motionless cursor.
+      for (const expectedIdx of [1, 2, 3, 4]) {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+        );
+        await flushAll();
+        options[1]!.dispatchEvent(
+          new MouseEvent("mouseenter", { bubbles: false, clientX: 300, clientY: 260 }),
+        );
+        options[1]!.dispatchEvent(
+          new MouseEvent("pointermove", { bubbles: true, clientX: 300, clientY: 260 }),
+        );
+        await flushAll();
+        expect(options[expectedIdx]?.getAttribute("aria-selected")).toBe("true");
+        if (expectedIdx !== 1) {
+          expect(options[1]?.getAttribute("aria-selected")).toBe("false");
+        }
+      }
+      expect(scrolledIndices).toContain("4");
+      expect(listbox.classList.contains("isKeyboardNav")).toBe(true);
+
+      // Touch pointermove must not exit keyboard mode or steal selection.
+      const touchMove = new MouseEvent("pointermove", {
+        bubbles: true,
+        clientX: 315,
+        clientY: 280,
+      });
+      Object.defineProperty(touchMove, "pointerType", { value: "touch" });
+      options[2]!.dispatchEvent(touchMove);
+      await flushAll();
+      expect(options[4]?.getAttribute("aria-selected")).toBe("true");
+      expect(listbox.classList.contains("isKeyboardNav")).toBe(true);
+
+      // Real mouse movement (changed coordinates) switches to pointer mode and selects
+      // the hovered option without triggering scrollIntoView.
+      const scrollCountBeforeHover = scrolledIndices.length;
+      options[2]!.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 308, clientY: 264 }),
+      );
+      await flushAll();
+      expect(options[2]?.getAttribute("aria-selected")).toBe("true");
+      expect(listbox.classList.contains("isKeyboardNav")).toBe(false);
+      expect(scrolledIndices.length).toBe(scrollCountBeforeHover);
+
+      // Resuming keyboard navigation re-enables scrollIntoView and ignores stationary pointermove
+      // at the last pointer position.
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      );
+      await flushAll();
+      expect(options[3]?.getAttribute("aria-selected")).toBe("true");
+      expect(listbox.classList.contains("isKeyboardNav")).toBe(true);
+      expect(scrolledIndices.at(-1)).toBe("3");
+
+      options[2]!.dispatchEvent(
+        new MouseEvent("pointermove", { bubbles: true, clientX: 308, clientY: 264 }),
+      );
+      await flushAll();
+      expect(options[3]?.getAttribute("aria-selected")).toBe("true");
+      expect(listbox.classList.contains("isKeyboardNav")).toBe(true);
+
+      // Clicking a row directly while still in keyboard mode must still activate it.
+      options[1]!.click();
+      await flushAll();
+      expect(document.querySelector('[data-testid="command-palette"]')).toBeNull();
+      expect(stores.session.activeSessionId).toBe("sess-2");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      await unmount(component);
+      stores.destroy();
+      geometry.restore();
+    }
+  });
 });
