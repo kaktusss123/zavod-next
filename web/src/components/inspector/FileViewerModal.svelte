@@ -2,9 +2,12 @@
   import { Dialog } from "bits-ui";
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
   import ArrowLeft from "lucide-svelte/icons/arrow-left";
+  import Check from "lucide-svelte/icons/check";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronUp from "lucide-svelte/icons/chevron-up";
+  import CircleAlert from "lucide-svelte/icons/circle-alert";
   import Code from "lucide-svelte/icons/code";
+  import Copy from "lucide-svelte/icons/copy";
   import Download from "lucide-svelte/icons/download";
   import ExternalLink from "lucide-svelte/icons/external-link";
   import Eye from "lucide-svelte/icons/eye";
@@ -20,6 +23,7 @@
   import X from "lucide-svelte/icons/x";
   import { tick, untrack } from "svelte";
   import type { FileContent } from "../../gen/client.js";
+  import { ClipboardCopyController } from "../../lib/clipboardCopy.svelte.js";
   import { formatShortRef, type LineResolution } from "../../lib/diffFiles.js";
   import {
     buildFileContentUrl,
@@ -142,6 +146,11 @@
   let lastDownloadScopeKey: string | null = null;
   let externalNoticeDismissed = $state(false);
   let imageError = $state(false);
+
+  const PATH_COPY_KEY = "file-path";
+  const pathClipboard = new ClipboardCopyController();
+  let pathCopyError = $state(false);
+  let lastPathCopyScopeKey: string | null = null;
 
   let imageZoom = $state(1);
   let imagePanX = $state(0);
@@ -275,6 +284,39 @@
   }
 
   let displayPath = $derived(computeDisplayPath(rawPath, root));
+  let copyablePath = $derived(displayPath.full);
+  let canCopyPath = $derived(
+    (!ambiguousCandidates || ambiguousCandidates.length === 0) &&
+      copyablePath.trim().length > 0,
+  );
+  let pathCopyStatus = $derived(pathClipboard.getStatus(PATH_COPY_KEY));
+  let pathCopyScopeKey = $derived<string | null>(
+    open && canCopyPath
+      ? `${nodeId ?? ""}\0${sessionId ?? ""}\0${copyablePath}`
+      : null,
+  );
+  let copyPathAriaLabel = $derived(
+    pathCopyStatus === "copied"
+      ? "Путь скопирован"
+      : pathCopyStatus === "error"
+        ? "Не удалось скопировать путь"
+        : "Скопировать путь",
+  );
+  let copyPathTooltipText = $derived(copyPathAriaLabel);
+  let copyPathTooltipDetail = $derived(
+    pathCopyStatus === "error"
+      ? "Выделите путь ниже вручную или повторите."
+      : copyablePath,
+  );
+  let pathCopyButtonClass = $derived(
+    pathCopyStatus === "copied"
+      ? "bg-status-online-soft text-status-online-text shadow-[inset_0_0_0_1px_var(--zavod-status-online-border)]"
+      : pathCopyStatus === "error"
+        ? "bg-status-danger-soft text-status-danger-text shadow-[inset_0_0_0_1px_var(--zavod-status-danger-border)]"
+        : isPhone
+          ? "text-text-secondary hover:bg-bg-hover hover:text-text-primary"
+          : "text-text-muted hover:bg-bg-hover hover:text-text-primary",
+  );
 
   let resolvedTargetLine = $derived.by<number | null>(() => {
     if (!lineResolution) return null;
@@ -374,6 +416,7 @@
   $effect(() => {
     return () => {
       cancelInFlightDownload();
+      pathClipboard.destroy();
     };
   });
 
@@ -410,6 +453,15 @@
       lastDownloadScopeKey = scopeKey;
       cancelInFlightDownload();
       downloadError = null;
+    }
+  });
+
+  $effect(() => {
+    const scopeKey = pathCopyScopeKey;
+    if (lastPathCopyScopeKey !== scopeKey) {
+      lastPathCopyScopeKey = scopeKey;
+      pathClipboard.reset();
+      pathCopyError = false;
     }
   });
 
@@ -581,6 +633,28 @@
   function toggleExpanded(): void {
     if (isPhone) return;
     expanded = !expanded;
+  }
+
+  async function handleCopyPath(): Promise<void> {
+    if (!canCopyPath) return;
+    const targetPath = copyablePath;
+    const ok = await pathClipboard.copy(targetPath, PATH_COPY_KEY, {
+      fallbackContainer: dialogEl,
+    });
+    if (ok) {
+      pathCopyError = false;
+    } else if (
+      open &&
+      copyablePath === targetPath &&
+      pathClipboard.getStatus(PATH_COPY_KEY) === "error"
+    ) {
+      pathCopyError = true;
+    }
+  }
+
+  function dismissPathCopyError(): void {
+    pathCopyError = false;
+    pathClipboard.reset(PATH_COPY_KEY);
   }
 
   const inFileMatches = $derived.by<readonly InFileMatch[]>(() => {
@@ -935,6 +1009,24 @@
 
           <div class="flex items-center justify-between gap-2 px-1.5">
             <Dialog.Title class="min-w-0 flex-1 font-mono text-[0.8125rem] [overflow-wrap:anywhere]">{#if displayPath.dir}<span class="text-text-muted">{displayPath.dir}</span>{/if}<strong class="font-semibold text-text-primary">{displayPath.name}</strong></Dialog.Title>
+            {#if canCopyPath}
+              <button
+                type="button"
+                data-testid="file-viewer-copy-path-btn"
+                data-copy-state={pathCopyStatus}
+                aria-label={copyPathAriaLabel}
+                onclick={() => void handleCopyPath()}
+                class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md transition-colors active:scale-[0.97] motion-reduce:active:scale-100 cursor-pointer {pathCopyButtonClass}"
+              >
+                {#if pathCopyStatus === "copied"}
+                  <Check class="h-4 w-4" />
+                {:else if pathCopyStatus === "error"}
+                  <CircleAlert class="h-4 w-4" />
+                {:else}
+                  <Copy class="h-4 w-4" />
+                {/if}
+              </button>
+            {/if}
             {#if onOpenChanges}
               <button
                 type="button"
@@ -1108,14 +1200,42 @@
               </button>
             {/if}
 
-            <Tooltip
-              text={displayPath.full}
-              disabled={displayPath.full === displayPath.relative}
-              placement="bottom"
-              class="min-w-0"
-            >
-              <Dialog.Title class="min-w-0 truncate font-mono text-[0.8125rem]">{#if displayPath.dir}<span class="text-text-muted">{displayPath.dir}</span>{/if}<strong class="font-semibold text-text-primary">{displayPath.name}</strong></Dialog.Title>
-            </Tooltip>
+            <div class="flex min-w-0 items-center gap-1">
+              <Tooltip
+                text={displayPath.full}
+                disabled={displayPath.full === displayPath.relative}
+                placement="bottom"
+                class="min-w-0"
+              >
+                <Dialog.Title class="min-w-0 truncate font-mono text-[0.8125rem]">{#if displayPath.dir}<span class="text-text-muted">{displayPath.dir}</span>{/if}<strong class="font-semibold text-text-primary">{displayPath.name}</strong></Dialog.Title>
+              </Tooltip>
+
+              {#if canCopyPath}
+                <Tooltip
+                  text={copyPathTooltipText}
+                  detail={copyPathTooltipDetail}
+                  placement="bottom"
+                  class="shrink-0"
+                >
+                  <button
+                    type="button"
+                    data-testid="file-viewer-copy-path-btn"
+                    data-copy-state={pathCopyStatus}
+                    aria-label={copyPathAriaLabel}
+                    onclick={() => void handleCopyPath()}
+                    class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors active:scale-[0.97] motion-reduce:active:scale-100 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 {pathCopyButtonClass}"
+                  >
+                    {#if pathCopyStatus === "copied"}
+                      <Check class="h-3.5 w-3.5" />
+                    {:else if pathCopyStatus === "error"}
+                      <CircleAlert class="h-3.5 w-3.5" />
+                    {:else}
+                      <Copy class="h-3.5 w-3.5" />
+                    {/if}
+                  </button>
+                </Tooltip>
+              {/if}
+            </div>
 
             {#if onOpenChanges}
               <button
@@ -1433,6 +1553,48 @@
               Обновить
             </Button>
           {/if}
+        </div>
+      {/if}
+
+      <span class="sr-only" role="status" aria-live="polite">
+        {#if pathCopyStatus === "copied"}
+          Путь скопирован
+        {/if}
+      </span>
+
+      {#if pathCopyError && canCopyPath}
+        <div
+          role="alert"
+          data-testid="file-viewer-copy-path-error"
+          class="flex flex-wrap items-center justify-between gap-2 border-b border-status-danger/30 bg-status-danger-soft px-4 py-2 text-xs text-status-danger"
+        >
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+            <span>Не удалось скопировать путь в буфер обмена.</span>
+            <code
+              data-testid="file-viewer-copy-path-fallback"
+              class="min-w-0 select-all rounded bg-bg-code/70 px-1.5 py-0.5 font-mono text-[0.75rem] text-text-primary [overflow-wrap:anywhere]"
+            >{copyablePath}</code>
+          </div>
+          <div class="flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              size="xs"
+              class={isPhone ? "min-h-[44px] px-2.5" : "[@media(pointer:coarse)]:min-h-[44px]"}
+              onclick={() => void handleCopyPath()}
+            >
+              Повторить
+            </Button>
+            <button
+              type="button"
+              aria-label="Скрыть ошибку копирования пути"
+              onclick={dismissPathCopyError}
+              class="inline-flex items-center justify-center rounded text-status-danger hover:bg-bg-hover cursor-pointer {isPhone
+                ? 'h-11 w-11'
+                : 'h-6 w-6 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11'}"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       {/if}
 
