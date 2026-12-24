@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -54,14 +55,25 @@ const (
 	ChangeRequestCIStateUnknown       ChangeRequestCIState = "unknown"
 )
 
-func (s ChangeRequestCIState) IsActive() bool {
+func (s ChangeRequestCIState) IsManual() bool {
 	switch s {
-	case ChangeRequestCIStatePending, ChangeRequestCIStateRunning,
-		ChangeRequestCIStateManual, ChangeRequestCIStateManualClean, ChangeRequestCIStateManualWarning:
+	case ChangeRequestCIStateManual, ChangeRequestCIStateManualClean, ChangeRequestCIStateManualWarning:
 		return true
 	default:
 		return false
 	}
+}
+
+func (s ChangeRequestCIState) IsActive() bool {
+	return s == ChangeRequestCIStatePending || s == ChangeRequestCIStateRunning || s.IsManual()
+}
+
+// WireStates keeps manual waits readable by older hubs and web clients.
+func (s ChangeRequestCIState) WireStates() (state, manual ChangeRequestCIState) {
+	if s.IsManual() {
+		return ChangeRequestCIStatePending, s
+	}
+	return s, ""
 }
 
 type ChangeRequestSource string
@@ -113,6 +125,32 @@ type ChangeRequest struct {
 	Source        ChangeRequestSource  `json:"source"`
 	UpdatedAt     time.Time            `json:"updatedAt"`
 	Authoritative bool                 `json:"-"`
+}
+
+// Peer RPC and shell snapshots serialize domain requests directly.
+type changeRequestFields ChangeRequest
+
+type changeRequestJSON struct {
+	changeRequestFields
+	Manual ChangeRequestCIState `json:"ciManualState,omitempty"`
+}
+
+func (c ChangeRequest) MarshalJSON() ([]byte, error) {
+	wire := changeRequestJSON{changeRequestFields: changeRequestFields(c)}
+	wire.CIState, wire.Manual = c.CIState.WireStates()
+	return json.Marshal(wire)
+}
+
+func (c *ChangeRequest) UnmarshalJSON(data []byte) error {
+	wire := changeRequestJSON{changeRequestFields: changeRequestFields(*c)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	*c = ChangeRequest(wire.changeRequestFields)
+	if c.CIState == ChangeRequestCIStatePending && wire.Manual.IsManual() {
+		c.CIState = wire.Manual
+	}
+	return nil
 }
 
 // ChangeRequestRef is a normalized reference parsed from text or git metadata.

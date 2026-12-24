@@ -794,12 +794,11 @@ func HarnessLaunchConfigFromAPI(req api.UpdateHarnessLaunchConfigRequest) domain
 }
 
 func ChangeRequestToAPI(c domain.ChangeRequest) api.ChangeRequest {
-	// Older clients know only pending and have no icon for manual states.
-	state := api.ChangeRequestCIState(c.CIState)
+	state, detail := c.CIState.WireStates()
 	var manual *api.ChangeRequestCiManualState
-	if m := api.ChangeRequestCiManualState(c.CIState); m.Valid() {
+	if detail != "" {
+		m := api.ChangeRequestCiManualState(detail)
 		manual = &m
-		state = api.ChangeRequestCIState(domain.ChangeRequestCIStatePending)
 	}
 	return api.ChangeRequest{
 		Provider:      api.ForgeProvider(c.Provider),
@@ -811,7 +810,7 @@ func ChangeRequestToAPI(c domain.ChangeRequest) api.ChangeRequest {
 		Title:         strPtr(c.Title),
 		Url:           c.URL,
 		State:         api.ChangeRequestState(c.State),
-		CiState:       state,
+		CiState:       api.ChangeRequestCIState(state),
 		CiManualState: manual,
 		CiUrl:         strPtr(c.CIURL),
 		CiRunId:       strPtr(c.CIRunID),
