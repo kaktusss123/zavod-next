@@ -148,6 +148,21 @@ func (cmd PatchSessionCmd) MutatesArchive() bool {
 	return cmd.Archived != nil || cmd.GuardedArchive != nil
 }
 
+// IsSnoozeAckOnly reports whether the patch only acknowledges an expired
+// snooze reminder without modifying any other session field.
+func (cmd PatchSessionCmd) IsSnoozeAckOnly() bool {
+	return cmd.Snooze != nil &&
+		cmd.Snooze.Mode == SessionSnoozeModeAck &&
+		cmd.Title == nil &&
+		cmd.ModelID == nil &&
+		cmd.ThinkingLevel == nil &&
+		cmd.ServiceTier == nil &&
+		cmd.PermissionMode == nil &&
+		cmd.TaskPatch == nil &&
+		cmd.Archived == nil &&
+		cmd.GuardedArchive == nil
+}
+
 type DeleteResult struct {
 	SessionID          string
 	Kind               SessionKind `json:"-"`

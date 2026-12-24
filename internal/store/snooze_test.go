@@ -606,3 +606,106 @@ func TestSnoozeWakeAfterRestart(t *testing.T) {
 		t.Fatalf("lost new snooze: %+v, %v", sess, err)
 	}
 }
+
+func TestPatchSessionSnoozeAckPreservesUpdatedAt(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	st, err := Open(ctx, ":memory:", WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{
+		SessionID: "s-ack",
+		Title:     "Woken session",
+		Harness:   "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	until := now.Add(time.Hour)
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-ack",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Snooze expires at wakeTime and bumps updated_at once.
+	wakeTime := until
+	now = wakeTime
+	if events, err := st.WakeExpiredSnoozes(ctx); err != nil || len(events) != 1 {
+		t.Fatalf("WakeExpiredSnoozes = (%d, %v), want 1", len(events), err)
+	}
+
+	// Opening the card hours later acknowledges the wake without bumping updated_at.
+	now = wakeTime.Add(2 * time.Hour)
+	acked, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-ack",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeAck, Until: &until},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession(ack): %v", err)
+	}
+	if acked.SnoozeWokenAt != nil {
+		t.Fatalf("expected SnoozeWokenAt cleared, got %v", acked.SnoozeWokenAt)
+	}
+	if !acked.UpdatedAt.Equal(wakeTime) {
+		t.Fatalf("ack UpdatedAt = %v, want preserved %v", acked.UpdatedAt, wakeTime)
+	}
+	snap, err := st.ListShellSnapshot(ctx)
+	if err != nil || len(snap.Items) != 1 {
+		t.Fatalf("ListShellSnapshot: %+v, %v", snap, err)
+	}
+	if snap.Items[0].SnoozeWokenAt != nil || !snap.Items[0].UpdatedAt.Equal(wakeTime) {
+		t.Fatalf("snapshot after ack = %+v, want woken=nil updatedAt=%v", snap.Items[0], wakeTime)
+	}
+
+	// Manual unsnooze (mode=none) is a state change and advances updated_at.
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-ack",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeForever},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unsnoozeTime := now.Add(30 * time.Minute)
+	now = unsnoozeTime
+	unsnoozed, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-ack",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeNone},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession(none): %v", err)
+	}
+	if !unsnoozed.UpdatedAt.Equal(unsnoozeTime) {
+		t.Fatalf("manual unsnooze UpdatedAt = %v, want %v", unsnoozed.UpdatedAt, unsnoozeTime)
+	}
+
+	// Combining ack with a metadata mutation still advances updated_at.
+	until2 := now.Add(time.Hour)
+	if _, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-ack",
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = until2
+	if _, err := st.WakeExpiredSnoozes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	renameTime := until2.Add(45 * time.Minute)
+	now = renameTime
+	newTitle := "Renamed while acking"
+	renamed, _, err := st.PatchSession(ctx, domain.PatchSessionCmd{
+		SessionID: "s-ack",
+		Title:     &newTitle,
+		Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeAck, Until: &until2},
+	})
+	if err != nil {
+		t.Fatalf("PatchSession(ack+title): %v", err)
+	}
+	if !renamed.UpdatedAt.Equal(renameTime) {
+		t.Fatalf("ack+title UpdatedAt = %v, want %v", renamed.UpdatedAt, renameTime)
+	}
+}
