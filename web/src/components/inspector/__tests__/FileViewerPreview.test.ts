@@ -2,6 +2,7 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileContent } from "../../../gen/client.js";
+import { ClipboardCopyController } from "../../../lib/clipboardCopy.svelte.js";
 import MarkdownBody from "../../ui/MarkdownBody.svelte";
 import FileViewerModal from "../FileViewerModal.svelte";
 import { createFileViewerPreviewState } from "./fileViewerPreviewState.svelte.js";
@@ -523,6 +524,370 @@ describe("FileViewerModal preview, fullscreen, and download", () => {
       expect(externalClick.defaultPrevented).toBe(false);
     } finally {
       await unmount(mounted);
+    }
+  });
+
+  it("copies the full file path from the header with feedback and resets on timer or file switch", async () => {
+    vi.useFakeTimers();
+    const originalClipboard = navigator.clipboard;
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const sessionDir = "/Users/dev/.zavod-next/sessions/01a2a886-9ff6-7392-80ab-adf09efcf571";
+    const fileA: FileContent = {
+      path: `${sessionDir}/Oblako-na-noutbuke-Bare-Metal.mp4`,
+      content: "",
+      sizeBytes: 12 * 1024 * 1024,
+      binary: true,
+      truncated: false,
+    };
+    const fileB: FileContent = {
+      path: `${sessionDir}/notes.md`,
+      content: "# Notes",
+      sizeBytes: 7,
+      binary: false,
+      truncated: false,
+    };
+    const state = createFileViewerPreviewState({
+      open: true,
+      file: fileA,
+      requestedPath: fileA.path,
+      preferCode: false,
+      lineResolution: null,
+    });
+
+    const mounted = mount(FileViewerModal, {
+      target: host,
+      props: {
+        get open() {
+          return state.open;
+        },
+        loading: false,
+        error: null,
+        get file() {
+          return state.file;
+        },
+        nodeId: "local",
+        sessionId: "01a2a886-9ff6-7392-80ab-adf09efcf571",
+        get requestedPath() {
+          return state.requestedPath;
+        },
+        root: {
+          nodeId: "local",
+          nodeEpoch: null,
+          sessionId: "01a2a886-9ff6-7392-80ab-adf09efcf571",
+          rootKind: "session",
+          projectName: null,
+          bindingId: null,
+          canonicalPath: sessionDir,
+          addedAt: null,
+        },
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+
+      const copyBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="file-viewer-copy-path-btn"]',
+      )!;
+      expect(copyBtn).not.toBeNull();
+      expect(copyBtn.dataset.copyState).toBe("idle");
+      expect(copyBtn.getAttribute("aria-label")).toBe("Скопировать путь");
+
+      // Click copies the full absolute path, even though header shows relative basename.
+      copyBtn.click();
+      await flushAll();
+      expect(writeText).toHaveBeenCalledWith(fileA.path);
+      expect(copyBtn.dataset.copyState).toBe("copied");
+      expect(copyBtn.getAttribute("aria-label")).toBe("Путь скопирован");
+      expect(
+        document.querySelector('[data-testid="file-viewer-modal"] [role="status"]')?.textContent,
+      ).toContain("Путь скопирован");
+
+      // After 2000ms timer, feedback resets cleanly to idle.
+      vi.advanceTimersByTime(2000);
+      await flushAll();
+      expect(copyBtn.dataset.copyState).toBe("idle");
+      expect(copyBtn.getAttribute("aria-label")).toBe("Скопировать путь");
+
+      // Switching files immediately clears an active copied state.
+      copyBtn.click();
+      await flushAll();
+      expect(copyBtn.dataset.copyState).toBe("copied");
+
+      state.file = fileB;
+      state.requestedPath = fileB.path;
+      await flushAll();
+      expect(copyBtn.dataset.copyState).toBe("idle");
+
+      copyBtn.click();
+      await flushAll();
+      expect(writeText).toHaveBeenLastCalledWith(fileB.path);
+    } finally {
+      await unmount(mounted);
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to execCommand inside Dialog.Content when navigator.clipboard is unavailable", async () => {
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = document.execCommand;
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    let appendedInsideDialog = false;
+    let copiedText = "";
+    const execCommandMock = vi.fn().mockImplementation((cmd: string) => {
+      if (cmd !== "copy") return false;
+      const modal = document.querySelector<HTMLElement>('[data-testid="file-viewer-modal"]');
+      const ta = modal?.querySelector<HTMLTextAreaElement>("textarea");
+      appendedInsideDialog = Boolean(ta);
+      copiedText = ta?.value ?? "";
+      return true;
+    });
+    document.execCommand = execCommandMock;
+
+    const fullPath = "/Users/dev/repos/zavod-next/web/src/App.svelte";
+    const mounted = mount(FileViewerModal, {
+      target: host,
+      props: {
+        open: true,
+        loading: false,
+        error: null,
+        file: {
+          path: fullPath,
+          content: "<script></script>",
+          sizeBytes: 17,
+          binary: false,
+          truncated: false,
+        },
+        requestedPath: fullPath,
+        root: {
+          nodeId: "local",
+          nodeEpoch: null,
+          sessionId: "s1",
+          rootKind: "project",
+          projectName: "zavod-next",
+          bindingId: "bind-1",
+          canonicalPath: "/Users/dev/repos/zavod-next",
+          addedAt: "2026-01-01T00:00:00Z",
+        },
+        onClose: vi.fn(),
+      },
+    });
+
+    try {
+      await flushAll();
+      const copyBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="file-viewer-copy-path-btn"]',
+      )!;
+      copyBtn.focus();
+      copyBtn.click();
+      await flushAll();
+
+      expect(execCommandMock).toHaveBeenCalledWith("copy");
+      expect(appendedInsideDialog).toBe(true);
+      expect(copiedText).toBe(fullPath);
+      expect(copyBtn.dataset.copyState).toBe("copied");
+      expect(
+        document.querySelector('[data-testid="file-viewer-modal"] textarea'),
+      ).toBeNull();
+      expect(document.activeElement).toBe(copyBtn);
+    } finally {
+      await unmount(mounted);
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+      document.execCommand = originalExecCommand;
+    }
+  });
+
+  it("surfaces a selectable manual-copy recovery banner on clipboard failure and hides copy button during ambiguous root picking", async () => {
+    vi.useFakeTimers();
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = document.execCommand;
+    try {
+      const writeText = vi
+        .fn<(text: string) => Promise<void>>()
+        .mockRejectedValueOnce(new Error("Permission denied"))
+        .mockResolvedValueOnce(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText },
+        configurable: true,
+      });
+      document.execCommand = vi.fn().mockReturnValue(false);
+
+      const fullPath = "/Users/dev/.zavod-next/sessions/s1/recording.mp4";
+      const mounted = mount(FileViewerModal, {
+        target: host,
+        props: {
+          open: true,
+          loading: false,
+          error: "Файл недоступен",
+          file: null,
+          requestedPath: fullPath,
+          isPhone: true,
+          onClose: vi.fn(),
+        },
+      });
+
+      try {
+        await flushAll();
+        // Even on load error and phone layout, copy button stays available with 44x44 touch target.
+        const copyBtn = document.querySelector<HTMLButtonElement>(
+          '[data-testid="file-viewer-copy-path-btn"]',
+        )!;
+        expect(copyBtn).not.toBeNull();
+        expect(copyBtn.className).toContain("h-11");
+        expect(copyBtn.className).toContain("w-11");
+
+        copyBtn.click();
+        await flushAll();
+
+        expect(copyBtn.dataset.copyState).toBe("error");
+        const errBanner = document.querySelector<HTMLElement>(
+          '[data-testid="file-viewer-copy-path-error"]',
+        );
+        expect(errBanner).not.toBeNull();
+        expect(
+          errBanner?.querySelector('[data-testid="file-viewer-copy-path-fallback"]')?.textContent,
+        ).toBe(fullPath);
+
+        // Recovery banner remains visible after the 2000ms button-icon reset so user can select manually.
+        vi.advanceTimersByTime(2500);
+        await flushAll();
+        expect(copyBtn.dataset.copyState).toBe("idle");
+        expect(
+          document.querySelector('[data-testid="file-viewer-copy-path-error"]'),
+        ).not.toBeNull();
+
+        // Retry succeeds, clears the error banner, and restores focus to the copy button.
+        const retryBtn = errBanner?.querySelector<HTMLButtonElement>("button");
+        retryBtn?.focus();
+        retryBtn?.click();
+        await flushAll();
+        expect(copyBtn.dataset.copyState).toBe("copied");
+        expect(
+          document.querySelector('[data-testid="file-viewer-copy-path-error"]'),
+        ).toBeNull();
+        expect(document.activeElement).toBe(copyBtn);
+      } finally {
+        await unmount(mounted);
+      }
+
+      // Ambiguous candidates state hides the copy button until a concrete root is chosen.
+      const mountedAmbiguous = mount(FileViewerModal, {
+        target: host,
+        props: {
+          open: true,
+          loading: false,
+          error: null,
+          file: null,
+          requestedPath: "README.md",
+          ambiguousCandidates: [
+            {
+              fullPath: "/repos/a/README.md",
+              relativePath: "README.md",
+              rootKind: "project",
+              projectName: "a",
+              bindingId: "bind-a",
+              canonicalPath: "/repos/a",
+              addedAt: "2026-01-01T00:00:00Z",
+              line: null,
+            },
+            {
+              fullPath: "/repos/b/README.md",
+              relativePath: "README.md",
+              rootKind: "project",
+              projectName: "b",
+              bindingId: "bind-b",
+              canonicalPath: "/repos/b",
+              addedAt: "2026-01-01T00:00:00Z",
+              line: null,
+            },
+          ],
+          onClose: vi.fn(),
+        },
+      });
+
+      try {
+        await flushAll();
+        expect(
+          document.querySelector('[data-testid="file-viewer-copy-path-btn"]'),
+        ).toBeNull();
+      } finally {
+        await unmount(mountedAmbiguous);
+      }
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+      document.execCommand = originalExecCommand;
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips fallback execCommand when a superseded ClipboardCopyController attempt rejects late", async () => {
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = document.execCommand;
+    const execCommand = vi.fn().mockReturnValue(true);
+    document.execCommand = execCommand;
+
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: () => void;
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const ctrl = new ClipboardCopyController(2000);
+    try {
+      const p1 = ctrl.copy("/path/old.mp4", "path", { fallbackContainer: host });
+      const p2 = ctrl.copy("/path/new.mp4", "path", { fallbackContainer: host });
+
+      resolveSecond();
+      expect(await p2).toBe(true);
+      expect(ctrl.getStatus("path")).toBe("copied");
+
+      rejectFirst(new Error("late failure"));
+      expect(await p1).toBe(false);
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(ctrl.getStatus("path")).toBe("copied");
+    } finally {
+      ctrl.destroy();
+      Object.defineProperty(navigator, "clipboard", {
+        value: originalClipboard,
+        configurable: true,
+      });
+      document.execCommand = originalExecCommand;
     }
   });
 });
