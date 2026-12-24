@@ -1371,7 +1371,7 @@
     white-space: nowrap;
   }
 
-  .jumpL:hover {
+  .resultsL:not(.isKeyboardNav) .jumpL:hover {
     background: color-mix(in srgb, var(--zavod-status-running) 16%, transparent);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--zavod-status-running) 34%, transparent);
     color: var(--zavod-text-primary);

@@ -1570,6 +1570,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       options[1]!.click();
       await flushAll();
       expect(document.querySelector('[data-testid="command-palette"]')).toBeNull();
+      expect(stores.session.activeSessionId).toBe("sess-2");
     } finally {
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
       await unmount(component);
