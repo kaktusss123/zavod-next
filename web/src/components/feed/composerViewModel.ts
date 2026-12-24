@@ -192,6 +192,7 @@ export function buildSessionComposerView(
     readonly isBusySession: boolean;
     readonly hasInput: boolean;
     readonly hasWorkspaceHandler: boolean;
+    readonly newSessionDisabledReason?: string;
     readonly sessionNode?: NodeInfo;
   },
 ): ComposerModeView {
@@ -310,6 +311,7 @@ export function buildSessionComposerView(
     },
     commandBuildBase: {
       mode: "session",
+      newSessionDisabledReason: session ? opts.newSessionDisabledReason : "Загрузка снимка сессии…",
       canOpenModel: modelDisabledReason === undefined,
       modelDisabledReason,
       canOpenAccess: accessDisabledReason === undefined,

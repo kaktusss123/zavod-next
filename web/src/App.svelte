@@ -1991,6 +1991,17 @@
     }
   }
 
+  function handleNewSession(): void {
+    const { activeNodeId, session, projects } = app.session;
+    if (!activeNodeId || !session || app.firstSend.isLaunchLocked) return;
+    if (app.firstSend.hasDraftContent &&
+        !window.confirm("Заменить черновик новой сессии? Его текст, вложения и настройки будут удалены.")) {
+      return;
+    }
+    app.firstSend.startDraftFromSession(activeNodeId, session, projects);
+    handleOpenHome();
+  }
+
   function handleOpenHome(): void {
     navigation.navigateToEmpty();
     if (layout.isOverlay && layout.overlayPanel === "left") {
@@ -3161,6 +3172,7 @@
             shellFocus.rememberModalOpen("canvas", trigger);
             openSettingsModal(undefined, "nodes", "nodes.atlassian");
           }}
+          onNewSession={handleNewSession}
           onOpenWorkspace={() => openInspectorTab("workspace")}
           onRetryNodes={(opts) => void app.shell.loadNodes(opts)}
           onDismissRestartRequired={() => {

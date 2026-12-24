@@ -145,6 +145,7 @@
     onOpenPeers: (triggerEl?: HTMLElement | null) => void;
     atlassian?: AtlassianApi;
     onOpenJiraSettings?: (nodeId: string, trigger: HTMLElement | null) => void;
+    onNewSession?: () => void;
     onOpenWorkspace?: () => void;
     onRetryNodes?: (options?: { readonly refresh?: boolean }) => void | Promise<void>;
     onDismissRestartRequired?: () => void;
@@ -180,6 +181,7 @@
     onOpenPeers,
     atlassian,
     onOpenJiraSettings,
+    onNewSession,
     onOpenWorkspace,
     onRetryNodes,
     onDismissRestartRequired,
@@ -495,6 +497,9 @@
           rawWriteDisabledReason: writeDisabledReason,
           isBusySession,
           hasInput: hasSessionInput,
+          newSessionDisabledReason: firstSend.isLaunchLocked
+            ? "Сначала завершите предыдущую попытку создания сессии"
+            : undefined,
           hasWorkspaceHandler: Boolean(onOpenWorkspace),
           sessionNode,
         }),
@@ -1134,7 +1139,8 @@
   }
 
   function executeAppCommand(commandId: ComposerCommandId): void {
-    if (commandId === "model") openParameterMenu("model");
+    if (commandId === "new") onNewSession?.();
+    else if (commandId === "model") openParameterMenu("model");
     else if (commandId === "access") openParameterMenu("access");
     else if (commandId === "projects") {
       if (mode === "draft") openParameterMenu("projects");

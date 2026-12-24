@@ -122,6 +122,80 @@ describe("Composer slash commands, mid-token triggers, keyboard rules, single bu
     vi.restoreAllMocks();
   });
 
+  it("opens an editable launch draft from /new without sending or creating a session", async () => {
+    const createSession = vi.fn<ZavodApi["createSession"]>();
+    const submitInput = vi.fn<ZavodApi["submitInput"]>();
+    const stores = createTestStores({ createSession, submitInput });
+    const task = { key: "DEV-42", title: "Fix tests", source: "jira" as const };
+    const cap = stores.shell.nodes["node-local"]!.capabilities[0]!;
+    cap.models.push({
+      id: "other", displayName: "Other", thinkingLevels: ["low", "high"],
+      serviceTiers: [{ id: "fast", name: "Fast" }],
+    });
+    activateSession(stores, [], {
+      task, modelId: "other", serviceTier: "fast", permissionMode: "full-access",
+    });
+    stores.session.projects = ["one", "two"].map((name) => ({
+      name, canonicalPath: "/work/" + name, kind: "repo", addedAt: "2026-12-06T00:00:00Z",
+    }));
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      textarea.focus();
+      textarea.value = "/new";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(document.body.querySelector('[data-testid="composer-suggestion-popup"]')?.textContent).toContain("/new");
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await flushAll();
+
+      expect(host.querySelector('[data-testid="draft-launch-bar"]')).not.toBeNull();
+      expect(stores.firstSend.draft).toMatchObject({
+        nodeId: "node-local", projectPaths: ["/work/one", "/work/two"], task,
+        harness: "codex", modelId: "other", thinkingLevel: "high", serviceTier: "fast",
+        permissionMode: "full-access", permissionModeKind: "unrestricted", title: "", text: "",
+      });
+      expect(textarea.value).toBe("");
+      textarea.value = "New message";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      expect(stores.firstSend.draft.text).toBe("New message");
+      expect(stores.composer.getDraft("node-local", "sess-1").text).toBe("");
+      expect(createSession).not.toHaveBeenCalled();
+      expect(submitInput).not.toHaveBeenCalled();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("preserves an existing launch draft when replacement via exact /new is declined", async () => {
+    const stores = createTestStores();
+    stores.firstSend.setText("Unfinished");
+    activateSession(stores);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to agent"]')!;
+      textarea.focus();
+      textarea.value = "/new";
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      await flushAll();
+      for (const key of ["Escape", "Enter"]) {
+        textarea.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        await flushAll();
+      }
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(stores.firstSend.draft.text).toBe("Unfinished");
+      expect(stores.session.activeSessionId).toBe("sess-1");
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("handles / app commands, honest skills note, mid-token replacement, and never sends recognized app commands as prompt input", async () => {
     const createSession = vi.fn<ZavodApi["createSession"]>();
     const submitInput = vi.fn<ZavodApi["submitInput"]>();
