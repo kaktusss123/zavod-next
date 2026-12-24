@@ -8,7 +8,10 @@ import {
   type LineResolution,
 } from "../lib/diffFiles.js";
 import { isUsableFocusTarget } from "../lib/focus.js";
-import type { FileLinkCandidate, FileLinkResolution } from "../lib/markdown.js";
+import {
+  resolveMarkdownFileTarget,
+  type FileLinkCandidate,
+} from "../lib/markdown.js";
 import {
   buildChangesScope,
   ChangesDiffStore,
@@ -793,11 +796,25 @@ export class InspectorStore {
     sessionId: string,
     requestedPath: string,
     line: number | null,
-    fallback: FileLinkResolution,
     onSelectCandidate: (candidate: FileLinkCandidate, triggerEl: HTMLElement | null) => void,
     triggerEl?: HTMLElement | null,
   ): Promise<void> {
+    const computeFallback = () =>
+      resolveMarkdownFileTarget(
+        {
+          kind: "file",
+          rawHref: requestedPath,
+          path: requestedPath,
+          isAbsolute: false,
+          line,
+          column: null,
+        },
+        this.session.projects,
+        this.session.session?.workspaceDir,
+      );
+
     if (!this.api.resolveSessionFile) {
+      const fallback = computeFallback();
       if (fallback.status === "resolved") {
         onSelectCandidate(fallback.candidate, triggerEl ?? null);
       } else if (fallback.status === "ambiguous") {
@@ -936,6 +953,7 @@ export class InspectorStore {
       if (controller.signal.aborted || !isSameSessionAndViewer()) return;
 
       if (err instanceof ApiError && err.status === 501) {
+        const fallback = computeFallback();
         if (fallback.status === "resolved") {
           onSelectCandidate(fallback.candidate, this.viewerTriggerEl);
           return;
@@ -1310,6 +1328,8 @@ export class InspectorStore {
   }
 
   destroy(): void {
+    this.cancelResolveRequest();
+    this.viewerRequestSeq += 1;
     this.syncedActiveSession = null;
     this.workspaceMutationToken = {};
     this.workspaceScrollTopBySession = {};

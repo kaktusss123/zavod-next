@@ -2667,7 +2667,6 @@
         sessionId,
         classified.path,
         classified.line,
-        resolved,
         (candidate, savedTriggerEl) => openFileCandidate(candidate, savedTriggerEl),
         triggerEl,
       );

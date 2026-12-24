@@ -5,10 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/gen/api"
+	httpapi "github.com/kaktusss123/zavod-next/internal/transport/http"
 )
 
 func TestResolveSessionFilePeerCompatibility(t *testing.T) {
@@ -86,5 +95,98 @@ func TestResolveSessionFilePeerCompatibility(t *testing.T) {
 	gotEmpty := <-resCh
 	if gotEmpty.Candidates == nil || len(gotEmpty.Candidates) != 0 {
 		t.Fatalf("expected non-nil empty candidates, got %#v", gotEmpty.Candidates)
+	}
+}
+
+func TestResolveSessionFileEndToEndOverPeerHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	hubNode := newBidirTestNode(t, "resolve-hub", "Resolve Hub", domain.NodeRoleHub)
+	peerNode := newBidirTestNode(t, "resolve-peer", "Resolve Peer", domain.NodeRoleNode)
+
+	_, token, err := hubNode.authSvc.CreatePeerInvite(ctx, "Resolve Peer", 5*time.Minute)
+	if err != nil {
+		t.Fatalf("CreatePeerInvite: %v", err)
+	}
+	_, cred, err := hubNode.authSvc.JoinPeer(ctx, token, "resolve-peer", "Resolve Peer")
+	if err != nil {
+		t.Fatalf("JoinPeer: %v", err)
+	}
+
+	client, err := NewClient(ClientConfig{
+		HubURL:     hubNode.server.URL,
+		Credential: cred,
+		Engine:     peerNode.engine,
+		Hub:        peerNode.hub,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	clientCtx, stopClient := context.WithCancel(ctx)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- client.Run(clientCtx)
+	}()
+	t.Cleanup(func() {
+		stopClient()
+		if err := <-doneCh; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("client.Run exited with unexpected error: %v", err)
+		}
+	})
+	if err := client.WaitConnected(ctx); err != nil {
+		t.Fatalf("WaitConnected: %v", err)
+	}
+
+	projRoot := t.TempDir()
+	projADir := filepath.Join(projRoot, "trino-instance")
+	projBDir := filepath.Join(projRoot, "trino-lib")
+	if err := os.MkdirAll(projADir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projBDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := peerNode.engine.CreateSession(ctx, domain.CreateSessionCmd{
+		Title:        "Remote resolve",
+		Harness:      "codex",
+		ProjectPaths: []string{projADir, projBDir},
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sess := created.Session
+	if err := os.WriteFile(filepath.Join(sess.WorkspaceDir, "tfvalidator-531.md"), []byte("remote report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	apiSrv, err := httpapi.NewServer(httpapi.ServerConfig{
+		Engine: hubNode.engine,
+		Peers:  hubNode.hub,
+	})
+	if err != nil {
+		t.Fatalf("httpapi.NewServer: %v", err)
+	}
+	router := chi.NewRouter()
+	httpapi.MountOpenAPI(router, apiSrv)
+
+	q := url.Values{}
+	q.Set("path", "tfvalidator-531.md")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(
+		http.MethodGet,
+		"/api/nodes/resolve-peer/sessions/"+sess.ID+"/file/resolve?"+q.Encode(),
+		nil,
+	))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("remote resolve status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var body api.ResolveSessionFileResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode remote resolve response: %v", err)
+	}
+	if len(body.Candidates) != 1 || body.Candidates[0].RootKind != api.ResolvedFileRootKindSession {
+		t.Fatalf("remote resolve candidates = %+v, want 1 session candidate", body.Candidates)
 	}
 }
