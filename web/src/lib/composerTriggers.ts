@@ -26,7 +26,7 @@ export type ComposerPopupItemKind =
   | "harness-command"
   | "harness-skill";
 
-export type ComposerCommandId = "model" | "access" | "projects" | "files";
+export type ComposerCommandId = "new" | "model" | "access" | "projects" | "files";
 
 export interface ComposerPopupItem {
   readonly id: string;
@@ -67,6 +67,7 @@ export interface BuildCommandItemsOptions {
   readonly query: string;
   readonly harnessCommands?: readonly HarnessCommandItem[];
   readonly canOpenModel: boolean;
+  readonly newSessionDisabledReason?: string;
   readonly modelDisabledReason?: string;
   readonly canOpenAccess: boolean;
   readonly accessDisabledReason?: string;
@@ -106,6 +107,12 @@ interface AppCommandSpec {
 }
 
 const APP_COMMAND_SPECS: readonly AppCommandSpec[] = [
+  {
+    id: "new",
+    command: "/new",
+    aliases: ["/new"],
+    keywords: ["new", "новая", "сессия"],
+  },
   {
     id: "model",
     command: "/model",
@@ -473,6 +480,20 @@ export function buildCommandPopupItems(
     disabledReason: options.fileDisabledReason,
   });
 
+  if (options.mode === "session") {
+    all.push({
+      id: "cmd:new",
+      kind: "command",
+      commandId: "new",
+      icon: "plus",
+      label: "/new — Новая сессия",
+      detail: "Приложение: откроет форму с проектами, задачей и настройками текущей сессии",
+      badge: "приложение",
+      disabled: options.newSessionDisabledReason !== undefined,
+      disabledReason: options.newSessionDisabledReason,
+    });
+  }
+
   const specById = new Map(APP_COMMAND_SPECS.map((s) => [s.id, s]));
   const appItems = all.filter((item) => {
     const spec = item.commandId ? specById.get(item.commandId) : undefined;
@@ -487,6 +508,7 @@ export function buildCommandPopupItems(
     const hc = rawHarness[idx]!;
     if (hc.kind === "skill") continue;
     const cmdLower = hc.command.toLowerCase();
+    if (options.mode === "session" && cmdLower === "/new") continue;
     const cmdBare =
       cmdLower.startsWith("/") || cmdLower.startsWith("$")
         ? cmdLower.slice(1)
@@ -624,6 +646,9 @@ export function matchExactAppCommand(
     spec.aliases.includes(normalized),
   );
   if (!matchedSpec) return null;
+  if (matchedSpec.id === "new" && !availableCommands.some((item) => item.commandId === "new")) {
+    return null;
+  }
   return (
     availableCommands.find((item) => item.commandId === matchedSpec.id) ?? {
       id: `cmd:${matchedSpec.id}`,

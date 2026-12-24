@@ -3,6 +3,7 @@ import type {
   Capabilities,
   NodeInfo,
   Schemas,
+  Session,
   SessionSummary,
 } from "../gen/client.js";
 import { ApiError, type ZavodApi } from "../lib/api.js";
@@ -1999,6 +2000,38 @@ export class FirstSendStore {
     this.abortAllUploads();
     this.resetAttemptState(true);
     this.clearPersistedDraft();
+  }
+
+  get hasDraftContent(): boolean {
+    const draft = this.draft;
+    return Boolean(
+      draft.text || draft.title || draft.task || draft.projectPaths.length ||
+      draft.worktreeBranch || draft.launchChoiceExplicit ||
+      (draft.permissionMode && draft.inheritedPermissionPreference === undefined) ||
+      this.files.some((file) => file.status !== "removed") || this.pendingAttachmentNames.length
+    );
+  }
+
+  startDraftFromSession(nodeId: string, session: Session, projects: readonly Schemas["ProjectRef"][]): void {
+    if (this.isLaunchLocked) return;
+    this.knownProjects.cancel(this.draft.nodeId);
+    this.reset();
+    this.syncOverrides = {};
+    const cap = this.getNode(nodeId)?.capabilities.find((c) => c.harness === session.harness);
+    this.draft = {
+      ...createEmptyFirstSendDraft(),
+      nodeId,
+      projectPaths: projects.map((project) => project.canonicalPath),
+      task: session.task ? { ...session.task } : null,
+      harness: session.harness,
+      modelId: session.modelId ?? null,
+      thinkingLevel: session.thinkingLevel ?? null,
+      serviceTier: session.serviceTier ?? null,
+      permissionMode: session.permissionMode ?? null,
+      permissionModeKind: getPermissionModeKind(cap?.permissionModeKinds, session.permissionMode),
+      launchChoiceExplicit: true,
+    };
+    this.persistDraft();
   }
 
   startNewDraft(): void {

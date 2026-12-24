@@ -154,6 +154,7 @@ describe("composerTriggers", () => {
       true,
     );
 
+    expect(matchExactAppCommand("/new", items)).toBeNull();
     expect(matchExactAppCommand("/model", items)?.commandId).toBe("model");
     expect(matchExactAppCommand(" /доступ ", items)?.commandId).toBe("access");
     expect(matchExactAppCommand("/usr/local/bin", items)).toBeNull();
@@ -170,6 +171,8 @@ describe("composerTriggers", () => {
       canOpenProjects: false,
       canPickFile: true,
     });
+    expect(matchExactAppCommand("/new", itemsWithoutProjects)?.commandId).toBe("new");
+    expect(matchExactAppCommand("/new message", itemsWithoutProjects)).toBeNull();
     expect(matchExactAppCommand("/projects", itemsWithoutProjects)).toMatchObject({
       commandId: "projects",
       disabled: true,
