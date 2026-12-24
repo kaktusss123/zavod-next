@@ -424,6 +424,27 @@ func (h *Hub) ReadFileAtRef(ctx context.Context, nodeID, sessionID, reqPath, ref
 	return res, nil
 }
 
+func (h *Hub) ResolveSessionFile(ctx context.Context, nodeID, sessionID, reqPath string) (domain.ResolveSessionFileResult, error) {
+	pc, ok := h.getPeer(nodeID)
+	if !ok {
+		return domain.ResolveSessionFileResult{}, domain.ErrNodeOffline
+	}
+	var res domain.ResolveSessionFileResult
+	if err := h.callStrictRPCOnPeer(ctx, pc, MethodResolveSessionFile, resolveSessionFileReq{
+		SessionID: sessionID,
+		ReqPath:   reqPath,
+	}, nil, &res); err != nil {
+		if errors.Is(err, domain.ErrBadRequest) && strings.Contains(err.Error(), "unknown peer method") {
+			return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: peer %q does not support relative file resolution", domain.ErrUnsupportedCapability, nodeID)
+		}
+		return domain.ResolveSessionFileResult{}, err
+	}
+	if res.Candidates == nil {
+		res.Candidates = []domain.ResolvedFileCandidate{}
+	}
+	return res, nil
+}
+
 func (h *Hub) SearchSessionFiles(ctx context.Context, nodeID, sessionID, query string, limit int) (domain.ProjectFileSearchResult, error) {
 	var res domain.ProjectFileSearchResult
 	err := h.callRPC(ctx, nodeID, MethodSearchSessionFiles, searchSessionFilesReq{

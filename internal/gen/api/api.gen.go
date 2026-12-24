@@ -1618,6 +1618,24 @@ func (e QuotaWindowKind) Valid() bool {
 	}
 }
 
+// Defines values for ResolvedFileRootKind.
+const (
+	ResolvedFileRootKindProject ResolvedFileRootKind = "project"
+	ResolvedFileRootKindSession ResolvedFileRootKind = "session"
+)
+
+// Valid indicates whether the value is a known member of the ResolvedFileRootKind enum.
+func (e ResolvedFileRootKind) Valid() bool {
+	switch e {
+	case ResolvedFileRootKindProject:
+		return true
+	case ResolvedFileRootKindSession:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for RespondDialogCommandOperation.
 const (
 	RespondDialogCommandOperationRespondDialog RespondDialogCommandOperation = "respond_dialog"
@@ -4215,6 +4233,25 @@ type RefreshSessionChangeRequestsResponse struct {
 	ChangeRequests []ChangeRequest `json:"changeRequests"`
 }
 
+// ResolveSessionFileResponse defines model for ResolveSessionFileResponse.
+type ResolveSessionFileResponse struct {
+	Candidates []ResolvedFileCandidate `json:"candidates"`
+	Path       string                  `json:"path"`
+}
+
+// ResolvedFileCandidate defines model for ResolvedFileCandidate.
+type ResolvedFileCandidate struct {
+	BindingId     *string              `json:"bindingId,omitempty"`
+	CanonicalPath string               `json:"canonicalPath"`
+	FullPath      string               `json:"fullPath"`
+	ProjectName   *string              `json:"projectName,omitempty"`
+	RelativePath  string               `json:"relativePath"`
+	RootKind      ResolvedFileRootKind `json:"rootKind"`
+}
+
+// ResolvedFileRootKind defines model for ResolvedFileRootKind.
+type ResolvedFileRootKind string
+
 // RespondCommandDialog defines model for RespondCommandDialog.
 type RespondCommandDialog struct {
 	// AnswerJson Exact JSON of the answer object.
@@ -5558,6 +5595,12 @@ type ReadSessionFileParams struct {
 
 	// Ref Optional validated Git revision (commit SHA or branch/tag ref) to read historical file content from an attached Git project
 	Ref *string `form:"ref,omitempty" json:"ref,omitempty"`
+}
+
+// ResolveSessionFileParams defines parameters for ResolveSessionFile.
+type ResolveSessionFileParams struct {
+	// Path Relative file path (without line anchor) to resolve against attached session projects and the session workspace directory.
+	Path string `form:"path" json:"path"`
 }
 
 // SearchSessionFilesParams defines parameters for SearchSessionFiles.
@@ -7713,6 +7756,9 @@ type ServerInterface interface {
 	// ReadSessionFile Read a local file on the owning node or a session visualization
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams)
+	// ResolveSessionFile Resolve a session-relative file path against existing files in authorized session roots
+	// (GET /api/nodes/{nodeId}/sessions/{id}/file/resolve)
+	ResolveSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ResolveSessionFileParams)
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
 	SearchSessionFiles(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params SearchSessionFilesParams)
@@ -8042,6 +8088,12 @@ func (_ Unimplemented) GetLocalDiff(w http.ResponseWriter, r *http.Request, node
 // ReadSessionFile Read a local file on the owning node or a session visualization
 // (GET /api/nodes/{nodeId}/sessions/{id}/file)
 func (_ Unimplemented) ReadSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ReadSessionFileParams) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// ResolveSessionFile Resolve a session-relative file path against existing files in authorized session roots
+// (GET /api/nodes/{nodeId}/sessions/{id}/file/resolve)
+func (_ Unimplemented) ResolveSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ResolveSessionFileParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -9900,6 +9952,57 @@ func (siw *ServerInterfaceWrapper) ReadSessionFile(w http.ResponseWriter, r *htt
 	handler.ServeHTTP(w, r)
 }
 
+// ResolveSessionFile operation middleware
+func (siw *ServerInterfaceWrapper) ResolveSessionFile(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "nodeId" -------------
+	var nodeId NodeId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "nodeId", chi.URLParam(r, "nodeId"), &nodeId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "nodeId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "id" -------------
+	var id SessionId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", chi.URLParam(r, "id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: r.URL.RawPath == ""})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "id", Err: err})
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params ResolveSessionFileParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", r.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "path"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "path", Err: err})
+		}
+		return
+	}
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.ResolveSessionFile(w, r, nodeId, id, params)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // SearchSessionFiles operation middleware
 func (siw *ServerInterfaceWrapper) SearchSessionFiles(w http.ResponseWriter, r *http.Request) {
 
@@ -11537,6 +11640,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/file", wrapper.ReadSessionFile)
+	})
+	r.Group(func(r chi.Router) {
+		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/file/resolve", wrapper.ResolveSessionFile)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/api/nodes/{nodeId}/sessions/{id}/secrets", wrapper.ListSecretFiles)
@@ -15331,6 +15437,130 @@ func (response ReadSessionFile503JSONResponse) VisitReadSessionFileResponse(w ht
 	return err
 }
 
+type ResolveSessionFileRequestObject struct {
+	NodeId NodeId    `json:"nodeId"`
+	Id     SessionId `json:"id"`
+	Params ResolveSessionFileParams
+}
+
+type ResolveSessionFileResponseObject interface {
+	VisitResolveSessionFileResponse(w http.ResponseWriter) error
+}
+
+type ResolveSessionFile200JSONResponse ResolveSessionFileResponse
+
+func (response ResolveSessionFile200JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile400JSONResponse struct{ BadRequestJSONResponse }
+
+func (response ResolveSessionFile400JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.BadRequestJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile401JSONResponse struct{ UnauthorizedJSONResponse }
+
+func (response ResolveSessionFile401JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.UnauthorizedJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile403JSONResponse struct{ ForbiddenJSONResponse }
+
+func (response ResolveSessionFile403JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ForbiddenJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile404JSONResponse struct{ NotFoundJSONResponse }
+
+func (response ResolveSessionFile404JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NotFoundJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(404)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile501JSONResponse ErrorResponse
+
+func (response ResolveSessionFile501JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(501)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile502JSONResponse struct {
+	PeerOutcomeUncertainJSONResponse
+}
+
+func (response ResolveSessionFile502JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.PeerOutcomeUncertainJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(502)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type ResolveSessionFile503JSONResponse struct{ NodeOfflineJSONResponse }
+
+func (response ResolveSessionFile503JSONResponse) VisitResolveSessionFileResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.NodeOfflineJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type SearchSessionFilesRequestObject struct {
 	NodeId NodeId    `json:"nodeId"`
 	Id     SessionId `json:"id"`
@@ -18710,6 +18940,9 @@ type StrictServerInterface interface {
 	// ReadSessionFile Read a local file on the owning node or a session visualization
 	// (GET /api/nodes/{nodeId}/sessions/{id}/file)
 	ReadSessionFile(ctx context.Context, request ReadSessionFileRequestObject) (ReadSessionFileResponseObject, error)
+	// ResolveSessionFile Resolve a session-relative file path against existing files in authorized session roots
+	// (GET /api/nodes/{nodeId}/sessions/{id}/file/resolve)
+	ResolveSessionFile(ctx context.Context, request ResolveSessionFileRequestObject) (ResolveSessionFileResponseObject, error)
 	// SearchSessionFiles Search files inside projects and linked worktrees attached to a session (for @ mentions)
 	// (GET /api/nodes/{nodeId}/sessions/{id}/files)
 	SearchSessionFiles(ctx context.Context, request SearchSessionFilesRequestObject) (SearchSessionFilesResponseObject, error)
@@ -19992,6 +20225,34 @@ func (sh *strictHandler) ReadSessionFile(w http.ResponseWriter, r *http.Request,
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(ReadSessionFileResponseObject); ok {
 		if err := validResponse.VisitReadSessionFileResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// ResolveSessionFile operation middleware
+func (sh *strictHandler) ResolveSessionFile(w http.ResponseWriter, r *http.Request, nodeId NodeId, id SessionId, params ResolveSessionFileParams) {
+	var request ResolveSessionFileRequestObject
+
+	request.NodeId = nodeId
+	request.Id = id
+	request.Params = params
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.ResolveSessionFile(ctx, request.(ResolveSessionFileRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "ResolveSessionFile")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(ResolveSessionFileResponseObject); ok {
+		if err := validResponse.VisitResolveSessionFileResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {

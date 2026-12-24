@@ -676,6 +676,27 @@ type FileContent struct {
 	Content   string
 }
 
+type ResolvedFileRootKind string
+
+const (
+	ResolvedFileRootProject ResolvedFileRootKind = "project"
+	ResolvedFileRootSession ResolvedFileRootKind = "session"
+)
+
+type ResolvedFileCandidate struct {
+	RootKind      ResolvedFileRootKind `json:"rootKind"`
+	ProjectName   string               `json:"projectName,omitempty"`
+	BindingID     string               `json:"bindingId,omitempty"`
+	CanonicalPath string               `json:"canonicalPath"`
+	FullPath      string               `json:"fullPath"`
+	RelativePath  string               `json:"relativePath"`
+}
+
+type ResolveSessionFileResult struct {
+	Path       string                  `json:"path"`
+	Candidates []ResolvedFileCandidate `json:"candidates"`
+}
+
 type TurnSettings struct {
 	ModelID       string
 	ThinkingLevel string

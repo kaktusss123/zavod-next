@@ -2642,6 +2642,37 @@
       app.session.projects,
       app.session.session?.workspaceDir,
     );
+    if (classified.isAbsolute) {
+      if (resolved.status === "resolved") {
+        openFileCandidate(resolved.candidate, triggerEl);
+        return;
+      }
+      if (resolved.status === "unavailable") {
+        navigationNotice = resolved.reason;
+      }
+      return;
+    }
+    if (resolved.status === "unavailable") {
+      navigationNotice = resolved.reason;
+      return;
+    }
+
+    const rootCount =
+      app.session.projects.length +
+      (app.session.session?.workspaceDir ? 1 : 0);
+    if (rootCount > 1 && app.api.resolveSessionFile) {
+      navigationNotice = null;
+      void app.inspector.resolveRelativeFile(
+        nodeId,
+        sessionId,
+        classified.path,
+        classified.line,
+        (candidate, savedTriggerEl) => openFileCandidate(candidate, savedTriggerEl),
+        triggerEl,
+      );
+      return;
+    }
+
     if (resolved.status === "resolved") {
       openFileCandidate(resolved.candidate, triggerEl);
       return;
@@ -2653,10 +2684,10 @@
         classified.path,
         resolved.candidates,
         triggerEl,
+        { fallback: true },
       );
       return;
     }
-    navigationNotice = resolved.reason;
   }
 
   function handleSelectPaletteItem(item: PaletteItem): void {
@@ -3779,6 +3810,7 @@
   lineResolution={app.inspector.viewer.lineResolution}
   preferCode={app.inspector.viewer.preferCode}
   ambiguousCandidates={app.inspector.viewer.ambiguousCandidates}
+  ambiguousFallback={app.inspector.viewer.ambiguousFallback}
   inFileQuery={app.inspector.viewer.inFileQuery}
   inFileMatchIndex={app.inspector.viewer.inFileMatchIndex}
   scrollTop={app.inspector.getViewerScrollTop()}
@@ -3786,7 +3818,11 @@
   canGoBack={navReturn.canGoBack}
   canReturnToMessage={navReturn.canReturnToMessage}
   canReturnToSearch={navReturn.canReturnToSearch}
-  onRefresh={() => void app.inspector.refreshOpenFile()}
+  onRefresh={app.inspector.viewer.root &&
+  app.inspector.viewer.fileKey &&
+  !app.inspector.viewer.ambiguousCandidates
+    ? () => void app.inspector.refreshOpenFile()
+    : undefined}
   onOpenFileLink={handleOpenMarkdownFileLink}
   onSelectAmbiguousCandidate={(candidate) => openFileCandidate(candidate)}
   onInFileSearchChange={(q, idx) => {

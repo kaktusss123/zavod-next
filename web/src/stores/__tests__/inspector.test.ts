@@ -12,6 +12,7 @@ import type {
   WSClientFrame,
 } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
+import type { FileLinkCandidate } from "../../lib/markdown.js";
 import {
   buildProjectRootIdentity,
   diffFileKey,
@@ -1727,5 +1728,252 @@ describe("InspectorStore addressing, WS authority, bounded cache, and viewer lif
     expect(readSessionFile).toHaveBeenCalledTimes(1);
 
     inspector.destroy();
+  });
+
+  it("resolves relative files on the server: auto-opens single match, shows only existing matches on ambiguity, reports missing, falls back on 501, and ignores stale responses", async () => {
+    const projA: ProjectRef = {
+      name: "trino-instance",
+      canonicalPath: "/repos/trino-instance",
+      kind: "repo",
+      bindingId: "bind-a",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+    const projB: ProjectRef = {
+      name: "trino-lib",
+      canonicalPath: "/repos/trino-lib",
+      kind: "repo",
+      bindingId: "bind-b",
+      addedAt: "2026-01-01T00:00:00Z",
+    };
+
+    const resolveSessionFile = vi.fn<NonNullable<ZavodApi["resolveSessionFile"]>>();
+    const api = createMockApi({ resolveSessionFile });
+    const session = new SessionStore(createFakeTransport(), api);
+    const inspector = new InspectorStore(session, api);
+    openWithSnapshot(session, "node-A", "sess-A", [projA, projB]);
+
+    // 1. Single match -> calls onSelectCandidate directly with preserved line and no picker.
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "tfvalidator-531.md",
+      candidates: [
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/tfvalidator-531.md",
+          relativePath: "tfvalidator-531.md",
+        },
+      ],
+    });
+    const selected: FileLinkCandidate[] = [];
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "tfvalidator-531.md",
+      42,
+      (cand) => selected.push(cand),
+    );
+    expect(selected).toHaveLength(1);
+    expect(selected[0]).toMatchObject({
+      rootKind: "session",
+      fullPath: "/tmp/session/tfvalidator-531.md",
+      line: 42,
+    });
+    expect(inspector.viewer.ambiguousCandidates).toBeNull();
+
+    // 2. Multiple existing matches -> shows only returned candidates with ambiguousFallback = false.
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "README.md",
+      candidates: [
+        {
+          rootKind: "project",
+          projectName: "trino-instance",
+          bindingId: "bind-a",
+          canonicalPath: "/repos/trino-instance",
+          fullPath: "/repos/trino-instance/README.md",
+          relativePath: "README.md",
+        },
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/README.md",
+          relativePath: "README.md",
+        },
+      ],
+    });
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "README.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.root).toBeNull();
+    expect(inspector.viewer.ambiguousFallback).toBe(false);
+    expect(inspector.viewer.ambiguousCandidates?.map((c) => c.fullPath)).toEqual([
+      "/repos/trino-instance/README.md",
+      "/tmp/session/README.md",
+    ]);
+
+    // 3. Zero matches -> shows honest not-found error instead of ambiguous picker.
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "missing.md",
+      candidates: [],
+    });
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "missing.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.open).toBe(true);
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.ambiguousCandidates).toBeNull();
+    expect(inspector.viewer.error).toContain("missing.md");
+
+    // 4. Legacy remote peer returning 501 -> falls back using fresh session roots (reflecting mid-flight detach).
+    let rejectLegacy!: (err: unknown) => void;
+    resolveSessionFile.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLegacy = reject;
+        }),
+    );
+    const legacyPending = inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "legacy.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    // Detach projB while 501 is in flight -> fallback must NOT include detached projB.
+    session.projects = [projA];
+    rejectLegacy(new ApiError(501, "bad_request", "unsupported capability: legacy peer"));
+    await legacyPending;
+    expect(selected).toHaveLength(2);
+    expect(selected[1]).toMatchObject({
+      rootKind: "project",
+      projectName: "trino-instance",
+      fullPath: "/repos/trino-instance/legacy.md",
+    });
+
+    // Restore both projects and verify 501 ambiguous picker lists current roots.
+    session.projects = [projA, projB];
+    resolveSessionFile.mockRejectedValueOnce(
+      new ApiError(501, "bad_request", "unsupported capability: legacy peer"),
+    );
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "legacy.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.loading).toBe(false);
+    expect(inspector.viewer.error).toBeNull();
+    expect(inspector.viewer.ambiguousFallback).toBe(true);
+    expect(inspector.viewer.ambiguousCandidates?.map((c) => c.fullPath)).toEqual([
+      "/repos/trino-instance/legacy.md",
+      "/repos/trino-lib/legacy.md",
+      "/tmp/session/legacy.md",
+    ]);
+
+    // 5. Real transport error (503) -> surfaces error without falling back to picker.
+    resolveSessionFile.mockRejectedValueOnce(
+      new ApiError(503, "node_offline", "node offline"),
+    );
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "offline.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    expect(inspector.viewer.ambiguousCandidates).toBeNull();
+    expect(inspector.viewer.error).toBe("node offline");
+
+    // 6. Superseded click aborts previous request and applies only the latest response.
+    let resolveFirst!: (value: Schemas["ResolveSessionFileResponse"]) => void;
+    let firstSignal: AbortSignal | undefined;
+    resolveSessionFile.mockImplementationOnce((_n, _s, _p, signal) => {
+      firstSignal = signal;
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+    resolveSessionFile.mockResolvedValueOnce({
+      path: "second.md",
+      candidates: [
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/second.md",
+          relativePath: "second.md",
+        },
+      ],
+    });
+    const firstPending = inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "first.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    await inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "second.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    expect(firstSignal?.aborted).toBe(true);
+    resolveFirst({
+      path: "first.md",
+      candidates: [
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/first.md",
+          relativePath: "first.md",
+        },
+      ],
+    });
+    await firstPending;
+    expect(selected.at(-1)?.fullPath).toBe("/tmp/session/second.md");
+
+    // 7. destroy() aborts in-flight resolve request and invalidates late responses.
+    let resolveTeardown!: (value: Schemas["ResolveSessionFileResponse"]) => void;
+    let teardownSignal: AbortSignal | undefined;
+    resolveSessionFile.mockImplementationOnce((_n, _s, _p, signal) => {
+      teardownSignal = signal;
+      return new Promise((resolve) => {
+        resolveTeardown = resolve;
+      });
+    });
+    const teardownPending = inspector.resolveRelativeFile(
+      "node-A",
+      "sess-A",
+      "teardown.md",
+      null,
+      (cand) => selected.push(cand),
+    );
+    const countBeforeDestroy = selected.length;
+    inspector.destroy();
+    expect(teardownSignal?.aborted).toBe(true);
+    resolveTeardown({
+      path: "teardown.md",
+      candidates: [
+        {
+          rootKind: "session",
+          canonicalPath: "/tmp/session",
+          fullPath: "/tmp/session/teardown.md",
+          relativePath: "teardown.md",
+        },
+      ],
+    });
+    await teardownPending;
+    expect(selected).toHaveLength(countBeforeDestroy);
   });
 });

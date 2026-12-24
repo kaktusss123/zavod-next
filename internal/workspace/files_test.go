@@ -454,3 +454,152 @@ func TestReadAuthorizedFileRejectsFIFOWithoutBlockingAndAllowsInternalSymlink(t 
 		t.Fatalf("ReadAuthorizedFile(internal symlink) = (%+v, %v), want content 'inside'", fc, err)
 	}
 }
+
+func TestResolveRelativeFile(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	ins := workspace.New(dataDir)
+
+	sessionDir, err := ins.EnsureSessionDir("sess-resolve")
+	if err != nil {
+		t.Fatalf("EnsureSessionDir: %v", err)
+	}
+
+	rootBase := t.TempDir()
+	projADir := filepath.Join(rootBase, "trino-instance")
+	projBDir := filepath.Join(rootBase, "trino-lib")
+	nestedDir := filepath.Join(projADir, "sub")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if err := os.MkdirAll(projBDir, 0o755); err != nil {
+		t.Fatalf("mkdir projB: %v", err)
+	}
+
+	// Only in sessionDir (the exact motivating scenario).
+	if err := os.WriteFile(filepath.Join(sessionDir, "tfvalidator-531.md"), []byte("# report"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Present in projA and sessionDir, absent in projB.
+	if err := os.WriteFile(filepath.Join(projADir, "README.md"), []byte("projA readme"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sessionDir, "README.md"), []byte("session readme"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Present inside nested project directory (reachable both as projA/sub/app.go and nested/app.go).
+	if err := os.WriteFile(filepath.Join(nestedDir, "app.go"), []byte("package sub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Directory with the same name as a requested path must not match.
+	if err := os.MkdirAll(filepath.Join(projBDir, "only-dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Secret file symlink inside projB must be hidden.
+	secretName, err := workspace.NewSecretStorageName()
+	if err != nil {
+		t.Fatalf("NewSecretStorageName: %v", err)
+	}
+	if err := ins.WriteSecretFile(ctx, secretName, []byte("SECRET_PAYLOAD")); err != nil {
+		t.Fatalf("WriteSecretFile: %v", err)
+	}
+	secretDir, err := ins.SecretFilesDir()
+	if err != nil {
+		t.Fatalf("SecretFilesDir: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(secretDir, secretName), filepath.Join(projBDir, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	projA, err := ins.CanonicalizeProject(projADir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(projA): %v", err)
+	}
+	projA.BindingID = "bind-a"
+	projB, err := ins.CanonicalizeProject(projBDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(projB): %v", err)
+	}
+	projB.BindingID = "bind-b"
+	projNested, err := ins.CanonicalizeProject(nestedDir)
+	if err != nil {
+		t.Fatalf("CanonicalizeProject(nested): %v", err)
+	}
+	projNested.BindingID = "bind-nested"
+
+	projects := []domain.ProjectRef{projA, projB}
+
+	// 1. Single match in sessionDir among multiple projects.
+	resSession, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, "tfvalidator-531.md")
+	if err != nil {
+		t.Fatalf("ResolveRelativeFile(tfvalidator-531.md): %v", err)
+	}
+	if len(resSession.Candidates) != 1 {
+		t.Fatalf("expected 1 candidate, got %+v", resSession.Candidates)
+	}
+	if resSession.Candidates[0].RootKind != domain.ResolvedFileRootSession ||
+		resSession.Candidates[0].FullPath != filepath.Join(filepath.Clean(sessionDir), "tfvalidator-531.md") {
+		t.Fatalf("unexpected session candidate: %+v", resSession.Candidates[0])
+	}
+
+	// 2. Multiple matches return ONLY roots where the file exists (projA + sessionDir, not projB).
+	resMulti, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, "README.md")
+	if err != nil {
+		t.Fatalf("ResolveRelativeFile(README.md): %v", err)
+	}
+	if len(resMulti.Candidates) != 2 {
+		t.Fatalf("expected 2 candidates for README.md, got %+v", resMulti.Candidates)
+	}
+	if resMulti.Candidates[0].RootKind != domain.ResolvedFileRootProject ||
+		resMulti.Candidates[0].ProjectName != "trino-instance" ||
+		resMulti.Candidates[0].BindingID != "bind-a" ||
+		resMulti.Candidates[1].RootKind != domain.ResolvedFileRootSession {
+		t.Fatalf("unexpected README.md candidates: %+v", resMulti.Candidates)
+	}
+
+	// 3. Explicit project prefix resolves cleanly without duplicates.
+	resPrefixed, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, "trino-instance/sub/app.go")
+	if err != nil {
+		t.Fatalf("ResolveRelativeFile(prefixed): %v", err)
+	}
+	if len(resPrefixed.Candidates) != 1 ||
+		resPrefixed.Candidates[0].ProjectName != "trino-instance" ||
+		resPrefixed.Candidates[0].RelativePath != "sub/app.go" {
+		t.Fatalf("unexpected prefixed candidate: %+v", resPrefixed.Candidates)
+	}
+
+	// 4. Nested projects deduplicate identical full paths in favor of the narrowest root.
+	resNested, err := ins.ResolveRelativeFile(ctx, sessionDir, []domain.ProjectRef{projA, projNested}, "sub/app.go")
+	if err != nil {
+		t.Fatalf("ResolveRelativeFile(nested): %v", err)
+	}
+	if len(resNested.Candidates) != 1 ||
+		resNested.Candidates[0].ProjectName != "sub" ||
+		resNested.Candidates[0].RelativePath != "app.go" {
+		t.Fatalf("expected single narrowest candidate for nested root, got %+v", resNested.Candidates)
+	}
+
+	// 5. Missing file, directory-only match, and symlink to secret storage return empty non-nil slice.
+	for _, name := range []string{"does-not-exist.md", "only-dir", "leak.txt"} {
+		resEmpty, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, name)
+		if err != nil {
+			t.Fatalf("ResolveRelativeFile(%q): %v", name, err)
+		}
+		if resEmpty.Candidates == nil || len(resEmpty.Candidates) != 0 {
+			t.Fatalf("ResolveRelativeFile(%q) candidates = %#v, want empty non-nil slice", name, resEmpty.Candidates)
+		}
+	}
+
+	// 6. Invalid paths are rejected with appropriate domain errors.
+	if _, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, ""); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("empty path err = %v, want ErrBadRequest", err)
+	}
+	if _, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, "/etc/hosts"); !errors.Is(err, domain.ErrBadRequest) {
+		t.Fatalf("absolute path err = %v, want ErrBadRequest", err)
+	}
+	for _, bad := range []string{"../escape.txt", "a/../../escape.txt", "bad\x00name.txt", "."} {
+		if _, err := ins.ResolveRelativeFile(ctx, sessionDir, projects, bad); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("ResolveRelativeFile(%q) err = %v, want ErrForbidden", bad, err)
+		}
+	}
+}

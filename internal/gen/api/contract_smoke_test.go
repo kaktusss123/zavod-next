@@ -254,6 +254,13 @@ func (s *stubTransportServer) SearchSessionFiles(context.Context, api.SearchSess
 	return api.SearchSessionFiles200JSONResponse{Files: []api.ProjectFileMatch{}, Truncated: false}, nil
 }
 
+func (s *stubTransportServer) ResolveSessionFile(_ context.Context, req api.ResolveSessionFileRequestObject) (api.ResolveSessionFileResponseObject, error) {
+	return api.ResolveSessionFile200JSONResponse{
+		Path:       req.Params.Path,
+		Candidates: []api.ResolvedFileCandidate{},
+	}, nil
+}
+
 func (s *stubTransportServer) GetCreationReceipt(context.Context, api.GetCreationReceiptRequestObject) (api.GetCreationReceiptResponseObject, error) {
 	return api.GetCreationReceipt200JSONResponse{SessionId: "s-1"}, nil
 }

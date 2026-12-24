@@ -682,6 +682,17 @@ func (s *localResponder) dispatchRPC(ctx context.Context, method string, raw jso
 		}
 		return eng.ReadFile(ctx, req.SessionID, req.ReqPath)
 
+	case MethodResolveSessionFile:
+		var req resolveSessionFileReq
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, fmt.Errorf("%w: %w", domain.ErrBadRequest, err)
+		}
+		svc, ok := eng.(domain.RelativeFileResolverService)
+		if !ok {
+			return nil, domain.ErrUnsupportedCapability
+		}
+		return svc.ResolveSessionFile(ctx, req.SessionID, req.ReqPath)
+
 	case MethodSaveUpload, MethodPutUpload:
 		var req saveUploadReq
 		if err := json.Unmarshal(raw, &req); err != nil {

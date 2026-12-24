@@ -469,6 +469,82 @@ type workspaceUploadStreamOpener interface {
 	OpenUploadContent(ctx context.Context, sessionDir, attachmentID string) (domain.AttachmentRef, io.ReadCloser, error)
 }
 
+type relativeFileResolver interface {
+	ResolveRelativeFile(ctx context.Context, sessionDir string, projects []domain.ProjectRef, reqPath string) (domain.ResolveSessionFileResult, error)
+}
+
+// ResolveSessionFile resolves a session-relative file path against existing
+// regular files across attached projects and the session workspace directory,
+// re-verifying session and project authorization after filesystem I/O.
+func (e *Engine) ResolveSessionFile(ctx context.Context, sessionID, reqPath string) (domain.ResolveSessionFileResult, error) {
+	if sessionID == "" || strings.TrimSpace(reqPath) == "" {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: sessionId and path are required", domain.ErrBadRequest)
+	}
+	if e.workspace == nil {
+		return domain.ResolveSessionFileResult{}, fmt.Errorf("%w: workspace inspector not configured", domain.ErrBadRequest)
+	}
+	resolver, ok := e.workspace.(relativeFileResolver)
+	if !ok {
+		return domain.ResolveSessionFileResult{}, domain.ErrUnsupportedCapability
+	}
+
+	sess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.ResolveSessionFileResult{}, err
+	}
+	projects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.ResolveSessionFileResult{}, err
+	}
+
+	res, err := resolver.ResolveRelativeFile(ctx, sess.WorkspaceDir, projects, reqPath)
+	if err != nil {
+		return domain.ResolveSessionFileResult{}, err
+	}
+
+	// Re-verify session existence and active root bindings after I/O so detached
+	// projects or removed sessions never leak resolved paths.
+	currentSess, err := e.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return domain.ResolveSessionFileResult{}, err
+	}
+	currentProjects, err := e.store.ListProjects(ctx, sessionID)
+	if err != nil {
+		return domain.ResolveSessionFileResult{}, err
+	}
+
+	filtered := make([]domain.ResolvedFileCandidate, 0, len(res.Candidates))
+	for _, cand := range res.Candidates {
+		switch cand.RootKind {
+		case domain.ResolvedFileRootSession:
+			if currentSess.WorkspaceDir != "" && currentSess.WorkspaceDir == sess.WorkspaceDir {
+				filtered = append(filtered, cand)
+			}
+		case domain.ResolvedFileRootProject:
+			if hasResolvedProjectBinding(currentProjects, cand) {
+				filtered = append(filtered, cand)
+			}
+		}
+	}
+	res.Candidates = filtered
+	return res, nil
+}
+
+func hasResolvedProjectBinding(projects []domain.ProjectRef, cand domain.ResolvedFileCandidate) bool {
+	for _, p := range projects {
+		if filepath.Clean(p.CanonicalPath) != cand.CanonicalPath || p.Name != cand.ProjectName {
+			continue
+		}
+		if cand.BindingID != "" || p.BindingID != "" {
+			if p.BindingID != cand.BindingID {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // OpenFileContent opens an authorized file (working tree, host path, or Git revision)
 // for unlimited streaming reads while enforcing the same authorization and TOCTOU
 // re-verification guarantees as ReadFile and ReadFileAtRef.

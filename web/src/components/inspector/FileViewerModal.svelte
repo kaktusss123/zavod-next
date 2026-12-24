@@ -64,6 +64,7 @@
     lineResolution?: LineResolution | null;
     preferCode?: boolean;
     ambiguousCandidates?: readonly FileLinkCandidate[] | null;
+    ambiguousFallback?: boolean;
     inFileQuery?: string;
     inFileMatchIndex?: number;
     scrollTop?: number;
@@ -99,6 +100,7 @@
     lineResolution = null,
     preferCode = false,
     ambiguousCandidates = null,
+    ambiguousFallback = false,
     inFileQuery = "",
     inFileMatchIndex = 0,
     scrollTop = 0,
@@ -1698,7 +1700,11 @@
             class="space-y-3 px-4 py-2 font-sans text-xs text-text-primary"
           >
             <p class="text-text-secondary">
-              Относительный путь <code class="font-mono text-text-primary">{requestedPath}</code> соответствует нескольким разрешённым корням. Выберите нужный корень для чтения:
+              {#if ambiguousFallback}
+                Относительный путь <code class="font-mono text-text-primary">{requestedPath}</code> соответствует нескольким разрешённым корням. Выберите нужный корень для чтения:
+              {:else}
+                Файл <code class="font-mono text-text-primary">{requestedPath}</code> найден в нескольких корнях. Выберите нужный:
+              {/if}
             </p>
             <div class="space-y-2">
               {#each ambiguousCandidates as candidate (candidate.fullPath)}

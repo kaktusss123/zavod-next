@@ -410,6 +410,12 @@ export interface ZavodApi extends AgySharedApi {
     path: string,
     ref?: string,
   ): Promise<FileContent>;
+  resolveSessionFile?(
+    nodeId: string,
+    sessionId: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<Schemas["ResolveSessionFileResponse"]>;
   getToolCallDetails?(
     nodeId: string,
     sessionId: string,
@@ -1264,6 +1270,20 @@ export function createZavodApi(
               path: { nodeId, id: sessionId },
               query: ref ? { path, ref } : { path },
             },
+          }),
+        ),
+      );
+    },
+
+    resolveSessionFile(nodeId, sessionId, path, signal) {
+      return run(async () =>
+        unwrap(
+          await client.GET("/api/nodes/{nodeId}/sessions/{id}/file/resolve", {
+            params: {
+              path: { nodeId, id: sessionId },
+              query: { path },
+            },
+            ...(signal ? { signal } : {}),
           }),
         ),
       );
