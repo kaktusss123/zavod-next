@@ -65,7 +65,7 @@ const gitlabDiscussion = `{"data":{"viewer":{"login":"me"},"repo":{"path":"org/c
 }}}}`
 
 func TestDiscussionSnapshotGitLab(t *testing.T) {
-	target := domain.ChangeRequest{Source: domain.ChangeRequestSourceManual, Provider: domain.ForgeProviderGitLab, Host: "git.example", RepoPath: "org/core/app", Number: 17}
+	target := domain.ChangeRequest{Source: domain.ChangeRequestSourceMessage, Provider: domain.ForgeProviderGitLab, Host: "git.example", RepoPath: "org/core/app", Number: 17}
 	runner := &fakeRunner{bins: map[string]string{"glab": "glab"}, handler: func(req ExecRequest) ExecResult {
 		args := strings.Join(req.Args, " ")
 		for _, want := range []string{"api graphql --hostname git.example", "notes", "repo=org/core/app", "number=17", "currentUser"} {
@@ -121,7 +121,7 @@ func TestDiscussionSnapshotClosureAndIncompleteSources(t *testing.T) {
 			t.Fatalf("got %+v %v for %s", got, err, reply)
 		}
 	}
-	gh.Source = domain.ChangeRequestSourceMessage
+	gh.Source = domain.ChangeRequestSourceEvent
 	before := len(runner.calls)
 	if _, err := c.DiscussionSnapshot(t.Context(), gh); err == nil || len(runner.calls) != before {
 		t.Fatal("unconfirmed link queried")

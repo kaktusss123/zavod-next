@@ -351,7 +351,7 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 	}
 	state.ReviewTargets = []string{}
 	for _, link := range links {
-		if link.Source == domain.ChangeRequestSourceManual {
+		if link.Source.AllowsDiscussion() {
 			var url string
 			switch link.Provider {
 			case domain.ForgeProviderGitHub:

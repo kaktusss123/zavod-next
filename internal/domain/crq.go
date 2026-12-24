@@ -61,6 +61,11 @@ const (
 	ChangeRequestSourceEvent   ChangeRequestSource = "event"
 )
 
+// AllowsDiscussion permits offering a watch. Only the operator can activate it.
+func (s ChangeRequestSource) AllowsDiscussion() bool {
+	return s == ChangeRequestSourceManual || s == ChangeRequestSourceMessage
+}
+
 // Priority ranks the evidence for a link independently of status freshness.
 func (s ChangeRequestSource) Priority() int {
 	switch s {
