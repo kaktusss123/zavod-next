@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Popover } from "bits-ui";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import type { Schemas } from "../../gen/client.js";
   import { mergeFloatingStyle } from "../../lib/floating.js";
   import {
@@ -18,6 +18,7 @@
   let {
     rule,
     seq,
+    epoch,
     busy,
     send,
     hidden,
@@ -30,6 +31,7 @@
   }: {
     rule: Schemas["SessionSchedules"]["rules"][number];
     seq: number;
+    epoch?: string;
     busy: boolean;
     send: (body: Change) => Promise<string>;
     hidden: boolean;
@@ -53,17 +55,28 @@
   let done = $state(false);
   let submitting = $state(false);
   let detailsOpen = $state(false);
+  let openingSettings = false;
   let error = $state("");
   let noticeEl = $state<HTMLDivElement>();
   let infoBtnEl = $state<HTMLButtonElement | null>(null);
 
   $effect(() => {
-    if (detailsOpen) {
-      onEnsureTriggerSettings?.();
+    if (hidden || !available) {
+      detailsOpen = false;
+    }
+  });
+
+  $effect(() => {
+    void epoch;
+    if (detailsOpen && !hidden && available) {
+      untrack(() => {
+        onEnsureTriggerSettings?.();
+      });
     }
   });
 
   function handleOpenTriggerSettings(): void {
+    openingSettings = true;
     detailsOpen = false;
     onOpenTriggerModelSettings?.(infoBtnEl ?? null);
   }
@@ -162,14 +175,18 @@
                   sideOffset={8}
                   collisionPadding={12}
                   avoidCollisions={true}
-                  style="z-index: var(--zavod-z-popover-top);"
+                  onCloseAutoFocus={(event) => {
+                    if (openingSettings || hidden) event.preventDefault();
+                    openingSettings = false;
+                  }}
+                  style="z-index: var(--zavod-z-menu);"
                 >
                   {#snippet child({ wrapperProps, props })}
                     <div
                       {...wrapperProps}
                       style={mergeFloatingStyle(
                         wrapperProps.style,
-                        "var(--zavod-z-popover-top)",
+                        "var(--zavod-z-menu)",
                       )}
                     >
                       <div
@@ -177,9 +194,9 @@
                         data-testid="discussion-offer-details"
                         style={mergeFloatingStyle(
                           props.style,
-                          "var(--zavod-z-popover-top)",
+                          "var(--zavod-z-menu)",
                         )}
-                        class="w-[min(22rem,calc(100vw-1.5rem))] max-w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-border-default bg-bg-surface p-3 text-xs text-text-secondary shadow-popover focus:outline-none [overflow-wrap:anywhere]"
+                        class="z-[var(--zavod-z-menu)] w-[min(22rem,calc(100vw-1.5rem))] max-w-[min(22rem,calc(100vw-1.5rem))] max-h-[min(24rem,calc(100dvh-6rem))] overflow-y-auto overscroll-contain rounded-xl border border-border-default bg-bg-surface p-3 text-xs text-text-secondary shadow-popover focus:outline-none [overflow-wrap:anywhere]"
                       >
                         <div class="flex items-center justify-between gap-2">
                           <div class="flex min-w-0 items-center gap-1.5">

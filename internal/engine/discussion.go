@@ -175,8 +175,10 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 
 // Terminal CI failures always pass deterministically without invoking the
 // classifier model. Only comments are classified, and a positive match triggers
-// work; when classification fails with no CI failure present, deliver an
-// ordinary notice instead of silently losing the discussion.
+// work. When classification fails in a mixed batch with CI failures, remove the
+// unclassified comments from Watch.Seen so the next poll retries them while
+// waking immediately for the CI failures; with no CI failure present, deliver
+// an ordinary notice instead of silently losing the discussion.
 func (e *Engine) filterDiscussion(ctx context.Context, state domain.SessionSchedules, u *domain.ScheduleUpdate, snap domain.SourceSnapshot) bool {
 	r := u.Rule
 	result := u.Result
@@ -196,6 +198,19 @@ func (e *Engine) filterDiscussion(ctx context.Context, state domain.SessionSched
 	selectedComments, ok := selectedReplies(answer, comments)
 	if !ok {
 		if len(ciFailures) > 0 {
+			if r.Watch != nil {
+				unclassified := make(map[string]struct{}, len(comments))
+				for _, v := range comments {
+					unclassified[v.ID] = struct{}{}
+				}
+				seen := make([]string, 0, len(r.Watch.Seen))
+				for _, id := range r.Watch.Seen {
+					if _, drop := unclassified[id]; !drop {
+						seen = append(seen, id)
+					}
+				}
+				r.Watch.Seen = seen
+			}
 			result.Versions = ciFailures
 			return true
 		}

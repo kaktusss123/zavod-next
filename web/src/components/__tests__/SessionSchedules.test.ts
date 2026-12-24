@@ -41,6 +41,8 @@ async function open(
   const currentProfile = fromStore(profileSource);
   const onlineStore = writable(online);
   const currentOnline = fromStore(onlineStore);
+  const epochStore = writable("v1");
+  const currentEpoch = fromStore(epochStore);
   const api = {
     getSessionSchedules: vi.fn(async () => structuredClone(view)),
     setSessionChangeRequestLink: vi.fn(async (_nodeId: string, _sessionId: string, body: { url: string; linked: boolean }) => {
@@ -59,7 +61,7 @@ async function open(
       node: extra?.node,
       filterModel: extra?.filterModel,
       chatModelLabel: extra?.chatModelLabel,
-      epoch: "v1",
+      get epoch() { return currentEpoch.current; },
       owner: "Work",
       get online() { return currentOnline.current; },
       compact: true,
@@ -91,8 +93,13 @@ async function open(
     onlineStore.set(next);
     await flushAll();
   };
+  const setEpoch = async (next: string) => {
+    view.nodeEpoch = next;
+    epochStore.set(next);
+    await flushAll();
+  };
   const button = (name: string) => [...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
-  return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, button };
+  return { api, dialog, component, view, refresh, setSummary, setProfile, setOnline, setEpoch, button };
 }
 
 it("offers branch PRs before setup and confirms only the chosen one without starting a watch", async () => {
@@ -801,22 +808,120 @@ it("renders redesigned discussion watch card with clickable MR link, exact trigg
     expect(onOpenTriggerModelSettings).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[data-testid="schedule-dialog"]')).toBeNull();
 
-    // showResult auto-expands collapsible history and focuses the targeted result.
-    view.results = [{
-      seq: 42,
-      ruleId: "disc-default",
-      reason: "Разберу замечания и падения CI",
-      outcome: "changed",
-      checkedAt: "2027-01-01T10:00:00Z",
-      dueAt: "2027-01-01T10:00:00Z",
-      reviewUrl: mrUrl,
-      versions: [{ id: "ci:gl:p1", state: "CI_FAILED" }],
-    }];
+    // showResult auto-expands collapsible history and renders clean CI_FAILED / mixed / comment badges without raw enum text.
+    view.results = [
+      {
+        seq: 42,
+        ruleId: "disc-default",
+        reason: "Разберу замечания и падения CI",
+        outcome: "changed",
+        checkedAt: "2027-01-01T10:00:00Z",
+        dueAt: "2027-01-01T10:00:00Z",
+        reviewUrl: mrUrl,
+        versions: [{ id: "ci:gl:p1", state: "CI_FAILED", submittedAt: "2027-01-01T10:00:00Z" }],
+      },
+      {
+        seq: 41,
+        ruleId: "disc-default",
+        reason: "Смешанное событие",
+        outcome: "changed",
+        checkedAt: "2027-01-01T09:00:00Z",
+        dueAt: "2027-01-01T09:00:00Z",
+        reviewUrl: mrUrl,
+        versions: [
+          { id: "ci:gl:p2", state: "CI_FAILED" },
+          { id: "c1", state: "COMMENTED" },
+        ],
+      },
+      {
+        seq: 40,
+        ruleId: "disc-default",
+        reason: "Только комментарий",
+        outcome: "changed",
+        checkedAt: "2027-01-01T08:00:00Z",
+        dueAt: "2027-01-01T08:00:00Z",
+        reviewUrl: mrUrl,
+        versions: [{ id: "c2", state: "COMMENTED" }],
+      },
+    ];
     component.showResult(42);
     await flushAll();
     const reopened = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
     expect(reopened.querySelector('[data-testid="schedule-history-section"]')).not.toBeNull();
-    expect(reopened.querySelector("#schedule-result-42")?.textContent).toContain("ci:gl:p1");
+    const ciOnlyCard = reopened.querySelector("#schedule-result-42")!;
+    const ciOnlyBadge = ciOnlyCard.querySelector("h4")?.nextElementSibling;
+    expect(ciOnlyBadge?.textContent?.trim()).toBe("Сбой CI");
+    expect(ciOnlyBadge?.className).toContain("text-status-danger-text");
+    expect(ciOnlyCard.textContent).toContain("ci:gl:p1");
+    expect(ciOnlyCard.textContent).toContain("Сбой CI");
+    expect(ciOnlyCard.textContent).not.toContain("CI_FAILED");
+    const mixedCard = reopened.querySelector("#schedule-result-41")!;
+    const mixedBadge = mixedCard.querySelector("h4")?.nextElementSibling;
+    expect(mixedBadge?.textContent?.trim()).toBe("Обсуждение и CI");
+    expect(mixedBadge?.className).toContain("text-status-warning-text");
+    expect(mixedCard.textContent).toContain("Сбой CI");
+    expect(mixedCard.textContent).not.toContain("CI_FAILED");
+    const commentsOnlyCard = reopened.querySelector("#schedule-result-40")!;
+    const commentsOnlyBadge = commentsOnlyCard.querySelector("h4")?.nextElementSibling;
+    expect(commentsOnlyBadge?.textContent?.trim()).toBe("Обсуждение");
+    expect(commentsOnlyBadge?.className).toContain("text-text-secondary");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("collapses paginated history in one click on the footer toggle while keeping К последним for paging", async () => {
+  const { component, api, dialog, view, refresh, button } = await open();
+  try {
+    view.enabled = true;
+    view.results = Array.from({ length: 100 }, (_, i) => ({
+      seq: 200 - i,
+      ruleId: "r",
+      reason: `Check ${i}`,
+      outcome: "reminder" as const,
+      checkedAt: "2027-01-01T10:00:00Z",
+      dueAt: "2027-01-01T10:00:00Z",
+    }));
+    await refresh();
+
+    const toggle = () => dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!;
+    toggle().click();
+    await flushAll();
+    expect(dialog.querySelector('[data-testid="schedule-history-section"]')).not.toBeNull();
+
+    // Load older page so before !== undefined.
+    button("Ещё").click();
+    await flushAll();
+    expect(api.getSessionSchedules).toHaveBeenLastCalledWith("work", summary.id, 101);
+    expect(button("К последним")).toBeDefined();
+
+    // "К последним" stays open and returns to page 1.
+    button("К последним").click();
+    await flushAll();
+    expect(dialog.querySelector('[data-testid="schedule-history-section"]')).not.toBeNull();
+    expect(button("К последним")).toBeUndefined();
+
+    // Navigate to older page again, then collapse history with ONE click on schedule-history-toggle.
+    button("Ещё").click();
+    await flushAll();
+    expect(button("К последним")).toBeDefined();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    toggle().click();
+    await flushAll();
+    expect(dialog.querySelector('[data-testid="schedule-history-section"]')).toBeNull();
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("re-runs onEnsureTriggerSettings when node epoch changes while schedules dialog stays open", async () => {
+  const onEnsureTriggerSettings = vi.fn();
+  const { component, setEpoch } = await open(true, 7, "v1", { onEnsureTriggerSettings });
+  try {
+    expect(onEnsureTriggerSettings).toHaveBeenCalledTimes(1);
+    await setEpoch("v2");
+    expect(onEnsureTriggerSettings).toHaveBeenCalledTimes(2);
   } finally {
     await unmount(component);
   }

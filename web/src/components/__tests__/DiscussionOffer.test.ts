@@ -1,6 +1,8 @@
 import { mount, unmount } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import App from "../../App.svelte";
+import DiscussionOffer from "../feed/DiscussionOffer.svelte";
 import type { NodeInfo, Schemas } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
@@ -16,6 +18,7 @@ const LEGACY_DEFAULT_CONDITION =
 
 interface RenderOptions {
   gitlab?: boolean;
+  viewportWidth?: number;
   permissionMode?: string;
   condition?: string;
   reason?: string;
@@ -23,11 +26,13 @@ interface RenderOptions {
   nodeOverrides?: Partial<NodeInfo>;
   remoteNode?: NodeInfo;
   apiOverrides?: Partial<ZavodApi>;
+  extraRules?: Schemas["SessionSchedules"]["rules"];
 }
 
 async function render(opts: RenderOptions = {}) {
   const {
     gitlab = true,
+    viewportWidth,
     permissionMode,
     condition = "Есть вопросы по коду",
     reason = "Разберу новые замечания",
@@ -35,6 +40,7 @@ async function render(opts: RenderOptions = {}) {
     nodeOverrides,
     remoteNode,
     apiOverrides,
+    extraRules = [],
   } = opts;
   window.history.replaceState(null, "", "/");
   const targetNodeId = remoteNode ? remoteNode.nodeId : "node-local";
@@ -66,7 +72,7 @@ async function render(opts: RenderOptions = {}) {
         condition,
         reason,
       },
-    }],
+    }, ...extraRules],
   };
   const getSessionSchedules = vi.fn(async () => structuredClone(view));
   const changeSchedule = vi.fn(async (_node: string, _session: string, _body: Schemas["ScheduleChange"]) => {
@@ -122,7 +128,7 @@ async function render(opts: RenderOptions = {}) {
     url,
     updatedAt: "2026-12-11T10:05:00Z",
   }];
-  const layout = new LayoutStore({ viewportWidth: gitlab ? 320 : 1440, storage: null });
+  const layout = new LayoutStore({ viewportWidth: viewportWidth ?? (gitlab ? 320 : 1440), storage: null });
   const host = document.createElement("div");
   document.body.appendChild(host);
   const app = mount(App, { target: host, props: { stores, layout, autoStart: false } });
@@ -490,4 +496,196 @@ it("distinguishes discussion watches from existing review-only waits", () => {
   expect(scheduleCardText({ ...review, target: "!125" })).toBe("Ждёт ответа в MR !125");
   expect(scheduleCardText({ ...review, target: "#125" })).toBe("Ждёт ответа в PR #125");
   expect(scheduleCardText({ ...review, target: "125" })).toBe("Ждёт ревью PR #125");
+});
+
+it("does not retry-loop on failed remote getNodeSettings while popover stays open, and retries once on reopen", async () => {
+  const getNodeSettings = vi.fn(async (): Promise<Schemas["NodeSettingsResponse"]> => {
+    throw new Error("remote unreachable");
+  });
+  const remoteNode: NodeInfo = {
+    nodeId: "node-remote-err",
+    name: "gpu-err",
+    role: "node",
+    state: "online",
+    nodeEpoch: "epoch-err-1",
+    supportsCommandIntake: true,
+    supportsNodeSettings: true,
+    capabilities: [
+      {
+        harness: "codex",
+        models: [{ id: "gpt-5.4", displayName: "GPT-5.4", thinkingLevels: ["medium"] }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: false,
+        supportsSubagents: true,
+        dialogAnswerMode: "protocol_acked",
+        permissionModes: ["workspace-write"],
+      },
+      {
+        harness: "pi",
+        models: [{ id: "example/luna", displayName: "GPT-6-Luna", thinkingLevels: ["low"] }],
+        supportsThinking: true,
+        supportsSteer: true,
+        supportsNativeResume: true,
+        supportsSubagents: false,
+        dialogAnswerMode: "protocol_acked",
+        permissionModes: [],
+      },
+    ],
+  };
+
+  const { offer, details, destroy } = await render({
+    gitlab: false,
+    remoteNode,
+    apiOverrides: { getNodeSettings },
+  });
+  try {
+    offer()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-info"]')?.click();
+    await flushAll();
+    await flushAll();
+    expect(getNodeSettings).toHaveBeenCalledTimes(1);
+    expect(details()?.querySelector('[data-testid="discussion-offer-filter-model"]')?.textContent?.trim()).toBe("Модель триггеров узла");
+
+    // Closing and reopening retries once cleanly.
+    details()?.querySelector<HTMLButtonElement>('button[aria-label="Закрыть подсказку"]')?.click();
+    await flushAll();
+    expect(details()).toBeNull();
+
+    getNodeSettings.mockResolvedValueOnce({
+      version: 2,
+      settings: {
+        triggerModel: { harness: "pi", modelId: "example/luna", thinkingLevel: "low" },
+      },
+    });
+    offer()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-info"]')?.click();
+    await flushAll();
+    expect(getNodeSettings).toHaveBeenCalledTimes(2);
+    expect(details()?.querySelector('[data-testid="discussion-offer-filter-model"]')?.textContent?.trim()).toBe("GPT-6-Luna low");
+  } finally {
+    await destroy();
+  }
+});
+
+it("closes popover when hidden flips true, layers at --zavod-z-menu, bounds tall content with vertical scroll, and re-runs trigger settings on epoch change", async () => {
+  const hiddenStore = writable(false);
+  const currentHidden = fromStore(hiddenStore);
+  const epochStore = writable("epoch-1");
+  const currentEpoch = fromStore(epochStore);
+  const onEnsureTriggerSettings = vi.fn();
+  const longSummary = "A".repeat(4000);
+  const longCondition = "B".repeat(1000);
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const component = mount(DiscussionOffer, {
+    target: host,
+    props: {
+      rule: {
+        id: "offer-long",
+        sessionId: "sess-1",
+        revision: 1,
+        state: "paused",
+        spec: {
+          reviewUrl: "https://github.com/org/repo/pull/77",
+          discussion: "offer",
+          at: "",
+          zone: "",
+          daily: false,
+          reason: longSummary,
+          condition: longCondition,
+        },
+      },
+      seq: 1,
+      get epoch() { return currentEpoch.current; },
+      busy: false,
+      send: vi.fn(async () => ""),
+      get hidden() { return currentHidden.current; },
+      available: true,
+      filterModel: { kind: "chat", label: "GPT-5.4", available: true },
+      onEnsureTriggerSettings,
+    },
+  });
+  try {
+    await flushAll();
+    host.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-info"]')!.click();
+    await flushAll();
+    const popover = document.querySelector<HTMLElement>('[data-testid="discussion-offer-details"]');
+    expect(popover).not.toBeNull();
+    expect(popover?.getAttribute("style")).toContain("var(--zavod-z-menu)");
+    expect(popover?.getAttribute("style")).not.toContain("--zavod-z-popover-top");
+    expect(popover?.parentElement?.getAttribute("style")).toContain("var(--zavod-z-menu)");
+    expect(popover?.className).toContain("overflow-y-auto");
+    expect(popover?.className).toContain("max-h-[min(24rem,calc(100dvh-6rem))]");
+    expect(popover?.textContent).toContain(longSummary);
+    expect(popover?.querySelector('[data-testid="discussion-offer-condition"]')?.textContent?.trim()).toBe(longCondition);
+    expect(onEnsureTriggerSettings).toHaveBeenCalledTimes(1);
+
+    // Epoch change while popover stays open re-triggers settings load once.
+    epochStore.set("epoch-2");
+    await flushAll();
+    expect(onEnsureTriggerSettings).toHaveBeenCalledTimes(2);
+
+    // Flipping hidden to true closes the portaled popover immediately.
+    hiddenStore.set(true);
+    await flushAll();
+    expect(document.querySelector('[data-testid="discussion-offer-details"]')).toBeNull();
+  } finally {
+    await unmount(component);
+    host.remove();
+  }
+});
+
+it("restores focus to canvas triggers instead of sidebar toggle after closing SettingsModal on 390px overlay layout", async () => {
+  const mrUrl = "https://git.example.test/team/sub/project/-/merge_requests/125";
+  const { offer, details, host, destroy } = await render({
+    gitlab: true,
+    viewportWidth: 390,
+    extraRules: [{
+      id: "disc-active",
+      sessionId: "sess-1",
+      revision: 7,
+      state: "active",
+      continuation: "here",
+      watch: { initialHead: "aaaa", head: "aaaa", unavailable: false },
+      spec: {
+        reviewUrl: mrUrl,
+        discussion: "work",
+        at: "",
+        zone: "",
+        daily: false,
+        condition: DEFAULT_DISCUSSION_CONDITION,
+        reason: "Разберу замечания и CI",
+      },
+    }],
+  });
+  try {
+    // 1) DiscussionOffer (?) deep-link restores focus to (?) button on close.
+    const infoBtn = offer()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-info"]');
+    expect(infoBtn).not.toBeNull();
+    infoBtn!.click();
+    await flushAll();
+    const offerSettingsLink = details()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-trigger-settings"]');
+    expect(offerSettingsLink).not.toBeNull();
+    offerSettingsLink!.click();
+    await flushAll();
+    expect(document.querySelector('[data-setting-field="nodes.triggerModel"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-testid="settings-close-btn"]')?.click();
+    await flushAll();
+    expect(document.activeElement).toBe(infoBtn);
+
+    // 2) SessionSchedules deep-link restores focus to "Поручения" header button on close.
+    const schedulesBtn = host.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]');
+    expect(schedulesBtn).not.toBeNull();
+    schedulesBtn!.click();
+    await flushAll();
+    const scheduleSettingsLink = document.querySelector<HTMLButtonElement>('[data-testid="schedule-trigger-settings-btn"]');
+    expect(scheduleSettingsLink).not.toBeNull();
+    scheduleSettingsLink!.click();
+    await flushAll();
+    expect(document.querySelector('[data-setting-field="nodes.triggerModel"]')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('[data-testid="settings-close-btn"]')?.click();
+    await flushAll();
+    expect(document.activeElement).toBe(schedulesBtn);
+  } finally {
+    await destroy();
+  }
 });

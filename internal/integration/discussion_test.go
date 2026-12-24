@@ -31,9 +31,10 @@ func (m *mutableWatchSources) DiscussionSnapshot(ctx context.Context, link domai
 
 type discussionDriver struct {
 	*scriptedDriver
-	wantModel    string
-	wantThinking string
-	calls        atomic.Int32
+	wantModel       string
+	wantThinking    string
+	calls           atomic.Int32
+	acceptAmbiguous atomic.Bool
 }
 
 func (d *discussionDriver) CompleteOnce(_ context.Context, req domain.OneShotRequest) (string, error) {
@@ -52,6 +53,8 @@ func (d *discussionDriver) CompleteOnce(_ context.Context, req domain.OneShotReq
 	case strings.Contains(req.Prompt, `["later"]`):
 		return "[]", nil
 	case strings.Contains(req.Prompt, `["fix tests","later"]`), strings.Contains(req.Prompt, `["fix tests"]`):
+		return "[1]", nil
+	case d.acceptAmbiguous.Load() && strings.Contains(req.Prompt, `["ambiguous"]`):
 		return "[1]", nil
 	}
 	return "not sure", nil
@@ -661,7 +664,8 @@ func TestDiscussionOffer(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Mixed batch where TriggerModel fails (returns ambiguous) must STILL wake with CI_FAILED.
+		// Mixed batch where TriggerModel fails (returns ambiguous) must STILL wake with CI_FAILED
+		// and leave the unclassified comment unseen so the next poll retries it once classification recovers.
 		source.set(domain.SourceSnapshot{
 			Head:      "a",
 			Published: []string{"old", "ci:gh:check:1", "ci:gl:p1:2026-01-01T00:05:00Z", "ci:gh:check:2", "c-noise", "ci:gh:check:3", "c-ambig"},
@@ -681,7 +685,38 @@ func TestDiscussionOffer(t *testing.T) {
 		if model.calls.Load() != 2 {
 			t.Fatalf("expected 2 TriggerModel calls total, got %d", model.calls.Load())
 		}
+		view, err = e.SessionSchedules(ctx, id)
+		if err != nil || len(view.Results) == 0 {
+			t.Fatalf("SessionSchedules: %v %+v", err, view)
+		}
+		if got := view.Results[0].Versions; len(got) != 1 || got[0].ID != "ci:gh:check:3" {
+			t.Fatalf("mixed failing-classifier batch delivered wrong versions: %+v", got)
+		}
 		if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
+			t.Fatal(err)
+		}
+
+		// Classifier recovers: the very next poll retries c-ambig and delivers it WITHOUT re-delivering ci:gh:check:3.
+		model.acceptAmbiguous.Store(true)
+		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, 4*time.Second, "unclassified comment retried and delivered after recovery", func() bool { return len(chat.inputs()) == 5 })
+		if model.calls.Load() != 3 {
+			t.Fatalf("expected 3 TriggerModel calls total after retry, got %d", model.calls.Load())
+		}
+		view, err = e.SessionSchedules(ctx, id)
+		if err != nil || len(view.Results) == 0 {
+			t.Fatalf("SessionSchedules after retry: %v %+v", err, view)
+		}
+		if got := view.Results[0].Versions; len(got) != 1 || got[0].ID != "c-ambig" {
+			t.Fatalf("recovered poll delivered wrong versions (must be only c-ambig, not ci:gh:check:3): %+v", got)
+		}
+		gotRecoveredTurn := chat.inputs()[4].Text
+		if !strings.Contains(gotRecoveredTurn, "Review discussion event") || strings.Contains(gotRecoveredTurn, "ci:gh:check:3") {
+			t.Fatalf("unexpected recovered comment wake message: %s", gotRecoveredTurn)
+		}
+		if err := chat.completeLatestTurn(ctx, "Done recovered"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -701,9 +736,9 @@ func TestDiscussionOffer(t *testing.T) {
 		if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{RuleID: rule.ID, Action: "check"}); err != nil {
 			t.Fatal(err)
 		}
-		waitUntil(t, 4*time.Second, "woken on substantive comment + CI", func() bool { return len(chat.inputs()) == 5 })
-		if model.calls.Load() != 3 {
-			t.Fatalf("expected 3 TriggerModel calls total, got %d", model.calls.Load())
+		waitUntil(t, 4*time.Second, "woken on substantive comment + CI", func() bool { return len(chat.inputs()) == 6 })
+		if model.calls.Load() != 4 {
+			t.Fatalf("expected 4 TriggerModel calls total, got %d", model.calls.Load())
 		}
 		view, err = e.SessionSchedules(ctx, id)
 		if err != nil || len(view.Results) == 0 {
@@ -712,7 +747,7 @@ func TestDiscussionOffer(t *testing.T) {
 		if got := view.Results[0].Versions; len(got) != 2 || got[0].ID != "c-sub" || got[1].ID != "ci:gh:check:4" {
 			t.Fatalf("mixed substantive+CI wrong order/items: %+v", got)
 		}
-		gotMixedTurn := chat.inputs()[4].Text
+		gotMixedTurn := chat.inputs()[5].Text
 		if !strings.Contains(gotMixedTurn, "Review discussion and CI failure event") {
 			t.Fatalf("expected mixed guidance, got: %s", gotMixedTurn)
 		}

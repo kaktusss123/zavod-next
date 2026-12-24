@@ -250,44 +250,30 @@
     remoteTriggerSettings = {};
   }
 
-  function recordRemoteTriggerSettings(
-    nodeId: string,
-    res: Schemas["NodeSettingsResponse"],
-  ): void {
-    const localId = resolveLocalNodeId(app.shell.nodeList, app.shell.localNodeId);
-    if (!nodeId || nodeId === localId) return;
-    const node = app.shell.getNode(nodeId);
-    remoteTriggerSettings = {
-      ...remoteTriggerSettings,
-      [nodeId]: {
-        nodeEpoch: node?.nodeEpoch,
-        loaded: true,
-        loading: false,
-        triggerModel: normalizeTriggerModel(res.settings?.triggerModel),
-      },
-    };
-  }
-
   async function ensureRemoteTriggerSettings(nodeId: string): Promise<void> {
-    const localId = resolveLocalNodeId(app.shell.nodeList, app.shell.localNodeId);
-    if (!nodeId || nodeId === localId) return;
-    const target = app.shell.getNode(nodeId);
-    if (
-      !target ||
-      target.state !== "online" ||
-      target.supportsNodeSettings !== true ||
-      !app.api.getNodeSettings
-    ) {
-      return;
-    }
-    const existing = remoteTriggerSettings[nodeId];
-    if (
-      existing &&
-      existing.nodeEpoch === target.nodeEpoch &&
-      (existing.loaded || existing.loading)
-    ) {
-      return;
-    }
+    const target = untrack(() => {
+      const localId = resolveLocalNodeId(app.shell.nodeList, app.shell.localNodeId);
+      if (!nodeId || nodeId === localId) return null;
+      const node = app.shell.getNode(nodeId);
+      if (
+        !node ||
+        node.state !== "online" ||
+        node.supportsNodeSettings !== true ||
+        !app.api.getNodeSettings
+      ) {
+        return null;
+      }
+      const existing = remoteTriggerSettings[nodeId];
+      if (
+        existing &&
+        existing.nodeEpoch === node.nodeEpoch &&
+        (existing.loaded || existing.loading)
+      ) {
+        return null;
+      }
+      return node;
+    });
+    if (!target) return;
     const gen = remoteTriggerSettingsGen;
     const epoch = target.nodeEpoch;
     remoteTriggerSettings = {
@@ -295,7 +281,7 @@
       [nodeId]: { nodeEpoch: epoch, loaded: false, loading: true },
     };
     try {
-      const res = await app.api.getNodeSettings(nodeId);
+      const res = await app.api.getNodeSettings!(nodeId);
       if (gen !== remoteTriggerSettingsGen) return;
       remoteTriggerSettings = {
         ...remoteTriggerSettings,
@@ -308,9 +294,12 @@
       };
     } catch {
       if (gen !== remoteTriggerSettingsGen) return;
-      const next = { ...remoteTriggerSettings };
-      delete next[nodeId];
-      remoteTriggerSettings = next;
+      const current = remoteTriggerSettings[nodeId];
+      if (current?.loading && current.nodeEpoch === epoch) {
+        const next = { ...remoteTriggerSettings };
+        delete next[nodeId];
+        remoteTriggerSettings = next;
+      }
     }
   }
   let composerRef = $state<{
@@ -530,6 +519,11 @@
     }
     settingsModalOpen = true;
     layout.closeOverlay();
+  }
+
+  function openTriggerModelSettings(triggerEl?: HTMLElement | null): void {
+    shellFocus.rememberModalOpen("canvas", triggerEl ?? null, "settings");
+    openSettingsModal(undefined, "agents", "nodes.triggerModel", true);
   }
 
   function openCommandPalette(initialQuery?: string, selectQuery = false): void {
@@ -2863,7 +2857,7 @@
         if (activeNode?.nodeId) void ensureRemoteTriggerSettings(activeNode.nodeId);
       }}
       onOpenTriggerModelSettings={canOpenTriggerModelSettings
-        ? (triggerEl) => openSettingsModal(triggerEl, "agents", "nodes.triggerModel", true)
+        ? openTriggerModelSettings
         : undefined}
       onQuote={(node, session, text) => composerRef?.appendScheduleQuote(node, session, text) ?? false}
       onOpenTurn={(turnId) => !app.session.loading && !!streamFeedRef?.jumpToTurn(turnId)}
@@ -3297,7 +3291,7 @@
                   if (offer.nodeId) void ensureRemoteTriggerSettings(offer.nodeId);
                 }}
                 onOpenTriggerModelSettings={canOpenTriggerModelSettings
-                  ? (triggerEl) => openSettingsModal(triggerEl, "agents", "nodes.triggerModel", true)
+                  ? openTriggerModelSettings
                   : undefined}
               />
             {/key}
@@ -3706,18 +3700,10 @@
     ? (nodeId, body) => app.api.logoutForgeHost!(nodeId, body)
     : undefined}
   onLoadNodeSettings={app.api.getNodeSettings
-    ? async (nodeId) => {
-        const res = await app.api.getNodeSettings!(nodeId);
-        recordRemoteTriggerSettings(nodeId, res);
-        return res;
-      }
+    ? (nodeId) => app.api.getNodeSettings!(nodeId)
     : undefined}
   onSaveNodeSettings={app.api.updateNodeSettings
-    ? async (nodeId, body) => {
-        const res = await app.api.updateNodeSettings!(nodeId, body);
-        recordRemoteTriggerSettings(nodeId, res);
-        return res;
-      }
+    ? (nodeId, body) => app.api.updateNodeSettings!(nodeId, body)
     : undefined}
   onClose={() => (settingsModalOpen = false)}
   onAfterClose={() => {

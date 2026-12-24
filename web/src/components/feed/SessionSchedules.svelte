@@ -265,10 +265,47 @@
   });
 
   $effect(() => {
-    if (open) {
+    void epoch;
+    if (open && online) {
       untrack(() => { onEnsureTriggerSettings?.(); });
     }
   });
+
+  function toggleHistory() {
+    if (showHistory) {
+      const wasPaged = before !== undefined;
+      historyOpen = false;
+      focusResult = undefined;
+      before = undefined;
+      if (wasPaged) void load();
+      return;
+    }
+    historyOpen = true;
+  }
+
+  function historyResultBadge(
+    result: Result,
+    isDiscussion: boolean,
+  ): { label: string; tone: "danger" | "warning" | "neutral" } {
+    if (result.outcome === "changed") {
+      if (isDiscussion) {
+        const versions = result.versions ?? [];
+        const hasCI = versions.some((v) => v.state === "CI_FAILED");
+        const hasComments = versions.some((v) => v.state !== "CI_FAILED");
+        if (hasCI && !hasComments) return { label: "Сбой CI", tone: "danger" };
+        if (hasCI && hasComments) return { label: "Обсуждение и CI", tone: "warning" };
+        return { label: "Обсуждение", tone: "neutral" };
+      }
+      return { label: "Новое ревью", tone: "neutral" };
+    }
+    if (result.outcome === "unavailable" && !result.startedAt) {
+      return { label: "Не удалось проверить ревью", tone: "danger" };
+    }
+    return {
+      label: scheduleLabel(result.outcome),
+      tone: isScheduleFailure(result.outcome) ? "danger" : "neutral",
+    };
+  }
 
   async function historyPage(cursor?: number) {
     before = cursor;
@@ -761,6 +798,7 @@
                   {#each view.results as result (result.seq ?? `${result.ruleId}:${result.checkedAt}`)}
                     {@const resTarget = result.reviewUrl ? discussionTarget(result.reviewUrl) : null}
                     {@const resHref = result.reviewUrl ? safeExternalHttpUrl(result.reviewUrl) : null}
+                    {@const badge = historyResultBadge(result, view.rules.some((r) => r.id === result.ruleId && Boolean(r.spec.discussion)))}
                     <section
                       id={"schedule-result-" + result.seq}
                       tabindex="-1"
@@ -770,15 +808,7 @@
                         <h4 class="min-w-0 font-medium {result.outcome === 'unavailable' ? 'text-status-danger-text' : 'text-text-primary'}">
                           {result.reason}
                         </h4>
-                        <Badge tone={isScheduleFailure(result.outcome) ? "danger" : "neutral"}>
-                          {#if result.outcome === "changed"}
-                            {view.rules.some(r => r.id === result.ruleId && r.spec.discussion) ? "Обсуждение" : "Новое ревью"}
-                          {:else if result.outcome === "unavailable" && !result.startedAt}
-                            Не удалось проверить ревью
-                          {:else}
-                            {scheduleLabel(result.outcome)}
-                          {/if}
-                        </Badge>
+                        <Badge tone={badge.tone}>{badge.label}</Badge>
                       </div>
                       <p class="text-text-muted">
                         {formatTime(result.checkedAt)}{#if !result.startedAt || result.outcome === "unchanged"} · срок {formatTime(result.dueAt)}{/if}
@@ -814,8 +844,10 @@
                           <code class="rounded bg-bg-panel px-1.5 py-0.5 font-mono text-[0.6875rem] text-text-secondary select-all">{version.id}</code>
                           {#if version.state === "CI_FAILED"}
                             <Badge tone="danger">CI</Badge>
-                          {/if}
-                          {#if version.submittedAt}
+                            <span class="text-text-muted">
+                              Сбой CI{#if version.submittedAt} · {formatTime(version.submittedAt)}{/if}
+                            </span>
+                          {:else if version.submittedAt}
                             <span class="text-text-muted">{version.state} · {formatTime(version.submittedAt)}</span>
                           {/if}
                           {#if version.acknowledged}
@@ -863,13 +895,7 @@
                 size="xs"
                 data-testid="schedule-history-toggle"
                 aria-expanded={showHistory}
-                onclick={() => {
-                  if (before && showHistory) {
-                    void historyPage();
-                    return;
-                  }
-                  historyOpen = !historyOpen;
-                }}
+                onclick={toggleHistory}
               >
                 <Icon name={showHistory ? "chevron-up" : "chevron-down"} size={13} />
                 <span>История ({historyCount})</span>
