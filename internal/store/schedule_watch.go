@@ -89,7 +89,7 @@ func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, n
    AND json_extract(r.spec,'$.work.pending') IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM session_schedule_results h WHERE h.session_id=s.id
    AND h.seq > (SELECT min(seq) FROM stream_events WHERE stream_id=? AND turn_id=?)
-   AND NOT (h.watch_id <> '' AND json_extract(h.result,'$.outcome') = 'unavailable'))
+   AND NOT (h.watch_id <> '' AND COALESCE(json_extract(h.result,'$.outcome'), '') = 'unavailable'))
  AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE session_id=s.id)
  ON CONFLICT(session_id) DO NOTHING`, formatTime(now), id, turn, rootStreamID(id), turn)
 	return err
