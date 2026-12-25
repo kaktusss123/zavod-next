@@ -695,75 +695,39 @@ it("restores focus to canvas triggers instead of sidebar toggle after closing Se
 });
 
 it("reloads closed-drawer offer targets when a linked MR transitions to merged", async () => {
-  const mrUrl = "https://git.example.test/team/sub/project/-/merge_requests/125";
-  const currentTargets = [mrUrl];
-  const getSessionSchedules = vi.fn(async () => ({
-    nodeId: "node-local",
-    sessionId: "sess-1",
-    nodeEpoch: "epoch-1",
-    seq: 7,
-    enabled: true,
-    archived: false,
-    discussionTargets: [...currentTargets],
-    reviewTargets: [],
-    results: [],
-    rules: [{
-      id: "offer",
-      sessionId: "sess-1",
-      revision: 7,
-      state: "paused" as const,
-      spec: {
-        reviewUrl: mrUrl,
-        discussion: "offer" as const,
-        at: "",
-        zone: "",
-        daily: false,
-        condition: DEFAULT_DISCUSSION_CONDITION,
-        reason: "Разберу замечания и CI",
-      },
-    }],
-  }));
-  const { offer, stores, destroy } = await render({
-    gitlab: true,
-    apiOverrides: { getSessionSchedules },
-  });
+  const { summary, view, url, offer, getSessionSchedules, destroy } = await render({ gitlab: true });
   try {
-    stores.shell.sessionsByNode["node-local"] = [{
-      ...stores.shell.sessionsByNode["node-local"]![0]!,
-      changeRequests: [{
-        provider: "gitlab",
-        host: "git.example.test",
-        repoPath: "team/sub/project",
-        number: 125,
-        url: mrUrl,
-        state: "open",
-        ciState: "passed",
-        source: "branch",
-        updatedAt: "2026-12-25T10:00:00Z",
-      }],
+    summary.changeRequests = [{
+      provider: "gitlab",
+      host: "git.example.test",
+      repoPath: "team/sub/project",
+      number: 125,
+      url,
+      state: "open",
+      ciState: "passed",
+      source: "branch",
+      updatedAt: "2026-12-25T10:00:00Z",
     }];
     await flushAll();
     const callsBeforeMerge = getSessionSchedules.mock.calls.length;
-    expect(offer()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-accept"]')?.disabled).toBe(false);
+    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).not.toBeNull();
 
-    currentTargets.length = 0;
-    stores.shell.sessionsByNode["node-local"] = [{
-      ...stores.shell.sessionsByNode["node-local"]![0]!,
-      changeRequests: [{
-        provider: "gitlab",
-        host: "git.example.test",
-        repoPath: "team/sub/project",
-        number: 125,
-        url: mrUrl,
-        state: "merged",
-        ciState: "passed",
-        source: "branch",
-        updatedAt: "2026-12-25T10:05:00Z",
-      }],
+    view.discussionTargets = [];
+    summary.changeRequests = [{
+      provider: "gitlab",
+      host: "git.example.test",
+      repoPath: "team/sub/project",
+      number: 125,
+      url,
+      state: "merged",
+      ciState: "passed",
+      source: "branch",
+      updatedAt: "2026-12-25T10:05:00Z",
     }];
     await flushAll();
     expect(getSessionSchedules.mock.calls.length).toBeGreaterThan(callsBeforeMerge);
-    expect(offer()?.querySelector<HTMLButtonElement>('[data-testid="discussion-offer-accept"]')?.disabled).toBe(true);
+    expect(offer()?.textContent).toContain("наблюдение недоступно");
+    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeNull();
   } finally {
     await destroy();
   }
