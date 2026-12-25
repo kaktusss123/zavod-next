@@ -23,6 +23,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver"
 	"github.com/kaktusss123/zavod-next/internal/driver/agy"
+	"github.com/kaktusss123/zavod-next/internal/driver/claude"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
 	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 	drivertransport "github.com/kaktusss123/zavod-next/internal/driver/transport"
@@ -60,6 +61,7 @@ type serveOptions struct {
 	codexBin          string
 	agyBin            string
 	piBin             string
+	claudeBin         string
 	idleTimeout       time.Duration
 	coldArchiveAge    time.Duration
 	coldArchiveAgeSet bool
@@ -122,6 +124,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		idleTimeout    = fs.Duration("harness-idle-timeout", engine.DefaultHarnessIdleTimeout, "Release idle harnesses after this duration (0 disables timeout, archive still releases)")
 		coldArchiveAge = fs.Duration("cold-archive-age", store.DefaultColdArchiveAge, "Compact archived sessions' read/bash tool outputs after this duration (0 disables)")
 		piBin          = fs.String("pi-bin", "pi", "Path to Pi CLI binary")
+		claudeBin      = fs.String("claude-bin", "claude", "Path to Claude Code CLI binary")
 		updateRepo     = fs.String("update-repo", defaultUpdateRepo, "GitHub repository (owner/name) for update checks and self-updates")
 		allowedOrigins stringListFlag
 	)
@@ -211,6 +214,7 @@ func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		codexBin:          strings.TrimSpace(*codexBin),
 		agyBin:            strings.TrimSpace(*agyBin),
 		piBin:             strings.TrimSpace(*piBin),
+		claudeBin:         strings.TrimSpace(*claudeBin),
 		idleTimeout:       *idleTimeout,
 		coldArchiveAge:    *coldArchiveAge,
 		coldArchiveAgeSet: true,
@@ -351,7 +355,7 @@ func serve(
 	reg := driver.NewDefaultRegistry(codex.Config{
 		BinaryPath:     opts.codexBin,
 		ShareAppServer: opts.shareCodex,
-	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin})
+	}, agy.Config{BinaryPath: opts.agyBin}, pi.Config{BinaryPath: opts.piBin}, claude.Config{BinaryPath: opts.claudeBin})
 	drivers := make(map[string]domain.HarnessDriver, len(reg.Names()))
 	for _, harness := range reg.Names() {
 		if drv, gErr := reg.Get(harness); gErr == nil {

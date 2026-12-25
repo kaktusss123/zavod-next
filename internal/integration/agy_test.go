@@ -13,6 +13,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/driver"
 	"github.com/kaktusss123/zavod-next/internal/driver/agy"
+	"github.com/kaktusss123/zavod-next/internal/driver/claude"
 	"github.com/kaktusss123/zavod-next/internal/driver/codex"
 	"github.com/kaktusss123/zavod-next/internal/driver/pi"
 	"github.com/kaktusss123/zavod-next/internal/engine"
@@ -37,7 +38,7 @@ func TestListNodesIncludesHarnessesWhenCLIsAreUnavailable(t *testing.T) {
 
 	reg := driver.NewDefaultRegistry(codex.Config{Models: testCodexModels()}, agy.Config{
 		BinaryPath: filepath.Join(dir, "missing-agy"),
-	}, pi.Config{BinaryPath: filepath.Join(dir, "missing-pi")})
+	}, pi.Config{BinaryPath: filepath.Join(dir, "missing-pi")}, claude.Config{BinaryPath: filepath.Join(dir, "missing-claude")})
 	drivers := make(map[string]domain.HarnessDriver)
 	for _, name := range reg.Names() {
 		drv, err := reg.Get(name)
@@ -69,9 +70,9 @@ func TestListNodesIncludesHarnessesWhenCLIsAreUnavailable(t *testing.T) {
 		t.Fatalf("GET /api/nodes status=%d body=%s err=%v", status, raw, err)
 	}
 	caps := nodes.Nodes[0].Capabilities
-	if len(caps) != 3 || caps[0].Harness != "agy" || caps[1].Harness != "codex" || caps[2].Harness != "pi" ||
-		len(caps[0].Models) != 0 || !caps[0].SupportsNativeResume || len(caps[1].Models) == 0 ||
-		len(caps[2].Models) != 0 || !caps[2].SupportsNativeResume || caps[2].SupportsSubagents {
+	if len(caps) != 4 || caps[1].Harness != "claude" || caps[0].Harness != "agy" || caps[2].Harness != "codex" || caps[3].Harness != "pi" ||
+		len(caps[0].Models) != 0 || !caps[0].SupportsNativeResume || len(caps[2].Models) == 0 ||
+		len(caps[3].Models) != 0 || !caps[3].SupportsNativeResume || caps[3].SupportsSubagents {
 		t.Fatalf("unexpected capabilities %+v", caps)
 	}
 }

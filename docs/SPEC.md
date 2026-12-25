@@ -112,11 +112,12 @@
   2. Затем валидируется форма ответа по `kind`/`schema_json`.
   3. Затем в одной транзакции выполняется `UPDATE dialogs SET state='answering', answer_json=? WHERE request_id=? AND state='pending'` (0 строк → `409 Conflict`) + запись `delivery_attempts(state='dispatching')`.
   4. После записи/ответа драйвера: `answering → answered | failed | uncertain`.
-- **Честная семантика `answered`:** драйвер явно декларирует, подтверждает ли его протокол приём ответа (`protocol_acked`) или ответ считается `answered` после успешной записи фрейма в stdin (`written_to_stdin`). Все текущие драйверы (`pi`, `codex`, `agy`) при ответе на вопрос сообщают максимум запись в процесс (`written_to_stdin`).
+- **Честная семантика `answered`:** драйвер явно декларирует, подтверждает ли его протокол приём ответа (`protocol_acked`) или ответ считается `answered` после успешной записи фрейма в stdin (`written_to_stdin`). Все текущие драйверы (`pi`, `codex`, `agy`, `claude`) при ответе на вопрос сообщают максимум запись в процесс (`written_to_stdin`).
 
 ### 5.6. Глубокий интерфейс `HarnessDriver` и общий `JsonRpcStdioTransport`
 - Ядро и UI читают `Capabilities`, флаги `NodeInfo` и факты доставки без ветвлений по именам исполнителей и без переноса протокольной логики в веб.
 - Драйвер сам классифицирует результат доставки (`Delivered` / `NotSent` / `Uncertain`) и публикует независимые наблюдения `DeliveryEvidence` в пределах реальных гарантий протокола, см. [specs/03-driver-transport.md](specs/03-driver-transport.md).
+- Claude Code использует двусторонний `stream-json`. Доставку подтверждает `command_lifecycle` с совпадающим UUID и состоянием `queued` или `started`. Ход завершает `result`. Запросы `can_use_tool` отображаются как разрешения или вопросы `AskUserQuestion`.
 - Общий `JsonRpcStdioTransport` обслуживает `codex` и `agy` (супервизор группы процессов, `Pdeathsig` у CLI на Linux, лимит фрейма 4 MiB, идемпотентный `Stop`).
 
 ### 5.7. Граница доверия проектов (`attach` и `detach`)
@@ -197,6 +198,5 @@
 - Полноценный PR / Code Review UI (inline-комментарии, резолв тредов, ребейз и мерж из интерфейса; базовое чтение статуса PR/MR и CI через локальные `gh`/`glab` уже реализовано).
 - Интерактивный встроенный терминал (`xterm.js` + PTY) в worktree/проекте сессии.
 - Запись в Jira и Confluence и интеграция с Vikunja. Поиск и чтение Jira и Confluence через [Zavod MCP](ARCHITECTURE.md#jira-и-confluence) уже доступны.
-- Четвёртый харнес (`claude`) по общему интерфейсу `HarnessDriver`.
 - Обновление узлов из UI (версии узлов и обновление одной кнопкой вместо ручного `zavod-update.sh`).
 - Миграция исторических БД v1, multi-user RBAC, офлайн-репликация чужой БД на Hub.
