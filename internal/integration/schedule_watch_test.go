@@ -459,3 +459,245 @@ func TestScheduleWatchDismissRequiresOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestWatchUnavailablePreservesSnoozeUntilRecoveryOrRealEvent(t *testing.T) {
+	t.Run("auto_waiting_discussion_stays_snoozed_across_outage", func(t *testing.T) {
+		ctx := t.Context()
+		model := &discussionDriver{scriptedDriver: newGuardedScheduleDriver()}
+		st, eng, drv, source, id := reviewChat(t, model.scriptedDriver, model)
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			SessionID: id, CommandID: uuid.NewString(), Text: "Track this MR", Mode: domain.InputModeSend,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chat := drv.latestSession(id)
+		source.set(domain.SourceSnapshot{Head: "a", Published: []string{"old"}}, nil)
+		saved, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+			Action: "propose_discussion",
+			Spec:   &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Разберу замечания", Condition: "code feedback"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
+			t.Fatal(err)
+		}
+		ruleID := saved.Rules[0].ID
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{
+			Action:      "accept_discussion",
+			ExpectedSeq: saved.Seq,
+			RuleID:      ruleID,
+			Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL, Reason: "Разберу замечания", Condition: "code feedback"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		session := func() domain.Session {
+			t.Helper()
+			s, err := st.GetSession(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+		card := func() domain.SessionSummary {
+			t.Helper()
+			c, err := st.GetShellSession(ctx, "", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+		waitUntil(t, 3*time.Second, "initial discussion poll and auto-snooze", func() bool {
+			return source.reads.Load() >= 2 && session().SnoozeIndefinite
+		})
+		before := session()
+		if c := card(); !c.SnoozeIndefinite || c.Schedule == nil || !c.Schedule.Waiting {
+			t.Fatalf("expected auto-waiting snoozed card, got %+v", c)
+		}
+
+		// Simulate VPN drop: GitLab/GitHub read fails.
+		source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		duringOutage := session()
+		outageCard := card()
+		if !duringOutage.SnoozeIndefinite || !duringOutage.UpdatedAt.Equal(before.UpdatedAt) {
+			t.Fatalf("watch unavailable woke or bumped snoozed session: before=%+v after=%+v", before, duringOutage)
+		}
+		if outageCard.ScheduleAlert != domain.ScheduleUnavailable || !outageCard.SnoozeIndefinite || outageCard.Schedule == nil || !outageCard.Schedule.Waiting {
+			t.Fatalf("unexpected card during outage: %+v", outageCard)
+		}
+
+		// Simulate VPN recovery with no new comments: alert clears and session stays snoozed.
+		source.set(domain.SourceSnapshot{Head: "a", Published: []string{"old"}}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		recoveredCard := card()
+		if recoveredCard.ScheduleAlert != "" || !recoveredCard.SnoozeIndefinite || recoveredCard.Schedule == nil || !recoveredCard.Schedule.Waiting {
+			t.Fatalf("unexpected card after recovery: %+v", recoveredCard)
+		}
+
+		// A real matching comment after recovery must still wake the session and run the agent.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "c1"},
+			Text:      map[string]string{"c1": "fix tests"},
+			Versions:  []domain.ScheduleVersion{{ID: "c1", State: "COMMENTED"}},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		if s := session(); s.SnoozeIndefinite {
+			t.Fatalf("real change after recovery did not wake session: %+v", s)
+		}
+		waitUntil(t, 4*time.Second, "agent woken on real comment", func() bool { return len(chat.inputs()) == 2 })
+	})
+
+	t.Run("manual_timed_snooze_preserved_on_watch_outage", func(t *testing.T) {
+		ctx := t.Context()
+		st, eng, drv, source, id := newReviewChat(t)
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			SessionID: id, CommandID: uuid.NewString(), Text: "Watch PR", Mode: domain.InputModeSend,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chat := drv.latestSession(id)
+		source.set(domain.SourceSnapshot{Head: "a", Published: []string{"old"}}, nil)
+		saved, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+			Action: "watch",
+			Spec:   &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Watch PR"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
+			t.Fatal(err)
+		}
+		ruleID := saved.Rules[0].ID
+		waitUntil(t, 3*time.Second, "initial watch poll", func() bool { return source.reads.Load() >= 2 })
+
+		until := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Millisecond)
+		if _, err := eng.PatchSession(ctx, domain.PatchSessionCmd{
+			SessionID: id,
+			Snooze:    &domain.SessionSnoozePatch{Mode: domain.SessionSnoozeModeTimed, Until: &until},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Outage must keep the manual timed snooze intact.
+		source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.GetSession(ctx, id); err != nil || s.SnoozedUntil == nil || !s.SnoozedUntil.Equal(until) {
+			t.Fatalf("watch unavailable cleared manual timed snooze: %+v, %v", s, err)
+		}
+		if c, err := st.GetShellSession(ctx, "", id); err != nil || c.ScheduleAlert != domain.ScheduleUnavailable {
+			t.Fatalf("expected unavailable alert during outage: %+v, %v", c, err)
+		}
+
+		// Recovery clears the alert while keeping the manual timed snooze.
+		source.set(domain.SourceSnapshot{Head: "a", Published: []string{"old"}}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.GetSession(ctx, id); err != nil || s.SnoozedUntil == nil || !s.SnoozedUntil.Equal(until) {
+			t.Fatalf("recovery cleared manual timed snooze: %+v, %v", s, err)
+		}
+		if c, err := st.GetShellSession(ctx, "", id); err != nil || c.ScheduleAlert != "" {
+			t.Fatalf("expected cleared alert after recovery: %+v, %v", c, err)
+		}
+
+		// Real review wakes the manual timed snooze.
+		source.set(domain.SourceSnapshot{
+			Head:      "a",
+			Published: []string{"old", "r1"},
+			Versions:  []domain.ScheduleVersion{{ID: "r1", State: "COMMENTED"}},
+		}, nil)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.GetSession(ctx, id); err != nil || s.SnoozedUntil != nil || s.SnoozeIndefinite {
+			t.Fatalf("real review did not wake manual timed snooze: %+v, %v", s, err)
+		}
+	})
+
+	t.Run("outage_during_registration_turn_still_snoozes_and_pause_wakes", func(t *testing.T) {
+		ctx := t.Context()
+		st, eng, drv, source, id := newReviewChat(t)
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			SessionID: id, CommandID: uuid.NewString(), Text: "Watch PR", Mode: domain.InputModeSend,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chat := drv.latestSession(id)
+		source.set(domain.SourceSnapshot{Head: "a", Published: []string{"old"}}, nil)
+		saved, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+			Action: "watch",
+			Spec:   &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Watch PR"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ruleID := saved.Rules[0].ID
+		waitUntil(t, 3*time.Second, "initial watch poll", func() bool { return source.reads.Load() >= 2 })
+
+		// Source becomes unavailable before the registration turn finishes.
+		source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "check", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		if err := chat.completeLatestTurn(ctx, "Done"); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := st.GetShellSession(ctx, "", id); err != nil || !c.SnoozeIndefinite || c.Schedule == nil || !c.Schedule.Waiting || c.ScheduleAlert != domain.ScheduleUnavailable {
+			t.Fatalf("registration turn failed to auto-snooze after transient watch outage: %+v, %v", c, err)
+		}
+
+		// Pausing the watch while unavailable must still wake the auto-waiting session.
+		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{Action: "pause", RuleID: ruleID}); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeIndefinite {
+			t.Fatalf("pausing unavailable auto-waiting watch did not wake session: %+v, %v", s, err)
+		}
+	})
+
+	t.Run("one_shot_timed_review_check_still_wakes_on_unavailable", func(t *testing.T) {
+		ctx := t.Context()
+		st, eng, drv, source, id := newReviewChat(t)
+		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+			SessionID: id, CommandID: uuid.NewString(), Text: "Check review soon", Mode: domain.InputModeSend,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chat := drv.latestSession(id)
+		source.set(domain.SourceSnapshot{}, domain.ErrNotFound)
+		if _, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{
+			Action: "create",
+			Spec: &domain.ScheduleSpec{
+				ReviewURL: reviewURL,
+				Reason:    "Check review soon",
+				At:        time.Now().UTC().Add(2 * time.Second).Format("2006-01-02T15:04:05"),
+				Zone:      "UTC",
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := chat.completeLatestTurn(ctx, "Scheduled"); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := st.GetSession(ctx, id); err != nil || !s.SnoozeIndefinite {
+			t.Fatalf("expected one-shot review check to auto-snooze, got %+v, %v", s, err)
+		}
+		waitUntil(t, 6*time.Second, "one-shot timed review check wakes on unavailable", func() bool {
+			s, err := st.GetSession(ctx, id)
+			return err == nil && !s.SnoozeIndefinite
+		})
+		if c, err := st.GetShellSession(ctx, "", id); err != nil || c.ScheduleAlert != domain.ScheduleUnavailable {
+			t.Fatalf("expected unavailable alert on completed one-shot check: %+v, %v", c, err)
+		}
+	})
+}

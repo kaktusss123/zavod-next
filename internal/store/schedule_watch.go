@@ -69,8 +69,16 @@ func (s *Store) pauseWorkTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id s
 	return q.InvalidateScheduleChecks(ctx, db.InvalidateScheduleChecksParams{SessionID: id, Seq: seq})
 }
 
+// isWatchUnavailableResult reports a transient source outage on a continuous
+// watch. Active watches keep polling and auto-clear the failure on recovery,
+// so this outcome must neither wake a snoozed session nor discard its wait link.
+func isWatchUnavailableResult(r *domain.Schedule, result *domain.ScheduleResult) bool {
+	return r != nil && r.Watch != nil && result != nil && result.Outcome == domain.ScheduleUnavailable
+}
+
 // A result arriving during this turn wins over every new wait, even if
 // already dismissed or followed by another registration in the same turn.
+// Transient watch unavailability does not cancel the pending wait.
 func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, now time.Time) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO session_snoozes(session_id,snooze_indefinite,updated_at)
  SELECT s.id,1,? FROM session_schedule_access a JOIN sessions s ON a.session_id=s.id
@@ -80,7 +88,8 @@ func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, n
  AND NOT EXISTS (SELECT 1 FROM session_schedules r WHERE r.session_id=s.id AND r.state='active'
    AND json_extract(r.spec,'$.work.pending') IS NOT NULL)
  AND NOT EXISTS (SELECT 1 FROM session_schedule_results h WHERE h.session_id=s.id
-   AND h.seq > (SELECT min(seq) FROM stream_events WHERE stream_id=? AND turn_id=?))
+   AND h.seq > (SELECT min(seq) FROM stream_events WHERE stream_id=? AND turn_id=?)
+   AND NOT (h.watch_id <> '' AND COALESCE(json_extract(h.result,'$.outcome'), '') = 'unavailable'))
  AND NOT EXISTS (SELECT 1 FROM queued_messages WHERE session_id=s.id)
  ON CONFLICT(session_id) DO NOTHING`, formatTime(now), id, turn, rootStreamID(id), turn)
 	return err
@@ -88,7 +97,8 @@ func snoozeAfterRegistration(ctx context.Context, tx *sql.Tx, id, turn string, n
 
 func saveSchedule(ctx context.Context, q *db.Queries, id string, seq int64, r *domain.Schedule, result *domain.ScheduleResult) error {
 	// Even if the user dismisses an early signal, the reply must not hide the chat again.
-	if result != nil {
+	// Keep AfterTurn intact for transient watch unavailability since the watch stays active.
+	if result != nil && !isWatchUnavailableResult(r, result) {
 		r.AfterTurn = ""
 	}
 	spec, err := json.Marshal(storedScheduleSpec{ScheduleSpec: r.Spec, AfterTurn: r.AfterTurn, Work: r.Work, FilterScope: r.FilterScope})

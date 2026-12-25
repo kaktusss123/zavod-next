@@ -517,7 +517,8 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			ruleID = change.Mark.RuleID
 			return markWatchResult(ctx, q, id, change.Mark, event.Seq)
 		}
-		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed
+		watchUnavailable := isWatchUnavailableResult(change.Rule, change.Result)
+		wake := change.Result != nil && change.Result.Outcome != domain.ScheduleReviewed && !watchUnavailable
 		if r := change.Rule; r != nil {
 			if r.AfterTurn != "" && (r.Revision == 0 || change.Snooze) {
 				if _, err := q.ForgetScheduleWait(ctx, db.ForgetScheduleWaitParams{SessionID: id, KeepTurn: r.AfterTurn}); err != nil {
@@ -526,7 +527,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, id string, intake *domain.In
 			}
 			stopped := r.State == domain.ScheduleCancelled || r.State == domain.SchedulePaused
 			// A successful review check can finish an agent's wait silently.
-			if r.AfterTurn != "" && (stopped || change.Result != nil) {
+			// Transient source unavailability on an active watch keeps polling
+			// and auto-clears on recovery, so preserve both snooze and AfterTurn.
+			if r.AfterTurn != "" && (stopped || (change.Result != nil && !watchUnavailable)) {
 				r.AfterTurn = ""
 				wake = true
 			}
