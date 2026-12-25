@@ -878,3 +878,87 @@ func TestDiscussionFromUserMessage(t *testing.T) {
 		t.Fatalf("accept discussion: %v, reads %d", err, source.reads.Load())
 	}
 }
+
+func TestDiscussionFromBranchAndActionAndCleanCompletionOnMerge(t *testing.T) {
+	ctx := t.Context()
+	model := &discussionDriver{scriptedDriver: newGuardedScheduleDriver()}
+	st, e, _, source, id := reviewChat(t, model.scriptedDriver, model)
+	const (
+		closedBranch = "https://gitlab.com/org/app/-/merge_requests/530"
+		openBranch   = "https://gitlab.com/org/app/-/merge_requests/532"
+		draftBranch  = "https://gitlab.com/org/app/-/merge_requests/533"
+		actionMR     = "https://gitlab.com/org/app/-/merge_requests/534"
+		legacyEvent  = "https://gitlab.com/org/app/-/merge_requests/535"
+	)
+	if _, err := e.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "Watch MR", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	links := []domain.ChangeRequest{
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 530, Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateClosed},
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 532, Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateOpen},
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 533, Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateDraft},
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 534, Source: domain.ChangeRequestSourceAction, State: domain.ChangeRequestStateUnknown},
+		{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 535, Source: domain.ChangeRequestSourceEvent, State: domain.ChangeRequestStateOpen},
+	}
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, id, links); err != nil {
+		t.Fatal(err)
+	}
+	view, err := e.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTargets := []string{reviewURL, openBranch, draftBranch, actionMR}
+	if !slices.Equal(view.DiscussionTargets, wantTargets) {
+		t.Fatalf("discussion targets = %v, want %v", view.DiscussionTargets, wantTargets)
+	}
+	for _, rejected := range []string{closedBranch, legacyEvent} {
+		prop := domain.ScheduleChange{Action: "propose_discussion", ExpectedSeq: view.Seq, Spec: &domain.ScheduleSpec{ReviewURL: rejected}}
+		if _, err := e.OwnSchedules(ctx, id, &prop); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("expected ErrForbidden for %s, got %v", rejected, err)
+		}
+	}
+
+	// Propose and accept an open branch MR, then ensure an action MR can also be proposed.
+	proposal := domain.ScheduleChange{Action: "propose_discussion", ExpectedSeq: view.Seq, Spec: &domain.ScheduleSpec{ReviewURL: openBranch}}
+	saved, err := e.OwnSchedules(ctx, id, &proposal)
+	if err != nil || len(saved.Rules) != 1 || saved.Rules[0].State != domain.SchedulePaused || source.reads.Load() != 0 {
+		t.Fatalf("branch proposal: %v %+v", err, saved.Rules)
+	}
+	accept := domain.ScheduleChange{Action: "accept_discussion", ExpectedSeq: saved.Seq, RuleID: saved.Rules[0].ID, Spec: &domain.ScheduleSpec{Discussion: "work", ReviewURL: openBranch}}
+	if err := acceptScheduleChangeErr(ctx, e, id, accept); err != nil || source.reads.Load() == 0 {
+		t.Fatalf("accept branch discussion: %v, reads %d", err, source.reads.Load())
+	}
+
+	afterAccept, err := e.OwnSchedules(ctx, id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actionProp := domain.ScheduleChange{Action: "propose_discussion", ExpectedSeq: afterAccept.Seq, Spec: &domain.ScheduleSpec{ReviewURL: actionMR}}
+	if savedAction, err := e.OwnSchedules(ctx, id, &actionProp); err != nil || len(savedAction.Rules) != 2 {
+		t.Fatalf("action proposal: %v %+v", err, savedAction.Rules)
+	}
+
+	// Even if CRQ refresh marks the watched branch MR as merged before the next
+	// watch poll, the active watch must still query and transition to completed
+	// rather than failing with unavailable.
+	merged := domain.ChangeRequest{Provider: domain.ForgeProviderGitLab, Host: "gitlab.com", RepoPath: "org/app", Number: 532, Source: domain.ChangeRequestSourceBranch, State: domain.ChangeRequestStateMerged}
+	if _, _, err := st.UpsertSessionChangeRequests(ctx, id, []domain.ChangeRequest{merged}); err != nil {
+		t.Fatal(err)
+	}
+	source.set(domain.SourceSnapshot{Closed: true, Head: "deadbeef"}, nil)
+	cur, err := e.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{Action: "check", ExpectedSeq: cur.Seq, RuleID: saved.Rules[0].ID}); err != nil {
+		t.Fatalf("check merged branch watch: %v", err)
+	}
+	finalView, err := e.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, ok := finalView.Rule(saved.Rules[0].ID)
+	if !ok || rule.State != domain.ScheduleCompleted {
+		t.Fatalf("expected watched branch MR to complete cleanly after merge, got %+v (ok=%v)", rule, ok)
+	}
+}

@@ -229,7 +229,7 @@
     summary.status === "waiting_input",
   );
   const readKey = $derived(!open
-    ? (offerSeq || waitingSeq) && JSON.stringify([offerSeq, waitingSeq, summary.changeRequests?.map(link => [link.source, link.url])])
+    ? (offerSeq || waitingSeq) && JSON.stringify([offerSeq, waitingSeq, summary.changeRequests?.map(link => [link.source, link.url, link.state])])
     : online && supported && JSON.stringify([
     summary.scheduleSeq,
     summary.scheduleAlert,

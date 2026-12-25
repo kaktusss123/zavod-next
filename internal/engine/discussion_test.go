@@ -22,9 +22,11 @@ func TestSelectedReplies(t *testing.T) {
 	}
 }
 
-func TestDefaultDiscussionConditionIncludesReviewBots(t *testing.T) {
-	if !strings.Contains(defaultDiscussionCondition, "humans or review bots") {
-		t.Fatalf("expected bot-inclusive condition, got %q", defaultDiscussionCondition)
+func TestDefaultDiscussionConditionIncludesReviewBotsAndApprovals(t *testing.T) {
+	for _, want := range []string{"PR/MR approvals", "humans or review bots"} {
+		if !strings.Contains(defaultDiscussionCondition, want) {
+			t.Fatalf("expected %q in defaultDiscussionCondition, got %q", want, defaultDiscussionCondition)
+		}
 	}
 	if strings.Contains(defaultDiscussionCondition, "Ignore bots") {
 		t.Fatalf("condition still blindly ignores bots: %q", defaultDiscussionCondition)
@@ -74,6 +76,23 @@ func TestWorkMessageForDiscussionCI(t *testing.T) {
 	} {
 		if !strings.Contains(mixed, want) {
 			t.Fatalf("mixed missing %q:\n%s", want, mixed)
+		}
+	}
+
+	approvalOnly := workMessage(domain.ScheduleResult{
+		Reason:    spec.Reason,
+		ReviewURL: spec.ReviewURL,
+		Head:      "abc123",
+		Versions:  []domain.ScheduleVersion{{ID: "r1", State: "APPROVED"}},
+	}, spec)
+	for _, want := range []string{
+		"Review discussion event",
+		"comments or approvals",
+		"readiness to merge",
+		"Do not edit files, commit, push, or reply in the PR/MR",
+	} {
+		if !strings.Contains(approvalOnly, want) {
+			t.Fatalf("approvalOnly missing %q:\n%s", want, approvalOnly)
 		}
 	}
 }

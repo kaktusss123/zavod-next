@@ -16,6 +16,9 @@ import { activateSession, createTestStores, flushAll } from "./shellFixtures.js"
 const LEGACY_DEFAULT_CONDITION =
   "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later.";
 
+const PRIOR_BOT_DEFAULT_CONDITION =
+  "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later.";
+
 interface RenderOptions {
   gitlab?: boolean;
   viewportWidth?: number;
@@ -213,7 +216,8 @@ it("accepts GitLab watch in one click with upward details popover without touchi
 
 it.each([
   ["legacy default", LEGACY_DEFAULT_CONDITION],
-  ["new bot-inclusive default", DEFAULT_DISCUSSION_CONDITION],
+  ["prior bot-inclusive default", PRIOR_BOT_DEFAULT_CONDITION],
+  ["new approval+bot default", DEFAULT_DISCUSSION_CONDITION],
   ["empty", ""],
 ] as const)("omits Условие row in popover for %s condition", async (_label, condition) => {
   expect(isDefaultDiscussionCondition(condition)).toBe(true);
@@ -685,6 +689,45 @@ it("restores focus to canvas triggers instead of sidebar toggle after closing Se
     document.querySelector<HTMLButtonElement>('[data-testid="settings-close-btn"]')?.click();
     await flushAll();
     expect(document.activeElement).toBe(schedulesBtn);
+  } finally {
+    await destroy();
+  }
+});
+
+it("reloads closed-drawer offer targets when a linked MR transitions to merged", async () => {
+  const { summary, view, url, offer, getSessionSchedules, destroy } = await render({ gitlab: true });
+  try {
+    summary.changeRequests = [{
+      provider: "gitlab",
+      host: "git.example.test",
+      repoPath: "team/sub/project",
+      number: 125,
+      url,
+      state: "open",
+      ciState: "passed",
+      source: "branch",
+      updatedAt: "2026-12-25T10:00:00Z",
+    }];
+    await flushAll();
+    const callsBeforeMerge = getSessionSchedules.mock.calls.length;
+    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).not.toBeNull();
+
+    view.discussionTargets = [];
+    summary.changeRequests = [{
+      provider: "gitlab",
+      host: "git.example.test",
+      repoPath: "team/sub/project",
+      number: 125,
+      url,
+      state: "merged",
+      ciState: "passed",
+      source: "branch",
+      updatedAt: "2026-12-25T10:05:00Z",
+    }];
+    await flushAll();
+    expect(getSessionSchedules.mock.calls.length).toBeGreaterThan(callsBeforeMerge);
+    expect(offer()?.textContent).toContain("наблюдение недоступно");
+    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeNull();
   } finally {
     await destroy();
   }

@@ -134,7 +134,8 @@ func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, mes
 			"zavod": {
 				Kind: "application",
 				Value: "When you need the user to choose between options, use request_user_input to show the choices in ZAVOD. " +
-					"Do not list the choices in chat. If a decision is required and no answer arrives, ask in chat and wait for an explicit answer.",
+					"Do not list the choices in chat. If a decision is required and no answer arrives, ask in chat and wait for an explicit answer. " +
+					"Never create Codex automations or emit genui automation widgets inside ZAVOD; use ZAVOD schedules (zavod_schedules / zavod_schedule_change) when available, and if a PR or MR is missing from discussionTargets, ask the user to link it in ZAVOD instead of creating an external automation.",
 			},
 		},
 	}

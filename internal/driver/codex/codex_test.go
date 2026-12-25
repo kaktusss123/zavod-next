@@ -71,9 +71,11 @@ func checkSessionConfig(t *testing.T, raw json.RawMessage, project, workspace st
 	var params struct {
 		Cwd    string
 		Config struct {
-			UserInput   bool `json:"features.default_mode_request_user_input"`
-			UnloadDelay *int `json:"thread_unload_delay_secs"`
-			Servers     map[string]struct {
+			UserInput                bool  `json:"features.default_mode_request_user_input"`
+			InAppLocalAutomation     *bool `json:"features.in_app_local_automation"`
+			OpenAIAutomationsEnabled *bool `json:"apps.connector_openai_automations.enabled"`
+			UnloadDelay              *int  `json:"thread_unload_delay_secs"`
+			Servers                  map[string]struct {
 				Command string
 				Args    []string
 			} `json:"mcp_servers"`
@@ -87,6 +89,12 @@ func checkSessionConfig(t *testing.T, raw json.RawMessage, project, workspace st
 	}
 	if !params.Config.UserInput {
 		t.Fatal("request_user_input not enabled in Default mode")
+	}
+	if params.Config.InAppLocalAutomation == nil || *params.Config.InAppLocalAutomation {
+		t.Fatalf("expected features.in_app_local_automation=false, got %s", raw)
+	}
+	if params.Config.OpenAIAutomationsEnabled == nil || *params.Config.OpenAIAutomationsEnabled {
+		t.Fatalf("expected apps.connector_openai_automations.enabled=false, got %s", raw)
 	}
 	if delay := params.Config.UnloadDelay; (delay != nil) != shared || (delay != nil && *delay != 0) {
 		t.Fatalf("unexpected unload delay for shared=%t: %s", shared, raw)
@@ -154,8 +162,12 @@ func TestSessionConfigOnStartAndResume(t *testing.T) {
 		}
 		checkSessionConfig(t, params, project, tc.dir, false)
 		guide := turn.AdditionalContext["zavod"]
-		if guide.Kind != "application" || !strings.Contains(guide.Value, "request_user_input") {
-			t.Fatalf("missing question guidance after %s: %+v", tc.method, guide)
+		if guide.Kind != "application" ||
+			!strings.Contains(guide.Value, "request_user_input") ||
+			!strings.Contains(guide.Value, "zavod_schedules") ||
+			!strings.Contains(guide.Value, "Codex automations") ||
+			!strings.Contains(guide.Value, "genui") {
+			t.Fatalf("missing ZAVOD guidance after %s: %+v", tc.method, guide)
 		}
 	}
 }

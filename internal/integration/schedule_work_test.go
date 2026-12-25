@@ -132,8 +132,8 @@ func TestBranchReviewNeedsConfirmation(t *testing.T) {
 	remember(41, domain.ChangeRequestSourceBranch, domain.ChangeRequestStateMerged)
 	remember(42, domain.ChangeRequestSourceBranch, domain.ChangeRequestStateOpen)
 	v := read()
-	if !slices.Equal(v.DiscussionTargets, []string{"https://github.com/acme/app/pull/40"}) {
-		t.Fatalf("expected only the user message link, got %v", v.DiscussionTargets)
+	if !slices.Equal(v.DiscussionTargets, []string{"https://github.com/acme/app/pull/40", "https://github.com/acme/app/pull/42"}) {
+		t.Fatalf("expected open message and branch links (excluding merged #41), got %v", v.DiscussionTargets)
 	}
 	if !slices.Equal(v.ReviewCandidates, []string{reviewURL}) || len(v.ReviewTargets) != 0 {
 		t.Fatalf("single candidate: %v, targets: %v", v.ReviewCandidates, v.ReviewTargets)
