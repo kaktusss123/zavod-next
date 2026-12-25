@@ -44,13 +44,17 @@ func fakeCLI() {
 	if !slices.Contains(os.Args, "--no-session-persistence") && ((mode != "managed" && !slices.Contains(os.Args, "--mcp-config")) || !slices.Contains(os.Args, "--permission-prompt-tool")) {
 		return
 	}
+	var appliedMode, appliedEffort string
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var f struct {
 			Type, UUID string
 			RequestID  string `json:"request_id"`
-			Request    struct{ Subtype, Model string }
-			Response   struct {
+			Request    struct {
+				Subtype, Model, Mode string
+				Settings             struct{ EffortLevel string }
+			}
+			Response struct {
 				Response struct {
 					Behavior     string
 					UpdatedInput struct{ Answers map[string]string }
@@ -64,7 +68,16 @@ func fakeCLI() {
 		case "control_request":
 			switch f.Request.Subtype {
 			case "initialize":
-				fmt.Printf(`{"type":"control_response","response":{"request_id":%q,"subtype":"success","response":{"account":{"tokenSource":"ANTHROPIC_AUTH_TOKEN"},"current_permission_mode":"default","models":[{"value":"default","resolvedModel":"custom[1m]"},{"value":"opus","resolvedModel":"custom"},{"value":"sonnet","resolvedModel":"second"}]}}}`+"\n", f.RequestID)
+				fmt.Printf(`{"type":"control_response","response":{"request_id":%q,"subtype":"success","response":{"account":{"tokenSource":"ANTHROPIC_AUTH_TOKEN"},"current_permission_mode":"default","models":[{"value":"default","resolvedModel":"custom[1m]"},{"value":"opus","resolvedModel":"custom","supportsEffort":true,"supportedEffortLevels":["low","high"]},{"value":"sonnet","resolvedModel":"second","supportsEffort":true,"supportedEffortLevels":["medium","max"]}]}}}`+"\n", f.RequestID)
+			case "set_permission_mode":
+				appliedMode = f.Request.Mode
+				if appliedMode == "auto" || (mode == "reject" && !slices.Contains(os.Args, "--no-session-persistence")) {
+					appliedMode = "default"
+				}
+				fmt.Printf(`{"type":"control_response","response":{"request_id":%q,"subtype":"success","response":{"mode":%q}}}`+"\n", f.RequestID, appliedMode)
+			case "apply_flag_settings":
+				appliedEffort = f.Request.Settings.EffortLevel
+				fmt.Printf(`{"type":"control_response","response":{"request_id":%q,"subtype":"success","response":{}}}`+"\n", f.RequestID)
 			case "set_model":
 				if f.Request.Model != "sonnet" {
 					return
@@ -75,6 +88,11 @@ func fakeCLI() {
 				fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true}`)
 			}
 		case "user":
+			if i := slices.Index(os.Args, "--effort"); i >= 0 {
+				if appliedMode != "acceptEdits" || appliedEffort != "max" || i+1 >= len(os.Args) || os.Args[i+1] != "high" {
+					return
+				}
+			}
 			fmt.Println(`{"type":"command_lifecycle","command_uuid":"wrong","state":"queued"}`)
 			if mode == "stale" {
 				fmt.Println(`{"type":"result","subtype":"success"}`)
@@ -87,7 +105,7 @@ func fakeCLI() {
 			fmt.Printf(`{"type":"command_lifecycle","command_uuid":%q,"state":"started"}`+"\n", f.UUID)
 			fmt.Println(`{"type":"assistant","message":{"model":"second","content":[{"type":"tool_use","id":"tool1","name":"Bash","input":{"command":"pwd"}}]}}`)
 			if mode == "permission" {
-				fmt.Println(`{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"tool1","input":{"command":"pwd"}}}`)
+				fmt.Println(`{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"Bash","decision_reason_rule_source":"policySettings","tool_use_id":"tool1","input":{"command":"pwd"}}}`)
 			} else {
 				fmt.Println(`{"type":"control_request","request_id":"ask","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Color?","header":"Color","options":[{"label":"Blue"},{"label":"Red"}]}]}}}`)
 			}
@@ -182,18 +200,25 @@ func TestDialogTurns(t *testing.T) {
 			if err != nil || caps.Availability != domain.HarnessReady || caps.DefaultModelID != "opus" || len(caps.Models) != 2 || caps.Models[0].DisplayName != "custom" || caps.SupportsSteer {
 				t.Fatalf("caps: %+v %v", caps, err)
 			}
-			ds, r := start(t, d, domain.LaunchSpec{Harness: HarnessName, WorkspaceDir: t.TempDir(), ModelID: "opus"})
+			if !caps.SupportsThinking || caps.DefaultThinkingLevel != "high" || !slices.Equal(caps.Models[1].ThinkingLevels, []string{"medium", "max"}) || !slices.Equal(caps.PermissionModes, []string{"default", "plan", "acceptEdits"}) || caps.PermissionModeKinds["plan"] != domain.PermissionModeKindPlan {
+				t.Fatalf("composer: %+v", caps)
+			}
+			ds, r := start(t, d, domain.LaunchSpec{Harness: HarnessName, WorkspaceDir: t.TempDir(), ModelID: "opus", ThinkingLevel: "high", PermissionMode: "acceptEdits"})
+			invalid := ds.SendInput(t.Context(), domain.TurnInput{Text: "invalid", Settings: &domain.TurnSettings{ModelID: "sonnet", ThinkingLevel: "low"}}, domain.DeliveryGuard{})
+			if invalid.State != domain.DeliveryStateNotSent || !errors.Is(invalid.Err, domain.ErrUnsupportedCapability) {
+				t.Fatal(invalid)
+			}
 			for i := range 2 {
 				id := fmt.Sprint(i)
 				writes := 0
-				outcome := ds.SendInput(t.Context(), domain.TurnInput{TurnID: id, Text: "test", Settings: &domain.TurnSettings{ModelID: "sonnet"}}, domain.DeliveryGuard{DeliveryAttemptID: "attempt" + id, OnWriteComplete: func() { writes++ }})
+				outcome := ds.SendInput(t.Context(), domain.TurnInput{TurnID: id, Text: "test", Settings: &domain.TurnSettings{ModelID: "sonnet", ThinkingLevel: "max"}}, domain.DeliveryGuard{DeliveryAttemptID: "attempt" + id, OnWriteComplete: func() { writes++ }})
 				if outcome.State != domain.DeliveryStateDelivered || writes != 1 {
 					t.Fatalf("send: %+v writes %d", outcome, writes)
 				}
 				dlg := next(t, r.dialogs)
 				answer := `{"answers":{"q0":{"answers":["Blue"]}}}`
 				if mode == "permission" {
-					if dlg.Kind != "confirm" || !strings.Contains(string(dlg.SchemaJSON), "tool1") {
+					if dlg.Kind != "confirm" || !strings.Contains(string(dlg.PayloadJSON), "правилам организации") || !strings.Contains(string(dlg.SchemaJSON), "tool1") {
 						t.Fatal(dlg.Kind)
 					}
 					answer = `{"decision":"deny"}`
@@ -222,7 +247,7 @@ func TestDialogTurns(t *testing.T) {
 							starts++
 							continue
 						}
-						if p.Status != domain.TurnStatusCompleted || p.Usage.OutputTokens != 3 || p.RuntimeSettings.Sent.ModelID != "sonnet" || p.RuntimeSettings.Observed.ModelID != "second" {
+						if p.Status != domain.TurnStatusCompleted || p.Usage.OutputTokens != 3 || p.RuntimeSettings.Sent.ThinkingLevel != "max" || p.RuntimeSettings.Sent.ModelID != "sonnet" || p.RuntimeSettings.Observed.ModelID != "second" {
 							t.Fatalf("turn: %+v", p)
 						}
 					case domain.StreamEventKindMessage:
@@ -360,5 +385,13 @@ func TestProtectedToolHistory(t *testing.T) {
 	raw, _ := json.Marshal(map[string]string{"content": `{"text":"` + strings.Repeat("x", 70000) + `","isSecret":true}`})
 	if !sensitive(raw) {
 		t.Fatal("lost marker after long tool output")
+	}
+}
+
+func TestPermissionDowngradeStopsLaunch(t *testing.T) {
+	d := fakeDriver(t, "reject")
+	_, err := d.Start(t.Context(), domain.LaunchSpec{WorkspaceDir: t.TempDir(), PermissionMode: "plan"}, func(domain.RuntimeLease) error { return nil }, record())
+	if err == nil || !strings.Contains(err.Error(), "permission mode") {
+		t.Fatalf("unexpected launch: %v", err)
 	}
 }

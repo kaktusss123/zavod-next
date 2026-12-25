@@ -13,6 +13,7 @@ import (
 
 type request struct {
 	Subtype, Description string
+	RuleSource           string `json:"decision_reason_rule_source"`
 	Name                 string `json:"tool_name"`
 	ToolID               string `json:"tool_use_id"`
 	Input                json.RawMessage
@@ -70,6 +71,9 @@ func (d *dialog) build(id, turnID, dir string) (domain.Dialog, error) {
 	meta := domain.PermissionMetadata{
 		TurnID: turnID, ToolCallID: d.req.ToolID, ActionKind: domain.PermissionActionKindOther,
 		Cwd: dir, Reason: d.req.Description, Summary: d.req.Name, AnswerMode: domain.DialogAckModeWrittenToStdin,
+	}
+	if d.req.RuleSource == "policySettings" {
+		meta.Reason = "Подтверждение требуется по правилам организации. " + meta.Reason
 	}
 	switch d.req.Name {
 	case "Bash":

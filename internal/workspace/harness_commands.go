@@ -70,6 +70,8 @@ func (i *Inspector) ListHarnessCommands(
 	var roots []skillScanRoot
 	if homeDir != "" {
 		switch h {
+		case "claude":
+			roots = append(roots, skillScanRoot{dir: filepath.Join(homeDir, ".claude", "skills"), source: "user", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык", ownerLabel: ownerLabel, mode: "skills"})
 		case "agy":
 			roots = append(roots,
 				skillScanRoot{
@@ -178,6 +180,8 @@ func (i *Inspector) ListHarnessCommands(
 		openedProjectDirs = append(openedProjectDirs, vp)
 
 		switch h {
+		case "claude":
+			roots = append(roots, skillScanRoot{dir: filepath.Join(canon, ".claude", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"})
 		case "agy":
 			roots = append(roots,
 				skillScanRoot{dir: filepath.Join(canon, ".gemini", "skills"), projectCanonRoot: canon, projectRoot: vp.root, source: "project", kind: domain.HarnessCommandKindSkill, prefix: "/", actionHint: "навык проекта", ownerLabel: ownerLabel, mode: "skills"},
@@ -247,6 +251,8 @@ func commandSortRank(item domain.HarnessCommandItem) int {
 
 func builtinHarnessCommands(h string) (string, []domain.HarnessCommandItem, bool) {
 	switch h {
+	case "claude":
+		return "Claude", nil, true
 	case "agy":
 		return "AGY", []domain.HarnessCommandItem{
 			{Name: "plan", Command: "/plan", Kind: domain.HarnessCommandKindCommand, Source: "builtin", OwnerLabel: "AGY", ActionHint: "команда среды", Description: "Пошаговое планирование задачи перед выполнением"},

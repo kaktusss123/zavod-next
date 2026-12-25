@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -17,12 +18,13 @@ type session struct {
 	spec domain.LaunchSpec
 	sink domain.DriverEventSink
 
-	mu      sync.Mutex
-	closed  bool
-	model   string
-	turn    *turn
-	dialogs map[string]*dialog
-	// Only initialize and set_model require a reply. Both precede user input.
+	mu            sync.Mutex
+	closed        bool
+	model, effort string
+	catalog       catalog
+	turn          *turn
+	dialogs       map[string]*dialog
+	// Control calls are serialized before writing user input.
 	requestID string
 	reply     chan response
 }
@@ -68,12 +70,12 @@ func delivered() domain.DeliveryOutcome {
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
 
-func control(id string, req map[string]string) []byte {
+func control(id string, req map[string]any) []byte {
 	b, _ := json.Marshal(map[string]any{"type": "control_request", "request_id": id, "request": req})
 	return b
 }
 
-func (s *session) call(ctx context.Context, req map[string]string, g domain.DeliveryGuard) (json.RawMessage, error) {
+func (s *session) call(ctx context.Context, req map[string]any, g domain.DeliveryGuard) (json.RawMessage, error) {
 	id := uuid.NewString()
 	ch := make(chan response, 1)
 	s.mu.Lock()
@@ -86,7 +88,7 @@ func (s *session) call(ctx context.Context, req map[string]string, g domain.Deli
 	select {
 	case r := <-ch:
 		if r.Subtype != "success" {
-			return nil, errors.New("Claude Code rejected " + req["subtype"])
+			return nil, fmt.Errorf("claude rejected %v", req["subtype"])
 		}
 		return r.Response, nil
 	case <-ctx.Done():
@@ -94,6 +96,18 @@ func (s *session) call(ctx context.Context, req map[string]string, g domain.Deli
 	case <-s.Done():
 		return nil, transport.ErrTransportClosed
 	}
+}
+
+func (s *session) setMode(ctx context.Context, mode string) error {
+	raw, err := s.call(ctx, map[string]any{"subtype": "set_permission_mode", "mode": mode}, domain.DeliveryGuard{})
+	if err != nil {
+		return err
+	}
+	var applied struct{ Mode string }
+	if json.Unmarshal(raw, &applied) != nil || applied.Mode != mode {
+		return errors.New("claude did not apply the requested permission mode")
+	}
+	return nil
 }
 
 // Recheck local ownership alongside the engine's guard at each nonblocking write.
@@ -133,7 +147,7 @@ func (s *session) SendInput(ctx context.Context, input domain.TurnInput, g domai
 		return notSent(domain.ErrConflict, "turn_in_flight")
 	}
 	s.turn = t
-	model := s.model
+	model, effort := s.model, s.effort
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -145,16 +159,20 @@ func (s *session) SendInput(ctx context.Context, input domain.TurnInput, g domai
 	}()
 	g = s.guard(g, func() bool { return s.turn == t && !t.stopping })
 	if want := input.Settings; want != nil {
-		if want.ThinkingLevel != "" || want.ServiceTier != "" {
+		target := want.ModelID
+		if target == "" {
+			target = model
+		}
+		if !s.catalog.supportsLevel(target, want.ThinkingLevel) || want.ServiceTier != "" {
 			return notSent(domain.ErrUnsupportedCapability, "claude_settings_unsupported")
 		}
+		// A setter write is not evidence that the prompt reached stdin.
+		setter := domain.DeliveryGuard{BeforeWrite: g.BeforeWrite, WithWriteAttempt: g.WithWriteAttempt}
 		if want.ModelID != "" && want.ModelID != model {
 			if !validAlias(want.ModelID) && want.ModelID != "default" {
 				return notSent(domain.ErrBadRequest, "claude_invalid_model")
 			}
-			// A setter write is not evidence that the prompt reached stdin.
-			setter := domain.DeliveryGuard{BeforeWrite: g.BeforeWrite, WithWriteAttempt: g.WithWriteAttempt}
-			_, err = s.call(ctx, map[string]string{"subtype": "set_model", "model": want.ModelID}, setter)
+			_, err = s.call(ctx, map[string]any{"subtype": "set_model", "model": want.ModelID}, setter)
 			if err != nil {
 				_ = s.shutdown()
 				return notSent(err, "claude_model_change_failed")
@@ -164,8 +182,23 @@ func (s *session) SendInput(ctx context.Context, input domain.TurnInput, g domai
 			s.model = model
 			s.mu.Unlock()
 		}
+		if want.ThinkingLevel != effort {
+			var level any
+			if want.ThinkingLevel != "" {
+				level = want.ThinkingLevel
+			}
+			_, err = s.call(ctx, map[string]any{"subtype": "apply_flag_settings", "settings": map[string]any{"effortLevel": level}}, setter)
+			if err != nil {
+				_ = s.shutdown()
+				return notSent(err, "claude_effort_change_failed")
+			}
+			effort = want.ThinkingLevel
+			s.mu.Lock()
+			s.effort = effort
+			s.mu.Unlock()
+		}
 	}
-	t.settings.Sent = &domain.ExecutionSettings{Harness: HarnessName, ModelID: model}
+	t.settings.Sent = &domain.ExecutionSettings{Harness: HarnessName, ModelID: model, ThinkingLevel: effort}
 	complete := g.OnWriteComplete
 	g.OnWriteComplete = func() {
 		t.written = true
@@ -218,7 +251,7 @@ func (s *session) StopTurn(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := s.WriteFrameGuarded(ctx, control(uuid.NewString(), map[string]string{"subtype": "interrupt"}), s.guard(domain.DeliveryGuard{}, func() bool { return s.turn == t }))
+	_, err := s.WriteFrameGuarded(ctx, control(uuid.NewString(), map[string]any{"subtype": "interrupt"}), s.guard(domain.DeliveryGuard{}, func() bool { return s.turn == t }))
 	if err != nil {
 		return err
 	}
