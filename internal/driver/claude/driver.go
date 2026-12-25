@@ -51,26 +51,37 @@ func New(cfg Config) *Driver {
 	})
 	return d
 }
-func (*Driver) Name() string            { return HarnessName }
+
+func (*Driver) Name() string { return HarnessName }
+
 func (d *Driver) DefaultBinary() string { return d.binary }
+
 func (d *Driver) ApplyLaunchSpec(spec domain.HarnessLaunchSpec) {
 	d.mu.Lock()
 	d.launch = spec.Clone()
 	d.mu.Unlock()
 	d.catalog.Invalidate()
 }
-func (d *Driver) Close()                            { d.catalog.Close() }
+
+func (d *Driver) Close() { d.catalog.Close() }
+
 func (d *Driver) SetCapabilitiesObserver(fn func()) { d.catalog.SetOnChange(fn) }
+
 func (d *Driver) Capabilities(ctx context.Context) (domain.Capabilities, error) {
 	return d.catalog.Get(ctx).caps(), nil
 }
+
 func (d *Driver) RefreshCapabilities(ctx context.Context) (domain.Capabilities, error) {
 	return d.catalog.Refresh(ctx).caps(), nil
 }
+
 func (c catalog) caps() domain.Capabilities {
-	return domain.Capabilities{Harness: HarnessName, Availability: c.availability, Models: c.models, DefaultModelID: c.defaultID,
+	return domain.Capabilities{
+		Harness: HarnessName, Availability: c.availability, Models: c.models, DefaultModelID: c.defaultID,
 		SupportsNativeResume: true, DialogAnswerMode: domain.DialogAckModeWrittenToStdin,
-		PermissionModes: []string{"default"}, DefaultPermissionMode: "default", PermissionModeKinds: map[string]domain.PermissionModeKind{"default": domain.PermissionModeKindManual}}
+		PermissionModes: []string{"default"}, DefaultPermissionMode: "default",
+		PermissionModeKinds: map[string]domain.PermissionModeKind{"default": domain.PermissionModeKindManual},
+	}
 }
 
 func (d *Driver) probe(ctx context.Context) (catalog, error) {

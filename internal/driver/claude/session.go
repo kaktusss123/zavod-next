@@ -33,6 +33,11 @@ type response struct {
 	Response  json.RawMessage
 }
 
+type toolCall struct {
+	payload domain.ToolCallEventPayload
+	secret  bool
+}
+
 type turn struct {
 	id, command, attempt string
 	ack, done            chan struct{}
@@ -41,20 +46,24 @@ type turn struct {
 
 	// Only the sequential stdout reader touches these fields.
 	settings               *domain.RuntimeSettings
-	tools                  map[string]domain.ToolCallEventPayload
+	tools                  map[string]toolCall
 	textOpen, thinkingOpen bool
 }
 
 func (s *session) NativeSessionID() string { return s.spec.NativeSessionID }
+
 func (s *session) Steer(context.Context, domain.TurnInput, domain.DeliveryGuard) domain.DeliveryOutcome {
 	return notSent(domain.ErrUnsupportedCapability, "unsupported_steer")
 }
+
 func notSent(err error, code string) domain.DeliveryOutcome {
 	return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: code, Err: err}
 }
+
 func uncertain(err error) domain.DeliveryOutcome {
 	return domain.DeliveryOutcome{State: domain.DeliveryStateUncertain, ErrorCode: "claude_delivery_uncertain", Err: err}
 }
+
 func delivered() domain.DeliveryOutcome {
 	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 }
@@ -63,6 +72,7 @@ func control(id string, req map[string]string) []byte {
 	b, _ := json.Marshal(map[string]any{"type": "control_request", "request_id": id, "request": req})
 	return b
 }
+
 func (s *session) call(ctx context.Context, req map[string]string, g domain.DeliveryGuard) (json.RawMessage, error) {
 	id := uuid.NewString()
 	ch := make(chan response, 1)
@@ -112,7 +122,11 @@ func (s *session) SendInput(ctx context.Context, input domain.TurnInput, g domai
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	t := &turn{id: input.TurnID, command: id, attempt: g.DeliveryAttemptID, ack: make(chan struct{}), done: make(chan struct{}), cancel: cancel, tools: make(map[string]domain.ToolCallEventPayload), settings: domain.NewLaunchRuntimeSettings(s.spec)}
+	t := &turn{
+		id: input.TurnID, command: id, attempt: g.DeliveryAttemptID,
+		ack: make(chan struct{}), done: make(chan struct{}), cancel: cancel,
+		tools: make(map[string]toolCall), settings: domain.NewLaunchRuntimeSettings(s.spec),
+	}
 	s.mu.Lock()
 	if s.closed || s.turn != nil {
 		s.mu.Unlock()
@@ -223,6 +237,7 @@ func (s *session) shutdown() error {
 	defer cancel()
 	return s.Close(ctx)
 }
+
 func (s *session) Close(ctx context.Context) error {
 	s.mu.Lock()
 	s.closed = true

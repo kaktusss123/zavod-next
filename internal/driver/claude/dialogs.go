@@ -17,6 +17,7 @@ type request struct {
 	ToolID               string `json:"tool_use_id"`
 	Input                json.RawMessage
 }
+
 type question struct {
 	ID       string `json:"id"`
 	Header   string `json:"header"`
@@ -28,6 +29,7 @@ type question struct {
 	Multi bool `json:"multiSelect"`
 	Other bool `json:"isOther"`
 }
+
 type dialog struct {
 	wire      string
 	req       request
@@ -41,19 +43,15 @@ func (s *session) dialogID(wire string) string {
 
 func (d *dialog) build(id, turnID, dir string) (domain.Dialog, error) {
 	out := domain.Dialog{RequestID: id, StreamID: "root"}
-	var input struct {
-		Questions []question
-		Command   string
-		File      string `json:"file_path"`
-	}
-	if json.Unmarshal(d.req.Input, &input) != nil {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(d.req.Input, &fields) != nil || fields == nil {
 		return out, domain.ErrBadRequest
 	}
 	if d.req.Name == "AskUserQuestion" {
-		if len(input.Questions) == 0 {
+		if json.Unmarshal(fields["questions"], &d.questions) != nil || len(d.questions) == 0 {
 			return out, domain.ErrBadRequest
 		}
-		d.questions = input.Questions
+
 		seen := map[string]bool{}
 		for i := range d.questions {
 			q := &d.questions[i]
@@ -69,20 +67,21 @@ func (d *dialog) build(id, turnID, dir string) (domain.Dialog, error) {
 		out.PayloadJSON, _ = json.Marshal(map[string]any{"questions": d.questions})
 		return out, nil
 	}
-	meta := domain.PermissionMetadata{TurnID: turnID, ToolCallID: d.req.ToolID, ActionKind: domain.PermissionActionKindOther, Cwd: dir, Reason: d.req.Description, Summary: d.req.Name, AnswerMode: domain.DialogAckModeWrittenToStdin}
+	meta := domain.PermissionMetadata{
+		TurnID: turnID, ToolCallID: d.req.ToolID, ActionKind: domain.PermissionActionKindOther,
+		Cwd: dir, Reason: d.req.Description, Summary: d.req.Name, AnswerMode: domain.DialogAckModeWrittenToStdin,
+	}
 	switch d.req.Name {
 	case "Bash":
 		meta.ActionKind = domain.PermissionActionKindExecute
-		meta.Command = input.Command
-	case "Read":
-		meta.ActionKind = domain.PermissionActionKindRead
-		meta.Target = input.File
-	case "Write":
-		meta.ActionKind = domain.PermissionActionKindWrite
-		meta.Target = input.File
-	case "Edit":
-		meta.ActionKind = domain.PermissionActionKindEdit
-		meta.Target = input.File
+		if json.Unmarshal(fields["command"], &meta.Command) != nil {
+			return out, domain.ErrBadRequest
+		}
+	case "Read", "Write", "Edit":
+		meta.ActionKind = domain.PermissionActionKind(strings.ToLower(d.req.Name))
+		if json.Unmarshal(fields["file_path"], &meta.Target) != nil {
+			return out, domain.ErrBadRequest
+		}
 	default:
 		if strings.HasPrefix(d.req.Name, "mcp__") {
 			meta.ActionKind = domain.PermissionActionKindMCP
@@ -99,11 +98,26 @@ func (d *dialog) build(id, turnID, dir string) (domain.Dialog, error) {
 }
 
 func (s *session) openDialog(ctx context.Context, t *turn, wire string, req request, secret bool) error {
-	if wire == "" || req.Subtype != "can_use_tool" || req.Name == "" || secret {
+	if wire == "" || req.Subtype != "can_use_tool" || req.Name == "" {
 		return errors.New("unsupported Claude Code control request")
 	}
 	id := s.dialogID(wire)
 	d := &dialog{wire: wire, req: req}
+	// A protected request cannot be offered for plaintext approval. Reply on
+	// the native channel without persisting the command or its arguments.
+	if secret || t.tools[req.ToolID].secret {
+		if req.ToolID != "" {
+			if err := s.tool(ctx, t, block{Type: "tool_use", ID: req.ToolID}, true); err != nil {
+				return err
+			}
+		}
+		b, err := d.answer([]byte(`{"cancelled":true}`))
+		if err != nil {
+			return err
+		}
+		_, err = s.WriteFrameGuarded(ctx, b, s.guard(domain.DeliveryGuard{}, func() bool { return s.turn == t && !t.stopping }))
+		return err
+	}
 	out, err := d.build(id, t.id, s.spec.WorkspaceDir)
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,12 +30,9 @@ type frame struct {
 		Type  string
 		Delta block
 	}
-	Message struct {
-		Model   string
-		Content json.RawMessage
-	}
-	Failed bool `json:"is_error"`
-	Usage  *struct {
+	Message json.RawMessage
+	Failed  bool `json:"is_error"`
+	Usage   *struct {
 		Input  int64 `json:"input_tokens"`
 		Output int64 `json:"output_tokens"`
 		Read   int64 `json:"cache_read_input_tokens"`
@@ -67,11 +65,24 @@ func (s *session) frame(raw []byte) error {
 	if f.Session != "" && f.Session != s.spec.NativeSessionID {
 		return errors.New("unexpected Claude Code session")
 	}
+	// Only lifecycle records carry the command UUID. Do not attribute an
+	// uncorrelated result (or a stale permission prompt) to the next turn.
+	select {
+	case <-t.ack:
+	default:
+		switch f.Type {
+		case "command_lifecycle": // Check the UUID below.
+		case "result", "control_request":
+			return errors.New("missing Claude Code command acknowledgement")
+		default:
+			return nil
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	switch f.Type {
 	case "control_request":
-		return s.openDialog(ctx, t, f.RequestID, f.Request, domain.HasSecretMarkerJSON(raw))
+		return s.openDialog(ctx, t, f.RequestID, f.Request, sensitive(raw))
 	case "control_cancel_request":
 		return s.cancelDialog(ctx, s.dialogID(f.RequestID))
 	}
@@ -106,18 +117,25 @@ func (s *session) frame(raw []byte) error {
 			}
 		}
 	case "assistant", "user":
-		if len(f.Message.Content) == 0 || f.Message.Content[0] != '[' {
+		var msg struct {
+			Model   string
+			Content json.RawMessage
+		}
+		if json.Unmarshal(f.Message, &msg) != nil {
+			return errors.New("invalid Claude Code message")
+		}
+		if len(msg.Content) == 0 || msg.Content[0] != '[' {
 			return nil
 		}
 		var blocks []block
-		if json.Unmarshal(f.Message.Content, &blocks) != nil {
+		if json.Unmarshal(msg.Content, &blocks) != nil {
 			return errors.New("invalid Claude Code message")
 		}
-		if f.Type == "assistant" && f.Message.Model != "" && !strings.HasPrefix(f.Message.Model, "<") {
-			t.settings.Observed = &domain.ExecutionSettings{Harness: HarnessName, ModelID: f.Message.Model}
+		if f.Type == "assistant" && msg.Model != "" && !strings.HasPrefix(msg.Model, "<") {
+			t.settings.Observed = &domain.ExecutionSettings{Harness: HarnessName, ModelID: msg.Model}
 			t.settings.Scope = domain.RuntimeSettingsScopeResponse
 		}
-		secret := domain.HasSecretMarkerJSON(raw)
+		secret := sensitive(raw)
 		for _, b := range blocks {
 			var err error
 			switch {
@@ -157,6 +175,41 @@ func (s *session) text(ctx context.Context, t *turn, text string, delta, thinkin
 	return s.emit(ctx, t, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", Text: text, Delta: delta}, "")
 }
 
+// Inspect the original frame, including string-encoded tool results, before
+// clipping. A read of a protected upload may return entirely unmarked bytes.
+func sensitive(raw []byte) bool {
+	if !bytes.Contains(raw, []byte("secret-files")) && !domain.MayContainSecretMarkerBytes(raw) && !bytes.Contains(raw, []byte(`\u`)) {
+		return false
+	}
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&value) != nil {
+		return true
+	}
+	return domain.HasSecretMarkerValue(value) || sensitiveString(value)
+}
+
+func sensitiveString(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return strings.Contains(x, "secret-files/") || domain.HasSecretMarkerJSON([]byte(x))
+	case []any:
+		for _, i := range x {
+			if sensitiveString(i) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, i := range x {
+			if sensitiveString(i) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func category(name string) domain.ToolCallCategory {
 	switch name {
 	case "Read":
@@ -186,7 +239,8 @@ func (s *session) tool(ctx context.Context, t *turn, b block, secret bool) error
 	if id == "" {
 		return nil
 	}
-	p := t.tools[id]
+	call := t.tools[id]
+	p := call.payload
 	if b.Type == "tool_use" {
 		now := time.Now().UTC()
 		p = domain.ToolCallEventPayload{Kind: domain.StreamEventKindToolCall, ToolCallID: id, Name: b.Name, Category: category(b.Name), Status: domain.ToolCallStatusRunning, StartedAt: &now}
@@ -207,12 +261,12 @@ func (s *session) tool(ctx context.Context, t *turn, b block, secret bool) error
 		p.Output = output[:min(65536, len(output))]
 	}
 	var mark string
-	if secret || p.Name == "tool" {
+	if secret || call.secret {
 		mark = id
 		p = domain.ToolCallEventPayload{Kind: domain.StreamEventKindToolCall, ToolCallID: id, Name: "tool", Category: domain.ToolCallCategoryOther, Status: p.Status}
 	}
 	if b.Type == "tool_use" {
-		t.tools[id] = p
+		t.tools[id] = toolCall{payload: p, secret: mark != ""}
 	} else {
 		delete(t.tools, id)
 	}
@@ -244,7 +298,10 @@ func (s *session) finish(ctx context.Context, t *turn, f frame) error {
 			return err
 		}
 	}
-	p := domain.TurnEventPayload{Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted, NativeTurnID: t.command, RuntimeSettings: t.settings, OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed}
+	p := domain.TurnEventPayload{
+		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusCompleted, NativeTurnID: t.command,
+		RuntimeSettings: t.settings, OutcomeConfidence: domain.TurnOutcomeConfidenceConfirmed,
+	}
 	if stopping {
 		p.Status = domain.TurnStatusInterrupted
 	} else if f.Failed || f.Subtype != "success" {

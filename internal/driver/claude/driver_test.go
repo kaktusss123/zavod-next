@@ -76,6 +76,10 @@ func fakeCLI() {
 			}
 		case "user":
 			fmt.Println(`{"type":"command_lifecycle","command_uuid":"wrong","state":"queued"}`)
+			if mode == "stale" {
+				fmt.Println(`{"type":"result","subtype":"success"}`)
+				return
+			}
 			if mode == "exit" {
 				return
 			}
@@ -115,14 +119,20 @@ type recorder struct {
 func record() *recorder {
 	return &recorder{make(chan domain.NewStreamEvent, 128), make(chan domain.Dialog, 8), make(chan string, 8), make(chan struct{})}
 }
+
 func (r *recorder) OnEvent(_ context.Context, e domain.NewStreamEvent) error {
 	r.events <- e
 	return nil
 }
-func (*recorder) OnStreamUpsert(context.Context, domain.Stream) error     { return nil }
+
+func (*recorder) OnStreamUpsert(context.Context, domain.Stream) error { return nil }
+
 func (r *recorder) OnDialogOpen(_ context.Context, d domain.Dialog) error { r.dialogs <- d; return nil }
-func (r *recorder) OnDialogCancel(_ context.Context, id string) error     { r.canceled <- id; return nil }
-func (r *recorder) OnProcessExit(context.Context, int64, error)           { close(r.exit) }
+
+func (r *recorder) OnDialogCancel(_ context.Context, id string) error { r.canceled <- id; return nil }
+
+func (r *recorder) OnProcessExit(context.Context, int64, error) { close(r.exit) }
+
 func next[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
@@ -133,6 +143,7 @@ func next[T any](t *testing.T, ch <-chan T) T {
 		panic("unreachable")
 	}
 }
+
 func fakeDriver(t *testing.T, mode string) *Driver {
 	bin, err := os.Executable()
 	if err != nil {
@@ -143,6 +154,7 @@ func fakeDriver(t *testing.T, mode string) *Driver {
 	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{Env: map[string]string{"FAKE_CLAUDE": mode, "GORACE": "atexit_sleep_ms=0"}})
 	return d
 }
+
 func start(t *testing.T, d *Driver, spec domain.LaunchSpec) (domain.DriverSession, *recorder) {
 	t.Helper()
 	r := record()
@@ -262,6 +274,7 @@ func TestDeliveryAndInterrupt(t *testing.T) {
 		t.Fatalf("exit before ack: %+v", got)
 	}
 }
+
 func TestMissingConversation(t *testing.T) {
 	spec := domain.LaunchSpec{NativeSessionID: uuid.NewString(), WorkspaceDir: t.TempDir()}
 	d := fakeDriver(t, "missing")
@@ -298,5 +311,52 @@ func TestManagedSettingsAndUploads(t *testing.T) {
 	in.Attachments[0].SizeBytes = domain.MaxInlineImageBytes + 1
 	if _, err = s.userFrame(uuid.NewString(), in); !errors.Is(err, domain.ErrPayloadTooLarge) {
 		t.Fatal("oversize image accepted")
+	}
+}
+
+func TestUnacknowledgedResultCannotSettleTurn(t *testing.T) {
+	ds, r := start(t, fakeDriver(t, "stale"), domain.LaunchSpec{WorkspaceDir: t.TempDir()})
+	got := ds.SendInput(t.Context(), domain.TurnInput{TurnID: "current", Text: "test"}, domain.DeliveryGuard{})
+	if got.State != domain.DeliveryStateUncertain {
+		t.Fatalf("unexpected delivery: %+v", got)
+	}
+	next(t, r.exit)
+	if len(r.events) != 0 {
+		t.Fatal("unacknowledged result advanced the turn")
+	}
+}
+
+func TestMCPArgumentsAreOpaque(t *testing.T) {
+	d := dialog{wire: "req", req: request{Name: "mcp__example__foo", Input: json.RawMessage(`{"command":["example"],"questions":["hello"],"file_path":12}`)}}
+	out, err := d.build("req", "turn", "/tmp")
+	if err != nil || out.Kind != "confirm" {
+		t.Fatalf("MCP dialog: %v", err)
+	}
+	b, err := d.answer([]byte(`{"decision":"allow"}`))
+	if err != nil || !strings.Contains(string(b), string(d.req.Input)) {
+		t.Fatalf("MCP arguments changed %s: %v", b, err)
+	}
+}
+
+func TestProtectedToolHistory(t *testing.T) {
+	r := record()
+	tr := &turn{id: "turn", written: true, ack: make(chan struct{}), tools: make(map[string]toolCall)}
+	close(tr.ack)
+	s := &session{sink: r, turn: tr}
+	for _, raw := range []string{
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"/private/secret-files/opaque.secret"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"private data"}]}}`,
+	} {
+		if err := s.frame([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		e := next(t, r.events)
+		if e.SecretToolCallID != "read" || strings.Contains(string(e.PayloadJSON), "private") {
+			t.Fatalf("unsafe event %s", e.PayloadJSON)
+		}
+	}
+	raw, _ := json.Marshal(map[string]string{"content": `{"text":"` + strings.Repeat("x", 70000) + `","isSecret":true}`})
+	if !sensitive(raw) {
+		t.Fatal("lost marker after long tool output")
 	}
 }
