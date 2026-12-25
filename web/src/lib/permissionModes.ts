@@ -71,7 +71,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   accept_edits: {
     label: "Автоправки",
-    description: "Правки файлов в проекте без запроса, команды с запросом",
+    description: "Правки без запроса, если разрешены политикой. Команды с подтверждением",
     icon: "pencil-line",
     defaultEligible: false,
     elevated: false,
@@ -79,7 +79,7 @@ const PERMISSION_MODE_KINDS: Readonly<Record<PermissionModeKind, PermissionModeK
   },
   automatic: {
     label: "Авто",
-    description: "Обычные операции разрешаются сами, рискованные — с подтверждением",
+    description: "Агент оценивает риск действий. Политика может потребовать подтверждение или запретить действие",
     icon: "sparkles",
     defaultEligible: false,
     elevated: true,

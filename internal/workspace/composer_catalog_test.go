@@ -335,3 +335,33 @@ func TestListHarnessCommandsRejectsEscapingSymlinks(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeSkillCatalog(t *testing.T) {
+	home, project := t.TempDir(), t.TempDir()
+	for _, dir := range []string{filepath.Join(home, ".claude", "skills", "global"), filepath.Join(project, ".claude", "skills", "local")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\ndescription: Test skill\n---\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	i := New(t.TempDir(), WithHomeDir(home))
+	ref, err := i.CanonicalizeProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, projects := range [][]domain.ProjectRef{nil, {ref}} {
+		cat, err := i.ListHarnessCommands(t.Context(), "claude", projects)
+		if err != nil || len(cat.Commands) != 1+len(projects) {
+			t.Fatalf("catalog: %+v %v", cat, err)
+		}
+		global := cat.Commands[len(projects)]
+		if global.Name != "global" || global.Kind != domain.HarnessCommandKindSkill || global.Source != "user" || global.OwnerLabel != "Claude" {
+			t.Fatal(global)
+		}
+		if projects != nil && (cat.Commands[0].Name != "local" || cat.Commands[0].Source != "project") {
+			t.Fatal(cat)
+		}
+	}
+}
