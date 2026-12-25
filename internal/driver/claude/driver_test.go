@@ -346,6 +346,8 @@ func TestProtectedToolHistory(t *testing.T) {
 	for _, raw := range []string{
 		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"/private/secret-files/opaque.secret"}}]}}`,
 		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"private data"}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"/private/vault/0123456789abcdef0123456789abcdef.secret"}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","content":"private data"}]}}`,
 	} {
 		if err := s.frame([]byte(raw)); err != nil {
 			t.Fatal(err)

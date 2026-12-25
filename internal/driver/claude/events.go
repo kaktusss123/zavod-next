@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -175,10 +176,13 @@ func (s *session) text(ctx context.Context, t *turn, text string, delta, thinkin
 	return s.emit(ctx, t, domain.StreamEventKindMessage, domain.MessageEventPayload{Kind: domain.StreamEventKindMessage, Role: "assistant", Text: text, Delta: delta}, "")
 }
 
+// The storage directory can be configured independently of the session.
+var protectedFilename = regexp.MustCompile(`[0-9a-fA-F]{32}\.secret`)
+
 // Inspect the original frame, including string-encoded tool results, before
 // clipping. A read of a protected upload may return entirely unmarked bytes.
 func sensitive(raw []byte) bool {
-	if !bytes.Contains(raw, []byte("secret-files")) && !domain.MayContainSecretMarkerBytes(raw) && !bytes.Contains(raw, []byte(`\u`)) {
+	if !bytes.Contains(raw, []byte("secret-files")) && !bytes.Contains(raw, []byte(".secret")) && !domain.MayContainSecretMarkerBytes(raw) && !bytes.Contains(raw, []byte(`\u`)) {
 		return false
 	}
 	var value any
@@ -193,7 +197,7 @@ func sensitive(raw []byte) bool {
 func sensitiveString(v any) bool {
 	switch x := v.(type) {
 	case string:
-		return strings.Contains(x, "secret-files/") || domain.HasSecretMarkerJSON([]byte(x))
+		return strings.Contains(x, "secret-files/") || protectedFilename.MatchString(x) || domain.HasSecretMarkerJSON([]byte(x))
 	case []any:
 		for _, i := range x {
 			if sensitiveString(i) {
