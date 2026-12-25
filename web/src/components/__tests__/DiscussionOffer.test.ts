@@ -16,6 +16,9 @@ import { activateSession, createTestStores, flushAll } from "./shellFixtures.js"
 const LEGACY_DEFAULT_CONDITION =
   "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later.";
 
+const PRIOR_BOT_DEFAULT_CONDITION =
+  "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later.";
+
 interface RenderOptions {
   gitlab?: boolean;
   viewportWidth?: number;
@@ -213,7 +216,8 @@ it("accepts GitLab watch in one click with upward details popover without touchi
 
 it.each([
   ["legacy default", LEGACY_DEFAULT_CONDITION],
-  ["new bot-inclusive default", DEFAULT_DISCUSSION_CONDITION],
+  ["prior bot-inclusive default", PRIOR_BOT_DEFAULT_CONDITION],
+  ["new approval+bot default", DEFAULT_DISCUSSION_CONDITION],
   ["empty", ""],
 ] as const)("omits Условие row in popover for %s condition", async (_label, condition) => {
   expect(isDefaultDiscussionCondition(condition)).toBe(true);

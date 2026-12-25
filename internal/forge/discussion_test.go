@@ -121,6 +121,18 @@ func TestDiscussionSnapshotClosureAndIncompleteSources(t *testing.T) {
 			t.Fatalf("got %+v %v for %s", got, err, reply)
 		}
 	}
+	for _, src := range []domain.ChangeRequestSource{domain.ChangeRequestSourceBranch, domain.ChangeRequestSourceAction} {
+		gh.Source = src
+		reply = githubDiscussion
+		if snap, err := c.DiscussionSnapshot(t.Context(), gh); err != nil || len(snap.Versions) != 3 {
+			t.Fatalf("source %q failed: %+v %v", src, snap, err)
+		}
+		gl.Source = src
+		reply = gitlabDiscussion
+		if snap, err := c.DiscussionSnapshot(t.Context(), gl); err != nil || len(snap.Versions) != 2 {
+			t.Fatalf("gitlab source %q failed: %+v %v", src, snap, err)
+		}
+	}
 	gh.Source = domain.ChangeRequestSourceEvent
 	before := len(runner.calls)
 	if _, err := c.DiscussionSnapshot(t.Context(), gh); err == nil || len(runner.calls) != before {

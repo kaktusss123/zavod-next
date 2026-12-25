@@ -86,9 +86,16 @@ const (
 	ChangeRequestSourceEvent   ChangeRequestSource = "event"
 )
 
-// AllowsDiscussion permits offering a watch. Only the operator can activate it.
+// AllowsDiscussion permits offering a watch on verified session links (manual,
+// user message, confirmed tool action, or attached branch/worktree). Legacy
+// unscoped event links remain excluded; only the operator can activate a watch.
 func (s ChangeRequestSource) AllowsDiscussion() bool {
-	return s == ChangeRequestSourceManual || s == ChangeRequestSourceMessage
+	switch s {
+	case ChangeRequestSourceManual, ChangeRequestSourceMessage, ChangeRequestSourceAction, ChangeRequestSourceBranch:
+		return true
+	default:
+		return false
+	}
 }
 
 // Priority ranks the evidence for a link independently of status freshness.

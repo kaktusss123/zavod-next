@@ -304,7 +304,11 @@ func openThread(
 	sess *Session,
 	spec domain.LaunchSpec,
 ) error {
-	config := map[string]any{"features.default_mode_request_user_input": true}
+	config := map[string]any{
+		"features.default_mode_request_user_input":  true,
+		"features.in_app_local_automation":          false,
+		"apps.connector_openai_automations.enabled": false,
+	}
 	if sess.server != nil {
 		config["thread_unload_delay_secs"] = 0
 	}

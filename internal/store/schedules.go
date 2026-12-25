@@ -367,7 +367,9 @@ func readSchedules(ctx context.Context, tx *sql.Tx, q *db.Queries, id string) (d
 				}
 				link.URL = url
 				state.Discussions[url] = link
-				state.DiscussionTargets = append(state.DiscussionTargets, url)
+				if link.State != domain.ChangeRequestStateMerged && link.State != domain.ChangeRequestStateClosed {
+					state.DiscussionTargets = append(state.DiscussionTargets, url)
+				}
 			}
 		}
 		if link.Provider != domain.ForgeProviderGitHub || link.Host != "github.com" {

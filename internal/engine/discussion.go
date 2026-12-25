@@ -17,7 +17,7 @@ type discussionReader interface {
 }
 
 const (
-	defaultDiscussionCondition = "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later."
+	defaultDiscussionCondition = "PR/MR approvals, substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision, response, or merge action. Ignore CI/build status reports, automated noise without actionable findings, and empty non-approval acknowledgments like LGTM or will check later."
 	defaultDiscussionReason    = "Разберу новые замечания"
 )
 
@@ -90,6 +90,10 @@ func (e *Engine) changeDiscussion(ctx context.Context, id string, c domain.Sched
 			return err
 		}
 		if offer {
+			link := state.Discussions[spec.ReviewURL]
+			if link.State == domain.ChangeRequestStateMerged || link.State == domain.ChangeRequestStateClosed {
+				return domain.ErrForbidden
+			}
 			return checkScheduleCapacity(state.Rules)
 		}
 		if r, ok := state.Rule(c.RuleID); !ok || r.State != domain.SchedulePaused || r.Spec.Discussion != "offer" || r.Spec.ReviewURL != spec.ReviewURL {

@@ -2,19 +2,18 @@ import type { Capabilities, NodeInfo, Schemas, Session } from "../gen/client.js"
 import { formatExecutorLabel } from "./executionSettings.js";
 import { launchProblem } from "./harnessAvailability.js";
 
-const LEGACY_DEFAULT_DISCUSSION_CONDITION =
-  "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later.";
-
 export const DEFAULT_DISCUSSION_CONDITION =
-  "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later.";
+  "PR/MR approvals, substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision, response, or merge action. Ignore CI/build status reports, automated noise without actionable findings, and empty non-approval acknowledgments like LGTM or will check later.";
+
+const DEFAULT_DISCUSSION_CONDITIONS = new Set([
+  "Substantive human review comments, change requests, or technical questions that need a decision or response. Ignore bots, CI status reports, and empty acknowledgments like LGTM or will check later.",
+  "Substantive review comments, change requests, or technical questions (from humans or review bots) that need a decision or response. Ignore CI/build status reports, automated noise without actionable findings, and empty acknowledgments like LGTM or will check later.",
+  DEFAULT_DISCUSSION_CONDITION,
+]);
 
 export function isDefaultDiscussionCondition(raw?: string | null): boolean {
   const trimmed = raw?.trim() ?? "";
-  return (
-    trimmed === "" ||
-    trimmed === LEGACY_DEFAULT_DISCUSSION_CONDITION ||
-    trimmed === DEFAULT_DISCUSSION_CONDITION
-  );
+  return trimmed === "" || DEFAULT_DISCUSSION_CONDITIONS.has(trimmed);
 }
 
 export function resolveSessionModelLabel(
