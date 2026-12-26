@@ -601,6 +601,45 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
   });
 
+  it("keeps single upserts sorted across moves, ties, inserts and a batch removal", () => {
+    const removed = vi.fn();
+    const shell = new ShellStore(createFakeTransport(), undefined, removed);
+    const node = { nodeId: "mac", nodeEpoch: "e1" };
+    const item = (id: string, day: number) => ({
+      ...makeSessionSummary("mac", id, id),
+      updatedAt: `2026-01-0${day}T00:00:00Z`,
+    });
+    shell.handleFrame({
+      type: "shell.snapshot", ...node, seq: 1, items: [item("c", 2), item("a", 3)],
+    });
+    shell.handleFrame({
+      type: "shell.snapshot", nodeId: "vm", nodeEpoch: "vm-e1", seq: 10,
+      items: [makeSessionSummary("vm", "a", "Other node")],
+    });
+    const previous = shell.sessionsByNode;
+    const ids = () => shell.sessionsByNode.mac.map((s) => s.id);
+    const update = (seq: number, entry: SessionSummary) => {
+      shell.handleFrame({ type: "shell.delta", ...node, seq, upserts: [entry], removedIds: [] });
+    };
+    update(2, item("b", 2));
+    expect(ids()).toEqual(["a", "b", "c"]);
+    update(3, item("a", 1));
+    expect(ids()).toEqual(["b", "c", "a"]);
+    update(4, item("c", 4));
+    expect(ids()).toEqual(["c", "b", "a"]);
+    update(5, { ...item("b", 2), title: "Renamed" });
+    expect(shell.getSessionSummary("mac", "b")?.title).toBe("Renamed");
+    expect(previous.mac.map((s) => s.id)).toEqual(["a", "c"]);
+    expect(shell.sessionsByNode.vm).toBe(previous.vm);
+    shell.handleFrame({
+      type: "shell.delta", ...node, seq: 6, upserts: [item("d", 3), item("a", 4)],
+      removedIds: ["a", "b"],
+    });
+    expect(ids()).toEqual(["a", "c", "d"]);
+    expect(removed).toHaveBeenCalledExactlyOnceWith("mac", ["b"]);
+    expect(shell.shellCursor.mac.seq).toBe(6);
+  });
+
   it("hides only missing harnesses and restores them on a fresh catalog", async () => {
     const cap: Schemas["Capabilities"] = {
       harness: "pi", supportsSteer: false, supportsThinking: false, supportsNativeResume: true,
@@ -2166,11 +2205,14 @@ describe("Pilot session recovery", () => {
     await startup;
     expect(shell.getNode("office")?.state).toBe("offline");
 
+    const beforeRemoval = shell.sessionsByNode;
     const reconnected = shell.loadNodes();
     pending[2](catalog({ ...home, capabilities: [] }));
     await reconnected;
     expect(shell.getNode("office")).toBeUndefined();
     expect(shell.shellCursor.office).toBeUndefined();
+    expect(shell.sessionsByNode.office).toBeUndefined();
+    expect(beforeRemoval.office).toEqual([]);
   });
 
   it("does not roll back live WS epoch or clear nodeSummarySynced when REST catalog returns a stale epoch", async () => {

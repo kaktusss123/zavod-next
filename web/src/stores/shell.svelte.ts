@@ -20,14 +20,39 @@ export type SessionsRemovedHandler = (
   removedIds: readonly string[],
 ) => void;
 
-function sortSessions(items: SessionSummary[]): SessionSummary[] {
-  return [...items].sort((a, b) => {
-    const tDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-    if (!Number.isNaN(tDiff) && tDiff !== 0) {
-      return tDiff;
+function compareSessions(a: SessionSummary, b: SessionSummary): number {
+  const tDiff = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+  return tDiff || a.id.localeCompare(b.id);
+}
+
+function applySessionDelta(
+  current: readonly SessionSummary[],
+  upserts: readonly SessionSummary[],
+  removedIds: readonly string[],
+): { items: SessionSummary[]; removed: readonly string[] } {
+  // The common single-session update leaves every other pair in sorted order.
+  if (upserts.length === 1 && removedIds.length === 0) {
+    const item = upserts[0];
+    const next = current.filter((entry) => entry.id !== item.id);
+    let low = 0;
+    let high = next.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (compareSessions(next[mid], item) < 0) low = mid + 1;
+      else high = mid;
     }
-    return a.id.localeCompare(b.id);
-  });
+    next.splice(low, 0, item);
+    return { items: next, removed: [] };
+  }
+
+  const byId: Record<string, SessionSummary> = Object.create(null);
+  for (const item of current) byId[item.id] = item;
+  for (const id of removedIds) delete byId[id];
+  for (const item of upserts) byId[item.id] = item;
+  return {
+    items: Object.values(byId).sort(compareSessions),
+    removed: removedIds.filter((id) => !(id in byId)),
+  };
 }
 
 /**
@@ -38,7 +63,8 @@ function sortSessions(items: SessionSummary[]): SessionSummary[] {
 export class ShellStore {
   localNodeId = $state<string | null>(null);
   nodes = $state<Record<string, NodeInfo>>({});
-  sessionsByNode = $state<Record<string, SessionSummary[]>>({});
+  // Frames replace whole summaries. Publish a new record without proxying every field.
+  sessionsByNode = $state.raw<Record<string, SessionSummary[]>>({});
   shellCursor = $state<Record<string, NodeCursor>>({});
   nodeSnapshotSeq = $state<Record<string, number>>({});
   nodeLastSyncedAt = $state<Record<string, number>>({});
@@ -117,7 +143,9 @@ export class ShellStore {
           if (nodeRev > revision || capRev > revision) {
             nextNodes[nodeId] = current;
           } else {
-            delete this.sessionsByNode[nodeId];
+            const remaining = { ...this.sessionsByNode };
+            delete remaining[nodeId];
+            this.sessionsByNode = remaining;
             delete this.shellCursor[nodeId];
             delete this.nodeSnapshotSeq[nodeId];
             delete this.nodeLastSyncedAt[nodeId];
@@ -218,7 +246,10 @@ export class ShellStore {
         const removedIds = previous
           ? findRemovedSessionIds(previous, frame.items)
           : [];
-        this.sessionsByNode[frame.nodeId] = sortSessions(frame.items);
+        this.sessionsByNode = {
+          ...this.sessionsByNode,
+          [frame.nodeId]: [...frame.items].sort(compareSessions),
+        };
         this.shellCursor[frame.nodeId] = {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
@@ -248,28 +279,15 @@ export class ShellStore {
           return;
         }
         const current = this.sessionsByNode[frame.nodeId] ?? [];
-        const byId: Record<string, SessionSummary> = {};
-        for (const item of current) {
-          byId[item.id] = item;
-        }
-        for (const removedId of frame.removedIds) {
-          delete byId[removedId];
-        }
-        for (const upsert of frame.upserts) {
-          byId[upsert.id] = upsert;
-        }
-        const actuallyRemoved =
-          frame.removedIds.length > 0
-            ? frame.removedIds.filter((id) => !(id in byId))
-            : [];
-        this.sessionsByNode[frame.nodeId] = sortSessions(Object.values(byId));
+        const { items, removed } = applySessionDelta(current, frame.upserts, frame.removedIds);
+        this.sessionsByNode = { ...this.sessionsByNode, [frame.nodeId]: items };
         this.shellCursor[frame.nodeId] = {
           nodeEpoch: frame.nodeEpoch,
           seq: frame.seq,
         };
         this.nodeLastSyncedAt[frame.nodeId] = Date.now();
-        if (actuallyRemoved.length > 0) {
-          this.onSessionsRemoved?.(frame.nodeId, actuallyRemoved);
+        if (removed.length > 0) {
+          this.onSessionsRemoved?.(frame.nodeId, removed);
         }
         return;
       }
@@ -379,10 +397,19 @@ export class ShellStore {
     return this.nodes[nodeId]?.nodeEpoch ?? this.shellCursor[nodeId]?.nodeEpoch;
   }
 
+  setChangeRequests(summary: Readonly<SessionSummary>, changeRequests: SessionSummary["changeRequests"]): void {
+    const current = this.sessionsByNode[summary.nodeId];
+    const index = current?.indexOf(summary) ?? -1;
+    if (index < 0) return;
+    const items = current.slice();
+    items[index] = { ...summary, changeRequests };
+    this.sessionsByNode = { ...this.sessionsByNode, [summary.nodeId]: items };
+  }
+
   getSessionSummary(
     nodeId: string,
     sessionId: string,
-  ): SessionSummary | undefined {
+  ): Readonly<SessionSummary> | undefined {
     return (this.sessionsByNode[nodeId] ?? []).find(
       (item) => item.id === sessionId,
     );

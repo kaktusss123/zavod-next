@@ -3,7 +3,7 @@ import { fromStore, writable } from "svelte/store";
 import { expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import DiscussionOffer from "../feed/DiscussionOffer.svelte";
-import type { NodeInfo, Schemas } from "../../gen/client.js";
+import type { NodeInfo, Schemas, SessionSummary } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
   DEFAULT_DISCUSSION_CONDITION,
@@ -118,9 +118,15 @@ async function render(opts: RenderOptions = {}) {
     stores.session.session.permissionMode = permissionMode;
   }
   stores.composer.setDraftText(targetNodeId, "sess-1", "А что с миграциями?");
-  const summary = stores.shell.getSessionSummary(targetNodeId, "sess-1")!;
-  summary.scheduleSeq = 7;
-  summary.changeRequests = [{
+  let seq = 0;
+  function updateSummary(patch: Partial<SessionSummary>) {
+    const summary = stores.shell.getSessionSummary(targetNodeId, "sess-1")!;
+    stores.shell.handleFrame({
+      type: "shell.snapshot", nodeId: targetNodeId, nodeEpoch: targetEpoch, seq: ++seq,
+      items: [{ ...summary, ...patch }],
+    });
+  }
+  updateSummary({ scheduleSeq: 7, changeRequests: [{
     provider: gitlab ? "gitlab" : "github",
     host: new URL(url).host,
     repoPath: gitlab ? "team/sub/project" : "org/repo",
@@ -130,7 +136,7 @@ async function render(opts: RenderOptions = {}) {
     ciState: "passed",
     url,
     updatedAt: "2026-12-11T10:05:00Z",
-  }];
+  }] });
   const layout = new LayoutStore({ viewportWidth: viewportWidth ?? (gitlab ? 320 : 1440), storage: null });
   const host = document.createElement("div");
   document.body.appendChild(host);
@@ -153,7 +159,7 @@ async function render(opts: RenderOptions = {}) {
     url,
     changeSchedule,
     getSessionSchedules,
-    summary,
+    updateSummary,
     view,
     stores,
     async destroy() {
@@ -393,9 +399,14 @@ it("opens schedules from a snoozed card bell without unsnoozing the session", as
   }));
   const stores = createTestStores({ getSessionSchedules });
   activateSession(stores);
-  const summary = stores.shell.getSessionSummary("node-local", "sess-1")!;
-  summary.scheduleSeq = 3;
-  summary.schedule = { ruleId: "r1", count: 1, automatic: 0, waiting: true, kind: "timer", nextAt: "2027-01-01T10:00:00Z" };
+  stores.shell.handleFrame({
+    type: "shell.snapshot", nodeId: "node-local", nodeEpoch: "epoch-1", seq: 1,
+    items: [{
+      ...stores.shell.getSessionSummary("node-local", "sess-1")!,
+      scheduleSeq: 3,
+      schedule: { ruleId: "r1", count: 1, automatic: 0, waiting: true, kind: "timer", nextAt: "2027-01-01T10:00:00Z" },
+    }],
+  });
   stores.snooze.snoozeTimed("node-local", "sess-1", Date.now() + 86_400_000, { silent: true });
   const layout = new LayoutStore({ viewportWidth: 1440, storage: null });
   const appHost = document.createElement("div");
@@ -471,10 +482,10 @@ it("keeps offer open on server error, surfaces elevated permission mode, and all
 });
 
 it("can dismiss a pending offer after its project is unlinked without showing watch CTA", async () => {
-  const { summary, view, offer, changeSchedule, press, destroy } = await render();
+  const { updateSummary, view, offer, changeSchedule, press, destroy } = await render();
   try {
     view.discussionTargets = [];
-    summary.changeRequests = [];
+    updateSummary({ changeRequests: [] });
     await flushAll();
     expect(offer()?.textContent).toContain("наблюдение недоступно");
     expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeNull();
@@ -484,11 +495,12 @@ it("can dismiss a pending offer after its project is unlinked without showing wa
 });
 
 it("does not transfer consent to stale or foreign snapshots", async () => {
-  const { summary, view, offer, changeSchedule, destroy } = await render();
+  const { updateSummary, view, offer, changeSchedule, destroy } = await render();
   try {
     expect(offer()).not.toBeNull();
     view.nodeEpoch = "another";
-    view.seq = summary.scheduleSeq = 8;
+    view.seq = 8;
+    updateSummary({ scheduleSeq: 8 });
     await flushAll();
     expect(offer()).toBeNull();
     expect(changeSchedule).not.toHaveBeenCalled();
@@ -695,9 +707,9 @@ it("restores focus to canvas triggers instead of sidebar toggle after closing Se
 });
 
 it("reloads closed-drawer offer targets when a linked MR transitions to merged", async () => {
-  const { summary, view, url, offer, getSessionSchedules, destroy } = await render({ gitlab: true });
+  const { updateSummary, view, url, offer, getSessionSchedules, destroy } = await render({ gitlab: true });
   try {
-    summary.changeRequests = [{
+    updateSummary({ changeRequests: [{
       provider: "gitlab",
       host: "git.example.test",
       repoPath: "team/sub/project",
@@ -707,13 +719,13 @@ it("reloads closed-drawer offer targets when a linked MR transitions to merged",
       ciState: "passed",
       source: "branch",
       updatedAt: "2026-12-25T10:00:00Z",
-    }];
+    }] });
     await flushAll();
     const callsBeforeMerge = getSessionSchedules.mock.calls.length;
     expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeInstanceOf(HTMLButtonElement);
 
     view.discussionTargets = [];
-    summary.changeRequests = [{
+    updateSummary({ changeRequests: [{
       provider: "gitlab",
       host: "git.example.test",
       repoPath: "team/sub/project",
@@ -723,7 +735,7 @@ it("reloads closed-drawer offer targets when a linked MR transitions to merged",
       ciState: "passed",
       source: "branch",
       updatedAt: "2026-12-25T10:05:00Z",
-    }];
+    }] });
     await flushAll();
     expect(getSessionSchedules.mock.calls.length).toBeGreaterThan(callsBeforeMerge);
     expect(offer()?.textContent).toContain("наблюдение недоступно");

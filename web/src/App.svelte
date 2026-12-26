@@ -1431,7 +1431,7 @@
     if (linked && changeRequestEdit !== edit) return;
     // A new shell frame may have already published a newer complete list.
     if (summary === activeSessionSummary) {
-      if (summary) summary.changeRequests = result.changeRequests;
+      if (summary) app.shell.setChangeRequests(summary, result.changeRequests);
       else activeChangeRequests = result.changeRequests;
     }
     if (linked) changeRequestEdit = null;

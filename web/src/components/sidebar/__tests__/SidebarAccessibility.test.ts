@@ -120,9 +120,14 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
   it("clears the error color on recovery without removing the watch shortcut", async () => {
     const stores = createTestStores();
     activateSession(stores);
-    const item = stores.shell.sessionsByNode["node-local"][0];
-    item.schedule = { count: 1, automatic: 0, waiting: false, kind: "review", target: "!125" };
-    item.scheduleAlert = "unavailable";
+    const node = { nodeId: "node-local", nodeEpoch: "epoch-1" };
+    const item: SessionSummary = {
+      ...stores.shell.sessionsByNode["node-local"][0],
+      schedule: { count: 1, automatic: 0, waiting: false, kind: "review", target: "!125" },
+    };
+    stores.shell.handleFrame({
+      type: "shell.snapshot", ...node, seq: 1, items: [{ ...item, scheduleAlert: "unavailable" }],
+    });
     const layout = new LayoutStore({ viewportWidth: 390, storage: null });
     const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
     try {
@@ -132,7 +137,9 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       const bell = document.querySelector<HTMLButtonElement>('[data-testid="card-schedule"]')!;
       expect(bell.classList.contains("text-status-danger")).toBe(true);
       expect(bell.getAttribute("aria-label")).toContain("Сбой проверки");
-      delete item.scheduleAlert;
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 2, upserts: [item], removedIds: [],
+      });
       await flushAll();
       expect(bell.classList.contains("text-text-secondary")).toBe(true);
       expect(bell.getAttribute("aria-label")).toContain("MR !125");

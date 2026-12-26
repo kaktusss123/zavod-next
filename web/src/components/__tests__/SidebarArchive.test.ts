@@ -152,7 +152,8 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
     } as const;
     const layout = new LayoutStore({ viewportWidth: 390, storage: null });
     layout.openLeft();
-    stores.shell.sessionsByNode["node-local"] = [makeSummary({ task })];
+    const node = { nodeId: "node-local", nodeEpoch: "epoch-1" };
+    stores.shell.handleFrame({ type: "shell.snapshot", ...node, seq: 1, items: [makeSummary({ task })] });
     const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
     try {
       await flushAll();
@@ -164,14 +165,17 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       expect(details()?.querySelector("a")?.href).toBe(task.url);
       expect(stores.session.activeSessionId).toBeNull();
 
-      stores.shell.sessionsByNode["node-local"] = [
-        makeSummary({ task: { ...task, url: "javascript:alert(1)" } }),
-      ];
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 2, removedIds: [],
+        upserts: [makeSummary({ task: { ...task, url: "javascript:alert(1)" } })],
+      });
       await flushAll();
       expect(details()?.textContent).toContain(task.key);
       expect(details()?.querySelector("a")).toBeNull();
 
-      stores.shell.sessionsByNode["node-local"] = [makeSummary()];
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 3, removedIds: [], upserts: [makeSummary()],
+      });
       await flushAll();
       expect(badge()).toBeNull();
       expect(details()).toBeNull();
