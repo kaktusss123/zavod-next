@@ -355,29 +355,24 @@ func (s *Store) listColdArchiveCandidates(ctx context.Context, cutoff time.Time)
 	defer func() { _ = tx.Rollback() }()
 
 	const query = `
-WITH RECURSIVE root_ancestors(id, root_id, depth) AS (
-    SELECT id, id, 0
+WITH RECURSIVE archived_tree(id, root_archived_at, depth) AS (
+    SELECT id, archived_at, 0
     FROM sessions
     WHERE deleted_at IS NULL AND parent_session_id = ''
+      AND archived_at IS NOT NULL AND archived_at <> ''
     UNION ALL
-    SELECT s.id, ra.root_id, ra.depth + 1
+    SELECT s.id, tree.root_archived_at, tree.depth + 1
     FROM sessions s
-    JOIN root_ancestors ra ON s.parent_session_id = ra.id
-    WHERE s.deleted_at IS NULL AND ra.depth < 16
+    JOIN archived_tree tree ON s.parent_session_id = tree.id
+    WHERE s.deleted_at IS NULL AND tree.depth < 16
 )
-SELECT s.id, root.archived_at
-FROM sessions s
-JOIN root_ancestors ra ON ra.id = s.id
-JOIN sessions root ON root.id = ra.root_id
-WHERE s.deleted_at IS NULL
-  AND root.deleted_at IS NULL
-  AND root.archived_at IS NOT NULL
-  AND root.archived_at <> ''
-  AND EXISTS (
-      SELECT 1 FROM session_tool_body_chunks b
-      WHERE b.session_id = s.id AND b.tier = 0
-  )
-ORDER BY root.archived_at ASC, s.id ASC`
+SELECT tree.id, tree.root_archived_at
+FROM archived_tree tree
+WHERE EXISTS (
+    SELECT 1 FROM session_tool_body_chunks b
+    WHERE b.session_id = tree.id AND b.tier = 0
+)
+ORDER BY tree.root_archived_at ASC, tree.id ASC`
 
 	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
