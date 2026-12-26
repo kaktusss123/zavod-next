@@ -12,7 +12,8 @@
 
   // A new projection replaces message objects even when their text is unchanged.
   const source = $derived(content);
-  const html = $derived(renderMarkdown(source, streaming));
+  const isStreaming = $derived(streaming);
+  const html = $derived(renderMarkdown(source, isStreaming));
 
   function handleClick(event: MouseEvent): void {
     const target = event.target;
