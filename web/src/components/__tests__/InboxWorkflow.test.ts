@@ -723,6 +723,8 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
 
     const stores = createTestStores({ createSession, submitInput });
     stores.firstSend.setNodeId("node-local");
+    const node = { nodeId: "node-local", nodeEpoch: "epoch-1" };
+    stores.shell.handleFrame({ type: "shell.snapshot", ...node, seq: 9, items: [] });
     const layout = new LayoutStore({ viewportWidth: 1365, storage: null });
     const component = mount(App, {
       target: host,
@@ -742,25 +744,25 @@ describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, arch
       );
       await flushAll();
 
-      // Server emits shell.delta with status: "error" for bg-retry (real server behavior on not_sent);
-      // the background launch error alert and Retry button MUST stay visible rather than being auto-dismissed.
+      // The HTTP not_sent receipt can arrive before the intermediate delivery frame.
+      const retryCmdId = stores.firstSend.backgroundLaunches[0]!.createCommandId;
+      const retrySession = makeSummary({ id: "bg-retry", title: "Retry task" });
       stores.shell.handleFrame({
-        type: "shell.snapshot",
-        nodeId: "node-local",
-        nodeEpoch: "epoch-1",
-        seq: 10,
-        items: [
-          makeSummary({
-            id: "bg-retry",
-            title: "Retry task",
-            status: "error",
-            updatedAt: "2026-12-06T00:05:00Z",
-          }),
-        ],
+        type: "shell.delta", ...node, seq: 10, removedIds: [],
+        upserts: [{
+          ...retrySession,
+          archive: { revision: 1, requiresConfirmation: false, blockedBy: "delivery" },
+        }],
+      });
+      await flushAll();
+      expect(stores.shell.getSessionSummary(node.nodeId, retrySession.id)?.archive?.blockedBy).toBe("delivery");
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 11, removedIds: [],
+        upserts: [{ ...retrySession, status: "error", updatedAt: "2026-12-06T00:05:00Z" }],
       });
       await flushAll();
 
-      const retryCmdId = stores.firstSend.backgroundLaunches[0]!.createCommandId;
+      expect(stores.shell.getSessionSummary(node.nodeId, retrySession.id)?.status).toBe("error");
       expect(submitInput).toHaveBeenCalledTimes(1);
       const firstInputCmdId = submitInput.mock.calls[0][2];
       const retryBtn = host.querySelector<HTMLButtonElement>(

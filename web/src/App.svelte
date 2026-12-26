@@ -1472,10 +1472,11 @@
   }
 
   $effect(() => {
-    const sessionsByNode = app.shell.sessionsByNode;
     const drafts = app.composer.sessionDrafts;
     const dispatchedEntries = Object.entries(optimisticDispatchedByKey);
     untrack(() => {
+      // A late delivery frame must not dismiss a retryable not_sent receipt.
+      const sessionsByNode = app.shell.sessionsByNode;
       for (const [key, entry] of dispatchedEntries) {
         const draft = drafts[key];
         if (draft && !draft.submitting && hasDraftFailure(draft)) {
