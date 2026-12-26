@@ -645,7 +645,7 @@ const markdownHtmlCache = new Map<string, string>();
  * External http(s) links always open in a new tab with rel="noopener noreferrer".
  * Safe workspace file links are marked with `data-zavod-file-href`.
  */
-export function renderMarkdown(source: MarkdownSource): string {
+export function renderMarkdown(source: MarkdownSource, streaming = false): string {
   if (!source) return "";
   const activePurifier = getPurifier();
   if (!activePurifier) {
@@ -660,6 +660,8 @@ export function renderMarkdown(source: MarkdownSource): string {
     }
     const rawHtml = markdownParser.parse(source, { async: false });
     const sanitized = activePurifier.sanitize(rawHtml, SANITIZE_CONFIG);
+    // Successive prefixes of one reply would retain both source and HTML and evict finished replies.
+    if (streaming) return sanitized;
     markdownHtmlCache.set(source, sanitized);
     if (markdownHtmlCache.size > MARKDOWN_HTML_CACHE_MAX) {
       const oldest = markdownHtmlCache.keys().next().value;

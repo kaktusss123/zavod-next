@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { Lexer } from "marked";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamEvent } from "../../gen/client.js";
 import { formatMessageTime } from "../../lib/deliveryPresentation.js";
+import { renderMarkdown } from "../../lib/markdown.js";
 import { selectActiveSeriesEntry } from "../../lib/toolPresentation.js";
 import {
   projectStreamTurns,
@@ -59,6 +61,41 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     target.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each(["completed", "interrupted"] as const)("caches only the final Markdown when a turn is %s", async (status) => {
+    const prefix = `**partial ${status}** <img src="https://example.com/image">`;
+    const events = [
+      makeEvent(1, { kind: "message", role: "assistant", delta: true, text: prefix }),
+    ];
+    const state = new SvelteMap([["turn", projectStreamTurns(events, "sess-1:root")[0]]]);
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        get turn() { return state.get("turn")!; },
+        streams: [makeStream()],
+        allEvents: events,
+      },
+    });
+    flushSync();
+    expect(target.querySelector(".markdown-body strong")?.textContent).toBe(`partial ${status}`);
+    expect(target.querySelector("img")).toBeNull();
+
+    events.push(makeEvent(2, { kind: "message", role: "assistant", delta: true, text: " tail" }));
+    state.set("turn", projectStreamTurns(events, "sess-1:root")[0]);
+    flushSync();
+    expect(target.querySelector(".markdown-body")?.textContent).toContain("tail");
+    events.push(makeEvent(3, { kind: "turn", status }));
+    state.set("turn", projectStreamTurns(events, "sess-1:root")[0]);
+    flushSync();
+    await unmount(comp);
+
+    // Reopening the finished answer hits the cache, but its old prefix must be parsed.
+    const parse = vi.spyOn(Lexer.prototype, "lex");
+    expect(renderMarkdown(prefix + " tail")).toContain("tail");
+    expect(parse).not.toHaveBeenCalled();
+    expect(renderMarkdown(prefix)).not.toContain("<img");
+    expect(parse).toHaveBeenCalled();
   });
 
   it("renders assistant copy button with HH:MM timestamp to its right, handles copy success/error, and omits invalid timestamps", async () => {

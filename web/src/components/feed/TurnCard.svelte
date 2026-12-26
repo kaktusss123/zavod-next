@@ -1594,7 +1594,7 @@
         {#if msg.text}
           {#each answerBlocks(msg.text) as block, index (index)}
             {#if block.kind === "markdown"}
-              <MarkdownBody content={block.content} class="text-text-primary" {onOpenFileLink} />
+              <MarkdownBody content={block.content} streaming={msg.streaming} class="text-text-primary" {onOpenFileLink} />
             {:else if msg.streaming && !block.closed}
               <div class="py-3 text-xs text-text-muted">Подготовка визуализации…</div>
             {:else if isOffline || !streamAddress}

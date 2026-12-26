@@ -3,15 +3,16 @@
 
   interface Props {
     content: MarkdownSource;
+    streaming?: boolean;
     class?: string;
     onOpenFileLink?: (href: string, triggerEl: HTMLElement | null) => void;
   }
 
-  let { content, class: className = "", onOpenFileLink }: Props = $props();
+  let { content, streaming = false, class: className = "", onOpenFileLink }: Props = $props();
 
   // A new projection replaces message objects even when their text is unchanged.
   const source = $derived(content);
-  const html = $derived(renderMarkdown(source));
+  const html = $derived(renderMarkdown(source, streaming));
 
   function handleClick(event: MouseEvent): void {
     const target = event.target;
