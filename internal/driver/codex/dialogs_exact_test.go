@@ -3,11 +3,45 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
+
+func TestAsyncQuestionAnswerBoundaries(t *testing.T) {
+	dlg := pendingDialog{
+		method: "item/tool/requestUserInput", asyncTurnID: "turn",
+		params: json.RawMessage(`{"threadId":"thread","itemId":"call","questions":[{"id":"question_1"},{"id":"question_2"}]}`),
+	}
+	encode := func(first, second []string) string {
+		t.Helper()
+		result, err := buildDialogResponse(dlg, mustMarshalRaw(t, map[string]any{"answers": map[string]any{
+			"question_1": map[string]any{"answers": first},
+			"question_2": map[string]any{"answers": second},
+		}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := result.(turnSteerParams).Input[0].Text
+		_, body, ok := strings.Cut(text, "\n")
+		var decoded [][]string
+		if !ok || json.Unmarshal([]byte(body), &decoded) != nil || len(decoded) != 2 ||
+			!slices.Equal(decoded[0], first) || !slices.Equal(decoded[1], second) {
+			t.Fatalf("answer boundaries lost: %q", text)
+		}
+		return text
+	}
+	first := encode([]string{"A\n2. B"}, []string{"C"})
+	second := encode([]string{"A"}, []string{"B\n2. C"})
+	if first == second {
+		t.Fatalf("different answers produced the same input: %q", first)
+	}
+	if encode([]string{"A", "B"}, []string{"C"}) == encode([]string{"A\nB"}, []string{"C"}) {
+		t.Fatal("multiple answers collapsed into one")
+	}
+}
 
 func TestCodexApprovalExactNumericTokens(t *testing.T) {
 	rawParams := json.RawMessage(`{

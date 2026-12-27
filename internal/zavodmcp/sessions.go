@@ -824,7 +824,7 @@ func summarizePendingDialogs(dialogs []domain.Dialog) []mcpPendingDialogSummary 
 			domain.HasSecretMarkerJSON(d.AnswerJSON)
 		summary := ""
 		if !isSecret {
-			summary = extractNonSecretDialogSummary(d.PayloadJSON)
+			summary = extractNonSecretDialogSummary(d.Kind, d.PayloadJSON)
 		}
 		out = append(out, mcpPendingDialogSummary{
 			RequestID: d.RequestID,
@@ -839,7 +839,7 @@ func summarizePendingDialogs(dialogs []domain.Dialog) []mcpPendingDialogSummary 
 	return out
 }
 
-func extractNonSecretDialogSummary(raw json.RawMessage) string {
+func extractNonSecretDialogSummary(kind string, raw json.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
@@ -854,7 +854,42 @@ func extractNonSecretDialogSummary(raw json.RawMessage) string {
 			}
 		}
 	}
+	if kind == "user_input" {
+		questions, _ := obj["questions"].([]any)
+		return summarizeQuestions(questions)
+	}
 	return ""
+}
+
+// Only project visible prompts and labels. Keep question IDs and other tool
+// metadata out of the cross-session summary.
+func summarizeQuestions(questions []any) string {
+	var lines []string
+	for _, raw := range questions {
+		q, _ := raw.(map[string]any)
+		prompt, _ := q["question"].(string)
+		if strings.TrimSpace(prompt) == "" {
+			continue
+		}
+		if domain.HasSecretMarkerJSON([]byte(prompt)) {
+			return ""
+		}
+		lines = append(lines, strings.TrimSpace(prompt))
+		options, _ := q["options"].([]any)
+		for _, option := range options {
+			label, _ := option.(string)
+			if obj, ok := option.(map[string]any); ok {
+				label, _ = obj["label"].(string)
+			}
+			if domain.HasSecretMarkerJSON([]byte(label)) {
+				return ""
+			}
+			if label = strings.TrimSpace(label); label != "" {
+				lines = append(lines, "- "+label)
+			}
+		}
+	}
+	return truncateRunes(strings.Join(lines, "\n"), maxDialogSummaryRunes)
 }
 
 func truncateRunes(s string, maxRunes int) string {

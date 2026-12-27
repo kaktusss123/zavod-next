@@ -373,7 +373,7 @@ func buildDialogResponse(dlg pendingDialog, answer []byte) (any, error) {
 		}, nil
 
 	case "item/tool/requestUserInput":
-		return buildUserInputResponse(dlg.params, obj)
+		return buildUserInputResponse(dlg, obj)
 
 	case mcpElicitationMethod:
 		var params map[string]any
@@ -467,14 +467,26 @@ func matchApprovalDecision(decision any, available []any) (any, error) {
 	return decision, nil
 }
 
-func buildUserInputResponse(reqParams json.RawMessage, obj map[string]any) (any, error) {
+func buildUserInputResponse(dlg pendingDialog, obj map[string]any) (any, error) {
 	var payload map[string]any
-	if err := json.Unmarshal(reqParams, &payload); err != nil {
+	if err := json.Unmarshal(dlg.params, &payload); err != nil {
 		return nil, fmt.Errorf("%w: invalid question payload: %w", domain.ErrBadRequest, err)
 	}
 	normalized, err := domain.NormalizeQuestionAnswers(payload, obj)
 	if err != nil {
 		return nil, err
+	}
+	if dlg.asyncTurnID != "" {
+		threadID, _ := payload["threadId"].(string)
+		itemID, _ := payload["itemId"].(string)
+		text, err := asyncAnswerText(itemID, normalized)
+		if err != nil {
+			return nil, err
+		}
+		return turnSteerParams{
+			ThreadID: threadID, ExpectedTurnID: dlg.asyncTurnID,
+			Input: []userInput{textUserInput(text)},
+		}, nil
 	}
 	return map[string]any{"answers": normalized}, nil
 }
