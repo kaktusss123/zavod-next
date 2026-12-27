@@ -65,8 +65,9 @@ func asyncQuestionID(i int) string {
 	return fmt.Sprintf("question_%d", i+1)
 }
 
-// Preserve question order without quoting agent-authored prompts as user input.
-func asyncAnswerText(answers map[string]map[string][]string) string {
+// Forms can be answered out of order. Codex uses the tool call ID as the
+// message item ID. Reference it without echoing the prompts as user input.
+func asyncAnswerText(itemID string, answers map[string]map[string][]string) string {
 	lines := make([]string, len(answers))
 	for i := range lines {
 		text := strings.Join(answers[asyncQuestionID(i)]["answers"], "\n")
@@ -75,7 +76,7 @@ func asyncAnswerText(answers map[string]map[string][]string) string {
 		}
 		lines[i] = text
 	}
-	return strings.Join(lines, "\n")
+	return fmt.Sprintf("Reply to request_user_input_async (call_id=%q)\n%s", itemID, strings.Join(lines, "\n"))
 }
 
 func (s *Session) sendAsyncAnswer(ctx context.Context, requestID string, params turnSteerParams, guard domain.DeliveryGuard) domain.DeliveryOutcome {

@@ -1021,9 +1021,13 @@ func TestCancelledContextStillFinalizesDirectSendSteerAndDialog(t *testing.T) {
 	}
 	store.mu.Lock()
 	persistedDlg := store.dialogs["dlg-cancel"]
+	sessionStatus := store.sessions[sess.ID].Status
 	store.mu.Unlock()
 	if persistedDlg.State != domain.DialogStateUncertain {
 		t.Fatalf("persisted dialog state = %s, want uncertain", persistedDlg.State)
+	}
+	if sessionStatus != domain.SessionStatusRunning {
+		t.Fatalf("active turn with no actionable dialogs: status = %s, want running", sessionStatus)
 	}
 
 	// 3) Direct Send with caller ctx cancelled inside ds.SendInput.

@@ -1143,7 +1143,8 @@ func TestCodexAsyncQuestions(t *testing.T) {
 	}
 	if len(lines) != 2 || json.Unmarshal(lines[1], &req) != nil || req.Method != "turn/steer" ||
 		req.Params.ThreadID == "" || req.Params.ExpectedTurnID != "ask-turn" || req.Params.ClientUserMessageID != "" ||
-		len(req.Params.Input) != 1 || req.Params.Input[0].Type != "text" || req.Params.Input[0].Text != "1. All\n2. Keep the tests" {
+		len(req.Params.Input) != 1 || req.Params.Input[0].Type != "text" ||
+		req.Params.Input[0].Text != "Reply to request_user_input_async (call_id=\"call_1\")\n1. All\n2. Keep the tests" {
 		t.Fatalf("unexpected answer delivery: %s", log)
 	}
 }

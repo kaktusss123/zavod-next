@@ -741,7 +741,10 @@ func TestDialogResolvedDuringBeforeWriteIsNotSent(t *testing.T) {
 func TestAsyncQuestionDeliveryAndTurnEnd(t *testing.T) {
 	ctx := t.Context()
 	sink := newRecordingSink()
-	sess, err := fakeDriver("async_questions", nil).Start(ctx, domain.LaunchSpec{SessionID: "s-async", WorkspaceDir: t.TempDir()}, nil, sink)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "async.log")
+	drv := fakeDriver("async_questions", map[string]string{"ZAVOD_CODEX_LOG_FILE": logPath})
+	sess, err := drv.Start(ctx, domain.LaunchSpec{SessionID: "s-async", WorkspaceDir: dir}, nil, sink)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -752,13 +755,13 @@ func TestAsyncQuestionDeliveryAndTurnEnd(t *testing.T) {
 	waitUntil(t, 3*time.Second, func() bool {
 		sink.mu.Lock()
 		defer sink.mu.Unlock()
-		return len(sink.dialogs) >= 3
+		return len(sink.dialogs) >= 4
 	})
 	sink.mu.Lock()
 	dialogs := slices.Clone(sink.dialogs)
 	sink.mu.Unlock()
-	if len(dialogs) != 3 || !strings.Contains(string(dialogs[2].PayloadJSON), "Question c") {
-		t.Fatalf("repeated item opened another form: %s", dialogs[2].PayloadJSON)
+	if len(dialogs) != 4 || !strings.Contains(string(dialogs[3].PayloadJSON), "Question d") {
+		t.Fatalf("repeated item opened another form: %s", dialogs[3].PayloadJSON)
 	}
 	answer := func(i int, text string) domain.DeliveryOutcome {
 		body := []byte(`{"answers":{"question_1":{"answers":["` + text + `"]}}}`)
@@ -767,10 +770,21 @@ func TestAsyncQuestionDeliveryAndTurnEnd(t *testing.T) {
 	if out := answer(0, "reject"); out.State != domain.DeliveryStateNotSent || out.ErrorCode != "rpc_error_-32602" {
 		t.Fatalf("rejected answer: %+v", out)
 	}
-	if out := answer(0, "revised"); out.State != domain.DeliveryStateDelivered {
-		t.Fatalf("corrected answer: %+v", out)
+	for _, i := range []int{1, 0} {
+		if out := answer(i, "yes"); out.State != domain.DeliveryStateDelivered {
+			t.Fatalf("answer %d: %+v", i, out)
+		}
 	}
-	if out := answer(1, "no-reply"); out.State != domain.DeliveryStateUncertain || out.ErrorCode != "rpc_timeout" {
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := strings.Index(string(log), `call_id=\"b\")\nyes`)
+	second := strings.Index(string(log), `call_id=\"a\")\nyes`)
+	if first < 0 || second <= first {
+		t.Fatalf("answers did not identify their calls in order: %s", log)
+	}
+	if out := answer(2, "no-reply"); out.State != domain.DeliveryStateUncertain || out.ErrorCode != "rpc_timeout" {
 		t.Fatalf("missing ack: %+v", out)
 	}
 	if err := sess.StopTurn(ctx); err != nil {
@@ -779,7 +793,7 @@ func TestAsyncQuestionDeliveryAndTurnEnd(t *testing.T) {
 	waitUntil(t, 3*time.Second, func() bool {
 		sink.mu.Lock()
 		defer sink.mu.Unlock()
-		return slices.Equal(sink.canceledDialogs, []string{dialogs[2].RequestID})
+		return slices.Equal(sink.canceledDialogs, []string{dialogs[3].RequestID})
 	})
 	for i := range dialogs {
 		if out := answer(i, "late"); out.ErrorCode != "dialog_not_found" {

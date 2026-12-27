@@ -561,7 +561,7 @@ func handleFakeTurnStart(
 		const turn = "turn-delayed-1"
 		writeFakeTurnStartResult(writeFrame, req.ID, turn)
 		writeFakeTurnNotification(writeFrame, "turn/started", threadID, turn, "inProgress")
-		for _, id := range []string{"a", "a", "b", "c"} {
+		for _, id := range []string{"a", "a", "b", "c", "d"} {
 			writeFrame(map[string]any{"method": "item/completed", "params": map[string]any{
 				"threadId": threadID, "turnId": turn,
 				"item": map[string]any{
