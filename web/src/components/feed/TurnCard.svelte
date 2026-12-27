@@ -834,9 +834,10 @@
     }
   });
 
-  // Lightweight 1s ticker ONLY while a confirmed running tool is active online.
+  // Streaming updates replace the turn but must not restart the one-second interval.
+  const clockRunning = $derived(isActiveTurn && !isOffline && turn.hasRunningAction);
   $effect(() => {
-    if (!isActiveTurn || isOffline || !turn.hasRunningAction) return;
+    if (!clockRunning) return;
     nowMs = Date.now();
     const timer = setInterval(() => {
       nowMs = Date.now();

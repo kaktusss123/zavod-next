@@ -63,6 +63,51 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     vi.restoreAllMocks();
   });
 
+  it("keeps the node's elapsed seconds on a steady cadence through tool output updates", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-27T14:42:51.159Z"));
+    const tool = {
+      kind: "tool_call", toolCallId: "test", name: "bash", category: "bash",
+      status: "running", startedAt: "2026-12-27T14:37:39.159Z", summary: "sh test",
+    } as const;
+    const events = [
+      makeEvent(1, { kind: "turn", status: "started" }),
+      makeEvent(2, tool),
+    ];
+    const project = () => projectStreamTurns(events, "sess-1:root")[0];
+    const state = new SvelteMap([["turn", project()]]);
+    const comp = mount(TurnCard, {
+      target,
+      props: {
+        get turn() { return state.get("turn")!; },
+        streams: [makeStream()],
+        allEvents: events,
+        isActiveTurn: true,
+        serverTimeOffsetMs: -246_000,
+        defaultActionGroupExpanded: true,
+      },
+    });
+    const expectClocks = (expected: string | undefined) => {
+      flushSync();
+      for (const id of ["active-series-clock", "tool-elapsed-clock"]) {
+        expect(target.querySelector(`[data-testid="${id}"]`)?.textContent?.trim()).toBe(expected);
+      }
+    };
+    expectClocks("1:06");
+    for (let second = 7; second <= 9; second++) {
+      vi.advanceTimersByTime(999);
+      events.push(makeEvent(events.length + 1, { ...tool, output: String(second) }));
+      state.set("turn", project());
+      expectClocks(`1:0${second - 1}`);
+      vi.advanceTimersByTime(1);
+      expectClocks(`1:0${second}`);
+    }
+    events.push(makeEvent(events.length + 1, { ...tool, status: "completed" }));
+    state.set("turn", project());
+    expectClocks(undefined);
+    await unmount(comp);
+  });
+
   it.each(["completed", "interrupted"] as const)("caches only the final Markdown when a turn is %s", async (status) => {
     const prefix = `**partial ${status}** <img src="https://example.com/image">`;
     const events = [

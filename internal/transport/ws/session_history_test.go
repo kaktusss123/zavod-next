@@ -41,10 +41,11 @@ func TestEncodeSessionHistoryEventsPageMatchesAPIMarshal(t *testing.T) {
 		sessionID:    "sess-1",
 	}
 	page := domain.SessionHistoryPage{
-		NodeEpoch: "epoch-1",
-		BaseSeq:   0,
-		Seq:       42,
-		Index:     2,
+		NodeEpoch:  "epoch-1",
+		BaseSeq:    0,
+		Seq:        42,
+		Index:      2,
+		ServerTime: &now,
 		Events: []domain.StreamEvent{
 			{
 				Seq:               10,
@@ -67,7 +68,7 @@ func TestEncodeSessionHistoryEventsPageMatchesAPIMarshal(t *testing.T) {
 		},
 	}
 
-	fastRaw, err := encodeSessionHistoryEventsPage(entry, page, &now)
+	fastRaw, err := encodeSessionHistory(entry, page)
 	if err != nil {
 		t.Fatalf("encodeSessionHistoryEventsPage: %v", err)
 	}

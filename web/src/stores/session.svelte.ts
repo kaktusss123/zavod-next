@@ -781,7 +781,6 @@ export class SessionStore {
   }
 
   private acceptHistoryPage(frame: SessionHistoryFrame): void {
-    this.recordServerTime(frame.nodeId, frame.serverTime);
     if (frame.index === 0 && !this.history && frame.session?.id === frame.sessionId &&
         !frame.done && frame.nodeEpoch && frame.seq >= frame.baseSeq && frame.baseSeq >= 0) {
       this.purgeOfflineSnapshotsByEpoch(frame.nodeId, frame.nodeEpoch);
@@ -833,6 +832,7 @@ export class SessionStore {
       history.events.push(event);
       history.lastEventSeq = event.seq;
     }
+    this.recordServerTime(frame.nodeId, frame.serverTime);
     history.streams.push(...(frame.streams ?? []));
     history.queue.push(...(frame.queue ?? []));
     history.dialogs.push(...(frame.dialogs ?? []));
@@ -1498,13 +1498,8 @@ export class SessionStore {
   }
 
   private recordServerTime(nodeId: string, serverTime?: string): void {
-    const offset = computeServerClockOffsetMs(serverTime, this.now());
-    if (offset !== null) {
-      this.serverTimeOffsets = {
-        ...this.serverTimeOffsets,
-        [nodeId]: offset,
-      };
-    }
+    // Older nodes omit the sample. Fall back to the browser clock on reconnect.
+    this.serverTimeOffsets[nodeId] = computeServerClockOffsetMs(serverTime, this.now()) ?? 0;
   }
 
   private saveActiveOfflineSnapshot(

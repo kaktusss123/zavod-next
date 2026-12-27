@@ -228,8 +228,9 @@
     });
   });
 
+  const clockRunning = $derived(active && !isStale && runningAgentSummaries.length > 0);
   $effect(() => {
-    if (!active || isStale || runningAgentSummaries.length === 0) return;
+    if (!clockRunning) return;
     nowMs = Date.now();
     const timer = setInterval(() => {
       nowMs = Date.now();

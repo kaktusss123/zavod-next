@@ -2,21 +2,11 @@ package ws
 
 import (
 	"encoding/json"
-	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
 )
-
-func resolveServerTime(t *time.Time) *time.Time {
-	if t != nil && !t.IsZero() {
-		utc := t.UTC()
-		return &utc
-	}
-	now := time.Now().UTC()
-	return &now
-}
 
 func encodeShellSnapshot(snap domain.ShellSnapshot) ([]byte, error) {
 	items := make([]api.SessionSummary, 0, len(snap.Items))
@@ -32,7 +22,7 @@ func encodeShellSnapshot(snap domain.ShellSnapshot) ([]byte, error) {
 		NodeId:     snap.NodeID,
 		NodeEpoch:  snap.NodeEpoch,
 		Seq:        snap.Seq,
-		ServerTime: resolveServerTime(snap.ServerTime),
+		ServerTime: snap.ServerTime,
 		Items:      items,
 	}); err != nil {
 		return nil, err
@@ -150,7 +140,7 @@ func encodeSessionSnapshot(subID, nodeID string, snap domain.SessionSnapshot) ([
 		SessionId:  snap.Session.ID,
 		NodeEpoch:  snap.NodeEpoch,
 		Seq:        snap.Seq,
-		ServerTime: resolveServerTime(snap.ServerTime),
+		ServerTime: snap.ServerTime,
 		State:      state,
 	})
 }

@@ -6169,7 +6169,7 @@ components:
         serverTime:
           type: string
           format: date-time
-          description: Server UTC wall-clock timestamp when this snapshot frame was encoded.
+          description: UTC time on the owning node when it sent this snapshot. Omitted for older nodes without a clock sample.
         items:
           type: array
           items:
@@ -6287,7 +6287,7 @@ components:
         serverTime:
           type: string
           format: date-time
-          description: Server UTC wall-clock timestamp when this snapshot frame was encoded.
+          description: UTC time on the owning node when it sent this snapshot. Omitted for older nodes without a clock sample.
         state:
           $ref: '#/components/schemas/SessionSnapshotState'
 
@@ -6321,7 +6321,7 @@ components:
         serverTime:
           type: string
           format: date-time
-          description: Server UTC wall-clock timestamp when this history frame was encoded.
+          description: UTC time on the owning node when it sent this page. Omitted for older nodes without a clock sample.
         previewEvents:
           type: array
           description: Optional recent root activity on the first page of a long replay. Display only. These events are repeated in the ordered history and never advance the cursor.

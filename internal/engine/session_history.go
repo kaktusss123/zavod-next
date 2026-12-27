@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -55,6 +56,7 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 		page.NodeEpoch, page.BaseSeq, page.Seq = header.NodeEpoch, header.BaseSeq, header.Seq
 		page.Index = index
 		index++
+		page.ServerTime = new(time.Now().UTC())
 		if err := send(historyCtx, page); err != nil {
 			cancel(err)
 		}
@@ -63,6 +65,7 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 	if err == nil && historyCtx.Err() == nil {
 		header.Index = index
 		header.Done = true
+		header.ServerTime = new(time.Now().UTC())
 		err = send(historyCtx, header)
 	}
 	if cause := context.Cause(historyCtx); cause != nil {

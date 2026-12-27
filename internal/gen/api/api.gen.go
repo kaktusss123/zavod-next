@@ -4626,7 +4626,7 @@ type SessionHistoryFrame struct {
 	Queue         []QueuedMessage `json:"queue,omitempty"`
 	Seq           int64           `json:"seq"`
 
-	// ServerTime Server UTC wall-clock timestamp when this history frame was encoded.
+	// ServerTime UTC time on the owning node when it sent this page. Omitted for older nodes without a clock sample.
 	ServerTime *time.Time              `json:"serverTime,omitempty"`
 	Session    *Session                `json:"session,omitempty"`
 	SessionId  string                  `json:"sessionId"`
@@ -4750,7 +4750,7 @@ type SessionSnapshotFrame struct {
 	NodeId    string `json:"nodeId"`
 	Seq       int64  `json:"seq"`
 
-	// ServerTime Server UTC wall-clock timestamp when this snapshot frame was encoded.
+	// ServerTime UTC time on the owning node when it sent this snapshot. Omitted for older nodes without a clock sample.
 	ServerTime *time.Time               `json:"serverTime,omitempty"`
 	SessionId  string                   `json:"sessionId"`
 	State      SessionSnapshotState     `json:"state"`
@@ -4937,7 +4937,7 @@ type ShellSnapshotFrame struct {
 	NodeId    string           `json:"nodeId"`
 	Seq       int64            `json:"seq"`
 
-	// ServerTime Server UTC wall-clock timestamp when this snapshot frame was encoded.
+	// ServerTime UTC time on the owning node when it sent this snapshot. Omitted for older nodes without a clock sample.
 	ServerTime *time.Time             `json:"serverTime,omitempty"`
 	Type       ShellSnapshotFrameType `json:"type"`
 }

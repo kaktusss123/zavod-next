@@ -848,6 +848,25 @@ describe("ShellStore & SessionStore cursor isolation and WS lifecycle", () => {
     });
   });
 
+  it("drops the previous clock correction when reconnecting to a legacy node", () => {
+    let nextSub = 0;
+    const now = () => Date.parse("2026-12-27T14:42:51Z");
+    const session = new SessionStore(createFakeTransport(), undefined, () => String(++nextSub), undefined, undefined, now);
+    const nodeId = "work-mac";
+    const sessionId = "task";
+    const subId = session.open(nodeId, sessionId);
+    const history = {
+      type: "session.history" as const, subId, nodeId, sessionId, nodeEpoch: "epoch",
+      baseSeq: 0, seq: 10, serverTime: "2026-12-27T14:38:45Z",
+    };
+    session.handleFrame({ ...history, index: 0, done: false, session: makeSession(sessionId) });
+    session.handleFrame({ ...history, index: 1, done: true });
+    expect(session.serverTimeOffsetMs).toBe(-246_000);
+
+    session.handleFrame({ type: "shell.snapshot", nodeId, nodeEpoch: "next", seq: 11, items: [] });
+    expect(session.serverTimeOffsetMs).toBe(0);
+  });
+
   it("commits an ordered history only at completion and retains the draft across peer reconnect", () => {
     const transport = createFakeTransport();
     let nextSub = 0;

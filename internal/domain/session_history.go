@@ -1,12 +1,16 @@
 package domain
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // SessionHistoryPage belongs to a single consistent read. The first page carries
 // an authoritative session baseline, and later pages contain the baseline's
 // collections and journal entries in order. The receiver commits Seq at Done.
 type SessionHistoryPage struct {
 	NodeEpoch     string          `json:"nodeEpoch"`
+	ServerTime    *time.Time      `json:"serverTime,omitempty"`
 	BaseSeq       int64           `json:"baseSeq"`
 	Seq           int64           `json:"seq"`
 	Index         int64           `json:"index"`

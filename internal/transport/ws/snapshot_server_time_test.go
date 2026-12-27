@@ -30,11 +30,11 @@ func TestSnapshotAndHistoryFramesCarryServerTime(t *testing.T) {
 		t.Fatalf("shell snapshot serverTime = %v, want %v", shellFrame.ServerTime, fixed)
 	}
 
-	before := time.Now().UTC().Add(-time.Second)
 	sessRaw, err := encodeSessionSnapshot("sub-1", "local", domain.SessionSnapshot{
-		NodeID:    "local",
-		NodeEpoch: "epoch-1",
-		Seq:       9,
+		NodeID:     "local",
+		NodeEpoch:  "epoch-1",
+		Seq:        9,
+		ServerTime: &fixed,
 		Session: domain.Session{
 			ID: "s-1", Title: "Task", Harness: "codex", Status: domain.SessionStatusIdle,
 			CreatedAt: fixed, UpdatedAt: fixed,
@@ -43,19 +43,19 @@ func TestSnapshotAndHistoryFramesCarryServerTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encodeSessionSnapshot: %v", err)
 	}
-	after := time.Now().UTC().Add(time.Second)
 	var sessFrame api.SessionSnapshotFrame
 	if err := json.Unmarshal(sessRaw, &sessFrame); err != nil {
 		t.Fatalf("unmarshal session snapshot: %v", err)
 	}
-	if sessFrame.ServerTime == nil || sessFrame.ServerTime.Before(before) || sessFrame.ServerTime.After(after) {
-		t.Fatalf("session snapshot serverTime = %v, want in [%v, %v]", sessFrame.ServerTime, before, after)
+	if sessFrame.ServerTime == nil || !sessFrame.ServerTime.Equal(fixed) {
+		t.Fatalf("session snapshot serverTime = %v, want %v", sessFrame.ServerTime, fixed)
 	}
 
 	histRaw, err := encodeSessionHistory(&activeSessionSub{
 		subID: "sub-2", clientNodeID: "local", sessionID: "s-1",
 	}, domain.SessionHistoryPage{
 		NodeEpoch: "epoch-1", BaseSeq: 9, Seq: 9, Index: 0, Done: true,
+		ServerTime: &fixed,
 	})
 	if err != nil {
 		t.Fatalf("encodeSessionHistory: %v", err)
@@ -64,7 +64,27 @@ func TestSnapshotAndHistoryFramesCarryServerTime(t *testing.T) {
 	if err := json.Unmarshal(histRaw, &histFrame); err != nil {
 		t.Fatalf("unmarshal session history: %v", err)
 	}
-	if histFrame.ServerTime == nil || histFrame.ServerTime.Before(before) || histFrame.ServerTime.After(time.Now().UTC().Add(time.Second)) {
-		t.Fatalf("session history serverTime = %v, want recent UTC timestamp", histFrame.ServerTime)
+	if histFrame.ServerTime == nil || !histFrame.ServerTime.Equal(fixed) {
+		t.Fatalf("session history serverTime = %v, want %v", histFrame.ServerTime, fixed)
 	}
+}
+
+func TestLegacyPeerFramesDoNotUseHubTime(t *testing.T) {
+	t.Parallel()
+	check := func(raw []byte, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frame map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &frame); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := frame["serverTime"]; ok {
+			t.Errorf("%s unexpectedly includes hub time", frame["type"])
+		}
+	}
+	check(encodeShellSnapshot(domain.ShellSnapshot{NodeID: "peer"}))
+	check(encodeSessionSnapshot("sub", "peer", domain.SessionSnapshot{}))
+	check(encodeSessionHistory(&activeSessionSub{clientNodeID: "peer"}, domain.SessionHistoryPage{Done: true}))
 }
