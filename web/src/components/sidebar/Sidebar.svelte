@@ -776,10 +776,10 @@
   {#if !phoneWait && !phoneArchive}
   <div
     class="zavod-sidebar-header relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between {isPhone
-      ? 'gap-1 px-1.5'
+      ? 'px-1.5'
       : 'gap-2 pr-[0.75rem] pl-[0.375rem]'}"
   >
-    <div class="flex min-w-0 flex-1 items-center overflow-hidden {isPhone ? 'gap-1' : 'gap-[0.375rem]'}">
+    <div class="flex min-w-0 flex-1 items-center overflow-hidden {isPhone ? '' : 'gap-[0.375rem]'}">
       {#if onCollapse && !(isPhone && signalsOnly)}
         <Tooltip text="Hide sessions sidebar" placement="bottom">
           <button

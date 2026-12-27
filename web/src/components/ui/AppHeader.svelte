@@ -366,14 +366,14 @@
             {#if signals.waiting > 0}
               <span
                 data-testid="sidebar-signal-waiting"
-                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
+                class="pointer-events-none absolute {layout.isPhone ? '-top-3.5' : '-top-1'} -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.waiting > 99 ? "99+" : signals.waiting}
               </span>
             {:else if signals.error > 0}
               <span
                 data-testid="sidebar-signal-error"
-                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
+                class="pointer-events-none absolute {layout.isPhone ? '-top-3.5' : '-top-1'} -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.error > 99 ? "99+" : signals.error}
               </span>
