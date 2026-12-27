@@ -144,7 +144,9 @@ func (e *Engine) runDialogDelivery(ctx context.Context, cmd domain.RespondDialog
 		}
 	} else {
 		delete(rt.openDialogs, cmd.RequestID)
-		if dialogState == domain.DialogStateAnswered &&
+		// An uncertain answer is terminal too. The active turn can continue
+		// without an actionable form even when its acknowledgement was lost.
+		if (dialogState == domain.DialogStateAnswered || (rt.turnActive && dialogState == domain.DialogStateUncertain)) &&
 			len(rt.openDialogs) == 0 &&
 			rt.status == domain.SessionStatusWaitingInput &&
 			!rt.stopping && !rt.deleted && rt.activeLaunchID == launchID {

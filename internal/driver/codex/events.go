@@ -119,20 +119,30 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			return
 		}
 	}
-	dialogID := uuid.NewString()
-
-	s.eventMu.Lock()
-	if s.dialogsClosed {
-		s.eventMu.Unlock()
-		return
-	}
-	s.pendingDialogs[dialogID] = pendingDialog{
+	dlg := pendingDialog{
 		rawID:  append(json.RawMessage(nil), req.RawID...),
 		idKey:  req.IDKey,
 		method: req.Method,
 		params: append(json.RawMessage(nil), payload...),
 	}
-	s.pendingByRPCID[req.IDKey] = dialogID
+	if err := s.openDialog(ctx, streamID, kind, schema, dlg); err != nil {
+		if refusalErr := s.sendNativeDialogRefusal(req, err); refusalErr != nil {
+			s.triggerBackgroundClose(fmt.Errorf("dialog %s open failed (%w) and native refusal failed (%w)", req.Method, err, refusalErr))
+		}
+	}
+}
+
+func (s *Session) openDialog(ctx context.Context, streamID, kind string, schema json.RawMessage, dlg pendingDialog) error {
+	dialogID := uuid.NewString()
+	s.eventMu.Lock()
+	if s.dialogsClosed {
+		s.eventMu.Unlock()
+		return nil
+	}
+	s.pendingDialogs[dialogID] = dlg
+	if dlg.idKey != "" {
+		s.pendingByRPCID[dlg.idKey] = dialogID
+	}
 	s.eventMu.Unlock()
 
 	if s.sink != nil {
@@ -142,19 +152,17 @@ func (s *Session) handleServerRequest(req transport.IncomingRequest) {
 			StreamID:    streamID,
 			Kind:        kind,
 			SchemaJSON:  schema,
-			PayloadJSON: payload,
+			PayloadJSON: dlg.params,
 			State:       domain.DialogStatePending,
 			CreatedAt:   time.Now().UTC(),
 		}); err != nil {
 			s.eventMu.Lock()
-			s.removePendingDialogLocked(dialogID, req.IDKey)
+			s.removePendingDialogLocked(dialogID, dlg.idKey)
 			s.eventMu.Unlock()
-
-			if refusalErr := s.sendNativeDialogRefusal(req, err); refusalErr != nil {
-				s.triggerBackgroundClose(fmt.Errorf("dialog %s open failed (%w) and native refusal failed (%w)", req.Method, err, refusalErr))
-			}
+			return err
 		}
 	}
+	return nil
 }
 
 func (s *Session) dialogResponseTimeout() time.Duration {
@@ -424,6 +432,7 @@ func (s *Session) onTurnCompleted(ctx context.Context, params json.RawMessage) {
 		if !matched {
 			return
 		}
+		s.cancelAsyncQuestions(ctx, n.Turn.ID)
 		runtimeSettings = s.rootRuntimeSettings(sent)
 	} else {
 		s.eventMu.Lock()

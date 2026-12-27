@@ -163,7 +163,9 @@ func TestSessionConfigOnStartAndResume(t *testing.T) {
 		checkSessionConfig(t, params, project, tc.dir, false)
 		guide := turn.AdditionalContext["zavod"]
 		if guide.Kind != "application" ||
-			!strings.Contains(guide.Value, "request_user_input") ||
+			!strings.Contains(guide.Value, "message_user__request_user_input") ||
+			!strings.Contains(guide.Value, "request_user_input_async") ||
+			strings.Contains(guide.Value, "ask in chat") ||
 			!strings.Contains(guide.Value, "zavod_schedules") ||
 			!strings.Contains(guide.Value, "Codex automations") ||
 			!strings.Contains(guide.Value, "genui") {
@@ -733,6 +735,70 @@ func TestDialogResolvedDuringBeforeWriteIsNotSent(t *testing.T) {
 	})
 	if out.State != domain.DeliveryStateNotSent || out.ErrorCode != "dialog_not_found" {
 		t.Fatalf("expected the resolved request to reject the write, got %+v", out)
+	}
+}
+
+func TestAsyncQuestionDeliveryAndTurnEnd(t *testing.T) {
+	ctx := t.Context()
+	sink := newRecordingSink()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "async.log")
+	drv := fakeDriver("async_questions", map[string]string{"ZAVOD_CODEX_LOG_FILE": logPath})
+	sess, err := drv.Start(ctx, domain.LaunchSpec{SessionID: "s-async", WorkspaceDir: dir}, nil, sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sess.Close(ctx) }()
+	if out := sess.SendInput(ctx, domain.TurnInput{Text: "ask"}, domain.DeliveryGuard{}); out.Err != nil {
+		t.Fatal(out.Err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return len(sink.dialogs) >= 4
+	})
+	sink.mu.Lock()
+	dialogs := slices.Clone(sink.dialogs)
+	sink.mu.Unlock()
+	if len(dialogs) != 4 || !strings.Contains(string(dialogs[3].PayloadJSON), "Question d") {
+		t.Fatalf("repeated item opened another form: %s", dialogs[3].PayloadJSON)
+	}
+	answer := func(i int, text string) domain.DeliveryOutcome {
+		body := []byte(`{"answers":{"question_1":{"answers":["` + text + `"]}}}`)
+		return sess.RespondDialog(ctx, dialogs[i].RequestID, body, domain.DeliveryGuard{})
+	}
+	if out := answer(0, "reject"); out.State != domain.DeliveryStateNotSent || out.ErrorCode != "rpc_error_-32602" {
+		t.Fatalf("rejected answer: %+v", out)
+	}
+	for _, i := range []int{1, 0} {
+		if out := answer(i, "yes"); out.State != domain.DeliveryStateDelivered {
+			t.Fatalf("answer %d: %+v", i, out)
+		}
+	}
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := strings.Index(string(log), `call_id=\"b\")\nyes`)
+	second := strings.Index(string(log), `call_id=\"a\")\nyes`)
+	if first < 0 || second <= first {
+		t.Fatalf("answers did not identify their calls in order: %s", log)
+	}
+	if out := answer(2, "no-reply"); out.State != domain.DeliveryStateUncertain || out.ErrorCode != "rpc_timeout" {
+		t.Fatalf("missing ack: %+v", out)
+	}
+	if err := sess.StopTurn(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return slices.Equal(sink.canceledDialogs, []string{dialogs[3].RequestID})
+	})
+	for i := range dialogs {
+		if out := answer(i, "late"); out.ErrorCode != "dialog_not_found" {
+			t.Fatalf("late answer %d: %+v", i, out)
+		}
 	}
 }
 

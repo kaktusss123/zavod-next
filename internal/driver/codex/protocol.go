@@ -16,7 +16,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
-// JSON-RPC request/response wire models matching codex-cli 0.166.0 app-server protocol.
+// JSON-RPC wire models for Codex app-server, including async questions from 0.177.3.
 
 type clientInfo struct {
 	Name    string `json:"name"`
@@ -133,8 +133,10 @@ func newTurnStartParams(spec domain.LaunchSpec, items []userInput, threadID, mes
 		AdditionalContext: map[string]additionalContextEntry{
 			"zavod": {
 				Kind: "application",
-				Value: "When you need the user to choose between options, use request_user_input to show the choices in ZAVOD. " +
-					"Do not list the choices in chat. If a decision is required and no answer arrives, ask in chat and wait for an explicit answer. " +
+				Value: "Ask all user questions, including scope clarifications and decisions, through the ZAVOD question form. " +
+					"Prefer request_user_input (in code mode call tools.message_user__request_user_input via functions.exec). " +
+					"If unavailable or the question needs free text or more options, use request_user_input_async. " +
+					"Never put questions or choices in chat or repeat a pending question. Keep the turn open until the user answers any required question. " +
 					"Never create Codex automations or emit genui automation widgets inside ZAVOD; use ZAVOD schedules (zavod_schedules / zavod_schedule_change) when available, and if a PR or MR is missing from discussionTargets, ask the user to link it in ZAVOD instead of creating an external automation.",
 			},
 		},
@@ -291,8 +293,10 @@ type threadItemWire struct {
 	StartedAtMs *int64 `json:"startedAtMs,omitempty"`
 
 	// agentMessage / plan
-	Text  string `json:"text,omitempty"`
-	Phase string `json:"phase,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Phase     string          `json:"phase,omitempty"`
+	Delivery  string          `json:"delivery,omitempty"`
+	Questions json.RawMessage `json:"questions,omitempty"`
 
 	// reasoning
 	Summary []string `json:"summary,omitempty"`
