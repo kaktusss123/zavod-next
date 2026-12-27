@@ -42,13 +42,6 @@ func (s *Store) ReadSessionMessages(
 			return mapSQLiteErr(err, "read session messages lookup")
 		}
 
-		// Always load secret projection state before scanning events so retroactively
-		// marked tool calls and child streams are never exposed.
-		secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
-		if err != nil {
-			return err
-		}
-
 		var lastSeq int64
 		if err := tx.QueryRowContext(ctx, `
 SELECT MAX(
@@ -60,20 +53,29 @@ SELECT MAX(
 			return fmt.Errorf("read session last seq: %w", err)
 		}
 
-		rootID := rootStreamID(sessionID)
-		proj := newRootDialogueProjector(secrets, normOpts.IncludeTools)
-		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, normOpts.IncludeTools, func(ev domain.StreamEvent) (bool, error) {
-			if ev.StreamID != rootID {
+		// A poll at or beyond this snapshot's tip cannot return any entries.
+		// Earlier cursors need the full prefix because deltas can span the cursor.
+		var entries []domain.SessionDialogueEntry
+		if normOpts.AfterSeq == nil || *normOpts.AfterSeq < lastSeq {
+			secrets, err := s.loadSecretProjectionTx(ctx, q, sessionID, true)
+			if err != nil {
+				return err
+			}
+			rootID := rootStreamID(sessionID)
+			proj := newRootDialogueProjector(secrets, normOpts.IncludeTools)
+			if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, normOpts.IncludeTools, func(ev domain.StreamEvent) (bool, error) {
+				if ev.StreamID != rootID {
+					return true, nil
+				}
+				if ev.Kind == domain.StreamEventKindMessage || ev.Kind == domain.StreamEventKindToolCall {
+					proj.add(ev)
+				}
 				return true, nil
+			}); err != nil {
+				return fmt.Errorf("iterate root dialogue events: %w", err)
 			}
-			if ev.Kind == domain.StreamEventKindMessage || ev.Kind == domain.StreamEventKindToolCall {
-				proj.add(ev)
-			}
-			return true, nil
-		}); err != nil {
-			return fmt.Errorf("iterate root dialogue events: %w", err)
+			entries = proj.finish()
 		}
-		entries := proj.finish()
 
 		selected, hasMore, nextAfterSeq := paginateDialogueEntries(entries, lastSeq, normOpts)
 		page = domain.SessionMessagesPage{
