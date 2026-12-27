@@ -1,11 +1,14 @@
 <script lang="ts">
   import AlertTriangle from "lucide-svelte/icons/triangle-alert";
+  import ArrowUp from "lucide-svelte/icons/arrow-up";
   import Check from "lucide-svelte/icons/check";
   import ChevronDown from "lucide-svelte/icons/chevron-down";
   import ChevronRight from "lucide-svelte/icons/chevron-right";
   import Circle from "lucide-svelte/icons/circle";
   import CircleDot from "lucide-svelte/icons/circle-dot";
   import FolderPlus from "lucide-svelte/icons/folder-plus";
+  import GitBranch from "lucide-svelte/icons/git-branch";
+  import GitCommitHorizontal from "lucide-svelte/icons/git-commit-horizontal";
   import Minus from "lucide-svelte/icons/minus";
   import Plus from "lucide-svelte/icons/plus";
   import RefreshCw from "lucide-svelte/icons/refresh-cw";
@@ -725,6 +728,56 @@
   }
 </script>
 
+{#snippet branchMetrics(
+  status: Pick<Schemas["WorkspaceWorktreeStatus"], "dirty" | "headSha" | "baseBranch" | "aheadCount">,
+  changedFiles: number,
+  stats: ProjectDiffStats | undefined,
+)}
+  {@const { dirty, headSha, baseBranch, aheadCount = 0 } = status}
+  {@const showLineStats = stats && !stats.hasCombinedSides && (stats.additions > 0 || stats.deletions > 0)}
+  {#if aheadCount > 0 || changedFiles > 0 || dirty || showLineStats || headSha}
+    <div class="zavod-metrics-k ml-3.5">
+      {#if aheadCount > 0}
+        <span class="flex min-w-0 items-center gap-1">
+          {#if baseBranch}
+            <span class="zavod-metric-icon text-text-muted">
+              <GitBranch size="1em" aria-hidden="true" />
+            </span>
+            <span class="wrap-anywhere">{baseBranch}</span>
+          {/if}
+          <span class="flex items-center font-medium text-text-primary">
+            <span class="sr-only">Опережение в коммитах</span>
+            <ArrowUp size="1em" aria-hidden="true" />{aheadCount}
+          </span>
+        </span>
+      {/if}
+      {#if changedFiles > 0 || dirty}
+        <span class="zavod-file-count">
+          {changedFiles > 0 ? formatRussianFileCount(changedFiles) : "есть изменения"}
+        </span>
+      {/if}
+      {#if showLineStats && stats}
+        <span class="flex flex-wrap gap-x-1">
+          {#if stats.additions > 0}
+            <span class="text-status-running-text">+{stats.additions}</span>
+          {/if}
+          {#if stats.deletions > 0}
+            <span class="text-status-danger-text">−{stats.deletions}</span>
+          {/if}
+        </span>
+      {/if}
+      {#if headSha}
+        <span class="ml-auto flex items-center gap-1 font-mono text-text-muted">
+          <span class="zavod-metric-icon">
+            <GitCommitHorizontal size="1em" aria-hidden="true" />
+          </span>
+          {headSha.slice(0, 7)}
+        </span>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet linkedRequest(crq: ChangeRequest)}
   <span class="group/crq inline-flex shrink-0 items-center gap-1">
     <ChangeRequestBadgeRow {crq} compact />
@@ -886,9 +939,6 @@
             {@const expandedBranch = hasExpandedBranchBlock(item)}
             {@const stats = diffStatsByProject[item.project.name]}
             {@const changedFiles = stats?.uniquePaths ?? projectChangedCount(item)}
-            {@const showLineStats = Boolean(
-              stats && !stats.hasCombinedSides && (stats.additions > 0 || stats.deletions > 0),
-            )}
             {@const taskRef = item.agentKitTaskRef ?? item.project.agentKitTaskRef}
             <div class="zavod-project-k group/proj">
               <div class="flex items-center justify-between gap-1.5">
@@ -974,28 +1024,7 @@
                       {/if}
                     </div>
 
-                    {#if changedFiles > 0 || showLineStats || item.dirty || item.headSha}
-                      <div class="zavod-metrics-k pl-3.5">
-                        {#if changedFiles > 0}
-                          <span>{formatRussianFileCount(changedFiles)}</span>
-                        {:else if item.dirty}
-                          <span>есть изменения</span>
-                        {/if}
-                        {#if showLineStats && stats}
-                          {#if stats.additions > 0}
-                            <span class="zavod-plus-k">+{stats.additions}</span>
-                          {/if}
-                          {#if stats.deletions > 0}
-                            <span class="zavod-minus-k">−{stats.deletions}</span>
-                          {/if}
-                        {/if}
-                        {#if item.headSha}
-                          <span class="font-mono text-xs text-text-secondary">
-                            {item.headSha.slice(0, 7)}
-                          </span>
-                        {/if}
-                      </div>
-                    {/if}
+                    {@render branchMetrics(item, changedFiles, stats)}
                   </button>
                 </div>
               {/if}
@@ -1020,11 +1049,6 @@
                     !wt.dirty && wtLocalChanged === 0 && (wt.aheadCount ?? 0) > 0
                       ? "commits"
                       : "working"}
-                  {@const wtShowLineStats = Boolean(
-                    wtStats &&
-                      !wtStats.hasCombinedSides &&
-                      (wtStats.additions > 0 || wtStats.deletions > 0),
-                  )}
                   <div class="zavod-branch-k" data-testid="workspace-linked-worktree">
                     <button
                       type="button"
@@ -1053,31 +1077,7 @@
                         {/if}
                       </div>
 
-                      {#if wtChangedFiles > 0 || wtShowLineStats || wt.dirty || (wt.aheadCount && wt.aheadCount > 0) || wt.headSha}
-                        <div class="zavod-metrics-k pl-3.5">
-                          {#if wtChangedFiles > 0}
-                            <span>{formatRussianFileCount(wtChangedFiles)}</span>
-                          {:else if wt.dirty}
-                            <span>есть изменения</span>
-                          {/if}
-                          {#if wtShowLineStats && wtStats}
-                            {#if wtStats.additions > 0}
-                              <span class="zavod-plus-k">+{wtStats.additions}</span>
-                            {/if}
-                            {#if wtStats.deletions > 0}
-                              <span class="zavod-minus-k">−{wtStats.deletions}</span>
-                            {/if}
-                          {/if}
-                          {#if wt.aheadCount && wt.aheadCount > 0}
-                            <span>↑{wt.aheadCount}{wt.baseBranch ? ` над ${wt.baseBranch}` : ""}</span>
-                          {/if}
-                          {#if wt.headSha}
-                            <span class="font-mono text-xs text-text-secondary">
-                              {wt.headSha.slice(0, 7)}
-                            </span>
-                          {/if}
-                        </div>
-                      {/if}
+                      {@render branchMetrics(wt, wtChangedFiles, wtStats)}
                     </button>
                     {#if (crqBuckets.byWorktree[wt.path]?.length ?? 0) > 0}
                       <div
@@ -1521,6 +1521,7 @@
   }
 
   .zavod-branch-btn {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 3px;
@@ -1530,24 +1531,39 @@
   }
 
   .zavod-metrics-k {
+    --metric-gap: 1.125rem;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.375rem;
+    gap: 0.125rem var(--metric-gap);
+    overflow: clip;
     font-size: 0.75rem;
     line-height: 1.125rem;
     color: var(--zavod-text-secondary);
     font-variant-numeric: tabular-nums;
   }
 
-  .zavod-plus-k {
-    color: var(--zavod-status-running-text);
-    font-variant-numeric: tabular-nums;
+  .zavod-file-count {
+    position: relative;
   }
 
-  .zavod-minus-k {
-    color: var(--zavod-status-danger-text);
-    font-variant-numeric: tabular-nums;
+  /* The gap is clipped when the file count starts a line. */
+  .zavod-file-count::before {
+    content: "";
+    position: absolute;
+    inset-block: 0.1875rem;
+    left: calc(var(--metric-gap) / -2);
+    border-left: 1px solid var(--zavod-border-strong);
+  }
+
+  @container (max-width: 16rem) {
+    .zavod-metrics-k {
+      --metric-gap: 0.5rem;
+    }
+
+    .zavod-metric-icon {
+      display: none;
+    }
   }
 
   @media (pointer: coarse) {
