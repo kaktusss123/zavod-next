@@ -62,6 +62,17 @@ func (s *Session) onItemNotification(ctx context.Context, params json.RawMessage
 
 	switch item.Type {
 	case "agentMessage":
+		if completed && item.Delivery == "async" && len(item.Questions) > 0 {
+			if domain.HasSecretMarkerJSON(n.Item) {
+				s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
+					Kind: domain.StreamEventKindMessage, Role: "system", Text: secretQuestionRejectionMsg,
+				})
+				return
+			}
+			if streamID == "root" && s.openAsyncQuestions(ctx, n, item) {
+				return
+			}
+		}
 		if completed && item.Text != "" {
 			s.emitEvent(ctx, streamID, n.TurnID, domain.StreamEventKindMessage, domain.MessageEventPayload{
 				Kind:      domain.StreamEventKindMessage,

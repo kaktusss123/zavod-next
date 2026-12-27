@@ -240,6 +240,10 @@ func runIntegrationFakeCodex(scenario string) {
 					},
 				})
 			case "turn/steer":
+				if scenario == "async_questions" {
+					appendTurnStdin(line)
+					writeFrame(map[string]any{"id": msg.ID, "result": map[string]any{"turnId": "ask-turn"}})
+				}
 				if scenario == "record_stop_write" {
 					writeFrame(map[string]any{"id": msg.ID, "result": map[string]any{"turnId": "acked-turn"}})
 				}
@@ -268,6 +272,24 @@ func runIntegrationFakeCodex(scenario string) {
 				}
 
 				switch scenario {
+				case "async_questions":
+					turn := map[string]any{"id": "ask-turn", "status": "inProgress"}
+					writeFrame(map[string]any{"id": msg.ID, "result": map[string]any{"turn": turn}})
+					writeFrame(map[string]any{"method": "turn/started", "params": map[string]any{"threadId": threadID, "turn": turn}})
+					// Codex 0.177.3 emits a rendered message alongside the structured questions.
+					item := map[string]any{
+						"type": "agentMessage", "id": "call_1", "phase": "final_answer", "delivery": "async",
+						"text": "Scope?\n- Report\n- Fix\n- Trim\n- All\nNote?",
+						"questions": []any{
+							map[string]any{"title": "Scope?", "options": []string{"Report", "Fix", "Trim", "All"}},
+							map[string]any{"title": "Note?"},
+						},
+					}
+					for _, method := range []string{"item/started", "item/completed"} {
+						writeFrame(map[string]any{"method": method, "params": map[string]any{
+							"threadId": threadID, "turnId": "ask-turn", "item": item,
+						}})
+					}
 				case "native_forms_and_children":
 					writeNativeFormsAndChildren(writeFrame, threadID, msg.ID)
 				case "queue_and_native_turn_id":
@@ -1046,6 +1068,84 @@ func startCodexHTTPNodeWithDir(t *testing.T, dataDir, scenario string, extraEnv 
 		_ = st.Close()
 	}
 	return dataDir, st, eng, httpSrv.URL, cleanup
+}
+
+func TestCodexAsyncQuestions(t *testing.T) {
+	ctx := t.Context()
+	logPath := filepath.Join(t.TempDir(), "input.jsonl")
+	st, eng, baseURL, cleanup := startCodexHTTPNode(t, "async_questions", map[string]string{
+		"ZAVOD_INTEGRATION_STDIN_LOG": logPath,
+	})
+	defer cleanup()
+	sid := createInputSession(t, ctx, eng)
+	url := baseURL + "/api/nodes/local/sessions/" + sid
+	status, raw := httpJSON(t, http.MethodPost, url+"/input", "ask", api.SubmitInputRequest{Mode: api.InputModeSend, Text: "Clarify scope"})
+	if status != http.StatusOK {
+		t.Fatalf("submit: %d %s", status, raw)
+	}
+	var dlg domain.Dialog
+	waitUntil(t, 3*time.Second, "waiting for one question form", func() bool {
+		snap, err := st.ReadSessionSnapshot(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range snap.Events {
+			if ev.Kind == domain.StreamEventKindMessage && bytes.Contains(ev.PayloadJSON, []byte("Scope?")) {
+				t.Fatalf("question leaked into chat: %s", ev.PayloadJSON)
+			}
+		}
+		if snap.Session.Status != domain.SessionStatusWaitingInput || len(snap.Dialogs) != 1 {
+			return false
+		}
+		dlg = snap.Dialogs[0]
+		return dlg.State == domain.DialogStatePending
+	})
+	var payload struct {
+		Questions []struct {
+			ID, Question string
+			IsOther      bool
+			Options      []string
+		}
+	}
+	if dlg.Kind != "user_input" || json.Unmarshal(dlg.PayloadJSON, &payload) != nil || len(payload.Questions) != 2 {
+		t.Fatalf("unexpected question form: %s %s", dlg.Kind, dlg.PayloadJSON)
+	}
+	q1, q2 := payload.Questions[0], payload.Questions[1]
+	if q1.Question != "Scope?" || strings.Join(q1.Options, ",") != "Report,Fix,Trim,All" || !q1.IsOther ||
+		q2.Question != "Note?" || len(q2.Options) != 0 || q1.ID == q2.ID {
+		t.Fatalf("unexpected questions: %+v", payload.Questions)
+	}
+	status, raw = httpJSON(t, http.MethodPost, url+"/dialogs/"+dlg.RequestID, "answer", map[string]any{
+		"answer": map[string]any{"answers": map[string]any{
+			q1.ID: map[string]any{"answers": []string{"All"}},
+			q2.ID: map[string]any{"answers": []string{"Keep the tests"}},
+		}},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("respond: %d %s", status, raw)
+	}
+	waitUntil(t, 3*time.Second, "return to running after the answer", func() bool {
+		snap, err := st.ReadSessionSnapshot(ctx, sid)
+		return err == nil && snap.Session.Status == domain.SessionStatusRunning &&
+			len(snap.Dialogs) == 1 && snap.Dialogs[0].State == domain.DialogStateAnswered
+	})
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(log), []byte("\n"))
+	var req struct {
+		Method string
+		Params struct {
+			ThreadID, ExpectedTurnID, ClientUserMessageID string
+			Input                                         []struct{ Type, Text string }
+		}
+	}
+	if len(lines) != 2 || json.Unmarshal(lines[1], &req) != nil || req.Method != "turn/steer" ||
+		req.Params.ThreadID == "" || req.Params.ExpectedTurnID != "ask-turn" || req.Params.ClientUserMessageID != "" ||
+		len(req.Params.Input) != 1 || req.Params.Input[0].Type != "text" || req.Params.Input[0].Text != "1. All\n2. Keep the tests" {
+		t.Fatalf("unexpected answer delivery: %s", log)
+	}
 }
 
 func TestRealCodexDriverEndToEnd(t *testing.T) {

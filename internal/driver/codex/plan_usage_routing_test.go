@@ -50,6 +50,41 @@ func mustMarshalRaw(t *testing.T, v any) json.RawMessage {
 	return raw
 }
 
+func TestAsyncQuestionRoutingBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, thread, turn, delivery, questions, want string
+	}{
+		{"status update", "root", "turn", "async", "null", "plain text"},
+		{"empty list", "root", "turn", "async", "[]", "plain text"},
+		{"malformed", "root", "turn", "async", `[{"title":""}]`, "plain text"},
+		{"ordinary message", "root", "turn", "", `[{"title":"Which?"}]`, "plain text"},
+		{"child", "child", "turn", "async", `[{"title":"Which?"}]`, "plain text"},
+		{"old turn", "root", "old", "async", `[{"title":"Which?"}]`, "plain text"},
+		{"secret", "root", "turn", "async", `[{"title":"Which?","is_secret":true}]`, secretQuestionRejectionMsg},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := &localEventSink{}
+			sink := &dialogCaptureSink{DriverEventSink: events}
+			sess := newSession(Config{}, domain.LaunchSpec{}, sink)
+			sess.setNativeThread("root", "model")
+			sess.activeTurn = &turnBinding{nativeID: "turn"}
+			sess.streamByThread["child"] = "child"
+			sess.handleNotification("item/completed", mustMarshalRaw(t, map[string]any{
+				"threadId": tc.thread, "turnId": tc.turn,
+				"item": map[string]any{
+					"type": "agentMessage", "id": "call", "text": "plain text",
+					"delivery": tc.delivery, "questions": json.RawMessage(tc.questions),
+				},
+			}))
+			got := events.snapshotEvents()
+			var msg domain.MessageEventPayload
+			if len(sink.dialogs) != 0 || len(got) != 1 || json.Unmarshal(got[0].PayloadJSON, &msg) != nil || msg.Text != tc.want {
+				t.Fatalf("unexpected routing: dialogs=%v events=%v", sink.dialogs, got)
+			}
+		})
+	}
+}
+
 func TestCodexPlanMessagePhaseRoutingAndScopedToolCalls(t *testing.T) {
 	t.Parallel()
 	sink := &localEventSink{}

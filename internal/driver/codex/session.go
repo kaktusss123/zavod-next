@@ -17,10 +17,12 @@ import (
 var _ domain.DriverSession = (*Session)(nil)
 
 type pendingDialog struct {
-	rawID  json.RawMessage
-	idKey  string
-	method string
-	params json.RawMessage
+	rawID       json.RawMessage
+	idKey       string
+	method      string
+	params      json.RawMessage
+	asyncTurnID string
+	awaitingAck bool
 }
 
 type toolCallKey struct {
@@ -53,10 +55,11 @@ type childTurnError struct {
 }
 
 type turnBinding struct {
-	localTurnID string
-	nativeID    string
-	sent        *domain.ExecutionSettings
-	done        chan struct{}
+	localTurnID   string
+	nativeID      string
+	sent          *domain.ExecutionSettings
+	done          chan struct{}
+	questionItems map[string]bool
 }
 
 // Session implements domain.DriverSession backed by a Codex app-server stdio process.
@@ -363,7 +366,7 @@ func (s *Session) Steer(ctx context.Context, input domain.TurnInput, guard domai
 	})
 }
 
-// RespondDialog writes the JSON-RPC response for a server-initiated approval/input request.
+// RespondDialog replies to a server request or steers a turn that asked asynchronously.
 func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []byte, guard domain.DeliveryGuard) domain.DeliveryOutcome {
 	tr := s.tr.Load()
 	if tr == nil {
@@ -399,7 +402,7 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 		// Native resolution or duplicate-ID abort can race with a response waiting for writable stdin.
 		s.eventMu.Lock()
 		defer s.eventMu.Unlock()
-		if _, ok := s.pendingDialogs[requestID]; !ok {
+		if current, ok := s.pendingDialogs[requestID]; !ok || current.awaitingAck {
 			return domain.ErrNotFound
 		}
 		if withWriteAttempt != nil {
@@ -410,10 +413,18 @@ func (s *Session) RespondDialog(ctx context.Context, requestID string, answer []
 	}
 	onWriteComplete := guard.OnWriteComplete
 	guard.OnWriteComplete = func() {
-		s.removePendingDialogLocked(requestID, dlg.idKey)
+		if dlg.asyncTurnID != "" {
+			dlg.awaitingAck = true
+			s.pendingDialogs[requestID] = dlg
+		} else {
+			s.removePendingDialogLocked(requestID, dlg.idKey)
+		}
 		if onWriteComplete != nil {
 			onWriteComplete()
 		}
+	}
+	if params, ok := resultPayload.(turnSteerParams); ok {
+		return s.sendAsyncAnswer(ctx, requestID, params, guard)
 	}
 	written, err := tr.RespondGuarded(ctx, dlg.rawID, resultPayload, s.liveGuard(guard))
 	if err != nil {

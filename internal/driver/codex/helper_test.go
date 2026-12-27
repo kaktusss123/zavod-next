@@ -245,6 +245,15 @@ func runFakeCodexServer(scenario string) int {
 				handleFakeTurnStart(scenario, req, threadID, markerPath, releasePath, reader, writeFrame)
 
 			case "turn/steer":
+				if scenario == "async_questions" {
+					switch {
+					case bytes.Contains(req.Params, []byte("reject")):
+						writeFrame(map[string]any{"id": req.ID, "error": map[string]any{"code": -32602, "message": "rejected"}})
+						continue
+					case bytes.Contains(req.Params, []byte("no-reply")):
+						continue
+					}
+				}
 				if scenario == "reject_steer" {
 					writeFrame(map[string]any{
 						"id": req.ID,
@@ -547,6 +556,20 @@ func handleFakeTurnStart(
 			"result": map[string]any{"turn": map[string]any{"id": turnID, "status": "inProgress"}},
 		})
 		emitRichEventSequence(threadID, turnID, writeFrame)
+
+	case "async_questions":
+		const turn = "turn-delayed-1"
+		writeFakeTurnStartResult(writeFrame, req.ID, turn)
+		writeFakeTurnNotification(writeFrame, "turn/started", threadID, turn, "inProgress")
+		for _, id := range []string{"a", "a", "b", "c"} {
+			writeFrame(map[string]any{"method": "item/completed", "params": map[string]any{
+				"threadId": threadID, "turnId": turn,
+				"item": map[string]any{
+					"id": id, "type": "agentMessage", "delivery": "async", "text": "Question " + id,
+					"questions": []any{map[string]string{"title": "Question " + id}},
+				},
+			}})
+		}
 
 	case "dialogs_protocol":
 		turnID := "turn-dlg-1"
