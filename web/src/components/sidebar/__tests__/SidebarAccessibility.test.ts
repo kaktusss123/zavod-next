@@ -111,7 +111,52 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     try {
       await flushAll();
       expect(host.querySelector('[data-testid="card-schedule-alert"]')?.textContent).toContain("Сигнал поручения");
+      expect(host.querySelector('[data-testid="sidebar-schedule-filter"] [data-icon="bell"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="session-schedules"]')?.getAttribute("aria-label")).toBe("Поручения. Сигнал поручения");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("keeps ordinary phone signals in the drawer and returns focus when the list empties", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const node = { nodeId: "node-local", nodeEpoch: "epoch-1" };
+    const item = stores.shell.sessionsByNode["node-local"][0];
+    stores.shell.handleFrame({
+      type: "shell.snapshot", ...node, seq: 1, items: [{ ...item, scheduleAlert: "work_completed" }],
+    });
+    const layout = new LayoutStore({ viewportWidth: 320, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const menu = host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!;
+      expect(menu.querySelector('[data-icon="menu"]')).not.toBeNull();
+      expect(menu.querySelector('[data-testid="sidebar-signal-schedules"]')).toBeNull();
+      expect(host.querySelector('[data-testid="session-schedules"] [data-icon="bell"]')).not.toBeNull();
+      menu.click();
+      await flushAll();
+      const drawer = document.querySelector<HTMLElement>('[data-testid="left-drawer"]')!;
+      const filter = drawer.querySelector<HTMLButtonElement>('[data-testid="sidebar-schedule-filter"]')!;
+      expect(filter.closest(".zavod-sidebar-header")).not.toBeNull();
+      expect(filter.textContent).toContain("1");
+      expect(filter.querySelector("svg")).toBeNull();
+      expect(filter.classList.contains("text-accent")).toBe(false);
+      filter.focus();
+      filter.click();
+      await flushAll();
+      expect(document.activeElement).toBe(filter);
+      expect(filter.querySelector('[data-icon="arrow-left"]')).not.toBeNull();
+      expect(drawer.querySelector('[data-testid="card-schedule"]')?.classList.contains("text-text-secondary")).toBe(true);
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 2, upserts: [item], removedIds: [],
+      });
+      await flushAll();
+      expect(drawer.textContent).toContain("На доступных машинах нет сигналов");
+      filter.click();
+      await flushAll();
+      expect(filter.isConnected).toBe(false);
+      expect(document.activeElement).toBe(drawer.querySelector('[data-testid="sidebar-collapse-btn"]'));
     } finally {
       await unmount(component);
     }
@@ -168,12 +213,14 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       expect(before).toHaveLength(11);
       expect(filter.textContent).toContain("2");
       expect(filter.getAttribute("aria-label")).toContain("сбой");
-      expect(filter.classList.contains("text-status-danger")).toBe(true);
-      expect(host.querySelector('[data-testid="sidebar-signal-schedules"]')?.classList.contains("bg-status-danger")).toBe(true);
+      expect(filter.querySelector('[data-icon="triangle-alert"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="sidebar-signal-schedules"] [data-icon="triangle-alert"]')).not.toBeNull();
       filter.click();
       await flushAll();
       expect(items()).toHaveLength(2);
       expect(items().join(" ")).toContain("Task s11");
+      expect(items().join(" ")).toContain("Сбой проверки");
+      expect(drawer.querySelector('[data-testid="card-schedule"] [data-icon="triangle-alert"]')).not.toBeNull();
       filter.click();
       await flushAll();
       expect(items()).toEqual(before);

@@ -185,7 +185,7 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
     }
   });
 
-  it("shows waiting counter, result dot, and offline sign on closed sidebar toggle and keeps state across layout switches", async () => {
+  it("shows waiting, schedule failure and offline indicators together and keeps state across layout switches", async () => {
     const stores = createTestStores();
     stores.shell.nodes = {
       ...stores.shell.nodes,
@@ -205,6 +205,7 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
           title: "Needs answer",
           status: "waiting_input",
           pendingDialogsCount: 1,
+          scheduleAlert: "work_failed",
         }),
         makeSummary({
           id: "sess-2",
@@ -240,6 +241,7 @@ describe("Sidebar list, closed signals, archive grouping, and focus recovery", (
       )!;
       expect(waitingBadge.textContent?.trim()).toBe("1");
       expect(waitingBadge.parentElement).not.toBe(openBtn);
+      expect(openBtn.querySelector('[data-testid="sidebar-signal-schedules"] [data-icon="triangle-alert"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="sidebar-signal-offline"]')).not.toBeNull();
 
       // Open drawer, expand archive, then switch to pinned desktop -> state persists
