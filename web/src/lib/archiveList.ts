@@ -44,28 +44,28 @@ export function msUntilNextLocalMidnight(nowMs: number): number {
   return Math.max(50, nextMidnightMs - nowMs + 50);
 }
 
-function formatArchiveDayLabel(date: Date, now: Date): string {
+function createArchiveDayLabeler(now: Date) {
   const todayKey = localDayKey(now);
-  const key = localDayKey(date);
-  if (key === todayKey) return "Сегодня";
+  const year = now.getFullYear();
+  const yesterdayKey = localDayKey(new Date(year, now.getMonth(), now.getDate() - 1));
+  // Formatters capture the local time zone, which can change between groupings.
+  let shortDate: Intl.DateTimeFormat | undefined;
+  let fullDate: Intl.DateTimeFormat | undefined;
 
-  const yesterday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - 1,
-  );
-  if (key === localDayKey(yesterday)) return "Вчера";
-
-  const sameYear = date.getFullYear() === now.getFullYear();
-  try {
-    return new Intl.DateTimeFormat("ru-RU", {
-      day: "numeric",
-      month: "short",
-      ...(sameYear ? {} : { year: "numeric" }),
-    }).format(date);
-  } catch {
-    return key;
-  }
+  return (date: Date, key: string): string => {
+    if (key === todayKey) return "Сегодня";
+    if (key === yesterdayKey) return "Вчера";
+    try {
+      if (date.getFullYear() === year) {
+        shortDate ??= new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" });
+        return shortDate.format(date);
+      }
+      fullDate ??= new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", year: "numeric" });
+      return fullDate.format(date);
+    } catch {
+      return key;
+    }
+  };
 }
 
 export function sortArchivedNewestFirst(
@@ -90,6 +90,7 @@ export function groupArchiveByDay(
   now: Date = new Date(),
 ): ArchiveDayGroup[] {
   const sorted = sortArchivedNewestFirst(items);
+  const dayLabel = createArchiveDayLabeler(now);
   const groups: ArchiveDayGroup[] = [];
   const byKey = new Map<string, SessionSummary[]>();
 
@@ -104,7 +105,7 @@ export function groupArchiveByDay(
       byKey.set(key, list);
       groups.push({
         key,
-        label: valid ? formatArchiveDayLabel(parsed, now) : "Без даты",
+        label: valid ? dayLabel(parsed, key) : "Без даты",
         items: list,
       });
     }

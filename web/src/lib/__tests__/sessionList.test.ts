@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Session, SessionSummary, Stream } from "../../gen/client.js";
 import { validateGuardedArchiveResponse } from "../archiveDecision.js";
 import { groupArchiveByDay } from "../archiveList.js";
@@ -441,6 +441,42 @@ describe("sessionList domain rules", () => {
         "sess-1",
       ),
     ).toEqual({ ok: true, archiveRevision: 8 });
+  });
+
+  it("reuses archive date formats only within one grouping across a year boundary", () => {
+    const now = new Date(2026, 0, 5, 12);
+    const dates = [3, 2, 0, -1].map((day) => new Date(2026, 0, day, 12));
+    const items = dates.map((date) => makeSummary({ archivedAt: date.toISOString() }));
+    const expected = dates.map((date) => date.toLocaleDateString("ru-RU", {
+      day: "numeric",
+      month: "short",
+      year: date.getFullYear() === 2026 ? undefined : "numeric",
+    }));
+    const formats = vi.spyOn(Intl, "DateTimeFormat");
+    try {
+      expect(groupArchiveByDay(items, now).map((g) => g.label)).toEqual(expected);
+      expect(formats).toHaveBeenCalledTimes(2);
+      expect(groupArchiveByDay(items, now).map((g) => g.label)).toEqual(expected);
+      expect(formats).toHaveBeenCalledTimes(4);
+    } finally {
+      formats.mockRestore();
+    }
+  });
+
+  it("falls back to local day keys without Intl and keeps invalid archive dates separate", () => {
+    const formats = vi.spyOn(Intl, "DateTimeFormat").mockImplementation(() => {
+      throw new RangeError("Locale unavailable");
+    });
+    try {
+      const groups = groupArchiveByDay([
+        makeSummary({ id: "a", archivedAt: "2025-12-31T12:00:00" }),
+        makeSummary({ id: "b", archivedAt: "2025-12-30T12:00:00" }),
+        makeSummary({ id: "c", archivedAt: "invalid" }),
+      ], new Date(2026, 0, 1, 12));
+      expect(groups.map((g) => g.label)).toEqual(["Вчера", "2025-12-30", "Без даты"]);
+    } finally {
+      formats.mockRestore();
+    }
   });
 
   it("groups archive newest-first by local day, separates same-named sessions across nodes, and computes signals", () => {
