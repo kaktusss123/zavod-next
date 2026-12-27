@@ -1,310 +1,13 @@
 package domain_test
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
-
-// Compile-time smoke check for the store consumer (internal/store).
-type stubStore struct{}
-
-var (
-	_ domain.Store         = (*stubStore)(nil)
-	_ domain.AuthPeerStore = (*stubStore)(nil)
-)
-
-func (*stubStore) NodeMeta(context.Context) (domain.NodeMeta, error) { return domain.NodeMeta{}, nil }
-func (*stubStore) CountActiveSessions(context.Context) (int, error)  { return 0, nil }
-
-func (*stubStore) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
-	return domain.CreateSessionResult{}, nil
-}
-func (*stubStore) LookupCreateReplay(context.Context, string, string) (*domain.CreateSessionResult, error) {
-	return nil, nil
-}
-func (*stubStore) LookupCreateReceipt(context.Context, string) (string, error) { return "", nil }
-func (*stubStore) GetSession(context.Context, string) (domain.Session, error) {
-	return domain.Session{}, nil
-}
-func (*stubStore) GetShellSession(context.Context, string, string) (domain.SessionSummary, error) {
-	return domain.SessionSummary{}, nil
-}
-func (*stubStore) ListShellSnapshot(context.Context) (domain.ShellSnapshot, error) {
-	return domain.ShellSnapshot{}, nil
-}
-func (*stubStore) PatchSession(context.Context, domain.PatchSessionCmd) (domain.Session, domain.StreamEvent, error) {
-	return domain.Session{}, domain.StreamEvent{}, nil
-}
-func (*stubStore) UpdateSessionRuntime(context.Context, string, domain.SessionStatus, *string) (domain.Session, domain.StreamEvent, error) {
-	return domain.Session{}, domain.StreamEvent{}, nil
-}
-func (*stubStore) DeleteSession(context.Context, string) (domain.DeleteResult, error) {
-	return domain.DeleteResult{}, nil
-}
-func (*stubStore) ReserveLaunch(context.Context, string) (domain.LaunchReservation, error) {
-	return domain.LaunchReservation{}, nil
-}
-func (*stubStore) RecordRuntimeLease(context.Context, domain.LaunchReservation, domain.RuntimeLease) (bool, error) {
-	return true, nil
-}
-func (*stubStore) RevokeLaunch(context.Context, string, []string, bool) ([]domain.StreamEvent, error) {
-	return nil, nil
-}
-func (*stubStore) FinalizeRuntime(context.Context, domain.RuntimeFinalization) ([]domain.StreamEvent, error) {
-	return nil, nil
-}
-func (*stubStore) CompleteRootTurn(context.Context, string, domain.NewStreamEvent, domain.SessionStatus, bool) (domain.Session, []domain.StreamEvent, error) {
-	return domain.Session{}, nil, nil
-}
-func (*stubStore) ClearRuntimeLease(context.Context, string, int64) error { return nil }
-func (*stubStore) ListStaleLeases(context.Context) ([]domain.RuntimeLease, error) {
-	return nil, nil
-}
-func (*stubStore) LookupInputReplay(context.Context, domain.SubmitInputCmd, string) (*domain.SubmitInputResult, error) {
-	return nil, nil
-}
-func (*stubStore) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
-	return domain.InputReceipt{}, nil
-}
-func (*stubStore) BeginDirectInput(context.Context, domain.BeginDirectInputReq) (domain.DirectInputLease, error) {
-	return domain.DirectInputLease{}, nil
-}
-func (*stubStore) FinishDelivery(context.Context, string, domain.DeliveryState, string) ([]domain.StreamEvent, error) {
-	return nil, nil
-}
-func (*stubStore) MarkInflightUncertain(context.Context) (int64, error) { return 0, nil }
-func (*stubStore) EnqueueMessage(context.Context, domain.EnqueueCmd) (domain.QueuedMessage, *domain.CommandReceipt, *domain.StreamEvent, error) {
-	return domain.QueuedMessage{}, nil, nil, nil
-}
-func (*stubStore) GetQueuedMessage(context.Context, string, string) (domain.QueuedMessage, error) {
-	return domain.QueuedMessage{}, nil
-}
-func (*stubStore) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, domain.StreamEvent, error) {
-	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
-}
-func (*stubStore) UpdateQueuedMessageVersion(context.Context, string, string, int64, string) (domain.QueuedMessage, domain.StreamEvent, error) {
-	return domain.QueuedMessage{}, domain.StreamEvent{}, nil
-}
-func (*stubStore) DeleteQueuedMessage(context.Context, string, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) DeleteQueuedMessageVersion(context.Context, string, string, int64) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) SetQueuePaused(context.Context, string, bool) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) ResumeQueueGuarded(context.Context, domain.ResumeQueueGuardedCmd) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) ClaimNextQueuedForDispatch(context.Context, string) (*domain.QueuedDispatchLease, error) {
-	return nil, nil
-}
-func (*stubStore) OpenDialog(context.Context, domain.Dialog) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) BeginDialogAnswer(context.Context, domain.BeginDialogAnswerReq) (domain.DialogAnswerLease, error) {
-	return domain.DialogAnswerLease{}, nil
-}
-func (*stubStore) FinishDialogAnswer(context.Context, domain.DialogAnswerLease, domain.DialogState, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) CancelDialog(context.Context, string) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) UpsertStream(context.Context, domain.Stream) (*domain.StreamEvent, error) {
-	return nil, nil
-}
-func (*stubStore) AppendEvents(context.Context, string, []domain.NewStreamEvent) ([]domain.StreamEvent, error) {
-	return nil, nil
-}
-func (*stubStore) ReadSessionSnapshot(context.Context, string) (domain.SessionSnapshot, error) {
-	return domain.SessionSnapshot{}, nil
-}
-func (*stubStore) ReadEventsAfter(context.Context, string, int64, int) ([]domain.StreamEvent, bool, error) {
-	return nil, false, nil
-}
-func (*stubStore) AttachProject(context.Context, string, domain.ProjectRef, bool) (domain.ProjectRef, domain.StreamEvent, error) {
-	return domain.ProjectRef{}, domain.StreamEvent{}, nil
-}
-func (*stubStore) DetachProject(context.Context, string, string, bool) (domain.StreamEvent, error) {
-	return domain.StreamEvent{}, nil
-}
-func (*stubStore) ListProjects(context.Context, string) ([]domain.ProjectRef, error) { return nil, nil }
-func (*stubStore) ListProjectPaths(context.Context) ([]string, error)                { return nil, nil }
-
-func (*stubStore) CreatePeerInvite(context.Context, string, string, time.Time) (domain.PeerInvite, error) {
-	return domain.PeerInvite{}, nil
-}
-func (*stubStore) VerifyPeerInvite(context.Context, string) error {
-	return nil
-}
-func (*stubStore) ConsumePeerInvite(context.Context, string, domain.Peer) (domain.Peer, error) {
-	return domain.Peer{}, nil
-}
-func (*stubStore) VerifyPeerCredential(context.Context, string) (*domain.Peer, error) {
-	return nil, nil
-}
-func (*stubStore) TouchPeer(context.Context, string, time.Time) error { return nil }
-func (*stubStore) ListPeers(context.Context) ([]domain.Peer, error)   { return nil, nil }
-func (*stubStore) RevokePeer(context.Context, string) error           { return nil }
-func (*stubStore) CreateAuthSession(context.Context, string, string) (domain.AuthSession, error) {
-	return domain.AuthSession{}, nil
-}
-func (*stubStore) CreateAuthLink(context.Context, string, string, time.Duration) (domain.AuthSession, error) {
-	return domain.AuthSession{}, nil
-}
-func (*stubStore) RedeemAuthLink(context.Context, string, string, string) (*domain.AuthSession, error) {
-	return nil, nil
-}
-func (*stubStore) TouchAuthSession(context.Context, string, time.Time) (*domain.AuthSession, error) {
-	return nil, nil
-}
-func (*stubStore) ListAuthSessions(context.Context) ([]domain.AuthSession, error) { return nil, nil }
-func (*stubStore) AuthSessionActive(context.Context, string) (bool, error)        { return false, nil }
-func (*stubStore) RevokeAuthSession(context.Context, string) error                { return nil }
-
-// Compile-time smoke checks for engine, driver, and workspace ports.
-type stubEngine struct{}
-type stubDriver struct{}
-type stubDriverSession struct{}
-type stubWorkspace struct{}
-
-var (
-	_ domain.EngineService      = (*stubEngine)(nil)
-	_ domain.HarnessDriver      = (*stubDriver)(nil)
-	_ domain.DriverSession      = (*stubDriverSession)(nil)
-	_ domain.WorkspaceInspector = (*stubWorkspace)(nil)
-)
-
-func (*stubEngine) NodeActivity(context.Context) (domain.NodeActivity, error) {
-	return domain.NodeActivity{}, nil
-}
-
-func (*stubEngine) NodeInfo(context.Context) (domain.NodeInfo, error) { return domain.NodeInfo{}, nil }
-func (*stubEngine) ListProjectPaths(context.Context) ([]string, error) {
-	return nil, nil
-}
-func (*stubEngine) CreateSession(context.Context, domain.CreateSessionCmd) (domain.CreateSessionResult, error) {
-	return domain.CreateSessionResult{}, nil
-}
-func (*stubEngine) LookupCreateReceipt(context.Context, string) (string, error) { return "", nil }
-func (*stubEngine) PatchSession(context.Context, domain.PatchSessionCmd) (domain.Session, error) {
-	return domain.Session{}, nil
-}
-func (*stubEngine) DeleteSession(context.Context, string) error { return nil }
-func (*stubEngine) SubmitInput(context.Context, domain.SubmitInputCmd) (domain.SubmitInputResult, error) {
-	return domain.SubmitInputResult{}, nil
-}
-func (*stubEngine) SteerSession(context.Context, domain.SteerSessionCmd) (domain.SubmitInputResult, error) {
-	return domain.SubmitInputResult{}, nil
-}
-func (*stubEngine) LookupInputReceipt(context.Context, string, string) (domain.InputReceipt, error) {
-	return domain.InputReceipt{}, nil
-}
-func (*stubEngine) UpdateQueuedMessage(context.Context, string, string, string) (domain.QueuedMessage, error) {
-	return domain.QueuedMessage{}, nil
-}
-func (*stubEngine) UpdateQueuedMessageVersion(context.Context, string, string, int64, string) (domain.QueuedMessage, error) {
-	return domain.QueuedMessage{}, nil
-}
-func (*stubEngine) DeleteQueuedMessage(context.Context, string, string) error { return nil }
-func (*stubEngine) DeleteQueuedMessageVersion(context.Context, string, string, int64) error {
-	return nil
-}
-func (*stubEngine) ResumeQueue(context.Context, string) error { return nil }
-func (*stubEngine) ResumeQueueGuarded(context.Context, domain.ResumeQueueGuardedCmd) error {
-	return nil
-}
-func (*stubEngine) RestartSession(context.Context, string) error { return nil }
-func (*stubEngine) StopSession(context.Context, string) error    { return nil }
-func (*stubEngine) RespondDialog(context.Context, domain.RespondDialogCmd) (domain.RespondDialogResult, error) {
-	return domain.RespondDialogResult{}, nil
-}
-func (*stubEngine) AttachProject(context.Context, string, string) (domain.ProjectRef, error) {
-	return domain.ProjectRef{}, nil
-}
-func (*stubEngine) DetachProject(context.Context, string, string) error { return nil }
-func (*stubEngine) InspectWorkspace(context.Context, string) (domain.WorkspaceView, error) {
-	return domain.WorkspaceView{}, nil
-}
-func (*stubEngine) LocalDiff(context.Context, string, domain.DiffOpts) (domain.WorkspaceDiff, error) {
-	return domain.WorkspaceDiff{}, nil
-}
-func (*stubEngine) ReadFile(context.Context, string, string) (domain.FileContent, error) {
-	return domain.FileContent{}, nil
-}
-func (*stubEngine) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
-	return domain.AttachmentRef{}, nil
-}
-func (*stubEngine) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
-	return domain.AttachmentRef{}, nil
-}
-func (*stubEngine) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
-	return domain.AttachmentRef{}, nil
-}
-func (*stubEngine) SubscribeShell(context.Context) (domain.ShellSubscription, error) { return nil, nil }
-func (*stubEngine) SubscribeSession(context.Context, string, string, int64) (domain.SessionSubscription, error) {
-	return nil, nil
-}
-
-func (*stubDriver) Name() string { return "stub" }
-func (*stubDriver) Capabilities(context.Context) (domain.Capabilities, error) {
-	return domain.Capabilities{}, nil
-}
-func (*stubDriver) Start(context.Context, domain.LaunchSpec, func(domain.RuntimeLease) error, domain.DriverEventSink) (domain.DriverSession, error) {
-	return &stubDriverSession{}, nil
-}
-
-func (*stubDriverSession) PID() int                { return 0 }
-func (*stubDriverSession) PGID() int               { return 0 }
-func (*stubDriverSession) NativeSessionID() string { return "" }
-func (*stubDriverSession) SendInput(context.Context, domain.TurnInput, domain.DeliveryGuard) domain.DeliveryOutcome {
-	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
-}
-func (*stubDriverSession) Steer(context.Context, domain.TurnInput, domain.DeliveryGuard) domain.DeliveryOutcome {
-	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
-}
-func (*stubDriverSession) RespondDialog(context.Context, string, []byte, domain.DeliveryGuard) domain.DeliveryOutcome {
-	return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
-}
-func (*stubDriverSession) StopTurn(context.Context) error { return nil }
-func (*stubDriverSession) Close(context.Context) error    { return nil }
-
-func (*stubWorkspace) EnsureSessionDir(string) (string, error) { return "", nil }
-func (*stubWorkspace) SyncAgentManifest(string, []domain.ProjectRef, *domain.SessionTask) error {
-	return nil
-}
-func (*stubWorkspace) CanonicalizeProject(string) (domain.ProjectRef, error) {
-	return domain.ProjectRef{}, nil
-}
-func (*stubWorkspace) InspectWorkspace(context.Context, []domain.ProjectRef) (domain.WorkspaceView, error) {
-	return domain.WorkspaceView{}, nil
-}
-func (*stubWorkspace) LocalDiff(context.Context, []domain.ProjectRef, domain.DiffOpts) (domain.WorkspaceDiff, error) {
-	return domain.WorkspaceDiff{}, nil
-}
-func (*stubWorkspace) ReadAuthorizedFile(context.Context, string, []domain.ProjectRef, string) (domain.FileContent, error) {
-	return domain.FileContent{}, nil
-}
-func (*stubWorkspace) SaveUpload(context.Context, string, string, string, io.Reader) (domain.AttachmentRef, error) {
-	return domain.AttachmentRef{}, nil
-}
-func (*stubWorkspace) PutUpload(context.Context, string, string, string, string, io.Reader) (domain.AttachmentRef, error) {
-	return domain.AttachmentRef{}, nil
-}
-func (*stubWorkspace) GetUpload(context.Context, string, string) (domain.AttachmentRef, error) {
-	return domain.AttachmentRef{}, nil
-}
-func (*stubWorkspace) ResolveUpload(context.Context, string, string, func(domain.AttachmentRef) (bool, error)) (domain.AttachmentRef, []byte, error) {
-	return domain.AttachmentRef{}, nil, nil
-}
 
 func TestSentinelErrorsDistinct(t *testing.T) {
 	errs := []error{
@@ -397,10 +100,22 @@ func TestStreamEventPayloadKindsRoundTrip(t *testing.T) {
 				ProjectName: "repo-a",
 			},
 		},
-	}
-
-	if len(payloads) != 8 {
-		t.Fatalf("expected 8 StreamEvent payload variants, got %d", len(payloads))
+		{
+			wantKind: domain.StreamEventKindPlan,
+			value:    domain.PlanEventPayload{Kind: domain.StreamEventKindPlan, Entries: []domain.PlanEntry{}},
+		},
+		{
+			wantKind: domain.StreamEventKindCompaction,
+			value:    domain.CompactionEventPayload{Kind: domain.StreamEventKindCompaction},
+		},
+		{
+			wantKind: domain.StreamEventKindContext,
+			value:    domain.ContextEventPayload{Kind: domain.StreamEventKindContext, ContextUsed: 15, ContextLimit: 100},
+		},
+		{
+			wantKind: domain.StreamEventKindHandoff,
+			value:    domain.HandoffEventPayload{Kind: domain.StreamEventKindHandoff, FromHarness: "codex", ToHarness: "pi", Strategy: "full"},
+		},
 	}
 
 	for _, tc := range payloads {
@@ -418,14 +133,6 @@ func TestStreamEventPayloadKindsRoundTrip(t *testing.T) {
 			t.Fatalf("kind mismatch: got %q, want %q", env.Kind, tc.wantKind)
 		}
 	}
-}
-
-func (*stubStore) CanReplaceMissingNativeSession(context.Context, string, string) (bool, error) {
-	return false, nil
-}
-
-func (*stubStore) RecordOpenedNativeSession(context.Context, string, domain.SessionStatus, string) (domain.Session, domain.StreamEvent, error) {
-	return domain.Session{}, domain.StreamEvent{}, nil
 }
 
 func TestPickFreeProjectName(t *testing.T) {

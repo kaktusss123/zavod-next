@@ -104,15 +104,6 @@ SELECT CAST(
     ) THEN 1 ELSE 0 END
 AS INTEGER) AS has_queued;
 
--- name: ListRootStreamEventsAfter :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
-       secret_tool_call_id, secret_uncertain_after_seq
-FROM stream_events
-WHERE session_id = ?
-  AND stream_id = ?
-  AND seq > ?
-ORDER BY seq ASC;
-
 -- name: ListRootPlanEventsDesc :many
 SELECT seq, payload_json
 FROM stream_events

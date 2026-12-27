@@ -69,7 +69,6 @@ lint:
 		mkdir -p bin; \
 		OS=$$(uname -s | tr '[:upper:]' '[:lower:]'); \
 		ARCH=$$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); \
-		VER=$${GOLANGCI_LINT_VER#v}; \
 		curl -fsSL "https://github.com/golangci/golangci-lint/releases/download/$(GOLANGCI_LINT_VER)/golangci-lint-$(patsubst v%,%,$(GOLANGCI_LINT_VER))-$${OS}-$${ARCH}.tar.gz" \
 			| tar -xz -C bin --strip-components=1 "golangci-lint-$(patsubst v%,%,$(GOLANGCI_LINT_VER))-$${OS}-$${ARCH}/golangci-lint"; \
 	fi

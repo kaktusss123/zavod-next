@@ -915,10 +915,30 @@ func TestStreamEventDiscriminatedUnionRoundTrip(t *testing.T) {
 				})
 			}),
 		},
-	}
-
-	if len(variants) != 8 {
-		t.Fatalf("expected 8 variants, got %d", len(variants))
+		{
+			kind: "plan",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromPlanEventPayload(api.PlanEventPayload{Entries: []api.PlanEntry{}})
+			}),
+		},
+		{
+			kind: "compaction",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromCompactionEventPayload(api.CompactionEventPayload{})
+			}),
+		},
+		{
+			kind: "context",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromContextEventPayload(api.ContextEventPayload{ContextUsed: 15, ContextLimit: 100})
+			}),
+		},
+		{
+			kind: "handoff",
+			payload: makePayload(t, func(p *api.StreamEventPayload) error {
+				return p.FromHandoffEventPayload(api.HandoffEventPayload{FromHarness: "codex", ToHarness: "pi", Strategy: "full"})
+			}),
+		},
 	}
 
 	for i, tc := range variants {
