@@ -406,7 +406,7 @@ cat > "$test_root/releases-api.json" <<'JSON'
   {"tag_name": "v1.1.0", "prerelease": false, "draft": false}
 ]
 JSON
-printf '[{"tag_name":"v1.2.0"}]\n' > "$test_root/releases-next.json"
+printf '%s\n' '[{"tag_name":"v1.2.0"}]' '[{"tag_name":"v1.1.1"}]' > "$test_root/releases-next.json"
 out_check="$("$updater" --check 2>&1)"
 [[ "$out_check" == *"channel=stable"* && "$out_check" == *"tag=v1.2.0"* && "$out_check" == *"Update available: v1.2.0"* ]]
 assert_version "$ZAVOD_BIN" "v1.1.0"

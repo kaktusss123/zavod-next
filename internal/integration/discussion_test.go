@@ -905,6 +905,13 @@ func TestDiscussionFromBranchAndActionAndCleanCompletionOnMerge(t *testing.T) {
 		t.Fatalf("action proposal: %v %+v", err, savedAction.Rules)
 	}
 
+	// Persist the next poll while the MR is open so the scheduler cannot
+	// complete the watch between the simulated merge and the manual check.
+	check := domain.ScheduleChange{Action: "check", RuleID: saved.Rules[0].ID}
+	if err := acceptScheduleChangeErr(ctx, e, id, check); err != nil {
+		t.Fatalf("check open branch watch: %v", err)
+	}
+
 	// Even if CRQ refresh marks the watched branch MR as merged before the next
 	// watch poll, the active watch must still query and transition to completed
 	// rather than failing with unavailable.
@@ -913,11 +920,7 @@ func TestDiscussionFromBranchAndActionAndCleanCompletionOnMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.set(domain.SourceSnapshot{Closed: true, Head: "deadbeef"}, nil)
-	cur, err := e.SessionSchedules(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := acceptScheduleChangeErr(ctx, e, id, domain.ScheduleChange{Action: "check", ExpectedSeq: cur.Seq, RuleID: saved.Rules[0].ID}); err != nil {
+	if err := acceptScheduleChangeErr(ctx, e, id, check); err != nil {
 		t.Fatalf("check merged branch watch: %v", err)
 	}
 	finalView, err := e.SessionSchedules(ctx, id)

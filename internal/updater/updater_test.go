@@ -464,12 +464,12 @@ func TestStableFallbackChecksAllReleasePages(t *testing.T) {
 		switch r.URL.Query().Get("page") {
 		case "", "1":
 			w.Header().Set("Link", `<https://api.example.test/repos/org/repo/releases?page=2>; rel="next"`)
-			_, _ = io.WriteString(w, `[{"tag_name":"v3.0.0","prerelease":true}]`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v3.0.0","prerelease":true},{"tag_name":"v1.9.8"}]`)
 		case "2":
 			w.Header().Set("Link", `<https://api.example.test/repos/org/repo/releases?page=3>; rel="next"`)
-			_, _ = io.WriteString(w, `[{"tag_name":"v1.9.9"}]`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.10.0"}]`)
 		case "3":
-			_, _ = io.WriteString(w, `[{"tag_name":"v1.10.0"},{"tag_name":"v2.0.0","draft":true}]`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.9.9"},{"tag_name":"v2.0.0","draft":true}]`)
 		default:
 			http.NotFound(w, r)
 		}
