@@ -227,27 +227,37 @@ func (q *Queries) InsertDeliveryAttempt(ctx context.Context, arg InsertDeliveryA
 
 const markDispatchingAttemptsUncertain = `-- name: MarkDispatchingAttemptsUncertain :many
 UPDATE delivery_attempts
-SET
-    state = CASE WHEN EXISTS (
-        SELECT 1 FROM command_intake c WHERE c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
-    ) THEN 'not_sent' ELSE 'uncertain' END,
-    error_code = CASE
-        WHEN error_code <> '' THEN error_code
-        WHEN EXISTS (
-            SELECT 1 FROM command_intake c WHERE c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
-        ) THEN 'target_restarted_before_write'
-        ELSE 'process_restarted'
-    END,
-    finished_at = ?
+SET finished_at = ?,
+    (state, error_code) = (
+        SELECT CASE WHEN unwritten THEN 'not_sent' ELSE 'uncertain' END,
+               CASE WHEN error_code <> '' THEN error_code
+                    WHEN unwritten THEN 'target_restarted_before_write'
+                    ELSE 'process_restarted' END
+        FROM (
+            SELECT EXISTS (
+                SELECT 1 FROM command_intake c
+                WHERE c.attempt_id <> '' AND c.attempt_id = delivery_attempts.attempt_id AND c.write_possible = 0
+                UNION ALL
+                SELECT 1 FROM command_intake c
+                WHERE delivery_attempts.attempt_id = '' AND c.attempt_id = '' AND c.write_possible = 0
+            ) AS unwritten
+        )
+    )
 WHERE state = 'dispatching'
   AND NOT EXISTS (
-    SELECT 1 FROM command_intake AS c
-    WHERE c.attempt_id = delivery_attempts.attempt_id
+    SELECT 1 FROM command_intake c
+    WHERE c.attempt_id <> '' AND c.attempt_id = delivery_attempts.attempt_id
+      AND c.operation = 'submit_input' AND c.write_possible = 0
+    UNION ALL
+    SELECT 1 FROM command_intake c
+    WHERE delivery_attempts.attempt_id = '' AND c.attempt_id = ''
       AND c.operation = 'submit_input' AND c.write_possible = 0
   )
 RETURNING attempt_id, session_id, source_kind, source_id, source_version, state, error_code, created_at, finished_at
 `
 
+// The partial index only covers nonempty attempt IDs. Keep the legacy
+// empty-ID match separate so normal recovery can seek by attempt ID.
 func (q *Queries) MarkDispatchingAttemptsUncertain(ctx context.Context, finishedAt sql.NullString) ([]DeliveryAttempt, error) {
 	rows, err := q.db.QueryContext(ctx, markDispatchingAttemptsUncertain, finishedAt)
 	if err != nil {
