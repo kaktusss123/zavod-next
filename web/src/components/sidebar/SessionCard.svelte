@@ -234,6 +234,7 @@
   );
   const stale = $derived(freshness !== "fresh");
   const scheduleSignal = $derived(freshness === "fresh" ? item.scheduleAlert : undefined);
+  const scheduleFailure = $derived(isScheduleFailure(scheduleSignal));
   const waitText = $derived(item.schedule ? scheduleWaitText(item.schedule, nowMs) : "");
   const scheduleText = $derived(item.schedule ? scheduleCardText(item.schedule, waitText) : "");
   const scheduleHint = $derived([scheduleSignal && scheduleLabel(scheduleSignal), scheduleText].filter(Boolean).join(" · "));
@@ -856,6 +857,10 @@
               </p>
             {/if}
 
+            {#if isPhone && scheduleFailure && scheduleSignal && !isArchived}
+              <div class="mt-1.5 text-xs text-status-danger">{scheduleLabel(scheduleSignal)}</div>
+            {/if}
+
             <!-- Optional bottom row: snooze schedule (external task/CRQ links also render below preview when present) -->
             {#if snoozeUntilLabel}
               <div
@@ -911,9 +916,11 @@
             openSessionSchedules(item.nodeId, item.id);
             onSelect(item.nodeId, item.id, { preserveSnooze: true });
           }}
-          class="flex items-center justify-center rounded-sm transition-colors hover:bg-bg-active hover:text-text-primary enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {isScheduleFailure(scheduleSignal) ? 'text-status-danger' : scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+          class="flex items-center justify-center rounded-sm transition-colors hover:bg-bg-active hover:text-text-primary enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {scheduleFailure ? 'text-status-danger' : !isPhone && scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
         >
-          {#if item.schedule?.dailyAt}
+          {#if isPhone && scheduleFailure}
+            <Icon name="triangle-alert" size={15} />
+          {:else if item.schedule?.dailyAt}
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M15.4 9.2V8.2a5 5 0 0 0-10 0c0 4.5-1.8 6-2.4 6.8h8" />
               <path d="M8.6 18.2a2 2 0 0 0 2.9.5" />

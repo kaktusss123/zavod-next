@@ -737,6 +737,36 @@
   {/each}
 {/snippet}
 
+{#snippet scheduleFilter()}
+  {@const count = signals.schedules?.length ?? 0}
+  <button
+    type="button"
+    data-testid="sidebar-schedule-filter"
+    aria-pressed={signalsOnly}
+    aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${count}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
+    onclick={() => {
+      signalsOnly = !signalsOnly;
+      if (!signalsOnly && !count) void tick().then(() => restoreFocusWithoutTooltip(getHeaderFallback()));
+    }}
+    class="inline-flex min-w-0 cursor-pointer items-center gap-1 rounded-md text-xs font-medium transition-colors hover:bg-bg-hover {isPhone
+      ? 'h-11 px-1 text-text-secondary focus-visible:-outline-offset-2'
+      : 'h-8 px-1.5'}"
+    class:text-status-danger={!isPhone && signals.scheduleFailure}
+    class:text-accent={!isPhone && !signals.scheduleFailure}
+    class:bg-bg-active={!isPhone && signalsOnly}
+  >
+    {#if signalsOnly}
+      <Icon name={isPhone ? "arrow-left" : "x"} size={isPhone ? 16 : 14} />
+    {:else if signals.scheduleFailure}
+      <Icon name="triangle-alert" size={14} class="text-status-danger" />
+    {:else if !isPhone}
+      <Icon name="bell" size={14} />
+    {/if}
+    <span class="truncate">Сигналы</span>
+    <span class="shrink-0 tabular-nums" class:text-text-muted={isPhone}>{count}</span>
+  </button>
+{/snippet}
+
 <aside
   bind:this={sidebarEl}
   id="zavod-sidebar"
@@ -744,14 +774,13 @@
   class="zavod-sidebar relative flex h-full w-full flex-col"
 >
   {#if !phoneWait && !phoneArchive}
-  <!-- 50px header matching desktop reference: collapse + brand on left, search + new on right -->
   <div
     class="zavod-sidebar-header relative flex h-[var(--zavod-header-height)] shrink-0 items-center justify-between {isPhone
-      ? 'gap-1 px-1.5'
+      ? 'px-1.5'
       : 'gap-2 pr-[0.75rem] pl-[0.375rem]'}"
   >
-    <div class="flex min-w-0 flex-1 items-center gap-[0.375rem] overflow-hidden">
-      {#if onCollapse}
+    <div class="flex min-w-0 flex-1 items-center overflow-hidden {isPhone ? '' : 'gap-[0.375rem]'}">
+      {#if onCollapse && !(isPhone && signalsOnly)}
         <Tooltip text="Hide sessions sidebar" placement="bottom">
           <button
             bind:this={collapseButtonEl}
@@ -770,7 +799,9 @@
         </Tooltip>
       {/if}
 
-      {#if !isPhone}
+      {#if isPhone && (signals.schedules || signalsOnly)}
+        {@render scheduleFilter()}
+      {:else if !isPhone}
         <Tooltip text="Новая сессия" placement="bottom">
           <button
             type="button"
@@ -826,20 +857,9 @@
     </div>
   </div>
 
-  {#if signals.schedules || signalsOnly}
+  {#if !isPhone && (signals.schedules || signalsOnly)}
     <div class="flex shrink-0 flex-wrap items-center gap-1 border-b border-border-subtle px-2 py-1">
-      <button
-        type="button"
-        data-testid="sidebar-schedule-filter"
-        aria-pressed={signalsOnly}
-        aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${signals.schedules?.length}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
-        onclick={() => { signalsOnly = !signalsOnly; }}
-        class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors {signals.scheduleFailure ? 'text-status-danger' : 'text-accent'} hover:bg-bg-hover {signalsOnly ? 'bg-bg-active' : ''} {isPhone ? 'h-11' : 'h-8'}"
-      >
-        <Icon name={signalsOnly ? "x" : signals.scheduleFailure ? "triangle-alert" : "bell"} size={14} />
-        <span>Сигналы</span>
-        <span class="tabular-nums">{signals.schedules?.length ?? 0}</span>
-      </button>
+      {@render scheduleFilter()}
     </div>
   {/if}
 

@@ -361,19 +361,19 @@
           class="zavod-header-menu-btn zavod-header-icon-btn relative inline-flex flex-col items-center justify-center gap-1 rounded-md cursor-pointer {largeLeftToggle ? 'h-11 w-11' : 'h-7 w-7'}"
         >
           <span class="relative inline-flex h-4 w-4 items-center justify-center">
-            <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={16} />
+            <Icon name={layout.isPhone ? "menu" : "panel-left-open"} size={layout.isPhone ? 22 : 16} />
 
             {#if signals.waiting > 0}
               <span
                 data-testid="sidebar-signal-waiting"
-                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
+                class="pointer-events-none absolute {layout.isPhone ? '-top-3.5' : '-top-1'} -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-waiting px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.waiting > 99 ? "99+" : signals.waiting}
               </span>
             {:else if signals.error > 0}
               <span
                 data-testid="sidebar-signal-error"
-                class="pointer-events-none absolute -top-1 -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
+                class="pointer-events-none absolute {layout.isPhone ? '-top-3.5' : '-top-1'} -right-3.5 inline-flex min-w-[1rem] items-center justify-center rounded-full bg-status-danger px-1 text-[0.625rem] font-semibold leading-[1rem] text-primary-fg tabular-nums"
               >
                 {signals.error > 99 ? "99+" : signals.error}
               </span>
@@ -390,7 +390,14 @@
               <Icon name="wifi-off" size={10} />
             </span>
           {/if}
-          {#if signals.schedules}
+          {#if layout.isPhone && signals.scheduleFailure}
+            <span
+              data-testid="sidebar-signal-schedules"
+              class="pointer-events-none absolute right-0 rounded-sm bg-bg-panel text-status-danger {signals.waiting || signals.error || signals.result ? 'bottom-0' : 'top-0'}"
+            >
+              <Icon name="triangle-alert" size={16} />
+            </span>
+          {:else if !layout.isPhone && signals.schedules}
             <span class="pointer-events-none inline-flex items-center gap-1 text-[11px] leading-3 font-semibold tabular-nums">
               <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
                 <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
