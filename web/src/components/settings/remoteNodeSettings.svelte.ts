@@ -237,10 +237,6 @@ export class RemoteNodeSettingsController {
 
   constructor(private readonly host: RemoteNodeSettingsHost) {}
 
-  getCloseEpoch(): number {
-    return this.closeEpoch;
-  }
-
   entry(nodeId: string | null | undefined): NodeRemoteSettingsCacheEntry {
     if (!nodeId) return EMPTY_CACHE_ENTRY;
     return this.cache[nodeId] ?? EMPTY_CACHE_ENTRY;

@@ -1,4 +1,5 @@
 import type { Stream, StreamEvent } from "../gen/client.js";
+import { isTurnDeliveryReceipt } from "./deliveryFacts.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
 import type { TokenUsage } from "./xray.js";
 
@@ -114,16 +115,6 @@ interface TurnUsageEntry {
   readonly epoch: number;
   readonly turnId?: string;
   readonly usage: TokenUsage;
-}
-
-function isDeliveryReceiptTurn(
-  payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
-): boolean {
-  return (
-    payload.deliveryAttemptId !== undefined ||
-    payload.deliveryState !== undefined ||
-    payload.deliveryEvidence !== undefined
-  );
 }
 
 function formatScopeLabel(scope: StreamUsageTotals["scope"]): string {
@@ -289,13 +280,6 @@ function aggregateStreamUsage(
   };
 }
 
-export function formatTokenCount(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "неизвестно";
-  }
-  return Math.round(value).toLocaleString();
-}
-
 export function formatCostUsd(
   costUsd: number | null | undefined,
 ): string | null {
@@ -456,7 +440,7 @@ export function projectSessionUsage(
       continue;
     }
 
-    if (ev.payload.kind !== "turn" || isDeliveryReceiptTurn(ev.payload)) {
+    if (ev.payload.kind !== "turn" || isTurnDeliveryReceipt(ev.payload)) {
       continue;
     }
 

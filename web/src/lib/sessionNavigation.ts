@@ -444,12 +444,6 @@ export class SessionNavigationController {
     window.history.back();
   }
 
-  goForward(): void {
-    if (typeof window === "undefined") return;
-    this.restoreToken += 1;
-    window.history.forward();
-  }
-
   returnToMessage(): boolean {
     const current = this.currentStep;
     if (!current?.originSessionKey) return false;

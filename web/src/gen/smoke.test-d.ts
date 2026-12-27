@@ -10,7 +10,6 @@ function assertNever(value: never): never {
   throw new Error(`Unexpected variant: ${String(value)}`);
 }
 
-// Exhaustive compile-time check of all 9 StreamEventPayload variants.
 export function describeStreamEvent(payload: StreamEventPayload): string {
   switch (payload.kind) {
     case "message":

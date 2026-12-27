@@ -8,7 +8,7 @@ import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
 import { findSettingsMatches, SETTINGS_FIELDS } from "../../lib/settingsCatalog.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import { UpdatesStore } from "../../stores/updates.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 
 const flushMicrotasks = createMicrotaskFlusher(6);

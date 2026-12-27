@@ -6,7 +6,7 @@ import { ApiError, createZavodApi } from "../../lib/api.js";
 import { findSettingsMatches } from "../../lib/settingsCatalog.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import { createMemoryStorage, createMockApi } from "./shellFixtures.js";
 import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 

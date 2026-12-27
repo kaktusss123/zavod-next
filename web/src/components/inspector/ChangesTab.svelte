@@ -34,6 +34,7 @@
     isUsableFocusTarget,
     restoreFocusWithoutTooltip,
   } from "../../lib/focus.js";
+  import { formatRussianFileCount } from "../../lib/toolPresentation.js";
   import {
     buildChangesScope,
     buildProjectRootIdentity,
@@ -321,15 +322,6 @@
       : null,
   );
   let headerTitle = $derived(headerProjectName ?? "Изменения");
-
-  function formatRussianFileCount(count: number): string {
-    const mod100 = Math.abs(count) % 100;
-    const mod10 = mod100 % 10;
-    if (mod100 >= 11 && mod100 <= 19) return `${count} файлов`;
-    if (mod10 === 1) return `${count} файл`;
-    if (mod10 >= 2 && mod10 <= 4) return `${count} файла`;
-    return `${count} файлов`;
-  }
 
   function splitPathParts(path: string): { dir: string; name: string } {
     const idx = path.lastIndexOf("/");

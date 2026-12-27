@@ -7,7 +7,7 @@ import type { ZavodApi } from "../../lib/api.js";
 import { NODE_COLOR_OPTIONS, NODE_ICON_OPTIONS } from "../../lib/nodeIcons.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import PeerInviteForm from "../settings/PeerInviteForm.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import {
   createReactiveNodesState,
   createReactivePeersDataState,

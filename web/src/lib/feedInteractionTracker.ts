@@ -66,10 +66,6 @@ export class FeedInteractionTracker {
     return this.interacted;
   }
 
-  get selectionCancelled(): boolean {
-    return this.selectionRestoreCancelled;
-  }
-
   reset(): void {
     this.lastFeedSelection = null;
     this.lastFeedFocus = null;

@@ -14,7 +14,7 @@ import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import FileViewerModal from "../inspector/FileViewerModal.svelte";
 import CommandPalette from "../search/CommandPalette.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import SidebarFilterBar from "../sidebar/SidebarFilterBar.svelte";
 import CommandIntakeStatus from "../ui/CommandIntakeStatus.svelte";
 import { installReadingGeometryMock, settleFrames } from "./readingFixtures.js";

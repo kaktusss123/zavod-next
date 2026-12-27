@@ -11,8 +11,6 @@
     extractLatestRunningToolRef,
   } from "../../lib/activeToolSeries.js";
   import {
-    collectChildOutcomes,
-    resolveChildRunSummary,
     resolveUnavailableChildSummary,
     type ChildOutcomeState,
     type ChildRunSummary,
@@ -86,28 +84,11 @@
       session.subscriptionError === "connection_unavailable",
   );
 
-  const childOutcomesMap = $derived(
-    !active
-      ? new Map()
-      : session.childOutcomesMap ??
-          collectChildOutcomes(
-            session.childOutcomeEvents ?? session.events,
-            session.activeSessionId ?? undefined,
-          ),
-  );
+  const childOutcomesMap = $derived(active ? session.childOutcomesMap : new Map());
 
   const allRunSummaries = $derived.by<ChildRunSummary[]>(() => {
     if (!active) return [];
-    const useCached = typeof session.resolveChildSummary === "function";
-    return session.subagentStreams.map((stream) =>
-      useCached
-        ? session.resolveChildSummary(stream, isStale)
-        : resolveChildRunSummary(stream, session.events, session.streams, {
-            ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-            isStale,
-            childOutcomes: childOutcomesMap,
-          }),
-    );
+    return session.subagentStreams.map((stream) => session.resolveChildSummary(stream, isStale));
   });
 
   const activeRuns = $derived(
@@ -375,7 +356,7 @@
     active && requestedId && !selectedRun
       ? resolveUnavailableChildSummary(
           requestedId,
-          session.childOutcomeEvents ?? session.events,
+          session.childOutcomeEvents,
           session.activeSessionId ?? undefined,
           childOutcomesMap,
         )
@@ -950,12 +931,8 @@
           streamId={selectedRun.stream.id}
           projectedTurns={selectedRun.turns}
           toolDetailsLoader={session.toolDetailsLoader}
-          events={typeof session.getStreamRelevantEvents === "function"
-            ? session.getStreamRelevantEvents(selectedRun.stream.id)
-            : session.events}
-          getStreamEvents={typeof session.getStreamRelevantEvents === "function"
-            ? (id) => session.getStreamRelevantEvents(id)
-            : undefined}
+          events={session.getStreamRelevantEvents(selectedRun.stream.id)}
+          getStreamEvents={(id) => session.getStreamRelevantEvents(id)}
           streams={session.streams}
           searchQuery={searchOpen ? searchQuery : ""}
           activeSearchMatch={searchOpen ? reconciledSearchMatch.match : null}

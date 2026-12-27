@@ -1,4 +1,5 @@
 import type { StreamEvent } from "../gen/client.js";
+import { isTurnDeliveryReceipt } from "./deliveryFacts.js";
 import { normalizeScopedEvents } from "./deliveryProjection.js";
 
 const EMPTY_EVENTS: readonly StreamEvent[] = Object.freeze([]);
@@ -25,16 +26,6 @@ interface CachedStreamSlice {
   readonly childLen: number;
   readonly globalLen: number;
   readonly sessionLen: number;
-}
-
-function isTurnDeliveryReceipt(
-  payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
-): boolean {
-  return (
-    payload.deliveryAttemptId !== undefined ||
-    payload.deliveryState !== undefined ||
-    payload.deliveryEvidence !== undefined
-  );
 }
 
 function mergeTwoSortedUniqueBySeq(

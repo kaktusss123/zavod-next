@@ -7,6 +7,7 @@
     type VirtualItem,
   } from "@tanstack/virtual-core";
   import { untrack, type Snippet } from "svelte";
+  import { prefersReducedMotion } from "../../lib/composerGlide.js";
   import { computeSmoothScrollDurationMs } from "../../lib/minimap.js";
   import Icon from "./Icon.svelte";
   import Tooltip from "./Tooltip.svelte";
@@ -81,13 +82,6 @@
   let smoothRafId: number | null = null;
   let removeSmoothCancelListeners: (() => void) | null = null;
   let lastVisibleKeysSig = "";
-
-  function prefersReducedMotion(): boolean {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return false;
-    }
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
 
   function cancelSmoothScroll(): void {
     if (smoothRafId !== null) {

@@ -15,7 +15,7 @@ import RightInspector from "../inspector/RightInspector.svelte";
 import SubagentTab from "../inspector/SubagentTab.svelte";
 import WorkspaceTab from "../inspector/WorkspaceTab.svelte";
 import SessionSearchBar from "../search/SessionSearchBar.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
 import { makeSession, makeStream, makeEvent } from "../../__tests__/streamFixtures.js";
 

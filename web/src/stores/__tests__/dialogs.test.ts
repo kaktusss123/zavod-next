@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { Dialog, Schemas, StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
-  canSubmitSingleClickOption,
   extractUserInputAnswerLines,
   formatDialogDeliveryStatus,
   formatUserInputAnswerSummary,
@@ -106,37 +105,6 @@ describe("dialogAnswers and dialogHistory helpers", () => {
     for (const [reqId, coords, now, detail, expected] of cases) {
       expect(shouldGuardQuestionClick(advance, reqId, coords, now, detail)).toBe(expected);
     }
-  });
-
-  it("enables single-click option only for single non-secret question with options", () => {
-    expect(
-      canSubmitSingleClickOption([
-        {
-          id: "q1",
-          question: "Pick one",
-          options: [{ label: "A" }],
-          isOther: false,
-          isSecret: false,
-        },
-      ]),
-    ).toBe(true);
-    expect(
-      canSubmitSingleClickOption([
-        {
-          id: "q1",
-          question: "Secret",
-          options: [{ label: "A" }],
-          isOther: false,
-          isSecret: true,
-        },
-      ]),
-    ).toBe(false);
-    expect(
-      canSubmitSingleClickOption([
-        { id: "q1", question: "One", options: [{ label: "A" }], isOther: false, isSecret: false },
-        { id: "q2", question: "Two", options: [{ label: "B" }], isOther: false, isSecret: false },
-      ]),
-    ).toBe(false);
   });
 
   it("projects deduplicated user_input dialog series into feed history and redacts secrets", () => {

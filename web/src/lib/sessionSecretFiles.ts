@@ -62,20 +62,6 @@ export function validateSecretDraft(
   return { ok: true, name };
 }
 
-export function pruneSelectedSecretIds(
-  selectedIds: readonly string[],
-  activeItems: readonly SecretFile[],
-  nowMs: number = Date.now(),
-): string[] {
-  if (selectedIds.length === 0) return [];
-  const active = new Set(
-    activeItems
-      .filter((item) => !isSecretFileExpired(item, nowMs))
-      .map((item) => item.id),
-  );
-  return selectedIds.filter((id) => active.has(id));
-}
-
 export function formatSecretSourceLabel(item: Pick<SecretFile, "sourceKind" | "sourceRef">): string | null {
   if (item.sourceKind !== "tool_output") return null;
   return item.sourceRef ? `Из результата инструмента (${item.sourceRef})` : "Из результата инструмента";

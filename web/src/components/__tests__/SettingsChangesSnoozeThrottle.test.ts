@@ -26,7 +26,7 @@ import {
 import ChangesTab from "../inspector/ChangesTab.svelte";
 import RightInspector from "../inspector/RightInspector.svelte";
 import SubagentTab from "../inspector/SubagentTab.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import Sidebar from "../sidebar/Sidebar.svelte";
 import {
   createMemoryStorage,

@@ -216,11 +216,13 @@ export class ComposerStore {
     };
   }
 
-  pruneSecretFiles(nodeId: string, sessionId: string, activeIds: readonly string[]): void {
+  async refreshAndPruneSecretFiles(nodeId: string, sessionId: string): Promise<void> {
+    const items = await this.secretFiles.refresh(nodeId, sessionId);
+    if (items === null) return;
     const key = sessionAddressKey(nodeId, sessionId);
     const current = this.sessionDrafts[key];
     if (!current || current.selectedSecretFileIds.length === 0) return;
-    const next = current.selectedSecretFileIds.filter((id) => activeIds.includes(id));
+    const next = current.selectedSecretFileIds.filter((id) => items.some((item) => item.id === id));
     if (next.length === current.selectedSecretFileIds.length) return;
     this.sessionDrafts[key] = {
       ...current,

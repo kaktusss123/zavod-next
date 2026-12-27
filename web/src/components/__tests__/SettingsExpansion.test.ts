@@ -23,7 +23,7 @@ import {
   mergeNodeSettingsSlices,
   RemoteNodeSettingsController,
 } from "../settings/remoteNodeSettings.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import AtlassianSection from "../sidebar/AtlassianSection.svelte";
 import SessionCard from "../sidebar/SessionCard.svelte";
 import DraftGitOptions from "../feed/DraftGitOptions.svelte";

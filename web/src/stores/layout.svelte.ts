@@ -14,7 +14,6 @@ export const READING_COLUMN_MAX_WIDTH = 832;
 export const DESKTOP_GUTTER = 26;
 export const PHONE_GUTTER = 12;
 
-export const FLOAT_RAIL_WIDTH = 284;
 export const FLOAT_RAIL_RESERVE = 308;
 export const FLOAT_MIN_LEFT_GUTTER = 28;
 export const FLOAT_MIN_STAGE_WIDTH =
@@ -206,13 +205,6 @@ export class LayoutStore {
   );
 
   centerWidth = $derived(this.stageWidth);
-
-  reservedCenterWidth = $derived.by(() => {
-    if (!this.canFloatDetails) {
-      return this.stageWidth;
-    }
-    return Math.max(0, this.stageWidth - FLOAT_RAIL_RESERVE);
-  });
 
   columnWidth = $derived.by(() => {
     const symmetricAvailable =
