@@ -257,7 +257,7 @@ describe("session change request links", () => {
       setSessionChangeRequestLink,
     });
     try {
-      view.summary.changeRequests = [primary, other];
+      view.updateSummary({ ...view.summary, changeRequests: [primary, other] });
       await flushAll();
       const projectLink = button("Отвязать org/repo #42 от сессии");
       const worktreeLink = button("Отвязать org/repo #43 от сессии");
