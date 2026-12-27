@@ -67,16 +67,16 @@ func asyncQuestionID(i int) string {
 
 // Forms can be answered out of order. Codex uses the tool call ID as the
 // message item ID. Reference it without echoing the prompts as user input.
-func asyncAnswerText(itemID string, answers map[string]map[string][]string) string {
-	lines := make([]string, len(answers))
-	for i := range lines {
-		text := strings.Join(answers[asyncQuestionID(i)]["answers"], "\n")
-		if len(lines) > 1 {
-			text = fmt.Sprintf("%d. %s", i+1, text)
-		}
-		lines[i] = text
+func asyncAnswerText(itemID string, answers map[string]map[string][]string) (string, error) {
+	ordered := make([][]string, len(answers))
+	for i := range ordered {
+		ordered[i] = answers[asyncQuestionID(i)]["answers"]
 	}
-	return fmt.Sprintf("Reply to request_user_input_async (call_id=%q)\n%s", itemID, strings.Join(lines, "\n"))
+	raw, err := json.Marshal(ordered)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Reply to request_user_input_async (call_id=%q)\n%s", itemID, raw), nil
 }
 
 func (s *Session) sendAsyncAnswer(ctx context.Context, requestID string, params turnSteerParams, guard domain.DeliveryGuard) domain.DeliveryOutcome {

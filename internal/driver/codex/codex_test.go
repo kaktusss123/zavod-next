@@ -779,8 +779,8 @@ func TestAsyncQuestionDeliveryAndTurnEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := strings.Index(string(log), `call_id=\"b\")\nyes`)
-	second := strings.Index(string(log), `call_id=\"a\")\nyes`)
+	first := strings.Index(string(log), `call_id=\"b\")\n[[\"yes\"]]`)
+	second := strings.Index(string(log), `call_id=\"a\")\n[[\"yes\"]]`)
 	if first < 0 || second <= first {
 		t.Fatalf("answers did not identify their calls in order: %s", log)
 	}

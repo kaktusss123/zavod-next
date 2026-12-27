@@ -1518,11 +1518,45 @@ func TestSessionMCPCompactResponsesAndFilters(t *testing.T) {
 		}
 	}
 
+	// A polling caller must be able to read a pending question even without new chat messages.
+	for requestID, payload := range map[string]string{
+		"ask": `{"questions":[
+			{"id":"question_1","question":"Scope?","options":["Report","Fix"],"isOther":true},
+			{"id":"question_2","question":"Note?","options":null}
+		]}`,
+		"long":         `{"questions":[{"question":"Mode?","options":[{"label":"` + strings.Repeat("Ж", 310) + `","description":"PRIVATE_METADATA"}]}]}`,
+		"secret-ask":   `{"questions":[{"id":"token","question":"PRIVATE_QUESTION","is_secret":true}]}`,
+		"secret-label": `{"questions":[{"question":"PRIVATE_PROMPT","options":["{\"isSecret\":true}"]}]}`,
+	} {
+		if _, err := st.OpenDialog(ctx, domain.Dialog{
+			RequestID: requestID, SessionID: diagCreated.Session.ID, Kind: "user_input",
+			PayloadJSON: json.RawMessage(payload),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// When messages is empty (polling past lastSeq), result preview is included in camelCase.
 	caughtUpRaw := callOK("zavod_get_session", map[string]any{
 		"sessionId": diagCreated.Session.ID,
 		"afterSeq":  defGet.NextAfterSeq,
 	})
+	var poll struct {
+		Messages       []json.RawMessage
+		PendingDialogs []struct{ RequestID, Summary string }
+	}
+	if err := json.Unmarshal([]byte(caughtUpRaw), &poll); err != nil {
+		t.Fatal(err)
+	}
+	summaries := map[string]string{}
+	for _, d := range poll.PendingDialogs {
+		summaries[d.RequestID] = d.Summary
+	}
+	if len(poll.Messages) != 0 || summaries["ask"] != "Scope?\n- Report\n- Fix\nNote?" ||
+		summaries["long"] != "Mode?\n- "+strings.Repeat("Ж", 292)+"…" ||
+		strings.Contains(caughtUpRaw, "PRIVATE_") || strings.Contains(caughtUpRaw, "question_1") {
+		t.Fatalf("unexpected question summary or leaked payload: %s", caughtUpRaw)
+	}
 	if !strings.Contains(caughtUpRaw, `"result":{"turnId":"tr-12","status":"completed","text":"reply-12"}`) {
 		t.Fatalf("empty-page zavod_get_session missing camelCase result fallback: %s", caughtUpRaw)
 	}
