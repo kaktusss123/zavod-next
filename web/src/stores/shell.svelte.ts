@@ -11,6 +11,9 @@ import { ApiError, type ZavodApi } from "../lib/api.js";
 import { isLocalNode } from "../lib/nodeIcons.js";
 import { findRemovedSessionIds } from "../lib/removedSessions.js";
 
+const PEER_STATUS_QUIET_MS = 16;
+const PEER_STATUS_MAX_WAIT_MS = 125;
+
 export interface ShellTransport {
   send(frame: WSClientFrame): boolean;
 }
@@ -79,6 +82,8 @@ export class ShellStore {
   private readonly onNodesLoaded?: () => void;
   private catalogRequest = 0;
   private appliedCatalogRequest = 0;
+  private catalogTimer: ReturnType<typeof setTimeout> | null = null;
+  private catalogDeadline = 0;
   private liveRevision = 0;
   private nextSnapshotSeq = 0;
   private readonly nodeRevisions = new SvelteMap<string, number>();
@@ -108,16 +113,53 @@ export class ShellStore {
     });
   });
 
-  async loadNodes(options?: { readonly refresh?: boolean }): Promise<void> {
+  // A reconnect repeats online status once per peer. Keep a trailing request
+  // for metadata that changed during the burst, even if the opening GET stalls.
+  private refreshAfterPeerStatus(): void {
+    const now = performance.now();
+    // The catalog includes the local node. A lone peer cannot form a burst.
+    if (!this.loadingNodes || this.catalogNodes.size <= 2 ||
+        (this.catalogTimer !== null && now >= this.catalogDeadline)) {
+      void this.loadNodes();
+      return;
+    }
+    if (this.catalogTimer === null) {
+      this.catalogDeadline = now + PEER_STATUS_MAX_WAIT_MS;
+    } else {
+      clearTimeout(this.catalogTimer);
+    }
+    // Protect capability pushes received between this status and the actual GET.
+    const revision = this.liveRevision;
+    const delay = Math.min(PEER_STATUS_QUIET_MS, this.catalogDeadline - now);
+    this.catalogTimer = setTimeout(() => void this.requestNodes(revision), delay);
+  }
+
+  private cancelScheduledCatalogRefresh(): void {
+    if (this.catalogTimer !== null) clearTimeout(this.catalogTimer);
+    this.catalogTimer = null;
+  }
+
+  destroy(): void {
+    this.cancelScheduledCatalogRefresh();
+    // Late responses must not restart quota and update checks after teardown.
+    this.appliedCatalogRequest = ++this.catalogRequest;
+    this.loadingNodes = false;
+  }
+
+  loadNodes(options?: { readonly refresh?: boolean }): Promise<void> {
+    return this.requestNodes(this.liveRevision, options?.refresh);
+  }
+
+  private async requestNodes(revision: number, refresh = false): Promise<void> {
     if (!this.api) {
       return;
     }
+    this.cancelScheduledCatalogRefresh();
     const request = ++this.catalogRequest;
-    const revision = this.liveRevision;
     this.loadingNodes = true;
     this.error = null;
     try {
-      const res = options?.refresh
+      const res = refresh
         ? await this.api.listNodes({ refresh: true })
         : await this.api.listNodes();
       if (request < this.appliedCatalogRequest) return;
@@ -193,13 +235,13 @@ export class ShellStore {
       }
       this.onNodesLoaded?.();
     } catch (err) {
-      if (request === this.catalogRequest) {
+      if (request === this.catalogRequest && this.catalogTimer === null) {
         this.appliedCatalogRequest = Math.max(this.appliedCatalogRequest, request);
         this.authRequired = err instanceof ApiError && err.status === 401;
         this.error = err instanceof Error ? err.message : "Failed to load nodes";
       }
     } finally {
-      if (request === this.catalogRequest) this.loadingNodes = false;
+      if (request === this.catalogRequest && this.catalogTimer === null) this.loadingNodes = false;
     }
   }
 
@@ -316,14 +358,10 @@ export class ShellStore {
           frame.nodeEpoch,
           epochChanged || becameOnline || epochAppeared,
         );
-        if (
-          !existing ||
-          epochChanged ||
-          epochAppeared ||
-          becameOnline ||
-          (frame.state === "online" && isRemoteNode)
-        ) {
+        if (!existing || epochChanged || epochAppeared || becameOnline) {
           void this.loadNodes();
+        } else if (frame.state === "online" && isRemoteNode) {
+          this.refreshAfterPeerStatus();
         }
         return;
       }

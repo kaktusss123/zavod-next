@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AttachmentRef,
   QueuedMessage,
@@ -2120,6 +2120,152 @@ describe("ComposerStore idempotency & dialog addressing", () => {
       '{"value":"keep-my-draft-B"}',
     );
   });
+});
+
+describe("Shell catalog refresh on reconnect", () => {
+  function catalog(peers = 2): Schemas["ListNodesResponse"] {
+    const nodes = Array.from({ length: peers }, (_, i): Schemas["NodeInfo"] => ({
+      nodeId: String(i), name: "Old", role: "node", state: "online", nodeEpoch: "e1", capabilities: [],
+    }));
+    nodes.push({ nodeId: "home", name: "Home", role: "hub", state: "online", capabilities: [] });
+    return { localNodeId: "home", nodes };
+  }
+
+  function online(shell: ShellStore, nodeId = "0", nodeEpoch = "e1") {
+    shell.handleFrame({ type: "node.status", nodeId, state: "online", nodeEpoch });
+  }
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("refreshes once after a reconnect burst, even if the opening request fails", async () => {
+    const initial = catalog(24);
+    const listNodes = vi.fn<ZavodApi["listNodes"]>()
+      .mockResolvedValueOnce(initial)
+      .mockImplementationOnce(() => new Promise((_, reject) => {
+        setTimeout(() => reject(new Error("Connection lost")), 150);
+      }))
+      .mockResolvedValue({ ...initial, nodes: initial.nodes.map(node => ({ ...node, name: "New" })) });
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+    shell.handleConnectionOpen();
+    const opening = shell.loadNodes();
+    const peers = initial.nodes.filter(node => node.role === "node");
+    for (const { nodeId } of peers) {
+      online(shell, nodeId);
+      shell.handleFrame({ type: "shell.snapshot", nodeId, nodeEpoch: "e1", seq: 5, items: [] });
+      await vi.advanceTimersByTimeAsync(3);
+    }
+    expect(listNodes).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(200);
+    await opening;
+    expect(listNodes).toHaveBeenCalledTimes(3);
+    expect(shell.error).toBeNull();
+    expect(shell.loadingNodes).toBe(false);
+    for (const { nodeId } of peers) {
+      expect(shell.getNode(nodeId)?.name).toBe("New");
+      expect(shell.isNodeCatalogConfirmed(nodeId)).toBe(true);
+      expect(shell.shellCursor[nodeId]).toEqual({ nodeEpoch: "e1", seq: 5 });
+    }
+  });
+
+  it("does not delay a single remote peer behind a catalog request", async () => {
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue(catalog(1));
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+    const opening = shell.loadNodes();
+    online(shell);
+    expect(listNodes).toHaveBeenCalledTimes(3);
+    await opening;
+  });
+
+  it("keeps live capabilities and the loading state while the next catalog is queued", async () => {
+    const listNodes = vi.fn<ZavodApi["listNodes"]>()
+      .mockResolvedValueOnce(catalog())
+      .mockRejectedValueOnce(new ApiError(401, "unauthorized", "Old request"))
+      .mockResolvedValue(catalog());
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+    const opening = shell.loadNodes();
+    online(shell);
+    shell.handleFrame({
+      type: "node.capabilities",
+      nodeId: "0",
+      capabilities: [{
+        harness: "codex", availability: "ready", models: [], permissionModes: [],
+        supportsSteer: true, supportsThinking: true, supportsNativeResume: true,
+        supportsSubagents: true, dialogAnswerMode: "protocol_acked",
+      }],
+    });
+    await opening;
+    expect(shell.loadingNodes).toBe(true);
+    expect(shell.authRequired).toBe(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(shell.loadingNodes).toBe(false);
+    expect(shell.getNodeCapabilities("0")[0]?.harness).toBe("codex");
+  });
+
+  it("issues a request within 125 ms even during continuous status updates", async () => {
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue(catalog());
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }));
+    await shell.loadNodes();
+    const opening = shell.loadNodes();
+    for (let i = 0; i < 25; i++) {
+      online(shell, String(i % 2));
+      await vi.advanceTimersByTimeAsync(5);
+    }
+    await opening;
+    expect(listNodes).toHaveBeenCalledTimes(3);
+    expect(shell.loadingNodes).toBe(false);
+  });
+
+  it("does not restart background work from a late catalog after teardown", async () => {
+    const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue(catalog());
+    const onLoaded = vi.fn();
+    const shell = new ShellStore(createFakeTransport(), createMockApi({ listNodes }), undefined, onLoaded);
+    await shell.loadNodes();
+    const opening = shell.loadNodes();
+    online(shell);
+    shell.destroy();
+    await opening;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+    expect(listNodes).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["refresh", "connection", "epoch", "destroy"])(
+    "cancels the queued request on %s",
+    async (action) => {
+      const listNodes = vi.fn<ZavodApi["listNodes"]>().mockResolvedValue(catalog());
+      const app = createAppStores({ api: createMockApi({ listNodes }) });
+      const { shell } = app;
+      await shell.loadNodes();
+      const opening = shell.loadNodes();
+      online(shell);
+      await opening;
+      expect(shell.loadingNodes).toBe(true);
+      if (action === "refresh") {
+        await shell.loadNodes({ refresh: true });
+        expect(listNodes).toHaveBeenLastCalledWith({ refresh: true });
+      } else if (action === "connection") {
+        shell.handleConnectionOpen();
+        await shell.loadNodes();
+      } else if (action === "epoch") {
+        online(shell, "0", "e2");
+        expect(listNodes).toHaveBeenCalledTimes(3);
+      } else {
+        app.destroy();
+      }
+      await vi.advanceTimersByTimeAsync(200);
+      expect(listNodes).toHaveBeenCalledTimes(action === "destroy" ? 2 : 3);
+      expect(shell.loadingNodes).toBe(false);
+      if (action === "epoch") {
+        expect(shell.getNodeEpoch("0")).toBe("e2");
+        expect(shell.isNodeCatalogConfirmed("0")).toBe(false);
+      }
+      if (action !== "destroy") app.destroy();
+    },
+  );
 });
 
 describe("Pilot session recovery", () => {

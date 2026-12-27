@@ -366,6 +366,7 @@ export function createAppStores(options?: {
       intake.destroy();
       offFrame();
       offConnect();
+      shell.destroy();
       subagentSession.close();
       inspector.destroy();
       archive.destroy();
