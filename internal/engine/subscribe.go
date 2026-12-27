@@ -15,7 +15,7 @@ func (e *Engine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, 
 		return nil, err
 	}
 	if snap.NodeID == "" || snap.NodeEpoch == "" {
-		meta, mErr := e.nodeMeta(ctx)
+		meta, mErr := e.NodeMeta(ctx)
 		if mErr != nil {
 			sub.Close()
 			return nil, mErr
@@ -42,7 +42,7 @@ func (e *Engine) SubscribeSession(ctx context.Context, sessionID, afterEpoch str
 	// Register in broker BEFORE reading SQLite so no post-commit events can be missed in the gap.
 	sub := e.broker.prepareSessionSub(sessionID, nil)
 
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		sub.Close()
 		return nil, err

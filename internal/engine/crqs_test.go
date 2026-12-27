@@ -295,8 +295,8 @@ func TestDriverSinkOnEventAutoDetectsCRQLinks(t *testing.T) {
 	t.Fatalf("expected driverSink.OnEvent to auto-detect PR #40, got %+v", got)
 }
 
-func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
-	ctx := context.Background()
+func newStreamingCRQSink(t *testing.T, sid string) (*stubSinkCRQStore, *driverSink) {
+	t.Helper()
 	st := &stubSinkCRQStore{}
 	fc := &stubForgeClient{
 		knownGH: map[string]struct{}{"github.com": {}},
@@ -336,14 +336,19 @@ func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
 	if err != nil {
 		t.Fatalf("engine.New: %v", err)
 	}
-	defer func() { _ = eng.Shutdown(ctx) }()
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 
-	sid := "sess-delta-crq"
 	rt := eng.getOrCreateRuntime(sid)
 	rt.mu.Lock()
 	rt.activeLaunchID = 1
 	rt.mu.Unlock()
-	sink := newDriverSink(eng, rt, 1)
+	return st, newDriverSink(eng, rt, 1)
+}
+
+func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
+	ctx := context.Background()
+	const sid = "sess-delta-crq"
+	st, sink := newStreamingCRQSink(t, sid)
 
 	chunk1, _ := json.Marshal(domain.MessageEventPayload{
 		Kind: domain.StreamEventKindMessage, Role: "user", Delta: true,
@@ -399,53 +404,8 @@ func TestStreamingDeltaCRQReassemblyAvoidsTruncatedPRNumber(t *testing.T) {
 
 func TestStreamingDeltaCRQInterleavedSubagentAndBufferBoundary(t *testing.T) {
 	ctx := context.Background()
-	st := &stubSinkCRQStore{}
-	fc := &stubForgeClient{
-		knownGH: map[string]struct{}{"github.com": {}},
-		byNumber: map[int]*domain.ChangeRequest{
-			40: {
-				Provider:      domain.ForgeProviderGitHub,
-				Host:          "github.com",
-				RepoPath:      "kaktusss123/zavod-next",
-				Number:        40,
-				Title:         "PR 40",
-				URL:           "https://github.com/kaktusss123/zavod-next/pull/40",
-				State:         domain.ChangeRequestStateOpen,
-				CIState:       domain.ChangeRequestCIStatePassed,
-				Source:        domain.ChangeRequestSourceEvent,
-				Authoritative: true,
-			},
-			4: {
-				Provider:      domain.ForgeProviderGitHub,
-				Host:          "github.com",
-				RepoPath:      "kaktusss123/zavod-next",
-				Number:        4,
-				Title:         "Wrong PR 4",
-				URL:           "https://github.com/kaktusss123/zavod-next/pull/4",
-				State:         domain.ChangeRequestStateClosed,
-				CIState:       domain.ChangeRequestCIStateFailed,
-				Source:        domain.ChangeRequestSourceEvent,
-				Authoritative: true,
-			},
-		},
-	}
-	eng, err := New(Config{
-		DataDir:   t.TempDir(),
-		Store:     st,
-		Workspace: stubRemoteWorkspace{},
-		Forge:     fc,
-	})
-	if err != nil {
-		t.Fatalf("engine.New: %v", err)
-	}
-	defer func() { _ = eng.Shutdown(ctx) }()
-
 	const sid = "sess-delta-interleave"
-	rt := eng.getOrCreateRuntime(sid)
-	rt.mu.Lock()
-	rt.activeLaunchID = 1
-	rt.mu.Unlock()
-	sink := newDriverSink(eng, rt, 1)
+	st, sink := newStreamingCRQSink(t, sid)
 
 	// 1. Interleaved subagent delta between root's ".../pull/4" and "0" must NOT flush root early.
 	rootChunk1, _ := json.Marshal(domain.MessageEventPayload{

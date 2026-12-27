@@ -46,10 +46,10 @@ func TestEngineNeedsRestartPausesQueueBlocksActionsAndRecoversOnRestart(t *testi
 						return domain.DeliveryOutcome{State: domain.DeliveryStateNotSent, ErrorCode: "guard_rejected", Err: err}
 					}
 				}
-				ds.stdinWrite.Add(1)
 				mu.Lock()
 				ds.sentInputs = append(ds.sentInputs, input.Text)
 				turns = append(turns, input.TurnID)
+				ds.stdinWrite.Add(1)
 				mu.Unlock()
 				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 			}
@@ -481,9 +481,9 @@ func TestEngineRestartSessionAutoResumesActiveRunningTurn(t *testing.T) {
 				return nil, err
 			}
 			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
-				ds.stdinWrite.Add(1)
 				mu.Lock()
 				ds.sentInputs = append(ds.sentInputs, input.Text)
+				ds.stdinWrite.Add(1)
 				mu.Unlock()
 				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 			}
@@ -594,9 +594,9 @@ func TestEngineRestartSessionDoesNotAutoResumeWhenWaitingInput(t *testing.T) {
 				return nil, err
 			}
 			ds.sendHook = func(_ context.Context, input domain.TurnInput, _ domain.DeliveryGuard) domain.DeliveryOutcome {
-				ds.stdinWrite.Add(1)
 				mu.Lock()
 				ds.sentInputs = append(ds.sentInputs, input.Text)
+				ds.stdinWrite.Add(1)
 				mu.Unlock()
 				return domain.DeliveryOutcome{State: domain.DeliveryStateDelivered}
 			}

@@ -60,6 +60,52 @@ func (d *discussionDriver) CompleteOnce(_ context.Context, req domain.OneShotReq
 	return "not sure", nil
 }
 
+func startTriggerModelDiscussion(t *testing.T, eng *engine.Engine, st *store.Store, chatModel *discussionDriver, title string) (string, *scriptedSession, domain.Schedule) {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
+		ExpectedVersion: 0,
+		Settings: domain.NodeSettings{
+			TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "example/luna", ThinkingLevel: "low"},
+		},
+	}); err != nil {
+		t.Fatalf("UpdateNodeSettings: %v", err)
+	}
+
+	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: title, Harness: "codex", ModelID: "gpt-5.4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	if _, _, err = st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
+		Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: reviewURL,
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "ready", Mode: domain.InputModeSend}); err != nil {
+		t.Fatal(err)
+	}
+	chat := chatModel.latestSession(id)
+	proposal := domain.ScheduleChange{Action: "propose_discussion", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"}}
+	saved, err := eng.OwnSchedules(ctx, id, &proposal)
+	if err != nil || len(saved.Rules) != 1 {
+		t.Fatalf("proposal: %v %+v", err, saved)
+	}
+	if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
+		t.Fatal(err)
+	}
+	rule := saved.Rules[0]
+	if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{
+		Action:      "accept_discussion",
+		ExpectedSeq: saved.Seq,
+		RuleID:      rule.ID,
+		Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return id, chat, rule
+}
+
 func TestDiscussionOffer(t *testing.T) {
 	for _, mode := range []string{"cancel", "work", "unknown", "early", "busy-closed", "multiple"} {
 		t.Run(mode, func(t *testing.T) {
@@ -295,47 +341,7 @@ func TestDiscussionOffer(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 
-		// Configure dedicated low-cost trigger model (pi example/luna low) on the node.
-		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
-			ExpectedVersion: 0,
-			Settings: domain.NodeSettings{
-				TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "example/luna", ThinkingLevel: "low"},
-			},
-		}); err != nil {
-			t.Fatalf("UpdateNodeSettings: %v", err)
-		}
-
-		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Review", Harness: "codex", ModelID: "gpt-5.4"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := created.Session.ID
-		if _, _, err = st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
-			Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: reviewURL,
-		}, true); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "ready", Mode: domain.InputModeSend}); err != nil {
-			t.Fatal(err)
-		}
-		chat := chatModel.latestSession(id)
-		proposal := domain.ScheduleChange{Action: "propose_discussion", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"}}
-		saved, err := eng.OwnSchedules(ctx, id, &proposal)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
-			t.Fatal(err)
-		}
-		rule := saved.Rules[0]
-		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{
-			Action:      "accept_discussion",
-			ExpectedSeq: saved.Seq,
-			RuleID:      rule.ID,
-			Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		id, chat, rule := startTriggerModelDiscussion(t, eng, st, chatModel, "Review")
 
 		// Noise reply must invoke the configured pi/luna model, never the chat's codex model.
 		source.set(domain.SourceSnapshot{
@@ -435,46 +441,7 @@ func TestDiscussionOffer(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 
-		if _, err := eng.UpdateNodeSettings(ctx, domain.UpdateNodeSettingsRequest{
-			ExpectedVersion: 0,
-			Settings: domain.NodeSettings{
-				TriggerModel: &domain.TriggerModel{Harness: "pi", ModelID: "example/luna", ThinkingLevel: "low"},
-			},
-		}); err != nil {
-			t.Fatalf("UpdateNodeSettings: %v", err)
-		}
-
-		created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Real Pi Trigger", Harness: "codex", ModelID: "gpt-5.4"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id := created.Session.ID
-		if _, _, err = st.SetSessionChangeRequestLink(ctx, id, domain.ChangeRequest{
-			Provider: domain.ForgeProviderGitHub, Host: "github.com", RepoPath: "acme/app", Number: 42, URL: reviewURL,
-		}, true); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{SessionID: id, CommandID: uuid.NewString(), Text: "ready", Mode: domain.InputModeSend}); err != nil {
-			t.Fatal(err)
-		}
-		chat := chatModel.latestSession(id)
-		proposal := domain.ScheduleChange{Action: "propose_discussion", Spec: &domain.ScheduleSpec{ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"}}
-		saved, err := eng.OwnSchedules(ctx, id, &proposal)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := chat.completeLatestTurn(ctx, "Ready"); err != nil {
-			t.Fatal(err)
-		}
-		rule := saved.Rules[0]
-		if err := acceptScheduleChangeErr(ctx, eng, id, domain.ScheduleChange{
-			Action:      "accept_discussion",
-			ExpectedSeq: saved.Seq,
-			RuleID:      rule.ID,
-			Spec:        &domain.ScheduleSpec{Discussion: "work", ReviewURL: reviewURL, Reason: "Разберу новые замечания", Condition: "code feedback"},
-		}); err != nil {
-			t.Fatal(err)
-		}
+		id, chat, rule := startTriggerModelDiscussion(t, eng, st, chatModel, "Real Pi Trigger")
 
 		// Noise comment -> real pi.Driver executes isolated one-shot RPC and returns [].
 		source.set(domain.SourceSnapshot{

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -179,6 +180,52 @@ func TestCanonicalizeAndInspectRepoAndLinkedWorktree(t *testing.T) {
 	stBroken := view.Projects[3]
 	if stBroken.Error == "" {
 		t.Fatalf("expected error on missing project, got empty")
+	}
+}
+
+func TestFileAtRefWithUnknownBlobSize(t *testing.T) {
+	repo := t.TempDir()
+	initTestRepo(t, repo)
+	body := strings.Repeat("x", 1024)
+	writeGitFixture(t, repo, "large.txt", body)
+	runGitCmd(t, repo, "add", "large.txt")
+	runGitCmd(t, repo, "commit", "-m", "exceed stream sniff buffer")
+	sha, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD:large.txt").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Only replace the tree listing. Read the actual blob from Git.
+	wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *" ls-tree "*) printf '120000 blob other 8\tlink\000100644 blob %s -\tlarge.txt\000' ;;
+  *) exec git "$@" ;;
+esac
+`, strings.TrimSpace(string(sha)))
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ins := workspace.New(t.TempDir(), workspace.WithGitBin(wrapper))
+	t.Cleanup(func() { _ = ins.Close() })
+	project, err := ins.CanonicalizeProject(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects := []domain.ProjectRef{project}
+	path := project.Name + "/large.txt"
+	file, err := ins.ReadAuthorizedFileAtRef(t.Context(), projects, path, "HEAD")
+	if err != nil || file.SizeBytes != int64(len(body)) || file.Content != body {
+		t.Fatalf("buffered read: size=%d, bytes=%d, err=%v", file.SizeBytes, len(file.Content), err)
+	}
+	stream, err := ins.OpenAuthorizedFileAtRef(t.Context(), projects, path, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Reader.Close() }()
+	got, err := io.ReadAll(stream.Reader)
+	if err != nil || stream.SizeBytes != -1 || string(got) != body {
+		t.Fatalf("streamed read: size=%d, bytes=%d, err=%v", stream.SizeBytes, len(got), err)
 	}
 }
 

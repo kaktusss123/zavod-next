@@ -306,7 +306,7 @@ func TestValidateAndNormalizeNodeSettingsExtendedSections(t *testing.T) {
 func TestBuildTitleGenerationPromptWithOptions(t *testing.T) {
 	msgs := []DialogueMessage{{Role: "user", Text: "Fix SQLite WAL checkpoint race"}}
 
-	baseSys, baseUser := BuildTitleGenerationPrompt(msgs)
+	baseSys, baseUser := BuildTitleGenerationPromptWithOptions(msgs, TitleGenerationOptions{})
 	autoSys, autoUser := BuildTitleGenerationPromptWithOptions(msgs, TitleGenerationOptions{Language: "auto"})
 	if baseSys != autoSys || baseUser != autoUser {
 		t.Fatalf("auto prompt diverged from base prompt")

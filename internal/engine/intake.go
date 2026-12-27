@@ -56,7 +56,7 @@ func (e *Engine) supportsIntake() bool {
 }
 
 func (e *Engine) validateIntakeAddress(ctx context.Context, address domain.IntakeAddress, requireCurrentEpoch bool) error {
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return err
 	}
@@ -153,16 +153,12 @@ func (e *Engine) AcceptCommand(ctx context.Context, submission domain.IntakeSubm
 		Address: submission.Address, Operation: request.Operation,
 		Fingerprint: fingerprint,
 	}
-	return e.acceptIntake(ctx, identity, func() error {
+	return e.AcceptLocalIntake(ctx, identity, func() error {
 		return e.executeIntake(ctx, &identity, request)
 	})
 }
 
 func (e *Engine) AcceptLocalIntake(ctx context.Context, identity domain.IntakeIdentity, execute func() error) (domain.IntakeReceipt, error) {
-	return e.acceptIntake(ctx, identity, execute)
-}
-
-func (e *Engine) acceptIntake(ctx context.Context, identity domain.IntakeIdentity, execute func() error) (domain.IntakeReceipt, error) {
 	if err := e.validateIntakeAddress(ctx, identity.Address, true); err != nil {
 		return domain.IntakeReceipt{}, err
 	}

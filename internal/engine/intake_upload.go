@@ -42,7 +42,7 @@ func (e *Engine) AcceptCommandUpload(ctx context.Context, req domain.IntakeUploa
 			Digest [sha256.Size]byte
 		}{req, sha256.Sum256(data)}),
 	}
-	return e.acceptIntake(ctx, identity, func() error {
+	return e.AcceptLocalIntake(ctx, identity, func() error {
 		session, err := e.store.GetSession(ctx, req.SessionID)
 		if err != nil {
 			return err
@@ -105,7 +105,7 @@ func (e *Engine) acceptCommandUploadStream(
 			Digest [sha256.Size]byte
 		}{req, digest}),
 	}
-	return e.acceptIntake(ctx, identity, func() error {
+	return e.AcceptLocalIntake(ctx, identity, func() error {
 		currentSession, err := e.store.GetSession(ctx, req.SessionID)
 		if err != nil {
 			return err
@@ -167,7 +167,7 @@ func (e *Engine) recoverIntakeUpload(ctx context.Context, pending domain.Pending
 	if !ok {
 		return e.intakeUploads.CompleteStandaloneIntake(ctx, pending.Address, domain.IntakeFailed, "workspace_unavailable")
 	}
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return err
 	}

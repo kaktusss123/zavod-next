@@ -99,7 +99,7 @@ func (e *Engine) SearchSessions(
 	if e.searchStore == nil {
 		return domain.SessionSearchResult{}, fmt.Errorf("%w: server search is not supported", domain.ErrUnsupportedCapability)
 	}
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return domain.SessionSearchResult{}, err
 	}

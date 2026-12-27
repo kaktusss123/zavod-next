@@ -209,17 +209,9 @@ func (s *Store) GetSessionDetail(ctx context.Context, sessionID string) (domain.
 			return err
 		}
 
-		projectRows, err := q.ListSessionProjects(ctx, sessionID)
+		projects, err := listSessionProjectsTx(ctx, q, sessionID)
 		if err != nil {
-			return fmt.Errorf("list session projects: %w", err)
-		}
-		projects := make([]domain.ProjectRef, 0, len(projectRows))
-		for _, r := range projectRows {
-			p, err := projectFromRow(r)
-			if err != nil {
-				return err
-			}
-			projects = append(projects, p)
+			return err
 		}
 
 		dialogRows, err := q.ListDialogsBySession(ctx, sessionID)

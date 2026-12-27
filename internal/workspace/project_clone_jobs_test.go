@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
 func TestParseGitCloneProgressLine(t *testing.T) {
@@ -289,8 +291,8 @@ func TestCloneJobManager_CancelKillsProcessTreeAndUnlocksDestination(t *testing.
 	fakeGit := filepath.Join(root, "slow-git")
 	script := fmt.Sprintf(`#!/bin/sh
 printf "Cloning into 'staging'...\n" >&2
-touch %q
 sleep 30 &
+echo $$ > %q
 wait
 `, startedMarker)
 	if err := os.WriteFile(fakeGit, []byte(script), 0o755); err != nil {
@@ -308,13 +310,25 @@ wait
 		t.Fatalf("StartCloneJob: %v", err)
 	}
 
-	// Wait until fake git starts.
+	// The shell leads the process group. Check that the child is alive too.
+	var pgid int
 	waitDeadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(waitDeadline) {
-		if _, statErr := os.Stat(startedMarker); statErr == nil {
+	for {
+		data, err := os.ReadFile(startedMarker)
+		if err == nil && len(data) > 0 {
+			pgid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+			if err != nil || pgid <= 0 {
+				t.Fatalf("invalid git process group %q", data)
+			}
 			break
 		}
+		if time.Now().After(waitDeadline) {
+			t.Fatalf("fake git did not start a child process: %v", err)
+		}
 		time.Sleep(15 * time.Millisecond)
+	}
+	if alive, err := process.GroupAlive(pgid, pgid); err != nil || !alive {
+		t.Fatalf("git child in group %d before cancellation: alive=%t, err=%v", pgid, alive, err)
 	}
 
 	// Duplicate clone to same destination returns ErrConflict.
@@ -331,6 +345,12 @@ wait
 	}
 	if cancelled.State != domain.ProjectCloneStateCancelled {
 		t.Fatalf("cancelled.State = %q, want cancelled", cancelled.State)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := process.WaitGroupExit(ctx, pgid); err != nil {
+		t.Fatalf("waiting for git process group %d after cancellation: %v", pgid, err)
 	}
 
 	// Destination and staging directories must not remain.

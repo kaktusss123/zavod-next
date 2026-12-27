@@ -92,25 +92,8 @@ func (s *Store) CommitForkedSession(
 			return mapSQLiteErr(err, "init forked session result projection")
 		}
 
-		for _, p := range cmd.Projects {
-			addedAt := p.AddedAt
-			if addedAt.IsZero() {
-				addedAt = now
-			}
-			kind := p.Kind
-			if kind == "" {
-				kind = domain.ProjectKindDir
-			}
-			if err := q.InsertSessionProject(ctx, db.InsertSessionProjectParams{
-				SessionID:       sessionID,
-				Name:            p.Name,
-				CanonicalPath:   p.CanonicalPath,
-				Kind:            string(kind),
-				AgentKitTaskRef: p.AgentKitTaskRef,
-				AddedAt:         formatTime(addedAt),
-			}); err != nil {
-				return mapSQLiteErr(err, "insert forked session project")
-			}
+		if err := insertSessionProjects(ctx, q, sessionID, cmd.Projects, now); err != nil {
+			return mapSQLiteErr(err, "insert forked session project")
 		}
 
 		if cmd.Task != nil {

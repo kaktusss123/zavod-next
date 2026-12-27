@@ -106,15 +106,6 @@ func (s *Store) StorageStats(ctx context.Context) (SQLiteStorageStats, error) {
 	return st, nil
 }
 
-// StartBackgroundHistoryCompaction starts the background storage maintenance
-// worker with default settings (30-day cold archive, 5-minute idle VACUUM).
-func (s *Store) StartBackgroundHistoryCompaction(ctx context.Context) {
-	s.StartBackgroundStorageMaintenance(ctx, StorageMaintenanceConfig{
-		ColdArchiveAge:  DefaultColdArchiveAge,
-		IdleVacuumDelay: DefaultIdleVacuumDelay,
-	})
-}
-
 // StartBackgroundStorageMaintenance starts a single low-priority background
 // worker that seals quiescent session histories into zstd chunks, prunes sealed
 // stream_events, applies cold archival, and reclaims freed SQLite pages

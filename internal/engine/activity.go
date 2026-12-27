@@ -12,7 +12,7 @@ func (e *Engine) NodeActivity(ctx context.Context) (domain.NodeActivity, error) 
 	if e.isAdmissionClosed() {
 		return domain.NodeActivity{}, fmt.Errorf("engine is shutting down")
 	}
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return domain.NodeActivity{}, err
 	}

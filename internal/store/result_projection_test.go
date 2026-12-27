@@ -308,7 +308,7 @@ func TestResultProjectionRebuildParityAcrossPagesAndReceipts(t *testing.T) {
 	var smallPageState resultProjection
 	if err := st.withReaderTx(ctx, func(q *db.Queries) error {
 		var err error
-		smallPageState, err = rebuildSessionResultProjectionTx(ctx, q, sid, 3)
+		smallPageState, err = advanceSessionResultProjectionTx(ctx, q, sid, resultProjection{}, 3)
 		return err
 	}); err != nil {
 		t.Fatal(err)

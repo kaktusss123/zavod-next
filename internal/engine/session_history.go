@@ -82,7 +82,7 @@ func (e *Engine) StreamSessionHistory(ctx context.Context, sessionID, afterEpoch
 			NodeEpoch:    header.NodeEpoch,
 			ResyncReason: reason,
 		}
-		if meta, mErr := e.nodeMeta(ctx); mErr == nil {
+		if meta, mErr := e.NodeMeta(ctx); mErr == nil {
 			init.NodeID = meta.NodeID
 			if init.NodeEpoch == "" {
 				init.NodeEpoch = meta.NodeEpoch

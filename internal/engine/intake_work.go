@@ -93,7 +93,7 @@ func (e *Engine) recoverIntakeWork(ctx context.Context) error {
 }
 
 func (e *Engine) recoverIntakeInput(ctx context.Context, p domain.PendingIntake) {
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil || meta.NodeID != p.Address.NodeID || meta.NodeEpoch != p.Address.NodeEpoch || !p.TargetCurrent || p.WritePossible {
 		e.finishUnsentIntake(p.AttemptID, "target_superseded")
 		return
@@ -172,7 +172,7 @@ func (e *Engine) recoverIntakeRestart(ctx context.Context, p domain.PendingIntak
 	if p.WritePossible {
 		return e.intakeRecovery.CompleteStandaloneIntake(ctx, p.Address, domain.IntakeUncertain, "restart_may_have_started")
 	}
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return err
 	}
@@ -198,7 +198,7 @@ func (e *Engine) recoverIntakeOnStart(ctx context.Context) error {
 }
 
 func (e *Engine) reconcileClaimedQueue(ctx context.Context, command domain.PendingIntake) error {
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return err
 	}
