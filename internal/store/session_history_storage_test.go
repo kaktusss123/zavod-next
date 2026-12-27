@@ -1844,6 +1844,9 @@ func TestStoreSetColdArchiveAgeAndNodeStorageStats(t *testing.T) {
 		t.Fatalf("disabled cold archive compacted %d sessions (err=%v), want 0", n, err)
 	}
 
+	// The startup sweep must not race the manual pass for the same session.
+	s.stopBackgroundHistoryCompaction()
+
 	// Re-enabling with 2d threshold compacts the 5-day-old archived session.
 	s.SetColdArchiveAge(2 * 24 * time.Hour)
 	if n, err := s.CompactColdArchiveSessions(ctx); err != nil || n != 1 {
