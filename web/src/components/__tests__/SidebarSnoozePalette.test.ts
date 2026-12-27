@@ -1,4 +1,4 @@
-import { flushSync, mount, tick, unmount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, SessionSummary } from "../../gen/client.js";
 import { ApiError } from "../../lib/api.js";
@@ -14,6 +14,9 @@ import {
   flushAll,
   makeSession,
 } from "./shellFixtures.js";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
+
+const flushFake = createMicrotaskFlusher(4);
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -33,15 +36,6 @@ function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
     updatedAt: "2026-12-10T00:00:00Z",
     ...overrides,
   };
-}
-
-async function flushFake(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 4; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
 }
 
 function dispatchPointer(

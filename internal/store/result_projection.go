@@ -90,15 +90,6 @@ func (s *Store) backfillSessionResults(ctx context.Context) error {
 	})
 }
 
-func rebuildSessionResultProjectionTx(
-	ctx context.Context,
-	q *db.Queries,
-	sessionID string,
-	pageSize int,
-) (resultProjection, error) {
-	return advanceSessionResultProjectionTx(ctx, q, sessionID, resultProjection{}, pageSize)
-}
-
 func advanceSessionResultProjectionTx(
 	ctx context.Context,
 	q *db.Queries,
@@ -106,9 +97,6 @@ func advanceSessionResultProjectionTx(
 	state resultProjection,
 	pageSize int,
 ) (resultProjection, error) {
-	if pageSize <= 0 {
-		pageSize = defaultResultRebuildPageSize
-	}
 	rootID := rootStreamID(sessionID)
 	afterSeq := state.LastProcessedSeq
 

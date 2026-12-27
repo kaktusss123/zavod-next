@@ -23,7 +23,7 @@ const (
 	DefaultAPIBaseURL = "https://api.github.com"
 
 	maxMetadataBytes    = 1 << 20   // 1 MiB for release-meta.json / SHA256SUMS
-	maxReleaseListBytes = 4 << 20   // 4 MiB for /releases?per_page=30 fallback list
+	maxReleaseListBytes = 4 << 20   // 4 MiB per fallback release page
 	maxBinaryBytes      = 256 << 20 // 256 MiB safety cap for executable download
 	ghTokenTimeout      = 2 * time.Second
 )
@@ -292,70 +292,69 @@ func (g *githubClient) findLatestStableFromList(
 	if base == "" || repo == "" {
 		return githubRelease{}, false, fmt.Errorf("invalid update repository configuration")
 	}
-	endpoint := base + "/repos/" + repo + "/releases?per_page=30"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return githubRelease{}, false, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "zavod-updater")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-
-	resp, err := g.metaClient.Do(req)
-	if err != nil {
-		return githubRelease{}, false, fmt.Errorf("list GitHub releases: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return githubRelease{}, false, formatGitHubHTTPError(resp)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseListBytes+1))
-	if err != nil {
-		return githubRelease{}, false, fmt.Errorf("read GitHub releases list: %w", err)
-	}
-	if len(body) > maxReleaseListBytes {
-		return githubRelease{}, false, fmt.Errorf("GitHub releases list exceeds size limit")
-	}
-
-	var releases []githubRelease
-	if err := json.Unmarshal(body, &releases); err != nil {
-		return githubRelease{}, false, fmt.Errorf("decode GitHub releases list JSON: %w", err)
-	}
-
 	var (
 		best    githubRelease
 		bestVer StableVersion
 		found   bool
 	)
-	for _, cand := range releases {
-		if cand.Draft || cand.Prerelease {
-			continue
+	// Use GitHub's page numbers on the configured origin. Never forward a token to a Link URL.
+	for page := 1; ; page++ {
+		endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=30&page=%d", base, repo, page)
+		releases, more, err := g.releasePage(ctx, endpoint, token)
+		if err != nil {
+			return githubRelease{}, false, err
 		}
-		v, ok := ParseStableVersion(cand.TagName)
-		if !ok {
-			continue
+		for _, cand := range releases {
+			if cand.Draft || cand.Prerelease {
+				continue
+			}
+			v, ok := ParseStableVersion(cand.TagName)
+			if !ok {
+				continue
+			}
+			if !found || CompareStableVersions(v, bestVer) > 0 {
+				best = cand
+				bestVer = v
+				found = true
+			}
 		}
-		if !found || CompareStableVersions(v, bestVer) > 0 {
-			best = cand
-			bestVer = v
-			found = true
+
+		if !more {
+			return best, found, nil
 		}
 	}
-	return best, found, nil
 }
 
-func (g *githubClient) getReleaseJSON(
-	ctx context.Context,
-	endpoint, token, etag string,
-) (githubRelease, string, bool, error) {
+func (g *githubClient) releasePage(ctx context.Context, endpoint, token string) ([]githubRelease, bool, error) {
+	resp, err := g.requestRelease(ctx, endpoint, token, "")
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, formatGitHubHTTPError(resp)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReleaseListBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("read GitHub releases list: %w", err)
+	}
+	if len(body) > maxReleaseListBytes {
+		return nil, false, fmt.Errorf("GitHub releases list exceeds size limit")
+	}
+
+	var releases []githubRelease
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return nil, false, fmt.Errorf("decode GitHub releases list JSON: %w", err)
+	}
+
+	return releases, strings.Contains(resp.Header.Get("Link"), `rel="next"`), nil
+}
+
+func (g *githubClient) requestRelease(ctx context.Context, endpoint, token, etag string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return githubRelease{}, etag, false, err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "zavod-updater")
@@ -369,7 +368,18 @@ func (g *githubClient) getReleaseJSON(
 
 	resp, err := g.metaClient.Do(req)
 	if err != nil {
-		return githubRelease{}, etag, false, fmt.Errorf("query GitHub releases: %w", err)
+		return nil, fmt.Errorf("query GitHub releases: %w", err)
+	}
+	return resp, nil
+}
+
+func (g *githubClient) getReleaseJSON(
+	ctx context.Context,
+	endpoint, token, etag string,
+) (githubRelease, string, bool, error) {
+	resp, err := g.requestRelease(ctx, endpoint, token, etag)
+	if err != nil {
+		return githubRelease{}, etag, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 

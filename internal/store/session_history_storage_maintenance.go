@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -103,15 +104,6 @@ func (s *Store) StorageStats(ctx context.Context) (SQLiteStorageStats, error) {
 		return st, fmt.Errorf("read auto_vacuum: %w", err)
 	}
 	return st, nil
-}
-
-// StartBackgroundHistoryCompaction starts the background storage maintenance
-// worker with default settings (30-day cold archive, 5-minute idle VACUUM).
-func (s *Store) StartBackgroundHistoryCompaction(ctx context.Context) {
-	s.StartBackgroundStorageMaintenance(ctx, StorageMaintenanceConfig{
-		ColdArchiveAge:  DefaultColdArchiveAge,
-		IdleVacuumDelay: DefaultIdleVacuumDelay,
-	})
 }
 
 // StartBackgroundStorageMaintenance starts a single low-priority background
@@ -426,6 +418,9 @@ FROM ancestors a
 JOIN sessions s ON s.id = a.id
 WHERE a.parent_id = ''
 LIMIT 1`, sessionID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, mapSQLiteErr(err, "lookup root archived_at")
 	}
@@ -461,7 +456,7 @@ func (s *Store) compactColdArchiveSession(ctx context.Context, sessionID string,
 	rootArchivedAt, err := s.effectiveRootArchivedAtTx(ctx, tx, sessionID)
 	if err != nil || rootArchivedAt == nil || rootArchivedAt.After(cutoff) {
 		_ = tx.Rollback()
-		return false, nil
+		return false, err
 	}
 	secrets, err := s.loadSecretProjectionTx(ctx, db.New(tx), sessionID, true)
 	if err != nil {
@@ -555,7 +550,7 @@ ORDER BY block_seq ASC`, sessionID)
 		}
 		stillArchived, err := s.effectiveRootArchivedAtTx(ctx, wtx, sessionID)
 		if err != nil || stillArchived == nil || stillArchived.After(cutoff) {
-			return false, nil
+			return false, err
 		}
 		// Abort if any secret mark changed concurrently so a late secret redaction
 		// in tier=0 can never be overwritten with stale unredacted data.

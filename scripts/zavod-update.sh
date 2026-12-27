@@ -237,11 +237,11 @@ else
     if [[ "$channel" == "edge" ]]; then
         tag="edge"
     else
-        releases_json="$(GH_PROMPT_DISABLED=1 gh api "repos/$repo/releases?per_page=30")" || fail "Could not query releases for $repo"
+        releases_json="$(GH_PROMPT_DISABLED=1 gh api "repos/$repo/releases?per_page=30" --paginate)" || fail "Could not query releases for $repo"
         best_stable="$(printf '%s\n' "$releases_json" | jq -ers '
-            select(length == 1) | .[0] | select(type == "array")
+            select(length > 0 and all(.[]; type == "array"))
             | [
-                .[]
+                .[][]
                 | select((.draft // false) == false and (.prerelease // false) == false)
                 | select((.tag_name | type == "string") and (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))
                 | {

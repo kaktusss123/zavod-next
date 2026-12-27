@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas, SessionSummary } from "../../gen/client.js";
 import ForgeIntegrationsSection from "../sidebar/ForgeIntegrationsSection.svelte";
 import SessionCard from "../sidebar/SessionCard.svelte";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
+
+const flushMicrotasks = createMicrotaskFlusher(6);
 
 const mounted: Array<{ component: Record<string, unknown>; host: HTMLElement }> = [];
 
@@ -20,15 +23,6 @@ afterEach(() => {
   }
   document.body.innerHTML = "";
 });
-
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 6; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
-}
 
 function makeSessionSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {

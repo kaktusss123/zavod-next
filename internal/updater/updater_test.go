@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -275,9 +276,9 @@ func TestEdgeChannelCheckETagAndTokenRouting(t *testing.T) {
 		t.Fatalf("initial NextCheckAt = %v, want %v", initialNext, wantNext)
 	}
 
-	st, err := svc.CheckNow(context.Background())
+	st, err := svc.CheckForUpdates(context.Background())
 	if err != nil {
-		t.Fatalf("CheckNow 1: %v", err)
+		t.Fatalf("CheckForUpdates 1: %v", err)
 	}
 	if st.Channel != domain.UpdateChannelEdge || st.State != domain.UpdateStateAvailable || !st.CanSelfUpdate {
 		t.Fatalf("status 1 = %+v", st)
@@ -295,14 +296,14 @@ func TestEdgeChannelCheckETagAndTokenRouting(t *testing.T) {
 		t.Fatalf("unauthenticated Authorization = %q, want empty", gotAuth)
 	}
 	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(wantNext) {
-		t.Fatalf("CheckNow altered NextCheckAt: got %v, want %v", st.NextCheckAt, wantNext)
+		t.Fatalf("CheckForUpdates altered NextCheckAt: got %v, want %v", st.NextCheckAt, wantNext)
 	}
 
 	// 2nd check hits ETag 304 and MUST NOT re-download release-meta.json.
 	clock.Set(time.Date(2026, 6, 1, 12, 20, 0, 0, time.UTC))
-	st2, err := svc.CheckNow(context.Background())
+	st2, err := svc.CheckForUpdates(context.Background())
 	if err != nil {
-		t.Fatalf("CheckNow 2: %v", err)
+		t.Fatalf("CheckForUpdates 2: %v", err)
 	}
 	if st2.State != domain.UpdateStateAvailable || st2.Available == nil || st2.Available.Commit != commitNew {
 		t.Fatalf("status 2 after 304 = %+v", st2)
@@ -314,7 +315,7 @@ func TestEdgeChannelCheckETagAndTokenRouting(t *testing.T) {
 		t.Fatalf("metaReqs = %d, want 1 (304 must preserve cached release-meta)", metaReqs.Load())
 	}
 	if st2.NextCheckAt == nil || !st2.NextCheckAt.Equal(wantNext) {
-		t.Fatalf("CheckNow 2 altered NextCheckAt: got %v, want %v", st2.NextCheckAt, wantNext)
+		t.Fatalf("CheckForUpdates 2 altered NextCheckAt: got %v, want %v", st2.NextCheckAt, wantNext)
 	}
 
 	// 2. Authenticated uses API asset URL with Bearer token and application/octet-stream.
@@ -335,9 +336,9 @@ func TestEdgeChannelCheckETagAndTokenRouting(t *testing.T) {
 	})
 	defer func() { _ = svcAuth.Close() }()
 
-	stAuth, err := svcAuth.CheckNow(context.Background())
+	stAuth, err := svcAuth.CheckForUpdates(context.Background())
 	if err != nil {
-		t.Fatalf("CheckNow auth: %v", err)
+		t.Fatalf("CheckForUpdates auth: %v", err)
 	}
 	if stAuth.State != domain.UpdateStateIdle || stAuth.Available != nil {
 		t.Fatalf("same-commit edge status = %+v, want idle with nil available", stAuth)
@@ -418,37 +419,65 @@ func TestStableChannelSemverAndPrereleaseRejection(t *testing.T) {
 
 	// Higher version -> available.
 	setRelease("v1.3.0", false, false)
-	st, err := newStable("v1.2.3").CheckNow(context.Background())
+	st, err := newStable("v1.2.3").CheckForUpdates(context.Background())
 	if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Tag != "v1.3.0" {
 		t.Fatalf("upgrade check = (%+v, %v), want available v1.3.0", st, err)
 	}
 
 	// Equal version -> idle (not available).
 	setRelease("v1.2.3", false, false)
-	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	st, err = newStable("v1.2.3").CheckForUpdates(context.Background())
 	if err != nil || st.State != domain.UpdateStateIdle || st.Available != nil {
 		t.Fatalf("equal check = (%+v, %v), want idle", st, err)
 	}
 
 	// Lower version (downgrade) -> idle (not available).
 	setRelease("v1.2.2", false, false)
-	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	st, err = newStable("v1.2.3").CheckForUpdates(context.Background())
 	if err != nil || st.State != domain.UpdateStateIdle || st.Available != nil {
 		t.Fatalf("downgrade check = (%+v, %v), want idle", st, err)
 	}
 
 	// Prerelease flag -> rejected (error, not available).
 	setRelease("v1.4.0", false, true)
-	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	st, err = newStable("v1.2.3").CheckForUpdates(context.Background())
 	if err != nil || st.State != domain.UpdateStateError || st.Available != nil {
 		t.Fatalf("prerelease check = (%+v, %v), want error", st, err)
 	}
 
 	// Prerelease suffix tag with no valid stable fallback -> rejected.
 	setRelease("v1.4.0-rc.1", false, false)
-	st, err = newStable("v1.2.3").CheckNow(context.Background())
+	st, err = newStable("v1.2.3").CheckForUpdates(context.Background())
 	if err != nil || st.State != domain.UpdateStateError || st.Available != nil {
 		t.Fatalf("rc-tag check = (%+v, %v), want error", st, err)
+	}
+}
+
+func TestStableFallbackChecksAllReleasePages(t *testing.T) {
+	t.Parallel()
+	client, base := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "api.example.test" || r.URL.Path != "/repos/org/repo/releases" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Errorf("unexpected release request to %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Query().Get("page") {
+		case "", "1":
+			w.Header().Set("Link", `<https://api.example.test/repos/org/repo/releases?page=2>; rel="next"`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v3.0.0","prerelease":true},{"tag_name":"v1.9.8"}]`)
+		case "2":
+			w.Header().Set("Link", `<https://api.example.test/repos/org/repo/releases?page=3>; rel="next"`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.10.0"}]`)
+		case "3":
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.9.9"},{"tag_name":"v2.0.0","draft":true}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	g := githubClient{apiBaseURL: base, repo: "org/repo", metaClient: client}
+	got, found, err := g.findLatestStableFromList(t.Context(), "test")
+	if err != nil || !found || got.TagName != "v1.10.0" {
+		t.Fatalf("stable fallback = %q, %v, %v", got.TagName, found, err)
 	}
 }
 
@@ -542,7 +571,7 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 
 	// Older stable node discovers v1.3.0 despite v1.4.0-rc.1 sitting at /releases/latest.
 	svc123 := newStable("v1.2.3")
-	st, err := svc123.CheckNow(context.Background())
+	st, err := svc123.CheckForUpdates(context.Background())
 	if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Tag != "v1.3.0" {
 		t.Fatalf("fallback upgrade check = (%+v, %v), want available v1.3.0", st, err)
 	}
@@ -551,7 +580,7 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 	}
 
 	// Second check on the same service must NOT send stale /releases/latest ETag ("etag-rc1").
-	st2, err := svc123.CheckNow(context.Background())
+	st2, err := svc123.CheckForUpdates(context.Background())
 	if err != nil || st2.State != domain.UpdateStateAvailable || st2.Available == nil || st2.Available.Tag != "v1.3.0" {
 		t.Fatalf("second fallback check = (%+v, %v), want available v1.3.0", st2, err)
 	}
@@ -563,14 +592,14 @@ func TestStableChannelFallsBackToReleaseListWhenLatestIsPrereleaseTag(t *testing
 	}
 
 	// Already on v1.3.0 -> stays idle (no error state).
-	stSame, err := newStable("v1.3.0").CheckNow(context.Background())
+	stSame, err := newStable("v1.3.0").CheckForUpdates(context.Background())
 	if err != nil || stSame.State != domain.UpdateStateIdle || stSame.Available != nil {
 		t.Fatalf("fallback same-version check = (%+v, %v), want idle", stSame, err)
 	}
 
 	// Non-404 error from /releases fallback surfaces directly instead of being masked.
 	listFailStatus.Store(http.StatusInternalServerError)
-	stErr, err := newStable("v1.2.3").CheckNow(context.Background())
+	stErr, err := newStable("v1.2.3").CheckForUpdates(context.Background())
 	if err != nil || stErr.State != domain.UpdateStateError || !strings.Contains(stErr.LastError, "HTTP 500") {
 		t.Fatalf("fallback HTTP 500 check = (%+v, %v), want error mentioning HTTP 500", stErr, err)
 	}
@@ -631,8 +660,8 @@ func TestScheduleSleepWakeCatchupAndForceCheckPreservesSchedule(t *testing.T) {
 
 	// Manual force check at 12:25:00Z MUST NOT alter NextCheckAt.
 	clock.Set(time.Date(2026, 6, 1, 12, 25, 0, 0, time.UTC))
-	if _, err := svc.CheckNow(ctx); err != nil {
-		t.Fatalf("CheckNow: %v", err)
+	if _, err := svc.CheckForUpdates(ctx); err != nil {
+		t.Fatalf("CheckForUpdates: %v", err)
 	}
 	st = mustStatus(t, svc)
 	if st.NextCheckAt == nil || !st.NextCheckAt.Equal(want1230) {
@@ -700,7 +729,7 @@ func TestSingleFlightCheckDeduplication(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx], errs[idx] = svc.CheckNow(context.Background())
+			results[idx], errs[idx] = svc.CheckForUpdates(context.Background())
 		}(i)
 	}
 
@@ -709,7 +738,7 @@ func TestSingleFlightCheckDeduplication(t *testing.T) {
 	wg.Wait()
 
 	if reqCount.Load() != 1 {
-		t.Fatalf("expected exactly 1 upstream request for 5 concurrent CheckNow calls, got %d", reqCount.Load())
+		t.Fatalf("expected exactly 1 upstream request for 5 concurrent CheckForUpdates calls, got %d", reqCount.Load())
 	}
 	for i := range 5 {
 		if errs[i] != nil || results[i].State != domain.UpdateStateAvailable {
@@ -852,8 +881,8 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		}
 		defer sub.Close()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
-			t.Fatalf("CheckNow: %v", err)
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
+			t.Fatalf("CheckForUpdates: %v", err)
 		}
 		applyStatus, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{})
 		if err != nil {
@@ -922,7 +951,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		})
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
@@ -964,7 +993,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		})
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
@@ -1007,7 +1036,7 @@ func TestApplyUpdateSuccessSHA256MismatchVerifierMismatchAndLockContention(t *te
 		})
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
@@ -1456,9 +1485,9 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 	mu.Lock()
 	hasStable = true
 	mu.Unlock()
-	stDown, err := svc.CheckNow(context.Background())
+	stDown, err := svc.CheckForUpdates(context.Background())
 	if err != nil {
-		t.Fatalf("CheckNow(older stable): %v", err)
+		t.Fatalf("CheckForUpdates(older stable): %v", err)
 	}
 	if stDown.State != domain.UpdateStateIdle || stDown.NoStableReleases || stDown.Available == nil || !stDown.Available.IsDowngrade {
 		t.Fatalf("older stable status = %+v, want idle + available.isDowngrade=true", stDown)
@@ -1607,9 +1636,9 @@ func TestSetUpdateChannelPersistenceNoStableAndDowngradeSchemaGuard(t *testing.T
 	mu.Unlock()
 	svcForward := newSvc()
 	defer func() { _ = svcForward.Close() }()
-	stForward, err := svcForward.CheckNow(context.Background())
+	stForward, err := svcForward.CheckForUpdates(context.Background())
 	if err != nil {
-		t.Fatalf("CheckNow(newer stable): %v", err)
+		t.Fatalf("CheckForUpdates(newer stable): %v", err)
 	}
 	if stForward.State != domain.UpdateStateAvailable || stForward.Available == nil || stForward.Available.IsDowngrade {
 		t.Fatalf("newer stable status = %+v, want available + isDowngrade=false", stForward)
@@ -1700,9 +1729,9 @@ func TestStableChannelErrorsNotMisclassifiedAsNoStableReleases(t *testing.T) {
 			})
 			defer func() { _ = svc.Close() }()
 
-			st, err := svc.CheckNow(context.Background())
+			st, err := svc.CheckForUpdates(context.Background())
 			if err != nil {
-				t.Fatalf("CheckNow: %v", err)
+				t.Fatalf("CheckForUpdates: %v", err)
 			}
 			if st.State != domain.UpdateStateError || st.NoStableReleases {
 				t.Fatalf("status = %+v, want state=error and noStableReleases=false", st)
@@ -1893,9 +1922,9 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		defer func() { _ = svc.Close() }()
 
 		// 1. Check caches v1 (commitNew) with old numeric asset IDs (/api/assets/v1/*).
-		st, err := svc.CheckNow(context.Background())
+		st, err := svc.CheckForUpdates(context.Background())
 		if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Commit != commitNew {
-			t.Fatalf("CheckNow v1 = (%+v, %v), want available %s", st, err, commitNew)
+			t.Fatalf("CheckForUpdates v1 = (%+v, %v), want available %s", st, err, commitNew)
 		}
 
 		// 2. CI clobbers edge to v2 (commitNext): /api/assets/v1/* now return 404.
@@ -2010,8 +2039,8 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		svc.retryDelay = -1
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
-			t.Fatalf("CheckNow: %v", err)
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
+			t.Fatalf("CheckForUpdates: %v", err)
 		}
 		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
 			t.Fatalf("ApplyUpdate: %v", err)
@@ -2108,8 +2137,8 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		svc.retryDelay = -1
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
-			t.Fatalf("CheckNow: %v", err)
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
+			t.Fatalf("CheckForUpdates: %v", err)
 		}
 		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
 			t.Fatalf("ApplyUpdate: %v", err)
@@ -2125,7 +2154,7 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		}
 	})
 
-	t.Run("transient 404 during CheckNow retries cleanly and persistent 404 avoids duplicate prefix", func(t *testing.T) {
+	t.Run("transient 404 during CheckForUpdates retries cleanly and persistent 404 avoids duplicate prefix", func(t *testing.T) {
 		t.Parallel()
 
 		var (
@@ -2173,16 +2202,16 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		defer func() { _ = svc.Close() }()
 
 		// 1st call hits 404 once and recovers on retry.
-		st, err := svc.CheckNow(context.Background())
+		st, err := svc.CheckForUpdates(context.Background())
 		if err != nil || st.State != domain.UpdateStateAvailable || st.Available == nil || st.Available.Commit != commitNew {
-			t.Fatalf("CheckNow transient recovery = (%+v, %v), want available %s", st, err, commitNew)
+			t.Fatalf("CheckForUpdates transient recovery = (%+v, %v), want available %s", st, err, commitNew)
 		}
 
 		// Persistent 404 formats cleanly without duplicated "download release-meta.json:" prefix.
 		failAll.Store(true)
-		stErr, err := svc.CheckNow(context.Background())
+		stErr, err := svc.CheckForUpdates(context.Background())
 		if err != nil || stErr.State != domain.UpdateStateError {
-			t.Fatalf("CheckNow persistent 404 = (%+v, %v), want error", stErr, err)
+			t.Fatalf("CheckForUpdates persistent 404 = (%+v, %v), want error", stErr, err)
 		}
 		if stErr.LastError != "download release-meta.json: HTTP 404" {
 			t.Fatalf("LastError = %q, want exact %q", stErr.LastError, "download release-meta.json: HTTP 404")
@@ -2272,8 +2301,8 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		svc.retryDelay = -1
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
-			t.Fatalf("CheckNow: %v", err)
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
+			t.Fatalf("CheckForUpdates: %v", err)
 		}
 		if _, err := svc.ApplyUpdate(context.Background(), domain.ApplyUpdateOptions{}); err != nil {
 			t.Fatalf("ApplyUpdate 1: %v", err)
@@ -2363,8 +2392,8 @@ func TestRollingEdgeClobberRecoveryAndCacheInvalidation(t *testing.T) {
 		svc.retryDelay = -1
 		defer func() { _ = svc.Close() }()
 
-		if _, err := svc.CheckNow(context.Background()); err != nil {
-			t.Fatalf("CheckNow: %v", err)
+		if _, err := svc.CheckForUpdates(context.Background()); err != nil {
+			t.Fatalf("CheckForUpdates: %v", err)
 		}
 		mu.Lock()
 		commit = commitOld

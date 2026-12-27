@@ -695,7 +695,7 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 
 	// Start stateless shell stream over the tunnel (never persisted locally).
 	if err := pc.writeEnvelope(ctx, Envelope{Type: FrameSubShellStart, ID: "shell"}); err != nil {
-		pc.closeWithReason(websocket.StatusInternalError, "shell sub start failed", true)
+		pc.closeWithReason(websocket.StatusInternalError, "shell sub start failed")
 		return
 	}
 
@@ -706,7 +706,7 @@ func (h *Hub) servePeerConn(ctx context.Context, conn *websocket.Conn, peerRecor
 	}()
 
 	_ = pc.readLoop()
-	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
+	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed")
 	<-pingDone
 	pc.responderWG.Wait()
 }
@@ -799,7 +799,7 @@ func (h *Hub) serveOutboundConn(
 	})
 
 	if err := pc.writeEnvelope(pc.ctx, Envelope{Type: FrameSubShellStart, ID: "shell"}); err != nil {
-		pc.closeWithReason(websocket.StatusInternalError, "shell sub start failed", true)
+		pc.closeWithReason(websocket.StatusInternalError, "shell sub start failed")
 		return err
 	}
 
@@ -810,7 +810,7 @@ func (h *Hub) serveOutboundConn(
 	}()
 
 	readErr := pc.readLoop()
-	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed", true)
+	pc.closeWithReason(websocket.StatusNormalClosure, "tunnel closed")
 	<-pingDone
 	pc.responderWG.Wait()
 

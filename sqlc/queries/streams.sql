@@ -234,28 +234,6 @@ WHERE se.stream_id = sqlc.arg(stream_id)
       AND COALESCE(json_extract(se.payload_json, '$.childStreamId'), '') <> ''
   ELSE 0 END;
 
--- name: ListStreamEventsBySession :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
-       secret_tool_call_id, secret_uncertain_after_seq
-FROM stream_events
-WHERE session_id = ?
-ORDER BY seq ASC;
-
--- name: ListStreamEventsAfter :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
-       secret_tool_call_id, secret_uncertain_after_seq
-FROM stream_events
-WHERE session_id = ? AND seq > ?
-ORDER BY seq ASC;
-
--- name: ListStreamEventsAfterLimit :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
-       secret_tool_call_id, secret_uncertain_after_seq
-FROM stream_events
-WHERE session_id = ? AND seq > ?
-ORDER BY seq ASC
-LIMIT ?;
-
 -- name: HasSessionOrQueueEventsAfter :one
 SELECT CAST(
     CASE WHEN EXISTS (

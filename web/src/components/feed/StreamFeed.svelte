@@ -12,6 +12,7 @@
     StreamEvent,
   } from "../../gen/client.js";
   import { withAncestorStreamId } from "../../lib/childVerdict.js";
+  import { prefersReducedMotion } from "../../lib/composerGlide.js";
   import {
     buildHandoffTransition,
     computeEffectiveSettingsTransition,
@@ -194,7 +195,7 @@
 
   let wrapperEl = $state<HTMLDivElement | null>(null);
   let scrollEl = $state<HTMLDivElement | null>(null);
-  let virtualList = $state<VirtualListHandle | null>(null);
+  let virtualList = $state<Required<VirtualListHandle> | null>(null);
   let restoreNotice = $state<string | null>(null);
   let visibleRowsVersion = $state(0);
   let pendingCenterJumpSeq: number | null = null;
@@ -629,16 +630,11 @@
         controller.onUserScroll();
       });
     };
-    if (typeof vl.smoothScrollToIndex === "function") {
-      vl.smoothScrollToIndex(rowIndex, {
-        align: "start",
-        targetSelector: selector,
-        onDone: finalizeJump,
-      });
-    } else {
-      vl.scrollToIndex(rowIndex, { align: "start" });
-      finalizeJump();
-    }
+    vl.smoothScrollToIndex(rowIndex, {
+      align: "start",
+      targetSelector: selector,
+      onDone: finalizeJump,
+    });
   }
 
   function handleMinimapWheel(event: WheelEvent): void {
@@ -647,13 +643,6 @@
     if (event.deltaY !== 0) {
       scroller.scrollTop += event.deltaY;
     }
-  }
-
-  function prefersReducedMotion(): boolean {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return false;
-    }
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
   function escapeCssValue(value: string): string {
@@ -851,16 +840,11 @@
       ) {
         return;
       }
-      if (typeof vl.smoothScrollToIndex === "function") {
-        vl.smoothScrollToIndex(rowIndex, {
-          align: "start",
-          targetSelector,
-          onDone: finishJump,
-        });
-      } else {
-        vl.scrollToIndex(rowIndex, { align: "start" });
-        finishJump();
-      }
+      vl.smoothScrollToIndex(rowIndex, {
+        align: "start",
+        targetSelector,
+        onDone: finishJump,
+      });
     });
   }
 
@@ -881,11 +865,8 @@
       });
     };
     const vl = virtualList;
-    if (vl && typeof vl.smoothScrollToTop === "function") {
+    if (vl) {
       vl.smoothScrollToTop(savedTop, { onDone: finalizeReturn });
-    } else if (vl && typeof vl.setProgrammaticScrollTop === "function") {
-      vl.setProgrammaticScrollTop(savedTop);
-      finalizeReturn();
     } else {
       scrollEl.scrollTop = savedTop;
       finalizeReturn();

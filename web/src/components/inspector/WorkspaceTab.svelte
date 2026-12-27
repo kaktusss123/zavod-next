@@ -17,10 +17,6 @@
     extractLatestRunningToolRef,
   } from "../../lib/activeToolSeries.js";
   import {
-    collectChildOutcomes,
-    resolveChildRunSummary,
-  } from "../../lib/childVerdict.js";
-  import {
     changeRequestEditor,
     formatRefreshChangeRequestsLabel,
     formatRelatedChangeRequestsHeading,
@@ -32,7 +28,8 @@
   } from "../../lib/knownProjectsCatalog.svelte.js";
   import { computeConfirmedElapsedMs } from "../../lib/serverClock.js";
   import type { DiffMode } from "../../lib/diffFiles.js";
-  import { projectStreamPlan, type XRayPlanEntry } from "../../lib/xray.js";
+  import { formatRussianFileCount } from "../../lib/toolPresentation.js";
+  import type { XRayPlanEntry } from "../../lib/xray.js";
   import type { InspectorStore } from "../../stores/inspector.svelte.js";
   import type { SessionStore } from "../../stores/session.svelte.js";
   import ProjectCloneTriggerIndicator from "../feed/ProjectCloneTriggerIndicator.svelte";
@@ -111,43 +108,12 @@
       session.subscriptionError === "connection_unavailable",
   );
 
-  const rootPlan = $derived(
-    !active
-      ? null
-      : session.rootPlan !== undefined
-        ? session.rootPlan
-        : session.rootStream
-          ? projectStreamPlan(
-              session.rootRelevantEvents ?? session.events,
-              session.rootStream.id,
-              {
-                ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-              },
-            )
-          : null,
-  );
+  const rootPlan = $derived(active ? session.rootPlan : null);
 
   const runningAgentSummaries = $derived.by(() => {
     if (!active || isStale) return [];
     const running = session.subagentStreams.filter((s) => s.status === "running");
-    if (running.length === 0) return [];
-    const useCached = typeof session.resolveChildSummary === "function";
-    if (useCached) {
-      return running.map((stream) => session.resolveChildSummary(stream, isStale));
-    }
-    const outcomes =
-      session.childOutcomesMap ??
-      collectChildOutcomes(
-        session.childOutcomeEvents ?? session.events,
-        session.activeSessionId ?? undefined,
-      );
-    return running.map((stream) =>
-      resolveChildRunSummary(stream, session.events, session.streams, {
-        ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-        isStale,
-        childOutcomes: outcomes,
-      }),
-    );
+    return running.map((stream) => session.resolveChildSummary(stream, isStale));
   });
 
   const runningAgentTitleCounts = $derived.by<Record<string, number>>(() => {
@@ -220,15 +186,6 @@
     }
     return result;
   });
-
-  function formatRussianFileCount(count: number): string {
-    const mod100 = Math.abs(count) % 100;
-    const mod10 = mod100 % 10;
-    if (mod100 >= 11 && mod100 <= 19) return `${count} файлов`;
-    if (mod10 === 1) return `${count} файл`;
-    if (mod10 >= 2 && mod10 <= 4) return `${count} файла`;
-    return `${count} файлов`;
-  }
 
   function isBlockedPlanStatus(status: string): boolean {
     return status === "blocked";

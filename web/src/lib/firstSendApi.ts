@@ -1,4 +1,5 @@
 import type { AttachmentRef, Schemas } from "../gen/client.js";
+import { isRecord } from "./record.js";
 
 export type ValidationResult<T> =
   | { readonly ok: true; readonly value: T }
@@ -21,10 +22,6 @@ export type ValidatedSubmitInputResponse = Readonly<
     | "deliveryState"
   >
 >;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;

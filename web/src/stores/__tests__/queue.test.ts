@@ -10,6 +10,7 @@ import {
 } from "../../lib/queuePresentation.js";
 import { normalizeSubmissionError } from "../../lib/sessionSubmission.js";
 import { QueueStore } from "../queue.svelte.js";
+import { deferred } from "../../__tests__/deferred.js";
 
 function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
   return {
@@ -24,16 +25,6 @@ function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
     updatedAt: "2026-12-06T00:00:01Z",
     ...overrides,
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 function reconcile(

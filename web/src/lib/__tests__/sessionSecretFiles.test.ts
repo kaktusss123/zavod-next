@@ -5,7 +5,6 @@ import {
   formatSecretRetention,
   formatSecretSourceLabel,
   isSecretFileExpired,
-  pruneSelectedSecretIds,
   validateSecretDraft,
   type SecretFile,
 } from "../sessionSecretFiles.js";
@@ -54,15 +53,7 @@ describe("sessionSecretFiles helpers", () => {
     expect(formatSecretRetention(permanent, boundary)).toBe("До удаления");
   });
 
-  it("prunes expired and removed secret IDs and formats tool output source labels", () => {
-    const now = Date.parse("2026-06-02T10:00:00Z");
-    const active = [
-      makeSecret({ id: "expired-1", expiresAt: "2026-06-02T10:00:00Z" }),
-      makeSecret({ id: "live-1", keepUntilDeleted: true, expiresAt: null }),
-    ];
-    expect(pruneSelectedSecretIds(["expired-1", "live-1", "deleted-1"], active, now)).toEqual([
-      "live-1",
-    ]);
+  it("formats tool output source labels", () => {
     expect(formatSecretSourceLabel(makeSecret({ sourceKind: "manual" }))).toBeNull();
     expect(
       formatSecretSourceLabel(
@@ -73,6 +64,25 @@ describe("sessionSecretFiles helpers", () => {
 });
 
 describe("ComposerStore + SecretFilesStore integration", () => {
+  it("refreshes the draft selection, dropping expired and deleted secrets", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-06-02T10:00:00Z"));
+    try {
+      const composer = new ComposerStore({
+        listSecretFiles: vi.fn().mockResolvedValue([
+          makeSecret({ id: "expired-1" }),
+          makeSecret({ id: "live-1", keepUntilDeleted: true, expiresAt: null }),
+        ]),
+      } as unknown as ZavodApi);
+      const selected = ["expired-1", "live-1", "deleted-1"];
+      for (const id of selected) composer.toggleSecretFile("node-1", "sess-1", id);
+      expect(composer.getDraft("node-1", "sess-1").selectedSecretFileIds).toEqual(selected);
+      await composer.refreshAndPruneSecretFiles("node-1", "sess-1");
+      expect(composer.getDraft("node-1", "sess-1").selectedSecretFileIds).toEqual(["live-1"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("creates, selects, submits secretFileIds, clears selection after confirm, and never writes secret bytes to storage", async () => {
     const secretVal = "BROWSER_SECRET_VALUE_MUST_NOT_PERSIST_999";
     const stored: SecretFile[] = [];

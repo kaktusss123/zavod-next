@@ -29,7 +29,7 @@
   import ArchiveConfirmModal from "./components/sidebar/ArchiveConfirmModal.svelte";
   import ArchiveErrorBannerList from "./components/sidebar/ArchiveErrorBannerList.svelte";
   import PeersModal from "./components/sidebar/PeersModal.svelte";
-  import SettingsModal from "./components/sidebar/SettingsModal.svelte";
+  import SettingsModal from "./components/settings/SettingsModal.svelte";
   import Sidebar from "./components/sidebar/Sidebar.svelte";
   import UndoToast from "./components/sidebar/UndoToast.svelte";
   import UpdatesModal from "./components/sidebar/UpdatesModal.svelte";

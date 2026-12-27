@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/drivertest"
 	"github.com/kaktusss123/zavod-next/internal/process"
 )
 
@@ -497,68 +497,7 @@ func TestOrphanedObserverLifecycle(t *testing.T) {
 }
 
 func TestPiDefaultInlineImageLimits(t *testing.T) {
-	drv := New(Config{})
-	spec := domain.LaunchSpec{WorkspaceDir: t.TempDir()}
-
-	// Multi-image > 4 MiB combined raw passes default 64 MiB write limit.
-	add, err := drv.CheckInputSize("compare", true, spec, domain.InputModeSend)
-	if err != nil {
-		t.Fatalf("CheckInputSize: %v", err)
-	}
-	for i := range 3 {
-		if err := add(domain.AttachmentRef{
-			RelativePath: fmt.Sprintf("uploads/shot-%d.png", i),
-			MimeType:     "image/png",
-			SizeBytes:    2 << 20,
-		}); err != nil {
-			t.Fatalf("2 MiB image #%d rejected: %v", i, err)
-		}
-	}
-
-	// Single image > 10 MiB fails ErrPayloadTooLarge.
-	addSingle, err := drv.CheckInputSize("huge", true, spec, domain.InputModeSend)
-	if err != nil {
-		t.Fatalf("CheckInputSize single: %v", err)
-	}
-	if err := addSingle(domain.AttachmentRef{
-		RelativePath: "uploads/huge.png",
-		MimeType:     "image/png",
-		SizeBytes:    domain.MaxInlineImageBytes + 1,
-	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
-		t.Fatalf("single image >10 MiB err = %v, want ErrPayloadTooLarge", err)
-	}
-
-	// Exact 48 MiB raw inline images (4 x 10 MiB + 8 MiB) plus user text and a 56 KiB brief fit under the 68 MiB write limit.
-	promptWithBrief := strings.Repeat("b", 56<<10) + "\nCompare all five screenshots"
-	addExactTurn, err := drv.CheckInputSize(promptWithBrief, true, spec, domain.InputModeSend)
-	if err != nil {
-		t.Fatalf("CheckInputSize exact 48 MiB turn: %v", err)
-	}
-	for i := range 4 {
-		if err := addExactTurn(domain.AttachmentRef{
-			RelativePath: fmt.Sprintf("uploads/exact-%d.png", i),
-			MimeType:     "image/png",
-			SizeBytes:    domain.MaxInlineImageBytes,
-		}); err != nil {
-			t.Fatalf("10 MiB image #%d failed: %v", i, err)
-		}
-	}
-	if err := addExactTurn(domain.AttachmentRef{
-		RelativePath: "uploads/exact-4.png",
-		MimeType:     "image/png",
-		SizeBytes:    8 << 20,
-	}); err != nil {
-		t.Fatalf("exact 48 MiB total with text+brief rejected: %v", err)
-	}
-
-	// 48 MiB + 1 byte fails ErrPayloadTooLarge.
-	if err := addExactTurn(domain.AttachmentRef{
-		RelativePath: "uploads/overflow-1b.png",
-		MimeType:     "image/png",
-		SizeBytes:    1,
-	}); !errors.Is(err, domain.ErrPayloadTooLarge) {
-		t.Fatalf("48 MiB + 1 byte err = %v, want ErrPayloadTooLarge", err)
-	}
+	drivertest.CheckDefaultInlineImageLimits(t, New(Config{}))
 
 	// Explicit MaxFrameBytes inherits into MaxWriteFrameBytes when MaxWriteFrameBytes is unset.
 	smallDrv := New(Config{MaxFrameBytes: 4096})

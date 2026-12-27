@@ -9,7 +9,6 @@ import type {
   Schemas,
   SessionSnapshotState,
   WorkspaceDiff,
-  WSClientFrame,
 } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import type { FileLinkCandidate } from "../../lib/markdown.js";
@@ -20,6 +19,7 @@ import {
   type ChangesScope,
 } from "../inspector.svelte.js";
 import { SessionStore } from "../session.svelte.js";
+import { createFakeTransport } from "./apiFixtures.js";
 
 function makeProject(name: string, canonicalPath: string): ProjectRef {
   return {
@@ -42,17 +42,6 @@ function makeSnapshotState(
     dialogs: [],
     projects,
     sandboxRestartRequired: false,
-  };
-}
-
-function createFakeTransport() {
-  const sent: WSClientFrame[] = [];
-  return {
-    sent,
-    send(frame: WSClientFrame): boolean {
-      sent.push(frame);
-      return true;
-    },
   };
 }
 

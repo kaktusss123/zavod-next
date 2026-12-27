@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createApiClient,
@@ -23,7 +23,7 @@ import App from "../../App.svelte";
 import AppHeader from "../ui/AppHeader.svelte";
 import SessionHeader from "../feed/SessionHeader.svelte";
 import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import {
   activateSession,
   createMemoryStorage,
@@ -32,15 +32,9 @@ import {
   flushAll,
   makeSession,
 } from "./shellFixtures.js";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 6; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
-}
+const flushMicrotasks = createMicrotaskFlusher(6);
 
 const CAP_AGY_UNAUTH: Capabilities = {
   harness: "agy",

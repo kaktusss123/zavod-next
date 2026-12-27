@@ -34,7 +34,7 @@
   const usage = $derived<SessionUsageProjection>(
     active
       ? projectSessionUsage(
-          session.usageTurnEvents ?? session.events,
+          session.usageTurnEvents,
           session.streams,
           activeStreamId,
           {

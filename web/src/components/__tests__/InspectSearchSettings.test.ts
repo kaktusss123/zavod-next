@@ -9,31 +9,81 @@ import { LayoutStore } from "../../stores/layout.svelte.js";
 import {
   BUSY_SUBMIT_PREFERENCE_STORAGE_KEY,
   PreferencesStore,
-  type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
 import { buildSearchPaletteResults } from "../../lib/searchPalette.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import FileViewerModal from "../inspector/FileViewerModal.svelte";
 import CommandPalette from "../search/CommandPalette.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import SidebarFilterBar from "../sidebar/SidebarFilterBar.svelte";
 import CommandIntakeStatus from "../ui/CommandIntakeStatus.svelte";
 import { installReadingGeometryMock, settleFrames } from "./readingFixtures.js";
-import { activateSession, createTestStores, flushAll, makeSession } from "./shellFixtures.js";
-
-function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (k) => data.get(k) ?? null,
-    setItem: (k, v) => {
-      data.set(k, v);
-    },
-  };
-}
+import {
+  createMemoryStorage,
+  activateSession,
+  createTestStores,
+  flushAll,
+  makeSession,
+} from "./shellFixtures.js";
 
 describe("Inspector, search palette, local search, settings reset, filter touch targets, and intake focus recovery", () => {
   let host: HTMLDivElement;
+
+  function mountTwoSessions(stores: ReturnType<typeof createTestStores>) {
+    const sentFrames: Array<{ type: string; subId?: string; sessionId?: string }> = [];
+    vi.spyOn(stores.ws, "send").mockImplementation((frame) => {
+      sentFrames.push(frame as { type: string; subId?: string; sessionId?: string });
+      return true;
+    });
+    stores.ws.status = "connected";
+    stores.shell.nodes = {
+      "node-mac": {
+        nodeId: "node-mac",
+        nodeEpoch: "ep-1",
+        name: "Mac",
+        role: "hub",
+        state: "online",
+        capabilities: [],
+      },
+    };
+    stores.shell.sessionsByNode = {
+      "node-mac": [
+        {
+          id: "sess-a",
+          nodeId: "node-mac",
+          title: "Session A",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:00:00Z",
+          updatedAt: "2026-04-10T10:00:00Z",
+        },
+        {
+          id: "sess-b",
+          nodeId: "node-mac",
+          title: "Session B",
+          harness: "codex",
+          status: "idle",
+          queuePaused: false,
+          hasUncertain: false,
+          pendingDialogsCount: 0,
+          queuedCount: 0,
+          createdAt: "2026-04-10T10:01:00Z",
+          updatedAt: "2026-04-10T10:01:00Z",
+        },
+      ],
+    };
+
+    const layout = new LayoutStore({ viewportWidth: 1440 });
+    const mounted = mount(App, {
+      target: host,
+      props: { stores, layout, autoStart: false },
+    });
+    return { mounted, sentFrames };
+  }
 
   beforeEach(() => {
     window.history.replaceState(null, "", "/");
@@ -775,58 +825,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
       truncated: false,
     });
     const stores = createTestStores({ readSessionFile });
-    const sentFrames: Array<{ type: string; subId?: string; sessionId?: string }> = [];
-    vi.spyOn(stores.ws, "send").mockImplementation((frame) => {
-      sentFrames.push(frame as { type: string; subId?: string; sessionId?: string });
-      return true;
-    });
-    stores.ws.status = "connected";
-    stores.shell.nodes = {
-      "node-mac": {
-        nodeId: "node-mac",
-        nodeEpoch: "ep-1",
-        name: "Mac",
-        role: "hub",
-        state: "online",
-        capabilities: [],
-      },
-    };
-    stores.shell.sessionsByNode = {
-      "node-mac": [
-        {
-          id: "sess-a",
-          nodeId: "node-mac",
-          title: "Session A",
-          harness: "codex",
-          status: "idle",
-          queuePaused: false,
-          hasUncertain: false,
-          pendingDialogsCount: 0,
-          queuedCount: 0,
-          createdAt: "2026-04-10T10:00:00Z",
-          updatedAt: "2026-04-10T10:00:00Z",
-        },
-        {
-          id: "sess-b",
-          nodeId: "node-mac",
-          title: "Session B",
-          harness: "codex",
-          status: "idle",
-          queuePaused: false,
-          hasUncertain: false,
-          pendingDialogsCount: 0,
-          queuedCount: 0,
-          createdAt: "2026-04-10T10:01:00Z",
-          updatedAt: "2026-04-10T10:01:00Z",
-        },
-      ],
-    };
-
-    const layout = new LayoutStore({ viewportWidth: 1440 });
-    const mounted = mount(App, {
-      target: host,
-      props: { stores, layout, autoStart: false },
-    });
+    const { mounted, sentFrames } = mountTwoSessions(stores);
 
     const projA = {
       name: "repo-a",
@@ -992,58 +991,7 @@ describe("Inspector, search palette, local search, settings reset, filter touch 
           }),
       ),
     });
-    const sentFrames: Array<{ type: string; subId?: string; sessionId?: string }> = [];
-    vi.spyOn(stores.ws, "send").mockImplementation((frame) => {
-      sentFrames.push(frame as { type: string; subId?: string; sessionId?: string });
-      return true;
-    });
-    stores.ws.status = "connected";
-    stores.shell.nodes = {
-      "node-mac": {
-        nodeId: "node-mac",
-        nodeEpoch: "ep-1",
-        name: "Mac",
-        role: "hub",
-        state: "online",
-        capabilities: [],
-      },
-    };
-    stores.shell.sessionsByNode = {
-      "node-mac": [
-        {
-          id: "sess-a",
-          nodeId: "node-mac",
-          title: "Session A",
-          harness: "codex",
-          status: "idle",
-          queuePaused: false,
-          hasUncertain: false,
-          pendingDialogsCount: 0,
-          queuedCount: 0,
-          createdAt: "2026-04-10T10:00:00Z",
-          updatedAt: "2026-04-10T10:00:00Z",
-        },
-        {
-          id: "sess-b",
-          nodeId: "node-mac",
-          title: "Session B",
-          harness: "codex",
-          status: "idle",
-          queuePaused: false,
-          hasUncertain: false,
-          pendingDialogsCount: 0,
-          queuedCount: 0,
-          createdAt: "2026-04-10T10:01:00Z",
-          updatedAt: "2026-04-10T10:01:00Z",
-        },
-      ],
-    };
-
-    const layout = new LayoutStore({ viewportWidth: 1440 });
-    const mounted = mount(App, {
-      target: host,
-      props: { stores, layout, autoStart: false },
-    });
+    const { mounted, sentFrames } = mountTwoSessions(stores);
 
     try {
       await flushAll();

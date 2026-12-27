@@ -13,6 +13,7 @@ import {
 } from "../../lib/composerSessionParams.svelte.js";
 import { createAppStores } from "../app.svelte.js";
 import { SessionStore } from "../session.svelte.js";
+import { deferred } from "../../__tests__/deferred.js";
 
 function makeSession(id: string, overrides: Partial<Session> = {}): Session {
   return {
@@ -40,16 +41,6 @@ function makeSessionEvent(seq: number, session: Session): StreamEvent {
     createdAt: "2026-01-01T00:01:00Z",
     payload: { kind: "session", action: "updated", session },
   };
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 function createStore(patchSession: ZavodApi["patchSession"]): SessionStore {

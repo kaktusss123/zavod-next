@@ -799,6 +799,22 @@ func TestCompactSessionHistoryPreservesSecretsAndLateRedaction(t *testing.T) {
 	}
 }
 
+func TestColdArchiveReportsRootTimestampError(t *testing.T) {
+	s := openTestStore(t)
+	ctx := t.Context()
+	created, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Archive candidate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Session.ID
+	if _, err := s.writer.ExecContext(ctx, "UPDATE sessions SET archived_at = 'invalid' WHERE id = ?", id); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := s.compactColdArchiveSession(ctx, id, time.Now()); changed || err == nil {
+		t.Fatalf("corrupt archive timestamp: changed = %v, error = %v", changed, err)
+	}
+}
+
 func TestColdArchiveCompactionPolicyAndSubagentInheritance(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)

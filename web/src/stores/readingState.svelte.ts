@@ -158,16 +158,6 @@ export class ReadingStateStore {
     this.snapshots[key] = snapshot;
   }
 
-  clearStream(address: ReadingStreamAddress): void {
-    const key = makeReadingStreamKey(address);
-    delete this.snapshots[key];
-    if (key in this.disclosuresByKey) {
-      const next = { ...this.disclosuresByKey };
-      delete next[key];
-      this.disclosuresByKey = next;
-    }
-  }
-
   clearSession(nodeId: string, sessionId: string): void {
     this.clearSessions(nodeId, [sessionId]);
   }

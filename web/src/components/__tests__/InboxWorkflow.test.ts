@@ -10,16 +10,8 @@ import {
   flushAll,
   makeSession,
 } from "./shellFixtures.js";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
+import { stubNavigatorPlatform } from "./browserFixtures.js";
+import { deferred } from "../../__tests__/deferred.js";
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -50,23 +42,6 @@ function makeResultSummary(id: string, updatedAt: string, overrides: Partial<Ses
     result: { turnId: `turn-${id}`, status: "completed", text: `Done ${id}` },
     ...overrides,
   });
-}
-
-function stubNavigatorPlatform(platform: string, userAgent: string): () => void {
-  const origPlatform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
-  const origUA = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent");
-  Object.defineProperty(Navigator.prototype, "platform", {
-    configurable: true,
-    get: () => platform,
-  });
-  Object.defineProperty(Navigator.prototype, "userAgent", {
-    configurable: true,
-    get: () => userAgent,
-  });
-  return () => {
-    if (origPlatform) Object.defineProperty(Navigator.prototype, "platform", origPlatform);
-    if (origUA) Object.defineProperty(Navigator.prototype, "userAgent", origUA);
-  };
 }
 
 describe("Inbox productivity workflow (Cmd+Enter, Cmd+E, optimistic status, archive auto-close, background draft)", () => {

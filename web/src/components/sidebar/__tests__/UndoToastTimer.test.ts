@@ -1,4 +1,4 @@
-import { flushSync, mount, tick, unmount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../../App.svelte";
 import type { Session, SessionSummary } from "../../../gen/client.js";
@@ -7,6 +7,9 @@ import type { AppStores } from "../../../stores/app.svelte.js";
 import { UNDO_DURATION_MS } from "../../../stores/archive.svelte.js";
 import { LayoutStore } from "../../../stores/layout.svelte.js";
 import { createTestStores, makeSession } from "../../__tests__/shellFixtures.js";
+import { createMicrotaskFlusher } from "../../__tests__/flushMicrotasks.js";
+
+const flushMicrotasks = createMicrotaskFlusher(4);
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -46,15 +49,6 @@ function dispatchPointer(
     value: pointerType,
   });
   el.dispatchEvent(event);
-}
-
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 4; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
 }
 
 interface MountedUndoApp {

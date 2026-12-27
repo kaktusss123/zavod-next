@@ -2,7 +2,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo } from "../../gen/client.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import { deviceApi } from "../../lib/devices.js";
 
 const local: NodeInfo = { nodeId: "mac", name: "Mac", role: "local", state: "online", capabilities: [] };

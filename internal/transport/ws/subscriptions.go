@@ -351,7 +351,7 @@ func (c *client) sendInitialPeerShells(ctx context.Context, gen uint64) {
 				c.peerShellMu.Unlock()
 				continue
 			}
-			ok := c.enqueue(rawStatus, nil)
+			ok := c.enqueue(rawStatus)
 			c.peerShellMu.Unlock()
 			if !ok {
 				return
@@ -506,7 +506,7 @@ func (c *client) fetchPeerShell(
 	if statusErr != nil || snapErr != nil {
 		return false, true
 	}
-	if !c.enqueue(rawStatus, nil) || !c.enqueue(rawSnap, nil) {
+	if !c.enqueue(rawStatus) || !c.enqueue(rawSnap) {
 		return true, false
 	}
 	return true, c.finishPeerShellSnapshot(nodeID, st, snap)
@@ -686,7 +686,7 @@ func (c *client) flushBufferedTitleStatesLocked(nodeID string, snap domain.Shell
 		if err != nil {
 			continue
 		}
-		if !c.enqueue(raw, nil) {
+		if !c.enqueue(raw) {
 			return false
 		}
 	}
@@ -715,7 +715,7 @@ func (c *client) flushBufferedShellDeltasLocked(snap domain.ShellSnapshot, buffe
 		if err != nil {
 			continue
 		}
-		if !c.enqueue(raw, nil) {
+		if !c.enqueue(raw) {
 			return lastSeq, false
 		}
 		lastSeq = d.Seq
@@ -1014,7 +1014,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			next.phase = peerShellBuffering
 		}
 		raw, err := encodeNodeStatus(ev.NodeID, state, ev.NodeEpoch)
-		ok := err == nil && c.enqueue(raw, nil)
+		ok := err == nil && c.enqueue(raw)
 		c.peerShellMu.Unlock()
 
 		if ok && state == domain.NodeStateOnline {
@@ -1051,7 +1051,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			c.peerShellMu.Unlock()
 			return
 		}
-		if c.enqueue(raw, nil) {
+		if c.enqueue(raw) {
 			c.finishPeerShellSnapshot(ev.NodeID, st, snap)
 		}
 		c.peerShellMu.Unlock()
@@ -1097,7 +1097,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 				c.peerShellMu.Unlock()
 				return
 			}
-			if !c.enqueue(raw, nil) {
+			if !c.enqueue(raw) {
 				c.peerShellMu.Unlock()
 				return
 			}
@@ -1127,7 +1127,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		c.peerUpdateSeq[ev.NodeID]++
-		c.enqueue(raw, nil)
+		c.enqueue(raw)
 		c.peerShellMu.Unlock()
 
 	case peer.HubEventNodeProjectClones:
@@ -1144,7 +1144,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 			return
 		}
 		c.peerCloneSeq[ev.NodeID]++
-		c.enqueue(raw, nil)
+		c.enqueue(raw)
 		c.peerShellMu.Unlock()
 
 	case peer.HubEventNodeCapabilities:
@@ -1161,7 +1161,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 		if err != nil {
 			return
 		}
-		c.enqueue(raw, nil)
+		c.enqueue(raw)
 
 	case peer.HubEventSessionTitleState:
 		if ev.TitleState == nil || ev.TitleState.SessionID == "" {
@@ -1202,7 +1202,7 @@ func (c *client) handleHubEvent(ev peer.HubEvent) {
 				c.peerShellMu.Unlock()
 				return
 			}
-			c.enqueue(raw, nil)
+			c.enqueue(raw)
 			c.peerShellMu.Unlock()
 		case peerShellAwaiting:
 			// Suppress title state before a baseline snapshot while allowing rate-limited recovery.

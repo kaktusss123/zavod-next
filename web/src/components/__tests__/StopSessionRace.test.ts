@@ -10,19 +10,7 @@ import {
   makeRootStream,
   makeSession,
 } from "./shellFixtures.js";
-
-function setDesktopPointer(): void {
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("fine") || query.includes("hover: hover"),
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
-}
+import { setDesktopPointer } from "./browserFixtures.js";
 
 function makeTurnEvent(
   seq: number,

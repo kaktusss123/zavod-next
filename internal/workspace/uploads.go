@@ -82,6 +82,31 @@ func (i *Inspector) GetUpload(
 	return meta.AttachmentRef, nil
 }
 
+func (i *Inspector) openRegisteredUpload(ctx context.Context, sessionDir, attachmentID string) (uploadMetaRecord, *os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return uploadMetaRecord{}, nil, err
+	}
+	if err := validateAttachmentID(attachmentID); err != nil {
+		return uploadMetaRecord{}, nil, err
+	}
+	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
+	if err != nil {
+		return uploadMetaRecord{}, nil, err
+	}
+	registryRoot, err := openUploadRegistryRootReadOnly(dataDir, sessionID, false)
+	if err != nil {
+		return uploadMetaRecord{}, nil, err
+	}
+	defer func() { _ = registryRoot.Close() }()
+
+	meta, err := i.readUploadMeta(ctx, registryRoot, attachmentID, false)
+	if err != nil {
+		return uploadMetaRecord{}, nil, err
+	}
+	f, err := openUploadFile(ctx, canonicalSessionDir, meta.AttachmentRef)
+	return meta, f, err
+}
+
 // ResolveUpload verifies authoritative metadata and reads upload bytes on demand
 // from <sessionDir>/uploads/ via os.OpenRoot, verifying SHA-256 when bytes are read.
 func (i *Inspector) ResolveUpload(
@@ -89,27 +114,7 @@ func (i *Inspector) ResolveUpload(
 	sessionDir, attachmentID string,
 	prepare func(domain.AttachmentRef) (bool, error),
 ) (domain.AttachmentRef, []byte, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	if err := validateAttachmentID(attachmentID); err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
-	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	registryRoot, err := openUploadRegistryRootReadOnly(dataDir, sessionID, false)
-	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	defer func() { _ = registryRoot.Close() }()
-
-	meta, err := i.readUploadMeta(ctx, registryRoot, attachmentID, false)
-	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	f, err := openUploadFile(ctx, canonicalSessionDir, meta.AttachmentRef)
+	meta, f, err := i.openRegisteredUpload(ctx, sessionDir, attachmentID)
 	if err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}
@@ -145,27 +150,7 @@ func (i *Inspector) OpenUploadContent(
 	ctx context.Context,
 	sessionDir, attachmentID string,
 ) (domain.AttachmentRef, io.ReadCloser, error) {
-	if err := ctx.Err(); err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	if err := validateAttachmentID(attachmentID); err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	sessionID, dataDir, canonicalSessionDir, err := i.resolveSessionDir(sessionDir)
-	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	registryRoot, err := openUploadRegistryRootReadOnly(dataDir, sessionID, false)
-	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	defer func() { _ = registryRoot.Close() }()
-
-	meta, err := i.readUploadMeta(ctx, registryRoot, attachmentID, false)
-	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	f, err := openUploadFile(ctx, canonicalSessionDir, meta.AttachmentRef)
+	meta, f, err := i.openRegisteredUpload(ctx, sessionDir, attachmentID)
 	if err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}

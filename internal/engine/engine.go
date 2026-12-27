@@ -529,7 +529,7 @@ func (e *Engine) closeShutdownProcesses(ctx context.Context, runtimes []*session
 
 // NodeIdentity returns local node identity metadata without probing driver capabilities.
 func (e *Engine) NodeIdentity(ctx context.Context) (domain.NodeInfo, error) {
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return domain.NodeInfo{}, err
 	}
@@ -653,10 +653,6 @@ func (e *Engine) hitFailpoint(ctx context.Context, point FailpointPoint, session
 }
 
 func (e *Engine) NodeMeta(ctx context.Context) (domain.NodeMeta, error) {
-	return e.nodeMeta(ctx)
-}
-
-func (e *Engine) nodeMeta(ctx context.Context) (domain.NodeMeta, error) {
 	e.metaMu.RLock()
 	if e.metaLoaded {
 		meta := e.meta
@@ -766,7 +762,7 @@ func (e *Engine) publishShellUpsert(sessionID string, seq int64) {
 	ctx, cancel := newShellPublishContext()
 	defer cancel()
 
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		e.cfg.Logger.Warn("load node metadata for shell publish; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
 		e.broker.InvalidateShell()
@@ -801,7 +797,7 @@ func (e *Engine) publishShellRemoval(sessionID string, seq int64) {
 	ctx, cancel := newShellPublishContext()
 	defer cancel()
 
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		e.cfg.Logger.Warn("load node metadata for shell removal; forcing shell resync", "sessionId", sessionID, "seq", seq, "err", err)
 		e.broker.InvalidateShell()

@@ -1,5 +1,6 @@
 import type { Dialog, Schemas } from "../gen/client.js";
 import { getOwnRecordValue } from "./dialogs.js";
+import { isRecord } from "./record.js";
 
 export type PermissionOptionKind = Schemas["PermissionOptionKind"];
 export type PermissionOperationKind = Schemas["PermissionActionKind"];
@@ -61,10 +62,6 @@ const VALID_OPTION_KINDS = new Set<string>([
 ]);
 
 const VALID_ACK_MODES = new Set<string>(["written_to_stdin", "protocol_acked"]);
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;

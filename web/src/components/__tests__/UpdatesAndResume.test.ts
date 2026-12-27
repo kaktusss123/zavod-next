@@ -15,7 +15,7 @@ import { UpdatesStore } from "../../stores/updates.svelte.js";
 import SessionHeader from "../feed/SessionHeader.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
 import CommandPalette from "../search/CommandPalette.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import UpdatesModal from "../sidebar/UpdatesModal.svelte";
 import {
   activateSession,

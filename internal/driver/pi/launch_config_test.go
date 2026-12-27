@@ -9,41 +9,8 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/drivertest"
 )
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
-func writeLaunchWrapper(t *testing.T, logPath string) string {
-	t.Helper()
-	wrapperPath := filepath.Join(t.TempDir(), "wrapper.sh")
-	script := "#!/bin/sh\n" +
-		"flag=\"$1\"\n" +
-		"shift\n" +
-		"printf 'flag=%s|proxy=%s|custom=%s|args=%s\\n' \"$flag\" \"$HTTPS_PROXY\" \"$CUSTOM_CORP_VAR\" \"$*\" >> " + shellQuote(logPath) + "\n" +
-		"exec \"$@\"\n"
-	if err := os.WriteFile(wrapperPath, []byte(script), 0o700); err != nil {
-		t.Fatalf("write wrapper script: %v", err)
-	}
-	return wrapperPath
-}
-
-func readWrapperLines(t *testing.T, path string) []string {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return nil
-	}
-	return strings.Split(trimmed, "\n")
-}
 
 func TestApplyLaunchSpecCapabilitiesStartAndCacheInvalidation(t *testing.T) {
 	cfg, trace := fakeConfig(t, "")
@@ -75,7 +42,7 @@ func TestApplyLaunchSpecCapabilitiesStartAndCacheInvalidation(t *testing.T) {
 	}
 
 	wrapperLog := filepath.Join(t.TempDir(), "wrapper.log")
-	wrapperPath := writeLaunchWrapper(t, wrapperLog)
+	wrapperPath := drivertest.WriteLaunchWrapper(t, wrapperLog)
 
 	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{
 		Command: []string{wrapperPath, "--corp-flag", cfg.BinaryPath},
@@ -96,7 +63,7 @@ func TestApplyLaunchSpecCapabilitiesStartAndCacheInvalidation(t *testing.T) {
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 2 {
 		t.Fatalf("re-probed get_available_models count = %d, want 2", got)
 	}
-	lines := readWrapperLines(t, wrapperLog)
+	lines := drivertest.ReadWrapperLines(t, wrapperLog)
 	if len(lines) != 1 {
 		t.Fatalf("wrapper invocations after Capabilities = %d, want 1 (%v)", len(lines), lines)
 	}
@@ -112,7 +79,7 @@ func TestApplyLaunchSpecCapabilitiesStartAndCacheInvalidation(t *testing.T) {
 	}
 	closeSession(t, sess)
 
-	lines = readWrapperLines(t, wrapperLog)
+	lines = drivertest.ReadWrapperLines(t, wrapperLog)
 	if len(lines) != 2 {
 		t.Fatalf("wrapper invocations after Start = %d, want 2 (%v)", len(lines), lines)
 	}
@@ -136,7 +103,7 @@ func TestApplyLaunchSpecCapabilitiesStartAndCacheInvalidation(t *testing.T) {
 	if got := countCommands(readTrace(t, trace), "get_available_models"); got != 3 {
 		t.Fatalf("get_available_models count after clear = %d, want 3", got)
 	}
-	if lines := readWrapperLines(t, wrapperLog); len(lines) != 2 {
+	if lines := drivertest.ReadWrapperLines(t, wrapperLog); len(lines) != 2 {
 		t.Fatalf("cleared launch spec unexpectedly invoked wrapper (%d lines)", len(lines))
 	}
 
@@ -145,7 +112,7 @@ func TestApplyLaunchSpecCapabilitiesStartAndCacheInvalidation(t *testing.T) {
 		t.Fatalf("Start after clearing launch spec failed: %v", err)
 	}
 	closeSession(t, sess2)
-	if lines := readWrapperLines(t, wrapperLog); len(lines) != 2 {
+	if lines := drivertest.ReadWrapperLines(t, wrapperLog); len(lines) != 2 {
 		t.Fatalf("Start after clear unexpectedly invoked wrapper (%d lines)", len(lines))
 	}
 }
@@ -157,9 +124,9 @@ func TestApplyLaunchSpecStaleInflightDoesNotPoisonCache(t *testing.T) {
 	release := filepath.Join(dir, "release")
 	blockedBin := filepath.Join(dir, "blocked-pi.sh")
 	script := "#!/bin/sh\n" +
-		": > " + shellQuote(marker) + "\n" +
+		": > " + drivertest.ShellQuote(marker) + "\n" +
 		"i=0\n" +
-		"while [ ! -f " + shellQuote(release) + " ] && [ $i -lt 300 ]; do\n" +
+		"while [ ! -f " + drivertest.ShellQuote(release) + " ] && [ $i -lt 300 ]; do\n" +
 		"  sleep 0.01\n" +
 		"  i=$((i + 1))\n" +
 		"done\n" +

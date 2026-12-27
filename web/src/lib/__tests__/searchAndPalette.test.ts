@@ -310,7 +310,15 @@ describe("buildSearchPaletteResults", () => {
     const activeHit = res.items.find(
       (i) => i.kind === "session" && i.sessionId === "sess-active",
     );
-    expect(activeHit?.kind === "session" && activeHit.phraseJump).not.toBeNull();
+    expect(activeHit).toMatchObject({
+      kind: "session",
+      phraseJump: {
+        query: "Summary phrase alpha",
+        area: "assistant",
+        includeTools: false,
+        snippet: expect.stringContaining("Summary phrase alpha"),
+      },
+    });
 
     // Archived summary hit from result.text alone must NOT claim a verifiable phraseJump.
     const archHit = res.items.find(

@@ -5,7 +5,7 @@ import { createApiClient, type NodeInfo, type Schemas } from "../../gen/client.j
 import { ApiError, createZavodApi, type AtlassianApi } from "../../lib/api.js";
 import { findSettingsMatches } from "../../lib/settingsCatalog.js";
 import { PreferencesStore } from "../../stores/preferences.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import AtlassianSection from "../sidebar/AtlassianSection.svelte";
 
 const configured: Schemas["AtlassianStatus"] = {

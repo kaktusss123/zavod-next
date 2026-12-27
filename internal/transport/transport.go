@@ -311,7 +311,7 @@ func guardHTTPOriginAndHost(trustedLAN bool) func(http.Handler) http.Handler {
 // and registers its offline peer lister on PeerHub.
 func (s *Server) SetOutboundManager(mgr *peer.OutboundManager) {
 	if s.peerHandlers != nil {
-		s.peerHandlers.setOutboundManager(mgr)
+		s.peerHandlers.outbound.Store(mgr)
 	}
 	if s.PeerHub != nil {
 		if mgr != nil {

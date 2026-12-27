@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Dialog } from "bits-ui";
   import { onDestroy, tick, type Snippet } from "svelte";
+  import { prefersReducedMotion } from "../../lib/composerGlide.js";
   import {
     endDrawerSwipe,
     moveDrawerSwipe,
@@ -65,14 +66,6 @@
   let wasPinned = false;
   let wasOpen = false;
   let pendingModeAction = false;
-
-  function prefersReducedMotion(): boolean {
-    return (
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    );
-  }
 
   function shouldRecoverFocus(container: HTMLElement | null, explicit: boolean): boolean {
     const active = document.activeElement;

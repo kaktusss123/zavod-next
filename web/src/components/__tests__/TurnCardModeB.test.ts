@@ -2,7 +2,7 @@
 import { flushSync, mount, tick, unmount } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Stream, StreamEvent } from "../../gen/client.js";
+import type { StreamEvent } from "../../gen/client.js";
 import { formatMessageTime } from "../../lib/deliveryPresentation.js";
 import { selectActiveSeriesEntry } from "../../lib/toolPresentation.js";
 import {
@@ -17,35 +17,7 @@ import StreamFeed from "../feed/StreamFeed.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
 import TurnSettingsDivider from "../feed/TurnSettingsDivider.svelte";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
-
-function makeStream(overrides: Partial<Stream> = {}): Stream {
-  return {
-    id: "sess-1:root",
-    sessionId: "sess-1",
-    role: "root",
-    title: "root",
-    harness: "codex",
-    status: "running",
-    startedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
-
-function makeEvent(
-  seq: number,
-  payload: StreamEvent["payload"],
-  overrides: Partial<StreamEvent> = {},
-): StreamEvent {
-  return {
-    seq,
-    sessionId: "sess-1",
-    streamId: "sess-1:root",
-    turnId: "turn-1",
-    createdAt: "2026-12-08T10:00:00.000Z",
-    payload,
-    ...overrides,
-  };
-}
+import { makeStream, makeEvent } from "../../__tests__/streamFixtures.js";
 
 function makePlan(
   entries: Array<{ text: string; status: string }>,

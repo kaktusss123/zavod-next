@@ -1087,7 +1087,6 @@ export function parseShellCommand(
       });
     }
 
-    // Build clean script lines
     const allLines: ParsedScriptLine[] = segs.map((seg) => {
       if (seg.compound) {
         return {

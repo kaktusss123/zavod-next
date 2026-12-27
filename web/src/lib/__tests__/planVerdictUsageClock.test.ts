@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Session, SessionSummary, Stream, StreamEvent } from "../../gen/client.js";
+import type { Session, SessionSummary, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../api.js";
 import { ActiveSeriesLabelTracker, toolBarHeightPx } from "../activeToolSeries.js";
 import {
@@ -20,7 +20,6 @@ import { projectRootStreamState } from "../steerTarget.js";
 import {
   computeContextOccupancy,
   formatCostUsd,
-  formatTokenCount,
   projectSessionUsage,
 } from "../usageMetrics.js";
 import {
@@ -29,35 +28,7 @@ import {
   projectStreamTurns,
 } from "../xray.js";
 import { QueuePromoteStore } from "../../stores/queuePromote.svelte.js";
-
-function ev(
-  seq: number,
-  payload: StreamEvent["payload"],
-  overrides: Partial<StreamEvent> = {},
-): StreamEvent {
-  return {
-    seq,
-    sessionId: "sess-1",
-    streamId: "sess-1:root",
-    turnId: "turn-1",
-    createdAt: "2026-12-08T10:00:00.000Z",
-    payload,
-    ...overrides,
-  };
-}
-
-function makeStream(overrides: Partial<Stream> = {}): Stream {
-  return {
-    id: "sess-1:root",
-    sessionId: "sess-1",
-    role: "root",
-    title: "root",
-    harness: "codex",
-    status: "running",
-    startedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
+import { makeStream, makeEvent as ev } from "../../__tests__/streamFixtures.js";
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -408,7 +379,6 @@ describe("Usage metrics and context occupancy thresholds", () => {
     expect(proj.rootIncludesSessionScope).toBe(true);
     expect(proj.root?.inputTokens).toBe(1000); // Child 500 NOT double-added!
     expect(proj.root?.cacheReadTokens).toBe(0); // Confirmed 0!
-    expect(formatTokenCount(proj.root?.cacheReadTokens)).toBe("0");
     expect(proj.root?.costUsd).toBeNull(); // Unknown, NOT $0.00!
     expect(formatCostUsd(proj.root?.costUsd)).toBeNull();
     expect(formatCostUsd(0)).toBe("$0.00");
@@ -577,9 +547,19 @@ describe("Confirmed clocks, serverTime offset, and 5s active tool series", () =>
     expect(computeConfirmedElapsedMs(undefined, browserNow, offset!)).toBeNull();
   });
 
+  it("assigns each tool a stable bar height between 7 and 14 pixels", () => {
+    const ids = ["tc-1", "tc-2", "tc-3", "tc-4"];
+    const heights = ids.map(toolBarHeightPx);
+    expect(new Set(heights).size).toBeGreaterThan(1);
+    for (const height of heights) {
+      expect(height).toBeGreaterThanOrEqual(7);
+      expect(height).toBeLessThanOrEqual(14);
+    }
+    expect(ids.map(toolBarHeightPx)).toEqual(heights);
+  });
+
   it("holds active series label for 5s without shifting on deltas and switches cleanly after 5s", () => {
     const tracker = new ActiveSeriesLabelTracker(5000);
-    expect(toolBarHeightPx("tc-1")).toBe(toolBarHeightPx("tc-1"));
 
     const r0 = tracker.sync({ id: "tc-1", label: "read a.ts" }, 1000);
     expect(r0.tool?.id).toBe("tc-1");

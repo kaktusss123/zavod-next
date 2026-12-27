@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/quota"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
@@ -234,13 +235,13 @@ func readCodexAccountMeta(ctx context.Context, tr *transport.JsonRpcStdioTranspo
 	if state.Account == nil {
 		return "", "", nil
 	}
-	return safeCodexLabel(state.Account.PlanType), safeCodexAccountID(state.Account.AccountID), nil
+	return quota.SafeLabel(state.Account.PlanType), quota.SafeAccountID(state.Account.AccountID), nil
 }
 
 func mapCodexRateLimits(rl codexRateLimitsReadResponse) (planType, accountID string, pools []domain.QuotaPool) {
 	pools = []domain.QuotaPool{}
-	planType = safeCodexLabel(derefString(rl.PlanType))
-	accountID = safeCodexAccountID(derefString(rl.AccountID))
+	planType = quota.SafeLabel(derefStr(rl.PlanType))
+	accountID = quota.SafeAccountID(derefStr(rl.AccountID))
 
 	primarySnap := rl.RateLimits
 	if primarySnap == nil && rl.RateLimitsByLimitID != nil {
@@ -250,17 +251,17 @@ func mapCodexRateLimits(rl codexRateLimitsReadResponse) (planType, accountID str
 	primaryID := ""
 	if primarySnap != nil {
 		if planType == "" {
-			planType = safeCodexLabel(derefString(primarySnap.PlanType))
+			planType = quota.SafeLabel(derefStr(primarySnap.PlanType))
 		}
 		if accountID == "" {
-			accountID = safeCodexAccountID(derefString(primarySnap.AccountID))
+			accountID = quota.SafeAccountID(derefStr(primarySnap.AccountID))
 		}
 		id := strings.TrimSpace(primarySnap.LimitID)
 		if id == "" {
 			id = "codex"
 		}
 		primaryID = id
-		name := strings.TrimSpace(derefString(primarySnap.LimitName))
+		name := strings.TrimSpace(derefStr(primarySnap.LimitName))
 		if name == "" {
 			name = "Codex"
 		}
@@ -292,10 +293,10 @@ func mapCodexRateLimits(rl codexRateLimitsReadResponse) (planType, accountID str
 				continue
 			}
 			if planType == "" {
-				planType = safeCodexLabel(derefString(snap.PlanType))
+				planType = quota.SafeLabel(derefStr(snap.PlanType))
 			}
 			if accountID == "" {
-				accountID = safeCodexAccountID(derefString(snap.AccountID))
+				accountID = quota.SafeAccountID(derefStr(snap.AccountID))
 			}
 			id := strings.TrimSpace(snap.LimitID)
 			if id == "" {
@@ -314,7 +315,7 @@ func mapCodexRateLimits(rl codexRateLimitsReadResponse) (planType, accountID str
 			if len(windows) == 0 {
 				continue
 			}
-			name := strings.TrimSpace(derefString(snap.LimitName))
+			name := strings.TrimSpace(derefStr(snap.LimitName))
 			if name == "" {
 				name = id
 			}
@@ -341,7 +342,7 @@ func mapCodexSnapshotWindows(snap *codexRateLimitSnapshotWire) []domain.QuotaWin
 		}
 		windows = append(windows, mapCodexWindow(*raw))
 	}
-	sortCodexWindows(windows)
+	quota.SortWindows(windows)
 	return windows
 }
 
@@ -390,22 +391,6 @@ func mapCodexWindow(w codexRateLimitWindowWire) domain.QuotaWindow {
 	}
 }
 
-func sortCodexWindows(windows []domain.QuotaWindow) {
-	rank := func(kind domain.QuotaWindowKind) int {
-		switch kind {
-		case domain.QuotaWindowKind5h:
-			return 0
-		case domain.QuotaWindowKindWeekly:
-			return 1
-		default:
-			return 2
-		}
-	}
-	sort.SliceStable(windows, func(i, j int) bool {
-		return rank(windows[i].Kind) < rank(windows[j].Kind)
-	})
-}
-
 func roundCodexPercent(v float64) float64 {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0
@@ -416,29 +401,6 @@ func roundCodexPercent(v float64) float64 {
 		v = 100
 	}
 	return math.Round(v*100) / 100
-}
-
-func derefString(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
-func safeCodexLabel(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v == "" || len(v) > 48 || strings.ContainsAny(v, "@\r\n") {
-		return ""
-	}
-	return v
-}
-
-func safeCodexAccountID(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v == "" || len(v) > 128 || strings.ContainsAny(v, "@ \t\r\n") {
-		return ""
-	}
-	return v
 }
 
 func sanitizeCodexQuotaError(err error) string {
@@ -456,7 +418,7 @@ func sanitizeCodexQuotaError(err error) string {
 		}
 		lower := strings.ToLower(msg)
 		if msg != "" && !strings.Contains(msg, "@") && !strings.Contains(lower, "bearer ") && !strings.Contains(lower, "sk-") {
-			return truncateUTF8Runes(msg, maxCodexQuotaErrLen)
+			return quota.TruncateRunes(msg, maxCodexQuotaErrLen)
 		}
 		return fmt.Sprintf("codex RPC error (%d)", rpcErr.Code)
 	}
@@ -488,18 +450,4 @@ func shouldFallbackFromWarmTransport(warm *transport.JsonRpcStdioTransport, err 
 	default:
 		return false
 	}
-}
-
-func truncateUTF8Runes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return strings.TrimSpace(s[:i]) + "…"
-		}
-		count++
-	}
-	return s
 }

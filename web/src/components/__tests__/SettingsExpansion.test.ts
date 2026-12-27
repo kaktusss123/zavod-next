@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { createMemoryStorage } from "./shellFixtures.js";
+import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Schemas, SessionSummary } from "../../gen/client.js";
 import { ApiError, type AtlassianApi, type ZavodApi } from "../../lib/api.js";
@@ -9,11 +10,7 @@ import { formatMessageTime } from "../../lib/deliveryPresentation.js";
 import { optimizeImageWithPreset } from "../../lib/imageOptimize.js";
 import { pickNextInboxSession } from "../../lib/sidebarListView.js";
 import { FirstSendStore } from "../../stores/firstSend.svelte.js";
-import {
-  PreferencesStore,
-  type NodeSettingsSyncApi,
-  type PreferencesStorage,
-} from "../../stores/preferences.svelte.js";
+import { PreferencesStore, type NodeSettingsSyncApi } from "../../stores/preferences.svelte.js";
 import { buildSnoozePresets, parseCustomSnoozeDuration } from "../../stores/snooze.svelte.js";
 import { UpdatesStore } from "../../stores/updates.svelte.js";
 import { ArchiveStore } from "../../stores/archive.svelte.js";
@@ -26,30 +23,13 @@ import {
   mergeNodeSettingsSlices,
   RemoteNodeSettingsController,
 } from "../settings/remoteNodeSettings.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import AtlassianSection from "../sidebar/AtlassianSection.svelte";
 import SessionCard from "../sidebar/SessionCard.svelte";
 import DraftGitOptions from "../feed/DraftGitOptions.svelte";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 
-function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-  };
-}
-
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 8; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
-}
+const flushMicrotasks = createMicrotaskFlusher(8);
 
 function makeNode(overrides: Partial<NodeInfo> = {}): NodeInfo {
   return {

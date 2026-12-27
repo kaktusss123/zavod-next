@@ -71,10 +71,6 @@ func newPeerHandlers(engine domain.EngineService, authSvc *auth.Service, hasAuth
 	return h
 }
 
-func (h *peerHandlers) setOutboundManager(mgr *peer.OutboundManager) {
-	h.outbound.Store(mgr)
-}
-
 func (h *peerHandlers) HandleListPeers(w http.ResponseWriter, r *http.Request) {
 	var (
 		localInfo domain.NodeInfo

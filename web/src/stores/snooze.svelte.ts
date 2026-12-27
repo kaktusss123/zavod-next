@@ -934,6 +934,40 @@ export class SnoozeStore {
     // Keep old wake timestamps until then to remove remotely acknowledged wakes.
   }
 
+  private applyServerEntry(
+    key: string,
+    session: AutoWakeSessionSnapshot,
+    serverEntry: SnoozeEntry | null,
+    confirmed: boolean,
+    nowMs: number,
+    mutableEntries: () => Record<string, SnoozeEntry>,
+    mutableWoken: () => Record<string, number>,
+  ): void {
+    const prevEntry = this.entries[key];
+    if (serverEntry !== null) {
+      this.serverSourcedKeys[key] = true;
+      if (!sameSnoozeEntry(prevEntry, serverEntry)) {
+        mutableEntries()[key] = serverEntry;
+        if (Object.hasOwn(this.wokenEntries, key)) delete mutableWoken()[key];
+      }
+      return;
+    }
+    if (confirmed || Object.hasOwn(this.serverSourcedKeys, key)) {
+      delete this.serverSourcedKeys[key];
+      if (prevEntry) {
+        delete mutableEntries()[key];
+        const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
+        if (expiredAt !== null) {
+          mutableWoken()[key] = expiredAt;
+          return;
+        }
+      }
+    }
+    if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
+      delete mutableWoken()[key];
+    }
+  }
+
   private reconcileServerWake(
     key: string,
     session: AutoWakeSessionSnapshot,
@@ -1069,34 +1103,7 @@ export class SnoozeStore {
           bootstrapChanged = true;
         }
       }
-      if (serverEntry === null) {
-        if (!confirmed && !Object.hasOwn(this.serverSourcedKeys, key)) {
-          if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-            delete ensureMutableWoken()[key];
-          }
-          continue;
-        }
-        delete this.serverSourcedKeys[key];
-        if (!sameSnoozeEntry(prevEntry, null)) {
-          delete ensureMutable()[key];
-          const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
-          if (expiredAt !== null) {
-            ensureMutableWoken()[key] = expiredAt;
-          } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-            delete ensureMutableWoken()[key];
-          }
-        } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-          delete ensureMutableWoken()[key];
-        }
-      } else {
-        this.serverSourcedKeys[key] = true;
-        if (!sameSnoozeEntry(prevEntry, serverEntry)) {
-          ensureMutable()[key] = serverEntry;
-          if (Object.hasOwn(this.wokenEntries, key)) {
-            delete ensureMutableWoken()[key];
-          }
-        }
-      }
+      this.applyServerEntry(key, session, serverEntry, confirmed, nowMs, ensureMutable, ensureMutableWoken);
     }
 
     const prefix = `${nodeId}\u0000`;
@@ -1271,34 +1278,7 @@ export class SnoozeStore {
           bootstrapChanged = true;
         }
       }
-      if (serverEntry === null) {
-        if (!confirmed && !Object.hasOwn(this.serverSourcedKeys, key)) {
-          if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-            delete ensureMutableWoken()[key];
-          }
-          continue;
-        }
-        delete this.serverSourcedKeys[key];
-        if (!sameSnoozeEntry(prevEntry, null)) {
-          delete ensureMutable()[key];
-          const expiredAt = expiredTimedSnoozeTransitionMs(prevEntry, session, nowMs);
-          if (expiredAt !== null) {
-            ensureMutableWoken()[key] = expiredAt;
-          } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-            delete ensureMutableWoken()[key];
-          }
-        } else if (session.archivedAt && Object.hasOwn(this.wokenEntries, key)) {
-          delete ensureMutableWoken()[key];
-        }
-      } else {
-        this.serverSourcedKeys[key] = true;
-        if (!sameSnoozeEntry(prevEntry, serverEntry)) {
-          ensureMutable()[key] = serverEntry;
-          if (Object.hasOwn(this.wokenEntries, key)) {
-            delete ensureMutableWoken()[key];
-          }
-        }
-      }
+      this.applyServerEntry(key, session, serverEntry, confirmed, nowMs, ensureMutable, ensureMutableWoken);
     }
 
     if (next !== null) {

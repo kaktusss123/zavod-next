@@ -1,10 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import type { Capabilities, NodeInfo, Schemas } from "../../gen/client.js";
-  import {
-    collectChildOutcomes,
-    resolveChildRunSummary,
-  } from "../../lib/childVerdict.js";
   import type { DiffMode } from "../../lib/diffFiles.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
   import type { KnownProjectsCatalog } from "../../lib/knownProjectsCatalog.svelte.js";
@@ -90,22 +86,8 @@
     if (!isStale && streams.some((s) => s.status === "running")) {
       return "active";
     }
-    const useCached = typeof session.resolveChildSummary === "function";
-    const outcomes = useCached
-      ? null
-      : (session.childOutcomesMap ??
-        collectChildOutcomes(
-          session.childOutcomeEvents ?? session.events,
-          session.activeSessionId ?? undefined,
-        ));
     for (const stream of streams) {
-      const summary = useCached
-        ? session.resolveChildSummary(stream, isStale)
-        : resolveChildRunSummary(stream, session.events, session.streams, {
-            ...(session.activeSessionId ? { sessionId: session.activeSessionId } : {}),
-            isStale,
-            childOutcomes: outcomes ?? undefined,
-          });
+      const summary = session.resolveChildSummary(stream, isStale);
       if (
         summary.latestOutcome.verdict === "FAIL" ||
         summary.latestOutcome.state === "failed"
@@ -130,7 +112,7 @@
 
   const usageSummary = $derived(
     projectSessionUsage(
-      session.usageTurnEvents ?? session.events,
+      session.usageTurnEvents,
       session.streams,
       session.rootStream?.id ?? null,
       {

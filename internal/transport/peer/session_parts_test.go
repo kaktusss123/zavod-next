@@ -57,7 +57,7 @@ func TestSessionInitPartsRespectSharedBudgetAndSubscriptionLifetime(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	second.handleSessionPart(part)
+	second.handleBinaryMessage(part)
 	select {
 	case <-other.initCh:
 		t.Fatal("published incomplete history")
@@ -68,7 +68,7 @@ func TestSessionInitPartsRespectSharedBudgetAndSubscriptionLifetime(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	second.handleSessionPart(part)
+	second.handleBinaryMessage(part)
 	select {
 	case result := <-other.initCh:
 		if result.err != nil || result.init.Snapshot == nil || result.init.NodeID != "second" || result.init.NodeEpoch != "e" {
@@ -89,7 +89,7 @@ func TestHubResyncSeqGapDrainsBufferedEventsAndClosesGuard(t *testing.T) {
 	if !pc.registerSessionSub(sub) {
 		t.Fatal("register subscription")
 	}
-	if !sub.deliverInit(domain.SessionSyncInit{NodeID: "n1", NodeEpoch: "e1"}, nil) {
+	if !sub.deliverInit(domain.SessionSyncInit{NodeID: "n1", NodeEpoch: "e1"}) {
 		t.Fatal("deliver init")
 	}
 	sub.deliverEvents([]domain.StreamEvent{{Seq: 1, SessionID: "s1"}, {Seq: 2, SessionID: "s1"}})
@@ -190,7 +190,7 @@ func TestHubResyncSeqGapInterruptsHistoryAckAndInitRace(t *testing.T) {
 			t.Fatal("register race subscription")
 		}
 		pc.handleIncoming(Envelope{Type: FrameSessionResync, ID: "sub-race", Payload: resyncRaw})
-		if raceSub.deliverInit(domain.SessionSyncInit{NodeID: "n1", NodeEpoch: "e1"}, nil) {
+		if raceSub.deliverInit(domain.SessionSyncInit{NodeID: "n1", NodeEpoch: "e1"}) {
 			t.Fatal("deliverInit should not overwrite already-received seq_gap")
 		}
 		if !errors.Is(context.Cause(raceCtx), errHistoryResync) {

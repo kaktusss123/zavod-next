@@ -20,6 +20,7 @@ import {
   makeRootStream,
   makeSession,
 } from "./shellFixtures.js";
+import { setDesktopPointer } from "./browserFixtures.js";
 
 function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
   return {
@@ -34,19 +35,6 @@ function makeQueued(overrides: Partial<QueuedMessage> = {}): QueuedMessage {
     updatedAt: "2026-12-06T00:00:01Z",
     ...overrides,
   };
-}
-
-function setDesktopPointer(): void {
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("fine") || query.includes("hover: hover"),
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
 }
 
 function dispatchPointerDown(el: Element): void {

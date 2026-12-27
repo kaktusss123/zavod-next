@@ -34,7 +34,7 @@ func (h *Hub) receiveSessionHistory(ctx context.Context, sub *remoteSessionSub, 
 				return err
 			}
 
-			if page.Done && !sub.deliverInit(domain.SessionSyncInit{NodeID: sub.nodeID, NodeEpoch: page.NodeEpoch}, nil) {
+			if page.Done && !sub.deliverInit(domain.SessionSyncInit{NodeID: sub.nodeID, NodeEpoch: page.NodeEpoch}) {
 				return domain.ErrNodeOffline
 			}
 			ack, err := marshalPayload(index)

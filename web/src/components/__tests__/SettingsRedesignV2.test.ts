@@ -1,39 +1,20 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { createMemoryStorage } from "./shellFixtures.js";
+import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Schemas } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import { NODE_COLOR_OPTIONS, NODE_ICON_OPTIONS } from "../../lib/nodeIcons.js";
-import {
-  PreferencesStore,
-  type PreferencesStorage,
-} from "../../stores/preferences.svelte.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import PeerInviteForm from "../settings/PeerInviteForm.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import {
   createReactiveNodesState,
   createReactivePeersDataState,
 } from "./settingsRedesignState.svelte.js";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 
-function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-  };
-}
-
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 8; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
-}
+const flushMicrotasks = createMicrotaskFlusher(8);
 
 function makeRichNode(overrides: Partial<NodeInfo> = {}): NodeInfo {
   return {

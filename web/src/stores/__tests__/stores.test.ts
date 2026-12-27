@@ -20,6 +20,7 @@ import { ComposerStore } from "../composer.svelte.js";
 import { DialogStore } from "../dialogs.svelte.js";
 import { SessionStore } from "../session.svelte.js";
 import { ShellStore } from "../shell.svelte.js";
+import { createMockApi, createFakeTransport } from "./apiFixtures.js";
 
 function makeSessionSummary(
   nodeId: string,
@@ -83,17 +84,6 @@ function makeSnapshotState(
   };
 }
 
-function createFakeTransport() {
-  const sent: WSClientFrame[] = [];
-  return {
-    sent,
-    send(frame: WSClientFrame): boolean {
-      sent.push(frame);
-      return true;
-    },
-  };
-}
-
 function createTestIntake(
   nodeId = "work-mac",
   nodeEpoch = "e1",
@@ -114,39 +104,6 @@ function createTestIntake(
     undefined,
     (id) => id === nodeId,
   );
-}
-
-function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
-  const unimplemented = async () => {
-    throw new Error("Unexpected API call");
-  };
-  return {
-    listNodes: unimplemented,
-    listKnownProjects: unimplemented,
-    getSessionUpload: unimplemented,
-    putSessionUpload: unimplemented,
-    createSession: unimplemented,
-    patchSession: unimplemented,
-    deleteSession: unimplemented,
-    submitInput: unimplemented,
-    steerSession: unimplemented,
-    updateQueuedMessageVersion: unimplemented,
-    deleteQueuedMessageVersion: unimplemented,
-    resumeQueueGuarded: unimplemented,
-    stopSession: unimplemented,
-    restartSession: unimplemented,
-    respondDialog: unimplemented,
-    attachProject: unimplemented,
-    detachProject: unimplemented,
-    inspectWorkspace: unimplemented,
-    getLocalDiff: unimplemented,
-    readSessionFile: unimplemented,
-    listPeers: unimplemented,
-    createPeerInvite: unimplemented,
-    connectPeer: unimplemented,
-    removePeer: unimplemented,
-    ...overrides,
-  };
 }
 
 describe("Session HTTP responses during navigation", () => {

@@ -100,7 +100,7 @@
   const usageSummary = $derived(
     hasActiveSession && visibleTab !== "usage"
       ? projectSessionUsage(
-          session.usageTurnEvents ?? session.events,
+          session.usageTurnEvents,
           session.streams,
           session.rootStream?.id ?? null,
           {

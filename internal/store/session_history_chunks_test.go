@@ -579,7 +579,7 @@ func TestBackgroundHistoryCompactionBackfillsAndStopsCleanly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.StartBackgroundHistoryCompaction(ctx)
+	s.StartBackgroundStorageMaintenance(ctx, StorageMaintenanceConfig{ColdArchiveAge: DefaultColdArchiveAge})
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var count int

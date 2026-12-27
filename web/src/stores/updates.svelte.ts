@@ -181,10 +181,6 @@ export class UpdatesStore {
       .map(([nodeId]) => nodeId),
   );
 
-  isAvailable(status?: NodeUpdateStatus | null): boolean {
-    return isUpdateAvailable(status);
-  }
-
   isBusy(status?: NodeUpdateStatus | null): boolean {
     return isUpdateBusy(status);
   }

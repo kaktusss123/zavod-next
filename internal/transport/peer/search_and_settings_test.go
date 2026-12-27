@@ -46,31 +46,7 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		nodeA := newBidirTestNode(t, "node-a", "Node A", domain.NodeRoleHub)
 		nodeB := newBidirTestNode(t, "node-b", "Node B", domain.NodeRoleNode, oneShot)
 
-		_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Node B", 5*time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "node-b", "Node B")
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		clientCtx, cancelClient := context.WithCancel(ctx)
-		client, err := NewClient(ClientConfig{
-			HubURL: nodeA.server.URL, Credential: cred, Engine: nodeB.engine, Hub: nodeB.hub,
-			BaseBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan struct{})
-		go func() { defer close(done); _ = client.Run(clientCtx) }()
-		t.Cleanup(func() { cancelClient(); <-done })
-
-		if err := client.WaitConnected(ctx); err != nil {
-			t.Fatal(err)
-		}
-		waitForPeerState(t, nodeA.hub, "node-b", true)
+		connectBidirTestNodes(t, ctx, nodeA, nodeB)
 
 		peers, err := nodeA.hub.ListPeerNodes(ctx)
 		if err != nil || len(peers) != 1 || !peers[0].SupportsServerSearch || !peers[0].SupportsNodeSettings || peers[0].AutoRenameEnabled {
@@ -260,29 +236,7 @@ func TestPeerSearchAndNodeSettingsAndLegacyRejection(t *testing.T) {
 		nodeA := newBidirTestNode(t, "node-a", "Node A", domain.NodeRoleHub)
 		nodeB := newBidirTestNode(t, "node-b", "Node B", domain.NodeRoleNode)
 
-		_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Node B", 5*time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "node-b", "Node B")
-		if err != nil {
-			t.Fatal(err)
-		}
-		clientCtx, cancelClient := context.WithCancel(ctx)
-		client, err := NewClient(ClientConfig{
-			HubURL: nodeA.server.URL, Credential: cred, Engine: nodeB.engine, Hub: nodeB.hub,
-			BaseBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan struct{})
-		go func() { defer close(done); _ = client.Run(clientCtx) }()
-		t.Cleanup(func() { cancelClient(); <-done })
-		if err := client.WaitConnected(ctx); err != nil {
-			t.Fatal(err)
-		}
-		waitForPeerState(t, nodeA.hub, "node-b", true)
+		connectBidirTestNodes(t, ctx, nodeA, nodeB)
 
 		tr, fl := true, false
 		idleMins, coldDays := 45, 7

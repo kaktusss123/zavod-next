@@ -4,6 +4,7 @@ import {
   isAgentQuestionElicitation,
   isMCPElicitation,
 } from "./mcp-elicitation.js";
+import { isRecord } from "./record.js";
 
 export type DialogFormKind = "user_input" | "permissions" | "confirm" | "mcp_elicitation" | "raw";
 
@@ -86,10 +87,6 @@ export interface ConfirmDecisionOption {
 export type ConfirmAnswer = {
   decision: ConfirmDecisionValue;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function getOwnRecordValue<T>(
   record: Readonly<Record<string, T>> | null | undefined,

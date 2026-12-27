@@ -214,7 +214,7 @@ func (s *remoteSessionSub) deliverHistory(raw json.RawMessage) bool {
 	return true
 }
 
-func (s *remoteSessionSub) deliverInit(init domain.SessionSyncInit, err error) bool {
+func (s *remoteSessionSub) deliverInit(init domain.SessionSyncInit) bool {
 	s.mu.Lock()
 	if s.initDone || s.closed {
 		s.mu.Unlock()
@@ -222,13 +222,11 @@ func (s *remoteSessionSub) deliverInit(init domain.SessionSyncInit, err error) b
 	}
 	s.initDone = true
 	s.releaseInitialPartsLocked()
-	if err == nil {
-		s.initial = init
-	}
+	s.initial = init
 	s.mu.Unlock()
 
 	select {
-	case s.initCh <- sessionInitResult{init: init, err: err}:
+	case s.initCh <- sessionInitResult{init: init}:
 	default:
 	}
 	return true

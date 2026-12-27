@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { Dialog, Schemas, StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import {
-  canSubmitSingleClickOption,
   extractUserInputAnswerLines,
   formatDialogDeliveryStatus,
   formatUserInputAnswerSummary,
@@ -15,6 +14,7 @@ import { freezePendingSubmission } from "../../lib/sessionSubmission.js";
 import { projectStreamTurns } from "../../lib/xray.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { DialogStore } from "../dialogs.svelte.js";
+import { createMockApi } from "./apiFixtures.js";
 
 function makeUserInputDialog(overrides: Partial<Dialog> = {}): Dialog {
   return {
@@ -43,39 +43,6 @@ function makeUserInputDialog(overrides: Partial<Dialog> = {}): Dialog {
     },
     state: "pending",
     createdAt: "2026-12-07T00:00:00Z",
-    ...overrides,
-  };
-}
-
-function createMockApi(overrides: Partial<ZavodApi> = {}): ZavodApi {
-  const unimplemented = async () => {
-    throw new Error("Unexpected API call");
-  };
-  return {
-    listNodes: unimplemented,
-    listKnownProjects: unimplemented,
-    getSessionUpload: unimplemented,
-    putSessionUpload: unimplemented,
-    createSession: unimplemented,
-    patchSession: unimplemented,
-    deleteSession: unimplemented,
-    submitInput: unimplemented,
-    steerSession: unimplemented,
-    updateQueuedMessageVersion: unimplemented,
-    deleteQueuedMessageVersion: unimplemented,
-    resumeQueueGuarded: unimplemented,
-    stopSession: unimplemented,
-    restartSession: unimplemented,
-    respondDialog: unimplemented,
-    attachProject: unimplemented,
-    detachProject: unimplemented,
-    inspectWorkspace: unimplemented,
-    getLocalDiff: unimplemented,
-    readSessionFile: unimplemented,
-    listPeers: unimplemented,
-    createPeerInvite: unimplemented,
-    connectPeer: unimplemented,
-    removePeer: unimplemented,
     ...overrides,
   };
 }
@@ -138,37 +105,6 @@ describe("dialogAnswers and dialogHistory helpers", () => {
     for (const [reqId, coords, now, detail, expected] of cases) {
       expect(shouldGuardQuestionClick(advance, reqId, coords, now, detail)).toBe(expected);
     }
-  });
-
-  it("enables single-click option only for single non-secret question with options", () => {
-    expect(
-      canSubmitSingleClickOption([
-        {
-          id: "q1",
-          question: "Pick one",
-          options: [{ label: "A" }],
-          isOther: false,
-          isSecret: false,
-        },
-      ]),
-    ).toBe(true);
-    expect(
-      canSubmitSingleClickOption([
-        {
-          id: "q1",
-          question: "Secret",
-          options: [{ label: "A" }],
-          isOther: false,
-          isSecret: true,
-        },
-      ]),
-    ).toBe(false);
-    expect(
-      canSubmitSingleClickOption([
-        { id: "q1", question: "One", options: [{ label: "A" }], isOther: false, isSecret: false },
-        { id: "q2", question: "Two", options: [{ label: "B" }], isOther: false, isSecret: false },
-      ]),
-    ).toBe(false);
   });
 
   it("projects deduplicated user_input dialog series into feed history and redacts secrets", () => {

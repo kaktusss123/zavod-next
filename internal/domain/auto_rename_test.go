@@ -143,10 +143,10 @@ func TestValidateAndNormalizeNodeSettingsAutoRename(t *testing.T) {
 
 func TestFormatDialogueForTitleAndPrompt(t *testing.T) {
 	t.Run("empty or non-dialogue returns empty", func(t *testing.T) {
-		sys, user := BuildTitleGenerationPrompt([]DialogueMessage{
+		sys, user := BuildTitleGenerationPromptWithOptions([]DialogueMessage{
 			{Role: "system", Text: "ignored"},
 			{Role: "user", Text: "   "},
-		})
+		}, TitleGenerationOptions{})
 		if sys != "" || user != "" {
 			t.Fatalf("got (%q, %q), want empty", sys, user)
 		}
@@ -164,7 +164,7 @@ func TestFormatDialogueForTitleAndPrompt(t *testing.T) {
 				Text: "Found nil pointer dereference in auth handler.",
 			},
 		}
-		sys, user := BuildTitleGenerationPrompt(msgs)
+		sys, user := BuildTitleGenerationPromptWithOptions(msgs, TitleGenerationOptions{})
 		if !strings.Contains(sys, "untrusted data") || !strings.Contains(sys, "3–6 words") {
 			t.Fatalf("system prompt missing core constraints: %q", sys)
 		}
@@ -197,9 +197,9 @@ func TestFormatDialogueForTitleAndPrompt(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("escapeConversationClosingTag(%q) = %q, want %q", tc.in, got, tc.want)
 			}
-			_, user := BuildTitleGenerationPrompt([]DialogueMessage{{Role: "user", Text: tc.in}})
+			_, user := BuildTitleGenerationPromptWithOptions([]DialogueMessage{{Role: "user", Text: tc.in}}, TitleGenerationOptions{})
 			if strings.Count(strings.ToLower(user), "</conversation>") != 1 {
-				t.Fatalf("BuildTitleGenerationPrompt(%q) left unescaped closing tag: %q", tc.in, user)
+				t.Fatalf("BuildTitleGenerationPromptWithOptions(%q) left unescaped closing tag: %q", tc.in, user)
 			}
 		}
 	})

@@ -211,55 +211,6 @@ func (q *Queries) ListRootPlanEventsDesc(ctx context.Context, arg ListRootPlanEv
 	return items, nil
 }
 
-const listRootStreamEventsAfter = `-- name: ListRootStreamEventsAfter :many
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at,
-       secret_tool_call_id, secret_uncertain_after_seq
-FROM stream_events
-WHERE session_id = ?
-  AND stream_id = ?
-  AND seq > ?
-ORDER BY seq ASC
-`
-
-type ListRootStreamEventsAfterParams struct {
-	SessionID string
-	StreamID  string
-	Seq       int64
-}
-
-func (q *Queries) ListRootStreamEventsAfter(ctx context.Context, arg ListRootStreamEventsAfterParams) ([]StreamEvent, error) {
-	rows, err := q.db.QueryContext(ctx, listRootStreamEventsAfter, arg.SessionID, arg.StreamID, arg.Seq)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []StreamEvent{}
-	for rows.Next() {
-		var i StreamEvent
-		if err := rows.Scan(
-			&i.Seq,
-			&i.SessionID,
-			&i.StreamID,
-			&i.TurnID,
-			&i.Kind,
-			&i.PayloadJson,
-			&i.CreatedAt,
-			&i.SecretToolCallID,
-			&i.SecretUncertainAfterSeq,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const resetSessionStaleNativeThread = `-- name: ResetSessionStaleNativeThread :execrows
 UPDATE sessions
 SET

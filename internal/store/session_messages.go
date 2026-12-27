@@ -63,7 +63,7 @@ SELECT MAX(
 			}
 			rootID := rootStreamID(sessionID)
 			proj := newRootDialogueProjector(secrets, normOpts.IncludeTools)
-			if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, 0, normOpts.IncludeTools, func(ev domain.StreamEvent) (bool, error) {
+			if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, normOpts.IncludeTools, func(ev domain.StreamEvent) (bool, error) {
 				if ev.StreamID != rootID {
 					return true, nil
 				}
