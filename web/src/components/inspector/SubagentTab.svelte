@@ -148,8 +148,9 @@
     });
   });
 
+  const clockRunning = $derived(active && !isStale && !requestedId && activeRuns.length > 0);
   $effect(() => {
-    if (!active || isStale || Boolean(requestedId) || activeRuns.length === 0) return;
+    if (!clockRunning) return;
     nowMs = Date.now();
     const timer = setInterval(() => {
       nowMs = Date.now();

@@ -320,8 +320,8 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	)
 	deltaACh := make(chan domain.ShellDelta, 32)
 	deltaBCh := make(chan domain.ShellDelta, 32)
-	snapACh := make(chan struct{}, 8)
-	snapBCh := make(chan struct{}, 8)
+	snapACh := make(chan *time.Time, 8)
+	snapBCh := make(chan *time.Time, 8)
 	offlineACh := make(chan struct{}, 4)
 	offlineBCh := make(chan struct{}, 4)
 
@@ -340,7 +340,7 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 		case HubEventShellSnapshot:
 			if ev.NodeID == "node-b" {
 				select {
-				case snapACh <- struct{}{}:
+				case snapACh <- ev.ShellSnapshot.ServerTime:
 				default:
 				}
 			}
@@ -369,7 +369,7 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 		case HubEventShellSnapshot:
 			if ev.NodeID == "node-a" {
 				select {
-				case snapBCh <- struct{}{}:
+				case snapBCh <- ev.ShellSnapshot.ServerTime:
 				default:
 				}
 			}
@@ -412,12 +412,15 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	waitForPeerState(t, nodeA.hub, "node-b", true)
 	waitForPeerState(t, nodeB.hub, "node-a", true)
 
-	waitShellSnapshot := func(ch <-chan struct{}, label string) {
+	waitShellSnapshot := func(ch <-chan *time.Time, label string) {
 		t.Helper()
 		timeout := time.NewTimer(5 * time.Second)
 		defer timeout.Stop()
 		select {
-		case <-ch:
+		case stamp := <-ch:
+			if stamp == nil || stamp.IsZero() {
+				t.Errorf("missing shell snapshot time (%s)", label)
+			}
 		case <-timeout.C:
 			t.Fatalf("timed out waiting for shell snapshot (%s)", label)
 		}
@@ -513,6 +516,9 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 		t.Fatalf("B->A SubscribeSession: %v", err)
 	}
 	defer subOnA.Close()
+	if snap := subOnA.Initial().Snapshot; snap == nil || snap.ServerTime == nil || snap.ServerTime.IsZero() {
+		t.Error("missing session snapshot time from node A")
+	}
 
 	if _, err := nodeB.hub.SubmitInput(ctx, "node-a", domain.SubmitInputCmd{
 		CommandID: "cmd-b-to-a-1",
@@ -547,6 +553,9 @@ func TestBidirectionalSingleTunnelSymmetricRPCsAndReconnect(t *testing.T) {
 	var pagedCount int
 	pagedSub, err := nodeB.hub.StreamSessionHistory(ctx, "node-a", createdOnA.Session.ID, "", 0, domain.SessionHistoryOpts{}, func(_ context.Context, page domain.SessionHistoryPage) error {
 		pagedCount++
+		if page.ServerTime == nil || page.ServerTime.IsZero() {
+			t.Errorf("missing node time on history page %d (done=%v)", page.Index, page.Done)
+		}
 		return nil
 	})
 	if err != nil {

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -30,6 +31,8 @@ func (e *Engine) SubscribeShell(ctx context.Context) (domain.ShellSubscription, 
 	for i := range snap.Items {
 		snap.Items[i].TitleGenerating = e.isTitleGenerating(snap.Items[i].ID)
 	}
+	// Elapsed times must use the same clock as the events, even through a hub.
+	snap.ServerTime = new(time.Now().UTC())
 	e.broker.activateShellSub(sub, snap)
 	return sub, nil
 }
@@ -73,6 +76,7 @@ func (e *Engine) SubscribeSession(ctx context.Context, sessionID, afterEpoch str
 		snap.SandboxRestartRequired = restartReq
 		snap.Session.SandboxRestartRequired = restartReq
 		snap.Session.TitleGenerating = e.isTitleGenerating(sessionID)
+		snap.ServerTime = new(time.Now().UTC())
 
 		e.broker.activateSessionSub(sub, snap.Seq, domain.SessionSyncInit{
 			NodeID:    snap.NodeID,

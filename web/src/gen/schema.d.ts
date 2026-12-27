@@ -3053,7 +3053,7 @@ export interface components {
             seq: number;
             /**
              * Format: date-time
-             * @description Server UTC wall-clock timestamp when this snapshot frame was encoded.
+             * @description UTC time on the owning node when it sent this snapshot. Omitted for older nodes without a clock sample.
              */
             serverTime?: string;
             items: components["schemas"]["SessionSummary"][];
@@ -3132,7 +3132,7 @@ export interface components {
             seq: number;
             /**
              * Format: date-time
-             * @description Server UTC wall-clock timestamp when this snapshot frame was encoded.
+             * @description UTC time on the owning node when it sent this snapshot. Omitted for older nodes without a clock sample.
              */
             serverTime?: string;
             state: components["schemas"]["SessionSnapshotState"];
@@ -3157,7 +3157,7 @@ export interface components {
             done: boolean;
             /**
              * Format: date-time
-             * @description Server UTC wall-clock timestamp when this history frame was encoded.
+             * @description UTC time on the owning node when it sent this page. Omitted for older nodes without a clock sample.
              */
             serverTime?: string;
             /** @description Optional recent root activity on the first page of a long replay. Display only. These events are repeated in the ordered history and never advance the cursor. */

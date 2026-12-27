@@ -68,7 +68,7 @@ func (c *client) handleSessionHistoryAck(ack api.SessionHistoryAckFrame) {
 func encodeSessionHistory(entry *activeSessionSub, page domain.SessionHistoryPage) ([]byte, error) {
 	if page.Session == nil && len(page.Streams) == 0 && len(page.Queue) == 0 &&
 		len(page.Dialogs) == 0 && len(page.Projects) == 0 && len(page.Events) > 0 {
-		return encodeSessionHistoryEventsPage(entry, page, resolveServerTime(nil))
+		return encodeSessionHistoryEventsPage(entry, page)
 	}
 	state, err := convert.SessionSnapshotStateToAPI(domain.SessionSnapshot{
 		Streams: page.Streams, Events: page.Events, Queue: page.Queue,
@@ -80,7 +80,7 @@ func encodeSessionHistory(entry *activeSessionSub, page domain.SessionHistoryPag
 	frame := api.SessionHistoryFrame{
 		Type: api.SessionHistoryFrameTypeSessionHistory, SubId: entry.subID, NodeId: entry.clientNodeID,
 		SessionId: entry.sessionID, NodeEpoch: page.NodeEpoch, BaseSeq: page.BaseSeq, Seq: page.Seq,
-		Index: page.Index, Done: page.Done, ServerTime: resolveServerTime(nil), Events: state.Events, Queue: state.Queue,
+		Index: page.Index, Done: page.Done, ServerTime: page.ServerTime, Events: state.Events, Queue: state.Queue,
 		Streams: state.Streams, Dialogs: state.Dialogs, Projects: state.Projects,
 	}
 	if page.Session != nil {
@@ -97,7 +97,7 @@ func encodeSessionHistory(entry *activeSessionSub, page domain.SessionHistoryPag
 	return json.Marshal(frame)
 }
 
-func encodeSessionHistoryEventsPage(entry *activeSessionSub, page domain.SessionHistoryPage, serverTime *time.Time) ([]byte, error) {
+func encodeSessionHistoryEventsPage(entry *activeSessionSub, page domain.SessionHistoryPage) ([]byte, error) {
 	est := 256
 	for _, ev := range page.Events {
 		est += 160 + len(ev.PayloadJSON)
@@ -122,9 +122,9 @@ func encodeSessionHistoryEventsPage(entry *activeSessionSub, page domain.Session
 	} else {
 		buf = append(buf, `,"done":false`...)
 	}
-	if serverTime != nil {
+	if page.ServerTime != nil {
 		buf = append(buf, `,"serverTime":"`...)
-		buf = serverTime.UTC().AppendFormat(buf, time.RFC3339Nano)
+		buf = page.ServerTime.UTC().AppendFormat(buf, time.RFC3339Nano)
 		buf = append(buf, '"')
 	}
 	buf = append(buf, `,"events":[`...)
