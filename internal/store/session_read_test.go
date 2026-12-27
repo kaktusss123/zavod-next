@@ -545,6 +545,99 @@ func TestReadSessionMessagesProjectionPaginationAndSecretRedaction(t *testing.T)
 	}
 }
 
+func TestReadSessionMessagesAtTip(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t, WithNodeEpoch("ep-poll"))
+	const id = "poll"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: id, Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	delta := domain.NewStreamEvent{
+		StreamID: "root", TurnID: "turn", Kind: domain.StreamEventKindMessage,
+		PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","delta":true,"text":"part"}`),
+	}
+	batch := make([]domain.NewStreamEvent, historyChunkMinRawRows)
+	for i := range batch {
+		batch[i] = delta
+	}
+	events, err := s.AppendEvents(ctx, id, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip := events[len(events)-1].Seq
+	checkEmpty := func() {
+		t.Helper()
+		for _, after := range []int64{tip, tip + 1} {
+			opts := domain.ReadSessionMessagesOpts{AfterSeq: &after, IncludeTools: true}
+			page, err := s.ReadSessionMessages(ctx, id, opts)
+			if err != nil || page.SessionID != id || page.NodeEpoch != "ep-poll" || page.LastSeq != tip ||
+				page.NextAfterSeq != after || page.HasMore || page.Messages == nil || len(page.Messages) != 0 {
+				t.Fatalf("poll after %d = %+v (%v)", after, page, err)
+			}
+		}
+	}
+	checkEmpty()
+	if n, err := s.CompactSessionHistory(ctx, id); err != nil || n == 0 {
+		t.Fatalf("compacted %d chunks: %v", n, err)
+	}
+	checkEmpty()
+
+	// A continuation after the cursor still needs the entire sealed prefix.
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{delta}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{AfterSeq: &tip})
+	if err != nil || len(page.Messages) != 1 || page.Messages[0].Text != strings.Repeat("part", len(batch)+1) ||
+		page.LastSeq <= tip || page.NextAfterSeq != page.LastSeq || page.HasMore {
+		t.Fatalf("poll after continuation = %+v (%v)", page, err)
+	}
+	if _, err := s.DeleteSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadSessionMessages(ctx, id, domain.ReadSessionMessagesOpts{AfterSeq: &page.LastSeq}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("poll deleted session: %v, want ErrNotFound", err)
+	}
+}
+
+func BenchmarkReadSessionMessagesAtTip(b *testing.B) {
+	ctx := b.Context()
+	s := openTestStore(b, WithNodeEpoch("ep-poll"))
+	const id = "poll"
+	if _, err := s.CreateSession(ctx, domain.CreateSessionCmd{SessionID: id, Harness: "codex"}); err != nil {
+		b.Fatal(err)
+	}
+	batch := make([]domain.NewStreamEvent, 20_000)
+	for i := range batch {
+		batch[i] = domain.NewStreamEvent{
+			StreamID: "root", TurnID: fmt.Sprintf("turn-%d", i/100),
+			Kind:        domain.StreamEventKindMessage,
+			PayloadJSON: json.RawMessage(`{"kind":"message","role":"assistant","delta":true,"text":"next part "}`),
+		}
+	}
+	events, err := s.AppendEvents(ctx, id, batch)
+	if err != nil || len(events) != len(batch) {
+		b.Fatalf("appended %d events: %v", len(events), err)
+	}
+	tip := events[len(events)-1].Seq
+	poll := func(b *testing.B) {
+		opts := domain.ReadSessionMessagesOpts{AfterSeq: &tip}
+		b.ReportAllocs()
+		for b.Loop() {
+			page, err := s.ReadSessionMessages(ctx, id, opts)
+			if err != nil || page.SessionID != id || page.NodeEpoch != "ep-poll" || page.LastSeq != tip ||
+				page.NextAfterSeq != tip || page.HasMore || page.Messages == nil || len(page.Messages) != 0 {
+				b.Fatalf("poll at %d = %+v (%v)", tip, page, err)
+			}
+		}
+	}
+	b.Run("raw", poll)
+	if n, err := s.CompactSessionHistory(ctx, id); err != nil || n == 0 {
+		b.Fatalf("compacted %d chunks: %v", n, err)
+	}
+	b.Run("compacted", poll)
+}
+
 func TestReadSessionMessagesExplicitAfterSeqZero(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

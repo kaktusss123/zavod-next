@@ -11,7 +11,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
 
-func openTestStore(t *testing.T, opts ...Option) *Store {
+func openTestStore(t testing.TB, opts ...Option) *Store {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "zavod.sqlite")
 	s, err := OpenSeeded(context.Background(), dbPath, opts...)

@@ -56,6 +56,7 @@ func TestSessionReadHTTPEndpointsLocalRemoteAndLegacyPeer(t *testing.T) {
 	if err := peerClient.WaitConnected(ctx); err != nil {
 		t.Fatalf("WaitConnected: %v", err)
 	}
+	waitHubPeerOnline(t, hubSrv.PeerHub, "remote-node")
 
 	// 1. GET /api/nodes advertises supportsSessionReadApi on both local and remote nodes.
 	status, rawNodes := httpJSON(t, http.MethodGet, hubHTTP.URL+"/api/nodes", nil, nil)
@@ -232,6 +233,20 @@ func TestSessionReadHTTPEndpointsLocalRemoteAndLegacyPeer(t *testing.T) {
 				pollPage.Messages[0].Text == nil || *pollPage.Messages[0].Text != "msg-001" ||
 				pollPage.Messages[24].Text == nil || *pollPage.Messages[24].Text != "msg-025" {
 				t.Fatalf("afterSeq=0 poll = len %d hasMore=%v first=%+v", len(pollPage.Messages), pollPage.HasMore, pollPage.Messages[0])
+			}
+
+			st, raw = httpJSON(t, http.MethodGet, fmt.Sprintf("%s?afterSeq=%d", baseURL, pollPage.LastSeq), nil, nil)
+			if st != http.StatusOK {
+				t.Fatalf("caught-up poll status=%d body=%s", st, raw)
+			}
+			var caughtUp api.SessionMessagesResponse
+			if err := json.Unmarshal(raw, &caughtUp); err != nil {
+				t.Fatal(err)
+			}
+			if caughtUp.SessionId != pollPage.SessionId || caughtUp.NodeEpoch != pollPage.NodeEpoch ||
+				caughtUp.LastSeq != pollPage.LastSeq || caughtUp.NextAfterSeq != pollPage.LastSeq ||
+				caughtUp.HasMore || caughtUp.Messages == nil || len(caughtUp.Messages) != 0 {
+				t.Fatalf("unexpected caught-up page: %+v", caughtUp)
 			}
 
 			// >100-entry session read from start with afterSeq=0&limit=50 returns entries 1..50.
