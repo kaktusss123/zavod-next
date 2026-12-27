@@ -167,10 +167,6 @@ export function resolveNodeIconWithLocality(
   return normalizeNodeIconId(node?.icon) || defaultNodeIcon(node?.platform, isLocal);
 }
 
-export function getNodeIconLabel(id: NodeIconId): string {
-  return NODE_ICON_OPTIONS.find((o) => o.id === id)?.label ?? id;
-}
-
 export function getNodeLucideIcon(id: NodeIconId): IconName | null {
   return NODE_ICON_OPTIONS.find((o) => o.id === id)?.lucide ?? null;
 }

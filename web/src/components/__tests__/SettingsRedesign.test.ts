@@ -10,7 +10,7 @@ import {
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
 import { UpdatesStore } from "../../stores/updates.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 
 function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
   const data = new Map<string, string>();

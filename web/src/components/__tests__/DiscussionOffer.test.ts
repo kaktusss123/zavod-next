@@ -710,7 +710,7 @@ it("reloads closed-drawer offer targets when a linked MR transitions to merged",
     }];
     await flushAll();
     const callsBeforeMerge = getSessionSchedules.mock.calls.length;
-    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).not.toBeNull();
+    expect(offer()?.querySelector('[data-testid="discussion-offer-submit"]')).toBeInstanceOf(HTMLButtonElement);
 
     view.discussionTargets = [];
     summary.changeRequests = [{

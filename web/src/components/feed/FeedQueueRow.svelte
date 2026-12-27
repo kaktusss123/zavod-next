@@ -232,10 +232,6 @@
       }
     }
   }
-
-  function copyText(text: string, key: string): Promise<boolean> {
-    return clipboard.copy(text, key);
-  }
 </script>
 
 <div
@@ -283,7 +279,7 @@
               <button
                 type="button"
                 data-testid="queue-edit-copy-unsaved"
-                onclick={() => void copyText(editDraft.text, editCopyKey)}
+                onclick={() => void clipboard.copy(editDraft.text, editCopyKey)}
                 class="inline-flex items-center gap-1 rounded-lg border border-border-default bg-bg-surface text-text-primary hover:bg-bg-elevated cursor-pointer {touchBtnClass}"
               >
                 <Icon name={editCopyState === "copied" ? "check" : "copy"} size={13} />
@@ -508,7 +504,7 @@
               : rowCopyState === "error"
                 ? "Ошибка копирования"
                 : "Скопировать текст"}
-            onclick={() => void copyText(message.text, rowCopyKey)}
+            onclick={() => void clipboard.copy(message.text, rowCopyKey)}
             class="zavod-queue-action-btn {isPhone ? 'is-compact min-h-[44px] min-w-[44px]' : ''}"
           >
             <Icon name={rowCopyState === "copied" ? "check" : "copy"} size={12} />

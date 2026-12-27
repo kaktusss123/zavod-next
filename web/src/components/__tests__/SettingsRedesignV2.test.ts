@@ -9,7 +9,7 @@ import {
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
 import PeerInviteForm from "../settings/PeerInviteForm.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import {
   createReactiveNodesState,
   createReactivePeersDataState,

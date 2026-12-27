@@ -23,7 +23,7 @@ import App from "../../App.svelte";
 import AppHeader from "../ui/AppHeader.svelte";
 import SessionHeader from "../feed/SessionHeader.svelte";
 import AutoRenameSection from "../sidebar/AutoRenameSection.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import {
   activateSession,
   createMemoryStorage,

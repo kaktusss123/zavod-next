@@ -9,7 +9,7 @@ import {
   type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
 import { ShellStore } from "../../stores/shell.svelte.js";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import { createMockApi } from "./shellFixtures.js";
 
 function createMemoryStorage(): PreferencesStorage & {

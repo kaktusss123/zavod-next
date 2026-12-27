@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Schemas, SessionSummary, Stream, StreamEvent } from "../../gen/client.js";
 import TurnCard from "../../components/feed/TurnCard.svelte";
 import UserMessageBubble from "../../components/feed/UserMessageBubble.svelte";
-import SettingsModal from "../../components/sidebar/SettingsModal.svelte";
+import SettingsModal from "../../components/settings/SettingsModal.svelte";
 import { ApiError } from "../api.js";
 import { BackgroundNotificationTracker } from "../backgroundNotifications.js";
 import { resolveChildRunSummary } from "../childVerdict.js";

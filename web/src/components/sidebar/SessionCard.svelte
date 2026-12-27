@@ -43,6 +43,11 @@
     sanitizeSessionPreview,
     sessionAddressKey,
   } from "../../lib/sessionList.js";
+  import {
+    focusFirstSnoozeButton,
+    handleSnoozeMenuKeydown,
+    listenForSnoozeDigits,
+  } from "../../lib/snoozeMenu.js";
   import { syncWaveAnimation } from "../../lib/waveSync.js";
   import type { ScopedArchiveError } from "../../stores/archive.svelte.js";
   import {
@@ -195,78 +200,9 @@
       : null,
   );
 
-  function isEditableTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
-    return (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement ||
-      target.isContentEditable
-    );
-  }
-
-  function focusSnoozeMenuButton(index: number): void {
-    if (!snoozeMenuEl) return;
-    const buttons = Array.from(
-      snoozeMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-    );
-    if (buttons.length === 0) return;
-    const clamped = ((index % buttons.length) + buttons.length) % buttons.length;
-    buttons[clamped]?.focus();
-  }
-
-  function handleSnoozeMenuKeydown(event: KeyboardEvent): void {
-    if (!snoozeMenuOpen || customSnoozeOpen || !snoozeMenuEl) return;
-    if (isEditableTarget(event.target)) return;
-    const buttons = Array.from(
-      snoozeMenuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-    );
-    if (buttons.length === 0) return;
-    const currentIdx = buttons.findIndex(
-      (btn) => btn === document.activeElement || btn === event.target,
-    );
-    switch (event.key) {
-      case "ArrowDown":
-        event.preventDefault();
-        focusSnoozeMenuButton(currentIdx < 0 ? 0 : currentIdx + 1);
-        break;
-      case "ArrowUp":
-        event.preventDefault();
-        focusSnoozeMenuButton(currentIdx < 0 ? buttons.length - 1 : currentIdx - 1);
-        break;
-      case "Home":
-        event.preventDefault();
-        focusSnoozeMenuButton(0);
-        break;
-      case "End":
-        event.preventDefault();
-        focusSnoozeMenuButton(buttons.length - 1);
-        break;
-    }
-  }
-
   $effect(() => {
     if (!snoozeMenuOpen || customSnoozeOpen || !snooze) return;
-    const handleDigitShortcut = (event: KeyboardEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        isEditableTarget(event.target)
-      ) {
-        return;
-      }
-      if (event.key >= "1" && event.key <= "9") {
-        const idx = Number.parseInt(event.key, 10) - 1;
-        const preset = snoozePresets[idx];
-        if (!preset) return;
-        event.preventDefault();
-        event.stopPropagation();
-        applySnooze(preset.resolveUntilMs(Date.now()));
-      }
-    };
-    window.addEventListener("keydown", handleDigitShortcut);
-    return () => window.removeEventListener("keydown", handleDigitShortcut);
+    return listenForSnoozeDigits(() => snoozePresets, applySnooze);
   });
 
   function applySnooze(until: number | null): void {
@@ -1195,7 +1131,7 @@
                           e.stopPropagation();
                           customSnoozeOpen = false;
                           customSnoozeDraft = "";
-                          void tick().then(() => focusSnoozeMenuButton(0));
+                          void tick().then(() => focusFirstSnoozeButton(snoozeMenuEl));
                         }
                       }}
                       class="mt-1 w-full rounded-md border {customSnoozeDraft.trim().length > 0 && parsedCustomSnooze === null
@@ -1225,7 +1161,7 @@
                         e.stopPropagation();
                         customSnoozeOpen = false;
                         customSnoozeDraft = "";
-                        void tick().then(() => focusSnoozeMenuButton(0));
+                        void tick().then(() => focusFirstSnoozeButton(snoozeMenuEl));
                       }}
                       class="rounded-md px-2.5 {isPhone ? 'min-h-[44px]' : 'py-1'} text-xs text-text-secondary hover:bg-bg-hover hover:text-text-primary cursor-pointer"
                     >
@@ -1245,7 +1181,7 @@
                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                 <div
                   bind:this={snoozeMenuEl}
-                  onkeydown={handleSnoozeMenuKeydown}
+                  onkeydown={snoozeMenuOpen && !customSnoozeOpen ? handleSnoozeMenuKeydown : undefined}
                 >
                   {#each snoozePresets as preset, idx (preset.id)}
                     <button

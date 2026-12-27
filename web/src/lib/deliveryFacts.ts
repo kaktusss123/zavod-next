@@ -4,6 +4,16 @@ export type InputMode = Schemas["InputMode"];
 export type DeliveryState = Schemas["DeliveryState"];
 export type DeliveryEvidence = Schemas["DeliveryEvidence"];
 
+export function isTurnDeliveryReceipt(
+  payload: Extract<StreamEvent["payload"], { kind: "turn" }>,
+): boolean {
+  return (
+    payload.deliveryAttemptId !== undefined ||
+    payload.deliveryState !== undefined ||
+    payload.deliveryEvidence !== undefined
+  );
+}
+
 export type XRayDeliveryOutcome =
   | "dispatching"
   | "written"

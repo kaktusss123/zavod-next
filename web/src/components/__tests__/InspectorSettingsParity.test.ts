@@ -21,7 +21,7 @@ import RightInspector from "../inspector/RightInspector.svelte";
 import SubagentTab from "../inspector/SubagentTab.svelte";
 import WorkspaceTab from "../inspector/WorkspaceTab.svelte";
 import SessionSearchBar from "../search/SessionSearchBar.svelte";
-import SettingsModal from "../sidebar/SettingsModal.svelte";
+import SettingsModal from "../settings/SettingsModal.svelte";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
 
 function makeSession(overrides: Partial<Session> = {}): Session {

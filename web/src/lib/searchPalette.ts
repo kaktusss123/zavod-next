@@ -383,157 +383,127 @@ export function buildSearchPaletteResults(
     const updatedAtMs = Date.parse(summary.updatedAt) || 0;
     const recentOrder = recentRank.get(addr) ?? Number.MAX_SAFE_INTEGER;
 
-    if (isEmptyQuery) {
-      rankedSessions.push({
-        tier: recentOrder < Number.MAX_SAFE_INTEGER ? 0 : 1,
-        recentOrder,
-        updatedAtMs,
-        item: {
-          id: `session:${addr}`,
-          kind: "session",
-          nodeId: summary.nodeId,
-          sessionId: summary.id,
-          title,
-          harness: summary.harness,
-          tone,
-          isLocalNode,
-          nodeIcon: node
-            ? resolveNodeIcon(node, effectiveLocalNodeId)
-            : isLocalNode
-              ? "laptop"
-              : "server",
-          nodeColor: normalizeNodeColorId(node?.color),
-          nodeLabel,
-          projectLabel,
-          matchReason: recentOrder < Number.MAX_SAFE_INTEGER ? "Недавняя" : null,
-          archived,
-          offline,
-          snooze: snoozeInfo,
-          waitLabel,
-          disambiguator,
-          activityBars,
-          phraseJump: null,
-        },
-      });
-      continue;
-    }
-
     let tier = -1;
     let matchReason: string | null = null;
     let phraseJump: PalettePhraseJump | null = null;
 
-    if (title.toLowerCase().includes(needle)) {
-      tier = 0;
-      matchReason = "Название";
-    }
-    if (isActive && activeMessageMatch) {
-      phraseJump = {
-        query: trimmed,
-        matchKey: activeMessageMatch.matchKey,
-        includeTools: activeMessageMatch.includeTools,
-        snippet: activeMessageMatch.snippet,
-        area: activeMessageMatch.area,
-      };
-      if (tier < 0) {
-        tier = 1;
-        matchReason = activeMessageMatch.includeTools
-          ? `Вывод: ${activeMessageMatch.snippet}`
-          : `Сообщение: ${activeMessageMatch.snippet}`;
+    if (isEmptyQuery) {
+      const recent = recentOrder < Number.MAX_SAFE_INTEGER;
+      tier = recent ? 0 : 1;
+      matchReason = recent ? "Недавняя" : null;
+    } else {
+      if (title.toLowerCase().includes(needle)) {
+        tier = 0;
+        matchReason = "Название";
       }
-    }
-    const serverHit = serverHitByAddr.get(addr);
-    if (serverHit) {
-      if (!phraseJump && serverHit.role !== "title" && serverHit.snippet) {
+      if (isActive && activeMessageMatch) {
         phraseJump = {
-          query: resolveLocalJumpQuery(trimmed, serverHit.snippet),
-          matchKey: "",
-          includeTools: false,
-          snippet: serverHit.snippet,
-          area: serverHit.role === "user" ? "user" : "assistant",
-          targetTurnId: serverHit.turnId || null,
-          targetSeq: serverHit.seq || null,
+          query: trimmed,
+          matchKey: activeMessageMatch.matchKey,
+          includeTools: activeMessageMatch.includeTools,
+          snippet: activeMessageMatch.snippet,
+          area: activeMessageMatch.area,
         };
+        if (tier < 0) {
+          tier = 1;
+          matchReason = activeMessageMatch.includeTools
+            ? `Вывод: ${activeMessageMatch.snippet}`
+            : `Сообщение: ${activeMessageMatch.snippet}`;
+        }
       }
-      if (tier < 0) {
-        tier = serverHit.role === "title" ? 0 : 1;
-        matchReason =
-          serverHit.role === "title"
-            ? "Название"
-            : `Сообщение: ${serverHit.snippet}`;
+      const serverHit = serverHitByAddr.get(addr);
+      if (serverHit) {
+        if (!phraseJump && serverHit.role !== "title" && serverHit.snippet) {
+          phraseJump = {
+            query: resolveLocalJumpQuery(trimmed, serverHit.snippet),
+            matchKey: "",
+            includeTools: false,
+            snippet: serverHit.snippet,
+            area: serverHit.role === "user" ? "user" : "assistant",
+            targetTurnId: serverHit.turnId || null,
+            targetSeq: serverHit.seq || null,
+          };
+        }
+        if (tier < 0) {
+          tier = serverHit.role === "title" ? 0 : 1;
+          matchReason =
+            serverHit.role === "title"
+              ? "Название"
+              : `Сообщение: ${serverHit.snippet}`;
+        }
       }
-    }
-    if (tier < 0 && scheduleLabel?.toLowerCase().includes(needle)) {
-      tier = 2;
-      matchReason = scheduleLabel;
-    }
-    if (tier < 0 && summary.firstProjectName?.toLowerCase().includes(needle)) {
-      tier = 2;
-      matchReason = `Проект: ${projectName ?? summary.firstProjectName}`;
-    }
-    if (
-      tier < 0 &&
-      isActive &&
-      input.activeSession?.projects.some(
-        (p) =>
-          p.name.toLowerCase().includes(needle) ||
-          p.canonicalPath.toLowerCase().includes(needle),
-      )
-    ) {
-      tier = 2;
-      matchReason = "Подключённый проект";
-    }
-    if (tier < 0 && summary.result?.text?.toLowerCase().includes(needle)) {
-      tier = 2;
-      matchReason = "Итог задачи";
-    }
-    if (
-      tier < 0 &&
-      (summary.id.toLowerCase().includes(needle) ||
-        summary.harness.toLowerCase().includes(needle) ||
-        rawNodeName.toLowerCase().includes(needle))
-    ) {
-      tier = 3;
-      matchReason = summary.id.toLowerCase().includes(needle)
-        ? `ID: ${shortId(summary.id)}`
-        : rawNodeName.toLowerCase().includes(needle)
-          ? `Узел: ${rawNodeName}`
-          : `Среда: ${summary.harness}`;
+      if (tier < 0 && scheduleLabel?.toLowerCase().includes(needle)) {
+        tier = 2;
+        matchReason = scheduleLabel;
+      }
+      if (tier < 0 && summary.firstProjectName?.toLowerCase().includes(needle)) {
+        tier = 2;
+        matchReason = `Проект: ${projectName ?? summary.firstProjectName}`;
+      }
+      if (
+        tier < 0 &&
+        isActive &&
+        input.activeSession?.projects.some(
+          (p) =>
+            p.name.toLowerCase().includes(needle) ||
+            p.canonicalPath.toLowerCase().includes(needle),
+        )
+      ) {
+        tier = 2;
+        matchReason = "Подключённый проект";
+      }
+      if (tier < 0 && summary.result?.text?.toLowerCase().includes(needle)) {
+        tier = 2;
+        matchReason = "Итог задачи";
+      }
+      if (
+        tier < 0 &&
+        (summary.id.toLowerCase().includes(needle) ||
+          summary.harness.toLowerCase().includes(needle) ||
+          rawNodeName.toLowerCase().includes(needle))
+      ) {
+        tier = 3;
+        matchReason = summary.id.toLowerCase().includes(needle)
+          ? `ID: ${shortId(summary.id)}`
+          : rawNodeName.toLowerCase().includes(needle)
+            ? `Узел: ${rawNodeName}`
+            : `Среда: ${summary.harness}`;
+      }
+      if (tier < 0) continue;
+      seenSessionAddrs.add(addr);
     }
 
-    if (tier >= 0) {
-      seenSessionAddrs.add(addr);
-      rankedSessions.push({
-        tier,
-        recentOrder,
-        updatedAtMs,
-        item: {
-          id: `session:${addr}`,
-          kind: "session",
-          nodeId: summary.nodeId,
-          sessionId: summary.id,
-          title,
-          harness: summary.harness,
-          tone,
-          isLocalNode,
-          nodeIcon: node
-            ? resolveNodeIcon(node, effectiveLocalNodeId)
-            : isLocalNode
-              ? "laptop"
-              : "server",
-          nodeColor: normalizeNodeColorId(node?.color),
-          nodeLabel,
-          projectLabel,
-          matchReason,
-          archived,
-          offline,
-          snooze: snoozeInfo,
-          waitLabel,
-          disambiguator,
-          activityBars,
-          phraseJump,
-        },
-      });
-    }
+    rankedSessions.push({
+      tier,
+      recentOrder,
+      updatedAtMs,
+      item: {
+        id: `session:${addr}`,
+        kind: "session",
+        nodeId: summary.nodeId,
+        sessionId: summary.id,
+        title,
+        harness: summary.harness,
+        tone,
+        isLocalNode,
+        nodeIcon: node
+          ? resolveNodeIcon(node, effectiveLocalNodeId)
+          : isLocalNode
+            ? "laptop"
+            : "server",
+        nodeColor: normalizeNodeColorId(node?.color),
+        nodeLabel,
+        projectLabel,
+        matchReason,
+        archived,
+        offline,
+        snooze: snoozeInfo,
+        waitLabel,
+        disambiguator,
+        activityBars,
+        phraseJump,
+      },
+    });
   }
 
   // Include server FTS5 hits for sessions not yet present in loaded shell summaries.

@@ -1,4 +1,5 @@
 import type { Dialog } from "../gen/client.js";
+import { isRecord } from "./record.js";
 
 type FieldType = "string" | "number" | "integer" | "boolean" | "array";
 type FieldValue = string | number | boolean | string[];
@@ -245,10 +246,6 @@ function fieldOptions(property: Record<string, unknown>, type: FieldType): Field
 function isFieldType(value: unknown): value is FieldType {
   return value === "string" || value === "number" || value === "integer" ||
     value === "boolean" || value === "array";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function numberProperty(record: Record<string, unknown>, key: string): number | undefined {

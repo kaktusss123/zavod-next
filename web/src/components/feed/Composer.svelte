@@ -1167,21 +1167,6 @@
     return true;
   }
 
-  function refreshAndPruneSecretFiles(
-    targetNodeId: string,
-    targetSessionId: string,
-  ): void {
-    void composer.secretFiles.refresh(targetNodeId, targetSessionId).then((items) => {
-      if (items !== null) {
-        composer.pruneSecretFiles(
-          targetNodeId,
-          targetSessionId,
-          items.map((item) => item.id),
-        );
-      }
-    });
-  }
-
   function applyPopupItem(item: ComposerPopupItem): void {
     if (item.disabled) return;
     if (item.kind === "project-submenu") {
@@ -1273,7 +1258,7 @@
     if (item.kind === "secret-files" && mode === "session" && nodeId && activeSessionId) {
       if (sessionWriteDisabledReason !== null) return;
       secretPanelOpen = true;
-      refreshAndPruneSecretFiles(nodeId, activeSessionId);
+      void composer.refreshAndPruneSecretFiles(nodeId, activeSessionId);
     }
   }
 
@@ -1521,7 +1506,7 @@
         onClose={() => {
           secretPanelOpen = false;
         }}
-        onRefresh={() => refreshAndPruneSecretFiles(nodeId, activeSessionId)}
+        onRefresh={() => void composer.refreshAndPruneSecretFiles(nodeId, activeSessionId)}
         onCreate={async (params) => {
           const targetNodeId = nodeId;
           const targetSessionId = activeSessionId;
@@ -1838,7 +1823,7 @@
                     const nextOpen = !secretPanelOpen;
                     secretPanelOpen = nextOpen;
                     if (nextOpen) {
-                      refreshAndPruneSecretFiles(nodeId, activeSessionId);
+                      void composer.refreshAndPruneSecretFiles(nodeId, activeSessionId);
                     }
                   }}
                   class="relative inline-flex shrink-0 items-center justify-center rounded-md transition-colors hover:bg-bg-hover hover:text-text-primary hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer {secretPanelOpen ||

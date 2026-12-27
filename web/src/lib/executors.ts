@@ -21,31 +21,24 @@ import piIconUrl from "../assets/executors/pi.svg?url";
 interface ExecutorVisualMeta {
   readonly iconUrl: string;
   readonly colorIconUrl: string;
-  readonly accentClass: string;
 }
-
-const DEFAULT_EXECUTOR_ACCENT_CLASS = "text-text-secondary";
 
 const EXECUTOR_VISUALS: Readonly<Record<string, ExecutorVisualMeta>> = {
   codex: {
     iconUrl: codexIconUrl,
     colorIconUrl: codexColorIconUrl,
-    accentClass: "text-[#73b7ff]",
   },
   agy: {
     iconUrl: agyIconUrl,
     colorIconUrl: agyColorIconUrl,
-    accentClass: "text-[#6ee7b7]",
   },
   pi: {
     iconUrl: piIconUrl,
     colorIconUrl: piColorIconUrl,
-    accentClass: "text-[#c084fc]",
   },
   claude: {
     iconUrl: claudeIconUrl,
     colorIconUrl: claudeColorIconUrl,
-    accentClass: "text-[#e08b5f]",
   },
 };
 
@@ -65,13 +58,4 @@ export function getExecutorIconUrl(harness: string): string | null {
 
 export function getExecutorColorIconUrl(harness: string): string | null {
   return lookupExecutorVisual(harness)?.colorIconUrl ?? null;
-}
-
-/**
- * Purely visual brand tint for executor marks in the composer parameter row.
- */
-export function getExecutorAccentClass(
-  harness: string | null | undefined,
-): string {
-  return lookupExecutorVisual(harness)?.accentClass ?? DEFAULT_EXECUTOR_ACCENT_CLASS;
 }

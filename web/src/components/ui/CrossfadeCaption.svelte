@@ -1,14 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick, untrack, type Snippet } from "svelte";
+  import { prefersReducedMotion } from "../../lib/composerGlide.js";
 
   const CAPTION_FADE_MS = 320;
-
-  function prefersReducedMotion(): boolean {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-      return false;
-    }
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
 
   interface Props {
     text: string;

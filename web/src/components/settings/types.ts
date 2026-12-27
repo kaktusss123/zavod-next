@@ -1,6 +1,5 @@
 import type { NodeInfo, Schemas, Session } from "../../gen/client.js";
 import type { AgySharedApi, AtlassianApi, ZavodApi } from "../../lib/api.js";
-import { isLocalNode } from "../../lib/nodeIcons.js";
 import type { SettingsPageId, SettingsSectionId } from "../../lib/settingsCatalog.js";
 import type {
   LocalFieldChange,
@@ -11,6 +10,7 @@ import type {
 } from "../../stores/preferences.svelte.js";
 import type { UpdatesStore } from "../../stores/updates.svelte.js";
 
+export { isLocalNode as nodeIsLocal } from "../../lib/nodeIcons.js";
 export type { SettingsPageId };
 
 export type SettingsRoute =
@@ -135,11 +135,4 @@ export interface SettingsModalProps {
   ) => Promise<Schemas["NodeSettingsResponse"]>;
   onClose: () => void;
   onAfterClose?: () => void;
-}
-
-export function nodeIsLocal(
-  node: Pick<NodeInfo, "nodeId" | "role"> | null | undefined,
-  localNodeId: string | null | undefined,
-): boolean {
-  return isLocalNode(node, localNodeId);
 }

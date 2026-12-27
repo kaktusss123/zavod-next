@@ -7,6 +7,7 @@ import type {
   StreamEvent,
   ToolCallEventPayload,
 } from "../gen/client.js";
+import { isTurnDeliveryReceipt } from "./deliveryFacts.js";
 import {
   normalizeScopedEvents,
   prepareStreamHistory,
@@ -2024,10 +2025,7 @@ export function projectStreamPlan(
 
     const evTurnId = nonEmptyString(ev.turnId) ?? undefined;
     const isReceiptTurn =
-      ev.payload.kind === "turn" &&
-      (ev.payload.deliveryAttemptId !== undefined ||
-        ev.payload.deliveryState !== undefined ||
-        ev.payload.deliveryEvidence !== undefined);
+      ev.payload.kind === "turn" && isTurnDeliveryReceipt(ev.payload);
     if (evTurnId && !isReceiptTurn) {
       latestTurnId = evTurnId;
     }

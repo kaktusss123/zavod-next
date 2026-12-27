@@ -1,5 +1,6 @@
 import { getOwnRecordValue } from "./dialogs.js";
-import { canonicalJson, containsJsonNumber, isRecord, nonEmptyString } from "./permissionProtocol.js";
+import { canonicalJson, containsJsonNumber, nonEmptyString } from "./permissionProtocol.js";
+import { isRecord } from "./record.js";
 
 const PROTOCOL_PAYLOAD_KEYS = new Set<string>([
   "availableDecisions",

@@ -1,4 +1,5 @@
 import type { Dialog, Schemas, StreamEvent } from "../gen/client.js";
+import { isRecord } from "./record.js";
 import { ApiError, isUncertainWriteError, type ApiErrorCode } from "./api.js";
 import {
   classifyDialog,
@@ -59,23 +60,8 @@ export const SECRET_ANSWER_REDACTED_LABEL = "Скрытый ответ";
 export const DIALOG_UNCERTAIN_STOP_HINT =
   "Если исполнитель заблокирован на ожидании ответа, обычное сообщение может не помочь — может понадобиться остановка процесса сессии.";
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export function isAddressedQuestionDialog(dialog: Dialog): boolean {
   return classifyDialog(dialog) === "user_input" || isAgentQuestionElicitation(dialog);
-}
-
-export function canSubmitSingleClickOption(
-  questions: readonly UserInputQuestion[],
-): boolean {
-  return (
-    questions.length === 1 &&
-    !questions[0].isSecret &&
-    !questions[0].multiSelect &&
-    questions[0].options.length > 0
-  );
 }
 
 export function extractUserInputAnswerLines(

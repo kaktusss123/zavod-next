@@ -19,7 +19,6 @@ import {
   hasPermissionSchemaExtension,
   isLegacyAcpConfirm,
   isPermissionSecretBlocked,
-  isRecord,
   isUnverifiedPersistentNativeOption,
   nonEmptyString,
   parsePermissionSchema,
@@ -35,6 +34,7 @@ import {
   type PermissionSchema,
   type UnavailablePermissionOption,
 } from "./permissionProtocol.js";
+import { isRecord } from "./record.js";
 
 export {
   canonicalJson,
