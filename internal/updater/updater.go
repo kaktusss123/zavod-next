@@ -479,11 +479,6 @@ func (s *Service) GetUpdateStatus(ctx context.Context) (domain.NodeUpdateStatus,
 	return status, nil
 }
 
-// CheckNow triggers an immediate single-flight check without modifying nextCheckAt.
-func (s *Service) CheckNow(ctx context.Context) (domain.NodeUpdateStatus, error) {
-	return s.CheckForUpdates(ctx)
-}
-
 // SetUpdateChannel persists a new release channel (edge or stable) for non-dev builds
 // and immediately runs an update check on that channel without modifying nextCheckAt.
 func (s *Service) SetUpdateChannel(ctx context.Context, channel domain.UpdateChannel) (domain.NodeUpdateStatus, error) {

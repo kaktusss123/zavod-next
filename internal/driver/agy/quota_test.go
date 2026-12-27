@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/drivertest"
 )
 
 func writeFakeAgyQuotaCLI(t *testing.T, body string) string {
@@ -72,7 +73,7 @@ func TestFetchQuotaParsesGeminiPrimaryAndDisabledSecondaryBucket(t *testing.T) {
 }`
 	argsLog := filepath.Join(t.TempDir(), "args.log")
 	bin := writeFakeAgyQuotaCLI(t,
-		`printf '%s\n' "$*" > `+shellQuote(argsLog)+`
+		`printf '%s\n' "$*" > `+drivertest.ShellQuote(argsLog)+`
 echo "E1215 04:42:36.675214 1 main.go:835] noisy stderr log" >&2
 cat <<'JSON'
 `+payload+`
@@ -154,11 +155,11 @@ func TestFetchQuotaLaunchSpecAndEnvScrubbing(t *testing.T) {
 
 	envLog := filepath.Join(t.TempDir(), "env.log")
 	realBin := writeFakeAgyQuotaCLI(t,
-		`printf 'zavod=%s|aws=%s|agy=%s|custom=%s\n' "$ZAVOD_TEST_SECRET" "$AWS_SECRET_ACCESS_KEY" "$AGY_CUSTOM_REGION" "$CUSTOM_PROXY_FLAG" > `+shellQuote(envLog)+`
+		`printf 'zavod=%s|aws=%s|agy=%s|custom=%s\n' "$ZAVOD_TEST_SECRET" "$AWS_SECRET_ACCESS_KEY" "$AGY_CUSTOM_REGION" "$CUSTOM_PROXY_FLAG" > `+drivertest.ShellQuote(envLog)+`
 printf '{"command":{"status":"ok","data":{"groups":[{"name":"Solo Pool","buckets":[{"id":"solo-weekly","window":"weekly","remaining_fraction":0.5}]}]}}}'`)
 
 	wrapperLog := filepath.Join(t.TempDir(), "wrapper.log")
-	wrapperBin := writeLaunchWrapper(t, wrapperLog)
+	wrapperBin := drivertest.WriteLaunchWrapper(t, wrapperLog)
 
 	d := New(Config{BinaryPath: "/nonexistent/default-agy", QuotaTimeout: 5 * time.Second})
 	d.ApplyLaunchSpec(domain.HarnessLaunchSpec{

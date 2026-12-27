@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/transport/upload"
 )
 
 const (
@@ -98,11 +99,11 @@ func (s *streamInbox) finishCleanup() {
 	})
 }
 
-func (s *streamInbox) deliverData(chunk []byte) bool {
+func (s *streamInbox) deliverData(chunk []byte) {
 	s.mu.Lock()
 	if s.localClosed || s.remoteClosed {
 		s.mu.Unlock()
-		return false
+		return
 	}
 	if s.outstanding <= 0 {
 		err := errors.New("peer stream exceeded credit window")
@@ -114,14 +115,13 @@ func (s *streamInbox) deliverData(chunk []byte) bool {
 		if s.sendClose != nil {
 			s.sendClose(err)
 		}
-		return false
+		return
 	}
 	s.outstanding--
 	s.mu.Unlock()
 
 	select {
 	case s.chunks <- chunk:
-		return true
 	default:
 		s.mu.Lock()
 		if !s.remoteClosed {
@@ -134,7 +134,6 @@ func (s *streamInbox) deliverData(chunk []byte) bool {
 		if s.sendClose != nil {
 			s.sendClose(errors.New("peer stream buffer overflow"))
 		}
-		return false
 	}
 }
 
@@ -612,40 +611,6 @@ func (rs *responderStream) abortAll(err error) {
 	}
 }
 
-type boundedCountingReader struct {
-	r     io.Reader
-	limit int64
-	read  int64
-}
-
-func (b *boundedCountingReader) Read(p []byte) (int, error) {
-	if b.limit > 0 && b.read >= b.limit {
-		var probe [1]byte
-		n, err := b.r.Read(probe[:])
-		if n > 0 {
-			return 0, domain.ErrPayloadTooLarge
-		}
-		if err != nil {
-			return 0, err
-		}
-		return 0, nil
-	}
-	if b.limit > 0 {
-		remaining := b.limit - b.read
-		if int64(len(p)) > remaining+1 {
-			p = p[:remaining+1]
-		}
-	}
-	n, err := b.r.Read(p)
-	if n > 0 {
-		if b.limit > 0 && b.read+int64(n) > b.limit {
-			return 0, domain.ErrPayloadTooLarge
-		}
-		b.read += int64(n)
-	}
-	return n, err
-}
-
 func (pc *peerConn) registerCallerStream(s *peerCallerStream) bool {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
@@ -963,7 +928,7 @@ func (h *Hub) streamUploadToPeer(
 		return 0, domain.ErrPeerUncertain
 	}
 
-	counter := &boundedCountingReader{r: content, limit: h.maxUploadBytes}
+	counter := &upload.Reader{R: content, Limit: h.maxUploadBytes}
 	written, pumpErr := outbox.pump(ctx, counter, func(wCtx context.Context, chunk []byte) error {
 		return pc.writeStreamData(wCtx, streamID, chunk)
 	})
@@ -1101,13 +1066,12 @@ func (s *localResponder) handleStreamClose(env Envelope) bool {
 	return true
 }
 
-func (s *localResponder) handleBinaryStream(header binaryHeader, data []byte) bool {
+func (s *localResponder) handleBinaryStream(header binaryHeader, data []byte) {
 	rs := s.getResponderStream(header.ID)
 	if rs == nil {
-		return false
+		return
 	}
 	rs.deliverData(data)
-	return true
 }
 
 func (s *localResponder) takeAllStreamsLocked() []*responderStream {

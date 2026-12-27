@@ -170,31 +170,7 @@ func TestBidirectionalSupportsGuardedDeliveryAndForgedBodyHashIgnored(t *testing
 	nodeA := newBidirTestNode(t, "node-gd-a", "Node A", domain.NodeRoleHub)
 	nodeB := newBidirTestNode(t, "node-gd-b", "Node B", domain.NodeRoleNode)
 
-	_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, "Node B", 5*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, "node-gd-b", "Node B")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	clientCtx, cancelClient := context.WithCancel(ctx)
-	client, err := NewClient(ClientConfig{
-		HubURL: nodeA.server.URL, Credential: cred, Engine: nodeB.engine, Hub: nodeB.hub,
-		BaseBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() { defer close(done); _ = client.Run(clientCtx) }()
-	t.Cleanup(func() { cancelClient(); <-done })
-
-	if err := client.WaitConnected(ctx); err != nil {
-		t.Fatal(err)
-	}
-	waitForPeerState(t, nodeA.hub, "node-gd-b", true)
+	connectBidirTestNodes(t, ctx, nodeA, nodeB)
 	waitForPeerState(t, nodeB.hub, "node-gd-a", true)
 
 	for _, dir := range []struct {

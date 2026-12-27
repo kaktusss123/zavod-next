@@ -19,6 +19,7 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/api"
 	"github.com/kaktusss123/zavod-next/internal/transport/convert"
+	"github.com/kaktusss123/zavod-next/internal/transport/upload"
 )
 
 func (s *Server) AttachProject(ctx context.Context, req api.AttachProjectRequestObject) (api.AttachProjectResponseObject, error) {
@@ -310,9 +311,7 @@ func uploadAbortController(ctx context.Context) *uploadAbortState {
 }
 
 type boundedUploadStreamReader struct {
-	r     io.Reader
-	limit int64
-	read  int64
+	upload.Reader
 	abort *uploadAbortState
 }
 
@@ -329,34 +328,6 @@ func (b *boundedUploadStreamReader) AbortRead(error) {
 	}
 	b.abort.aborted = true
 	_ = b.abort.rc.SetReadDeadline(time.Now())
-}
-
-func (b *boundedUploadStreamReader) Read(p []byte) (int, error) {
-	if b.limit > 0 && b.read >= b.limit {
-		var probe [1]byte
-		n, err := b.r.Read(probe[:])
-		if n > 0 {
-			return 0, domain.ErrPayloadTooLarge
-		}
-		if err != nil {
-			return 0, err
-		}
-		return 0, nil
-	}
-	if b.limit > 0 {
-		remaining := b.limit - b.read
-		if int64(len(p)) > remaining+1 {
-			p = p[:remaining+1]
-		}
-	}
-	n, err := b.r.Read(p)
-	if n > 0 {
-		if b.limit > 0 && b.read+int64(n) > b.limit {
-			return 0, domain.ErrPayloadTooLarge
-		}
-		b.read += int64(n)
-	}
-	return n, err
 }
 
 func (s *Server) openMultipartUpload(ctx context.Context, body *multipart.Reader) (*uploadedFileStream, error) {
@@ -388,9 +359,8 @@ func (s *Server) openMultipartUpload(ctx context.Context, body *multipart.Reader
 			mimeType: mimeType,
 			part:     part,
 			reader: &boundedUploadStreamReader{
-				r:     part,
-				limit: s.maxUploadBytes,
-				abort: uploadAbortController(ctx),
+				Reader: upload.Reader{R: part, Limit: s.maxUploadBytes},
+				abort:  uploadAbortController(ctx),
 			},
 		}, nil
 	}
@@ -489,7 +459,7 @@ func (s *Server) PutSessionUpload(ctx context.Context, req api.PutSessionUploadR
 	if err != nil {
 		return nil, err
 	}
-	size := file.reader.read
+	size := file.reader.BytesRead
 	if err := att.ValidateUploadRef(req.AttachmentId, &size); err != nil {
 		return nil, invalidReceiptError(isLocal, err.Error())
 	}

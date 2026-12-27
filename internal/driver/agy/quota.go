@@ -10,12 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/quota"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
@@ -231,8 +231,8 @@ func parseAgyUsageJSON(raw []byte, fetchedAt time.Time) domain.HarnessQuota {
 		return base
 	}
 
-	base.PlanType = safeQuotaLabel(firstNonEmpty(data.PlanType, data.PlanCamel, data.Plan, data.Tier))
-	base.AccountID = safeOpaqueAccountID(firstNonEmpty(data.AccountID, data.Account))
+	base.PlanType = quota.SafeLabel(firstNonEmpty(data.PlanType, data.PlanCamel, data.Plan, data.Tier))
+	base.AccountID = quota.SafeAccountID(firstNonEmpty(data.AccountID, data.Account))
 
 	primaryIdx := selectAgyPrimaryGroupIndex(data.Groups)
 	pools := make([]domain.QuotaPool, 0, len(data.Groups))
@@ -342,7 +342,7 @@ func mapAgyGroupToPool(group agyUsageGroup, index int, isPrimary bool) domain.Qu
 			Disabled:         b.Disabled,
 		})
 	}
-	sortQuotaWindows(windows)
+	quota.SortWindows(windows)
 	return domain.QuotaPool{
 		ID:        id,
 		Name:      name,
@@ -405,22 +405,6 @@ func classifyAgyWindow(raw string) (domain.QuotaWindowKind, int) {
 	default:
 		return domain.QuotaWindowKindOther, 0
 	}
-}
-
-func sortQuotaWindows(windows []domain.QuotaWindow) {
-	rank := func(kind domain.QuotaWindowKind) int {
-		switch kind {
-		case domain.QuotaWindowKind5h:
-			return 0
-		case domain.QuotaWindowKindWeekly:
-			return 1
-		default:
-			return 2
-		}
-	}
-	sort.SliceStable(windows, func(i, j int) bool {
-		return rank(windows[i].Kind) < rank(windows[j].Kind)
-	})
 }
 
 func clampFloat(v, lo, hi float64) float64 {
@@ -531,37 +515,7 @@ func sanitizeQuotaMessage(raw string) string {
 	if strings.Contains(line, "@") || strings.Contains(lower, "bearer ") || strings.Contains(lower, "ya29.") || strings.Contains(lower, "sk-") {
 		return "agy usage failed"
 	}
-	return truncateUTF8Runes(line, maxQuotaErrLen)
-}
-
-func truncateUTF8Runes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return strings.TrimSpace(s[:i]) + "…"
-		}
-		count++
-	}
-	return s
-}
-
-func safeQuotaLabel(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v == "" || len(v) > 48 || strings.ContainsAny(v, "@\r\n") {
-		return ""
-	}
-	return v
-}
-
-func safeOpaqueAccountID(raw string) string {
-	v := strings.TrimSpace(raw)
-	if v == "" || len(v) > 128 || strings.ContainsAny(v, "@ \t\r\n") {
-		return ""
-	}
-	return v
+	return quota.TruncateRunes(line, maxQuotaErrLen)
 }
 
 func firstNonEmpty(values ...string) string {

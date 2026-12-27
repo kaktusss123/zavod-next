@@ -295,8 +295,8 @@ func (c *client) finishBackpressure(writeFailed bool) {
 	c.cancel()
 }
 
-func (c *client) enqueue(raw []byte, hint *resyncHint) bool {
-	return c.enqueueFrame(outboundFrame{raw: raw}, hint)
+func (c *client) enqueue(raw []byte) bool {
+	return c.enqueueFrame(outboundFrame{raw: raw}, nil)
 }
 
 func (c *client) enqueueSubscription(subCtx context.Context, raw []byte, hint *resyncHint) bool {

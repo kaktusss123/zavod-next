@@ -24,16 +24,15 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/workspace"
 )
 
-func TestHandleGetSessionFileContent(t *testing.T) {
-	t.Parallel()
-
+func newWorkspaceTestRouter(t *testing.T) (*store.Store, *engine.Engine, http.Handler) {
+	t.Helper()
 	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
 	dataDir := t.TempDir()
 	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.db"), store.WithClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer func() { _ = st.Close() }()
+	t.Cleanup(func() { _ = st.Close() })
 
 	ins := workspace.New(dataDir, workspace.WithClock(func() time.Time { return now }))
 	eng, err := engine.New(engine.Config{Store: st, Workspace: ins})
@@ -43,7 +42,7 @@ func TestHandleGetSessionFileContent(t *testing.T) {
 	if err := eng.Start(context.Background()); err != nil {
 		t.Fatalf("eng.Start: %v", err)
 	}
-	defer func() { _ = eng.Shutdown(context.Background()) }()
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
 
 	srv, err := NewServer(ServerConfig{Engine: eng})
 	if err != nil {
@@ -51,6 +50,13 @@ func TestHandleGetSessionFileContent(t *testing.T) {
 	}
 	router := chi.NewRouter()
 	MountOpenAPI(router, srv)
+	return st, eng, router
+}
+
+func TestHandleGetSessionFileContent(t *testing.T) {
+	t.Parallel()
+
+	_, eng, router := newWorkspaceTestRouter(t)
 
 	ctx := context.Background()
 	created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "File Content"})

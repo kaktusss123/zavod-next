@@ -25,30 +25,7 @@ import (
 func TestHandleGetSessionUploadContent(t *testing.T) {
 	t.Parallel()
 
-	now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
-	dataDir := t.TempDir()
-	st, err := store.OpenSeeded(context.Background(), filepath.Join(dataDir, "zavod.db"), store.WithClock(func() time.Time { return now }))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer func() { _ = st.Close() }()
-
-	ins := workspace.New(dataDir, workspace.WithClock(func() time.Time { return now }))
-	eng, err := engine.New(engine.Config{Store: st, Workspace: ins})
-	if err != nil {
-		t.Fatalf("engine.New: %v", err)
-	}
-	if err := eng.Start(context.Background()); err != nil {
-		t.Fatalf("eng.Start: %v", err)
-	}
-	defer func() { _ = eng.Shutdown(context.Background()) }()
-
-	srv, err := NewServer(ServerConfig{Engine: eng})
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
-	router := chi.NewRouter()
-	MountOpenAPI(router, srv)
+	_, eng, router := newWorkspaceTestRouter(t)
 
 	ctx := context.Background()
 	sess, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Upload Preview"})
