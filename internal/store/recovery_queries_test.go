@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -10,6 +11,62 @@ import (
 	"github.com/kaktusss123/zavod-next/internal/domain"
 	"github.com/kaktusss123/zavod-next/internal/gen/db"
 )
+
+func TestMarkDispatchingAttemptsUncertainMatchesIntake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openTestStore(t)
+	if _, err := st.CreateSession(ctx, domain.CreateSessionCmd{SessionID: "s", Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := st.writer.ExecContext(ctx, `
+		INSERT INTO delivery_attempts (attempt_id, session_id, source_kind, source_id, state, error_code, created_at)
+		VALUES ('legacy', 's', 'input', 'a', 'dispatching', '', 'now'),
+		       ('written', 's', 'input', 'b', 'dispatching', 'keep_me', 'now'),
+		       ('pending', 's', 'input', 'c', 'dispatching', '', 'now'),
+		       ('other', 's', 'input', 'd', 'dispatching', '', 'now'),
+		       ('', 's', 'input', 'e', 'dispatching', '', 'now');
+		INSERT INTO command_intake (command_id, node_id, node_epoch, operation, session_id, fingerprint,
+		                           state, result_id, attempt_id, delivery_state, seq, reason, write_possible, created_at)
+		VALUES ('b', 'n', 'e', 'submit_input', 's', '', 'applied', '', 'written', '', 1, '', 1, 'now'),
+		       ('c', 'n', 'e', 'submit_input', 's', '', 'applied', '', 'pending', '', 2, '', 0, 'now'),
+		       ('d', 'n', 'e', 'direct_input', 's', '', 'applied', '', 'other', '', 3, '', 0, 'now'),
+		       ('e', 'n', 'e', 'direct_input', 's', '', 'applied', '', '', '', 4, '', 0, 'now'),
+		       ('f', 'n', 'e', 'submit_input', 's', '', 'applied', '', '', '', 5, '', 0, 'now');`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q := db.New(st.writer)
+	finished := sql.NullString{String: "later", Valid: true}
+	check := func(want map[string][2]string) {
+		t.Helper()
+		rows, err := q.MarkDispatchingAttemptsUncertain(ctx, finished)
+		if err != nil || len(rows) != len(want) {
+			t.Fatalf("recovered %+v, want %v: %v", rows, want, err)
+		}
+		for _, row := range rows {
+			if row.FinishedAt != finished || [2]string{row.State, row.ErrorCode} != want[row.AttemptID] {
+				t.Fatalf("unexpected recovery %+v, want %v", row, want)
+			}
+			delete(want, row.AttemptID)
+		}
+	}
+	check(map[string][2]string{
+		"legacy":  {"uncertain", "process_restarted"},
+		"written": {"uncertain", "keep_me"},
+		"other":   {"not_sent", "target_restarted_before_write"},
+	})
+	// Any pending input wins, including among several receipts with an empty attempt ID.
+	check(nil)
+	if _, err := st.writer.ExecContext(ctx, "UPDATE command_intake SET write_possible = 1 WHERE operation = 'submit_input'"); err != nil {
+		t.Fatal(err)
+	}
+	check(map[string][2]string{
+		"pending": {"uncertain", "process_restarted"},
+		"":        {"not_sent", "target_restarted_before_write"},
+	})
+}
 
 func TestLookupCreateReceipt(t *testing.T) {
 	t.Parallel()
