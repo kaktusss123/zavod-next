@@ -483,7 +483,7 @@ describe("Feed delivery rendering and steer placement", () => {
       const events = makeMultiTurnEvents(address.sessionId, "stream-root", 2);
       deliverSnapshot(stores, { ...address, title: "Live feed", events });
       await settleFrames();
-      expect(render).toHaveBeenCalledWith("Assistant reply for turn 1.");
+      expect(render).toHaveBeenCalledWith("Assistant reply for turn 1.", false);
       render.mockClear();
       stores.session.handleFrame({
         ...address,
@@ -498,7 +498,7 @@ describe("Feed delivery rendering and steer placement", () => {
       });
       await settleFrames();
       expect(host.querySelector(".markdown-body strong")?.textContent).toBe("New reply");
-      expect(render.mock.calls).toEqual([["**New reply**"]]);
+      expect(render.mock.calls).toEqual([["**New reply**", false]]);
     } finally {
       unmount(component);
     }
