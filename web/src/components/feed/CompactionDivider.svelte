@@ -5,11 +5,11 @@
   let { compaction }: { compaction: XRayCompactionSegment } = $props();
 
   const label = $derived(compaction.running ? "Сжимаю контекст" : "Контекст сжат");
+  const before = $derived(compaction.tokensBefore?.toLocaleString("ru-RU"));
+  const estimate = $derived(compaction.estimatedTokensAfter?.toLocaleString("ru-RU"));
+  const after = $derived(compaction.tokensAfter?.toLocaleString("ru-RU") ?? (estimate && `≈${estimate}`));
   const range = $derived.by(() => {
     if (compaction.running) return;
-    const before = compaction.tokensBefore?.toLocaleString("ru-RU");
-    const estimate = compaction.estimatedTokensAfter?.toLocaleString("ru-RU");
-    const after = compaction.tokensAfter?.toLocaleString("ru-RU") ?? (estimate && `≈${estimate}`);
     if (before && after) return `${before} → ${after}`;
     if (before) return `до ${before}`;
     if (after) return `после ${after}`;
@@ -31,7 +31,15 @@
       <span class:shimmer={compaction.running}>{label}</span>
     </span>
     {#if range}
-      <span class="font-mono text-xs tabular-nums">{range}</span>
+      <span class="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">
+        {#if before && after}
+          {before}
+          <span class="sr-only">→</span><Icon name="arrow-right" size={12} />
+          {after}
+        {:else}
+          {range}
+        {/if}
+      </span>
     {/if}
   </span>
   <span aria-hidden="true" class="h-px min-w-4 flex-1 bg-border-default"></span>

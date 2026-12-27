@@ -1174,6 +1174,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
     const done = render();
     expect(done.divider.getAttribute("data-segment-id")).toBe(id);
     expect(done.divider.querySelector(".shimmer")).toBeNull();
+    expect(done.divider.querySelector('[data-icon="arrow-right"]')).not.toBeNull();
     expect(done.divider.textContent?.replace(/\s+/g, " ").trim()).toBe("Контекст сжат 262 001 → 10 003");
     void unmount(done.card);
   });
