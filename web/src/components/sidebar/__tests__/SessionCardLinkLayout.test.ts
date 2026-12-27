@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, SessionSummary } from "../../../gen/client.js";
 import { SnoozeStore } from "../../../stores/snooze.svelte.js";
 import SessionCard from "../SessionCard.svelte";
+import { createMicrotaskFlusher } from "../../__tests__/flushMicrotasks.js";
+
+const flushMicrotasks = createMicrotaskFlusher(4);
 
 const mounted: Array<{ component: Record<string, unknown>; host: HTMLElement }> = [];
 
@@ -21,15 +24,6 @@ afterEach(() => {
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
-
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 4; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
-}
 
 const localNode: NodeInfo = {
   nodeId: "node-local",

@@ -1,18 +1,12 @@
 // @vitest-environment jsdom
+import { createMemoryStorage } from "./shellFixtures.js";
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  NodeInfo,
-  Session,
-  Stream,
-  StreamEvent,
-  WorkspaceDiff,
-  WSClientFrame,
-} from "../../gen/client.js";
+import type { NodeInfo, StreamEvent, WorkspaceDiff, WSClientFrame } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import { findSettingsMatches, SETTINGS_FIELDS } from "../../lib/settingsCatalog.js";
 import { InspectorStore } from "../../stores/inspector.svelte.js";
-import { PreferencesStore, type PreferencesStorage } from "../../stores/preferences.svelte.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import { ReadingStateStore } from "../../stores/readingState.svelte.js";
 import { SessionStore } from "../../stores/session.svelte.js";
 import StreamFeed from "../feed/StreamFeed.svelte";
@@ -23,62 +17,7 @@ import WorkspaceTab from "../inspector/WorkspaceTab.svelte";
 import SessionSearchBar from "../search/SessionSearchBar.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import { installReadingGeometryMock } from "./readingGeometryMock.js";
-
-function makeSession(overrides: Partial<Session> = {}): Session {
-  return {
-    id: "sess-1",
-    title: "Test session",
-    harness: "codex",
-    workspaceDir: "/tmp/sess-1",
-    status: "running",
-    queuePaused: false,
-    hasUncertain: false,
-    sandboxRestartRequired: false,
-    createdAt: "2026-12-08T10:00:00.000Z",
-    updatedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
-
-function makeStream(overrides: Partial<Stream> = {}): Stream {
-  return {
-    id: "sess-1:root",
-    sessionId: "sess-1",
-    role: "root",
-    title: "root",
-    harness: "codex",
-    status: "running",
-    startedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
-
-function makeEvent(
-  seq: number,
-  payload: StreamEvent["payload"],
-  overrides: Partial<StreamEvent> = {},
-): StreamEvent {
-  return {
-    seq,
-    sessionId: "sess-1",
-    streamId: "sess-1:root",
-    turnId: "turn-1",
-    createdAt: "2026-12-08T10:00:00.000Z",
-    payload,
-    ...overrides,
-  };
-}
-
-function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-  };
-}
+import { makeSession, makeStream, makeEvent } from "../../__tests__/streamFixtures.js";
 
 function createMockSessionStore(
   apiOverrides: Partial<ZavodApi> = {},

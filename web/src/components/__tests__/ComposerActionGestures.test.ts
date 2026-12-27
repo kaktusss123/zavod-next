@@ -6,6 +6,7 @@ import type { ZavodApi } from "../../lib/api.js";
 import type { AppStores } from "../../stores/app.svelte.js";
 import { LayoutStore } from "../../stores/layout.svelte.js";
 import { activateSession, createTestStores, flushAll } from "./shellFixtures.js";
+import { setDesktopPointer } from "./browserFixtures.js";
 
 type PointerEventKind =
   | "pointerdown"
@@ -110,19 +111,6 @@ async function releaseSpace(el: EventTarget, expectPrevented: boolean): Promise<
     clickWithDetail(el, 0);
   }
   await flushAll();
-}
-
-function setDesktopPointer(): void {
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("fine") || query.includes("hover: hover"),
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
 }
 
 describe("ComposerActionControl gesture guards", () => {

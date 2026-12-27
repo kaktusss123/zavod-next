@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../../App.svelte";
 import type {
@@ -22,7 +22,6 @@ import {
   DEFAULT_ACCESS_MODES_STORAGE_KEY,
   PreferencesStore,
   READING_FONT_STORAGE_KEY,
-  type PreferencesStorage,
 } from "../../stores/preferences.svelte.js";
 import ChangesTab from "../inspector/ChangesTab.svelte";
 import RightInspector from "../inspector/RightInspector.svelte";
@@ -30,22 +29,15 @@ import SubagentTab from "../inspector/SubagentTab.svelte";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
 import Sidebar from "../sidebar/Sidebar.svelte";
 import {
+  createMemoryStorage,
   activateSession,
   createTestStores,
   flushAll,
   makeSession,
 } from "./shellFixtures.js";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 
-function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-  };
-}
+const flushFake = createMicrotaskFlusher(4);
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {
@@ -65,15 +57,6 @@ function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
     updatedAt: "2026-12-10T00:00:00Z",
     ...overrides,
   };
-}
-
-async function flushFake(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 4; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
 }
 
 describe("SettingsModal, ChangesTab, Snooze auto-wake/focus & Subagent action throttle regressions", () => {

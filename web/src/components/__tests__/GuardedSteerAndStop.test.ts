@@ -12,6 +12,7 @@ import {
   makeRootStream,
   makeSession,
 } from "./shellFixtures.js";
+import { setDesktopPointer } from "./browserFixtures.js";
 
 function activeTurnEvents(turnId = "turn-1", sessionId = "sess-1"): StreamEvent[] {
   return [
@@ -59,19 +60,6 @@ function confirmedStopEvents(sessionId = "sess-1", startSeq = 2): StreamEvent[] 
       },
     },
   ];
-}
-
-function setDesktopPointer(): void {
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("fine") || query.includes("hover: hover"),
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia;
 }
 
 describe("Guarded /steer delivery, old-node fallback, hung request + Stop, Continue, and Settings modal", () => {

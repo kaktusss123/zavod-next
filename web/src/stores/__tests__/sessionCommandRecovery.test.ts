@@ -4,16 +4,7 @@ import type { Dialog } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { DialogStore } from "../dialogs.svelte.js";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
+import { deferred } from "../../__tests__/deferred.js";
 
 function makeDialog(overrides: Partial<Dialog> = {}): Dialog {
   return {
@@ -38,6 +29,45 @@ function makeDialog(overrides: Partial<Dialog> = {}): Dialog {
 }
 
 describe("In-memory session command reconciliation across races and late HTTP", () => {
+  const makeUserEvent = (
+    seq: number,
+    commandId: string,
+    deliveryAttemptId: string,
+    deliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain",
+  ) => ({
+    seq,
+    sessionId: "sess-1",
+    streamId: "stream-root",
+    turnId: `turn-${seq}`,
+    createdAt: "2026-12-07T00:00:10Z",
+    payload: {
+      kind: "message" as const,
+      role: "user" as const,
+      text: "payload",
+      commandId,
+      deliveryAttemptId,
+      deliveryState,
+    },
+  });
+
+  const makeTurnEvent = (
+    seq: number,
+    deliveryAttemptId: string,
+    deliveryState: "delivered" | "not_sent" | "uncertain",
+  ) => ({
+    seq,
+    sessionId: "sess-1",
+    streamId: "stream-root",
+    turnId: `turn-${seq}`,
+    createdAt: "2026-12-07T00:00:11Z",
+    payload: {
+      kind: "turn" as const,
+      status: deliveryState === "delivered" ? ("started" as const) : ("failed" as const),
+      deliveryAttemptId,
+      deliveryState,
+    },
+  });
+
   it("preserves draft when Stop is requested while submission is in flight", async () => {
     const req1 = deferred<Awaited<ReturnType<ZavodApi["submitInput"]>>>();
     const submitInput = vi
@@ -171,45 +201,6 @@ describe("In-memory session command reconciliation across races and late HTTP", 
   });
 
   it("clears draft on HTTP dispatching and settles identically across HTTP-before-WS and WS-before-HTTP terminal outcomes", async () => {
-    const makeUserEvent = (
-      seq: number,
-      commandId: string,
-      deliveryAttemptId: string,
-      deliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain",
-    ) => ({
-      seq,
-      sessionId: "sess-1",
-      streamId: "stream-root",
-      turnId: `turn-${seq}`,
-      createdAt: "2026-12-07T00:00:10Z",
-      payload: {
-        kind: "message" as const,
-        role: "user" as const,
-        text: "payload",
-        commandId,
-        deliveryAttemptId,
-        deliveryState,
-      },
-    });
-
-    const makeTurnEvent = (
-      seq: number,
-      deliveryAttemptId: string,
-      deliveryState: "delivered" | "not_sent" | "uncertain",
-    ) => ({
-      seq,
-      sessionId: "sess-1",
-      streamId: "stream-root",
-      turnId: `turn-${seq}`,
-      createdAt: "2026-12-07T00:00:11Z",
-      payload: {
-        kind: "turn" as const,
-        status: deliveryState === "delivered" ? ("started" as const) : ("failed" as const),
-        deliveryAttemptId,
-        deliveryState,
-      },
-    });
-
     // 1. HTTP-before-WS: HTTP dispatching clears unmodified draft while retaining pendingSubmission;
     //    WS not_sent/uncertain restores the payload if the user has not typed a new draft.
     for (const outcome of ["delivered", "not_sent", "uncertain"] as const) {
@@ -367,44 +358,6 @@ describe("In-memory session command reconciliation across races and late HTTP", 
   });
 
   it("restores attachments and secret files on not_sent/uncertain, suppresses restore after user edit+clear, handles staged WS-before-HTTP, and isolates a second command submitted during dispatching", async () => {
-    const makeUserEvent = (
-      seq: number,
-      commandId: string,
-      deliveryAttemptId: string,
-      deliveryState: "dispatching" | "delivered" | "not_sent" | "uncertain",
-    ) => ({
-      seq,
-      sessionId: "sess-1",
-      streamId: "stream-root",
-      turnId: `turn-${seq}`,
-      createdAt: "2026-12-07T00:00:10Z",
-      payload: {
-        kind: "message" as const,
-        role: "user" as const,
-        text: "payload",
-        commandId,
-        deliveryAttemptId,
-        deliveryState,
-      },
-    });
-    const makeTurnEvent = (
-      seq: number,
-      deliveryAttemptId: string,
-      deliveryState: "delivered" | "not_sent" | "uncertain",
-    ) => ({
-      seq,
-      sessionId: "sess-1",
-      streamId: "stream-root",
-      turnId: `turn-${seq}`,
-      createdAt: "2026-12-07T00:00:11Z",
-      payload: {
-        kind: "turn" as const,
-        status: deliveryState === "delivered" ? ("started" as const) : ("failed" as const),
-        deliveryAttemptId,
-        deliveryState,
-      },
-    });
-
     // 1. Restores uploads and selectedSecretFileIds on both not_sent and owner_uncertain.
     for (const outcome of ["not_sent", "uncertain"] as const) {
       let idSeq = 0;

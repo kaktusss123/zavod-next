@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Session, SessionSummary, Stream, StreamEvent } from "../../gen/client.js";
+import type { Session, SessionSummary, StreamEvent } from "../../gen/client.js";
 import type { ZavodApi } from "../api.js";
 import { ActiveSeriesLabelTracker, toolBarHeightPx } from "../activeToolSeries.js";
 import {
@@ -29,35 +29,7 @@ import {
   projectStreamTurns,
 } from "../xray.js";
 import { QueuePromoteStore } from "../../stores/queuePromote.svelte.js";
-
-function ev(
-  seq: number,
-  payload: StreamEvent["payload"],
-  overrides: Partial<StreamEvent> = {},
-): StreamEvent {
-  return {
-    seq,
-    sessionId: "sess-1",
-    streamId: "sess-1:root",
-    turnId: "turn-1",
-    createdAt: "2026-12-08T10:00:00.000Z",
-    payload,
-    ...overrides,
-  };
-}
-
-function makeStream(overrides: Partial<Stream> = {}): Stream {
-  return {
-    id: "sess-1:root",
-    sessionId: "sess-1",
-    role: "root",
-    title: "root",
-    harness: "codex",
-    status: "running",
-    startedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
+import { makeStream, makeEvent as ev } from "../../__tests__/streamFixtures.js";
 
 function makeSummary(overrides: Partial<SessionSummary> = {}): SessionSummary {
   return {

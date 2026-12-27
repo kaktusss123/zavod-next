@@ -4,32 +4,13 @@ import {
   makeRootStream,
   makeSession,
 } from "../../components/__tests__/shellFixtures.js";
-import type { StreamEvent, WSClientFrame } from "../../gen/client.js";
+import type { StreamEvent } from "../../gen/client.js";
 import { ApiError, type ZavodApi } from "../../lib/api.js";
 import { ComposerStore } from "../composer.svelte.js";
 import { QueueStore } from "../queue.svelte.js";
 import { SessionStore } from "../session.svelte.js";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-function createFakeTransport() {
-  const sent: WSClientFrame[] = [];
-  return {
-    sent,
-    send(frame: WSClientFrame): boolean {
-      sent.push(frame);
-      return true;
-    },
-  };
-}
+import { deferred } from "../../__tests__/deferred.js";
+import { createFakeTransport } from "./apiFixtures.js";
 
 function makeTurnEvent(
   seq: number,

@@ -1,36 +1,17 @@
 // @vitest-environment jsdom
-import { flushSync, mount, tick, unmount } from "svelte";
+import { createMemoryStorage } from "./shellFixtures.js";
+import { mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeInfo, Schemas } from "../../gen/client.js";
 import type { ZavodApi } from "../../lib/api.js";
 import { defaultNodeIcon, resolveNodeIcon } from "../../lib/nodeIcons.js";
 import { findSettingsMatches, SETTINGS_FIELDS } from "../../lib/settingsCatalog.js";
-import {
-  PreferencesStore,
-  type PreferencesStorage,
-} from "../../stores/preferences.svelte.js";
+import { PreferencesStore } from "../../stores/preferences.svelte.js";
 import { UpdatesStore } from "../../stores/updates.svelte.js";
 import SettingsModal from "../sidebar/SettingsModal.svelte";
+import { createMicrotaskFlusher } from "./flushMicrotasks.js";
 
-function createMemoryStorage(): PreferencesStorage & { data: Map<string, string> } {
-  const data = new Map<string, string>();
-  return {
-    data,
-    getItem: (key) => data.get(key) ?? null,
-    setItem: (key, value) => {
-      data.set(key, value);
-    },
-  };
-}
-
-async function flushMicrotasks(): Promise<void> {
-  flushSync();
-  await tick();
-  for (let i = 0; i < 6; i += 1) {
-    await Promise.resolve();
-  }
-  flushSync();
-}
+const flushMicrotasks = createMicrotaskFlusher(6);
 
 function makeNode(overrides: Partial<NodeInfo> = {}): NodeInfo {
   return {

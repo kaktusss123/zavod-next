@@ -3,7 +3,6 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   QueuedMessage,
-  Session,
   SessionSummary,
   Stream,
   StreamEvent,
@@ -22,51 +21,7 @@ import StreamFeed from "../feed/StreamFeed.svelte";
 import TurnCard from "../feed/TurnCard.svelte";
 import RightInspector, { type InspectorTab } from "../inspector/RightInspector.svelte";
 import SessionCard from "../sidebar/SessionCard.svelte";
-
-function makeSession(overrides: Partial<Session> = {}): Session {
-  return {
-    id: "sess-1",
-    title: "Test session",
-    harness: "codex",
-    workspaceDir: "/tmp/sess-1",
-    status: "running",
-    queuePaused: false,
-    hasUncertain: false,
-    sandboxRestartRequired: false,
-    createdAt: "2026-12-08T10:00:00.000Z",
-    updatedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
-
-function makeStream(overrides: Partial<Stream> = {}): Stream {
-  return {
-    id: "sess-1:root",
-    sessionId: "sess-1",
-    role: "root",
-    title: "root",
-    harness: "codex",
-    status: "running",
-    startedAt: "2026-12-08T10:00:00.000Z",
-    ...overrides,
-  };
-}
-
-function makeEvent(
-  seq: number,
-  payload: StreamEvent["payload"],
-  overrides: Partial<StreamEvent> = {},
-): StreamEvent {
-  return {
-    seq,
-    sessionId: "sess-1",
-    streamId: "sess-1:root",
-    turnId: "turn-1",
-    createdAt: "2026-12-08T10:00:00.000Z",
-    payload,
-    ...overrides,
-  };
-}
+import { makeSession, makeStream, makeEvent } from "../../__tests__/streamFixtures.js";
 
 function createMockSessionStore(now: () => number = Date.now) {
   const sent: WSClientFrame[] = [];
