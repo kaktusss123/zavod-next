@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -812,6 +813,43 @@ func TestColdArchiveReportsRootTimestampError(t *testing.T) {
 	}
 	if changed, err := s.compactColdArchiveSession(ctx, id, time.Now()); changed || err == nil {
 		t.Fatalf("corrupt archive timestamp: changed = %v, error = %v", changed, err)
+	}
+}
+
+func TestColdArchiveCandidatesFollowOnlyArchivedRoots(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := openTestStore(t)
+	cutoff := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	_, err := s.writer.ExecContext(ctx, `
+		WITH roots(id, parent, archived, deleted) AS (VALUES
+		    ('old', '', '2026-04-01T00:00:00Z', NULL),
+		    ('child', 'old', NULL, NULL),
+		    ('grandchild', 'child', '2026-07-01T00:00:00Z', NULL),
+		    ('deleted', 'old', NULL, '2026-05-01T00:00:00Z'),
+		    ('hidden', 'deleted', NULL, NULL),
+		    ('at-cutoff', '', '2026-06-01T00:00:00Z', NULL),
+		    ('recent', '', '2026-06-01T00:00:00.001Z', NULL),
+		    ('invalid', '', 'invalid', NULL),
+		    ('empty', '', '', NULL),
+		    ('active', '', NULL, NULL),
+		    ('archived-child', 'active', '2026-03-01T00:00:00Z', NULL)
+		)
+		INSERT INTO sessions(id, parent_session_id, kind, archived_at, deleted_at, title, harness, created_at, updated_at)
+		SELECT id, parent, CASE WHEN parent = '' THEN 'user' ELSE 'subagent' END, archived, deleted,
+		       id, 'codex', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+		FROM roots;
+		INSERT INTO session_tool_body_chunks(session_id, block_seq, from_seq, format_version, tier, key_hashes, payload_zstd)
+		SELECT id, 1, 1, 1, CASE WHEN id = 'old' THEN 1 ELSE 0 END, X'00', X'00' FROM sessions;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.listColdArchiveCandidates(ctx, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"child", "grandchild", "at-cutoff"}; !slices.Equal(got, want) {
+		t.Fatalf("cold archive candidates = %v, want %v", got, want)
 	}
 }
 
@@ -1805,6 +1843,9 @@ func TestStoreSetColdArchiveAgeAndNodeStorageStats(t *testing.T) {
 	if n, err := s.CompactColdArchiveSessions(ctx); err != nil || n != 0 {
 		t.Fatalf("disabled cold archive compacted %d sessions (err=%v), want 0", n, err)
 	}
+
+	// The startup sweep must not race the manual pass for the same session.
+	s.stopBackgroundHistoryCompaction()
 
 	// Re-enabling with 2d threshold compacts the 5-day-old archived session.
 	s.SetColdArchiveAge(2 * 24 * time.Hour)
