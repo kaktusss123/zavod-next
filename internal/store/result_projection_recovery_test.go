@@ -252,7 +252,7 @@ func TestResultProjectionReupgradeRecoveryAfterLegacyWrites(t *testing.T) {
 			var rebuilt resultProjection
 			if err := st.withReaderTx(ctx, func(q *db.Queries) error {
 				var err error
-				rebuilt, err = rebuildSessionResultProjectionTx(ctx, q, sid, 3)
+				rebuilt, err = advanceSessionResultProjectionTx(ctx, q, sid, resultProjection{}, 3)
 				return err
 			}); err != nil {
 				t.Fatalf("%s: rebuild %q: %v", stage, sid, err)

@@ -333,10 +333,6 @@ type crqDeltaBuffer struct {
 	partialTail bool
 }
 
-func isCRQWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
-}
-
 func (b *crqDeltaBuffer) appendBounded(text string, totalRem int) int {
 	if text == "" || b.truncated {
 		return 0
@@ -358,7 +354,7 @@ func (b *crqDeltaBuffer) appendBounded(text string, totalRem int) int {
 	b.truncated = true
 	// If the first dropped byte is non-whitespace, the trailing token in buf may
 	// be a cut URL (e.g. ".../pull/4" before "0"); drop that trailing token on scan.
-	if !isCRQWhitespace(text[rem]) {
+	if !isASCIIWhitespace(text[rem]) {
 		b.partialTail = true
 	}
 	return rem
@@ -370,7 +366,7 @@ func (b *crqDeltaBuffer) safeText() string {
 		return s
 	}
 	end := len(s)
-	for end > 0 && !isCRQWhitespace(s[end-1]) {
+	for end > 0 && !isASCIIWhitespace(s[end-1]) {
 		end--
 	}
 	return s[:end]

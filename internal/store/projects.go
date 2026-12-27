@@ -165,6 +165,44 @@ func touchProjectSessionTx(ctx context.Context, tx *sql.Tx, q *db.Queries, id st
 	return restart, nil
 }
 
+func insertSessionProjects(ctx context.Context, q *db.Queries, sessionID string, projects []domain.ProjectRef, now time.Time) error {
+	for _, p := range projects {
+		if p.AddedAt.IsZero() {
+			p.AddedAt = now
+		}
+		if p.Kind == "" {
+			p.Kind = domain.ProjectKindDir
+		}
+		if err := q.InsertSessionProject(ctx, db.InsertSessionProjectParams{
+			SessionID:       sessionID,
+			Name:            p.Name,
+			CanonicalPath:   p.CanonicalPath,
+			Kind:            string(p.Kind),
+			AgentKitTaskRef: p.AgentKitTaskRef,
+			AddedAt:         formatTime(p.AddedAt),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func listSessionProjectsTx(ctx context.Context, q *db.Queries, sessionID string) ([]domain.ProjectRef, error) {
+	rows, err := q.ListSessionProjects(ctx, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list session projects: %w", err)
+	}
+	out := make([]domain.ProjectRef, 0, len(rows))
+	for _, r := range rows {
+		p, err := projectFromRow(r)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func (s *Store) ListProjects(ctx context.Context, sessionID string) ([]domain.ProjectRef, error) {
 	var out []domain.ProjectRef
 
@@ -172,19 +210,9 @@ func (s *Store) ListProjects(ctx context.Context, sessionID string) ([]domain.Pr
 		if _, err := q.GetSessionActiveLaunch(ctx, sessionID); err != nil {
 			return mapSQLiteErr(err, "list projects session lookup")
 		}
-		rows, err := q.ListSessionProjects(ctx, sessionID)
-		if err != nil {
-			return fmt.Errorf("list session projects: %w", err)
-		}
-		out = make([]domain.ProjectRef, 0, len(rows))
-		for _, r := range rows {
-			p, err := projectFromRow(r)
-			if err != nil {
-				return err
-			}
-			out = append(out, p)
-		}
-		return nil
+		var err error
+		out, err = listSessionProjectsTx(ctx, q, sessionID)
+		return err
 	})
 	return out, err
 }

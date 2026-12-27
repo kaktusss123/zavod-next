@@ -38,7 +38,7 @@ func (s *Store) ReadSessionDialogue(ctx context.Context, sessionID string) ([]do
 		parsed := make([]rawMessageEvent, 0, 16)
 		turnHasNonDeltaAssistant := make(map[string]bool)
 
-		if err := s.iterateSessionEventsTx(ctx, tx, secretProjectionState{}, sessionID, 0, 0, false, func(ev domain.StreamEvent) (bool, error) {
+		if err := s.iterateSessionEventsTx(ctx, tx, secretProjectionState{}, sessionID, 0, false, func(ev domain.StreamEvent) (bool, error) {
 			if ev.StreamID != rootID || ev.Kind != domain.StreamEventKindMessage {
 				return true, nil
 			}

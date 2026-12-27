@@ -33,17 +33,17 @@ func runGitWT(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func TestSessionLinkedWorktreesDiscoveryDiffAndIsolation(t *testing.T) {
-	ctx := context.Background()
-	tmp := t.TempDir()
+func newWorktreeEngine(t *testing.T, tmp string) (*store.Store, *workspace.Inspector, *engine.Engine) {
+	t.Helper()
 	dbPath := filepath.Join(tmp, "zavod.db")
-	st, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"))
+	st, err := store.Open(t.Context(), dbPath, store.WithNodeID("node-1"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
 	}
-	defer func() { _ = st.Close() }()
+	t.Cleanup(func() { _ = st.Close() })
 
 	insp := workspace.New(filepath.Join(tmp, "sessions"))
+	t.Cleanup(func() { _ = insp.Close() })
 	eng, err := engine.New(engine.Config{
 		Store:     st,
 		Workspace: insp,
@@ -51,18 +51,32 @@ func TestSessionLinkedWorktreesDiscoveryDiffAndIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("engine.New: %v", err)
 	}
+	t.Cleanup(func() { _ = eng.Shutdown(context.Background()) })
+	return st, insp, eng
+}
+
+func initWorktreeRepo(t *testing.T, tmp, name, readme string) string {
+	t.Helper()
+	dir := filepath.Join(tmp, "repos", name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", name, err)
+	}
+	runGitWT(t, dir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(readme+"\n"), 0o600); err != nil {
+		t.Fatalf("write README in %s: %v", name, err)
+	}
+	runGitWT(t, dir, "add", "README.md")
+	runGitWT(t, dir, "commit", "-m", "initial")
+	return dir
+}
+
+func TestSessionLinkedWorktreesDiscoveryDiffAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, insp, eng := newWorktreeEngine(t, tmp)
 
 	// Create a primary repo on `main` plus two linked worktrees (one for session A, one for session B).
-	repoDir := filepath.Join(tmp, "repos", "zavod-next")
-	if err := os.MkdirAll(repoDir, 0o755); err != nil {
-		t.Fatalf("mkdir repo: %v", err)
-	}
-	runGitWT(t, repoDir, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o600); err != nil {
-		t.Fatalf("write README: %v", err)
-	}
-	runGitWT(t, repoDir, "add", "README.md")
-	runGitWT(t, repoDir, "commit", "-m", "initial")
+	repoDir := initWorktreeRepo(t, tmp, "zavod-next", "hello")
 
 	wtA := filepath.Join(tmp, "tasks", "WEB-47", "zavod-next")
 	wtB := filepath.Join(tmp, "tasks", "OTHER-99", "zavod-next")
@@ -199,32 +213,9 @@ func TestSessionLinkedWorktreesDiscoveryDiffAndIsolation(t *testing.T) {
 func TestSessionLinkedWorktreesIgnoreStatusListingsAndOldOutput(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "zavod.db")
-	st, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer func() { _ = st.Close() }()
+	st, insp, eng := newWorktreeEngine(t, tmp)
 
-	insp := workspace.New(filepath.Join(tmp, "sessions"))
-	eng, err := engine.New(engine.Config{
-		Store:     st,
-		Workspace: insp,
-	})
-	if err != nil {
-		t.Fatalf("engine.New: %v", err)
-	}
-
-	repoDir := filepath.Join(tmp, "repos", "zavod-next")
-	if err := os.MkdirAll(repoDir, 0o755); err != nil {
-		t.Fatalf("mkdir repo: %v", err)
-	}
-	runGitWT(t, repoDir, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hello\n"), 0o600); err != nil {
-		t.Fatalf("write README: %v", err)
-	}
-	runGitWT(t, repoDir, "add", "README.md")
-	runGitWT(t, repoDir, "commit", "-m", "initial")
+	repoDir := initWorktreeRepo(t, tmp, "zavod-next", "hello")
 
 	oldWT1 := filepath.Join(tmp, "tasks", "OLD-1", "zavod-next")
 	oldWT2 := filepath.Join(tmp, "tasks", "OLD-2", "zavod-next")
@@ -405,38 +396,10 @@ func TestSessionLinkedWorktreesIgnoreStatusListingsAndOldOutput(t *testing.T) {
 func TestCreateSessionMultiRepoWorktreesAndAtomicRollback(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
-	dbPath := filepath.Join(tmp, "zavod.db")
-	st, err := store.Open(ctx, dbPath, store.WithNodeID("node-1"))
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	defer func() { _ = st.Close() }()
+	_, _, eng := newWorktreeEngine(t, tmp)
 
-	insp := workspace.New(filepath.Join(tmp, "sessions"))
-	eng, err := engine.New(engine.Config{
-		Store:     st,
-		Workspace: insp,
-	})
-	if err != nil {
-		t.Fatalf("engine.New: %v", err)
-	}
-
-	initRepo := func(name string) string {
-		dir := filepath.Join(tmp, "repos", name)
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatalf("mkdir %s: %v", name, err)
-		}
-		runGitWT(t, dir, "init", "-b", "main")
-		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(name+"\n"), 0o600); err != nil {
-			t.Fatalf("write README in %s: %v", name, err)
-		}
-		runGitWT(t, dir, "add", "README.md")
-		runGitWT(t, dir, "commit", "-m", "initial")
-		return dir
-	}
-
-	repoA := initRepo("repo-a")
-	repoB := initRepo("repo-b")
+	repoA := initWorktreeRepo(t, tmp, "repo-a", "repo-a")
+	repoB := initWorktreeRepo(t, tmp, "repo-b", "repo-b")
 	notesDir := filepath.Join(tmp, "repos", "notes")
 	if err := os.MkdirAll(notesDir, 0o755); err != nil {
 		t.Fatalf("mkdir notes: %v", err)

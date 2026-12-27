@@ -513,7 +513,7 @@ func (s *Store) ReadToolCallEventsAfter(ctx context.Context, sessionID string, a
 		afterSeq = 0
 	}
 	var events []domain.StreamEvent
-	if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+	if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, true, func(ev domain.StreamEvent) (bool, error) {
 		if ev.Kind == domain.StreamEventKindToolCall {
 			events = append(events, ev)
 		}

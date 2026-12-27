@@ -853,34 +853,31 @@ func (e *Engine) PutUpload(ctx context.Context, sessionID, attachmentID, filenam
 	return e.workspace.PutUpload(ctx, sessionDir, attachmentID, filename, mimeType, content)
 }
 
-func (e *Engine) GetUpload(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, error) {
+func (e *Engine) lookupUpload(ctx context.Context, sessionID, attachmentID string) (string, domain.AttachmentRef, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
-		return domain.AttachmentRef{}, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
+		return "", domain.AttachmentRef{}, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
 	}
 	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
 	if err != nil {
-		return domain.AttachmentRef{}, err
+		return "", domain.AttachmentRef{}, err
 	}
 	if sessionDir == "" {
-		return domain.AttachmentRef{}, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
+		return "", domain.AttachmentRef{}, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
 	}
-	return e.workspace.GetUpload(ctx, sessionDir, attachmentID)
+	att, err := e.workspace.GetUpload(ctx, sessionDir, attachmentID)
+	return sessionDir, att, err
+}
+
+func (e *Engine) GetUpload(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, error) {
+	_, att, err := e.lookupUpload(ctx, sessionID, attachmentID)
+	return att, err
 }
 
 // ReadUploadContent returns authoritative upload metadata and verified raw bytes for previewing
 // a previously uploaded session attachment.
 func (e *Engine) ReadUploadContent(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, []byte, error) {
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
-		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
-	}
-	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
+	sessionDir, _, err := e.lookupUpload(ctx, sessionID, attachmentID)
 	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	if sessionDir == "" {
-		return domain.AttachmentRef{}, nil, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
-	}
-	if _, err := e.workspace.GetUpload(ctx, sessionDir, attachmentID); err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}
 	return e.workspace.ResolveUpload(ctx, sessionDir, attachmentID, nil)
@@ -889,17 +886,8 @@ func (e *Engine) ReadUploadContent(ctx context.Context, sessionID, attachmentID 
 // OpenUploadContent returns authoritative upload metadata and a verified streaming
 // reader for a previously uploaded session attachment without buffering it in memory.
 func (e *Engine) OpenUploadContent(ctx context.Context, sessionID, attachmentID string) (domain.AttachmentRef, io.ReadCloser, error) {
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(attachmentID) == "" {
-		return domain.AttachmentRef{}, nil, fmt.Errorf("%w: sessionId and attachmentId are required", domain.ErrBadRequest)
-	}
-	sessionDir, err := e.sessionUploadDir(ctx, sessionID)
+	sessionDir, _, err := e.lookupUpload(ctx, sessionID, attachmentID)
 	if err != nil {
-		return domain.AttachmentRef{}, nil, err
-	}
-	if sessionDir == "" {
-		return domain.AttachmentRef{}, nil, fmt.Errorf("upload %q: %w", attachmentID, domain.ErrNotFound)
-	}
-	if _, err := e.workspace.GetUpload(ctx, sessionDir, attachmentID); err != nil {
 		return domain.AttachmentRef{}, nil, err
 	}
 	opener, ok := e.workspace.(workspaceUploadStreamOpener)

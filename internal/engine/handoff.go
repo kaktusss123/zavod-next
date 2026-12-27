@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
 )
@@ -697,7 +696,7 @@ func compileHandoffDocument(in handoffCompileInput) compiledHandoff {
 			brief += "\n\n## Delta Context\n\nNo new messages or tool outcomes occurred since this harness last ran."
 		}
 		return compiledHandoff{
-			brief:      clipUTF8ToBytes(brief, budget),
+			brief:      domain.ClipUTF8Bytes(brief, budget),
 			transcript: transcript,
 			hasContent: false,
 		}
@@ -711,7 +710,7 @@ func compileHandoffDocument(in handoffCompileInput) compiledHandoff {
 	remaining := budget - len(baseText)
 	if remaining <= 0 {
 		return compiledHandoff{
-			brief:            clipUTF8ToBytes(baseText, budget),
+			brief:            domain.ClipUTF8Bytes(baseText, budget),
 			transcript:       transcript,
 			includedMessages: 0,
 			omittedMessages:  len(dialogue),
@@ -1114,9 +1113,9 @@ func formatHandoffDialogueItem(item handoffDialogueItem, maxBytes int) string {
 	if maxBytes > 0 && len(prefix)+len(text) > maxBytes {
 		avail := maxBytes - len(prefix)
 		if avail <= 0 {
-			return clipUTF8ToBytes(prefix, maxBytes)
+			return domain.ClipUTF8Bytes(prefix, maxBytes)
 		}
-		text = clipUTF8ToBytes(text, avail)
+		text = domain.ClipUTF8Bytes(text, avail)
 	}
 	return prefix + text
 }
@@ -1422,19 +1421,4 @@ func compactOneLine(raw string, maxRunes int) string {
 		return s
 	}
 	return strings.TrimSpace(string(runes[:maxRunes])) + "…"
-}
-
-func clipUTF8ToBytes(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	const ellipsis = "…"
-	limit := maxBytes - len(ellipsis)
-	if limit <= 0 {
-		return ""
-	}
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return strings.TrimSpace(s[:limit]) + ellipsis
 }

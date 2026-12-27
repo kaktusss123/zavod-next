@@ -368,7 +368,7 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 		}
 
 		events := make([]domain.StreamEvent, 0, 64)
-		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, 0, true, func(ev domain.StreamEvent) (bool, error) {
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, 0, true, func(ev domain.StreamEvent) (bool, error) {
 			events = append(events, ev)
 			return true, nil
 		}); err != nil {
@@ -401,17 +401,9 @@ func (s *Store) ReadSessionSnapshot(ctx context.Context, sessionID string) (doma
 			dialogs = append(dialogs, dlg)
 		}
 
-		projectRows, err := q.ListSessionProjects(ctx, sessionID)
+		projects, err := listSessionProjectsTx(ctx, q, sessionID)
 		if err != nil {
-			return fmt.Errorf("list session projects: %w", err)
-		}
-		projects := make([]domain.ProjectRef, 0, len(projectRows))
-		for _, r := range projectRows {
-			p, err := projectFromRow(r)
-			if err != nil {
-				return err
-			}
-			projects = append(projects, p)
+			return err
 		}
 
 		seq := meta.LastSeq
@@ -469,7 +461,7 @@ func (s *Store) ReadEventsAfter(
 		}
 
 		events = make([]domain.StreamEvent, 0, max(limit, 16))
-		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+		if err := s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, true, func(ev domain.StreamEvent) (bool, error) {
 			if limit > 0 && len(events) >= limit {
 				hasMore = true
 				return false, nil

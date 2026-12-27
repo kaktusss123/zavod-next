@@ -580,14 +580,14 @@ func redactEventSliceInPlace(events []domain.StreamEvent, secrets secretProjecti
 }
 
 // iterateSessionEventsTx streams committed events for sessionID with seq > afterSeq
-// (and <= tip when tip > 0) in monotonic seq ASC order across authoritative sealed
+// in ascending sequence order across authoritative sealed
 // chunks (<= compacted_through_seq) followed by uncompacted raw stream_events.
 func (s *Store) iterateSessionEventsTx(
 	ctx context.Context,
 	tx *sql.Tx,
 	secrets secretProjectionState,
 	sessionID string,
-	afterSeq, tip int64,
+	afterSeq int64,
 	hydrateToolBodies bool,
 	fn func(domain.StreamEvent) (bool, error),
 ) error {
@@ -651,9 +651,6 @@ ORDER BY chunk_seq ASC`, sessionID, afterSeq, compactedThrough)
 				if ev.Seq <= afterSeq {
 					continue
 				}
-				if tip > 0 && ev.Seq > tip {
-					return nil
-				}
 				if hydrateToolBodies && len(bodies) > 0 {
 					ev, err = hydrateToolCallEvent(ev, bodies, secrets)
 					if err != nil {
@@ -669,24 +666,11 @@ ORDER BY chunk_seq ASC`, sessionID, afterSeq, compactedThrough)
 		rawAfter = compactedThrough
 	}
 
-	if tip > 0 && rawAfter >= tip {
-		return nil
-	}
-
-	var rows *sql.Rows
-	if tip > 0 {
-		rows, err = tx.QueryContext(ctx, `
-SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
-FROM stream_events
-WHERE session_id = ? AND seq > ? AND seq <= ?
-ORDER BY seq ASC`, sessionID, rawAfter, tip)
-	} else {
-		rows, err = tx.QueryContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 SELECT seq, session_id, stream_id, turn_id, kind, payload_json, created_at
 FROM stream_events
 WHERE session_id = ? AND seq > ?
 ORDER BY seq ASC`, sessionID, rawAfter)
-	}
 	if err != nil {
 		return err
 	}

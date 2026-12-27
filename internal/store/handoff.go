@@ -276,7 +276,7 @@ func (s *Store) ReadHandoffSourceEvents(ctx context.Context, sessionID string, a
 		}
 		rootID := rootStreamID(sessionID)
 		out = make([]domain.StreamEvent, 0, 32)
-		return s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, 0, true, func(ev domain.StreamEvent) (bool, error) {
+		return s.iterateSessionEventsTx(ctx, tx, secrets, sessionID, afterSeq, true, func(ev domain.StreamEvent) (bool, error) {
 			if ev.StreamID != rootID {
 				return true, nil
 			}

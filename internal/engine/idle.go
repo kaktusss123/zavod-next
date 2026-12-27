@@ -124,7 +124,7 @@ func (e *Engine) releaseIfIdle(rt *sessionRuntime) error {
 	}
 	ctx, cancel := newShellPublishContext()
 	defer cancel()
-	meta, err := e.nodeMeta(ctx)
+	meta, err := e.NodeMeta(ctx)
 	if err != nil {
 		return err
 	}
