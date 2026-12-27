@@ -479,9 +479,13 @@ func buildUserInputResponse(dlg pendingDialog, obj map[string]any) (any, error) 
 	if dlg.asyncTurnID != "" {
 		threadID, _ := payload["threadId"].(string)
 		itemID, _ := payload["itemId"].(string)
+		text, err := asyncAnswerText(itemID, normalized)
+		if err != nil {
+			return nil, err
+		}
 		return turnSteerParams{
 			ThreadID: threadID, ExpectedTurnID: dlg.asyncTurnID,
-			Input: []userInput{textUserInput(asyncAnswerText(itemID, normalized))},
+			Input: []userInput{textUserInput(text)},
 		}, nil
 	}
 	return map[string]any{"answers": normalized}, nil
