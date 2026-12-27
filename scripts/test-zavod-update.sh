@@ -87,6 +87,9 @@ if [[ "$1" == "api" ]]; then
         exit 1
     fi
     cat -- "$FIXTURE_ROOT/releases-api.json"
+    if [[ " $* " == *" --paginate "* && -f "$FIXTURE_ROOT/releases-next.json" ]]; then
+        cat -- "$FIXTURE_ROOT/releases-next.json"
+    fi
     exit 0
 fi
 
@@ -400,10 +403,10 @@ cat > "$test_root/releases-api.json" <<'JSON'
 [
   {"tag_name": "edge", "prerelease": true, "draft": false},
   {"tag_name": "v1.0.0", "prerelease": false, "draft": false},
-  {"tag_name": "v1.1.0", "prerelease": false, "draft": false},
-  {"tag_name": "v1.2.0", "prerelease": false, "draft": false}
+  {"tag_name": "v1.1.0", "prerelease": false, "draft": false}
 ]
 JSON
+printf '[{"tag_name":"v1.2.0"}]\n' > "$test_root/releases-next.json"
 out_check="$("$updater" --check 2>&1)"
 [[ "$out_check" == *"channel=stable"* && "$out_check" == *"tag=v1.2.0"* && "$out_check" == *"Update available: v1.2.0"* ]]
 assert_version "$ZAVOD_BIN" "v1.1.0"
@@ -412,6 +415,7 @@ out_apply="$("$updater" 2>&1)"
 assert_version "$ZAVOD_BIN" "v1.2.0"
 assert_commit "$ZAVOD_BIN" "$new_commit"
 echo "PASS stable upgrades v1.1.0 to v1.2.0"
+rm "$test_root/releases-next.json"
 
 # 2. Reverse switch: stable binary with update-channel=edge updates to edge.
 setup_case 0

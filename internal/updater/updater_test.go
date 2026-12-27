@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -449,6 +450,34 @@ func TestStableChannelSemverAndPrereleaseRejection(t *testing.T) {
 	st, err = newStable("v1.2.3").CheckNow(context.Background())
 	if err != nil || st.State != domain.UpdateStateError || st.Available != nil {
 		t.Fatalf("rc-tag check = (%+v, %v), want error", st, err)
+	}
+}
+
+func TestStableFallbackChecksAllReleasePages(t *testing.T) {
+	t.Parallel()
+	client, base := newInProcessHTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "api.example.test" || r.URL.Path != "/repos/org/repo/releases" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Errorf("unexpected release request to %s", r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Query().Get("page") {
+		case "", "1":
+			w.Header().Set("Link", `<https://api.example.test/repos/org/repo/releases?page=2>; rel="next"`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v3.0.0","prerelease":true}]`)
+		case "2":
+			w.Header().Set("Link", `<https://api.example.test/repos/org/repo/releases?page=3>; rel="next"`)
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.9.9"}]`)
+		case "3":
+			_, _ = io.WriteString(w, `[{"tag_name":"v1.10.0"},{"tag_name":"v2.0.0","draft":true}]`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	g := githubClient{apiBaseURL: base, repo: "org/repo", metaClient: client}
+	got, found, err := g.findLatestStableFromList(t.Context(), "test")
+	if err != nil || !found || got.TagName != "v1.10.0" {
+		t.Fatalf("stable fallback = %q, %v, %v", got.TagName, found, err)
 	}
 }
 
