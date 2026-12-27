@@ -377,9 +377,7 @@ describe("Worktree inspector, standardized permissions, plan tool, compact edit 
       const wtCard = host.querySelector('[data-testid="workspace-linked-worktree"]');
       expect(wtCard).not.toBeNull();
       expect(wtCard?.textContent).toContain("feat/WEB-47");
-      expect(wtCard?.textContent).toContain("3 файла");
-      expect(wtCard?.textContent).toContain("↑2 над main");
-      expect(wtCard?.textContent).toContain("8c12de4");
+      expect(wtCard?.textContent).toMatch(/main\s*Опережение в коммитах\s*2\s*3 файла\s*8c12de4/);
       expect(wtCard?.textContent).toContain("WEB-47");
 
       // Keep the nested worktree reference available when details are hidden.
