@@ -164,9 +164,9 @@ func TestAgyChildJournalConfidenceMultiTurnCancellationAndParentDiscovery(t *tes
 		t.Fatal(err)
 	}
 
-	discovered := discoverParentJournalChildren(appDir, "parent-conv")
-	if len(discovered) != 1 || discovered[0] != "child-verified" {
-		t.Fatalf("discoverParentJournalChildren = %v, want [child-verified]", discovered)
+	discovered := discoverParentJournalChildSpecsFrom(appDir, "parent-conv", 0)
+	if len(discovered) != 1 || discovered[0].id != "child-verified" {
+		t.Fatalf("discovered = %+v, want only child-verified", discovered)
 	}
 
 	// Test multi-turn child journal: unclosed turn 1 rotates on turn 2 user boundary,
@@ -249,9 +249,9 @@ func TestAgyParentDiscoveryParallelMixedToolsAndRoleLinking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	specs := discoverParentJournalChildSpecs(appDir, "parent-conv")
+	specs := discoverParentJournalChildSpecsFrom(appDir, "parent-conv", 0)
 	if len(specs) != 2 {
-		t.Fatalf("discoverParentJournalChildSpecs len = %d, want 2: %+v", len(specs), specs)
+		t.Fatalf("discoverParentJournalChildSpecsFrom len = %d, want 2: %+v", len(specs), specs)
 	}
 	if specs[0].id != "child-visual" || specs[0].role != "Visual Approver Stage 1-2" || specs[0].prompt != "Verify stages 1 and 2" {
 		t.Fatalf("specs[0] = %+v", specs[0])
@@ -291,7 +291,7 @@ func TestAgyParentDiscoveryParallelMixedToolsAndRoleLinking(t *testing.T) {
 	s.turn = turn
 	s.nativeID = "parent-conv"
 
-	s.linkAndStartDiscoveredChild(turn, "call-visual", specs[0])
+	s.linkAndStartDiscoveredChildWithGen(turn, "call-visual", specs[0], s.currentKillAllGen())
 	defer func() {
 		s.journalCancel()
 		s.journalWG.Wait()
@@ -363,9 +363,9 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 		t.Fatal(err)
 	}
 
-	specs := discoverParentJournalChildSpecs(appDir, "parent-edge")
+	specs := discoverParentJournalChildSpecsFrom(appDir, "parent-edge", 0)
 	if len(specs) != 3 {
-		t.Fatalf("discoverParentJournalChildSpecs = %+v, want 3 (secret child excluded)", specs)
+		t.Fatalf("discoverParentJournalChildSpecsFrom = %+v, want 3 (secret child excluded)", specs)
 	}
 	for _, sp := range specs {
 		if sp.id == "child-secret" {
@@ -423,8 +423,8 @@ func TestAgyParentDiscoveryEdgeCasesRoleFallbackRunningParallelPromptOnlyAndSecr
 	}()
 
 	for _, sp := range specs {
-		if !s.linkAndStartDiscoveredChild(turn, "call-role-fb", sp) {
-			t.Fatalf("expected linkAndStartDiscoveredChild(%s) to start child", sp.id)
+		if !s.linkAndStartDiscoveredChildWithGen(turn, "call-role-fb", sp, s.currentKillAllGen()) {
+			t.Fatalf("expected linkAndStartDiscoveredChildWithGen(%s) to start child", sp.id)
 		}
 	}
 

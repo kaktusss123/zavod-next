@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/drivertest"
 	"github.com/kaktusss123/zavod-next/internal/driver/transport"
 )
 
@@ -726,10 +727,6 @@ func runACPHelper(t *testing.T, mode string) int {
 	return 0
 }
 
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-}
-
 func fakeConfig(t *testing.T, mode string) (Config, string) {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -742,8 +739,8 @@ func fakeConfig(t *testing.T, mode string) (Config, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nAGY_FAKE_MODE=" + shellQuote(mode) + " AGY_FAKE_LOG=" + shellQuote(log) +
-		" exec " + shellQuote(exe) + " -test.run=^TestACPHelper$ -- \"$@\"\n"
+	script := "#!/bin/sh\nAGY_FAKE_MODE=" + drivertest.ShellQuote(mode) + " AGY_FAKE_LOG=" + drivertest.ShellQuote(log) +
+		" exec " + drivertest.ShellQuote(exe) + " -test.run=^TestACPHelper$ -- \"$@\"\n"
 	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -1231,7 +1228,7 @@ func TestStartTransportPreservesAllowedEnvPrefixes(t *testing.T) {
 	envOut := filepath.Join(dir, "env.txt")
 	scriptPath := filepath.Join(dir, "dump-env.sh")
 	script := "#!/bin/sh\n" +
-		"printf 'AGY=%s\\nANTIGRAVITY=%s\\nGEMINI=%s\\nAWS=%s\\n' \"$AGY_USER_TOKEN\" \"$ANTIGRAVITY_PROFILE\" \"$GEMINI_API_KEY\" \"$AWS_SECRET_ACCESS_KEY\" > " + shellQuote(envOut) + "\n" +
+		"printf 'AGY=%s\\nANTIGRAVITY=%s\\nGEMINI=%s\\nAWS=%s\\n' \"$AGY_USER_TOKEN\" \"$ANTIGRAVITY_PROFILE\" \"$GEMINI_API_KEY\" \"$AWS_SECRET_ACCESS_KEY\" > " + drivertest.ShellQuote(envOut) + "\n" +
 		"exit 0\n"
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

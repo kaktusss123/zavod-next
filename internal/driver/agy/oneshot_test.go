@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kaktusss123/zavod-next/internal/domain"
+	"github.com/kaktusss123/zavod-next/internal/driver/drivertest"
 )
 
 func TestCompleteOnce(t *testing.T) {
@@ -19,7 +20,7 @@ func TestCompleteOnce(t *testing.T) {
 		cfg, frameLog := fakeConfig(t, "confirmed-options")
 		wrapperLog := filepath.Join(t.TempDir(), "wrapper.log")
 		wrapperPath := filepath.Join(t.TempDir(), "wrap.sh")
-		script := "#!/bin/sh\nprintf '%s\\n' \"$CUSTOM_AGY_WRAP\" >> " + shellQuote(wrapperLog) + "\nexec \"$@\"\n"
+		script := "#!/bin/sh\nprintf '%s\\n' \"$CUSTOM_AGY_WRAP\" >> " + drivertest.ShellQuote(wrapperLog) + "\nexec \"$@\"\n"
 		if err := os.WriteFile(wrapperPath, []byte(script), 0o700); err != nil {
 			t.Fatalf("write wrapper: %v", err)
 		}

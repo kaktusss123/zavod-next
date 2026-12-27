@@ -387,10 +387,6 @@ func (s *Session) toolCallLinked(turn *activeTurn, toolCallID string) bool {
 	return !ok || t.payload.ChildStreamID != ""
 }
 
-func (s *Session) linkAndStartDiscoveredChild(turn *activeTurn, completedToolCallID string, child discoveredChild) bool {
-	return s.linkAndStartDiscoveredChildWithGen(turn, completedToolCallID, child, s.currentKillAllGen())
-}
-
 func (s *Session) linkAndStartDiscoveredChildWithGen(turn *activeTurn, completedToolCallID string, child discoveredChild, discoverySpawnGen uint64) bool {
 	if s.hasTrackedChild(child.id) {
 		return false
@@ -548,26 +544,10 @@ func (s *Session) triggerParentJournalDiscovery(parentNativeID string, turn *act
 	}()
 }
 
-// discoverParentJournalChildren scans the owning parent session's pinned
+// discoverParentJournalChildSpecsFrom scans the owning parent session's pinned
 // transcript.jsonl for confirmed subagent-creation envelopes immediately
 // following a model invoke_subagent/spawn_agent tool call. Arbitrary text and
 // embedded filesystem paths (such as logAbsoluteUri) are never trusted.
-func discoverParentJournalChildren(appDir, parentNativeID string) []string {
-	specs := discoverParentJournalChildSpecs(appDir, parentNativeID)
-	if len(specs) == 0 {
-		return nil
-	}
-	out := make([]string, len(specs))
-	for i, child := range specs {
-		out[i] = child.id
-	}
-	return out
-}
-
-func discoverParentJournalChildSpecs(appDir, parentNativeID string) []discoveredChild {
-	return discoverParentJournalChildSpecsFrom(appDir, parentNativeID, 0)
-}
-
 func discoverParentJournalChildSpecsFrom(appDir, parentNativeID string, startOffset int64) []discoveredChild {
 	f, err := openChildJournal(appDir, parentNativeID)
 	if err != nil {

@@ -80,16 +80,6 @@ func (s *Service) SetOnPeerRevoked(fn func(peerID string)) {
 	s.revokeMu.Unlock()
 }
 
-// CookieName returns the configured auth cookie name.
-func (s *Service) CookieName() string {
-	return s.cookieName
-}
-
-// TrustedLAN reports whether non-loopback requests are trusted without an auth session.
-func (s *Service) TrustedLAN() bool {
-	return s.trustedLAN
-}
-
 // GenerateToken generates a 256-bit cryptographically random token and its SHA-256 hex digest.
 func GenerateToken() (raw string, hash string, err error) {
 	buf := make([]byte, tokenByteLen)

@@ -132,6 +132,8 @@ func (s *bidirFakeDriverSession) StopTurn(context.Context) error { return nil }
 func (s *bidirFakeDriverSession) Close(context.Context) error    { return nil }
 
 type bidirTestNode struct {
+	nodeID  string
+	name    string
 	dataDir string
 	store   *store.Store
 	engine  *engine.Engine
@@ -206,6 +208,8 @@ func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole, e
 		_ = st.Close()
 	})
 	return &bidirTestNode{
+		nodeID:  nodeID,
+		name:    name,
 		dataDir: dataDir,
 		store:   st,
 		engine:  eng,
@@ -213,6 +217,35 @@ func newBidirTestNode(t *testing.T, nodeID, name string, role domain.NodeRole, e
 		hub:     hub,
 		server:  srv,
 	}
+}
+
+func connectBidirTestNodes(t *testing.T, ctx context.Context, nodeA, nodeB *bidirTestNode) {
+	t.Helper()
+	_, token, err := nodeA.authSvc.CreatePeerInvite(ctx, nodeB.name, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cred, err := nodeA.authSvc.JoinPeer(ctx, token, nodeB.nodeID, nodeB.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client, err := NewClient(ClientConfig{
+		HubURL: nodeA.server.URL, Credential: cred, Engine: nodeB.engine, Hub: nodeB.hub,
+		BaseBackoff: 20 * time.Millisecond, MaxBackoff: 100 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientCtx, cancelClient := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = client.Run(clientCtx) }()
+	t.Cleanup(func() { cancelClient(); <-done })
+
+	if err := client.WaitConnected(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitForPeerState(t, nodeA.hub, nodeB.nodeID, true)
 }
 
 func initTestGitRepo(t *testing.T, dir string) {

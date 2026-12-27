@@ -283,7 +283,7 @@ func (pc *peerConn) pingLoop() {
 					if pc.ctx.Err() != nil {
 						return
 					}
-					pc.closeWithReason(websocket.StatusPolicyViolation, "peer revoked", true)
+					pc.closeWithReason(websocket.StatusPolicyViolation, "peer revoked")
 					return
 				}
 			}
@@ -291,7 +291,7 @@ func (pc *peerConn) pingLoop() {
 			err := pc.conn.Ping(pingCtx)
 			cancel()
 			if err != nil {
-				pc.closeWithReason(websocket.StatusGoingAway, "ping timeout", true)
+				pc.closeWithReason(websocket.StatusGoingAway, "ping timeout")
 				return
 			}
 			if !pc.outbound && pc.hub.auth != nil {
@@ -361,14 +361,6 @@ func (pc *peerConn) handleBinaryMessage(raw []byte) {
 	pc.handleSessionPartDecoded(header, data)
 }
 
-func (pc *peerConn) handleSessionPart(raw []byte) {
-	header, data, err := decodeBinaryFrame(raw)
-	if err != nil {
-		return
-	}
-	pc.handleSessionPartDecoded(header, data)
-}
-
 func (pc *peerConn) handleSessionPartDecoded(header binaryHeader, data []byte) {
 	if header.ID == "" {
 		return
@@ -417,7 +409,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	case FrameShellSnapshot:
 		var snap domain.ShellSnapshot
 		if err := json.Unmarshal(env.Payload, &snap); err != nil {
-			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell snapshot", true)
+			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell snapshot")
 			return
 		}
 		snap = normalizeShellSnapshot(pc.peerID, snap)
@@ -431,7 +423,7 @@ func (pc *peerConn) handleIncoming(env Envelope) {
 	case FrameShellDelta:
 		var delta domain.ShellDelta
 		if err := json.Unmarshal(env.Payload, &delta); err != nil {
-			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell delta", true)
+			pc.closeWithReason(websocket.StatusProtocolError, "invalid shell delta")
 			return
 		}
 		delta = normalizeShellDelta(pc.peerID, delta)
@@ -569,7 +561,7 @@ func (pc *peerConn) handleSessionData(sub *remoteSessionSub, env Envelope) error
 			NodeID:    pc.peerID,
 			NodeEpoch: snap.NodeEpoch,
 			Snapshot:  &snap,
-		}, nil)
+		})
 		return nil
 	}
 
@@ -581,7 +573,7 @@ func (pc *peerConn) handleSessionData(sub *remoteSessionSub, env Envelope) error
 		NodeID:    pc.peerID,
 		NodeEpoch: p.NodeEpoch,
 		Events:    p.Events,
-	}, nil) {
+	}) {
 		sub.deliverEvents(p.Events)
 	}
 	return nil
@@ -696,7 +688,7 @@ func (pc *peerConn) stop() bool {
 	return true
 }
 
-func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, emitOffline bool) {
+func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string) {
 	if !pc.stop() {
 		return
 	}
@@ -707,7 +699,7 @@ func (pc *peerConn) closeWithReason(code websocket.StatusCode, reason string, em
 	}
 	pc.hub.mu.Unlock()
 
-	if emitOffline && removedCurrent {
+	if removedCurrent {
 		pc.hub.broadcastPeerEvent(pc, HubEvent{Type: HubEventPeerOffline, NodeID: pc.peerID})
 	}
 	pc.finishClose(code, reason)
