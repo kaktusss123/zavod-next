@@ -99,7 +99,8 @@ func projectExecution(ctx context.Context, q *db.Queries, id string, run *domain
 	run.DeliveryState = a.State
 	// A terminal event can precede the receipt or survive its loss. Stop
 	// before a write is both an interrupted run and a not_sent receipt.
-	if run.DeliveryState == string(domain.DeliveryStateNotSent) && !(turnStatus == "interrupted" && turnError == "stopped") {
+	stopped := turnStatus == "interrupted" && turnError == "stopped"
+	if run.DeliveryState == string(domain.DeliveryStateNotSent) && !stopped {
 		run.Status, run.Reason = "blocked", a.ErrorCode
 	} else if turnStatus != "" {
 		run.Status, run.Reason = turnStatus, turnError
