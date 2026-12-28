@@ -127,11 +127,11 @@ it("requires explicit operator consent and uses the schedule revision from the o
   try {
     expect(api.getSessionSchedules).toHaveBeenCalledWith("work", summary.id);
     expect(dialog.querySelector('[data-testid="schedule-new-btn"]')).toBeNull();
-    const grant = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Включить поручения"));
+    const grant = [...dialog.querySelectorAll("button")].find((b) => b.textContent?.includes("Включить автоматизации"));
     grant!.click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, { action: "enable", expectedSeq: 7 });
-    expect(dialog.querySelector('[data-testid="schedule-new-btn"]')?.textContent?.trim()).toBe("Новое");
+    expect(dialog.querySelector('[data-testid="schedule-new-btn"]')?.textContent?.trim()).toBe("Добавить");
   } finally {
     await unmount(component);
   }
@@ -139,7 +139,7 @@ it("requires explicit operator consent and uses the schedule revision from the o
 
 it.each([
   [false, 7, "Нет связи"],
-  [true, null, "поручения недоступны"],
+  [true, null, "автоматизации недоступны"],
 ] as const)("does not read offline or unsupported sessions (%s, %s)", async (online, seq, message) => {
   const { component, api, dialog } = await open(online, seq);
   try {
@@ -157,7 +157,7 @@ it.each([false, true])("keeps input across a check and guards concurrent edits (
     const spec = { reason: "initial", zone: "UTC", at: "08:00", daily: true };
     view.rules.push({ id: "daily", sessionId: summary.id, revision: 7, state: "active", spec });
     await refresh();
-    button(editing ? "Изменить" : "Новое").click();
+    button(editing ? "Изменить" : "Добавить").click();
     await flushAll();
     const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "local";
@@ -203,7 +203,7 @@ it("waits for the edit receipt before treating a revision change as a conflict",
     await flushAll();
     view.rules[0].revision++;
     await refresh();
-    expect(dialog.textContent).not.toContain("Поручение изменилось");
+    expect(dialog.textContent).not.toContain("Автоматизация изменилась");
     reject(new ApiError(409, "conflict", "Stale revision"));
     await flushAll();
     expect(button("Оставить мои правки").disabled).toBe(false);
@@ -227,10 +227,10 @@ it("shows active rules before alerts and renders a single history card for a qui
     // History starts collapsed in the modal footer; open rules and alerts are visible immediately.
     expect(dialog.querySelector('[data-testid="schedule-history-section"]')).toBeNull();
     const historyBtn = dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]');
-    expect(historyBtn?.textContent?.trim()).toBe("История (1)");
+    expect(historyBtn?.textContent?.trim()).toBe("История запусков (1)");
     historyBtn!.click();
     await flushAll();
-    const cards = dialog.querySelectorAll("section[id^=schedule-]");
+    const cards = dialog.querySelectorAll("section[id^=schedule-rule-], details[id^=schedule-result-]");
     expect(cards).toHaveLength(3);
     expect(cards[0].textContent).toContain("pending");
     expect(cards[1].textContent).toContain("Не удалось проверить ревью");
@@ -340,11 +340,11 @@ it("shows a pending continuation in this session and links directly to its turn"
     // An earlier completed turn may have reported that the agent could not do the work.
     view.results.push({ ...view.results[0], seq: 8, head: "A", execution: { status: "completed", turnId: "earlier" } });
     await setSummary({ scheduleAlert: "work_failed" });
-    expect(dialog.textContent).toContain("Ошибка поручения");
+    expect(dialog.textContent).toContain("Ошибка при выполнении");
     dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
     await flushAll();
-    expect(dialog.textContent).toContain("Агент завершил ход");
-    button("Открыть ход").click();
+    expect(dialog.textContent).toContain("Агент завершил работу");
+    button("Открыть в чате").click();
     expect(onOpenTurn).toHaveBeenCalledWith("t");
   } finally {
     await unmount(component);
@@ -383,7 +383,7 @@ it.each(["keep", "load", "spent", "renew", "cancelled"])("recovers a working wat
     expect(button("Сохранить").disabled).toBe(true);
     expect(dialog.textContent?.includes("Контрольный срок уже снят")).toBe(!!at);
     if (mode === "cancelled") {
-      expect(button("Создать как новое")).toBeUndefined();
+      expect(button("Создать как новую")).toBeUndefined();
       button("Вернуть текст в чат").click();
       expect(onQuote).toHaveBeenCalledWith("work", summary.id, expect.stringContaining("Fix and test. Do not push."));
       expect(api.changeSchedule).not.toHaveBeenCalled();
@@ -439,7 +439,11 @@ it("retains multiline instructions and rejects excess text instead of silently c
     view.rules = [{ id: "t", revision: 7, sessionId: summary.id, state: "active", continuation: "here",
       spec: { reason, zone: "UTC", daily: true, at: "09:00" } }];
     await refresh();
-    expect(dialog.textContent).toContain(reason);
+    const instruction = dialog.querySelector<HTMLDetailsElement>("#schedule-rule-t details")!;
+    expect(instruction.open).toBe(false);
+    expect(instruction.querySelector("summary")?.textContent).toBe("Инструкция агенту");
+    expect(instruction.querySelector("p")?.textContent).toBe(reason);
+    expect(Array.from(dialog.querySelector("#schedule-rule-t h3")!.textContent!).length).toBeLessThan(70);
     button("Изменить").click();
     await flushAll();
     const field = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
@@ -493,7 +497,7 @@ it("explains a stopped conversation and a missing history on a timer card", asyn
     const card = dialog.querySelector("#schedule-rule-timer")!;
     expect(card.textContent).toContain("прежнюю историю");
     expect(card.textContent).not.toContain("Новая версия");
-    expect(card.textContent).toContain("ручной ход");
+    expect(card.textContent).toContain("возобновите автоматизацию");
   } finally {
     await unmount(component);
   }
@@ -550,13 +554,13 @@ it("addresses a hidden version after cancellation independently of a newer signa
     dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
     await flushAll();
     const actions = [...dialog.querySelectorAll("button")];
-    expect(actions.filter((b) => b.textContent?.trim() === "Скрыть сигнал")).toHaveLength(1);
+    expect(actions.filter((b) => b.textContent?.trim() === "Убрать из сигналов")).toHaveLength(1);
     actions.filter((b) => b.textContent?.trim() === "Отметить проверенной")[1].click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
       action: "ack", expectedSeq: view.seq, ruleId: "w", resultSeq: 5, versionId: "B",
     });
-    button("Скрыть сигнал").click();
+    button("Убрать из сигналов").click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenLastCalledWith("work", summary.id, {
       action: "dismiss", expectedSeq: view.seq, ruleId: "w", resultSeq: 6,
@@ -570,22 +574,96 @@ it("rejects a stale owner even when the session ID matches", async () => {
   const { component, dialog } = await open(true, 7, "old-epoch");
   try {
     expect(dialog.textContent).toContain("Не удалось получить состояние");
-    expect(dialog.textContent).not.toContain("Включить поручения");
+    expect(dialog.textContent).not.toContain("Включить автоматизации");
   } finally {
     await unmount(component);
   }
 });
 
 it("keeps the previous problem reachable past the latest success", async () => {
-  const { api, component, view, refresh, button } = await open();
+  const { api, component, view, refresh, button } = await open(true, 7, "v1", { onOpenTurn: vi.fn() });
   try {
     view.problem = { ruleId:"old", reason:"Previous", seq:3, dueAt:"2027-01-01",checkedAt:"2027-01-01",outcome:"changed",execution:{turnId:"bad",status:"failed"} };
     view.results = [{ ...view.problem,seq:5,execution:{turnId:"new",status:"completed"} }];
     await refresh();
-    expect(button("К проблемному ходу")).toBeTruthy();
-    button("Скрыть этот сигнал").click();
+    expect(button("Открыть в чате")).toBeTruthy();
+    button("Убрать из сигналов").click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work",summary.id,{action:"dismiss",ruleId:"old",resultSeq:3,expectedSeq:8});
+  } finally { await unmount(component); }
+});
+
+it("shows one concise timer problem, keeps the next run separate and refreshes on reconnect without replay", async () => {
+  const { component, dialog, api, view, setSummary, setOnline, refresh } = await open();
+  try {
+    view.enabled = true;
+    const reason = "Разбор задач спринта\n" + "Long instruction. ".repeat(140);
+    const spec = { reason, at: "2026-12-28T09:00", daily: false, zone: "Europe/Moscow" };
+    view.rules = [
+      { id: "old", state: "completed", continuation: "here", sessionId: summary.id, revision: 6, spec, alert: "changed" },
+      { id: "next", state: "active", continuation: "here", sessionId: summary.id, revision: 7,
+        spec: { ...spec, at: "2027-01-11T09:00" }, nextAt: "2027-01-11T06:00:00Z" },
+    ];
+    const result = {
+      seq: 4, ruleId: "old", reason, outcome: "reminder",
+      dueAt: "2026-12-28T06:00:00Z", checkedAt: "2026-12-28T08:22:05Z",
+      execution: { status: "uncertain", turnId: "old-turn" },
+    } as const;
+    view.problem = result;
+    view.results = [result];
+    await refresh();
+    await setSummary({ scheduleAlert: "work_uncertain" });
+    const problem = dialog.querySelector('[data-testid="schedule-problem"]')!;
+    expect(problem.querySelector("h3")?.textContent).toBe("Разбор задач спринта");
+    expect(dialog.querySelectorAll("#schedule-rule-next details")).toHaveLength(1);
+    expect(problem.textContent).not.toContain("Long instruction");
+    expect(problem.querySelector(".text-status-warning-text")?.textContent).toContain("Неизвестно");
+    expect(problem.textContent).toContain("по плану");
+    expect(problem.textContent).toContain("Повторного запуска не будет");
+    expect(dialog.querySelector("#schedule-rule-old")).toBeNull();
+    expect(dialog.querySelector("#schedule-rule-next")?.textContent).toContain("2027");
+    expect(dialog.textContent).not.toContain("Новая версия");
+    await setOnline(false);
+    expect(dialog.textContent).toContain("Нет связи с Work");
+    view.problem = undefined;
+    view.rules[0].alert = undefined;
+    view.results = [{ ...result, execution: { status: "completed", turnId: "old-turn" } }];
+    await setOnline(true);
+    expect(dialog.querySelector('[data-testid="schedule-problem"]')).toBeNull();
+    dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
+    await flushAll();
+    const row = dialog.querySelector<HTMLDetailsElement>("#schedule-result-4")!;
+    expect(row.open).toBe(false);
+    expect(row.querySelector("summary")?.textContent).toContain("Агент завершил работу");
+    expect(row.querySelector("summary")?.textContent).not.toContain("Long instruction");
+    expect(api.changeSchedule).not.toHaveBeenCalled();
+  } finally { await unmount(component); }
+});
+
+it("distinguishes a stopped run in history from an independent live block on future runs", async () => {
+  const { component, dialog, view, refresh, setSummary } = await open();
+  try {
+    view.enabled = true;
+    view.rules = [{ id: "daily", sessionId: summary.id, revision: 7, state: "active", continuation: "here",
+      spec: { reason: "Daily report", zone: "UTC", daily: true, at: "09:00" } }];
+    view.results = [{ seq: 6, ruleId: "daily", reason: "Daily report", outcome: "reminder",
+      dueAt: "2026-12-28T09:00Z", checkedAt: "2026-12-28T09:00Z", hidden: true,
+      execution: { status: "interrupted", reason: "stopped" } }];
+    await refresh();
+    await setSummary({ queuePaused: true, queuedCount: 0 });
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Отправьте сообщение");
+    await setSummary({ queuePaused: true, queuedCount: 1 });
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Возобновите очередь");
+    await setSummary({ queuePaused: false, queuedCount: 0, hasUncertain: true });
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("Автозапуски приостановлены");
+    await setSummary({ hasUncertain: false });
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
+    await flushAll();
+    const row = dialog.querySelector("#schedule-result-6")!;
+    expect(row.textContent).toContain("Остановлено по команде");
+    expect(row.querySelector(".text-status-danger-text, .text-status-warning-text")).toBeNull();
+    expect(row.textContent).not.toContain("Убрать из сигналов");
   } finally { await unmount(component); }
 });
 
@@ -595,7 +673,7 @@ it("locks schedule form fields while a submission is in flight and restores edit
     view.enabled = true;
     await refresh();
 
-    button("Новое").click();
+    button("Добавить").click();
     await flushAll();
     const reason = dialog.querySelector<HTMLTextAreaElement>("form textarea")!;
     reason.value = "Проверить релиз";
@@ -616,7 +694,7 @@ it("locks schedule form fields while a submission is in flight and restores edit
     rejectRule(new ApiError(409, "conflict", "Stale seq"));
     await flushAll();
     expect(dialog.textContent).toContain("Данные изменились");
-    expect(dialog.textContent).not.toContain("32 поручения");
+    expect(dialog.textContent).not.toContain("32 автоматизации");
     expect(dialog.querySelector<HTMLFieldSetElement>("form fieldset")?.disabled).toBe(false);
     expect(reason.matches(":disabled")).toBe(false);
     expect(reason.value).toBe("Проверить релиз");
@@ -624,7 +702,7 @@ it("locks schedule form fields while a submission is in flight and restores edit
     api.changeSchedule.mockRejectedValueOnce(new ApiError(409, "conflict", "Full", { reason: "schedule_limit" }));
     dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await flushAll();
-    expect(dialog.textContent).toContain("32 поручения");
+    expect(dialog.textContent).toContain("32 автоматизации");
     expect(dialog.textContent).not.toContain("Данные изменились");
     expect(reason.value).toBe("Проверить релиз");
   } finally { await unmount(component); }
@@ -658,7 +736,7 @@ it("refreshes open dialog on first turn and profile change without timers, unrel
     await setProfile({ nativeSessionId: "/tmp/s1.jsonl" });
     expect(api.getSessionSchedules).toHaveBeenCalledTimes(readsBeforeNoise + 1);
     // Open schedule draft survives a live profile/readiness refresh.
-    button("Новое").click();
+    button("Добавить").click();
     await flushAll();
     const textArea = dialog.querySelector<HTMLTextAreaElement>("textarea")!;
     textArea.value = "Несброшенный черновик";
@@ -677,11 +755,11 @@ it("keeps a working delivery visible until the user can acknowledge the outcome"
     dialog.querySelector<HTMLButtonElement>('[data-testid="schedule-history-toggle"]')!.click();
     await flushAll();
     const card = () => dialog.querySelector("#schedule-result-10")!;
-    expect(card().textContent).not.toContain("Скрыть сигнал");
+    expect(card().textContent).not.toContain("Убрать из сигналов");
     view.results[0].execution = { status: "failed", reason: "pi_turn_failed" };
     await refresh();
-    expect(card().textContent).toContain("Ошибка поручения");
-    [...card().querySelectorAll("button")].find(b => b.textContent?.trim() === "Скрыть сигнал")!.click();
+    expect(card().textContent).toContain("Ошибка при выполнении");
+    [...card().querySelectorAll("button")].find(b => b.textContent?.trim() === "Убрать из сигналов")!.click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
       action: "dismiss", ruleId: "r", resultSeq: 10, expectedSeq: 9,
@@ -859,24 +937,24 @@ it("renders redesigned discussion watch card with clickable MR link, exact trigg
     const reopened = document.querySelector<HTMLElement>('[data-testid="schedule-dialog"]')!;
     expect(reopened.querySelector('[data-testid="schedule-history-section"]')).not.toBeNull();
     const ciOnlyCard = reopened.querySelector("#schedule-result-42")!;
-    const ciOnlyBadge = ciOnlyCard.querySelector("h4")?.nextElementSibling;
+    const ciOnlyBadge = ciOnlyCard.querySelector("summary span.flex > span");
     expect(ciOnlyBadge?.textContent?.trim()).toBe("Сбой CI");
     expect(ciOnlyBadge?.className).toContain("text-status-danger-text");
     expect(ciOnlyCard.textContent).toContain("ci:gl:p1");
     expect(ciOnlyCard.textContent).toContain("Сбой CI");
     expect(ciOnlyCard.textContent).not.toContain("CI_FAILED");
     const mixedCard = reopened.querySelector("#schedule-result-41")!;
-    const mixedBadge = mixedCard.querySelector("h4")?.nextElementSibling;
+    const mixedBadge = mixedCard.querySelector("summary span.flex > span");
     expect(mixedBadge?.textContent?.trim()).toBe("Обсуждение и CI");
     expect(mixedBadge?.className).toContain("text-status-warning-text");
     expect(mixedCard.textContent).toContain("Сбой CI");
     expect(mixedCard.textContent).not.toContain("CI_FAILED");
     const commentsOnlyCard = reopened.querySelector("#schedule-result-40")!;
-    const commentsOnlyBadge = commentsOnlyCard.querySelector("h4")?.nextElementSibling;
+    const commentsOnlyBadge = commentsOnlyCard.querySelector("summary span.flex > span");
     expect(commentsOnlyBadge?.textContent?.trim()).toBe("Обсуждение");
     expect(commentsOnlyBadge?.className).toContain("text-text-secondary");
     const evictedCiCard = reopened.querySelector("#schedule-result-39")!;
-    const evictedCiBadge = evictedCiCard.querySelector("h4")?.nextElementSibling;
+    const evictedCiBadge = evictedCiCard.querySelector("summary span.flex > span");
     expect(evictedCiBadge?.textContent?.trim()).toBe("Сбой CI");
     expect(evictedCiBadge?.className).toContain("text-status-danger-text");
   } finally {
