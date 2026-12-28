@@ -7,6 +7,7 @@
   import { tick } from "svelte";
   import { mergeFloatingStyle } from "../../lib/floating.js";
   import { restoreFocusWithoutTooltip } from "../../lib/focus.js";
+  import { isScheduleFailure, scheduleLabel } from "../../lib/schedulePresentation.js";
   import {
     splitHighlightSegments,
     type PaletteItem,
@@ -602,6 +603,11 @@
                             {@render highlighted(item.nodeLabel)}{#if item.projectLabel}&nbsp;· {@render highlighted(item.projectLabel)}{/if}{#if item.disambiguator && item.disambiguator !== item.projectLabel}&nbsp;· <span class="palDisambigL">{item.disambiguator}</span>{/if}
                           </span>
                         </div>
+                        {#if item.scheduleAlert}
+                          <div class="mt-1 text-xs {isScheduleFailure(item.scheduleAlert) ? 'text-status-danger-text' : 'text-status-warning-text'}">
+                            {@render highlighted(scheduleLabel(item.scheduleAlert))}
+                          </div>
+                        {/if}
                       </div>
                     </div>
 

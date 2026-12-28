@@ -110,9 +110,49 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
     const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
     try {
       await flushAll();
-      expect(host.querySelector('[data-testid="card-schedule-alert"]')?.textContent).toContain("Сигнал поручения");
+      expect(host.querySelector('[data-testid="card-schedule-alert"]')?.textContent).toContain("Сигнал автоматизации");
       expect(host.querySelector('[data-testid="sidebar-schedule-filter"] [data-icon="bell"]')).not.toBeNull();
-      expect(host.querySelector('[data-testid="session-schedules"]')?.getAttribute("aria-label")).toBe("Поручения. Сигнал поручения");
+      expect(host.querySelector('[data-testid="session-schedules"]')?.getAttribute("aria-label")).toBe("Автоматизации. Сигнал автоматизации");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("distinguishes an uncertain run from blocked future runs on the phone", async () => {
+    const stores = createTestStores();
+    activateSession(stores);
+    const node = { nodeId: "node-local", nodeEpoch: "epoch-1" };
+    const item = stores.shell.sessionsByNode["node-local"][0];
+    stores.shell.handleFrame({
+      type: "shell.snapshot", ...node, seq: 1, items: [{ ...item, scheduleAlert: "work_uncertain" }],
+    });
+    const layout = new LayoutStore({ viewportWidth: 390, storage: null });
+    const component = mount(App, { target: host, props: { stores, layout, autoStart: false } });
+    try {
+      await flushAll();
+      const marker = () => host.querySelector<HTMLElement>('[data-testid="sidebar-signal-schedules"]');
+      expect(marker()?.classList.contains("text-status-warning")).toBe(true);
+      host.querySelector<HTMLButtonElement>('[data-testid="sidebar-open-btn"]')!.click();
+      await flushAll();
+      const drawer = document.querySelector<HTMLElement>('[data-testid="left-drawer"]')!;
+      const bell = drawer.querySelector<HTMLButtonElement>('[data-testid="card-schedule"]')!;
+      const visible = () => drawer.querySelector("[data-session-select-btn]")?.textContent;
+      expect(bell.classList.contains("text-status-warning")).toBe(true);
+      expect(visible()).toContain("Неизвестно, начал ли агент работу");
+      const schedule = { kind: "timer", automatic: 1, count: 1, waiting: false };
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 2, upserts: [{ ...item, schedule, queuePaused: true }], removedIds: [],
+      });
+      await flushAll();
+      expect(bell.classList.contains("text-status-danger")).toBe(true);
+      expect(visible()).toContain("Автозапуски приостановлены");
+      expect(visible()).not.toContain("Неизвестно");
+      stores.shell.handleFrame({
+        type: "shell.delta", ...node, seq: 3, upserts: [{ ...item, schedule }], removedIds: [],
+      });
+      await flushAll();
+      expect(visible()).not.toContain("Автозапуски приостановлены");
+      expect(drawer.querySelector('[data-testid="sidebar-schedule-filter"]')).toBeNull();
     } finally {
       await unmount(component);
     }
@@ -212,7 +252,7 @@ describe("Sidebar compact-height accessibility, node switcher keyboard/focus, an
       const before = items();
       expect(before).toHaveLength(11);
       expect(filter.textContent).toContain("2");
-      expect(filter.getAttribute("aria-label")).toContain("сбой");
+      expect(filter.getAttribute("aria-label")).toContain("Сбой проверки");
       expect(filter.querySelector('[data-icon="triangle-alert"]')).not.toBeNull();
       expect(host.querySelector('[data-testid="sidebar-signal-schedules"] [data-icon="triangle-alert"]')).not.toBeNull();
       filter.click();

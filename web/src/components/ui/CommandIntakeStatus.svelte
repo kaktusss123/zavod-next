@@ -52,7 +52,7 @@
 
   const operationLabels: Record<string, string> = {
     create_session: "Создание задачи",
-    change_schedule: "Изменение поручений",
+    change_schedule: "Изменение автоматизаций",
     patch_session: "Изменение задачи",
     delete_session: "Удаление задачи",
     submit_input: "Отправка сообщения",

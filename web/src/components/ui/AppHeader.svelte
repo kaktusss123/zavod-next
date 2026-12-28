@@ -230,8 +230,8 @@
 
   const leftToggleDetail = $derived.by(() => {
     const parts: string[] = [];
-    if (signals.schedules) parts.push(`Поручения · ${signals.schedules.length}`);
-    if (signals.scheduleFailure) parts.push("Есть сбой проверки");
+    if (signals.schedules) parts.push(`Автоматизации · ${signals.schedules.length}`);
+    if (signals.scheduleIssue) parts.push(signals.scheduleIssue);
     if (signals.waiting > 0) parts.push(`Ждут ответа: ${signals.waiting}`);
     if (signals.error > 0) parts.push(`Ошибки: ${signals.error}`);
     if (signals.result > 0) parts.push(`Есть результат: ${signals.result}`);
@@ -343,7 +343,7 @@
           onclick={onToggleLeft}
           aria-label={"Открыть список сессий"
             + (signals.schedules ? `, сессий с сигналами — ${signals.schedules.length}` : "")
-            + (signals.scheduleFailure ? ", есть сбой проверки" : "")
+            + (signals.scheduleIssue ? ". " + signals.scheduleIssue : "")
             + (hasOfflineSignal ? ", нет связи" : "")}
           aria-expanded={layout.leftOpen}
           aria-controls="zavod-sidebar"
@@ -390,17 +390,17 @@
               <Icon name="wifi-off" size={10} />
             </span>
           {/if}
-          {#if layout.isPhone && signals.scheduleFailure}
+          {#if layout.isPhone && signals.scheduleIssue}
             <span
               data-testid="sidebar-signal-schedules"
-              class="pointer-events-none absolute right-0 rounded-sm bg-bg-panel text-status-danger {signals.waiting || signals.error || signals.result ? 'bottom-0' : 'top-0'}"
+              class="pointer-events-none absolute right-0 rounded-sm bg-bg-panel {signals.scheduleFailure ? 'text-status-danger' : 'text-status-warning'} {signals.waiting || signals.error || signals.result ? 'bottom-0' : 'top-0'}"
             >
               <Icon name="triangle-alert" size={16} />
             </span>
           {:else if !layout.isPhone && signals.schedules}
             <span class="pointer-events-none inline-flex items-center gap-1 text-[11px] leading-3 font-semibold tabular-nums">
-              <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : 'text-accent'}">
-                <Icon name={signals.scheduleFailure ? "triangle-alert" : "bell"} size={13} />
+              <span data-testid="sidebar-signal-schedules" class="inline-flex items-center justify-center rounded-full {signals.scheduleFailure ? 'bg-status-danger text-bg-panel' : signals.scheduleIssue ? 'text-status-warning' : 'text-accent'}">
+                <Icon name={signals.scheduleIssue ? "triangle-alert" : "bell"} size={13} />
               </span>
             </span>
           {/if}
@@ -652,7 +652,7 @@
   <div class="zavod-column-track shrink-0 border-b border-border-subtle bg-bg-panel py-1.5" data-testid="schedule-receipt">
     <div class="zavod-column-shell flex items-start gap-2 text-xs">
       <div role="status" class="min-w-0 flex-1">
-        {#if wait.total > 1}<p>Активных поручений {wait.total} · с запуском в чате {wait.here}</p>{/if}
+        {#if wait.total > 1}<p>Активных автоматизаций — {wait.total} · с запуском в чате — {wait.here}</p>{/if}
         <p class="text-text-secondary [overflow-wrap:anywhere]">
           {rule.continuation ? "Запуск в этом чате" : "Только уведомление"} ·
           {#if spec.discussion && spec.reviewUrl}
@@ -665,9 +665,9 @@
           {/if}
           {rule.nextAt ? " · " + spec.at + " " + spec.zone : ""}
         </p>
-        <p class="mt-0.5 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{spec.condition && !isDefaultDiscussionCondition(spec.condition) ? spec.condition : spec.reason}</p>
+        <p class="mt-0.5 truncate">{spec.condition && !isDefaultDiscussionCondition(spec.condition) ? spec.condition : spec.reason}</p>
       </div>
-      <button type="button" class="min-h-11 shrink-0 cursor-pointer rounded-sm px-1.5 text-accent-text transition-colors hover:bg-bg-hover" onclick={() => schedules?.showWait(rule.id)}>К поручению</button>
+      <button type="button" class="min-h-11 shrink-0 cursor-pointer rounded-sm px-1.5 text-accent-text transition-colors hover:bg-bg-hover" onclick={() => schedules?.showWait(rule.id)}>Подробнее</button>
     </div>
   </div>
 {/if}

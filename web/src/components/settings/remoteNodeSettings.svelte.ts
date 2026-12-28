@@ -54,7 +54,7 @@ export const NODE_SETTINGS_SLICES: readonly NodeSettingsSliceMeta[] = Object.fre
   {
     id: "agents_trigger_model",
     label: "Модель для триггеров",
-    description: "Среда и модель для оценки триггеров поручений",
+    description: "Среда и модель для проверки условий автоматизации",
   },
   {
     id: "agents_mcp",

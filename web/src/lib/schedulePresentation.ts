@@ -1,4 +1,4 @@
-import type { Capabilities, NodeInfo, Schemas, Session } from "../gen/client.js";
+import type { Capabilities, NodeInfo, Schemas, Session, SessionSummary } from "../gen/client.js";
 import { formatExecutorLabel } from "./executionSettings.js";
 import { launchProblem } from "./harnessAvailability.js";
 
@@ -171,18 +171,22 @@ export function scheduleWaitText(rule: CardSchedule, nowMs = Date.now()): string
       parts.push("Проверка ревью PR #" + rule.target, when);
       break;
     default:
-      parts.push(when || "Поручение");
+      parts.push(when || "Автоматизация");
   }
   if (rule.count > 1) {
     const extra = rule.count - 1;
     const form = plural.select(extra);
-    parts.push("ещё " + extra + (form === "one" ? " поручение" : form === "few" ? " поручения" : " поручений"));
+    parts.push("ещё " + extra + (form === "one" ? " автоматизация" : form === "few" ? " автоматизации" : " автоматизаций"));
   }
   return parts.join(" · ");
 }
 
 export function scheduleCardText(rule: CardSchedule, wait = scheduleWaitText(rule)) {
-  return rule.count > 1 && rule.automatic ? wait + " · Поручений с автозапуском агента — " + rule.automatic : wait;
+  return rule.count > 1 && rule.automatic ? wait + " · С автозапуском агента — " + rule.automatic : wait;
+}
+
+export function matchesScheduleText(text: string, needle: string): boolean {
+  return "автоматизации".includes(needle) || text.toLowerCase().includes(needle);
 }
 
 export const scheduleStates = { active: "Активно", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
@@ -191,12 +195,28 @@ export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number
   return rule.state === "active" || rule.state === "paused";
 }
 
+// A dismissed run does not unblock future runs. Only fresh owner state can
+// establish a block, independently of any past execution or notification.
+export function scheduleBlock(summary: SessionSummary, automatic = summary.schedule?.automatic): string | undefined {
+  if (!automatic || summary.archivedAt) return;
+  if (summary.hasUncertain) return "Нет подтверждения, что агент получил одну из команд в этом чате.";
+  if (summary.queuePaused) return "Очередь сообщений на паузе.";
+  if (summary.status === "interrupted") return "Работа в чате прервана.";
+  if (summary.status === "error") return "Последний запуск в чате завершился ошибкой.";
+}
+
+export function scheduleSignal(summary: SessionSummary): string | undefined {
+  return scheduleBlock(summary) ? "automation_paused" : summary.scheduleAlert;
+}
+
 const outcomes: Record<string, string> = {
-  work_running: "Поручение выполняется",
-  work_failed: "Ошибка поручения",
-  work_completed: "Агент завершил ход",
-  work_blocked: "Поручение не запущено",
-  work_uncertain: "Проверьте доставку поручения",
+  automation_paused: "Автозапуски приостановлены",
+  work_running: "Агент работает",
+  work_failed: "Ошибка при выполнении",
+  work_completed: "Агент завершил работу",
+  work_blocked: "Не удалось запустить агента",
+  work_uncertain: "Неизвестно, начал ли агент работу",
+  work_interrupted: "Запуск прерван",
   reviewed: "Ревью получено",
   missing: "Нет ревью текущей версии",
   reminder: "Напоминание",
@@ -208,12 +228,16 @@ const outcomes: Record<string, string> = {
 export function scheduleLabel(signal: string, compact = false): string {
   if (compact && signal === "missing") return "Нет ревью";
   if (compact && signal === "unchanged") return "Без изменений";
-  return outcomes[signal] ?? "Сигнал поручения";
+  return Object.hasOwn(outcomes, signal) ? outcomes[signal] : "Сигнал автоматизации";
 }
 
 export function isScheduleFailure(signal?: string): boolean {
-  return signal === "unavailable" ||
-    signal === "work_failed" || signal === "work_uncertain" || signal === "work_blocked";
+  return signal === "unavailable" || signal === "automation_paused" ||
+    signal === "work_failed" || signal === "work_blocked";
+}
+
+export function isScheduleWarning(signal?: string): boolean {
+  return signal === "work_uncertain" || signal === "work_interrupted";
 }
 
 export const reasons: Readonly<Record<string, string>> = {
@@ -250,7 +274,7 @@ export function formatTime(iso: string, timeZone?: string) {
 }
 
 export function scheduleTurnLabel(_text?: string) {
-  return "Поручение в этом разговоре";
+  return "Автозапуск в этом чате";
 }
 
 const pending = new Set(["preparing", "dispatching", "delivered"]);

@@ -2,7 +2,14 @@
   import { Popover, Tooltip as BitsTooltip } from "bits-ui";
   import { tick } from "svelte";
   import { openSessionSchedules } from "../feed/SessionSchedules.svelte";
-  import { isScheduleFailure, scheduleLabel, scheduleWaitText, scheduleCardText } from "../../lib/schedulePresentation.js";
+  import {
+    isScheduleFailure,
+    isScheduleWarning,
+    scheduleCardText,
+    scheduleLabel,
+    scheduleSignal,
+    scheduleWaitText,
+  } from "../../lib/schedulePresentation.js";
   import { piFailureLabel } from "../../lib/deliveryPresentation.js";
   import type {
     NodeInfo,
@@ -233,11 +240,12 @@
     getNodeSummaryFreshness({ wsConnected, nodeOnline, summarySynced }),
   );
   const stale = $derived(freshness !== "fresh");
-  const scheduleSignal = $derived(freshness === "fresh" ? item.scheduleAlert : undefined);
-  const scheduleFailure = $derived(isScheduleFailure(scheduleSignal));
+  const signal = $derived(stale ? undefined : scheduleSignal(item));
+  const scheduleFailure = $derived(isScheduleFailure(signal));
+  const scheduleWarning = $derived(isScheduleWarning(signal));
   const waitText = $derived(item.schedule ? scheduleWaitText(item.schedule, nowMs) : "");
   const scheduleText = $derived(item.schedule ? scheduleCardText(item.schedule, waitText) : "");
-  const scheduleHint = $derived([scheduleSignal && scheduleLabel(scheduleSignal), scheduleText].filter(Boolean).join(" · "));
+  const scheduleHint = $derived([signal && scheduleLabel(signal), scheduleText].filter(Boolean).join(" · "));
   const snoozeUntilLabel = $derived(
     snoozeEntry?.kind === "timed"
       ? formatSnoozeUntil(snoozeEntry.untilMs, nowMs)
@@ -857,8 +865,8 @@
               </p>
             {/if}
 
-            {#if isPhone && scheduleFailure && scheduleSignal && !isArchived}
-              <div class="mt-1.5 text-xs text-status-danger">{scheduleLabel(scheduleSignal)}</div>
+            {#if signal && (scheduleFailure || scheduleWarning) && !isArchived}
+              <div class="mt-1.5 text-xs {scheduleFailure ? 'text-status-danger-text' : 'text-status-warning-text'}">{scheduleLabel(signal)}</div>
             {/if}
 
             <!-- Optional bottom row: snooze schedule (external task/CRQ links also render below preview when present) -->
@@ -910,15 +918,15 @@
         <button
           type="button"
           data-testid="card-schedule"
-          aria-label={"Поручения · " + item.title + ". " + scheduleHint}
+          aria-label={"Автоматизации · " + item.title + ". " + scheduleHint}
           disabled={stale}
           onclick={() => {
             openSessionSchedules(item.nodeId, item.id);
             onSelect(item.nodeId, item.id, { preserveSnooze: true });
           }}
-          class="flex items-center justify-center rounded-sm transition-colors hover:bg-bg-active hover:text-text-primary enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {scheduleFailure ? 'text-status-danger' : !isPhone && scheduleSignal ? 'text-accent' : 'text-text-secondary'}"
+          class="flex items-center justify-center rounded-sm transition-colors hover:bg-bg-active hover:text-text-primary enabled:cursor-pointer disabled:opacity-60 {isPhone ? 'size-11' : 'h-[1.625rem] w-[1.6875rem]'} {scheduleFailure ? 'text-status-danger' : scheduleWarning ? 'text-status-warning' : !isPhone && signal ? 'text-accent' : 'text-text-secondary'}"
         >
-          {#if isPhone && scheduleFailure}
+          {#if scheduleFailure || scheduleWarning}
             <Icon name="triangle-alert" size={15} />
           {:else if item.schedule?.dailyAt}
             <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -932,7 +940,7 @@
           {:else}
             <Icon name={item.schedule?.kind === "timer" ? "alarm-clock" : "bell"} size={13} />
           {/if}
-          <span class="sr-only" data-testid={scheduleSignal ? "card-schedule-alert" : undefined}>{scheduleHint}</span>
+          <span class="sr-only" data-testid={signal ? "card-schedule-alert" : undefined}>{scheduleHint}</span>
         </button>
       </Tooltip>
     </div>

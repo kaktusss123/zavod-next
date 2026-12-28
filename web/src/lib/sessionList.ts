@@ -7,7 +7,14 @@ import type {
 } from "../gen/client.js";
 import type { WSConnectionStatus } from "../stores/ws.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
-import { isScheduleFailure, scheduleCardText } from "./schedulePresentation.js";
+import {
+  isScheduleFailure,
+  isScheduleWarning,
+  matchesScheduleText,
+  scheduleCardText,
+  scheduleLabel,
+  scheduleSignal,
+} from "./schedulePresentation.js";
 
 export type SessionStatusFilter = "all" | Schemas["SessionStatus"] | "uncertain";
 
@@ -64,6 +71,7 @@ export interface NodeSignalCounts {
 export interface SidebarSignalSummary extends NodeSignalCounts {
   readonly schedules?: readonly SessionSummary[];
   readonly scheduleFailure?: boolean;
+  readonly scheduleIssue?: string;
   readonly byNode: Readonly<Record<string, NodeSignalCounts>>;
   readonly offlineNodeCount: number;
   readonly awaitingSyncNodeCount: number;
@@ -498,7 +506,7 @@ export function matchesSessionFilter(
     item.id.toLowerCase().includes(q) ||
     nodeName.toLowerCase().includes(q) ||
     (item.firstProjectName?.toLowerCase().includes(q) ?? false) ||
-    (!!item.schedule && scheduleCardText(item.schedule).toLowerCase().includes(q)) ||
+    (!!item.schedule && matchesScheduleText(scheduleCardText(item.schedule), q)) ||
     (item.result?.text.toLowerCase().includes(q) ?? false)
   );
 }
@@ -543,6 +551,8 @@ export function computeSidebarSignals(
   let active = 0;
   let archived = 0;
   const schedules: SessionSummary[] = [];
+  let scheduleFailure = false;
+  let scheduleIssue: string | undefined;
   let offlineNodeCount = 0;
   let awaitingSyncNodeCount = 0;
 
@@ -575,7 +585,16 @@ export function computeSidebarSignals(
         continue;
       }
       // Snooze hides a manual conversation. Its explicit notification still has a deadline.
-      if (liveSignals && item.scheduleAlert) schedules.push(item);
+      const signal = liveSignals && scheduleSignal(item);
+      if (signal) {
+        schedules.push(item);
+        if (!scheduleFailure && isScheduleFailure(signal)) {
+          scheduleFailure = true;
+          scheduleIssue = scheduleLabel(signal);
+        } else if (!scheduleIssue && isScheduleWarning(signal)) {
+          scheduleIssue = scheduleLabel(signal);
+        }
+      }
       if (isSnoozed ? isSnoozed(node.nodeId, item.id) : isServerSnoozedSummary(item)) {
         continue;
       }
@@ -612,7 +631,7 @@ export function computeSidebarSignals(
 
   return {
     byNode,
-    ...(schedules.length ? { schedules, scheduleFailure: schedules.some((s) => isScheduleFailure(s.scheduleAlert)) } : {}),
+    ...(schedules.length ? { schedules, scheduleFailure, scheduleIssue } : {}),
     waiting,
     running,
     result,

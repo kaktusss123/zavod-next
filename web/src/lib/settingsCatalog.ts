@@ -851,7 +851,7 @@ export const SETTINGS_FIELDS: readonly SettingCatalogField[] = Object.freeze([
       "отбор",
       "фильтр",
       "фильтрация",
-      "поручения",
+      "автоматизации",
       "ревью",
       "наблюдение",
       "модель",
