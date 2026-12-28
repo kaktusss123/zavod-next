@@ -420,7 +420,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 
 	disabledMsg := callErr("zavod_schedules", map[string]any{})
 	if strings.Contains(disabledMsg, "enable notifications") ||
-		!strings.Contains(disabledMsg, "«Поручения» → «Включить поручения»") ||
+		!strings.Contains(disabledMsg, "«Автоматизации» → «Включить автоматизации»") ||
 		strings.Contains(disabledMsg, "archived") {
 		t.Fatalf("unexpected disabled zavod_schedules refusal: %q", disabledMsg)
 	}
@@ -609,7 +609,7 @@ func TestSessionMCPToolsEndToEndLocalRemoteLargePayloadsAndSecurity(t *testing.T
 	}
 	archivedMsg := callErr("zavod_schedules", map[string]any{})
 	if !strings.Contains(archivedMsg, "archived") ||
-		!strings.Contains(archivedMsg, "«Поручения» → «Включить поручения»") ||
+		!strings.Contains(archivedMsg, "«Автоматизации» → «Включить автоматизации»") ||
 		strings.Contains(archivedMsg, privateReason) {
 		t.Fatalf("unexpected archived zavod_schedules refusal: %q", archivedMsg)
 	}

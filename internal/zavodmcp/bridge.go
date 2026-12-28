@@ -231,7 +231,7 @@ func validateSessionAccess(caller domain.Session, action sessionAction, target s
 			return domain.ErrForbidden
 		}
 		if caller.ArchivedAt != nil {
-			return fmt.Errorf("%w: session is archived; only the operator can unarchive this session and enable schedules via «Поручения» → «Включить поручения»", domain.ErrForbidden)
+			return fmt.Errorf("%w: session is archived; only the operator can unarchive this session and enable schedules via «Автоматизации» → «Включить автоматизации»", domain.ErrForbidden)
 		}
 		return nil
 	case actionListNodes, actionListSessions, actionCreateSession:

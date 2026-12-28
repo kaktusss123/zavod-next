@@ -1,13 +1,15 @@
 -- name: ScheduleAccess :one
 SELECT * FROM session_schedule_access WHERE session_id = ?;
 
--- name: RecordScheduleTurnOutcome :exec
+-- name: RecordScheduleTurnOutcome :one
 UPDATE session_schedule_results
-SET turn_status = sqlc.arg(turn_status), turn_error = sqlc.arg(turn_error)
+SET turn_status = sqlc.arg(turn_status), turn_error = sqlc.arg(turn_error),
+    signal = CASE WHEN CAST(sqlc.arg(stopped) AS INTEGER) THEN '' ELSE signal END,
+    result = CASE WHEN CAST(sqlc.arg(stopped) AS INTEGER) THEN json_set(result,'$.hidden',json('true')) ELSE result END
 WHERE session_id = sqlc.arg(session_id)
-  AND signal = 'changed'
   AND json_extract(result, '$.execution.turnId') IS NOT NULL
-  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = sqlc.arg(turn_id);
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = sqlc.arg(turn_id)
+RETURNING watch_id;
 
 -- name: SignalScheduleChange :exec
 UPDATE session_schedule_access SET seq=sqlc.arg(seq)
@@ -16,7 +18,6 @@ WHERE session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM session_schedule_results r
  WHERE r.session_id=sqlc.arg(session_id)
-   AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
    AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=sqlc.arg(turn_id)
 );
@@ -119,7 +120,8 @@ SELECT a.session_id, a.seq,
     AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
     AND (
       r.turn_status IN ('failed','interrupted','uncertain')
-      OR d.state='uncertain'
+      OR (d.state='uncertain' AND r.turn_status='')
+      OR d.state='not_sent'
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
       )

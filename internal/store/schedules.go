@@ -103,13 +103,13 @@ func scheduleSignals(ctx context.Context, q *db.Queries, target string) (map[str
 				return nil, err
 			}
 			switch {
-			case run.Status == "failed":
+			case run.Status == "failed" || run.Status == "interrupted" && run.Reason == "process_restarted":
 				r.Alert = "work_failed"
-			case run.Status == "uncertain" || run.Status == "interrupted":
-				r.Alert = "work_uncertain"
+			case run.Status == "uncertain" || run.Status == "interrupted" || run.Status == "blocked":
+				r.Alert = "work_" + run.Status
 			case r.Alert != domain.ScheduleChanged:
 				// Keep unrelated notifications ahead of ordinary completions.
-			case run.Status == "completed" || run.Status == "blocked":
+			case run.Status == "completed":
 				r.Alert = "work_" + run.Status
 			default:
 				r.Alert = "work_running"
@@ -271,7 +271,7 @@ func loadProblem(ctx context.Context, q *db.Queries, state *domain.SessionSchedu
 		return nil
 	}
 	switch signal.Alert {
-	case "work_failed", "work_uncertain":
+	case "work_failed", "work_uncertain", "work_interrupted", "work_blocked":
 	default:
 		return nil
 	}

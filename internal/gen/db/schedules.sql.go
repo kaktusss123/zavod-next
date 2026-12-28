@@ -163,7 +163,8 @@ SELECT a.session_id, a.seq,
     AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
     AND (
       r.turn_status IN ('failed','interrupted','uncertain')
-      OR d.state='uncertain'
+      OR (d.state='uncertain' AND r.turn_status='')
+      OR d.state='not_sent'
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
       )
@@ -338,30 +339,36 @@ func (q *Queries) RecordScheduleChange(ctx context.Context, arg RecordScheduleCh
 	return err
 }
 
-const recordScheduleTurnOutcome = `-- name: RecordScheduleTurnOutcome :exec
+const recordScheduleTurnOutcome = `-- name: RecordScheduleTurnOutcome :one
 UPDATE session_schedule_results
-SET turn_status = ?1, turn_error = ?2
-WHERE session_id = ?3
-  AND signal = 'changed'
+SET turn_status = ?1, turn_error = ?2,
+    signal = CASE WHEN CAST(?3 AS INTEGER) THEN '' ELSE signal END,
+    result = CASE WHEN CAST(?3 AS INTEGER) THEN json_set(result,'$.hidden',json('true')) ELSE result END
+WHERE session_id = ?4
   AND json_extract(result, '$.execution.turnId') IS NOT NULL
-  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = ?4
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = ?5
+RETURNING watch_id
 `
 
 type RecordScheduleTurnOutcomeParams struct {
 	TurnStatus string
 	TurnError  string
+	Stopped    int64
 	SessionID  string
 	TurnID     string
 }
 
-func (q *Queries) RecordScheduleTurnOutcome(ctx context.Context, arg RecordScheduleTurnOutcomeParams) error {
-	_, err := q.db.ExecContext(ctx, recordScheduleTurnOutcome,
+func (q *Queries) RecordScheduleTurnOutcome(ctx context.Context, arg RecordScheduleTurnOutcomeParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, recordScheduleTurnOutcome,
 		arg.TurnStatus,
 		arg.TurnError,
+		arg.Stopped,
 		arg.SessionID,
 		arg.TurnID,
 	)
-	return err
+	var watch_id string
+	err := row.Scan(&watch_id)
+	return watch_id, err
 }
 
 const saveWatchMark = `-- name: SaveWatchMark :exec
@@ -523,7 +530,6 @@ WHERE session_schedule_access.session_id=?2 AND EXISTS (
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM session_schedule_results r
  WHERE r.session_id=?2
-   AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
    AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=?3
 )
