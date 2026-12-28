@@ -143,7 +143,7 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     expect(host.textContent).not.toContain("Uncertain delivery detected");
     expect(host.textContent).not.toContain("Resync");
 
-    // Active uncertain item still in live queue DOES show Russian banner with Сверить
+    // An uncertain queued item offers a read-only refresh of the chat.
     await openWithSnapshot(stores, {
       session: {
         id: "sess-pi",
@@ -167,12 +167,12 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     )!;
     expect(banner).not.toBeNull();
     expect(banner.textContent).toContain(
-      "При отправке возникла неопределённость. Сверьте последние отметки в ленте и очереди. Автоматического повтора нет.",
+      "Завод не получил подтверждения по одной из команд в этом чате. Агент мог начать работу, поэтому Завод не отправит команду повторно.",
     );
     expect(banner.textContent).not.toContain("Uncertain delivery detected");
     expect(
       banner.querySelector('[data-testid="active-uncertain-resync-btn"]')?.textContent,
-    ).toContain("Сверить");
+    ).toContain("Обновить чат");
   });
 
   it("preserves 630-char local draft, 17-55 selection, and scrollTop across Mac <-> unreachable Linux <-> Mac <-> reconnected Linux without stealing focus", async () => {

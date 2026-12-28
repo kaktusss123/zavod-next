@@ -200,9 +200,13 @@ func markWatchResult(ctx context.Context, q *db.Queries, id string, c *domain.Sc
 	if err = q.SaveWatchMark(ctx, db.SaveWatchMarkParams{SessionID: id, WatchID: c.RuleID, Seq: c.ResultSeq, Result: string(b), Hide: boolToInt64(result.Hidden)}); err != nil {
 		return err
 	}
-	alert, err := watchAlert(ctx, q, c.RuleID)
+	return refreshWatchAlert(ctx, q, id, c.RuleID, seq)
+}
+
+func refreshWatchAlert(ctx context.Context, q *db.Queries, id, ruleID string, seq int64) error {
+	alert, err := watchAlert(ctx, q, ruleID)
 	if err != nil {
 		return err
 	}
-	return q.SetWatchAlert(ctx, db.SetWatchAlertParams{SessionID: id, ID: c.RuleID, Alert: alert, Seq: seq})
+	return q.SetWatchAlert(ctx, db.SetWatchAlertParams{SessionID: id, ID: ruleID, Alert: alert, Seq: seq})
 }

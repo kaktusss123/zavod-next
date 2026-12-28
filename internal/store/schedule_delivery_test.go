@@ -109,8 +109,17 @@ func TestScheduleObservationSharesInputTransaction(t *testing.T) {
 }
 
 func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
-	for _, state := range []domain.DeliveryState{domain.DeliveryStateUncertain, domain.DeliveryStateDelivered} {
-		t.Run(string(state), func(t *testing.T) {
+	for _, tc := range []struct {
+		state          domain.DeliveryState
+		terminal, want string
+	}{
+		{domain.DeliveryStateUncertain, "", "work_uncertain"},
+		{domain.DeliveryStateNotSent, "", "work_blocked"},
+		{"", "session_changed", "work_blocked"},
+		{domain.DeliveryStateDelivered, "failed", "work_failed"},
+		{domain.DeliveryStateDelivered, "interrupted", "work_interrupted"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
 			ctx := t.Context()
 			s := openTestStore(t)
 			c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "pi", Title: "Repository changes"})
@@ -123,7 +132,12 @@ func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 				req := scheduleInputReq(v, id)
 				req.AttemptID = "attempt"
 				req.TurnID = "turn"
-				return reviewTurn(req), nil
+				update := reviewTurn(req)
+				if tc.state == "" {
+					update.Input = nil
+					update.Result.Execution = &domain.ScheduleExecution{Status: "blocked", Reason: tc.terminal}
+				}
+				return update, nil
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -134,19 +148,22 @@ func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 				})
 				return err
 			}
-			if err := dismiss(); !errors.Is(err, domain.ErrConflict) {
-				t.Fatalf("dismissed a pending turn: %v", err)
+			if tc.state != "" {
+				if err := dismiss(); !errors.Is(err, domain.ErrConflict) {
+					t.Fatalf("dismissed a pending turn: %v", err)
+				}
+				if _, err = s.FinishDelivery(ctx, "attempt", tc.state, ""); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if _, err = s.FinishDelivery(ctx, "attempt", state, ""); err != nil {
-				t.Fatal(err)
-			}
-			want := "work_uncertain"
-			if state == domain.DeliveryStateDelivered {
+			if tc.state != "" && tc.terminal != "" {
 				if err := dismiss(); !errors.Is(err, domain.ErrConflict) {
 					t.Fatalf("dismissed a running turn: %v", err)
 				}
-				want = "work_failed"
-				if _, err = s.AppendEvents(ctx, id, []domain.NewStreamEvent{{Kind: domain.StreamEventKindTurn, TurnID: "turn", PayloadJSON: []byte(`{"kind":"turn","status":"failed"}`)}}); err != nil {
+				if _, err = s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+					Kind: domain.StreamEventKindTurn, TurnID: "turn",
+					PayloadJSON: []byte(`{"kind":"turn","status":"` + tc.terminal + `"}`),
+				}}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -157,7 +174,7 @@ func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 					t.Fatalf("alert = %q, err = %v, want %q", summary.ScheduleAlert, err, want)
 				}
 			}
-			check(want)
+			check(tc.want)
 			if _, err = s.UpdateSchedule(ctx, id, nil, func(domain.SessionSchedules) (domain.ScheduleUpdate, error) {
 				return domain.ScheduleUpdate{Enabled: true,
 					Rule:   &domain.Schedule{ID: "two", State: domain.ScheduleActive, Watch: &domain.ScheduleWatch{Head: "C"}},
@@ -165,7 +182,10 @@ func TestScheduleProblemOutranksNewerUpdateUntilDismissed(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			check(want)
+			check(tc.want)
+			if page, err := s.SessionSchedules(ctx, id); err != nil || page.Problem == nil || page.Problem.Seq != events[0].Seq {
+				t.Fatalf("missing original problem: %+v, %v", page.Problem, err)
+			}
 			if err := dismiss(); err != nil {
 				t.Fatal(err)
 			}
@@ -290,6 +310,21 @@ func TestScheduleResultsAndFailedRunsSurviveHistoryCompaction(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A later explicit stop on the same watch must preserve its older failure.
+	stopSeq := startRun("watch-fail", "attempt-stop", "turn-stop", "Stopped run")
+	if _, err := s.FinishDelivery(ctx, "attempt-stop", domain.DeliveryStateDelivered, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		Kind: domain.StreamEventKindTurn, TurnID: "turn-stop",
+		PayloadJSON: []byte(`{"kind":"turn","status":"interrupted","errorCode":"stopped"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := s.SessionSchedules(ctx, id); err != nil || page.Problem == nil || page.Problem.Seq != failSeq {
+		t.Fatalf("stop shadowed another failure: %+v, %v", page.Problem, err)
+	}
+
 	// 4. Unread interrupted run_agent execution (e.g. crash recovery).
 	intSeq := startRun("watch-int", "attempt-int", "turn-int", "Interrupted run")
 	if _, err := s.FinishDelivery(ctx, "attempt-int", domain.DeliveryStateDelivered, ""); err != nil {
@@ -344,9 +379,9 @@ func TestScheduleResultsAndFailedRunsSurviveHistoryCompaction(t *testing.T) {
 	if rawEventsCount != 0 || compactedThrough == 0 {
 		t.Fatalf("compaction did not prune stream_events: rawEventsCount=%d compactedThrough=%d", rawEventsCount, compactedThrough)
 	}
-	if scheduleResultsCount != 5 {
-		t.Fatalf("session_schedule_results count after compaction = %d, want 5 (plain=%d ok=%d fail=%d int=%d unc=%d)",
-			scheduleResultsCount, plainSeq, okSeq, failSeq, intSeq, uncSeq)
+	if scheduleResultsCount != 6 {
+		t.Fatalf("session_schedule_results count after compaction = %d, want 6 (plain=%d ok=%d fail=%d stop=%d int=%d unc=%d)",
+			scheduleResultsCount, plainSeq, okSeq, failSeq, stopSeq, intSeq, uncSeq)
 	}
 
 	// Verify shell summary, shell snapshot, schedule page, and single result reads
@@ -384,8 +419,11 @@ func TestScheduleResultsAndFailedRunsSurviveHistoryCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Results) != 5 {
-		t.Fatalf("SchedulePage results = %d, want 5", len(page.Results))
+	if len(page.Results) != 6 {
+		t.Fatalf("SchedulePage results = %d, want 6", len(page.Results))
+	}
+	if result := page.Results[2]; result.Seq != stopSeq || !result.Hidden || result.Execution.Reason != "stopped" {
+		t.Fatalf("stop missing in history: %+v", result)
 	}
 	if page.Problem == nil || page.Problem.Seq != uncSeq || page.Problem.Execution == nil || page.Problem.Execution.Status != "uncertain" {
 		t.Fatalf("SchedulePage Problem = %+v, want uncertain seq=%d", page.Problem, uncSeq)
@@ -415,7 +453,7 @@ func TestScheduleResultsAndFailedRunsSurviveHistoryCompaction(t *testing.T) {
 	// Dismissing uncertain reveals interrupted, dismissing interrupted reveals failed,
 	// dismissing failed reveals completed, dismissing completed reveals plain watch signal.
 	dismiss("watch-unc", uncSeq)
-	checkAlert("work_uncertain")
+	checkAlert("work_failed")
 	page, err = s.SchedulePage(ctx, id, 0)
 	if err != nil || page.Problem == nil || page.Problem.Seq != intSeq || page.Problem.Execution.Status != "interrupted" {
 		t.Fatalf("after dismissing uncertain: Problem=%+v err=%v, want interrupted seq=%d", page.Problem, err, intSeq)
@@ -442,5 +480,101 @@ func TestScheduleResultsAndFailedRunsSurviveHistoryCompaction(t *testing.T) {
 	}
 	if scheduleResultsCount != 0 {
 		t.Fatalf("session_schedule_results after DeleteSession = %d, want 0", scheduleResultsCount)
+	}
+}
+
+func TestScheduleOutcomePrecedesReceipt(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t)
+	c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Quick response"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := c.Session.ID
+	writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+	view, err := s.SessionSchedules(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := scheduleInputReq(view, id)
+	writeScheduleUpdate(t, s, id, reviewTurn(req))
+	if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+		Kind: domain.StreamEventKindTurn, TurnID: req.TurnID,
+		PayloadJSON: []byte(`{"kind":"turn","status":"completed","outcomeConfidence":"confirmed"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"dispatching", "delivered"} {
+		if state == "delivered" {
+			if _, err := s.FinishDelivery(ctx, req.AttemptID, domain.DeliveryStateDelivered, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		page, err := s.SessionSchedules(ctx, id)
+		if err != nil || len(page.Results) != 1 {
+			t.Fatalf("schedule results: %+v, %v", page, err)
+		}
+		if run := page.Results[0].Execution; run.Status != "completed" || run.DeliveryState != state {
+			t.Fatalf("expected known outcome with %s receipt, got %+v", state, run)
+		}
+	}
+}
+
+func TestScheduleLateOutcomePreservesDeliveryAndDismissal(t *testing.T) {
+	for _, name := range []string{"visible", "dismissed"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t)
+			c, err := s.CreateSession(ctx, domain.CreateSessionCmd{Harness: "codex", Title: "Late response"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := c.Session.ID
+			writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true})
+			view, err := s.SessionSchedules(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := scheduleInputReq(view, id)
+			seq := writeScheduleUpdate(t, s, id, reviewTurn(req))
+			if _, err := s.FinishDelivery(ctx, req.AttemptID, domain.DeliveryStateUncertain, "transport_lost"); err != nil {
+				t.Fatal(err)
+			}
+			emit := func(turn, raw string) {
+				t.Helper()
+				if _, err := s.AppendEvents(ctx, id, []domain.NewStreamEvent{{
+					Kind: domain.StreamEventKindTurn, TurnID: turn, PayloadJSON: []byte(raw),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const confirmed = `{"kind":"turn","status":"completed","outcomeConfidence":"confirmed"}`
+			emit("another-turn", confirmed)
+			emit(req.TurnID, `{"kind":"turn","status":"completed","outcomeConfidence":"observed"}`)
+			emit(req.TurnID, `{"kind":"turn","status":"started","deliveryEvidence":"acknowledged","deliveryAttemptId":"`+req.AttemptID+`"}`)
+			pre, err := s.SessionSchedules(ctx, id)
+			if err != nil || pre.Problem == nil || pre.Problem.Execution.Status != "uncertain" {
+				t.Fatalf("unrelated outcome or receipt cleared uncertainty: %+v, %v", pre.Problem, err)
+			}
+			hidden := name == "dismissed"
+			want := "work_completed"
+			if hidden {
+				pre.Seq = writeScheduleUpdate(t, s, id, domain.ScheduleUpdate{Enabled: true, Mark: &domain.ScheduleChange{
+					Action: "dismiss", RuleID: "watch", ResultSeq: seq,
+				}})
+				want = ""
+			}
+			emit(req.TurnID, confirmed)
+			page, err := s.SessionSchedules(ctx, id)
+			if err != nil || page.Seq <= pre.Seq || page.Problem != nil || len(page.Results) != 1 || page.Results[0].Hidden != hidden {
+				t.Fatalf("late result: %+v, %v", page, err)
+			}
+			if run := page.Results[0].Execution; run.Status != "completed" || run.DeliveryState != "uncertain" {
+				t.Fatalf("late response lost a fact: %+v", run)
+			}
+			if row, err := s.GetShellSession(ctx, "", id); err != nil || row.ScheduleAlert != want || !row.HasUncertain {
+				t.Fatalf("alert = %q, hasUncertain = %v, want %q and true, err=%v", row.ScheduleAlert, row.HasUncertain, want, err)
+			}
+		})
 	}
 }

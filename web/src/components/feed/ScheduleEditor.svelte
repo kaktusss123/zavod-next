@@ -110,7 +110,7 @@
       {/if}
     {/if}
     <label class="grid gap-1.5 text-xs font-medium text-text-secondary">
-      <span>{draft.base?.continuation ? "Поручение агенту в этом разговоре" : "Причина"}</span>
+      <span>{draft.base?.continuation ? "Инструкция агенту" : "Текст уведомления"}</span>
       <textarea
         required
         rows={draft.base?.continuation ? 5 : 2}
@@ -119,7 +119,7 @@
         class="w-full min-w-0 rounded-md border border-border-default bg-bg-field p-2 text-xs text-text-primary transition-colors placeholder:text-text-faint focus-visible:border-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-45"
         bind:value={draft.spec.reason}
       ></textarea>
-      {#if tooLong}<span role="alert" class="text-xs font-normal text-status-danger-text">Поручение не сохранено. Сократите текст до 4000 символов.</span>{/if}
+      {#if tooLong}<span role="alert" class="text-xs font-normal text-status-danger-text">Автоматизация не сохранена. Сократите текст до 4000 символов.</span>{/if}
     </label>
     <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
       {#if !draft.watch}
@@ -175,14 +175,18 @@
     {/if}
     {#if conflict}
       <div role="alert" class="space-y-2 rounded-lg border border-status-danger-border bg-status-danger-soft p-3 text-xs">
-        <div class="font-medium text-status-danger-text">Поручение изменилось. Ваши правки сохранены в форме.</div>
+        <div class="font-medium text-status-danger-text">Автоматизация изменилась. Ваши правки сохранены в форме.</div>
         {#if current && isOpenSchedule(current)}
           {@const spent = current.watch && draft.base?.nextAt && !current.nextAt}
           {@const dropOldDeadline = spent && draft.spec.at === draft.base?.spec.at && draft.spec.zone === draft.base?.spec.zone}
           {#if spent}<div class="text-text-secondary">Контрольный срок уже снят. Наблюдение продолжается.</div>{/if}
-          <div class="text-text-secondary">Теперь на машине · {current.spec.reason} · {scheduleStates[current.state]} · {current.nextAt ? current.spec.at + " " + current.spec.zone + " · " : ""}{current.spec.reviewUrl || "Напоминание"}</div>
+          <details class="text-text-secondary">
+            <summary class="cursor-pointer">На машине · {scheduleStates[current.state]}{current.nextAt ? " · " + current.spec.at + " " + current.spec.zone : ""}</summary>
+            <p class="max-h-40 overflow-auto whitespace-pre-wrap">{current.spec.reason}</p>
+            {#if current.spec.reviewUrl}<p>{current.spec.reviewUrl}</p>{/if}
+          </details>
           {#if current.continuation === "waiting"}
-            <div class="text-text-secondary">Дождитесь запуска поручения, чтобы продолжить правку.</div>
+            <div class="text-text-secondary">Дождитесь запуска агента, чтобы продолжить правку.</div>
           {:else if !current.watch || current.nextAt || current.continuation}
             <div class="flex flex-wrap gap-1.5 pt-1">
               <Button variant="secondary" size="xs" onclick={() => replace({
@@ -192,12 +196,12 @@
             </div>
           {/if}
         {:else}
-          <div class="text-text-secondary">Это поручение больше не действует.</div>
+          <div class="text-text-secondary">Эта автоматизация больше не действует.</div>
           <div class="flex flex-wrap gap-1.5 pt-1">
             {#if draft.base?.continuation}
               <Button variant="secondary" size="xs" disabled={!insert || !draft.spec.reason.trim()} onclick={() => insert?.(draft.spec.reason + "\n\n")}>Вернуть текст в чат</Button>
             {:else}
-              <Button variant="secondary" size="xs" onclick={() => replace({ ...draft, base: undefined })}>Создать как новое</Button>
+              <Button variant="secondary" size="xs" onclick={() => replace({ ...draft, base: undefined })}>Создать как новую</Button>
             {/if}
           </div>
         {/if}

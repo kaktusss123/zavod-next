@@ -202,6 +202,20 @@ describe("buildSearchPaletteResults", () => {
     expect(res.items.some((i) => i.kind === "setting")).toBe(true);
   });
 
+  it("finds automation issues by their label and suppresses stale alerts", () => {
+    const search = (query: string, synced = true) => buildSearchPaletteResults({
+      query, nodes, nodeFilter: "all", recentSessionKeys: [],
+      sessionsByNode: {
+        "node-mac": [makeSummary({ nodeId: "node-mac", scheduleAlert: "work_uncertain" })],
+        "node-vm": [makeSummary({ nodeId: "node-vm", scheduleAlert: "work_failed" })],
+      },
+      wsConnected: true, nodeSummarySynced: { "node-mac": synced, "node-vm": true },
+    }).items.filter(item => item.kind === "session");
+    expect(search("Автоматизации")).toMatchObject([{ nodeId: "node-mac", scheduleAlert: "work_uncertain" }]);
+    expect(search("начал ли агент")).toHaveLength(1);
+    expect(search("начал ли агент", false)).toHaveLength(0);
+  });
+
   it("uses one session row per address and preserves the first server match alongside local metadata", () => {
     const hit = {
       nodeId: "node-mac",

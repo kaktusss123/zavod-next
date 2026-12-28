@@ -85,12 +85,34 @@ describe("sessionList domain rules", () => {
     expect(signals(true)).toMatchObject({ schedules: rows["node-a"], result: 0, error: 0 });
     expect(signals(false).schedules).toBeUndefined();
     expect(signals(true, true).schedules).toEqual(rows["node-a"]);
-    for (const scheduleAlert of ["work_running", "work_failed", "work_uncertain"]) {
+    for (const scheduleAlert of ["work_running", "work_failed", "work_uncertain", "work_interrupted"]) {
       rows["node-a"] = [makeSummary({ scheduleSeq: 8, scheduleAlert })];
       expect(signals(true)).toMatchObject({
-        schedules: rows["node-a"], scheduleFailure: scheduleAlert !== "work_running", error: 0, uncertain: 0,
+        schedules: rows["node-a"], scheduleFailure: scheduleAlert === "work_failed",
+        error: 0, uncertain: 0,
       });
+      expect(Boolean(signals(true).scheduleIssue)).toBe(scheduleAlert !== "work_running");
     }
+  });
+
+  it("keeps blocked automatic runs visible after dismissal, only while the owner is fresh", () => {
+    const node: NodeInfo = { nodeId: "node-a", name: "mac", role: "local", state: "online", capabilities: [] };
+    const schedule = { kind: "timer", automatic: 1, count: 1, waiting: true };
+    const blocked = [
+      makeSummary({ id: "paused", schedule, queuePaused: true }),
+      makeSummary({ id: "unknown", schedule, hasUncertain: true }),
+      makeSummary({ id: "failed", schedule, status: "error" }),
+      makeSummary({ id: "interrupted", schedule, status: "interrupted" }),
+    ];
+    const rows = { "node-a": [...blocked,
+      makeSummary({ id: "free", schedule }),
+      makeSummary({ id: "notify-only", schedule: { ...schedule, automatic: 0 }, queuePaused: true }),
+      makeSummary({ id: "busy", schedule, status: "running" }),
+    ] };
+    const signals = (synced: boolean) => computeSidebarSignals([node], rows, "connected", { "node-a": synced });
+    expect(signals(true)).toMatchObject({ schedules: blocked, scheduleFailure: true });
+    expect(signals(false).schedules).toBeUndefined();
+    expect(computeSidebarSignals([{ ...node, state: "offline" }], rows, "connected", { "node-a": true }).schedules).toBeUndefined();
   });
 
   it("never infers blue result from idle alone and enforces state priority", () => {

@@ -37,6 +37,7 @@ type sessionRuntime struct {
 	closingLaunchID int64
 	passiveLaunchID int64
 	closingTurnID   string
+	closingReason   string // Only an explicit Stop can suppress the interruption alert.
 
 	exitedLaunchID      int64
 	unconfirmedExit     bool

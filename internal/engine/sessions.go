@@ -523,6 +523,7 @@ func (e *Engine) deleteSession(ctx context.Context, sessionID string, intake *do
 		clear(rt.openDialogs)
 		clear(rt.runningSubagents)
 		rt.closingTurnID = ""
+		rt.closingReason = ""
 		rt.sandboxRestartRequired = false
 		if ds != nil {
 			stopDone = make(chan struct{})

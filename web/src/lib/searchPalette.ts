@@ -1,5 +1,12 @@
 import type { NodeInfo, ProjectRef, Schemas, SessionSummary } from "../gen/client.js";
-import { scheduleCardText } from "./schedulePresentation.js";
+import {
+  isScheduleFailure,
+  isScheduleWarning,
+  matchesScheduleText,
+  scheduleCardText,
+  scheduleLabel,
+  scheduleSignal,
+} from "./schedulePresentation.js";
 import type { SnoozeEntry } from "../stores/snooze.svelte.js";
 import { isArchivedGroupItem } from "./archivePolicy.js";
 import type { DiffFile } from "./diffFiles.js";
@@ -123,6 +130,7 @@ export type PaletteItem =
       readonly offline: boolean;
       readonly snooze?: PaletteSnoozeInfo | null;
       readonly waitLabel?: string;
+      readonly scheduleAlert?: string;
       readonly disambiguator: string | null;
       readonly activityBars: ActivityBarsView;
       readonly phraseJump: PalettePhraseJump | null;
@@ -357,8 +365,8 @@ export function buildSearchPaletteResults(
         : projectName
       : null;
     const archived = isArchivedGroupItem(summary);
-    const scheduleLabel = !archived && summary.schedule ? scheduleCardText(summary.schedule) : undefined;
-    const waitLabel = summary.schedule?.waiting ? scheduleLabel : undefined;
+    const scheduleText = !archived && summary.schedule ? scheduleCardText(summary.schedule) : undefined;
+    const waitLabel = summary.schedule?.waiting ? scheduleText : undefined;
     const rawSnooze =
       !archived && input.getSnooze
         ? input.getSnooze(summary.nodeId, summary.id)
@@ -371,6 +379,8 @@ export function buildSearchPaletteResults(
     const offline = !input.wsConnected || node?.state === "offline";
     const summarySynced = Boolean(input.nodeSummarySynced[summary.nodeId]);
     const stale = offline || !summarySynced;
+    const signal = !archived && !stale && node?.state === "online" ? scheduleSignal(summary) : undefined;
+    const scheduleAlert = isScheduleFailure(signal) || isScheduleWarning(signal) ? signal : undefined;
     const tone = classifySessionTone(summary);
     const activityBars = computeActivityBars(summary, null, stale);
     const isActive = Boolean(
@@ -432,9 +442,12 @@ export function buildSearchPaletteResults(
               : `Сообщение: ${serverHit.snippet}`;
         }
       }
-      if (tier < 0 && scheduleLabel?.toLowerCase().includes(needle)) {
+      if (tier < 0 && scheduleAlert && matchesScheduleText(scheduleLabel(scheduleAlert), needle)) {
         tier = 2;
-        matchReason = scheduleLabel;
+      }
+      if (tier < 0 && scheduleText && matchesScheduleText(scheduleText, needle)) {
+        tier = 2;
+        matchReason = scheduleText;
       }
       if (tier < 0 && summary.firstProjectName?.toLowerCase().includes(needle)) {
         tier = 2;
@@ -499,6 +512,7 @@ export function buildSearchPaletteResults(
         offline,
         snooze: snoozeInfo,
         waitLabel,
+        scheduleAlert,
         disambiguator,
         activityBars,
         phraseJump,

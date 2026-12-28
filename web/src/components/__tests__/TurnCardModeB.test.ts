@@ -247,7 +247,7 @@ describe("TurnCard assistant tools, dimming, Mode B fold, parallel series, TurnS
       expect(target.textContent).toContain("Не удалось получить ответ модели");
       expect(target.textContent).not.toContain("pi_turn_failed");
       expect(target.querySelector("summary")?.textContent).toContain("Review the change");
-      expect(target.textContent).toContain("Поручение в этом разговоре");
+      expect(target.textContent).toContain("Автозапуск в этом чате");
     } finally {
       await unmount(component);
     }

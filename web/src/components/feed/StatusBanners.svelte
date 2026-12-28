@@ -99,13 +99,13 @@
       <div class="flex min-w-0 flex-1 basis-52 items-start gap-2">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <span class="min-w-0 break-words [overflow-wrap:anywhere]">
-          При отправке возникла неопределённость. Сверьте последние отметки в ленте и очереди. Автоматического повтора нет.
+          Завод не получил подтверждения по одной из команд в этом чате. Агент мог начать работу, поэтому Завод не отправит команду повторно.
         </span>
       </div>
       {#if onResync && nodeOnline}
         <Button variant="ghost" size="xs" data-testid="active-uncertain-resync-btn" onclick={onResync}>
           <RefreshCw class="h-3 w-3" />
-          Сверить
+          Обновить чат
         </Button>
       {/if}
     </div>

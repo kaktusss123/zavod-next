@@ -22,8 +22,8 @@
   }: Props = $props();
 
   function scheduleSummary(text: string) {
-    if (text.startsWith("Session task: ")) return text.split("\n")[0]?.slice("Session task: ".length);
-    return "Поручение";
+    const firstLine = text.startsWith("Session task: ") && text.split("\n", 1)[0]?.slice("Session task: ".length).trim();
+    return firstLine || "Инструкция агенту";
   }
 
   const label = $derived(
@@ -82,7 +82,7 @@
 
   {#if message.origin === "schedule"}
     <details class="max-w-full text-xs text-text-secondary">
-      <summary class="cursor-pointer [overflow-wrap:anywhere]">{scheduleSummary(message.text)}</summary>
+      <summary class="cursor-pointer truncate">{scheduleSummary(message.text)}</summary>
       <pre class="whitespace-pre-wrap [overflow-wrap:anywhere]">{message.text}</pre>
     </details>
   {/if}

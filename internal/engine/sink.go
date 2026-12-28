@@ -281,6 +281,7 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 
 	s.rt.mu.Lock()
 	turnID := s.rt.closingTurnID
+	reason := s.rt.closingReason
 	ownsTurn := !s.rt.deleted && s.rt.closingLaunchID == s.launchAttemptID &&
 		turnID != "" && (event.TurnID == "" || turnID == event.TurnID)
 	s.rt.mu.Unlock()
@@ -289,12 +290,21 @@ func (s *driverSink) recordClosingTurn(ctx context.Context, event domain.NewStre
 	}
 
 	event.TurnID = turnID
+	if payload.Status == domain.TurnStatusInterrupted && reason != "" && payload.ErrorCode == "" {
+		payload.ErrorCode = reason
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		event.PayloadJSON = raw
+	}
 	events, err := s.engine.store.AppendEvents(ctx, s.sessionID, []domain.NewStreamEvent{event})
 	if err != nil {
 		return err
 	}
 	s.rt.mu.Lock()
 	s.rt.closingTurnID = ""
+	s.rt.closingReason = ""
 	s.rt.mu.Unlock()
 	s.engine.publishSessionAndShell(events...)
 	return nil
@@ -542,7 +552,7 @@ func (s *driverSink) OnProcessExit(_ context.Context, launchAttemptID int64, exi
 			req.Status = rt.status
 		}
 		if wasAttached && rt.turnActive && rt.turnID == rt.recordedTurnID {
-			req.Terminal = runtimeTerminal(rt.turnID, req.Status, exitErr)
+			req.Terminal = runtimeTerminal(rt.turnID, req.Status, exitErr, "")
 		}
 	}
 	rt.mu.Unlock()
@@ -597,12 +607,12 @@ func (rt *sessionRuntime) clearDialogsLocked(launchID int64) {
 	}
 }
 
-func runtimeTerminal(turnID string, status domain.SessionStatus, exitErr error) *domain.NewStreamEvent {
+func runtimeTerminal(turnID string, status domain.SessionStatus, exitErr error, reason string) *domain.NewStreamEvent {
 	if turnID == "" {
 		return nil
 	}
 	payload := domain.TurnEventPayload{
-		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted,
+		Kind: domain.StreamEventKindTurn, Status: domain.TurnStatusInterrupted, ErrorCode: reason,
 	}
 	if status == domain.SessionStatusError && exitErr != nil {
 		payload.Status = domain.TurnStatusFailed

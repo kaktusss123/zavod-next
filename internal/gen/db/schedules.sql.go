@@ -160,15 +160,17 @@ SELECT a.session_id, a.seq,
    FROM session_schedule_results r
    LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
    WHERE r.session_id=a.session_id AND r.signal='changed'
-    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
+    AND json_extract(r.result,'$.execution') IS NOT NULL
     AND (
       r.turn_status IN ('failed','interrupted','uncertain')
-      OR d.state='uncertain'
+      OR json_extract(r.result,'$.execution.status')='blocked'
+      OR (d.state='uncertain' AND r.turn_status='')
+      OR d.state='not_sent'
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
       )
     )
-   ORDER BY +r.seq DESC LIMIT 1),(
+   ORDER BY r.seq DESC LIMIT 1),(
    SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN ''
      ELSE json_object('seq',seq,'result',result,'turnStatus',turn_status,'turnError',turn_error) END
    FROM session_schedule_results
@@ -338,30 +340,36 @@ func (q *Queries) RecordScheduleChange(ctx context.Context, arg RecordScheduleCh
 	return err
 }
 
-const recordScheduleTurnOutcome = `-- name: RecordScheduleTurnOutcome :exec
+const recordScheduleTurnOutcome = `-- name: RecordScheduleTurnOutcome :one
 UPDATE session_schedule_results
-SET turn_status = ?1, turn_error = ?2
-WHERE session_id = ?3
-  AND signal = 'changed'
+SET turn_status = ?1, turn_error = ?2,
+    signal = CASE WHEN CAST(?3 AS INTEGER) THEN '' ELSE signal END,
+    result = CASE WHEN CAST(?3 AS INTEGER) THEN json_set(result,'$.hidden',json('true')) ELSE result END
+WHERE session_id = ?4
   AND json_extract(result, '$.execution.turnId') IS NOT NULL
-  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = ?4
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = ?5
+RETURNING watch_id
 `
 
 type RecordScheduleTurnOutcomeParams struct {
 	TurnStatus string
 	TurnError  string
+	Stopped    int64
 	SessionID  string
 	TurnID     string
 }
 
-func (q *Queries) RecordScheduleTurnOutcome(ctx context.Context, arg RecordScheduleTurnOutcomeParams) error {
-	_, err := q.db.ExecContext(ctx, recordScheduleTurnOutcome,
+func (q *Queries) RecordScheduleTurnOutcome(ctx context.Context, arg RecordScheduleTurnOutcomeParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, recordScheduleTurnOutcome,
 		arg.TurnStatus,
 		arg.TurnError,
+		arg.Stopped,
 		arg.SessionID,
 		arg.TurnID,
 	)
-	return err
+	var watch_id string
+	err := row.Scan(&watch_id)
+	return watch_id, err
 }
 
 const saveWatchMark = `-- name: SaveWatchMark :exec
@@ -523,7 +531,6 @@ WHERE session_schedule_access.session_id=?2 AND EXISTS (
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM session_schedule_results r
  WHERE r.session_id=?2
-   AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
    AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=?3
 )
@@ -538,6 +545,26 @@ type SignalScheduleChangeParams struct {
 func (q *Queries) SignalScheduleChange(ctx context.Context, arg SignalScheduleChangeParams) error {
 	_, err := q.db.ExecContext(ctx, signalScheduleChange, arg.Seq, arg.SessionID, arg.TurnID)
 	return err
+}
+
+const unwrittenScheduleTurn = `-- name: UnwrittenScheduleTurn :one
+SELECT CAST(json_extract(r.result,'$.execution.turnId') AS TEXT) AS turn_id
+FROM session_schedule_results r
+JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
+JOIN command_intake c ON c.attempt_id=d.attempt_id AND c.attempt_id<>''
+WHERE r.session_id=? AND r.signal='changed' AND json_extract(r.result,'$.execution') IS NOT NULL
+  AND r.turn_status='' AND d.session_id=r.session_id AND d.state='dispatching'
+  AND c.session_id=r.session_id AND c.write_possible=0
+ORDER BY r.seq DESC LIMIT 1
+`
+
+// Stop revokes the sole reserved input before a driver can write it.
+// Do not infer this from an unavailable driver or an uncertain receipt.
+func (q *Queries) UnwrittenScheduleTurn(ctx context.Context, sessionID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, unwrittenScheduleTurn, sessionID)
+	var turn_id string
+	err := row.Scan(&turn_id)
+	return turn_id, err
 }
 
 const wakeWatches = `-- name: WakeWatches :exec

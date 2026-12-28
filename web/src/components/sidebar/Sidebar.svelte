@@ -743,7 +743,7 @@
     type="button"
     data-testid="sidebar-schedule-filter"
     aria-pressed={signalsOnly}
-    aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${count}`) + (signals.scheduleFailure ? ", есть сбой проверки" : "")}
+    aria-label={(signalsOnly ? "Сбросить фильтр сигналов" : `Сигналы на доступных машинах, сессий — ${count}`) + (signals.scheduleIssue ? ". " + signals.scheduleIssue : "")}
     onclick={() => {
       signalsOnly = !signalsOnly;
       if (!signalsOnly && !count) void tick().then(() => restoreFocusWithoutTooltip(getHeaderFallback()));
@@ -752,13 +752,14 @@
       ? 'h-11 px-1 text-text-secondary focus-visible:-outline-offset-2'
       : 'h-8 px-1.5'}"
     class:text-status-danger={!isPhone && signals.scheduleFailure}
-    class:text-accent={!isPhone && !signals.scheduleFailure}
+    class:text-status-warning={!isPhone && signals.scheduleIssue && !signals.scheduleFailure}
+    class:text-accent={!isPhone && !signals.scheduleIssue}
     class:bg-bg-active={!isPhone && signalsOnly}
   >
     {#if signalsOnly}
       <Icon name={isPhone ? "arrow-left" : "x"} size={isPhone ? 16 : 14} />
-    {:else if signals.scheduleFailure}
-      <Icon name="triangle-alert" size={14} class="text-status-danger" />
+    {:else if signals.scheduleIssue}
+      <Icon name="triangle-alert" size={14} class={signals.scheduleFailure ? "text-status-danger" : "text-status-warning"} />
     {:else if !isPhone}
       <Icon name="bell" size={14} />
     {/if}

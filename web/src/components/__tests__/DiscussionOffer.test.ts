@@ -688,7 +688,7 @@ it("restores focus to canvas triggers instead of sidebar toggle after closing Se
     await flushAll();
     expect(document.activeElement).toBe(infoBtn);
 
-    // 2) SessionSchedules deep-link restores focus to "Поручения" header button on close.
+    // 2) SessionSchedules deep-link restores focus to "Автоматизации" header button on close.
     const schedulesBtn = host.querySelector<HTMLButtonElement>('[data-testid="session-schedules"]');
     expect(schedulesBtn).not.toBeNull();
     schedulesBtn!.click();

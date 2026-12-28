@@ -294,9 +294,9 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
       await flushAll();
       expect(label("discussion")).toContain("Ждёт ответа в MR !42");
       expect(label("discussion")).not.toContain("напомнить");
-      expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*ещё 1 поручение · Поручений с автозапуском агента — 1/);
+      expect(label("review")).toMatch(/Ждёт ревью PR #125 · напомнить завтра в .*ещё 1 автоматизация · С автозапуском агента — 1/);
       const wait = group("events")!.querySelector('[data-testid="session-card-node-local-review"] [data-testid="card-snooze-until"]');
-      expect(wait?.textContent).toContain("ещё 1 поручение");
+      expect(wait?.textContent).toContain("ещё 1 автоматизация");
       expect(wait?.textContent).not.toContain("автозапуск");
       toggle("timed");
       await flushAll();
@@ -610,7 +610,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
           }),
           makeSummary({ id: "sess-forever", nodeId: "node-mac", title: "Forever task", status: "waiting_input" }),
           makeSummary({ id: "sess-timed", nodeId: "node-mac", title: "Timed task", status: "running" }),
-          makeSummary({ id: "sess-live", nodeId: "node-mac", title: "Live task", status: "running" }),
+          makeSummary({ id: "sess-live", nodeId: "node-mac", title: "Live task", status: "running", scheduleAlert: "work_interrupted" }),
         ],
       },
       wsConnected: true,
@@ -686,6 +686,7 @@ describe("SessionHeader, Sidebar drawers, Snooze, CommandPalette & NodeSwitcher"
 
       // Non-snoozed live session retains its colored running signal
       expect(liveRow.dataset.st).toBe("running");
+      expect(liveRow.querySelector(".text-status-warning-text")?.textContent).toContain("Запуск прерван");
       expect(liveRow.querySelector(".palIconBoxL")?.classList.contains("palIconMutedL")).toBe(false);
     } finally {
       unmount(mounted);

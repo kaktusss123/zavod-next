@@ -443,6 +443,9 @@ func (e *Engine) retireSessionProcessLocked(ctx context.Context, prevSess domain
 	rt.queuePaused = rt.queuePaused || !restart
 	if ds != nil {
 		rt.rememberClosingTurnLocked(oldLaunchID)
+		if !restart && revokedLaunchID == oldLaunchID && rt.closingTurnID != "" {
+			rt.closingReason = "stopped"
+		}
 	}
 	rt.turnActive = false
 	rt.turnID = ""
@@ -587,6 +590,7 @@ func (rt *sessionRuntime) rememberClosingTurnLocked(launchID int64) {
 	rt.closingLaunchID = launchID
 	if rt.turnActive && rt.turnID == rt.recordedTurnID {
 		rt.closingTurnID = rt.turnID
+		rt.closingReason = ""
 	}
 }
 
@@ -601,7 +605,7 @@ func (rt *sessionRuntime) closingFinalizationLocked(launchID int64, status domai
 		// An extra event on an archived session would invalidate the undo revision.
 		req.NotifySandboxReset = rt.passiveLaunchID == launchID && rt.sandboxRestartRequired && !rt.archiveRelease && !rt.deleted
 		if !rt.deleted && rt.closingLaunchID == launchID {
-			req.Terminal = runtimeTerminal(rt.closingTurnID, status, nil)
+			req.Terminal = runtimeTerminal(rt.closingTurnID, status, nil, rt.closingReason)
 		}
 		for id, generation := range rt.runningSubagents {
 			if generation == launchID {
@@ -623,6 +627,7 @@ func (rt *sessionRuntime) clearClosingLocked(launchID int64, req domain.RuntimeF
 			rt.closingLaunchID = 0
 			rt.passiveLaunchID = 0
 			rt.closingTurnID = ""
+			rt.closingReason = ""
 		}
 		rt.sandboxRestartRequired = false
 	}

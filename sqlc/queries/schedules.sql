@@ -1,13 +1,27 @@
 -- name: ScheduleAccess :one
 SELECT * FROM session_schedule_access WHERE session_id = ?;
 
--- name: RecordScheduleTurnOutcome :exec
+-- name: UnwrittenScheduleTurn :one
+-- Stop revokes the sole reserved input before a driver can write it.
+-- Do not infer this from an unavailable driver or an uncertain receipt.
+SELECT CAST(json_extract(r.result,'$.execution.turnId') AS TEXT) AS turn_id
+FROM session_schedule_results r
+JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
+JOIN command_intake c ON c.attempt_id=d.attempt_id AND c.attempt_id<>''
+WHERE r.session_id=? AND r.signal='changed' AND json_extract(r.result,'$.execution') IS NOT NULL
+  AND r.turn_status='' AND d.session_id=r.session_id AND d.state='dispatching'
+  AND c.session_id=r.session_id AND c.write_possible=0
+ORDER BY r.seq DESC LIMIT 1;
+
+-- name: RecordScheduleTurnOutcome :one
 UPDATE session_schedule_results
-SET turn_status = sqlc.arg(turn_status), turn_error = sqlc.arg(turn_error)
+SET turn_status = sqlc.arg(turn_status), turn_error = sqlc.arg(turn_error),
+    signal = CASE WHEN CAST(sqlc.arg(stopped) AS INTEGER) THEN '' ELSE signal END,
+    result = CASE WHEN CAST(sqlc.arg(stopped) AS INTEGER) THEN json_set(result,'$.hidden',json('true')) ELSE result END
 WHERE session_id = sqlc.arg(session_id)
-  AND signal = 'changed'
   AND json_extract(result, '$.execution.turnId') IS NOT NULL
-  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = sqlc.arg(turn_id);
+  AND CAST(json_extract(result, '$.execution.turnId') AS TEXT) = sqlc.arg(turn_id)
+RETURNING watch_id;
 
 -- name: SignalScheduleChange :exec
 UPDATE session_schedule_access SET seq=sqlc.arg(seq)
@@ -16,7 +30,6 @@ WHERE session_schedule_access.session_id=sqlc.arg(session_id) AND EXISTS (
  -- A start receipt can race the agent's first schedule edit.
  SELECT 1 FROM session_schedule_results r
  WHERE r.session_id=sqlc.arg(session_id)
-   AND r.signal='changed'
    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
    AND CAST(json_extract(r.result,'$.execution.turnId') AS TEXT)=sqlc.arg(turn_id)
 );
@@ -116,15 +129,17 @@ SELECT a.session_id, a.seq,
    FROM session_schedule_results r
    LEFT JOIN delivery_attempts d ON d.attempt_id=CAST(json_extract(r.result,'$.execution.attemptId') AS TEXT)
    WHERE r.session_id=a.session_id AND r.signal='changed'
-    AND json_extract(r.result,'$.execution.turnId') IS NOT NULL
+    AND json_extract(r.result,'$.execution') IS NOT NULL
     AND (
       r.turn_status IN ('failed','interrupted','uncertain')
-      OR d.state='uncertain'
+      OR json_extract(r.result,'$.execution.status')='blocked'
+      OR (d.state='uncertain' AND r.turn_status='')
+      OR d.state='not_sent'
       OR (
         d.attempt_id IS NULL AND COALESCE(json_extract(r.result,'$.execution.attemptId'),'')<>''
       )
     )
-   ORDER BY +r.seq DESC LIMIT 1),(
+   ORDER BY r.seq DESC LIMIT 1),(
    SELECT CASE WHEN json_extract(result,'$.execution') IS NULL THEN ''
      ELSE json_object('seq',seq,'result',result,'turnStatus',turn_status,'turnError',turn_error) END
    FROM session_schedule_results

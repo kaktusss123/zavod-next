@@ -1,5 +1,6 @@
-import type { Capabilities, NodeInfo, Schemas, Session } from "../gen/client.js";
+import type { Capabilities, NodeInfo, Schemas, Session, SessionSummary } from "../gen/client.js";
 import { formatExecutorLabel } from "./executionSettings.js";
+import { formatSafeDeliveryReason } from "./deliveryPresentation.js";
 import { launchProblem } from "./harnessAvailability.js";
 
 export const DEFAULT_DISCUSSION_CONDITION =
@@ -171,18 +172,22 @@ export function scheduleWaitText(rule: CardSchedule, nowMs = Date.now()): string
       parts.push("Проверка ревью PR #" + rule.target, when);
       break;
     default:
-      parts.push(when || "Поручение");
+      parts.push(when || "Автоматизация");
   }
   if (rule.count > 1) {
     const extra = rule.count - 1;
     const form = plural.select(extra);
-    parts.push("ещё " + extra + (form === "one" ? " поручение" : form === "few" ? " поручения" : " поручений"));
+    parts.push("ещё " + extra + (form === "one" ? " автоматизация" : form === "few" ? " автоматизации" : " автоматизаций"));
   }
   return parts.join(" · ");
 }
 
 export function scheduleCardText(rule: CardSchedule, wait = scheduleWaitText(rule)) {
-  return rule.count > 1 && rule.automatic ? wait + " · Поручений с автозапуском агента — " + rule.automatic : wait;
+  return rule.count > 1 && rule.automatic ? wait + " · С автозапуском агента — " + rule.automatic : wait;
+}
+
+export function matchesScheduleText(text: string, needle: string): boolean {
+  return "автоматизации".includes(needle) || text.toLowerCase().includes(needle);
 }
 
 export const scheduleStates = { active: "Активно", paused: "На паузе", completed: "Завершено", cancelled: "Отменено" };
@@ -191,12 +196,28 @@ export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number
   return rule.state === "active" || rule.state === "paused";
 }
 
+// A dismissed run does not unblock future runs. Only fresh owner state can
+// establish a block, independently of any past execution or notification.
+export function scheduleBlock(summary: SessionSummary, automatic = summary.schedule?.automatic): string | undefined {
+  if (!automatic || summary.archivedAt) return;
+  if (summary.hasUncertain) return "Завод не получил подтверждения по одной из команд в этом чате.";
+  if (summary.queuePaused) return "Очередь сообщений на паузе.";
+  if (summary.status === "interrupted") return "Работа в чате прервана.";
+  if (summary.status === "error") return "Последний запуск в чате завершился ошибкой.";
+}
+
+export function scheduleSignal(summary: SessionSummary): string | undefined {
+  return scheduleBlock(summary) ? "automation_paused" : summary.scheduleAlert;
+}
+
 const outcomes: Record<string, string> = {
-  work_running: "Поручение выполняется",
-  work_failed: "Ошибка поручения",
-  work_completed: "Агент завершил ход",
-  work_blocked: "Поручение не запущено",
-  work_uncertain: "Проверьте доставку поручения",
+  automation_paused: "Автозапуски приостановлены",
+  work_running: "Агент работает",
+  work_failed: "Ошибка при выполнении",
+  work_completed: "Агент завершил работу",
+  work_blocked: "Не удалось запустить агента",
+  work_uncertain: "Неизвестно, начал ли агент работу",
+  work_interrupted: "Запуск прерван",
   reviewed: "Ревью получено",
   missing: "Нет ревью текущей версии",
   reminder: "Напоминание",
@@ -208,40 +229,96 @@ const outcomes: Record<string, string> = {
 export function scheduleLabel(signal: string, compact = false): string {
   if (compact && signal === "missing") return "Нет ревью";
   if (compact && signal === "unchanged") return "Без изменений";
-  return outcomes[signal] ?? "Сигнал поручения";
+  return Object.hasOwn(outcomes, signal) ? outcomes[signal] : "Сигнал автоматизации";
 }
 
 export function isScheduleFailure(signal?: string): boolean {
-  return signal === "unavailable" ||
-    signal === "work_failed" || signal === "work_uncertain" || signal === "work_blocked";
+  return signal === "unavailable" || signal === "automation_paused" ||
+    signal === "work_failed" || signal === "work_blocked";
 }
 
-export const reasons: Readonly<Record<string, string>> = {
-  history_missing: "исполнитель не нашёл прежнюю историю. Новый разговор не создан",
-  revoked: "разрешение отозвано", busy: "сессия занята",
-  dialog: "ожидается ответ", queue: "есть очередь", paused: "сессия остановлена",
-  uncertain: "нужно сверить доставку", unavailable: "источник недоступен",
-  session_changed: "изменились история, проекты или настройки разговора. Поставьте поручение заново",
-  before_intake: "команда не принята",
-  pi_turn_failed: "сбой ответа модели", pi_turn_stopped: "достигнут предел ответа",
-  pi_command_rejected: "Pi отклонил команду",
-  process_restarted: "процесс перезапущен", launch_unavailable: "исполнитель недоступен",
-  launch_superseded: "запуск остановлен", queue_paused: "очередь на паузе",
-  schedule_interrupted: "сбой до передачи команды", write_not_authorized: "передача отменена",
-  forbidden: "проверьте разрешение и настройки исполнителя",
+export function isScheduleWarning(signal?: string): boolean {
+  return signal === "work_uncertain" || signal === "work_interrupted";
+}
+
+type ScheduleResult = Schemas["SessionSchedules"]["results"][number];
+
+export function automationTitle(reason: string): string {
+  const firstLine = reason.trim().split(/\r?\n/, 1)[0].trim();
+  const chars = Array.from(firstLine);
+  if (chars.length <= 64) return firstLine;
+  const prefix = chars.slice(0, 64).join("");
+  const end = prefix.lastIndexOf(" ");
+  return (end > 40 ? prefix.slice(0, end) : prefix).trimEnd() + "…";
+}
+
+const reasons: Readonly<Record<string, string>> = {
+  history_missing: "Агент не нашёл прежнюю историю. Новый чат не создан.",
+  revoked: "Разрешение на запуск отозвано.",
+  busy: "Агент занят.",
+  dialog: "Агент ждёт ответа.",
+  queue: "В очереди есть сообщения.",
+  paused: "Работа в чате приостановлена.",
+  unavailable: "Источник недоступен.",
+  session_changed: "История, проекты или настройки чата изменились. Создайте автоматизацию заново.",
+  before_intake: "Завод не принял команду на запуск.",
+  pi_turn_failed: "Модель не смогла ответить.",
+  agy_prompt_failed: "Агент не смог обработать запрос.",
+  claude_turn_failed: "Claude Code не смог завершить работу.",
+  pi_turn_stopped: "Модель достигла предела ответа.",
+  pi_command_rejected: "Pi отклонил команду.",
+  process_restarted: "Завод перезапустился во время работы агента.",
+  launch_unavailable: "Агент недоступен.",
+  launch_superseded: "Запуск отменён.",
+  queue_paused: "Очередь сообщений на паузе.",
+  schedule_interrupted: "Произошёл сбой до запуска агента.",
+  write_not_authorized: "Завод отменил запуск.",
+  forbidden: "Проверьте разрешения и настройки агента.",
 };
 
-export function executionText(run: NonNullable<Schemas["SessionSchedules"]["results"][number]["execution"]>) {
-  const phase = pending.has(run.status) ? "running" : run.status === "interrupted" ? "uncertain" : run.status;
-  const label = scheduleLabel("work_" + phase);
-  const reason = run.reason && (reasons[run.reason] ?? run.reason);
-  return [label, reason].filter(Boolean).join(" · ");
+export function executionInfo(run: NonNullable<ScheduleResult["execution"]>) {
+  if (run.status === "interrupted" && run.reason === "stopped") {
+    return { label: "Остановлено по команде", tone: "neutral" };
+  }
+  if (run.status === "uncertain") {
+    return {
+      label: scheduleLabel("work_uncertain"), tone: "warning",
+      detail: "Завод не получил подтверждения от агента. Повторного запуска не будет, чтобы не выполнить работу дважды.",
+    };
+  }
+  if (run.status === "preparing" || run.status === "dispatching") {
+    return { label: "Завод запускает агента", tone: "neutral" };
+  }
+  if (run.status === "delivered") return { label: "Ждём результата от агента", tone: "neutral" };
+  const signal = run.reason === "before_intake" ? "work_blocked" : "work_" + run.status;
+  const failed = isScheduleFailure(signal) || run.reason === "process_restarted";
+  const detail = run.reason && Object.hasOwn(reasons, run.reason)
+    ? reasons[run.reason] : formatSafeDeliveryReason(run.reason ?? "");
+  return {
+    label: scheduleLabel(signal),
+    tone: failed ? "danger" : isScheduleWarning(signal) ? "warning" : "neutral",
+    detail: detail ?? (run.status === "interrupted" ? "Агент мог выполнить часть работы. Завод не будет запускать её повторно." : undefined),
+  };
+}
+
+// checkedAt is the scheduler's observation, not an agent start or completion.
+export function runTime(result: ScheduleResult) {
+  const checked = new Date(result.checkedAt);
+  const due = new Date(result.dueAt);
+  const format = (date: Date, withDate: boolean) => date.toLocaleString("ru-RU", {
+    dateStyle: withDate ? "medium" : undefined, timeStyle: "short",
+  });
+  const stamp = format(checked, true);
+  if (result.startedAt) return "Проверка · " + stamp;
+  const event = result.execution ? "Попытка" : "Проверка";
+  if (checked.getTime() - due.getTime() < 60_000) return event + " · " + stamp;
+  return event + " · " + stamp + " · по плану " + format(due, checked.toDateString() !== due.toDateString());
 }
 
 export function formatTime(iso: string, timeZone?: string) {
   try {
     return new Date(iso).toLocaleString("ru-RU", {
-      timeZone, dateStyle: "medium", timeStyle: "medium",
+      timeZone, dateStyle: "medium", timeStyle: new Date(iso).getSeconds() ? "medium" : "short",
     });
   } catch {
     // The node may have newer time zone data than the browser.
@@ -250,7 +327,7 @@ export function formatTime(iso: string, timeZone?: string) {
 }
 
 export function scheduleTurnLabel(_text?: string) {
-  return "Поручение в этом разговоре";
+  return "Автозапуск в этом чате";
 }
 
 const pending = new Set(["preparing", "dispatching", "delivered"]);
