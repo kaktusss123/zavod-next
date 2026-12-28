@@ -152,6 +152,9 @@ func (s *Store) RevokeLaunchCommand(ctx context.Context, sessionID string, dialo
 		if err != nil || !pauseQueue {
 			return err
 		}
+		if err := stopUnwrittenScheduleTx(ctx, q, sessionID, ev.Seq); err != nil {
+			return err
+		}
 		return s.pauseWorkTx(ctx, tx, q, sessionID, ev.Seq)
 	}, func() domain.IntakeResult {
 		return domain.IntakeResult{SessionID: sessionID, State: state, Seq: events[len(events)-1].Seq}

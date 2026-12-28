@@ -756,13 +756,21 @@ it("keeps a working delivery visible until the user can acknowledge the outcome"
     await flushAll();
     const card = () => dialog.querySelector("#schedule-result-10")!;
     expect(card().textContent).not.toContain("Убрать из сигналов");
-    view.results[0].execution = { status: "failed", reason: "pi_turn_failed" };
-    await refresh();
-    expect(card().textContent).toContain("Ошибка при выполнении");
+    for (const [reason, detail] of [
+      ["process_exited", "Процесс завершился."],
+      ["agy_prompt_failed", "Агент не смог обработать запрос."],
+      ["claude_turn_failed", "Claude Code не смог завершить работу."],
+      ["pi_turn_failed", "Модель не смогла ответить."],
+    ]) {
+      view.results[0].execution = { status: "failed", reason };
+      await refresh();
+      expect(card().textContent).toContain("Ошибка при выполнении");
+      expect(card().textContent).toContain(detail);
+    }
     [...card().querySelectorAll("button")].find(b => b.textContent?.trim() === "Убрать из сигналов")!.click();
     await flushAll();
     expect(api.changeSchedule).toHaveBeenCalledWith("work", summary.id, {
-      action: "dismiss", ruleId: "r", resultSeq: 10, expectedSeq: 9,
+      action: "dismiss", ruleId: "r", resultSeq: 10, expectedSeq: view.seq,
     });
   } finally { await unmount(component); }
 });

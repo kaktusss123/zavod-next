@@ -167,7 +167,7 @@ describe("Pi uncertain banner, Mac<->Linux unreachable draft/selection, retry wo
     )!;
     expect(banner).not.toBeNull();
     expect(banner.textContent).toContain(
-      "Завод не получил подтверждения одной из команд в этом чате. Агент мог начать работу, поэтому Завод не отправит команду повторно.",
+      "Завод не получил подтверждения по одной из команд в этом чате. Агент мог начать работу, поэтому Завод не отправит команду повторно.",
     );
     expect(banner.textContent).not.toContain("Uncertain delivery detected");
     expect(

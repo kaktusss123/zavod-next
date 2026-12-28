@@ -1,5 +1,6 @@
 import type { Capabilities, NodeInfo, Schemas, Session, SessionSummary } from "../gen/client.js";
 import { formatExecutorLabel } from "./executionSettings.js";
+import { formatSafeDeliveryReason } from "./deliveryPresentation.js";
 import { launchProblem } from "./harnessAvailability.js";
 
 export const DEFAULT_DISCUSSION_CONDITION =
@@ -199,7 +200,7 @@ export function isOpenSchedule(rule: Schemas["SessionSchedules"]["rules"][number
 // establish a block, independently of any past execution or notification.
 export function scheduleBlock(summary: SessionSummary, automatic = summary.schedule?.automatic): string | undefined {
   if (!automatic || summary.archivedAt) return;
-  if (summary.hasUncertain) return "Завод не получил подтверждения одной из команд в этом чате.";
+  if (summary.hasUncertain) return "Завод не получил подтверждения по одной из команд в этом чате.";
   if (summary.queuePaused) return "Очередь сообщений на паузе.";
   if (summary.status === "interrupted") return "Работа в чате прервана.";
   if (summary.status === "error") return "Последний запуск в чате завершился ошибкой.";
@@ -262,6 +263,8 @@ const reasons: Readonly<Record<string, string>> = {
   session_changed: "История, проекты или настройки чата изменились. Создайте автоматизацию заново.",
   before_intake: "Завод не принял команду на запуск.",
   pi_turn_failed: "Модель не смогла ответить.",
+  agy_prompt_failed: "Агент не смог обработать запрос.",
+  claude_turn_failed: "Claude Code не смог завершить работу.",
   pi_turn_stopped: "Модель достигла предела ответа.",
   pi_command_rejected: "Pi отклонил команду.",
   process_restarted: "Завод перезапустился во время работы агента.",
@@ -289,7 +292,8 @@ export function executionInfo(run: NonNullable<ScheduleResult["execution"]>) {
   if (run.status === "delivered") return { label: "Ждём результата от агента", tone: "neutral" };
   const signal = run.reason === "before_intake" ? "work_blocked" : "work_" + run.status;
   const failed = isScheduleFailure(signal) || run.reason === "process_restarted";
-  const detail = run.reason && Object.hasOwn(reasons, run.reason) ? reasons[run.reason] : undefined;
+  const detail = run.reason && Object.hasOwn(reasons, run.reason)
+    ? reasons[run.reason] : formatSafeDeliveryReason(run.reason ?? "");
   return {
     label: scheduleLabel(signal),
     tone: failed ? "danger" : isScheduleWarning(signal) ? "warning" : "neutral",

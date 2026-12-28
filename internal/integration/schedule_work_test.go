@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -997,6 +999,74 @@ func TestScheduleEventsPreserveWokenSnoozeReminder(t *testing.T) {
 	}
 	if s, err := st.GetSession(ctx, id); err != nil || s.SnoozeWokenAt != nil {
 		t.Fatalf("ack did not clear woken: %+v, %v", s, err)
+	}
+}
+
+func TestScheduleStopBeforeWrite(t *testing.T) {
+	for _, point := range []engine.FailpointPoint{engine.FailpointAfterReserveLaunch, engine.FailpointBeforeDriverSend} {
+		t.Run(string(point), func(t *testing.T) {
+			ctx := t.Context()
+			drv := newGuardedScheduleDriver()
+			reserved, release := make(chan struct{}), make(chan struct{})
+			resume := sync.OnceFunc(func() { close(release) })
+			var armed atomic.Bool
+			st, eng, _ := newRealNodeStack(t, t.TempDir(), drv, func(ctx context.Context, at engine.FailpointPoint, _ string) error {
+				if at == point && armed.Swap(false) {
+					close(reserved)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			})
+			defer func() { resume(); _ = eng.Shutdown(context.Background()); _ = st.Close() }()
+			created, err := eng.CreateSession(ctx, domain.CreateSessionCmd{Title: "Timer", Harness: "pi"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := created.Session.ID
+			if _, err := eng.SubmitInput(ctx, domain.SubmitInputCmd{
+				SessionID: id, CommandID: uuid.NewString(), Mode: domain.InputModeSend, Text: "Check later",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := eng.OwnSchedules(ctx, id, &domain.ScheduleChange{Action: "run_agent", Spec: &domain.ScheduleSpec{
+				At: time.Now().UTC().Add(3 * time.Second).Format("2006-01-02T15:04:05"), Zone: "UTC", Reason: "Check",
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			chat := drv.latestSession(id)
+			if err := chat.completeLatestTurn(ctx, "Registered"); err != nil {
+				t.Fatal(err)
+			}
+			if point == engine.FailpointAfterReserveLaunch {
+				chat.sink.OnProcessExit(ctx, chat.launchID, nil)
+			}
+			armed.Store(true)
+			select {
+			case <-reserved:
+			case <-time.After(8 * time.Second):
+				t.Fatal("timer did not reach write barrier")
+			}
+			if err := eng.StopSession(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			resume()
+			waitUntil(t, 5*time.Second, "unsent delivery", func() bool {
+				page, err := eng.SessionSchedules(ctx, id)
+				return err == nil && len(page.Results) == 1 && page.Results[0].Execution.DeliveryState == "not_sent"
+			})
+			page, err := eng.SessionSchedules(ctx, id)
+			if err != nil || len(page.Results) != 1 {
+				t.Fatalf("schedule history: %+v, %v", page, err)
+			}
+			if run := page.Results[0].Execution; run.Status != "interrupted" || run.Reason != "stopped" ||
+				!page.Results[0].Hidden || page.Problem != nil || page.Rules[0].Alert != "" || len(chat.inputs()) != 1 {
+				t.Fatalf("stop before write: run=%+v alert=%q hidden=%v", run, page.Rules[0].Alert, page.Results[0].Hidden)
+			}
+		})
 	}
 }
 
