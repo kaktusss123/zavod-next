@@ -509,7 +509,7 @@
       aria-label="Ресурсы"
       class="zavod-floating-popover pointer-events-auto"
     >
-      <div class="zavod-floating-popover-head">
+      <div class="zavod-floating-popover-head zavod-usage-gutter overflow-hidden">
         <span class="text-[0.8125rem] leading-[1.21875rem] font-semibold text-text-primary">
           Ресурсы
         </span>
@@ -518,12 +518,12 @@
           data-testid="floating-popover-close-btn"
           aria-label="Закрыть ресурсы"
           onclick={() => closePopover(true)}
-          class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
+          class="-mr-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-text-muted transition-colors hover:bg-bg-hover hover:text-text-primary"
         >
           <Icon name="x" size={14} />
         </button>
       </div>
-      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain pt-2">
+      <div class="zavod-usage-gutter min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <UsageTab {session} active={openPopover === "usage"} />
       </div>
     </div>
@@ -664,6 +664,12 @@
     flex-shrink: 0;
     padding: 10px 10px 8px 14px;
     border-bottom: 1px solid var(--zavod-border-subtle);
+  }
+
+  .zavod-usage-gutter {
+    scrollbar-gutter: stable both-edges;
+    padding-inline: 10px;
+    --zavod-usage-padding: 12px 0 16px;
   }
 
   @media (prefers-reduced-motion: no-preference) {
