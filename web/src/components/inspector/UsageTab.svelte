@@ -279,7 +279,7 @@
 
 <style>
   .zavod-rl-upper {
-    padding: 1px 0.9375rem 1.25rem 0.9375rem;
+    padding: var(--zavod-usage-padding, 1px 0.9375rem 1.25rem);
     overflow-anchor: none;
     font-family: var(--font-sans);
     font-size: 0.8125rem;
@@ -291,7 +291,7 @@
 
   .zavod-ux {
     display: grid;
-    gap: 1.375rem;
+    gap: 0.875rem;
   }
 
   .zavod-ug {
@@ -414,6 +414,7 @@
 
   .zavod-child-row {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
 
